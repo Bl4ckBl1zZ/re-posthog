@@ -19,9 +19,11 @@ From the repository root (see [dev-machine.md](../docs/dev-machine.md)):
 
     wsl -d rewrite -e dev run f . -- bash -c 'cd web && pnpm check && pnpm lint && pnpm test && pnpm build && pnpm e2e'
 
-`pnpm e2e` tests what is in `dist`, so build first. It uses ports 20500 to 20505; in another lane set
-`E2E_PORT`. Screenshots are in `e2e/screenshots`, which the next sync deletes: copy them out in the
-same command.
+`pnpm e2e` tests what is in `dist`, so build first. On Linux the browsers get a network of their own
+(`e2e/run.sh`): Chrome otherwise drops requests with `ERR_NETWORK_CHANGED` when another lane starts a container.
+That also keeps ports from clashing between lanes. Without it, set `E2E_PORT` in other lanes than `f`.
+Pass arguments on, such as `pnpm e2e live --project light-390`. Screenshots are in `e2e/screenshots`, which the
+next sync deletes: copy them out in the same command.
 
 ## Add to a feature
 Touch only `src/features/<name>/`. Each folder is already wired up and has:
