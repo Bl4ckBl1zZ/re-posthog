@@ -1,7 +1,9 @@
 //! Projects, their members, and environments (teams).
 
+use app_core::activity::{Entry, record};
 use app_core::auth::{Level, Scope};
 use app_core::error::{ApiError, ErrorBody};
+use app_core::ids::{TeamId, UserId};
 use axum::Json;
 use axum::http::{HeaderMap, StatusCode};
 use chrono::{DateTime, Utc};
@@ -12,8 +14,7 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use super::Accounts;
-use super::access::{Caller, Reach, level, project_level};
-use super::activity::{Entry, record};
+use super::access::{Caller, Reach, Which};
 use super::crypto::random_token;
 use super::http::{Body, Ids, Page, Paging, Params, Service, nullable};
 use super::login::clean_name;
@@ -42,7 +43,7 @@ const OWN_FIELDS: [&str; 15] = [
     "app_urls",
 ];
 
-#[derive(Clone, Serialize, ToSchema)]
+#[derive(Clone, Serialize, ToSchema, sqlx::FromRow)]
 pub struct EnvironmentBasic {
     pub id: i64,
     uuid: Uuid,
@@ -70,63 +71,17 @@ pub struct Project {
     pub environments: Vec<EnvironmentBasic>,
 }
 
-#[derive(sqlx::FromRow)]
-struct ProjectRow {
-    id: i64,
-    organization_id: Uuid,
-    name: String,
-    is_private: bool,
-    created_at: DateTime<Utc>,
-    level: i16,
-    project_admin: Option<bool>,
-}
-
-#[derive(sqlx::FromRow)]
-struct TeamRow {
-    id: i64,
-    uuid: Uuid,
-    project_id: i64,
-    name: String,
-    api_token: String,
-    timezone: String,
-}
-
 impl Accounts {
-    /// Projects that the caller can access, in one organisation or all, or the
-    /// one with this id.
+    /// Those that the caller can access.
     pub async fn visible_projects(
         &self,
         caller: &Caller,
-        organization: Option<Uuid>,
-        id: Option<i64>,
+        which: Which,
     ) -> Result<Vec<Project>, ApiError> {
-        let rows: Vec<ProjectRow> = sqlx::query_as(
-            "SELECT p.id, p.organization_id, p.name, p.is_private, p.created_at, m.level,
-                 pm.is_admin AS project_admin
-             FROM projects p
-             JOIN organizations o ON o.id = p.organization_id
-             JOIN organization_members m
-                 ON m.organization_id = p.organization_id AND m.user_id = $1
-             LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = m.user_id
-             WHERE ($2::uuid IS NULL OR p.organization_id = $2)
-                 AND ($3::bigint IS NULL OR p.id = $3)
-                 AND ($4 OR NOT o.enforce_2fa)
-             ORDER BY p.name, p.id",
-        )
-        .bind(caller.user_id)
-        .bind(organization)
-        .bind(id)
-        .bind(caller.has_2fa)
-        .fetch_all(&self.pool)
-        .await?;
-        let mut projects = Vec::new();
-        for row in rows {
-            let level = project_level(level(row.level), row.is_private, row.project_admin);
-            let Some(level) = level else { continue };
-            if !caller.reaches_organization(row.organization_id) {
-                continue;
-            }
-            projects.push(Project {
+        let rows = self.project_rows(caller, which).await?;
+        let rows = rows.into_iter().filter_map(|row| {
+            let level = row.level_of(caller)?;
+            (caller.has_2fa || !row.enforce_2fa).then_some(Project {
                 id: row.id,
                 organization_id: row.organization_id,
                 name: row.name,
@@ -135,33 +90,27 @@ impl Accounts {
                 effective_membership_level: level as i16,
                 api_token: None,
                 environments: Vec::new(),
-            });
-        }
+            })
+        });
+        let mut projects: Vec<Project> = rows.collect();
         let ids: Vec<i64> = projects.iter().map(|project| project.id).collect();
         // The one that was made with the project comes first.
-        let teams: Vec<TeamRow> = sqlx::query_as(
-            "SELECT id, uuid, project_id, name, api_token, timezone FROM teams
-             WHERE project_id = ANY($1) ORDER BY project_id, id <> project_id, id",
+        let teams: Vec<EnvironmentBasic> = sqlx::query_as(
+            "SELECT t.id, t.uuid, t.project_id, p.organization_id AS organization, t.name,
+                 t.api_token, t.timezone
+             FROM teams t JOIN projects p ON p.id = t.project_id
+             WHERE p.id = ANY($1) ORDER BY p.id, t.id <> p.id, t.id",
         )
         .bind(ids)
         .fetch_all(&self.pool)
         .await?;
-        for team in teams
-            .into_iter()
-            .filter(|team| caller.reaches_team(team.id))
-        {
+        for team in teams {
             let mut all = projects.iter_mut();
-            if let Some(project) = all.find(|project| project.id == team.project_id) {
+            if caller.reaches_team(team.id)
+                && let Some(project) = all.find(|project| project.id == team.project_id)
+            {
                 project.api_token.get_or_insert(team.api_token.clone());
-                project.environments.push(EnvironmentBasic {
-                    id: team.id,
-                    uuid: team.uuid,
-                    project_id: team.project_id,
-                    organization: project.organization_id,
-                    name: team.name,
-                    api_token: team.api_token,
-                    timezone: team.timezone,
-                });
+                project.environments.push(team);
             }
         }
         // Left empty by the limits of a key.
@@ -174,12 +123,11 @@ impl Accounts {
         caller: &Caller,
         id: i64,
     ) -> Result<Option<EnvironmentBasic>, ApiError> {
-        let project = sqlx::query_scalar("SELECT project_id FROM teams WHERE id = $1");
-        let project: Option<i64> = project.bind(id).fetch_optional(&self.pool).await?;
-        let Some(project) = project else {
-            return Ok(None);
+        let which = Which {
+            team: Some(id),
+            ..Which::default()
         };
-        let projects = self.visible_projects(caller, None, Some(project)).await?;
+        let projects = self.visible_projects(caller, which).await?;
         let mut teams = projects
             .into_iter()
             .flat_map(|project| project.environments);
@@ -198,7 +146,11 @@ impl Accounts {
         }
         let organization = self.current_organization(caller).await?;
         for organization in [organization, None] {
-            let projects = self.visible_projects(caller, organization, None).await?;
+            let which = Which {
+                organization,
+                ..Which::default()
+            };
+            let projects = self.visible_projects(caller, which).await?;
             let mut teams = projects
                 .into_iter()
                 .flat_map(|project| project.environments);
@@ -236,9 +188,17 @@ impl Accounts {
         }
     }
 
-    async fn one_project(&self, reach: &Reach) -> Result<Json<Project>, ApiError> {
-        let projects = self.visible_projects(&reach.caller, None, Some(reach.project_id));
-        projects.await?.pop().map(Json).ok_or(ApiError::NotFound)
+    async fn one_project(&self, caller: &Caller, id: i64) -> Result<Json<Project>, ApiError> {
+        let which = Which {
+            project: Some(id),
+            ..Which::default()
+        };
+        let projects = self.visible_projects(caller, which).await?;
+        projects
+            .into_iter()
+            .next()
+            .map(Json)
+            .ok_or(ApiError::NotFound)
     }
 }
 
@@ -272,34 +232,15 @@ pub async fn insert_project(
         .await?;
     let entry = Entry {
         organization,
-        team: Some(id),
-        user: user_id,
+        team: Some(TeamId(id)),
+        user: Some(UserId(user_id)),
         scope: "Project",
-        item: id.to_string(),
+        item: &id.to_string(),
         action: "created",
         detail: json!({ "is_private": is_private }),
     };
     record(db, entry).await?;
     Ok((id, token))
-}
-
-fn entry<'a>(
-    reach: &Reach,
-    team: Option<i64>,
-    scope: &'a str,
-    item: impl ToString,
-    action: &'a str,
-    detail: Value,
-) -> Entry<'a> {
-    Entry {
-        organization: reach.organization_id,
-        team,
-        user: reach.caller.user_id,
-        scope,
-        item: item.to_string(),
-        action,
-        detail,
-    }
 }
 
 /// Projects of all organisations that the caller can access.
@@ -312,7 +253,7 @@ pub async fn list(
     Params(paging): Params<Paging>,
 ) -> Result<Json<Page<Project>>, ApiError> {
     let caller = accounts.caller(&headers, Scope::read("project")).await?;
-    let all = accounts.visible_projects(&caller, None, None).await?;
+    let all = accounts.visible_projects(&caller, Which::default()).await?;
     let url = format!("{}/api/projects/", accounts.site);
     Ok(Page::new(all, &paging, &url))
 }
@@ -331,8 +272,11 @@ pub async fn list_in_organization(
     let access = accounts
         .organization(&headers, &id, scope, Level::Member)
         .await?;
-    let all = accounts.visible_projects(&access.caller, Some(access.id), None);
-    let all = all.await?;
+    let which = Which {
+        organization: Some(access.id),
+        ..Which::default()
+    };
+    let all = accounts.visible_projects(&access.caller, which).await?;
     let url = format!(
         "{}/api/organizations/{}/projects/",
         accounts.site, access.id
@@ -381,9 +325,8 @@ pub async fn create_in_organization(
     let (id, token) = insert_project(&mut db, user, access.id, &name, input.is_private).await?;
     db.commit().await?;
     accounts.directory.forget(id, &[&token]).await;
-    let projects = accounts.visible_projects(&access.caller, None, Some(id));
-    let project = projects.await?.pop().ok_or(ApiError::NotFound)?;
-    Ok((StatusCode::CREATED, Json(project)))
+    let project = accounts.one_project(&access.caller, id).await?;
+    Ok((StatusCode::CREATED, project))
 }
 
 #[utoipa::path(get, path = "/api/projects/{project}/", operation_id = "getProject",
@@ -396,7 +339,8 @@ pub async fn retrieve(
 ) -> Result<Json<Project>, ApiError> {
     let scope = Scope::read("project");
     let reach = accounts.project_access(&headers, &id, scope, Level::Member);
-    accounts.one_project(&reach.await?).await
+    let reach = reach.await?;
+    accounts.one_project(&reach.caller, reach.project_id).await
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -432,17 +376,11 @@ pub async fn update(
     .bind(input.is_private)
     .execute(&mut *db)
     .await?;
-    let entry = entry(
-        &reach,
-        None,
-        "Project",
-        reach.project_id,
-        "updated",
-        changes,
-    );
-    record(&mut db, entry).await?;
+    let item = reach.project_id;
+    let entry = reach.record(&mut db, None, "Project", item, "updated", changes);
+    entry.await?;
     db.commit().await?;
-    accounts.one_project(&reach).await
+    accounts.one_project(&reach.caller, reach.project_id).await
 }
 
 /// Deletes the project with its environments, settings and tokens. Needs an admin
@@ -467,22 +405,17 @@ pub async fn delete(
         .bind(reach.project_id)
         .execute(&mut *db)
         .await?;
-    let entry = entry(
-        &reach,
-        None,
-        "Project",
-        reach.project_id,
-        "deleted",
-        json!({}),
-    );
-    record(&mut db, entry).await?;
+    let item = reach.project_id;
+    let entry = reach.record(&mut db, None, "Project", item, "deleted", json!({}));
+    entry.await?;
     db.commit().await?;
     accounts.forget_teams(&teams).await;
     Ok(StatusCode::NO_CONTENT)
 }
 
-#[derive(Serialize, ToSchema)]
+#[derive(Serialize, ToSchema, sqlx::FromRow)]
 pub struct ProjectMember {
+    #[sqlx(flatten)]
     user: UserBasic,
     is_admin: bool,
 }
@@ -505,7 +438,7 @@ pub async fn list_members(
 ) -> Result<Json<ProjectMembers>, ApiError> {
     let scope = Scope::read("project");
     let reach = accounts.project_access(&headers, &id, scope, Level::Member);
-    let rows: Vec<(Uuid, String, String, bool)> = sqlx::query_as(
+    let results = sqlx::query_as(
         "SELECT u.uuid, u.name, u.email, m.is_admin
          FROM project_members m JOIN users u ON u.id = m.user_id
          WHERE m.project_id = $1 ORDER BY lower(u.email)",
@@ -513,11 +446,6 @@ pub async fn list_members(
     .bind(reach.await?.project_id)
     .fetch_all(&accounts.pool)
     .await?;
-    let member = |(uuid, name, email, is_admin)| ProjectMember {
-        user: UserBasic { uuid, name, email },
-        is_admin,
-    };
-    let results = rows.into_iter().map(member).collect();
     Ok(Json(ProjectMembers { results }))
 }
 
@@ -563,11 +491,8 @@ pub async fn put_member(
     let user = user.ok_or(ApiError::NotFound)?;
     let detail = json!({ "user_id": user, "is_admin": input.is_admin });
     let (item, action) = (reach.project_id, "member_changed");
-    record(
-        &mut db,
-        entry(&reach, None, "Project", item, action, detail),
-    )
-    .await?;
+    let entry = reach.record(&mut db, None, "Project", item, action, detail);
+    entry.await?;
     db.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -600,11 +525,8 @@ pub async fn remove_member(
     let user = user.ok_or(ApiError::NotFound)?;
     let (item, action) = (reach.project_id, "member_removed");
     let detail = json!({ "user_id": user });
-    record(
-        &mut db,
-        entry(&reach, None, "Project", item, action, detail),
-    )
-    .await?;
+    let entry = reach.record(&mut db, None, "Project", item, action, detail);
+    entry.await?;
     db.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -622,7 +544,9 @@ pub async fn list_environments(
 ) -> Result<Json<Page<EnvironmentBasic>>, ApiError> {
     let scope = Scope::read("project");
     let reach = accounts.project_access(&headers, &id, scope, Level::Member);
-    let Json(project) = accounts.one_project(&reach.await?).await?;
+    let reach = reach.await?;
+    let project = accounts.one_project(&reach.caller, reach.project_id);
+    let Json(project) = project.await?;
     let url = format!(
         "{}/api/projects/{}/environments/",
         accounts.site, project.id
@@ -661,8 +585,8 @@ pub async fn create_environment(
     .bind(&token)
     .fetch_one(&mut *db)
     .await?;
-    let entry = entry(&reach, Some(id), "Team", id, "created", json!({}));
-    record(&mut db, entry).await?;
+    let entry = reach.record(&mut db, Some(id), "Team", id, "created", json!({}));
+    entry.await?;
     let environment = environment(&mut db, id, &reach, false).await?;
     db.commit().await?;
     accounts.directory.forget(id, &[&token]).await;
@@ -671,7 +595,7 @@ pub async fn create_environment(
 
 /// An environment, called team in PostHog. It has the token, and all events
 /// belong to it.
-#[derive(Serialize, ToSchema)]
+#[derive(Serialize, ToSchema, sqlx::FromRow)]
 pub struct Environment {
     id: i64,
     uuid: Uuid,
@@ -694,6 +618,7 @@ pub struct Environment {
     cookieless_enabled: bool,
     drop_events_older_than_seconds: Option<i64>,
     /// Record sessions.
+    #[sqlx(rename = "replay_enabled")]
     session_recording_opt_in: bool,
     replay_retention_days: i32,
     #[schema(value_type = Vec<Object>)]
@@ -703,28 +628,6 @@ pub struct Environment {
     app_urls: Vec<String>,
     /// All other settings, with PostHog's names and values.
     #[schema(value_type = Object)]
-    settings: Value,
-    created_at: DateTime<Utc>,
-}
-
-#[derive(sqlx::FromRow)]
-struct EnvironmentRow {
-    id: i64,
-    uuid: Uuid,
-    name: String,
-    api_token: String,
-    timezone: String,
-    week_starts_monday: bool,
-    anonymize_ips: bool,
-    person_properties_current: bool,
-    person_processing_opt_out: bool,
-    cookieless_enabled: bool,
-    drop_seconds: Option<i64>,
-    replay_enabled: bool,
-    replay_retention_days: i32,
-    test_account_filters: Value,
-    path_cleaning_filters: Value,
-    app_urls: Vec<String>,
     settings: Value,
     created_at: DateTime<Utc>,
 }
@@ -739,41 +642,24 @@ async fn environment(
         let lock = sqlx::query("SELECT 1 FROM teams WHERE id = $1 FOR UPDATE").bind(id);
         lock.execute(&mut *db).await?;
     }
-    let row: EnvironmentRow = sqlx::query_as(
-        "SELECT id, uuid, name, api_token, timezone, week_starts_monday, anonymize_ips,
+    let environment = sqlx::query_as(
+        "SELECT id, uuid, project_id, $3::uuid AS organization,
+             $4::smallint AS effective_membership_level, name, api_token, timezone,
+             week_starts_monday::int::smallint AS week_start_day, anonymize_ips,
              person_properties_current, person_processing_opt_out, cookieless_enabled,
-             extract(epoch FROM drop_events_older_than)::bigint AS drop_seconds,
+             CASE WHEN isfinite(drop_events_older_than)
+                 THEN extract(epoch FROM drop_events_older_than)::bigint
+             END AS drop_events_older_than_seconds,
              replay_enabled, replay_retention_days, test_account_filters,
-             path_cleaning_filters, app_urls, settings, created_at
+             path_cleaning_filters, array_remove(app_urls, NULL) AS app_urls, settings,
+             created_at
          FROM teams WHERE id = $1 AND project_id = $2",
-    )
-    .bind(id)
-    .bind(reach.project_id)
-    .fetch_one(db)
-    .await?;
-    Ok(Environment {
-        id: row.id,
-        uuid: row.uuid,
-        project_id: reach.project_id,
-        organization: reach.organization_id,
-        effective_membership_level: reach.level as i16,
-        name: row.name,
-        api_token: row.api_token,
-        timezone: row.timezone,
-        week_start_day: row.week_starts_monday.into(),
-        anonymize_ips: row.anonymize_ips,
-        person_properties_current: row.person_properties_current,
-        person_processing_opt_out: row.person_processing_opt_out,
-        cookieless_enabled: row.cookieless_enabled,
-        drop_events_older_than_seconds: row.drop_seconds,
-        session_recording_opt_in: row.replay_enabled,
-        replay_retention_days: row.replay_retention_days,
-        test_account_filters: row.test_account_filters,
-        path_cleaning_filters: row.path_cleaning_filters,
-        app_urls: row.app_urls,
-        settings: row.settings,
-        created_at: row.created_at,
-    })
+    );
+    let environment = environment.bind(id).bind(reach.project_id);
+    let environment = environment
+        .bind(reach.organization_id)
+        .bind(reach.level as i16);
+    Ok(environment.fetch_one(db).await?)
 }
 
 #[utoipa::path(get, path = "/api/environments/{environment}/", operation_id = "getEnvironment",
@@ -995,11 +881,8 @@ pub async fn update_environment(
     .execute(&mut *db)
     .await?;
     let detail = json!({ "fields": changed });
-    record(
-        &mut db,
-        entry(&reach, Some(id), "Team", id, "updated", detail),
-    )
-    .await?;
+    let entry = reach.record(&mut db, Some(id), "Team", id, "updated", detail);
+    entry.await?;
     db.commit().await?;
     accounts.directory.forget(id, &[&new.api_token]).await;
     Ok(Json(new))
@@ -1044,11 +927,8 @@ pub async fn delete_environment(
             .fetch_optional(&mut *db)
             .await?;
     let token = token.ok_or(ApiError::NotFound)?;
-    record(
-        &mut db,
-        entry(&reach, Some(id), "Team", id, "deleted", json!({})),
-    )
-    .await?;
+    let entry = reach.record(&mut db, Some(id), "Team", id, "deleted", json!({}));
+    entry.await?;
     db.commit().await?;
     accounts.directory.forget(id, &[&token]).await;
     Ok(StatusCode::NO_CONTENT)
@@ -1077,11 +957,8 @@ pub async fn reset_token(
         .execute(&mut *db)
         .await?;
     let new = environment(&mut db, id, &reach, false).await?;
-    record(
-        &mut db,
-        entry(&reach, Some(id), "Team", id, "token_reset", json!({})),
-    )
-    .await?;
+    let entry = reach.record(&mut db, Some(id), "Team", id, "token_reset", json!({}));
+    entry.await?;
     db.commit().await?;
     accounts.directory.forget(id, &[&old, &token]).await;
     Ok(Json(new))

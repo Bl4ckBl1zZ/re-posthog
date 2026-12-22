@@ -20,6 +20,7 @@ const CURRENT: &str = "$argon2id$v=19$m=19456,t=2,p=1$";
 /// More than any real hash uses. A larger number in the database would only
 /// block the server.
 const MAX_ROUNDS: u32 = 10_000_000;
+const MAX_BCRYPT_COST: u32 = 16;
 const MAX_MEMORY_KIB: u32 = 1 << 20;
 /// Requests that may wait for a free hashing thread.
 const MAX_WAITING: usize = 64;
@@ -126,6 +127,11 @@ fn check(password: &str, stored: &str) -> Option<bool> {
         "" => return argon2(password, stored),
         "argon2" => return argon2(password, stored.strip_prefix("argon2")?),
         "bcrypt_sha256" => {
+            // `$2b$12$...`. Each step doubles the time: 16 takes about 5 seconds.
+            let cost: u32 = rest.split('$').nth(2)?.parse().ok()?;
+            if cost > MAX_BCRYPT_COST {
+                return None;
+            }
             let digest = hex(&Sha256::digest(password));
             return bcrypt::verify(digest, rest).ok();
         }
@@ -230,6 +236,8 @@ mod tests {
             Some("scrypt$16384$salt$8000000$5$AAAA"),
             Some("argon2$argon2id$v=19$m=4000000000,t=2,p=1$Zml4dHVyZXNhbHRERERE$AAAA"),
             Some("bcrypt_sha256$$2b$99$x"),
+            // Would take minutes.
+            Some("bcrypt_sha256$$2b$22$fixturesaltEEEEEEEEEEOXIat5NuOgSU6WWkX8n2TB4GYhF5t9f6"),
         ] {
             let result = hasher.verify(String::new(), stored.map(str::to_owned));
             assert!(!result.await.unwrap().matches, "{stored:?}");

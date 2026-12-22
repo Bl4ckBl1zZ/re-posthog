@@ -1,7 +1,10 @@
 //! Who changed what. Entries hold ids and names of fields, never addresses,
 //! tokens or values.
 
-use app_core::error::ApiError;
+use app_core::activity::{Entry, record};
+use app_core::auth::{Level, Scope};
+use app_core::error::{ApiError, ErrorBody};
+use app_core::ids::UserId;
 use axum::Json;
 use axum::http::HeaderMap;
 use chrono::{DateTime, Utc};
@@ -11,38 +14,29 @@ use sqlx::PgConnection;
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
-use app_core::auth::{Level, Scope};
-use app_core::error::ErrorBody;
-
 use super::http::{Ids, Params, Service};
+use super::organizations::UserBasic;
 
-pub struct Entry<'a> {
-    pub organization: Uuid,
-    pub team: Option<i64>,
-    pub user: i64,
-    pub scope: &'a str,
-    pub item: String,
-    pub action: &'a str,
-    pub detail: Value,
-}
-
-/// Part of the transaction that makes the change.
-pub async fn record(db: &mut PgConnection, entry: Entry<'_>) -> Result<(), sqlx::Error> {
-    sqlx::query(
-        "INSERT INTO activity_log
-            (organization_id, team_id, user_id, scope, item_id, action, detail)
-         VALUES ($1, $2, $3, $4, $5, $6, $7)",
-    )
-    .bind(entry.organization)
-    .bind(entry.team)
-    .bind(entry.user)
-    .bind(entry.scope)
-    .bind(entry.item)
-    .bind(entry.action)
-    .bind(entry.detail)
-    .execute(db)
-    .await?;
-    Ok(())
+/// A change to an organisation, not to one of its environments.
+pub async fn record_in_organization(
+    db: &mut PgConnection,
+    organization: Uuid,
+    user: i64,
+    scope: &str,
+    item: impl ToString,
+    action: &str,
+    detail: Value,
+) -> Result<(), sqlx::Error> {
+    let entry = Entry {
+        organization,
+        team: None,
+        user: Some(UserId(user)),
+        scope,
+        item: &item.to_string(),
+        action,
+        detail,
+    };
+    record(db, entry).await
 }
 
 /// For changes to an account or a personal key: an entry in every organisation
@@ -70,24 +64,19 @@ pub async fn record_for_user(
     Ok(())
 }
 
-#[derive(Serialize, ToSchema)]
-pub struct ActivityUser {
-    uuid: Uuid,
-    name: String,
-    email: String,
-}
-
-#[derive(Serialize, ToSchema)]
+#[derive(Serialize, ToSchema, sqlx::FromRow)]
 pub struct Activity {
     id: i64,
     /// Null if the user no longer belongs to the organisation.
-    user: Option<ActivityUser>,
+    #[sqlx(json(nullable))]
+    user: Option<UserBasic>,
     organization_id: Uuid,
     /// The environment.
     team_id: Option<i64>,
     /// Kind of object, such as `Project`.
     scope: String,
     item_id: String,
+    #[sqlx(rename = "action")]
     activity: String,
     #[schema(value_type = Object)]
     detail: Value,
@@ -111,30 +100,17 @@ pub struct ActivityFilter {
     limit: Option<i64>,
 }
 
-#[derive(sqlx::FromRow)]
-struct Row {
-    id: i64,
-    uuid: Option<Uuid>,
-    name: Option<String>,
-    email: Option<String>,
-    organization_id: Uuid,
-    team_id: Option<i64>,
-    scope: String,
-    item_id: String,
-    action: String,
-    detail: Value,
-    created_at: DateTime<Utc>,
-}
-
 async fn list(
     pool: &sqlx::PgPool,
     organization: Uuid,
     teams: Option<Vec<i64>>,
     filter: ActivityFilter,
 ) -> Result<Json<ActivityList>, ApiError> {
-    let rows: Vec<Row> = sqlx::query_as(
-        "SELECT a.id, u.uuid, u.name, u.email, a.organization_id, a.team_id, a.scope,
-                a.item_id, a.action, a.detail, a.created_at
+    let results = sqlx::query_as(
+        "SELECT a.id, a.organization_id, a.team_id, a.scope,
+                a.item_id, a.action, a.detail, a.created_at,
+                CASE WHEN u.id IS NOT NULL THEN jsonb_build_object(
+                    'uuid', u.uuid, 'name', u.name, 'email', u.email) END AS \"user\"
          FROM activity_log a
          LEFT JOIN organization_members m
              ON m.organization_id = a.organization_id AND m.user_id = a.user_id
@@ -154,21 +130,6 @@ async fn list(
     .bind(filter.limit.unwrap_or(100).clamp(1, 500))
     .fetch_all(pool)
     .await?;
-    let activity = |row: Row| Activity {
-        id: row.id,
-        user: match (row.uuid, row.name, row.email) {
-            (Some(uuid), Some(name), Some(email)) => Some(ActivityUser { uuid, name, email }),
-            _ => None,
-        },
-        organization_id: row.organization_id,
-        team_id: row.team_id,
-        scope: row.scope,
-        item_id: row.item_id,
-        activity: row.action,
-        detail: row.detail,
-        created_at: row.created_at,
-    };
-    let results = rows.into_iter().map(activity).collect();
     Ok(Json(ActivityList { results }))
 }
 

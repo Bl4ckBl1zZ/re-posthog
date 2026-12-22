@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use super::access::{Caller, Credential};
 use super::activity::record_for_user;
-use super::crypto::{backup_code, base32, hex, totp_step};
+use super::crypto::{backup_code, base32, totp_step};
 use super::http::{Body, Ids, SUCCESS, Service, Success};
 use super::login::{clean_name, end_sessions, set_password, totp_purpose, wrong_code};
 use super::organizations::{Organization, OrganizationBasic};
@@ -26,7 +26,7 @@ const ISSUER: &str = "Analytics";
 /// The web app's own settings of a user, as JSON text.
 const MAX_SETTINGS: usize = 64 * 1024;
 
-#[derive(Serialize, ToSchema)]
+#[derive(Serialize, ToSchema, sqlx::FromRow)]
 pub struct User {
     id: i64,
     uuid: Uuid,
@@ -45,21 +45,13 @@ pub struct User {
     settings: Value,
     /// The one opened last. Null without one, or if it asks for a second factor
     /// that the user does not have yet.
+    #[sqlx(skip)]
     organization: Option<Organization>,
     /// The environment opened last.
+    #[sqlx(skip)]
     team: Option<EnvironmentBasic>,
+    #[sqlx(skip)]
     organizations: Vec<OrganizationBasic>,
-}
-
-#[derive(sqlx::FromRow)]
-struct UserRow {
-    uuid: Uuid,
-    email: String,
-    name: String,
-    password_hash: Option<String>,
-    email_verified_at: Option<DateTime<Utc>>,
-    created_at: DateTime<Utc>,
-    settings: Value,
 }
 
 /// `@me`, or the user's own uuid. Others are not found.
@@ -92,36 +84,24 @@ async fn session_of(
 
 impl Accounts {
     async fn user(&self, caller: Caller) -> Result<User, ApiError> {
-        let row: UserRow = sqlx::query_as(
-            "SELECT uuid, email, name, password_hash, email_verified_at, created_at, settings
+        let mut user: User = sqlx::query_as(
+            "SELECT id, uuid, uuid AS distinct_id, email, name,
+                 email_verified_at IS NOT NULL AS is_email_verified,
+                 is_instance_admin AS is_staff,
+                 coalesce(password_hash NOT LIKE '!%', false) AS has_password,
+                 $2::boolean AS is_2fa_enabled, created_at AS date_joined, settings
              FROM users WHERE id = $1",
         )
         .bind(caller.user_id)
+        .bind(caller.has_2fa)
         .fetch_one(&self.pool)
         .await?;
-        let organizations = self.organizations_of(&caller).await?;
-        let current = self.current_organization(&caller).await?;
-        let organization = match current {
-            Some(id) => self.organization_details(&caller, id).await?,
-            None => None,
-        };
-        let has_password = |hash: &String| !hash.starts_with('!');
-        Ok(User {
-            id: caller.user_id,
-            uuid: row.uuid,
-            distinct_id: row.uuid,
-            email: row.email,
-            name: row.name,
-            is_email_verified: row.email_verified_at.is_some(),
-            is_staff: caller.is_instance_admin,
-            has_password: row.password_hash.as_ref().is_some_and(has_password),
-            is_2fa_enabled: caller.has_2fa,
-            date_joined: row.created_at,
-            settings: row.settings,
-            team: self.current_environment(&caller).await?,
-            organization,
-            organizations,
-        })
+        user.organizations = self.organizations_of(&caller).await?;
+        if let Some(id) = self.current_organization(&caller).await? {
+            user.organization = self.organization_details(&caller, id).await?;
+        }
+        user.team = self.current_environment(&caller).await?;
+        Ok(user)
     }
 
     /// Asks someone who is signed in for the password again, so that a session
@@ -534,8 +514,9 @@ pub async fn two_factor_disable(
     Ok(SUCCESS)
 }
 
-#[derive(Serialize, ToSchema)]
+#[derive(Serialize, ToSchema, sqlx::FromRow)]
 pub struct Session {
+    /// The hash of a random token. It cannot be used to sign in.
     id: String,
     user_agent: String,
     created_at: DateTime<Utc>,
@@ -543,15 +524,6 @@ pub struct Session {
     last_seen_at: DateTime<Utc>,
     expires_at: DateTime<Utc>,
     is_current: bool,
-}
-
-#[derive(sqlx::FromRow)]
-struct SessionRow {
-    token_hash: Vec<u8>,
-    user_agent: String,
-    created_at: DateTime<Utc>,
-    last_seen_at: DateTime<Utc>,
-    expires_at: DateTime<Utc>,
 }
 
 /// Where the user is signed in.
@@ -564,24 +536,18 @@ pub async fn list_sessions(
     headers: HeaderMap,
 ) -> Result<Json<Vec<Session>>, ApiError> {
     let (caller, current) = session_of(&accounts, &headers, &id, false).await?;
-    let rows: Vec<SessionRow> = sqlx::query_as(
-        "SELECT token_hash, user_agent, created_at, last_seen_at, expires_at FROM sessions
+    let sessions = sqlx::query_as(
+        "SELECT encode(token_hash, 'hex') AS id, user_agent, created_at, last_seen_at,
+             expires_at, token_hash = $2 AS is_current
+         FROM sessions
          WHERE user_id = $1 AND verified_at IS NOT NULL AND expires_at > now()
          ORDER BY last_seen_at DESC, created_at DESC",
     )
     .bind(caller.user_id)
+    .bind(current)
     .fetch_all(&accounts.pool)
     .await?;
-    let session = |row: SessionRow| Session {
-        // The hash of a random token. It cannot be used to sign in.
-        id: hex(&row.token_hash),
-        user_agent: row.user_agent,
-        created_at: row.created_at,
-        last_seen_at: row.last_seen_at,
-        expires_at: row.expires_at,
-        is_current: row.token_hash == current,
-    };
-    Ok(Json(rows.into_iter().map(session).collect()))
+    Ok(Json(sessions))
 }
 
 /// Signs one browser out.

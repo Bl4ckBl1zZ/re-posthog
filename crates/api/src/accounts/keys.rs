@@ -1,6 +1,9 @@
 //! Personal API keys and the secret keys of environments. A key is shown once and
 //! stored as a hash. Keys cannot make or change keys: that needs a session.
 
+use std::collections::HashSet;
+use std::hash::Hash;
+
 use app_core::auth::{Level, Scope};
 use app_core::error::{ApiError, ErrorBody};
 use axum::Json;
@@ -12,8 +15,8 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use super::Accounts;
-use super::access::{Caller, TEAM_KEY_PREFIX};
-use super::activity::{Entry, record, record_for_user};
+use super::access::{Caller, TEAM_KEY_PREFIX, Which};
+use super::activity::record_for_user;
 use super::crypto::{key_hash, mask, random_token};
 use super::http::{Body, Ids, Service, nullable};
 use super::login::clean_name;
@@ -21,6 +24,8 @@ use super::login::clean_name;
 const PERSONAL_KEY_PREFIX: &str = "phx_";
 /// Of one user. PostHog allows 10.
 const MAX_KEYS: i64 = 50;
+/// Of the scopes and the limits of a key.
+const MAX_LIST: usize = 100;
 
 /// PostHog's names. Those of features that we do not have are left out, so that
 /// nobody makes a key that seems to do more than it does.
@@ -69,17 +74,30 @@ const TEAM_KEY_SCOPES: [&str; 5] = [
     "person:write",
 ];
 
-fn check_scopes(scopes: &[String], allowed: impl Fn(&str) -> bool) -> Result<(), ApiError> {
+/// Without duplicates. Every request with the key reads the list.
+fn short_list<T: Eq + Hash + Clone>(attr: &str, mut list: Vec<T>) -> Result<Vec<T>, ApiError> {
+    if list.len() > MAX_LIST {
+        let detail = format!("Use at most {MAX_LIST}.");
+        return Err(ApiError::invalid(attr, detail));
+    }
+    let mut seen = HashSet::new();
+    list.retain(|item| seen.insert(item.clone()));
+    Ok(list)
+}
+
+fn check_scopes(
+    scopes: Vec<String>,
+    allowed: impl Fn(&str) -> bool,
+) -> Result<Vec<String>, ApiError> {
+    let scopes = short_list("scopes", scopes)?;
     if scopes.is_empty() {
         return Err(ApiError::invalid("scopes", "Choose at least one scope."));
     }
-    match scopes.iter().find(|scope| !allowed(scope)) {
-        Some(_) => Err(ApiError::invalid(
-            "scopes",
-            "One of the scopes does not exist.",
-        )),
-        None => Ok(()),
+    if !scopes.iter().all(|scope| allowed(scope)) {
+        let detail = "One of the scopes does not exist.";
+        return Err(ApiError::invalid("scopes", detail));
     }
+    Ok(scopes)
 }
 
 fn is_personal_scope(scope: &str) -> bool {
@@ -97,11 +115,12 @@ fn check_expiry(expires_at: Option<DateTime<Utc>>) -> Result<(), ApiError> {
     Ok(())
 }
 
-#[derive(Serialize, ToSchema)]
+#[derive(Serialize, ToSchema, sqlx::FromRow)]
 pub struct PersonalKey {
     id: String,
     label: String,
     /// The key itself, only in the answer that creates it.
+    #[sqlx(skip)]
     value: Option<String>,
     mask_value: String,
     created_at: DateTime<Utc>,
@@ -116,41 +135,11 @@ pub struct PersonalKey {
     scoped_organizations: Option<Vec<Uuid>>,
 }
 
-#[derive(sqlx::FromRow)]
-struct KeyRow {
-    id: String,
-    label: String,
-    mask_value: String,
-    created_at: DateTime<Utc>,
-    last_used_at: Option<DateTime<Utc>>,
-    expires_at: Option<DateTime<Utc>>,
-    scopes: Vec<String>,
-    scoped_teams: Option<Vec<i64>>,
-    scoped_organizations: Option<Vec<Uuid>>,
-}
-
-impl KeyRow {
-    fn with(self, value: Option<String>) -> PersonalKey {
-        PersonalKey {
-            id: self.id,
-            label: self.label,
-            value,
-            mask_value: self.mask_value,
-            created_at: self.created_at,
-            last_used_at: self.last_used_at,
-            expires_at: self.expires_at,
-            scopes: self.scopes,
-            scoped_teams: self.scoped_teams,
-            scoped_organizations: self.scoped_organizations,
-        }
-    }
-}
-
 async fn personal_keys(
     db: impl sqlx::PgExecutor<'_>,
     user_id: i64,
     id: Option<&str>,
-) -> Result<Vec<KeyRow>, sqlx::Error> {
+) -> Result<Vec<PersonalKey>, sqlx::Error> {
     sqlx::query_as(
         "SELECT id, label, mask_value, created_at, last_used_at, expires_at, scopes,
              scoped_teams, scoped_organizations
@@ -172,10 +161,16 @@ impl Accounts {
         teams: Option<Vec<i64>>,
         organizations: Option<Vec<Uuid>>,
     ) -> Result<(Option<Vec<i64>>, Option<Vec<Uuid>>), ApiError> {
-        let teams = teams.filter(|teams| !teams.is_empty());
-        let organizations = organizations.filter(|organizations| !organizations.is_empty());
-        for id in teams.iter().flatten() {
-            if self.environment_of(caller, *id).await?.is_none() {
+        let teams = short_list("scoped_teams", teams.unwrap_or_default())?;
+        let teams = Some(teams).filter(|teams| !teams.is_empty());
+        let attr = "scoped_organizations";
+        let organizations = short_list(attr, organizations.unwrap_or_default())?;
+        let organizations = Some(organizations).filter(|all| !all.is_empty());
+        if let Some(chosen) = &teams {
+            let projects = self.visible_projects(caller, Which::default()).await?;
+            let own = projects.iter().flat_map(|project| &project.environments);
+            let own: HashSet<i64> = own.map(|team| team.id).collect();
+            if !chosen.iter().all(|id| own.contains(id)) {
                 let detail = "You must be a member of all teams that you are scoping the key to.";
                 return Err(ApiError::invalid("scoped_teams", detail));
             }
@@ -185,7 +180,7 @@ impl Accounts {
             if !chosen.iter().all(|id| own.iter().any(|own| own.id == *id)) {
                 let detail =
                     "You must be a member of all organizations that you are scoping the key to.";
-                return Err(ApiError::invalid("scoped_organizations", detail));
+                return Err(ApiError::invalid(attr, detail));
             }
         }
         Ok((teams, organizations))
@@ -202,7 +197,7 @@ pub async fn list_personal(
 ) -> Result<Json<Vec<PersonalKey>>, ApiError> {
     let caller = accounts.signed_in(&headers, false).await?;
     let keys = personal_keys(&accounts.pool, caller.user_id, None).await?;
-    Ok(Json(keys.into_iter().map(|key| key.with(None)).collect()))
+    Ok(Json(keys))
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -231,18 +226,23 @@ pub async fn create_personal(
 ) -> Result<(StatusCode, Json<PersonalKey>), ApiError> {
     let caller = accounts.signed_in(&headers, true).await?;
     let label = clean_name("label", &input.label)?;
-    check_scopes(&input.scopes, is_personal_scope)?;
+    let scopes = check_scopes(input.scopes, is_personal_scope)?;
     check_expiry(input.expires_at)?;
     let limits = accounts.check_limits(&caller, input.scoped_teams, input.scoped_organizations);
     let (teams, organizations) = limits.await?;
+    let mut db = accounts.pool.begin().await?;
+    // One at a time, or several could all be the last one that is allowed.
+    sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR UPDATE")
+        .bind(caller.user_id)
+        .execute(&mut *db)
+        .await?;
     let count = sqlx::query_scalar("SELECT count(*) FROM personal_api_keys WHERE user_id = $1");
-    let count: i64 = count.bind(caller.user_id).fetch_one(&accounts.pool).await?;
+    let count: i64 = count.bind(caller.user_id).fetch_one(&mut *db).await?;
     if count >= MAX_KEYS {
         let detail = "You have too many keys. Remove one first.";
         return Err(ApiError::Conflict(detail.into()));
     }
     let key = random_token(PERSONAL_KEY_PREFIX);
-    let mut db = accounts.pool.begin().await?;
     let id: String = sqlx::query_scalar(
         "INSERT INTO personal_api_keys (user_id, label, secure_value, mask_value, scopes,
              scoped_teams, scoped_organizations, expires_at)
@@ -252,26 +252,14 @@ pub async fn create_personal(
     .bind(label)
     .bind(key_hash(&key))
     .bind(mask(&key))
-    .bind(input.scopes)
+    .bind(scopes)
     .bind(teams)
-    .bind(&organizations)
+    .bind(organizations)
     .bind(input.expires_at)
     .fetch_one(&mut *db)
     .await?;
-    let only = organizations.as_deref();
-    record_for_user(
-        &mut db,
-        caller.user_id,
-        "PersonalAPIKey",
-        &id,
-        "created",
-        only,
-    )
-    .await?;
-    let mut keys = personal_keys(&mut *db, caller.user_id, Some(&id)).await?;
-    db.commit().await?;
-    let row = keys.pop().ok_or(ApiError::NotFound)?;
-    Ok((StatusCode::CREATED, Json(row.with(Some(key)))))
+    let key = finish(db, caller.user_id, &id, "created", Some(key)).await?;
+    Ok((StatusCode::CREATED, key))
 }
 
 /// `@current` is the key that the request is made with. Other ids need a session.
@@ -289,8 +277,7 @@ pub async fn get_personal(
         (accounts.signed_in(&headers, false).await?.user_id, id)
     };
     let mut keys = personal_keys(&accounts.pool, user_id, Some(&id)).await?;
-    let row = keys.pop().ok_or(ApiError::NotFound)?;
-    Ok(Json(row.with(None)))
+    keys.pop().map(Json).ok_or(ApiError::NotFound)
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -326,9 +313,9 @@ pub async fn update_personal(
     let user_id = caller.user_id;
     let label = input.label.map(|label| clean_name("label", &label));
     let label = label.transpose()?;
-    if let Some(scopes) = &input.scopes {
-        check_scopes(scopes, is_personal_scope)?;
-    }
+    let scopes = input.scopes;
+    let scopes = scopes.map(|scopes| check_scopes(scopes, is_personal_scope));
+    let scopes = scopes.transpose()?;
     check_expiry(input.expires_at.flatten())?;
     let sets_teams = input.scoped_teams.is_some();
     let sets_organizations = input.scoped_organizations.is_some();
@@ -346,7 +333,7 @@ pub async fn update_personal(
     .bind(&id)
     .bind(user_id)
     .bind(label)
-    .bind(input.scopes)
+    .bind(scopes)
     .bind(sets_teams)
     .bind(teams)
     .bind(sets_organizations)
@@ -368,12 +355,13 @@ async fn finish(
     action: &str,
     value: Option<String>,
 ) -> Result<Json<PersonalKey>, ApiError> {
-    let row = personal_keys(&mut *db, user_id, Some(id)).await?.pop();
-    let row = row.ok_or(ApiError::NotFound)?;
-    let only = row.scoped_organizations.as_deref();
+    let key = personal_keys(&mut *db, user_id, Some(id)).await?.pop();
+    let mut key = key.ok_or(ApiError::NotFound)?;
+    key.value = value;
+    let only = key.scoped_organizations.as_deref();
     record_for_user(&mut db, user_id, "PersonalAPIKey", id, action, only).await?;
     db.commit().await?;
-    Ok(Json(row.with(value)))
+    Ok(Json(key))
 }
 
 /// The key stops working at once. Needs a session.
@@ -438,41 +426,18 @@ pub async fn roll_personal(
     finish(db, user_id, &id, "rolled", Some(key)).await
 }
 
-#[derive(Serialize, ToSchema)]
+#[derive(Serialize, ToSchema, sqlx::FromRow)]
 pub struct SecretKey {
     id: Uuid,
     label: String,
     /// The key itself, only in the answer that creates it.
+    #[sqlx(skip)]
     value: Option<String>,
     mask_value: String,
     scopes: Vec<String>,
     created_at: DateTime<Utc>,
     /// Correct to the hour.
     last_used_at: Option<DateTime<Utc>>,
-}
-
-#[derive(sqlx::FromRow)]
-struct SecretKeyRow {
-    id: Uuid,
-    label: String,
-    mask_value: String,
-    scopes: Vec<String>,
-    created_at: DateTime<Utc>,
-    last_used_at: Option<DateTime<Utc>>,
-}
-
-impl SecretKeyRow {
-    fn with(self, value: Option<String>) -> SecretKey {
-        SecretKey {
-            id: self.id,
-            label: self.label,
-            value,
-            mask_value: self.mask_value,
-            scopes: self.scopes,
-            created_at: self.created_at,
-            last_used_at: self.last_used_at,
-        }
-    }
 }
 
 /// Secret keys of the environment that still work. Needs an admin of the project.
@@ -487,7 +452,7 @@ pub async fn list_secret(
 ) -> Result<Json<Vec<SecretKey>>, ApiError> {
     let scope = Scope::read("project");
     let access = accounts.environment_access(&headers, &id, scope, Level::Admin);
-    let rows: Vec<SecretKeyRow> = sqlx::query_as(
+    let keys = sqlx::query_as(
         "SELECT id, label, mask_value, scopes, created_at, last_used_at
          FROM team_secret_keys WHERE team_id = $1 AND revoked_at IS NULL
          ORDER BY created_at DESC, id",
@@ -495,7 +460,7 @@ pub async fn list_secret(
     .bind(access.await?.0)
     .fetch_all(&accounts.pool)
     .await?;
-    Ok(Json(rows.into_iter().map(|row| row.with(None)).collect()))
+    Ok(Json(keys))
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -527,10 +492,10 @@ pub async fn create_secret(
     let label = clean_name("label", &input.label)?;
     let default = || vec!["feature_flag:read".to_owned()];
     let scopes = input.scopes.unwrap_or_else(default);
-    check_scopes(&scopes, |scope| TEAM_KEY_SCOPES.contains(&scope))?;
+    let scopes = check_scopes(scopes, |scope| TEAM_KEY_SCOPES.contains(&scope))?;
     let key = random_token(TEAM_KEY_PREFIX);
     let mut db = accounts.pool.begin().await?;
-    let row: SecretKeyRow = sqlx::query_as(
+    let mut new: SecretKey = sqlx::query_as(
         "INSERT INTO team_secret_keys (team_id, label, secure_value, mask_value, scopes)
          VALUES ($1, $2, $3, $4, $5)
          RETURNING id, label, mask_value, scopes, created_at, last_used_at",
@@ -542,18 +507,13 @@ pub async fn create_secret(
     .bind(scopes)
     .fetch_one(&mut *db)
     .await?;
-    let entry = Entry {
-        organization: reach.organization_id,
-        team: Some(team),
-        user: reach.caller.user_id,
-        scope: "ProjectSecretAPIKey",
-        item: row.id.to_string(),
-        action: "created",
-        detail: json!({ "scopes": row.scopes }),
-    };
-    record(&mut db, entry).await?;
+    let detail = json!({ "scopes": new.scopes });
+    let kind = "ProjectSecretAPIKey";
+    let entry = reach.record(&mut db, Some(team), kind, new.id, "created", detail);
+    entry.await?;
     db.commit().await?;
-    Ok((StatusCode::CREATED, Json(row.with(Some(key)))))
+    new.value = Some(key);
+    Ok((StatusCode::CREATED, Json(new)))
 }
 
 /// The key stops working at once. Needs an admin of the project with a session.
@@ -586,16 +546,9 @@ pub async fn revoke_secret(
     if revoked.rows_affected() == 0 {
         return Err(ApiError::NotFound);
     }
-    let entry = Entry {
-        organization: reach.organization_id,
-        team: Some(team),
-        user: reach.caller.user_id,
-        scope: "ProjectSecretAPIKey",
-        item: key.to_string(),
-        action: "revoked",
-        detail: json!({}),
-    };
-    record(&mut db, entry).await?;
+    let kind = "ProjectSecretAPIKey";
+    let entry = reach.record(&mut db, Some(team), kind, key, "revoked", json!({}));
+    entry.await?;
     db.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }

@@ -39,7 +39,7 @@ mod password;
 mod projects;
 mod teams;
 
-use limits::Limits;
+use limits::{Limits, Running};
 use mail::{Mailer, SmtpMailer};
 use password::Hasher;
 
@@ -63,6 +63,7 @@ pub struct Accounts {
     secrets: Secrets,
     hasher: Hasher,
     limits: Limits,
+    logins: Running,
     directory: teams::Directory,
     /// Hashes of keys that were looked for in every old format.
     unknown_keys: Cache<String, ()>,
@@ -86,6 +87,7 @@ impl Accounts {
             failed_login_time: Duration::from_secs(1),
             hasher: Hasher::new(cpus.div_ceil(2).min(4)),
             limits: Limits::new(),
+            logins: Running::default(),
             unknown_keys: Cache::builder()
                 .max_capacity(5_000)
                 .time_to_live(access::UNKNOWN_KEY)
@@ -112,8 +114,11 @@ impl Accounts {
     }
 }
 
-/// Deletes sessions, links and invites that have ended. They do not work any more
-/// in any case.
+/// How long the activity log is kept.
+const KEEP_ACTIVITY_DAYS: i32 = 365;
+
+/// Deletes sessions, links and invites that have ended, which do not work any more in
+/// any case, and old activity.
 struct DeleteExpired;
 
 #[async_trait]
@@ -140,6 +145,10 @@ impl JobHandler for DeleteExpired {
             let done = sqlx::query(query).execute(&context.postgres).await;
             done.map_err(|error| JobError::Retry(error.to_string()))?;
         }
+        let old = "DELETE FROM activity_log WHERE created_at < now() - make_interval(days => $1)";
+        let done = sqlx::query(old).bind(KEEP_ACTIVITY_DAYS);
+        let done = done.execute(&context.postgres).await;
+        done.map_err(|error| JobError::Retry(error.to_string()))?;
         Ok(())
     }
 }

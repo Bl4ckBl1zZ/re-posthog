@@ -489,6 +489,9 @@ async fn keys_at_every_endpoint() {
                 ("PATCH", "/api/users/{user}/")
                     | ("POST", "/api/organizations/")
                     | ("DELETE", "/api/organizations/{organization}/")
+                    // The case is an invite for an owner, with a link.
+                    | ("POST", "/api/organizations/{organization}/invites/")
+                    | ("PATCH", "/api/organizations/{organization}/members/{user}/")
             );
         let needs_session =
             needs_session && !(case.method == "GET" && case.path.contains("project_secret"));

@@ -4,6 +4,7 @@
 use std::sync::Arc;
 use std::time::Duration;
 
+use app_core::activity::{Entry, record};
 use app_core::auth::{Authorizer, Level, ProjectAccess, Scope, TeamAccess};
 use app_core::error::ApiError;
 use app_core::ids::{ProjectId, TeamId, UserId};
@@ -11,9 +12,11 @@ use app_core::teams::{Team, TeamDirectory};
 use async_trait::async_trait;
 use axum::http::HeaderMap;
 use chrono::{DateTime, TimeDelta, Utc};
+use serde_json::Value;
+use sqlx::PgConnection;
 use uuid::Uuid;
 
-use super::crypto::{key_hash, sha256};
+use super::crypto::{key_hash, mask, sha256};
 use super::http::bearer;
 use super::login::{SESSION_DAYS, SESSION_IDLE_DAYS};
 use super::password::legacy_key_hash;
@@ -95,6 +98,11 @@ impl Caller {
 
     fn is_limited_to_teams(&self) -> bool {
         self.key().is_some_and(|key| key.teams.is_some())
+    }
+
+    /// A key for some environments does not get to see their organisation.
+    pub fn sees_organization(&self, organization: Uuid) -> bool {
+        self.reaches_organization(organization) && !self.is_limited_to_teams()
     }
 }
 
@@ -197,35 +205,61 @@ impl Reach {
         let teams = self.teams.iter().copied();
         teams.filter(|id| self.caller.reaches_team(*id)).collect()
     }
+
+    /// For the activity log.
+    pub async fn record(
+        &self,
+        db: &mut PgConnection,
+        team: Option<i64>,
+        scope: &str,
+        item: impl ToString,
+        action: &str,
+        detail: Value,
+    ) -> Result<(), sqlx::Error> {
+        let entry = Entry {
+            organization: self.organization_id,
+            team: team.map(TeamId),
+            user: Some(UserId(self.caller.user_id)),
+            scope,
+            item: &item.to_string(),
+            action,
+            detail,
+        };
+        record(db, entry).await
+    }
 }
 
+/// Which projects to look at.
+#[derive(Default)]
+pub struct Which {
+    pub organization: Option<Uuid>,
+    pub project: Option<i64>,
+    /// The project of this environment.
+    pub team: Option<i64>,
+}
+
+/// A project of an organisation of the user, with all that decides about access.
 #[derive(sqlx::FromRow)]
-pub struct ReachRow {
-    project_id: i64,
-    organization_id: Uuid,
-    is_private: bool,
-    enforce_2fa: bool,
-    level: i16,
+pub struct ProjectRow {
+    pub id: i64,
+    pub organization_id: Uuid,
+    pub name: String,
+    pub is_private: bool,
+    pub created_at: DateTime<Utc>,
+    pub enforce_2fa: bool,
+    member_level: i16,
     /// Null if the user is not in the list of project members.
     project_admin: Option<bool>,
     teams: Vec<i64>,
 }
 
-macro_rules! reach_by {
-    ($condition:literal) => {
-        concat!(
-            "SELECT p.id AS project_id, p.organization_id, p.is_private, o.enforce_2fa, m.level,
-                pm.is_admin AS project_admin,
-                ARRAY(SELECT id FROM teams WHERE project_id = p.id) AS teams
-             FROM projects p
-             JOIN organizations o ON o.id = p.organization_id
-             JOIN organization_members m
-                 ON m.organization_id = p.organization_id AND m.user_id = $1
-             LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = m.user_id
-             WHERE ",
-            $condition
-        )
-    };
+impl ProjectRow {
+    /// `None`: the caller cannot see the project.
+    pub fn level_of(&self, caller: &Caller) -> Option<Level> {
+        let member = level(self.member_level);
+        project_level(member, self.is_private, self.project_admin)
+            .filter(|_| caller.reaches_organization(self.organization_id))
+    }
 }
 
 /// `None`: the user cannot see the project.
@@ -249,6 +283,34 @@ fn teams_outside(caller: &Caller, teams: &[i64]) -> bool {
 }
 
 impl Accounts {
+    /// Of the organisations of the caller, also those that `level_of` hides.
+    pub async fn project_rows(
+        &self,
+        caller: &Caller,
+        which: Which,
+    ) -> Result<Vec<ProjectRow>, sqlx::Error> {
+        sqlx::query_as(
+            "SELECT p.id, p.organization_id, p.name, p.is_private, p.created_at, o.enforce_2fa,
+                 m.level AS member_level, pm.is_admin AS project_admin,
+                 ARRAY(SELECT id FROM teams WHERE project_id = p.id) AS teams
+             FROM projects p
+             JOIN organizations o ON o.id = p.organization_id
+             JOIN organization_members m
+                 ON m.organization_id = p.organization_id AND m.user_id = $1
+             LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = m.user_id
+             WHERE ($2::uuid IS NULL OR p.organization_id = $2)
+                 AND ($3::bigint IS NULL OR p.id = $3)
+                 AND ($4::bigint IS NULL OR p.id = (SELECT project_id FROM teams WHERE id = $4))
+             ORDER BY p.name, p.id",
+        )
+        .bind(caller.user_id)
+        .bind(which.organization)
+        .bind(which.project)
+        .bind(which.team)
+        .fetch_all(&self.pool)
+        .await
+    }
+
     async fn session(&self, headers: &HeaderMap, write: bool) -> Result<Caller, ApiError> {
         let token = self
             .session_token(headers)
@@ -306,10 +368,12 @@ impl Accounts {
         if !is_key || self.unknown_keys.contains_key(hash) {
             return Ok(None);
         }
+        // Only if it can be one of them, or made-up keys would use up the slow checks.
         let any: bool = sqlx::query_scalar(
             "SELECT EXISTS (SELECT 1 FROM personal_api_keys
-                WHERE secure_value LIKE 'pbkdf2\\_sha256$%')",
+                WHERE secure_value LIKE 'pbkdf2\\_sha256$%' AND mask_value IN ($1, ''))",
         )
+        .bind(mask(key))
         .fetch_one(&self.pool)
         .await?;
         if !any {
@@ -467,7 +531,7 @@ impl Accounts {
         .fetch_optional(&self.pool)
         .await?;
         let (number, enforce_2fa) = row.ok_or(ApiError::NotFound)?;
-        if !caller.reaches_organization(id) || caller.is_limited_to_teams() {
+        if !caller.sees_organization(id) {
             return Err(ApiError::NotFound);
         }
         caller.allows(scope)?;
@@ -492,18 +556,17 @@ impl Accounts {
         Ok(id.await?)
     }
 
-    fn check_reach(
+    async fn reach(
         &self,
         caller: Caller,
-        row: Option<ReachRow>,
-        team: Option<i64>,
+        which: Which,
         scope: Scope,
         min: Level,
     ) -> Result<Reach, ApiError> {
+        let team = which.team;
+        let row = self.project_rows(&caller, which).await?.pop();
         let row = row.ok_or(ApiError::NotFound)?;
-        let organization_level = level(row.level);
-        let level = project_level(organization_level, row.is_private, row.project_admin);
-        let level = level.ok_or(ApiError::NotFound)?;
+        let level_here = row.level_of(&caller).ok_or(ApiError::NotFound)?;
         let reaches = match team {
             Some(team) => caller.reaches_team(team),
             // What a project holds is shared by its environments. A key for some
@@ -515,19 +578,19 @@ impl Accounts {
                     && !(scope.write && teams_outside(&caller, &row.teams))
             }
         };
-        if !reaches || !caller.reaches_organization(row.organization_id) {
+        if !reaches {
             return Err(ApiError::NotFound);
         }
         caller.allows(scope)?;
-        if (row.enforce_2fa && !caller.has_2fa) || level < min {
+        if (row.enforce_2fa && !caller.has_2fa) || level_here < min {
             return Err(ApiError::Forbidden);
         }
         Ok(Reach {
             caller,
-            project_id: row.project_id,
+            project_id: row.id,
             organization_id: row.organization_id,
-            level,
-            organization_level,
+            level: level_here,
+            organization_level: level(row.member_level),
             teams: row.teams,
         })
     }
@@ -539,12 +602,11 @@ impl Accounts {
         scope: Scope,
         min: Level,
     ) -> Result<Reach, ApiError> {
-        let row = sqlx::query_as(reach_by!("p.id = $2"))
-            .bind(caller.user_id)
-            .bind(project)
-            .fetch_optional(&self.pool)
-            .await?;
-        self.check_reach(caller, row, None, scope, min)
+        let which = Which {
+            project: Some(project),
+            ..Which::default()
+        };
+        self.reach(caller, which, scope, min).await
     }
 
     async fn team_as(
@@ -554,14 +616,11 @@ impl Accounts {
         scope: Scope,
         min: Level,
     ) -> Result<Reach, ApiError> {
-        let row = sqlx::query_as(reach_by!(
-            "p.id = (SELECT project_id FROM teams WHERE id = $2)"
-        ))
-        .bind(caller.user_id)
-        .bind(team)
-        .fetch_optional(&self.pool)
-        .await?;
-        self.check_reach(caller, row, Some(team), scope, min)
+        let which = Which {
+            team: Some(team),
+            ..Which::default()
+        };
+        self.reach(caller, which, scope, min).await
     }
 
     /// `id` is a number or `@current`.
@@ -669,6 +728,21 @@ impl Authorizer for Accounts {
             user_id: UserId(reach.caller.user_id),
             level: reach.level,
         })
+    }
+
+    async fn instance_admin(&self, headers: &HeaderMap, write: bool) -> Result<UserId, ApiError> {
+        let Principal::User(caller) = self.principal(headers, write).await? else {
+            return Err(ApiError::Forbidden);
+        };
+        // The scope must be the whole of it: `*`, without any limit.
+        let is_full = caller.key().is_none_or(|key| {
+            let unlimited = key.teams.is_none() && key.organizations.is_none();
+            unlimited && key.scopes.iter().any(|scope| scope == "*")
+        });
+        if !caller.is_instance_admin || !is_full {
+            return Err(ApiError::Forbidden);
+        }
+        Ok(UserId(caller.user_id))
     }
 
     async fn sdk(

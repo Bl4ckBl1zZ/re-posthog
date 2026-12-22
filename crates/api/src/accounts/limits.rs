@@ -1,8 +1,10 @@
 //! Rate limits in memory. They start again when the server restarts.
 
+use std::collections::HashSet;
 use std::hash::{BuildHasher as _, Hash, RandomState};
 use std::net::{IpAddr, Ipv6Addr};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use app_core::error::ApiError;
@@ -65,13 +67,64 @@ impl Limiter {
     }
 }
 
+/// A limit for each client address. An IPv6 customer has at least a /64 and can have
+/// a /48, so there is a second, higher limit for the whole /48.
+pub struct AddressLimiter {
+    narrow: Limiter,
+    wide: Limiter,
+}
+
+impl AddressLimiter {
+    fn new(burst: u32, interval: Duration) -> Self {
+        Self {
+            narrow: Limiter::new(burst, interval),
+            wide: Limiter::new(burst * 10, interval / 10),
+        }
+    }
+
+    pub fn check(&self, address: IpAddr) -> Result<(), ApiError> {
+        self.narrow.check(network(address, 4))?;
+        if address.is_ipv6() {
+            self.wide.check(network(address, 3))?;
+        }
+        Ok(())
+    }
+
+    /// Takes back one attempt, because it succeeded.
+    pub fn refund(&self, address: IpAddr) {
+        self.narrow.refund(network(address, 4));
+        if address.is_ipv6() {
+            self.wide.refund(network(address, 3));
+        }
+    }
+}
+
+/// Limits for an account that anyone can name. From one address few attempts are
+/// allowed. From all together many more, so that others cannot lock the user out.
+pub struct AccountLimiter {
+    from_address: Limiter,
+    from_all: Limiter,
+}
+
+impl AccountLimiter {
+    /// `account` must be the same for all spellings that Postgres takes as equal.
+    pub fn check(&self, account: &str, address: IpAddr) -> Result<(), ApiError> {
+        self.from_address.check((account, network(address, 4)))?;
+        self.from_all.check(account)
+    }
+
+    pub fn refund(&self, account: &str, address: IpAddr) {
+        self.from_address.refund((account, network(address, 4)));
+        self.from_all.refund(account);
+    }
+}
+
 pub struct Limits {
-    /// Password checks of one account, from anywhere.
-    pub login_account: Limiter,
-    /// Password checks, set-up and invites from one address.
-    pub login_address: Limiter,
-    pub reset_account: Limiter,
-    pub reset_address: Limiter,
+    pub login_account: AccountLimiter,
+    /// Logins, set-up and invites.
+    pub login_address: AddressLimiter,
+    pub reset_account: AccountLimiter,
+    pub reset_address: AddressLimiter,
     /// Second factors of one user. Only counts who knows the password.
     pub code: Limiter,
     /// Password checks of someone who is signed in.
@@ -86,10 +139,16 @@ impl Limits {
     pub fn new() -> Self {
         let seconds = Duration::from_secs;
         Self {
-            login_account: Limiter::new(20, seconds(30)),
-            login_address: Limiter::new(50, seconds(5)),
-            reset_account: Limiter::new(3, seconds(600)),
-            reset_address: Limiter::new(20, seconds(60)),
+            login_account: AccountLimiter {
+                from_address: Limiter::new(20, seconds(30)),
+                from_all: Limiter::new(100, seconds(5)),
+            },
+            login_address: AddressLimiter::new(50, seconds(5)),
+            reset_account: AccountLimiter {
+                from_address: Limiter::new(3, seconds(600)),
+                from_all: Limiter::new(10, seconds(300)),
+            },
+            reset_address: AddressLimiter::new(20, seconds(60)),
             code: Limiter::new(10, seconds(300)),
             confirm: Limiter::new(10, seconds(60)),
             mail: Limiter::new(50, seconds(60)),
@@ -98,14 +157,48 @@ impl Limits {
     }
 }
 
-/// An IPv6 customer usually has a whole /64.
-pub fn network(address: IpAddr) -> IpAddr {
-    match address.to_canonical() {
+/// The first `groups` of an IPv6 address, 16 bits each. Others as they are.
+fn network(address: IpAddr, groups: usize) -> IpAddr {
+    match address {
         IpAddr::V6(address) => {
-            let [a, b, c, d, ..] = address.segments();
-            IpAddr::V6(Ipv6Addr::new(a, b, c, d, 0, 0, 0, 0))
+            let mut segments = address.segments();
+            segments[groups..].fill(0);
+            IpAddr::V6(Ipv6Addr::from(segments))
         }
         address => address,
+    }
+}
+
+/// Accounts whose password is being checked. Checks that wait for each other would
+/// show how long one takes, and so whether the account exists.
+#[derive(Default)]
+pub struct Running(Mutex<HashSet<String>>);
+
+pub struct Turn<'a> {
+    running: &'a Running,
+    account: String,
+}
+
+impl Running {
+    /// Fails while another check of this account has not been answered.
+    pub fn start(&self, account: &str) -> Result<Turn<'_>, ApiError> {
+        let account = account.to_owned();
+        let mut running = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+        if !running.insert(account.clone()) {
+            return Err(ApiError::TooManyRequests);
+        }
+        Ok(Turn {
+            running: self,
+            account,
+        })
+    }
+}
+
+impl Drop for Turn<'_> {
+    fn drop(&mut self) {
+        let running = &self.running.0;
+        let mut running = running.lock().unwrap_or_else(PoisonError::into_inner);
+        running.remove(&self.account);
     }
 }
 
@@ -138,9 +231,16 @@ mod tests {
     }
 
     #[test]
-    fn addresses_are_grouped_by_customer() {
-        let network = |text: &str| network(text.parse().unwrap()).to_string();
-        assert_eq!(network("2001:db8:1:2:3:4:5:6"), "2001:db8:1:2::");
-        assert_eq!(network("::ffff:192.0.2.1"), "192.0.2.1");
+    fn a_customer_cannot_use_many_networks() {
+        let limiter = AddressLimiter::new(2, Duration::from_secs(1000));
+        let mut allowed = 0;
+        // 100 networks of one /48, with 100 addresses each.
+        for number in 0..10_000u16 {
+            let address = Ipv6Addr::new(0x2001, 0xdb8, 1, number % 100, 0, 0, 0, number);
+            allowed += u32::from(limiter.check(address.into()).is_ok());
+        }
+        assert_eq!(allowed, 20);
+        assert!(limiter.check("2001:db8:2::1".parse().unwrap()).is_ok());
+        assert!(limiter.check("192.0.2.1".parse().unwrap()).is_ok());
     }
 }

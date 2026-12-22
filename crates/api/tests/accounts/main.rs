@@ -7,5 +7,6 @@ mod endpoints;
 mod keys;
 mod login;
 mod organizations;
+mod review;
 mod support;
 mod teams;

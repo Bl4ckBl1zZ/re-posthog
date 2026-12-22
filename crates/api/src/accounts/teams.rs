@@ -8,12 +8,14 @@ use app_core::ids::{ProjectId, TeamId};
 use app_core::teams::{Team, TeamDirectory};
 use async_trait::async_trait;
 use moka::future::Cache;
-use serde_json::Value;
-use sqlx::PgPool;
-use uuid::Uuid;
+use serde_json::json;
+use sqlx::postgres::PgRow;
+use sqlx::{PgPool, Row as _};
 
 /// How long a change made by another process can stay unseen.
 const FRESH: Duration = Duration::from_secs(5);
+/// Shorter, because ingestion drops the events of a token that is not known.
+const UNKNOWN: Duration = Duration::from_secs(1);
 /// Longer than any token of ours or PostHog's.
 const MAX_TOKEN: usize = 200;
 
@@ -23,58 +25,51 @@ macro_rules! team_by {
             "SELECT t.id, t.project_id, p.organization_id, t.api_token, t.timezone,
                 t.week_starts_monday, t.anonymize_ips, t.person_properties_current,
                 t.person_processing_opt_out, t.cookieless_enabled,
-                extract(epoch FROM t.drop_events_older_than)::bigint AS drop_seconds,
+                CASE WHEN isfinite(t.drop_events_older_than)
+                    THEN extract(epoch FROM t.drop_events_older_than)::bigint END AS drop_seconds,
                 t.replay_enabled, t.replay_retention_days, t.test_account_filters,
-                t.path_cleaning_filters, t.app_urls, t.settings
+                t.path_cleaning_filters, array_remove(t.app_urls, NULL) AS app_urls, t.settings
              FROM teams t JOIN projects p ON p.id = t.project_id WHERE ",
             $condition
         )
     };
 }
 
-#[derive(sqlx::FromRow)]
-struct Row {
-    id: i64,
-    project_id: i64,
-    organization_id: Uuid,
-    api_token: String,
-    timezone: String,
-    week_starts_monday: bool,
-    anonymize_ips: bool,
-    person_properties_current: bool,
-    person_processing_opt_out: bool,
-    cookieless_enabled: bool,
-    drop_seconds: Option<i64>,
-    replay_enabled: bool,
-    replay_retention_days: i32,
-    test_account_filters: Value,
-    path_cleaning_filters: Value,
-    app_urls: Vec<String>,
-    settings: Value,
+/// Reads a setting. One that cannot be read, such as a number in JSON that is too
+/// large, gets its default: it must not keep the team's events from coming in.
+fn setting<'r, T>(row: &'r PgRow, id: i64, name: &str, default: T) -> T
+where
+    T: sqlx::Decode<'r, sqlx::Postgres> + sqlx::Type<sqlx::Postgres>,
+{
+    row.try_get(name).unwrap_or_else(|error| {
+        tracing::error!(team = id, %error, "cannot read a setting of a team");
+        default
+    })
 }
 
-impl From<Row> for Team {
-    fn from(row: Row) -> Self {
-        Self {
-            id: TeamId(row.id),
-            project_id: ProjectId(row.project_id),
-            organization_id: row.organization_id,
-            api_token: row.api_token,
-            timezone: row.timezone,
-            week_starts_monday: row.week_starts_monday,
-            anonymize_ips: row.anonymize_ips,
-            person_properties_current: row.person_properties_current,
-            person_processing_opt_out: row.person_processing_opt_out,
-            cookieless_enabled: row.cookieless_enabled,
-            drop_events_older_than_seconds: row.drop_seconds,
-            replay_enabled: row.replay_enabled,
-            replay_retention_days: row.replay_retention_days.unsigned_abs(),
-            test_account_filters: row.test_account_filters,
-            path_cleaning_filters: row.path_cleaning_filters,
-            app_urls: row.app_urls,
-            settings: row.settings,
-        }
-    }
+fn team(row: &PgRow) -> Result<Team, sqlx::Error> {
+    let id = row.try_get("id")?;
+    let flag = |name, default| setting(row, id, name, default);
+    Ok(Team {
+        id: TeamId(id),
+        project_id: ProjectId(row.try_get("project_id")?),
+        organization_id: row.try_get("organization_id")?,
+        api_token: row.try_get("api_token")?,
+        timezone: setting(row, id, "timezone", "UTC".into()),
+        week_starts_monday: flag("week_starts_monday", false),
+        // The careful choice, should it ever be unreadable.
+        anonymize_ips: flag("anonymize_ips", true),
+        person_properties_current: flag("person_properties_current", true),
+        person_processing_opt_out: flag("person_processing_opt_out", false),
+        cookieless_enabled: flag("cookieless_enabled", false),
+        drop_events_older_than_seconds: setting(row, id, "drop_seconds", None),
+        replay_enabled: flag("replay_enabled", false),
+        replay_retention_days: setting::<i32>(row, id, "replay_retention_days", 30).unsigned_abs(),
+        test_account_filters: setting(row, id, "test_account_filters", json!([])),
+        path_cleaning_filters: setting(row, id, "path_cleaning_filters", json!([])),
+        app_urls: setting(row, id, "app_urls", vec![]),
+        settings: setting(row, id, "settings", json!({})),
+    })
 }
 
 /// Unknown keys are kept apart, so that made-up tokens cannot push out real ones.
@@ -130,7 +125,7 @@ impl<K: std::hash::Hash + Eq + Send + Sync + Clone + Weight + 'static> Lookup<K>
             unknown: Cache::builder()
                 .weigher(move |key: &K, ()| size(128 + key.weight()))
                 .max_capacity(bytes / 4)
-                .time_to_live(FRESH)
+                .time_to_live(UNKNOWN)
                 .build(),
         }
     }
@@ -139,14 +134,17 @@ impl<K: std::hash::Hash + Eq + Send + Sync + Clone + Weight + 'static> Lookup<K>
     async fn get(
         &self,
         key: K,
-        load: impl Future<Output = Result<Option<Row>, sqlx::Error>>,
+        load: impl Future<Output = Result<Option<PgRow>, sqlx::Error>>,
     ) -> Result<Option<Arc<Team>>, ApiError> {
         if self.unknown.contains_key(&key) {
             return Ok(None);
         }
         let load = async {
-            match load.await {
-                Ok(Some(row)) => Ok(Arc::new(row.into())),
+            let team = load
+                .await
+                .and_then(|row| row.as_ref().map(team).transpose());
+            match team {
+                Ok(Some(team)) => Ok(Arc::new(team)),
                 Ok(None) => Err(Missing::Unknown),
                 Err(error) => {
                     tracing::warn!(%error, "cannot look up a team");
@@ -205,13 +203,13 @@ impl TeamDirectory for Directory {
         if token.is_empty() || token.len() > MAX_TOKEN || token.contains('\0') {
             return Ok(None);
         }
-        let query = sqlx::query_as(team_by!("t.api_token = $1")).bind(token);
+        let query = sqlx::query(team_by!("t.api_token = $1")).bind(token);
         let load = query.fetch_optional(&self.pool);
         self.by_token.get(token.to_owned(), load).await
     }
 
     async fn by_id(&self, id: TeamId) -> Result<Option<Arc<Team>>, ApiError> {
-        let query = sqlx::query_as(team_by!("t.id = $1")).bind(id.0);
+        let query = sqlx::query(team_by!("t.id = $1")).bind(id.0);
         self.by_id.get(id.0, query.fetch_optional(&self.pool)).await
     }
 }

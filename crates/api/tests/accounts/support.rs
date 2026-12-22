@@ -1,14 +1,15 @@
 //! A server on the lane's Postgres, and people who use it. Every test makes its own
 //! organisations, so tests can run at the same time.
 
-use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use app_api::accounts::Accounts;
-use app_api::accounts::mail::{LogMailer, Mail};
+use app_api::accounts::mail::{Mail, MailError, Mailer};
 use app_core::context::Context;
 use axum::body::Body;
+use axum::extract::ConnectInfo;
 use axum::http::{HeaderMap, Request, StatusCode, header};
 use axum::{Extension, Router};
 use base64::Engine as _;
@@ -27,6 +28,18 @@ pub fn fast_hash() -> String {
     use base64::engine::general_purpose::STANDARD;
     let hash = pbkdf2::pbkdf2_hmac_array::<Sha256, 32>(PASSWORD.as_bytes(), b"salt", 10);
     format!("pbkdf2_sha256$10$salt${}", STANDARD.encode(hash))
+}
+
+/// Keeps mails in memory.
+#[derive(Default)]
+pub struct LogMailer(pub Mutex<Vec<Mail>>);
+
+#[async_trait::async_trait]
+impl Mailer for LogMailer {
+    async fn send(&self, mail: Mail) -> Result<(), MailError> {
+        self.0.lock().unwrap().push(mail);
+        Ok(())
+    }
 }
 
 pub struct Server {
@@ -104,14 +117,18 @@ impl Server {
         Self::with(context, mail).await
     }
 
-    pub async fn with(mut context: Context, mail: bool) -> Self {
+    pub async fn with(context: Context, mail: bool) -> Self {
+        Self::build(context, mail, Duration::ZERO).await
+    }
+
+    pub async fn build(mut context: Context, mail: bool, failed_login_time: Duration) -> Self {
         app_core::schema::migrate_postgres(&context.postgres)
             .await
             .unwrap();
         let pool = context.postgres.clone();
         let mails = Arc::new(LogMailer::default());
         let accounts = Accounts::new(pool.clone(), &context.config, context.secrets.clone());
-        let mut accounts = accounts.unwrap().with_failed_login_time(Duration::ZERO);
+        let mut accounts = accounts.unwrap().with_failed_login_time(failed_login_time);
         if mail {
             accounts = accounts.with_mailer(mails.clone());
         }
@@ -171,6 +188,22 @@ impl Server {
         body: Value,
     ) -> impl Future<Output = Reply> + use<'a> {
         self.call(who, "POST", path, body)
+    }
+
+    /// A POST without credentials from this address.
+    pub fn call_from<'a>(
+        &'a self,
+        address: &str,
+        path: &str,
+        body: Value,
+    ) -> impl Future<Output = Reply> + use<'a> {
+        let address: std::net::IpAddr = address.parse().unwrap();
+        let peer = ConnectInfo(std::net::SocketAddr::new(address, 1234));
+        let request = Request::post(path)
+            .header(header::CONTENT_TYPE, "application/json")
+            .extension(peer)
+            .body(Body::from(body.to_string()));
+        self.send(request.unwrap())
     }
 
     pub async fn person(&self) -> Person {
@@ -297,6 +330,18 @@ impl Server {
         As::Key(key)
     }
 
+    /// An old key with an empty mask allows slow checks for every key. Tests that have
+    /// one, or need that there is none, hold this.
+    pub async fn empty_masks(&self) -> sqlx::Transaction<'static, sqlx::Postgres> {
+        let mut db = self.pool.begin().await.unwrap();
+        sqlx::query("SELECT pg_advisory_xact_lock(1835102059)")
+            .execute(&mut *db)
+            .await
+            .unwrap();
+        db
+    }
+
+    /// The mask fits no key.
     pub async fn stored_key(
         &self,
         user: i64,
@@ -308,8 +353,9 @@ impl Server {
         let scopes: Vec<_> = scopes.iter().map(|scope| (*scope).to_owned()).collect();
         sqlx::query(
             "INSERT INTO personal_api_keys
-                 (user_id, label, secure_value, scopes, scoped_teams, scoped_organizations)
-             VALUES ($1, 'test', $2, $3, $4, $5)",
+                 (user_id, label, secure_value, mask_value, scopes, scoped_teams,
+                  scoped_organizations)
+             VALUES ($1, 'test', $2, 'phx_...!!!!', $3, $4, $5)",
         )
         .bind(user)
         .bind(stored)
@@ -319,6 +365,15 @@ impl Server {
         .execute(&self.pool)
         .await
         .unwrap();
+    }
+
+    pub async fn set_mask(&self, user: i64, mask: &str) {
+        sqlx::query("UPDATE personal_api_keys SET mask_value = $2 WHERE user_id = $1")
+            .bind(user)
+            .bind(mask)
+            .execute(&self.pool)
+            .await
+            .unwrap();
     }
 
     pub async fn team_key(&self, team: i64, scopes: &[&str]) -> As {

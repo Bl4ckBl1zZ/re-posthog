@@ -17,6 +17,9 @@ async fn migrated_keys_work_and_get_the_new_hash() {
     let organization = server.organization().await;
     let member = server.member(organization, 1).await;
     let (_, teams) = server.project(organization, false, 1).await;
+    let _only = server.empty_masks().await;
+    // PostHog has not always stored a mask.
+    let mut has_mask = false;
     for vector in vectors()["api_keys"].as_array().unwrap() {
         let part = |name: &str| vector[name].as_str().unwrap().to_owned();
         let (key, stored) = (part("prefix") + &part("body"), part("stored"));
@@ -48,6 +51,10 @@ async fn migrated_keys_work_and_get_the_new_hash() {
         server
             .stored_key(member.id, &stored, &["*"], None, None)
             .await;
+        let mask = format!("{}...{}", &key[..4], &key[key.len() - 4..]);
+        let mask = if has_mask { mask } else { String::new() };
+        server.set_mask(member.id, &mask).await;
+        has_mask = !has_mask;
         // The first requests come at the same time, before the hash is replaced.
         let tries = (0..3).map(|_| server.get(&who, "/api/users/@me/"));
         for reply in futures::future::join_all(tries).await {
@@ -190,7 +197,7 @@ async fn secret_keys_of_an_environment() {
 async fn made_up_keys_cost_little() {
     let server = Server::new(false).await;
     let person = server.person().await;
-    // An old key exists, so unknown keys are tried in the old formats, up to a limit.
+    // An old key with this mask exists, so the key is tried in the old formats.
     let old = format!("pbkdf2_sha256$260000$posthog_personal_api_key${}", random());
     server.stored_key(person.id, &old, &["*"], None, None).await;
     for wrong in ["phx_short", "x", &"y".repeat(5000)] {
@@ -199,7 +206,10 @@ async fn made_up_keys_cost_little() {
             .await
             .expect(401);
     }
-    let one = As::Key(format!("phx_{}", random()));
+    let one = format!("phx_{}", random());
+    let mask = format!("phx_...{}", &one[one.len() - 4..]);
+    server.set_mask(person.id, &mask).await;
+    let one = As::Key(one);
     server.get(&one, "/api/users/@me/").await.expect(401);
     // The second time it is known not to exist.
     let start = std::time::Instant::now();

@@ -1,6 +1,5 @@
 //! E-mail. Without a mail server the API returns links to an admin instead.
 
-use std::sync::Mutex;
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -21,20 +20,6 @@ pub struct MailError(String);
 #[async_trait]
 pub trait Mailer: Send + Sync {
     async fn send(&self, mail: Mail) -> Result<(), MailError>;
-}
-
-/// Keeps mails in memory and logs only that there was one. For tests.
-#[derive(Default)]
-pub struct LogMailer(pub Mutex<Vec<Mail>>);
-
-#[async_trait]
-impl Mailer for LogMailer {
-    async fn send(&self, mail: Mail) -> Result<(), MailError> {
-        tracing::info!("mail not sent: there is no mail server");
-        let mut mails = self.0.lock().map_err(|e| MailError(e.to_string()))?;
-        mails.push(mail);
-        Ok(())
-    }
 }
 
 pub struct SmtpMailer {

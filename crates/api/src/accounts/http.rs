@@ -1,6 +1,6 @@
 //! Parts that the handlers share: input, cookies, origin check, lists.
 
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
 
 use app_core::error::{ApiError, ErrorBody};
@@ -14,7 +14,7 @@ use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
-use super::{Accounts, limits};
+use super::Accounts;
 
 /// The accounts service, which `main` adds to the router as an extension.
 pub struct Service(pub Arc<Accounts>);
@@ -29,35 +29,37 @@ impl<S: Sync> FromRequestParts<S> for Service {
     }
 }
 
-/// Address of the client, if it is known.
-pub struct Client(pub Option<IpAddr>);
+/// Address of the client. If it is not known, all such clients count as one: a
+/// limit that is too strict is better than none.
+pub struct Client(pub IpAddr);
 
 impl<S: Sync> FromRequestParts<S> for Client {
     type Rejection = ApiError;
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, ApiError> {
         let Service(accounts) = Service::from_request_parts(parts, state).await?;
-        let address = if accounts.trusted_proxies > 0 {
-            forwarded_for(&parts.headers, accounts.trusted_proxies)
-        } else {
-            let peer = parts.extensions.get::<ConnectInfo<SocketAddr>>();
-            peer.map(|peer| peer.0.ip())
-        };
-        Ok(Self(address.map(limits::network)))
+        let forwarded = forwarded_for(&parts.headers, accounts.trusted_proxies);
+        let peer = parts.extensions.get::<ConnectInfo<SocketAddr>>();
+        let address = forwarded.or_else(|| peer.map(|peer| peer.0.ip()));
+        if address.is_none() {
+            tracing::warn!("the address of a client is not known; limits count for all together");
+        }
+        let address = address.unwrap_or(Ipv4Addr::UNSPECIFIED.into());
+        Ok(Self(address.to_canonical()))
     }
 }
 
 /// Each trusted proxy adds one address at the end. What is in front of those
 /// comes from the client and can be made up.
-fn forwarded_for(headers: &HeaderMap, hops: usize) -> Option<IpAddr> {
+fn forwarded_for(headers: &HeaderMap, proxies: usize) -> Option<IpAddr> {
     let values = headers.get_all("x-forwarded-for").iter();
     let text: Vec<_> = values.filter_map(|value| value.to_str().ok()).collect();
-    text.join(",")
-        .rsplit(',')
-        .nth(hops - 1)?
-        .trim()
-        .parse()
-        .ok()
+    let text = text.join(",");
+    let address = text.rsplit(',').nth(proxies.checked_sub(1)?)?.trim();
+    // Some proxies add the port, and brackets around IPv6.
+    let with_port = || address.parse().map(|address: SocketAddr| address.ip());
+    let bare = address.trim_start_matches('[').trim_end_matches(']');
+    bare.parse().or_else(|_| with_port()).ok()
 }
 
 /// A JSON body. Other content types are refused, since a page of another site
@@ -276,6 +278,22 @@ mod tests {
         assert_eq!(address(1).unwrap(), "3.3.3.3");
         assert_eq!(address(2).unwrap(), "2.2.2.2");
         assert_eq!(address(4), None);
+        assert_eq!(address(0), None);
+        for (text, expected) in [
+            ("192.0.2.1:443", Some("192.0.2.1")),
+            ("[2001:db8::1]:443", Some("2001:db8::1")),
+            ("[2001:db8::1]", Some("2001:db8::1")),
+            ("2001:db8::1", Some("2001:db8::1")),
+            ("unknown", None),
+            ("", None),
+        ] {
+            let headers = HeaderMap::from_iter([(
+                header::HeaderName::from_static("x-forwarded-for"),
+                text.parse().unwrap(),
+            )]);
+            let address = forwarded_for(&headers, 1).map(|a| a.to_string());
+            assert_eq!(address.as_deref(), expected, "{text}");
+        }
     }
 
     #[test]

@@ -16,11 +16,12 @@ use tokio::time::Instant;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use super::activity::{Entry, record, record_for_user};
+use super::access::{Caller, Credential};
+use super::activity::{record_for_user, record_in_organization};
 use super::crypto::{random_token, sha256, totp_step};
 use super::http::{self, Body, Client, Ids, SUCCESS, Service, Success};
 use super::mail::{Mail, is_address};
-use super::organizations::insert_organization;
+use super::organizations::{insert_organization, may_reset};
 use super::projects::insert_project;
 use super::{Accounts, password};
 
@@ -147,45 +148,88 @@ impl Accounts {
         Ok(())
     }
 
+    /// The address as Postgres compares it. Other rules, such as those of Rust, would
+    /// give some spellings of one account limits of their own.
+    async fn account_of(&self, email: &str) -> Result<String, sqlx::Error> {
+        // Postgres cannot store NUL, so there is no such account.
+        let email = email.replace('\0', "\u{fffd}");
+        let account = sqlx::query_scalar("SELECT lower($1)").bind(email);
+        account.fetch_one(&self.pool).await
+    }
+
     /// Does the same work whether or not the user exists.
     async fn check_login(
         &self,
-        email: &str,
+        account: &str,
         password: String,
     ) -> Result<Option<(LoginRow, Seen)>, ApiError> {
-        // Twice if another login replaced an old hash at the same time.
-        for _ in 0..2 {
-            let row = self.login_row(email).await?;
-            let stored = row.as_ref().and_then(|row| row.password_hash.clone());
-            let verified = self.hasher.verify(password.clone(), stored.clone());
-            let verified = verified.await?;
-            let Some(row) = row.filter(|_| verified.matches) else {
-                return Ok(None);
-            };
-            let Some(new) = verified.replacement else {
-                return Ok(Some((row, stored)));
-            };
-            let replaced = sqlx::query(
-                "UPDATE users SET password_hash = $1 WHERE id = $2 AND password_hash = $3",
-            );
-            let replaced = replaced.bind(&new).bind(row.id).bind(&stored);
-            if replaced.execute(&self.pool).await?.rows_affected() == 1 {
-                return Ok(Some((row, Some(new))));
-            }
-        }
-        Ok(None)
-    }
-
-    async fn login_row(&self, email: &str) -> Result<Option<LoginRow>, ApiError> {
-        if email.contains('\0') {
-            return Ok(None);
-        }
-        let row = sqlx::query_as(
+        let row: Option<LoginRow> = sqlx::query_as(
             "SELECT id, password_hash, EXISTS (SELECT 1 FROM totp_devices
                  WHERE user_id = users.id AND confirmed_at IS NOT NULL) AS has_2fa
-             FROM users WHERE lower(email) = lower($1) AND is_active",
-        );
-        Ok(row.bind(email).fetch_optional(&self.pool).await?)
+             FROM users WHERE lower(email) = $1 AND is_active",
+        )
+        .bind(account)
+        .fetch_optional(&self.pool)
+        .await?;
+        let stored = row.as_ref().and_then(|row| row.password_hash.clone());
+        let verified = self.hasher.verify(password, stored.clone()).await?;
+        let Some(row) = row.filter(|_| verified.matches) else {
+            return Ok(None);
+        };
+        let Some(new) = verified.replacement else {
+            return Ok(Some((row, stored)));
+        };
+        let replaced =
+            sqlx::query("UPDATE users SET password_hash = $1 WHERE id = $2 AND password_hash = $3");
+        let replaced = replaced.bind(&new).bind(row.id).bind(&stored);
+        let replaced = replaced.execute(&self.pool).await?.rows_affected() == 1;
+        // If not, the password was changed in the meantime.
+        Ok(replaced.then_some((row, Some(new))))
+    }
+
+    /// Whether someone who is signed in may accept an invite for `email`. Holds the
+    /// user until the end of the transaction. A new password ends the sessions, so the
+    /// session is checked again: whoever lost the account must not join with it.
+    async fn may_join(
+        &self,
+        db: &mut PgConnection,
+        caller: Caller,
+        email: &str,
+    ) -> Result<i64, ApiError> {
+        let refuse = |code, detail: &str| ApiError::Invalid {
+            code,
+            detail: detail.into(),
+            attr: None,
+        };
+        let Credential::Session(session) = caller.credential else {
+            return Err(ApiError::Forbidden);
+        };
+        let user: Option<(bool, bool)> = sqlx::query_as(
+            "SELECT lower(email) = lower($2), email_verified_at IS NOT NULL
+             FROM users WHERE id = $1 AND is_active FOR UPDATE",
+        )
+        .bind(caller.user_id)
+        .bind(email)
+        .fetch_optional(&mut *db)
+        .await?;
+        let lives = "SELECT EXISTS (SELECT 1 FROM sessions WHERE token_hash = $1)";
+        let lives: bool = sqlx::query_scalar(lives)
+            .bind(session)
+            .fetch_one(db)
+            .await?;
+        let (same, verified) = user.filter(|_| lives).ok_or(ApiError::NotAuthenticated)?;
+        if !same {
+            let detail = "This invite is for another e-mail address.";
+            return Err(refuse("invalid_recipient", detail));
+        }
+        // Someone else can have made the account. Without mail nobody can show that an
+        // address is theirs.
+        if !verified && self.mailer.is_some() {
+            let detail = "It is not certain that this e-mail address is yours. Sign out and ask \
+                 for a new password: the link in the mail confirms it.";
+            return Err(refuse("email_not_verified", detail));
+        }
+        Ok(caller.user_id)
     }
 
     /// Uses up a code. At most one of several requests with the same code gets
@@ -225,16 +269,25 @@ impl Accounts {
         Ok(used.rows_affected() > 0)
     }
 
-    /// Makes a link that sets a new password.
-    pub async fn create_reset(&self, user_id: i64, mailed: bool) -> Result<String, sqlx::Error> {
+    /// Makes a link that sets a new password. `shown_to` is the admin who gets it and
+    /// the organisation where they may do that. Without one it is mailed to the user.
+    pub async fn create_reset(
+        &self,
+        user_id: i64,
+        shown_to: Option<(i64, Uuid)>,
+    ) -> Result<String, sqlx::Error> {
         let token = random_token("");
+        let data = match shown_to {
+            Some((by, organization)) => LinkData::Shown { by, organization },
+            None => LinkData::Mailed { mailed: true },
+        };
         sqlx::query(
             "INSERT INTO one_time_tokens (token_hash, user_id, purpose, data, expires_at)
              VALUES ($1, $2, 'password_reset', $3, now() + make_interval(mins => $4))",
         )
         .bind(sha256(&token))
         .bind(user_id)
-        .bind(json!({ "mailed": mailed }))
+        .bind(sqlx::types::Json(data))
         .bind(RESET_MINUTES)
         .execute(&self.pool)
         .await?;
@@ -246,7 +299,7 @@ impl Accounts {
             return Ok(());
         };
         let site = &self.site;
-        let token = self.create_reset(user_id, true).await?;
+        let token = self.create_reset(user_id, None).await?;
         let mail = Mail {
             to: email,
             subject: "Set a new password".into(),
@@ -316,9 +369,7 @@ pub async fn sign_up(
     if !accounts.signup_enabled && any_user(&accounts.pool).await? {
         return Err(ApiError::Forbidden);
     }
-    if let Some(address) = address {
-        accounts.limits.login_address.check(address)?;
-    }
+    accounts.limits.login_address.check(address)?;
     let email = clean_email("email", &input.email)?;
     let name = optional_name(&input.name)?;
     let organization = clean_name("organization_name", &input.organization_name)?;
@@ -393,9 +444,7 @@ pub async fn show_invite(
     Client(address): Client,
     Ids(token): Ids<String>,
 ) -> Result<Json<InviteInfo>, ApiError> {
-    if let Some(address) = address {
-        accounts.limits.login_address.check(address)?;
-    }
+    accounts.limits.login_address.check(address)?;
     let invite = find_invite(&accounts.pool, &token).await?;
     Ok(Json(InviteInfo {
         organization_name: invite.organization_name,
@@ -438,16 +487,14 @@ pub async fn accept_invite(
     Body(input): Body<AcceptInvite>,
 ) -> Result<Response, ApiError> {
     accounts.check_foreign_origin(&headers)?;
-    if let Some(address) = address {
-        accounts.limits.login_address.check(address)?;
-    }
+    accounts.limits.login_address.check(address)?;
     let invite = find_invite(&accounts.pool, &token).await?;
     let caller = match accounts.signed_in(&headers, true).await {
-        Ok(caller) => Some(caller.user_id),
+        Ok(caller) => Some(caller),
         Err(ApiError::NotAuthenticated) => None,
         Err(error) => return Err(error),
     };
-    let new = match (caller, input.password) {
+    let new = match (&caller, input.password) {
         (Some(_), _) => None,
         (None, Some(password)) => {
             if invite.has_account {
@@ -468,6 +515,10 @@ pub async fn accept_invite(
     };
 
     let mut db = accounts.pool.begin().await?;
+    let signed_in = match caller {
+        Some(caller) => Some(accounts.may_join(&mut db, caller, &invite.email).await?),
+        None => None,
+    };
     // The second of two requests waits here and then finds nothing.
     let used = sqlx::query("DELETE FROM organization_invites WHERE token_hash = $1")
         .bind(sha256(&token))
@@ -493,21 +544,7 @@ pub async fn accept_invite(
         session = create_session(&mut db, user_id, None, true, &headers).await?;
         user_id
     } else {
-        let user_id = caller.ok_or(ApiError::NotAuthenticated)?;
-        let same: bool =
-            sqlx::query_scalar("SELECT lower(email) = lower($2) FROM users WHERE id = $1")
-                .bind(user_id)
-                .bind(&invite.email)
-                .fetch_one(&mut *db)
-                .await?;
-        if !same {
-            return Err(ApiError::Invalid {
-                code: "invalid_recipient",
-                detail: "This invite is for another e-mail address.".into(),
-                attr: None,
-            });
-        }
-        user_id
+        signed_in.ok_or(ApiError::NotAuthenticated)?
     };
     let joined = sqlx::query(
         "INSERT INTO organization_members (organization_id, user_id, level)
@@ -526,16 +563,9 @@ pub async fn accept_invite(
         .bind(user_id)
         .execute(&mut *db)
         .await?;
-    let entry = Entry {
-        organization: invite.organization_id,
-        team: None,
-        user: user_id,
-        scope: "OrganizationMembership",
-        item: user_id.to_string(),
-        action: "joined",
-        detail: json!({ "level": invite.level }),
-    };
-    record(&mut db, entry).await?;
+    let (id, kind) = (invite.organization_id, "OrganizationMembership");
+    let detail = json!({ "level": invite.level });
+    record_in_organization(&mut db, id, user_id, kind, user_id, "joined", detail).await?;
     db.commit().await?;
     let body = (StatusCode::CREATED, SUCCESS);
     match session {
@@ -571,20 +601,16 @@ pub async fn login(
 ) -> Result<Response, ApiError> {
     let start = Instant::now();
     accounts.check_foreign_origin(&headers)?;
-    let email = input.email.trim();
-    let account = email.to_lowercase();
-    if let Some(address) = address {
-        accounts.limits.login_address.check(address)?;
-    }
-    accounts.limits.login_account.check(&account)?;
-    let user = accounts.check_login(email, input.password).await?;
+    accounts.limits.login_address.check(address)?;
+    let account = accounts.account_of(input.email.trim()).await?;
+    let _turn = accounts.logins.start(&account)?;
+    accounts.limits.login_account.check(&account, address)?;
+    let user = accounts.check_login(&account, input.password).await?;
     let Some((user, seen)) = user else {
         return Err(login_failed(&accounts, start).await);
     };
-    accounts.limits.login_account.refund(&account);
-    if let Some(address) = address {
-        accounts.limits.login_address.refund(address);
-    }
+    accounts.limits.login_account.refund(&account, address);
+    accounts.limits.login_address.refund(address);
     let mut db = accounts.pool.begin().await?;
     let session = create_session(&mut db, user.id, Some(&seen), !user.has_2fa, &headers).await?;
     db.commit().await?;
@@ -699,13 +725,12 @@ pub async fn request_reset(
 ) -> Result<Json<Success>, ApiError> {
     accounts.check_foreign_origin(&headers)?;
     let email = clean_email("email", &input.email)?;
-    if let Some(address) = address {
-        accounts.limits.reset_address.check(address)?;
-    }
-    accounts.limits.reset_account.check(email.to_lowercase())?;
+    accounts.limits.reset_address.check(address)?;
+    let account = accounts.account_of(&email).await?;
+    accounts.limits.reset_account.check(&account, address)?;
     let user: Option<(i64, String)> =
-        sqlx::query_as("SELECT id, email FROM users WHERE lower(email) = lower($1) AND is_active")
-            .bind(email)
+        sqlx::query_as("SELECT id, email FROM users WHERE lower(email) = $1 AND is_active")
+            .bind(account)
             .fetch_optional(&accounts.pool)
             .await?;
     if let Some((user_id, email)) = user {
@@ -726,7 +751,18 @@ pub struct CompleteReset {
     password: String,
 }
 
-/// Sets a new password and ends all sessions of the user. The link works once.
+/// Who got the link.
+#[derive(Serialize, Deserialize)]
+#[serde(untagged)]
+enum LinkData {
+    /// An admin. The link works as long as they may do this.
+    Shown { by: i64, organization: Uuid },
+    /// The user, which proves that the address is theirs.
+    Mailed { mailed: bool },
+}
+
+/// Sets a new password and ends all sessions of the user. The link works once. If the
+/// address was never confirmed, API keys and the second factor are removed as well.
 #[utoipa::path(post, path = "/api/reset/complete/", operation_id = "completePasswordReset",
     tag = "login", request_body = CompleteReset,
     responses((status = 200, body = Success), (status = "4XX", body = ErrorBody)))]
@@ -737,9 +773,7 @@ pub async fn complete_reset(
     Body(input): Body<CompleteReset>,
 ) -> Result<Json<Success>, ApiError> {
     accounts.check_foreign_origin(&headers)?;
-    if let Some(address) = address {
-        accounts.limits.reset_address.check(address)?;
-    }
+    accounts.limits.reset_address.check(address)?;
     let token = sha256(&input.token);
     let user: Option<(i64, String)> = sqlx::query_as(
         "SELECT u.id, u.email FROM one_time_tokens t JOIN users u ON u.id = t.user_id
@@ -755,18 +789,41 @@ pub async fn complete_reset(
 
     let mut db = accounts.pool.begin().await?;
     // The user first, or two links of one user could wait for each other.
-    sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR UPDATE")
-        .bind(user_id)
-        .execute(&mut *db)
-        .await?;
+    let is_verified: bool = sqlx::query_scalar(
+        "SELECT email_verified_at IS NOT NULL FROM users WHERE id = $1 FOR UPDATE",
+    )
+    .bind(user_id)
+    .fetch_one(&mut *db)
+    .await?;
     let data: Option<serde_json::Value> =
         sqlx::query_scalar("DELETE FROM one_time_tokens WHERE token_hash = $1 RETURNING data")
             .bind(&token)
             .fetch_optional(&mut *db)
             .await?;
-    let data = data.ok_or_else(invalid_link)?;
+    let data: LinkData = data
+        .and_then(|data| serde_json::from_value(data).ok())
+        .ok_or_else(invalid_link)?;
+    let still_allowed = match data {
+        LinkData::Mailed { mailed } => mailed,
+        LinkData::Shown { by, organization } => {
+            may_reset(&mut db, organization, by, user_id).await?
+        }
+    };
+    if !still_allowed {
+        return Err(invalid_link());
+    }
+    if !is_verified {
+        // Someone else may have made this account and still have a key for it.
+        for query in [
+            "DELETE FROM personal_api_keys WHERE user_id = $1",
+            "DELETE FROM totp_devices WHERE user_id = $1",
+            "DELETE FROM backup_codes WHERE user_id = $1",
+        ] {
+            sqlx::query(query).bind(user_id).execute(&mut *db).await?;
+        }
+    }
     set_password(&mut db, user_id, &hash, None).await?;
-    if data["mailed"] == true {
+    if let LinkData::Mailed { .. } = data {
         sqlx::query("UPDATE users SET email_verified_at = now() WHERE id = $1")
             .bind(user_id)
             .execute(&mut *db)
