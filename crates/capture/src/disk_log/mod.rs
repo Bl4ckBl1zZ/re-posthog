@@ -1,15 +1,17 @@
 //! The [`DurableLog`] on disk.
 //!
 //! # Files
-//!     lock                    held while a process has the log open
-//!     id                      the log id
-//!     copy-of                 only in a copy: the id of the log it was made from
-//!     streams                 format version, and the streams that exist, so that
-//!                             a missing one is noticed
-//!     events/positions        consumer positions, twice
-//!     events/end              end of the stream
-//!     events/<offset>-<marker>.seg
-//!     replay/...
+//! ```text
+//! lock                    held while a process has the log open
+//! id                      the log id
+//! copy-of                 only in a copy: the id of the log it was made from
+//! streams                 format version, and the streams that exist, so that
+//!                         a missing one is noticed
+//! events/positions        consumer positions, twice
+//! events/end              end of the stream
+//! events/<offset>-<marker>.seg
+//! replay/...
+//! ```
 //!
 //! See `record` for the format of a segment, `positions` for the two small files,
 //! and `recovery` for what happens after a crash.
