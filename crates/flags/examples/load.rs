@@ -139,9 +139,8 @@ fn memory(name: &str) -> String {
 }
 
 fn main() {
-    patterns();
     if std::env::args().any(|argument| argument == "patterns") {
-        return;
+        return patterns();
     }
     let server = runtime(2);
     let clients = runtime(2);
