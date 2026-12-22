@@ -169,13 +169,24 @@ async fn check_mixed(world: &World, persons: &DiskPersons) {
     ];
     let expected = expected.map(|(name, count)| (name.to_owned(), count));
     assert_eq!(warnings(&world.context, &world.team).await, expected);
-    let definitions: Vec<String> =
-        sqlx::query_scalar("SELECT name FROM event_definitions WHERE project_id = $1")
-            .bind(world.team.project_id)
-            .fetch_all(&world.context.postgres)
-            .await
-            .unwrap();
-    assert_eq!(definitions.len(), 9, "{definitions:?}");
+    let definitions: Vec<String> = sqlx::query_scalar(
+        "SELECT name FROM event_definitions WHERE project_id = $1 ORDER BY name COLLATE \"C\"",
+    )
+    .bind(world.team.project_id)
+    .fetch_all(&world.context.postgres)
+    .await
+    .unwrap();
+    let expected = [
+        "$groupidentify",
+        "$identify",
+        "$pageview",
+        "after",
+        "first",
+        "last",
+        "old",
+        "older",
+    ];
+    assert_eq!(definitions, expected);
 }
 
 async fn mixed_world() -> (World, Arc<DiskPersons>) {
@@ -613,8 +624,10 @@ async fn events_of_the_real_sdks() {
     );
     let allowed = ["$$heatmap", "$$client_ingestion_warning"];
     // Cookieless events of the fixtures come from other days or lack the browser.
-    let cookieless = sent.iter().filter(|(uuid, (_, properties))| {
-        !rows.contains_key(*uuid) && properties["$cookieless_mode"] == true
+    let cookieless = sent.iter().filter(|(uuid, (event, properties))| {
+        !rows.contains_key(*uuid)
+            && !allowed.contains(&event.event.as_str())
+            && properties["$cookieless_mode"] == true
     });
     let cookieless = cookieless.count();
     let other: i32 = missing

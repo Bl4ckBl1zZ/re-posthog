@@ -436,7 +436,7 @@ async fn a_crash_while_sending_recordings() {
 /// Otherwise capture would have to refuse new events.
 #[tokio::test]
 async fn the_mirror_gives_way_when_the_log_fills_up() {
-    let (world, log) = mirrored("http://127.0.0.1:9").await;
+    let (mut world, log) = mirrored("http://127.0.0.1:9").await;
     let mut config = (*world.context.config).clone();
     config.log_max_bytes = 10_000;
     world.context.config = Arc::new(config);
