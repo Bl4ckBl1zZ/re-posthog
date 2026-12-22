@@ -785,7 +785,7 @@
         "tags": [
           "organizations"
         ],
-        "summary": "Needs an admin. Works for 3 days, and replaces an earlier invite for the same\naddress.",
+        "summary": "Needs an admin. Works for 3 days, and replaces an earlier invite for the same\naddress. With a key only as a member, and only if a mail is sent.",
         "operationId": "createInvite",
         "parameters": [
           {
@@ -974,7 +974,7 @@
         "tags": [
           "organizations"
         ],
-        "summary": "Needs an admin, with at least the level of the member.",
+        "summary": "Needs an admin, with at least the level of the member. A key can only lower the\nlevel.",
         "operationId": "updateMember",
         "parameters": [
           {
@@ -1033,7 +1033,7 @@
         "tags": [
           "organizations"
         ],
-        "summary": "Lets a member set a new password. Sends a mail, or without a mail server\nreturns the link. Whoever has the link controls the account, so the caller\nneeds a session and, in every organisation of the member, to be an admin with\nat least the member's level. Those who manage the instance need that only here.",
+        "summary": "Lets a member set a new password. Sends a mail, or without a mail server\nreturns the link. Whoever has the link controls the account, so the caller\nneeds a session and, in every organisation of the member, to be an admin with\nat least the member's level. Those who manage the instance need that only here.\nThe link stops working when the caller loses these rights.",
         "operationId": "resetMemberPassword",
         "parameters": [
           {
@@ -1967,7 +1967,7 @@
         "tags": [
           "login"
         ],
-        "summary": "Sets a new password and ends all sessions of the user. The link works once.",
+        "summary": "Sets a new password and ends all sessions of the user. The link works once. If the\naddress was never confirmed, API keys and the second factor are removed as well.",
         "operationId": "completePasswordReset",
         "requestBody": {
           "content": {
@@ -2645,7 +2645,7 @@
           "user": {
             "oneOf": [
               {
-                "$ref": "#/components/schemas/ActivityUser",
+                "$ref": "#/components/schemas/UserBasic",
                 "description": "Null if the user no longer belongs to the organisation."
               },
               {
@@ -2667,26 +2667,6 @@
               "$ref": "#/components/schemas/Activity"
             },
             "description": "Newest first. Pass the last `id` as `before` for the next ones."
-          }
-        }
-      },
-      "ActivityUser": {
-        "type": "object",
-        "required": [
-          "uuid",
-          "name",
-          "email"
-        ],
-        "properties": {
-          "email": {
-            "type": "string"
-          },
-          "name": {
-            "type": "string"
-          },
-          "uuid": {
-            "type": "string",
-            "format": "uuid"
           }
         }
       },
@@ -2878,6 +2858,7 @@
           "test_account_filters",
           "path_cleaning_filters",
           "app_urls",
+          "ingested_event",
           "settings",
           "created_at"
         ],
@@ -2917,6 +2898,10 @@
           "id": {
             "type": "integer",
             "format": "int64"
+          },
+          "ingested_event": {
+            "type": "boolean",
+            "description": "It has received an event at some time. Cannot be changed here."
           },
           "name": {
             "type": "string"
@@ -3919,7 +3904,8 @@
             "format": "date-time"
           },
           "id": {
-            "type": "string"
+            "type": "string",
+            "description": "The hash of a random token. It cannot be used to sign in."
           },
           "is_current": {
             "type": "boolean"

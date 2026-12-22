@@ -239,7 +239,7 @@ export interface paths {
         put?: never;
         /**
          * Needs an admin. Works for 3 days, and replaces an earlier invite for the same
-         *     address.
+         *     address. With a key only as a member, and only if a mail is sent.
          */
         post: operations["createInvite"];
         delete?: never;
@@ -299,7 +299,10 @@ export interface paths {
         delete: operations["removeMember"];
         options?: never;
         head?: never;
-        /** Needs an admin, with at least the level of the member. */
+        /**
+         * Needs an admin, with at least the level of the member. A key can only lower the
+         *     level.
+         */
         patch: operations["updateMember"];
         trace?: never;
     };
@@ -317,6 +320,7 @@ export interface paths {
          *     returns the link. Whoever has the link controls the account, so the caller
          *     needs a session and, in every organisation of the member, to be an admin with
          *     at least the member's level. Those who manage the instance need that only here.
+         *     The link stops working when the caller loses these rights.
          */
         post: operations["resetMemberPassword"];
         delete?: never;
@@ -539,7 +543,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Sets a new password and ends all sessions of the user. The link works once. */
+        /**
+         * Sets a new password and ends all sessions of the user. The link works once. If the
+         *     address was never confirmed, API keys and the second factor are removed as well.
+         */
         post: operations["completePasswordReset"];
         delete?: never;
         options?: never;
@@ -775,17 +782,11 @@ export interface components {
              * @description The environment.
              */
             team_id?: number | null;
-            user?: components["schemas"]["ActivityUser"] | null;
+            user?: components["schemas"]["UserBasic"] | null;
         };
         ActivityList: {
             /** @description Newest first. Pass the last `id` as `before` for the next ones. */
             results: components["schemas"]["Activity"][];
-        };
-        ActivityUser: {
-            email: string;
-            name: string;
-            /** Format: uuid */
-            uuid: string;
         };
         BackupCodes: {
             /** @description Each works once in place of a code from the app. Shown only now. */
@@ -855,6 +856,8 @@ export interface components {
             effective_membership_level: number;
             /** Format: int64 */
             id: number;
+            /** @description It has received an event at some time. Cannot be changed here. */
+            ingested_event: boolean;
             name: string;
             /**
              * Format: uuid
@@ -1204,6 +1207,7 @@ export interface components {
             created_at: string;
             /** Format: date-time */
             expires_at: string;
+            /** @description The hash of a random token. It cannot be used to sign in. */
             id: string;
             is_current: boolean;
             /**
