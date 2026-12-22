@@ -1,0 +1,58 @@
+import { render, screen, within } from '@testing-library/react'
+import userEvent from '@testing-library/user-event'
+import { expect, test, vi } from 'vitest'
+
+import { type Column, DataTable } from './table'
+
+interface Row {
+  id: number
+  name: string
+  size: number | null
+}
+const rows: Row[] = [
+  { id: 1, name: 'item 10', size: 5 },
+  { id: 2, name: 'Item 9', size: null },
+  { id: 3, name: 'item 1', size: 40 },
+]
+const columns: Column<Row>[] = [
+  { id: 'name', header: 'Name', cell: (row) => row.name, sortValue: (row) => row.name },
+  { id: 'size', header: 'Size', cell: (row) => row.size, sortValue: (row) => row.size, align: 'right' },
+  { id: 'other', header: 'Other', cell: () => '-' },
+]
+const names = () =>
+  screen.getAllByRole('row').slice(1).map((row) => within(row).getAllByRole('cell')[0]?.textContent)
+
+test('sorts by clicking a header, with missing values last both ways', async () => {
+  const user = userEvent.setup()
+  render(<DataTable label="Things" columns={columns} rows={rows} rowKey={(row) => row.id} />)
+  expect(names()).toEqual(['item 10', 'Item 9', 'item 1'])
+  await user.click(screen.getByRole('button', { name: 'Name' }))
+  expect(names()).toEqual(['item 1', 'Item 9', 'item 10'])
+  await user.click(screen.getByRole('button', { name: 'Size' }))
+  expect(names()).toEqual(['item 10', 'item 1', 'Item 9'])
+  await user.click(screen.getByRole('button', { name: 'Size' }))
+  expect(names()).toEqual(['item 1', 'item 10', 'Item 9'])
+  expect(screen.getByRole('columnheader', { name: 'Size' }).getAttribute('aria-sort')).toBe('descending')
+  expect(screen.queryByRole('button', { name: 'Other' })).toBeNull()
+})
+
+test('leaves sorting to the server when asked to', async () => {
+  const onSortChange = vi.fn()
+  const user = userEvent.setup()
+  render(
+    <DataTable label="Things" columns={columns} rows={rows} rowKey={(row) => row.id} sort={undefined} onSortChange={onSortChange} />,
+  )
+  await user.click(screen.getByRole('button', { name: 'Name' }))
+  expect(onSortChange).toHaveBeenCalledWith({ column: 'name', descending: false })
+  expect(names()).toEqual(['item 10', 'Item 9', 'item 1'])
+})
+
+test('shows loading, error and empty states', () => {
+  const props = { label: 'Things', columns, rowKey: (row: Row) => row.id }
+  const { rerender } = render(<DataTable {...props} rows={undefined} />)
+  expect(screen.getByRole('region').getAttribute('aria-busy')).toBe('true')
+  rerender(<DataTable {...props} rows={undefined} error={new Error('Broken')} />)
+  expect(screen.getByRole('alert').textContent).toContain('Broken')
+  rerender(<DataTable {...props} rows={[]} empty={<p>None</p>} />)
+  expect(screen.getByText('None')).toBeTruthy()
+})

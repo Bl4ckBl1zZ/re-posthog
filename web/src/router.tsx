@@ -1,38 +1,62 @@
-import { useQuery } from '@tanstack/react-query'
-import { createRootRoute, createRoute, createRouter, Outlet } from '@tanstack/react-router'
+import type { QueryClient } from '@tanstack/react-query'
+import { createRouter, type RouterHistory } from '@tanstack/react-router'
 
-import { api } from './api/client'
+import { LoadingState } from '@/components/states'
 
-const rootRoute = createRootRoute({
-  component: Outlet,
-  notFoundComponent: () => <p className="p-6">Page not found.</p>,
-})
+import { ErrorPage, NotFoundPage } from './app/root'
+import { plainLinkRoute, projectRoute, projectStartRoute, rootRoute, signedInRoute, startRoute } from './app/routes'
+import { routes as annotations } from './features/annotations/routes'
+import { publicRoutes, signedInRoutes } from './features/auth/routes'
+import { routes as cohorts } from './features/cohorts/routes'
+import { routes as dashboards } from './features/dashboards/routes'
+import { routes as events } from './features/events/routes'
+import { routes as flags } from './features/flags/routes'
+import { routes as insights } from './features/insights/routes'
+import { routes as persons } from './features/persons/routes'
+import { routes as replay } from './features/replay/routes'
+import { routes as settings } from './features/settings/routes'
+import { routes as sql } from './features/sql/routes'
 
-function Home() {
-  const health = useQuery({
-    queryKey: ['health'],
-    queryFn: async () => {
-      const { data } = await api.GET('/_health')
-      if (!data) throw new Error('The server did not answer.')
-      return data
-    },
+/** The one place where routes of all features come together. Links are checked against it. */
+const routeTree = rootRoute.addChildren([
+  ...publicRoutes,
+  signedInRoute.addChildren([
+    startRoute,
+    plainLinkRoute,
+    ...signedInRoutes,
+    projectRoute.addChildren([
+      projectStartRoute,
+      ...annotations,
+      ...cohorts,
+      ...dashboards,
+      ...events,
+      ...flags,
+      ...insights,
+      ...persons,
+      ...replay,
+      ...settings,
+      ...sql,
+    ]),
+  ]),
+])
+
+export function createAppRouter(queryClient: QueryClient, history?: RouterHistory) {
+  return createRouter({
+    routeTree,
+    context: { queryClient },
+    ...(history && { history }),
+    defaultPreload: 'intent',
+    // Data belongs to the query cache, which knows better when it is old.
+    defaultPreloadStaleTime: 0,
+    defaultPendingComponent: LoadingState,
+    defaultErrorComponent: ErrorPage,
+    defaultNotFoundComponent: NotFoundPage,
+    scrollRestoration: true,
   })
-  return (
-    <main className="p-6">
-      <h1 className="text-xl font-semibold">Analytics</h1>
-      {health.isPending && <p className="text-muted">Connecting…</p>}
-      {health.isError && <p className="text-danger">Cannot reach the server.</p>}
-      {health.isSuccess && <p className="text-muted">Server version {health.data.version}</p>}
-    </main>
-  )
 }
-
-const homeRoute = createRoute({ getParentRoute: () => rootRoute, path: '/', component: Home })
-
-export const router = createRouter({ routeTree: rootRoute.addChildren([homeRoute]) })
 
 declare module '@tanstack/react-router' {
   interface Register {
-    router: typeof router
+    router: ReturnType<typeof createAppRouter>
   }
 }

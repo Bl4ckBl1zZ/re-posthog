@@ -1,0 +1,55 @@
+import type { ProjectPath } from '@/app/nav'
+
+interface Section {
+  group: 'Project' | 'Organisation' | 'You'
+  label: string
+  to: ProjectPath
+  keywords: string
+}
+
+/** The settings menu, in order. */
+export const SECTIONS: Section[] = [
+  {
+    group: 'Project',
+    label: 'Project settings',
+    to: '/project/$teamId/settings/project',
+    keywords: 'name time zone week ip urls delete',
+  },
+  {
+    group: 'Project',
+    label: 'Install and token',
+    to: '/project/$teamId/settings/install',
+    keywords: 'sdk snippet javascript python node project api key',
+  },
+  {
+    group: 'Project',
+    label: 'Server keys',
+    to: '/project/$teamId/settings/server-keys',
+    keywords: 'secret feature flags local evaluation',
+  },
+  {
+    group: 'Organisation',
+    label: 'Organisation settings',
+    to: '/project/$teamId/settings/organization',
+    keywords: 'organization name two factor 2fa delete',
+  },
+  {
+    group: 'Organisation',
+    label: 'Members and invites',
+    to: '/project/$teamId/settings/members',
+    keywords: 'people team users roles invite',
+  },
+  { group: 'You', label: 'Your account', to: '/project/$teamId/settings/account', keywords: 'name password profile' },
+  {
+    group: 'You',
+    label: 'Sign-in and sessions',
+    to: '/project/$teamId/settings/security',
+    keywords: 'two factor 2fa backup codes devices sign out',
+  },
+  {
+    group: 'You',
+    label: 'Personal API keys',
+    to: '/project/$teamId/settings/api-keys',
+    keywords: 'token rest scopes',
+  },
+]
