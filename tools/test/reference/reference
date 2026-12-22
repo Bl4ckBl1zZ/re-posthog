@@ -107,7 +107,7 @@ wipe_set() {
   local volumes
   mapfile -t volumes < <(volumes_of "${1:?}")
   if ((${#volumes[@]})); then docker volume rm "${volumes[@]}" >/dev/null; fi
-  rm -f "${HOME_DIR:?}/${1:?}.json"
+  rm -f "${HOME_DIR:?}/${1:?}.json" "${HOME_DIR:?}/${1:?}.expected.json"
 }
 
 # copy_set <from> <to>: both stopped.
@@ -139,7 +139,7 @@ start_stack() {
   sleep 3
   bad=$(compose ps -a --format '{{.Service}} {{.State}} {{.ExitCode}}' | awk '$2 != "running" && !($2 == "exited" && $3 == 0)')
   if [[ -n $bad ]]; then say "not running: $bad"; return 1; fi
-  python3 -I "$here/setup.py" "http://127.0.0.1:$REFERENCE_PORT" "$HOME_DIR/$1.json"
+  python3 -I "$here/setup.py" "http://127.0.0.1:$REFERENCE_PORT" "$HOME_DIR/$1.json" "$STACK/.env"
   say "ready after $((SECONDS - began)) s, credentials in $HOME_DIR/$1.json"
 }
 

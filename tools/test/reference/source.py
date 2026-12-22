@@ -1,0 +1,100 @@
+"""Fill a reference PostHog for migration rehearsals: events, persons, groups,
+cohorts, flags, insights, dashboards, annotations and recordings.
+Run through tools/test/reference/migration-source.
+
+What must come out of a migration is written next to the credentials, in
+<set>.expected.json: the same answers the differential runner compares.
+"""
+
+import argparse
+import gzip
+import json
+import os
+import pathlib
+import random
+import sys
+import time
+import uuid
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[3] / "tests" / "differential"))
+
+from collect import Run, Side, save
+
+
+def recording(rng, number, now_ms):
+    """Requests of one session, as posthog-js sends them: one per window and part."""
+    start = now_ms - rng.randrange(3_600_000, 5 * 86_400_000)
+    session = str(uuid.UUID(bytes=start.to_bytes(6, "big") + b"\x70" + rng.randbytes(1) + b"\x80" + rng.randbytes(7)))
+    text = rng.choice(["Hello", "Grüße 🦔", "山田太郎"])
+
+    def packed(value):
+        return gzip.compress(json.dumps(value, ensure_ascii=False).encode(), mtime=0).decode("latin-1")
+
+    for window in range(1 + number % 2):
+        window_id = str(uuid.UUID(bytes=start.to_bytes(6, "big") + b"\x70" + rng.randbytes(1) + b"\x80" + rng.randbytes(7)))
+        page = {"node": {"type": 0, "id": 1, "childNodes": [
+            {"type": 1, "id": 2, "name": "html", "publicId": "", "systemId": ""},
+            {"type": 2, "id": 3, "tagName": "html", "attributes": {}, "childNodes": [
+                {"type": 2, "id": 4, "tagName": "head", "attributes": {}, "childNodes": []},
+                {"type": 2, "id": 5, "tagName": "body", "attributes": {}, "childNodes": [
+                    {"type": 2, "id": 6, "tagName": "h1", "attributes": {}, "childNodes": [{"type": 3, "id": 7, "textContent": text}]}]}]}]},
+            "initialOffset": {"top": 0, "left": 0}}
+        at = start + window * 60_000
+        items = [{"type": 4, "timestamp": at, "data": {"href": "https://shop.example.com/", "width": 1280, "height": 720}},
+                 {"type": 2, "timestamp": at + 1, "data": packed(page), "cv": "2024-10"} if number % 3 == 0
+                 else {"type": 2, "timestamp": at + 1, "data": page}]
+        for step in range(rng.randrange(20, 200)):
+            at += rng.randrange(50, 2000)
+            items.append(rng.choice([
+                {"type": 3, "timestamp": at, "data": {"source": 1, "positions": [{"x": step, "y": step, "id": 6, "timeOffset": 0}]}},
+                {"type": 3, "timestamp": at, "data": {"source": 2, "type": 2, "id": 6, "x": 5, "y": 5}},
+                {"type": 6, "timestamp": at, "data": {"plugin": "rrweb/console@1", "payload": {
+                    "level": rng.choice(["info", "warn", "error"]), "trace": [], "payload": [f'"step {step}"']}}},
+            ]))
+        half = len(items) // 2
+        for part in (items[:half], items[half:]):
+            yield session, {"event": "$snapshot", "uuid": str(uuid.UUID(bytes=rng.randbytes(16), version=4)), "properties": {
+                "distinct_id": f"r~user-{number}", "$session_id": session, "$window_id": window_id,
+                "$snapshot_source": "web", "$snapshot_bytes": len(json.dumps(part)), "$snapshot_data": part, "$lib": "web"}}
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--events", type=int, default=20_000)
+    parser.add_argument("--recordings", type=int, default=60)
+    parser.add_argument("--seed", type=int, default=1)
+    args = parser.parse_args()
+    path = pathlib.Path(os.environ["REFERENCE_CREDENTIALS"])
+    side = Side(json.loads(path.read_text()))
+
+    answers = Run(side, args.seed, args.events, "r~").run()
+    side.api("POST", "/annotations/", {"content": "Release — v1 🚀", "date_marker": "2026-11-10T12:00:00Z", "scope": "project"})
+
+    rng = random.Random(f"{args.seed}:recordings")
+    now = int(time.time() * 1000)
+    sessions = {}
+    for number in range(args.recordings):
+        for session, event in recording(rng, number, now):
+            event["properties"]["token"] = side.token
+            side.call("POST", f"{side.base}/s/", [event])
+            sessions[session] = sessions.get(session, 0) + len(event["properties"]["$snapshot_data"])
+    # Blocks are written to object storage in intervals, the index row after them.
+    deadline = time.monotonic() + 240
+    while True:
+        stored = side.rows("SELECT count(DISTINCT session_id), sum(event_count) FROM raw_session_replay_events")[0]
+        if stored[0] >= len(sessions) and stored[1] >= sum(sessions.values()):
+            break
+        if time.monotonic() > deadline:
+            raise SystemExit(f"only {stored} of {len(sessions)} recordings with {sum(sessions.values())} items were stored")
+        time.sleep(2)
+    session = min(sessions)
+    listed = side.api("GET", f"/session_recordings/{session}/snapshots/?blob_v2=true")["sources"]
+    if not listed:
+        raise SystemExit("PostHog lists no blocks for a recording")
+    answers["recordings"] = sessions
+    save(answers, path.with_suffix(".expected.json"))
+    print(f"{answers['meta']['events']} events, {len(answers['persons'])} persons, {len(sessions)} recordings with {sum(sessions.values())} items")
+
+
+if __name__ == "__main__":
+    main()

@@ -1,7 +1,7 @@
 """Create the organisation, project, user and API key of a new reference PostHog,
 through the same requests its own sign-up page sends. All values are synthetic.
 
-    python3 -I setup.py <base url> <credentials file>
+    python3 -I setup.py <base url> <credentials file> <.env of the stack>
 
 If the credentials file exists it only checks that the key still works.
 """
@@ -39,12 +39,14 @@ def client():
     return call
 
 
-def main(base, path):
+def main(base, path, env_file):
     if os.path.exists(path):
         with open(path) as file:
             saved = json.load(file)
         client()("GET", f"{base}/api/projects/{saved['project_id']}/", key=saved["api_key"])
         return
+    with open(env_file) as file:
+        env = dict(line.rstrip("\n").split("=", 1) for line in file)
     call = client()
     call("POST", f"{base}/api/signup/", {
         "first_name": "Reference",
@@ -62,12 +64,23 @@ def main(base, path):
         "api_key": key["value"],
         "email": EMAIL,
         "password": PASSWORD,
+        # Direct access, for the migration tool.
+        "postgres_url": "postgres://posthog:posthog@127.0.0.1:20701/posthog",
+        "clickhouse_url": "http://127.0.0.1:20702",
+        "clickhouse_database": "posthog",
+        "s3_endpoint": "http://127.0.0.1:20703",
+        "s3_bucket_recordings": "posthog",
+        "s3_bucket_files": "posthog-files",
+        "s3_access_key_id": env["OBJECT_STORAGE_ACCESS_KEY_ID"],
+        "s3_secret_access_key": env["OBJECT_STORAGE_SECRET_ACCESS_KEY"],
+        "encryption_salt_keys": env["ENCRYPTION_SALT_KEYS"],
+        "secret_key": env["POSTHOG_SECRET"],
     }
-    call("GET", f"{base}/api/projects/{team['id']}/", key=credentials["api_key"])
-    with open(path + ".tmp", "w") as file:
+    call("PATCH", f"{base}/api/projects/{team['id']}/", {"session_recording_opt_in": True, "timezone": "UTC"}, key=credentials["api_key"])
+    with open(path + ".tmp", "w", opener=lambda name, flags: os.open(name, flags, 0o600)) as file:
         json.dump(credentials, file, indent=1)
     os.replace(path + ".tmp", path)
 
 
 if __name__ == "__main__":
-    main(sys.argv[1].rstrip("/"), sys.argv[2])
+    main(sys.argv[1].rstrip("/"), sys.argv[2], sys.argv[3])
