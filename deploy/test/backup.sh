@@ -11,6 +11,8 @@ sleep 6
 started=$(date +%s.%N)
 analytics backup > "$WORK/out" 2>&1 || { cat "$WORK/out"; fail backup; }
 ended=$(date +%s.%N)
+# Traefik does not send requests to a container that is not healthy.
+[[ $(docker inspect -f '{{.State.Health.Status}} {{.State.Health.FailingStreak}}' "$(service app)") == 'healthy 0' ]] || fail 'the backup makes the app unhealthy'
 sleep 2
 kill "$loader"; wait "$loader"
 id=$(analytics backups | cut -d' ' -f1)
@@ -92,7 +94,8 @@ stored "$WORK/kept"
 check 'a log that does not reach back is refused, and nothing changes'
 
 # --- a backup that is killed while the app is paused
-is_paused() { [[ $(docker inspect -f '{{.State.Paused}}' "$(service app)") == true ]]; }
+app_pid=$(docker inspect -f '{{.State.Pid}}' "$(service app)")
+is_paused() { grep -q '^State:.T' "/proc/$app_pid/status"; }
 caught=''
 for _ in {1..20}; do
   PAUSE_LIMIT=4 setsid "$DIR/analytics" backup > /dev/null 2>&1 & victim=$!

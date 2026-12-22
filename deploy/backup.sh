@@ -124,7 +124,7 @@ END
 # less than half a second; requests wait. Files that can still change (small ones,
 # and the newest in each folder) are copied, the others get a second name.
 backup_log() {
-  local paused=''
+  local paused='' _
   say "log"
   # Holds the snapshot open until the dump is done.
   coproc PG_SESSION { pg psql -d analytics -qAtX 2>&1; }
@@ -138,10 +138,14 @@ END
   if [[ $(inspect "$APP" '{{.State.Running}}') == true ]]; then
     # If this script is killed, the app still continues.
     # shellcheck disable=SC2016
-    setsid bash -c 'sleep "$1"; docker unpause "$2"' _ "$(setting PAUSE_LIMIT 30)" "$APP" > /dev/null 2>&1 9>&- &
+    setsid bash -c 'sleep "$1"; docker kill --signal CONT "$2"' _ "$(setting PAUSE_LIMIT 30)" "$APP" > /dev/null 2>&1 9>&- &
     SNAPSHOT_GUARD=$!
-    docker pause "$APP" > /dev/null
+    # Not `docker pause`: that marks the app as unhealthy, and Traefik then stops
+    # sending requests to it.
+    docker kill --signal STOP "$APP" > /dev/null
     paused=1
+    for _ in {1..100}; do if stopped; then break; fi; sleep 0.05; done
+    stopped || die "the app could not be paused"
   fi
   helper "$BACKUP_ID" <<'END'
 to=/data/.backup-$1
@@ -159,7 +163,7 @@ END
   read -r -t 20 PG_SNAPSHOT <&"${PG_SESSION[0]}" || die "Postgres did not give a snapshot"
   [[ $PG_SNAPSHOT =~ ^[0-9A-F-]+$ ]] || die "Postgres: $PG_SNAPSHOT"
   if [[ -n $paused ]]; then
-    [[ $(inspect "$APP" '{{.State.Paused}}') == true ]] || die "copying the log took too long. Raise PAUSE_LIMIT (seconds)."
+    stopped || die "copying the log took too long. Raise PAUSE_LIMIT (seconds)."
     thaw
   fi
   helper "$BACKUP_ID" <<'END'
@@ -170,8 +174,15 @@ rm -rf "/data/.backup-$1"
 END
 }
 
+# Every thread of the app stands still, also one that was writing.
+stopped() {
+  local pid
+  pid=$(inspect "$APP" '{{.State.Pid}}')
+  ! sed -n 's/^State:[[:space:]]*//p' "/proc/$pid/task/"*/status | grep -qv '^T'
+}
+
 thaw() {
-  docker unpause "$APP" > /dev/null 2>&1 || true
+  docker kill --signal CONT "$APP" > /dev/null 2>&1 || true
   # The guard is the leader of its own process group.
   kill -- "-$SNAPSHOT_GUARD" 2>/dev/null || kill "$SNAPSHOT_GUARD" 2>/dev/null || true
   SNAPSHOT_GUARD=''
