@@ -46,6 +46,15 @@ test('what one environment knows is not shown for another', async () => {
   expect(await screen.findByText('No keys yet')).toBeTruthy()
 })
 
+test('what was typed on a page does not follow into another project', async () => {
+  const { router, user } = renderApp('/project/7/activity/live')
+  await user.type(await screen.findByLabelText('Distinct ID'), 'person-of-7')
+  await waitFor(() => expect(router.state.location.href).toContain('person-of-7'))
+  await act(() => router.navigate({ to: '/project/$teamId/activity/live', params: { teamId: 1 }, search: {} }))
+  await waitFor(() => expect(screen.getByLabelText<HTMLInputElement>('Distinct ID').value).toBe(''))
+  expect(router.state.location.href).toBe('/project/1/activity/live')
+})
+
 test('pointing at a link changes nothing on the server', async () => {
   const { router, world } = renderApp('/project/1/dashboard')
   await screen.findByRole('heading', { level: 1, name: 'Dashboards' })

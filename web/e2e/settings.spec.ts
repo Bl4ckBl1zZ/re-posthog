@@ -49,7 +49,9 @@ test('delete a project', async ({ page, checkPage }) => {
 test('token and snippets', async ({ page, checkPage, baseURL }) => {
   await page.goto(settings('install'))
   await expect(page.getByText('Receiving events')).toBeVisible()
-  await expect(page.getByRole('region', { name: 'Add this inside' })).toContainText(`${baseURL}/static/array.js`)
+  const snippet = page.getByRole('region', { name: 'Add this inside' })
+  await expect(snippet).toContainText(`api_host: "${baseURL}"`)
+  await expect(snippet).toContainText('/static/array.js')
   await checkPage('settings-install')
   await page.getByRole('tab', { name: 'Python' }).click()
   await expect(page.getByRole('region', { name: 'Send an event' })).toContainText('phc_test0001')

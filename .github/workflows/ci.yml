@@ -80,7 +80,7 @@ jobs:
         with:
           path: ~/.cache/ms-playwright
           key: ${{ runner.os }}-${{ steps.playwright.outputs.version }}
-      - run: pnpm --dir web exec playwright install --with-deps --only-shell chromium
+      - run: pnpm --dir web exec playwright install --with-deps chromium
       - run: pnpm --dir web e2e
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: failure()

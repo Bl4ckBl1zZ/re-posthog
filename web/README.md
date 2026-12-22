@@ -8,8 +8,8 @@ React app that is built into the server binary. Never run `vite dev`: build it a
 | `src/app/` | frame: parent routes, navigation, switcher, command palette, session, theme |
 | `src/components/` | design system; one file per component, no index file |
 | `src/features/<name>/` | one folder per feature |
-| `src/api/` | `request.ts` for endpoints without types yet, `client.ts` for generated ones, `event-stream.ts` |
-| `src/lib/` | date ranges, formatting, clipboard |
+| `src/api/` | `client.ts` for endpoints in the OpenAPI document, `request.ts` for the others, `mutation.ts`, `event-stream.ts` |
+| `src/lib/` | date ranges, formatting, search parameters, edits, clipboard |
 | `src/charts/` | charts, exported by `index.ts`; import from `@/charts` only in lazy pages |
 | `src/testing/` | fake server and render helpers, never in the built app |
 | `e2e/` | Playwright against the built app |
@@ -55,7 +55,9 @@ export const createAnnotation = (teamId: number, body: { content: string }) =>
   request<Annotation>('POST', projectPath(teamId, 'annotations/'), { body })
 ```
 
-Once the endpoint is in the OpenAPI document, only the bodies of these functions change to `api.GET(...)`.
+Once the endpoint is in the OpenAPI document, only the bodies of these functions change, to
+`unwrap(api.GET('/api/...', { params, signal }))`. The version in `app/account-menu.tsx` does this already.
+Both ways throw an `ApiError` for every answer that is not 2xx.
 
 `mock.ts`
 
@@ -136,7 +138,8 @@ who is signed in, their role and their projects. `renderWithData` renders one co
 
 In `e2e/<name>.spec.ts`, import `test` from `./fixtures` and call `checkPage('name')` in each state worth
 seeing. It takes a screenshot, runs axe, and fails if the page scrolls sideways. Every test runs in light
-and dark, at 1440 and 390 px. Look at the screenshots.
+and dark, at 1440 and 390 px. Look at the screenshots. The test server
+sends the Content-Security-Policy of the real one, so what it forbids fails the test.
 
 ## Rules
 - **Colours** are tokens in `styles.css`: `bg-surface`, `text-muted`, `border-line`. Never raw colours.
@@ -147,14 +150,22 @@ and dark, at 1440 and 390 px. Look at the screenshots.
   for changes in the project or `isAdmin` for the organisation.
 - Dates and times of events are in `team.timezone`, never in that of the browser.
 - **State that someone may want to share** (filters, tabs, date range) goes into the address with
-  `validateSearch`. Return every key, with `undefined` for a bad value: the router keeps the unchecked one
-  otherwise.
+  `validateSearch`, with `searchText`, `searchNumber`, `searchOneOf` and the others in `lib/search.ts`. Return
+  every key: the router keeps the unchecked value of a missing one.
+- **Old PostHog addresses** go into `features/<name>/redirects.ts`, listed in `app/redirects.ts`.
 - **Every view of data** has a loading, an empty and an error state. `DataTable` has all three.
 - Errors from the server go to `<Form error>`, which shows them at the field in `attr`. Outside of forms use
   `ErrorState`, or `toast.error` after an action.
 - Ask with `ConfirmDialog` before destroying something, and say what is lost.
 - Icons are from `lucide-react`, imported by name, with `aria-hidden`. A button with only an icon is an
   `IconButton`.
+- **Mutations**: `useMutation` from `@/api/mutation`, which sends the same thing only once at a time.
+- **An ended session** needs no code. The request waits while a dialog asks to sign in again, then goes on.
+- **Forms that change something** use `useEdits(saved)`: send only `changed`, or the edits of a colleague are
+  undone. Put `<UnsavedGuard when={isDirty} />` next to them. Give a form a `key` with the id of what it edits.
+- **Search while typing**: `useSettled(text)` before it goes into a query key.
+- Secrets that are shown once: `gcTime: 0` on the mutation, `closable={!isPending}` while they are made, and
+  `sticky` on the dialog that shows them.
 - Links use `Link` or `LinkButton` with `to` and `params`, never text put together by hand.
 - **Heavy libraries** load with the page that needs them. Never import them in `routes.tsx`, `nav.ts` or `app/`.
 - Child environments show the dashboards and insights of the project's main team. The server does this;
@@ -172,6 +183,7 @@ and dark, at 1440 and 390 px. Look at the screenshots.
 
 - `DataTable` sorts by itself, or lets the server sort with `sort` and `onSortChange`. With `height` it draws
   only the visible rows. Use that from about 200 rows.
+- `belowOnPhone` moves a column below the first one on phones. Leave the name, one value and the buttons.
 - `DateRangePicker` works on `{ date_from, date_to }` in PostHog's format (`-7d`, `-1mStart`, `2026-12-01`).
 - `PropertyFilterEditor` works on PostHog's filter objects and has all its operators. Rows can be unfinished,
   so send `filters.filter(isComplete)`. `types` limits what can be picked; feature flags use
@@ -191,7 +203,7 @@ environment. Lists are `{ count, next, previous, results }`.
 
 | Endpoint | Answer |
 |---|---|
-| `GET /api/projects/:id/live_events/?event=&distinct_id=` | server-sent events, each `{ uuid, event, distinct_id, timestamp, properties }`; session cookie |
+| `GET /api/projects/:id/live_events/?event=&distinct_id=` | server-sent events, each `{ uuid, event, distinct_id, timestamp, properties }`; session cookie; at least a comment every 20 s, as the app reconnects after 60 s of silence |
 | `GET /api/projects/:id/property_definitions/?type=&search=&group_type_index=&limit=` | list of `{ id, name, property_type }` |
 | `GET /api/projects/:id/events/values/`, `.../persons/values/`, `.../groups/property_values/` with `?key=&value=` | `{ results: [{ name }] }` |
 | `GET /api/projects/:id/groups_types/` | array of `{ group_type, group_type_index, name_singular, name_plural }` |

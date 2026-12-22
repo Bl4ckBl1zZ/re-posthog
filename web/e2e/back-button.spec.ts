@@ -1,7 +1,7 @@
 import { expect, test } from './fixtures'
 
-// Playwright turns the cache for the Back button off. People have it on.
-test.use({ launchOptions: { ignoreDefaultArgs: ['--disable-back-forward-cache'] } })
+// People have a cache for the Back button. Playwright turns it off, and its small headless browser has none at all.
+test.use({ channel: 'chromium', launchOptions: { ignoreDefaultArgs: ['--disable-back-forward-cache'] } })
 
 test('Back after signing out shows nothing', async ({ page }) => {
   await page.goto('/project/1/settings/members')

@@ -139,16 +139,23 @@ test('a session that ends in the middle asks over the page, also over a dialog',
   await expect(again).toHaveCount(0)
   await expect(page.getByText(/value_shown_once/)).toBeVisible()
   await page.getByRole('button', { name: 'I have copied it' }).click()
-  await expect(page.getByRole('cell', { name: 'Nightly import' })).toBeVisible()
+  await expect(page.getByRole('cell', { name: 'Nightly import', exact: true })).toBeVisible()
 })
 
 test('pointing at links writes nothing', async ({ page, world }) => {
+  await page.clock.install()
   await page.goto('/project/1/dashboard')
+  await expect(heading(page, 'Dashboards')).toBeVisible()
+  // The person has gone to another project in another tab, and comes back to this one.
+  world.teamId = 3
+  await page.clock.fastForward('02:00')
+  const known = page.waitForResponse('**/api/users/@me/')
+  await page.evaluate(() => document.dispatchEvent(new Event('visibilitychange', { bubbles: true })))
+  await known
   await openNavigation(page)
   world.requests = []
-  // As if the person had gone to another project in another tab.
-  world.teamId = 3
   for (const name of ['Persons', 'Cohorts', 'Settings']) await page.getByRole('link', { name }).hover()
+  await page.clock.runFor(1000)
   await page.waitForTimeout(300)
   expect(world.requests.filter(({ method }) => method !== 'GET')).toEqual([])
 })

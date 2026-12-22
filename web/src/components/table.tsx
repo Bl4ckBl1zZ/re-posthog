@@ -19,7 +19,7 @@ export interface Column<Row> {
   align?: 'left' | 'right'
   /** CSS width. Needed for each column of a virtual table. */
   width?: string
-  /** On phones it moves below the first column, where there is no room for it. Not for virtual tables. */
+  /** On phones it moves below the first column. It stays a cell of its own. Not for virtual tables. */
   belowOnPhone?: boolean
   /** Keeps the header for screen readers only, for columns of buttons. */
   hideHeader?: boolean
@@ -71,24 +71,58 @@ function sortRows<Row>(rows: readonly Row[], columns: readonly Column<Row>[], so
   })
 }
 
+/**
+ * Places the cells of a table on phones: the columns that moved are below the first one, the others
+ * go over the full height of the row. A table with another `display` loses its roles in some
+ * browsers, so each part of it gets its role back by hand.
+ */
+function phoneLayout<Row>(columns: readonly Column<Row>[]) {
+  const beside = columns.filter((column) => !column.belowOnPhone)
+  const below = columns.filter((column) => column.belowOnPhone)
+  return {
+    template: ['minmax(0, 1fr)', ...beside.slice(1).map(() => 'auto')].join(' '),
+    place: (column: Column<Row>) => {
+      if (column.belowOnPhone) return { gridColumn: 1, gridRow: below.indexOf(column) + 2 }
+      const position = beside.indexOf(column) + 1
+      return { gridColumn: position, gridRow: position === 1 ? 1 : `1 / span ${below.length + 1}` }
+    },
+  }
+}
+
+const SUBGRID = 'col-span-full grid grid-cols-subgrid'
+
 function HeaderCell<Row>({
   column,
+  isMoved,
+  role,
   sort,
   onSort,
 }: {
   column: Column<Row>
+  /** Below another column on a phone: each cell shows the name of the column itself. */
+  isMoved: boolean
+  role: 'columnheader' | undefined
   sort: Sort | undefined
   onSort: (sort: Sort) => void
 }) {
   const active = sort?.column === column.id ? sort : undefined
   const Icon = !active ? ChevronsUpDown : active.descending ? ArrowDown : ArrowUp
+  if (isMoved) {
+    return (
+      <th scope="col" role={role} className="sr-only">
+        {column.header}
+      </th>
+    )
+  }
   const content = column.hideHeader ? <span className="sr-only">{column.header}</span> : column.header
   return (
     <th
       scope="col"
+      role={role}
       aria-sort={active ? (active.descending ? 'descending' : 'ascending') : undefined}
       style={{ width: column.width }}
       className={cx(
+        role && 'flex items-center',
         'h-8 border-b border-line bg-surface px-3 text-xs font-medium whitespace-nowrap text-muted',
         column.align === 'right' ? 'text-right' : 'text-left',
       )}
@@ -119,7 +153,7 @@ function HeaderCell<Row>({
 
 export function DataTable<Row>({
   label,
-  columns: allColumns,
+  columns,
   rows,
   rowKey,
   error = null,
@@ -132,13 +166,13 @@ export function DataTable<Row>({
   selectedKey = null,
 }: DataTableProps<Row>) {
   const isPhone = useIsPhone()
-  const below = isPhone ? allColumns.filter((column) => column.belowOnPhone) : []
-  const columns = isPhone ? allColumns.filter((column) => !column.belowOnPhone) : allColumns
+  const phone = isPhone && columns.some((column) => column.belowOnPhone) ? phoneLayout(columns) : undefined
+  const role = <Role extends string>(name: Role) => (phone ? name : undefined)
   const [ownSort, setOwnSort] = useState(defaultSort)
   const sort = onSortChange ? controlledSort : ownSort
   const sorted = useMemo(
-    () => (rows && !onSortChange ? sortRows(rows, allColumns, ownSort) : rows),
-    [rows, allColumns, ownSort, onSortChange],
+    () => (rows && !onSortChange ? sortRows(rows, columns, ownSort) : rows),
+    [rows, columns, ownSort, onSortChange],
   )
 
   const scroller = useRef<HTMLDivElement>(null)
@@ -188,33 +222,38 @@ export function DataTable<Row>({
     return (
       <tr
         key={key}
+        role={role('row')}
         aria-rowindex={isVirtual ? index + 2 : undefined}
         data-selected={key === selectedKey || undefined}
-        className="hover:bg-sunken/60 data-selected:bg-accent-soft"
+        className={cx(
+          phone && `${SUBGRID} border-b border-line py-1.5 last:border-b-0`,
+          'hover:bg-sunken/60 data-selected:bg-accent-soft',
+        )}
       >
-        {columns.map((column, position) => (
-          <td
-            key={column.id}
-            style={isVirtual ? { height: ROW_HEIGHT } : undefined}
-            className={cx(
-              'px-3 align-middle',
-              isVirtual ? 'truncate' : 'py-1.5',
-              column.align === 'right' && 'text-right tabular-nums',
-            )}
-          >
-            {column.cell(row)}
-            {position === 0 && below.length > 0 && (
-              <dl className="mt-0.5 flex flex-col gap-0.5 text-xs">
-                {below.map((extra) => (
-                  <div key={extra.id} className="flex items-baseline gap-1.5">
-                    <dt className="text-muted">{extra.header}</dt>
-                    <dd>{extra.cell(row)}</dd>
-                  </div>
-                ))}
-              </dl>
-            )}
-          </td>
-        ))}
+        {columns.map((column) => {
+          const isMoved = phone && column.belowOnPhone
+          return (
+            <td
+              key={column.id}
+              role={role('cell')}
+              style={phone ? phone.place(column) : isVirtual ? { height: ROW_HEIGHT } : undefined}
+              className={cx(
+                'px-3 align-middle',
+                isVirtual ? 'truncate' : !phone && 'py-1.5',
+                phone && 'min-w-0 self-center',
+                isMoved && 'flex items-baseline gap-1.5 pt-0.5 pl-4 text-xs',
+                column.align === 'right' && 'text-right tabular-nums',
+              )}
+            >
+              {isMoved && (
+                <span aria-hidden className="text-muted">
+                  {column.header}
+                </span>
+              )}
+              {column.cell(row)}
+            </td>
+          )
+        })}
       </tr>
     )
   }
@@ -231,28 +270,38 @@ export function DataTable<Row>({
       className="relative overflow-auto rounded-[inherit] outline-offset-[-2px]"
     >
       <table
+        role={role('table')}
         aria-label={label}
         aria-rowcount={isVirtual && sorted ? sorted.length + 1 : undefined}
-        className={cx('w-full border-separate border-spacing-0 [&_td]:border-b [&_td]:border-line [&_tr:last-child_td]:border-b-0 [&_td:first-child]:pl-4 [&_td:last-child]:pr-4 [&_th:first-child]:pl-4 [&_th:last-child]:pr-4', isVirtual && 'table-fixed')}
+        style={{ gridTemplateColumns: phone?.template }}
+        className={cx(
+          'w-full [&_td:first-child]:pl-4 [&_td:last-child]:pr-4 [&_th:first-child]:pl-4 [&_th:last-child]:pr-4',
+          phone
+            ? 'grid'
+            : 'border-separate border-spacing-0 [&_td]:border-b [&_td]:border-line [&_tr:last-child_td]:border-b-0',
+          isVirtual && 'table-fixed',
+        )}
       >
-        <thead className={cx(isVirtual && 'sticky top-0 z-10')}>
-          <tr aria-rowindex={isVirtual ? 1 : undefined}>
+        <thead role={role('rowgroup')} className={cx(isVirtual && 'sticky top-0 z-10', phone && SUBGRID)}>
+          <tr role={role('row')} aria-rowindex={isVirtual ? 1 : undefined} className={cx(phone && SUBGRID)}>
             {columns.map((column) => (
               <HeaderCell
                 key={column.id}
                 column={column}
+                isMoved={!!phone && !!column.belowOnPhone}
+                role={role('columnheader')}
                 sort={sort}
                 onSort={(next) => (onSortChange ? onSortChange(next) : setOwnSort(next))}
               />
             ))}
           </tr>
         </thead>
-        <tbody>
+        <tbody role={role('rowgroup')} className={cx(phone && SUBGRID)}>
           {!sorted &&
             Array.from({ length: 5 }, (_, row) => (
-              <tr key={row}>
+              <tr key={row} role={role('row')} className={cx(phone && SUBGRID)}>
                 {columns.map((column) => (
-                  <td key={column.id} className="h-8 px-3">
+                  <td key={column.id} role={role('cell')} style={phone?.place(column)} className="h-8 px-3">
                     <Skeleton className="h-3 w-2/3" />
                   </td>
                 ))}

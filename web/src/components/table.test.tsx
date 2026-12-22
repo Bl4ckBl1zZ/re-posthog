@@ -56,3 +56,17 @@ test('shows loading, error and empty states', () => {
   rerender(<DataTable {...props} rows={[]} empty={<p>None</p>} />)
   expect(screen.getByText('None')).toBeTruthy()
 })
+
+test('on a phone each value stays a cell of its own, under the name of its column', () => {
+  const phone = { matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }
+  const media = vi.spyOn(window, 'matchMedia').mockReturnValue(phone as unknown as MediaQueryList)
+  const moved = columns.map((column) => (column.id === 'size' ? { ...column, belowOnPhone: true } : column))
+  render(<DataTable label="Things" columns={moved} rows={rows} rowKey={(row) => row.id} />)
+  expect(screen.getAllByRole('columnheader').map((header) => header.textContent)).toEqual(['Name', 'Size', 'Other'])
+  const row = screen.getAllByRole('row')[1] as HTMLElement
+  expect(within(row).getAllByRole('cell')).toHaveLength(3)
+  expect(within(row).getByRole('cell', { name: 'item 10' })).toBeTruthy()
+  // The visible name of the column is for the eyes: a screen reader has the header.
+  expect(within(row).getByRole('cell', { name: '5' }).textContent).toBe('Size5')
+  media.mockRestore()
+})

@@ -56,8 +56,8 @@ test('a stream that is refused', async ({ page, checkPage }) => {
 test('times are in the zone of the project', async ({ page, world }) => {
   const team = world.organizations[0]?.teams[0]
   if (team) team.timezone = 'Asia/Tokyo'
-  await page.goto(url)
-  // 13:00:05 in UTC.
+  // Few events, so that the one from 13:00:05 in UTC stays among the rows that are drawn.
+  await page.goto(`${url}?person=user-12`)
   await expect(page.getByRole('cell', { name: '2026-12-22 22:00:05' })).toBeVisible()
 })
 

@@ -36,6 +36,17 @@ test('a form can be sent again after an error', async () => {
   expect(sent(world, 'PATCH', '/api/users/@me/')).toHaveLength(2)
 })
 
+test('the same values can be sent again after an error', async () => {
+  const { user, world } = renderApp('/project/1/settings/account')
+  await screen.findByLabelText('Name')
+  world.intercept = ({ method }) => (method === 'PATCH' ? fail(500, 'error', 'It went wrong.') : undefined)
+  await user.click(screen.getByRole('button', { name: 'Save changes' }))
+  await screen.findByText('It went wrong.')
+  world.intercept = null
+  await user.click(screen.getByRole('button', { name: 'Save changes' }))
+  await screen.findByText('Your name was saved')
+})
+
 test('a button that is busy cannot be clicked', async () => {
   const { user, world } = renderApp('/project/1/settings/account')
   await screen.findByLabelText('Name')
