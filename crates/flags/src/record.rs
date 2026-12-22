@@ -1,5 +1,6 @@
 //! A flag as the API shows it, and the log of its changes.
 
+use app_core::activity::{self, Entry};
 use app_core::context::Context;
 use app_core::error::ApiError;
 use app_core::ids::{TeamId, UserId};
@@ -251,7 +252,8 @@ impl Record {
     }
 }
 
-/// Logs what happened to a flag, in the transaction of the change.
+/// Logs what happened to a flag, in the transaction of the change. The values are left
+/// out: filters can hold addresses, and payloads secrets.
 pub async fn log_change(
     connection: &mut PgConnection,
     team: &Team,
@@ -265,11 +267,9 @@ pub async fn log_change(
             .fields()
             .into_iter()
             .filter(|(field, new)| old[field] != *new);
-        let change = |(field, new)| {
-            let old = &old[&field];
-            json!({"type": SCOPE, "action": "changed", "field": field, "before": old, "after": new})
-        };
-        changed.map(change).collect()
+        changed
+            .map(|(field, _)| json!({"type": SCOPE, "action": "changed", "field": field}))
+            .collect()
     });
     let action = match before {
         None => "created",
@@ -277,20 +277,16 @@ pub async fn log_change(
         Some(before) if before.deleted && !after.deleted => "restored",
         Some(_) => "updated",
     };
-    sqlx::query(
-        "INSERT INTO activity_log (organization_id, team_id, user_id, scope, item_id, action, detail) \
-         VALUES ($1, $2, $3, $4, $5, $6, $7)",
-    )
-    .bind(team.organization_id)
-    .bind(team.id)
-    .bind(user)
-    .bind(SCOPE)
-    .bind(after.id.to_string())
-    .bind(action)
-    .bind(json!({"name": after.key, "changes": changes}))
-    .execute(connection)
-    .await?;
-    Ok(())
+    let entry = Entry {
+        organization: team.organization_id,
+        team: Some(team.id),
+        user,
+        scope: SCOPE,
+        item: &after.id.to_string(),
+        action,
+        detail: json!({"name": after.key, "changes": changes}),
+    };
+    Ok(activity::record(connection, entry).await?)
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
@@ -321,7 +317,7 @@ pub struct Activity {
     activity: String,
     scope: String,
     item_id: String,
-    /// `name` and the list of `changes`.
+    /// `name`, the flag's key, and the names of the changed fields in `changes`.
     #[schema(value_type = Object)]
     detail: Value,
     created_at: DateTime<Utc>,

@@ -2,6 +2,7 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 
+use serde::de::IgnoredAny;
 use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value};
 
@@ -9,6 +10,13 @@ use crate::matching::{FilterKind, Operator, PropertyFilter};
 
 /// Deeper cohort trees fail, as in PostHog.
 const MAX_COHORT_DEPTH: usize = 64;
+
+/// In a cohort that was made from PostHog's old `groups` column. PostHog's flags server
+/// does not read that column, so nobody is in the cohort until somebody saves it anew.
+const FROM_LEGACY_GROUPS: &str = "from_legacy_groups";
+
+// The flattened fields hold nothing. With them, serde reads an object only, as PostHog
+// does, and not also a list of the values in order.
 
 #[derive(Debug, Clone, Default, Deserialize)]
 pub struct Filters {
@@ -25,18 +33,27 @@ pub struct Filters {
 #[derive(Debug, Clone, Deserialize)]
 struct Multivariate {
     variants: Vec<Variant>,
+    #[serde(flatten)]
+    _rest: IgnoredAny,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Variant {
     pub key: String,
+    /// Not used, but a flag where it is not a text cannot be read.
+    #[serde(rename = "name")]
+    _name: Option<String>,
     pub rollout_percentage: f64,
+    #[serde(flatten)]
+    _rest: IgnoredAny,
 }
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct Holdout {
     pub id: i64,
     pub exclusion_percentage: f64,
+    #[serde(flatten)]
+    _rest: IgnoredAny,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -48,6 +65,8 @@ pub struct Condition {
     /// Absent: as the flag. Null: persons.
     #[serde(default, deserialize_with = "present")]
     aggregation_group_type_index: Option<Option<i32>>,
+    #[serde(flatten)]
+    _rest: IgnoredAny,
 }
 
 fn null_as_empty<'de, D: Deserializer<'de>>(from: D) -> Result<Vec<PropertyFilter>, D::Error> {
@@ -625,7 +644,8 @@ pub fn is_version_1(filters: &Value) -> bool {
     let Value::Object(filters) = filters else {
         return false;
     };
-    filters.get("version").is_none_or(|version| version == 1)
+    let version = filters.get("version");
+    version.is_none_or(|version| version.as_f64() == Some(1.0))
 }
 
 /// None for a format or an operator that this version does not know.
@@ -641,9 +661,12 @@ fn read_cohorts(rows: Vec<CohortRow>, needed: Vec<i64>) -> HashMap<i64, Cohort> 
     let mut cohorts = HashMap::new();
     let mut pending = needed;
     while let Some(id) = pending.pop() {
-        let Some(row) = rows.remove(&id) else {
+        let Some(mut row) = rows.remove(&id) else {
             continue;
         };
+        if row.filters.get(FROM_LEGACY_GROUPS) == Some(&Value::Bool(true)) {
+            row.filters = Value::Null;
+        }
         let empty = row.filters.is_null() || row.filters == Value::Object(Map::new());
         let readable = !row.is_static && depth_within(&row.filters, MAX_JSON_DEPTH);
         let filters = readable.then(|| CohortFilters::deserialize(&row.filters).ok());

@@ -391,6 +391,11 @@ impl JobHandler for ApplyScheduledChanges {
         Some(Duration::from_secs(30))
     }
 
+    /// One run applies all that are due.
+    fn max_parallel(&self) -> usize {
+        1
+    }
+
     async fn run(
         &self,
         context: &Context,

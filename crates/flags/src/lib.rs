@@ -7,7 +7,7 @@ mod edit;
 mod errors;
 pub mod evaluate;
 pub mod filters;
-mod local;
+pub mod local;
 pub mod matching;
 pub mod model;
 mod people;

@@ -81,6 +81,9 @@ struct RawFilter {
     kind: FilterKind,
     negation: Option<bool>,
     group_type_index: Option<i32>,
+    /// Holds nothing. With it, serde does not read a list as a filter.
+    #[serde(flatten)]
+    _rest: serde::de::IgnoredAny,
 }
 
 /// A property filter of a flag or cohort. Its pattern is compiled once.

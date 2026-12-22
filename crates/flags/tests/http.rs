@@ -44,6 +44,10 @@ impl Authorizer for FixtureAuth {
         Err(ApiError::NotAuthenticated)
     }
 
+    async fn instance_admin(&self, _: &HeaderMap, _: bool) -> Result<UserId, ApiError> {
+        Err(ApiError::NotAuthenticated)
+    }
+
     async fn sdk(
         &self,
         headers: &HeaderMap,

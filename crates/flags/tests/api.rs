@@ -230,14 +230,15 @@ async fn create_change_delete_restore() {
     assert_eq!(actions, ["restored", "deleted", "updated"]);
     assert_eq!(activity["total_count"], 7);
     assert!(activity["next"].is_string());
-    let change = json!([{"type": "FeatureFlag", "action": "changed", "field": "deleted",
-                         "before": true, "after": false}]);
+    let change = json!([{"type": "FeatureFlag", "action": "changed", "field": "deleted"}]);
     assert_eq!(
         activity["results"][0]["detail"],
         json!({"name": "one", "changes": change})
     );
     assert_eq!(activity["results"][0]["user"]["email"], "user1@example.com");
-    assert_eq!(api.get("/activity?limit=100").await["total_count"], 9);
+    let all = api.get("/activity?limit=100").await;
+    assert_eq!(all["total_count"], 9);
+    assert!(!all.to_string().contains("rollout_percentage"), "no values");
     api.refused("GET", "/activity?limit=0", Value::Null).await;
 }
 
@@ -1061,4 +1062,75 @@ async fn scheduled_changes() {
     assert_eq!(failed["failure_reason"], reason);
     assert_eq!(call("DELETE", &waiting, Value::Null).await.0, 204);
     assert_eq!(call("DELETE", &waiting, Value::Null).await.0, 404);
+}
+
+/// Documents from a migration that no flags server can read.
+#[tokio::test]
+async fn unreadable_filters() {
+    let api = Api::start().await;
+    api.create(json!({"key": "good", "filters": everybody()}))
+        .await;
+    let forms = [
+        json!({"groups": null}),
+        json!({"groups": [{"rollout_percentage": "100"}]}),
+        json!({"groups": [], "multivariate": {}}),
+        when(json!({"key": "plan", "value": "pro"})),
+        json!([]),
+    ];
+    for (index, stored) in forms.iter().enumerate() {
+        let id: i64 = sqlx::query_scalar(
+            "INSERT INTO feature_flags (team_id, key, filters) VALUES ($1, $2, $3) RETURNING id",
+        )
+        .bind(api.team.id)
+        .bind(format!("old-{index}"))
+        .bind(stored)
+        .fetch_one(&api.context.postgres)
+        .await
+        .unwrap();
+        let id = json!(id);
+        assert_eq!(&api.get(&format!("/{id}")).await["filters"], stored);
+
+        // Other changes leave them as they are.
+        let changed = api.patch(&id, json!({"name": "Renamed"})).await;
+        assert_eq!(&changed["filters"], stored);
+        for active in [false, true] {
+            let changed = api.patch(&id, json!({"active": active})).await;
+            assert_eq!(&changed["filters"], stored);
+        }
+        let kept: Value = sqlx::query_scalar("SELECT filters FROM feature_flags WHERE id = $1")
+            .bind(id.as_i64())
+            .fetch_one(&api.context.postgres)
+            .await
+            .unwrap();
+        assert_eq!(&kept, stored);
+    }
+    assert_eq!(api.get("").await["count"], forms.len() + 1);
+
+    let flags = api.evaluate(&api.team, "person").await;
+    let keys: Vec<_> = flags.as_object().unwrap().keys().collect();
+    assert_eq!(keys, ["good"]);
+}
+
+/// Our server sees nobody in such a cohort, as PostHog's. SDKs that evaluate flags
+/// themselves are given the conditions, as PostHog gives them.
+#[tokio::test]
+async fn cohorts_from_legacy_groups() {
+    let api = Api::start().await;
+    let properties = json!({"type": "OR", "values": [
+        {"key": "plan", "type": "person", "value": "pro", "operator": "exact"}]});
+    let filters = json!({"from_legacy_groups": true, "properties": properties});
+    let id = api.cohort(&api.team, "Old", false, filters).await;
+    let member = when(json!({"key": "id", "type": "cohort", "value": id, "operator": "in"}));
+    api.create(json!({"key": "a", "filters": member})).await;
+    api.person("person", json!({"plan": "pro"})).await;
+    let flags = api.evaluate(&api.team, "person").await;
+    assert_eq!(flags["a"]["enabled"], false);
+
+    let rows = app_flags::store::load(&api.context, &api.team)
+        .await
+        .unwrap();
+    let local = app_flags::local::build(&api.team, rows);
+    let local: Value = serde_json::from_slice(&local.body).unwrap();
+    assert_eq!(local["cohorts"], json!({id.to_string(): properties}));
+    assert_eq!(local["flags"][0]["key"], "a");
 }
