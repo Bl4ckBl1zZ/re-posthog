@@ -176,9 +176,10 @@ END
 
 # Every thread of the app stands still, also one that was writing.
 stopped() {
-  local pid
+  local pid states
   pid=$(inspect "$APP" '{{.State.Pid}}')
-  ! sed -n 's/^State:[[:space:]]*//p' "/proc/$pid/task/"*/status | grep -qv '^T'
+  states=$(sed -n 's/^State:[[:space:]]*//p' "/proc/$pid/task/"*/status) || return 1
+  [[ -n $states ]] && ! grep -qv '^T' <<< "$states"
 }
 
 thaw() {
