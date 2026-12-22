@@ -58,7 +58,7 @@ impl ReadOnlyPostgres {
             .disable_statement_logging();
         let pool = PgPoolOptions::new()
             .max_connections(2)
-            .acquire_timeout(Duration::from_secs(20))
+            .acquire_timeout(Duration::from_secs(10))
             .connect_lazy_with(options);
         let inner = Inner {
             pool,

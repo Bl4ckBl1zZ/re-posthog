@@ -159,6 +159,15 @@ impl Probe {
     }
 }
 
+/// `SYNTAX_ERROR` from `... (SYNTAX_ERROR) (version 26.3)`.
+fn error_name(message: &str) -> Option<&str> {
+    let mut parts = message.split(['(', ')']);
+    parts.find(|part| {
+        let name = |byte: u8| byte.is_ascii_uppercase() || byte == b'_' || byte.is_ascii_digit();
+        part.len() > 3 && part.contains('_') && part.bytes().all(name)
+    })
+}
+
 fn convert(redactor: &Redactor, error: &clickhouse::Error) -> SourceError {
     let server = SERVER.to_owned();
     match error {
@@ -173,15 +182,17 @@ fn convert(redactor: &Redactor, error: &clickhouse::Error) -> SourceError {
                          readonly = 2 instead of 1"
                     .into(),
             },
-            _ => {
-                // Unknown column, table or database, and missing rights.
-                let names = matches!(code, 47 | 60 | 81 | 497);
-                SourceError::Refused {
-                    server,
-                    code: code.to_string(),
-                    detail: without_values(redactor, message, names),
-                }
-            }
+            _ => SourceError::Refused {
+                server,
+                code: code.to_string(),
+                detail: match code {
+                    // Unknown column, table or database, and missing rights: the
+                    // message names what is missing.
+                    47 | 60 | 81 | 497 => without_values(redactor, message, true),
+                    // Others can quote data, so only their name is safe.
+                    _ => error_name(message).unwrap_or("no details").to_owned(),
+                },
+            },
         },
         clickhouse::Error::Unreachable(detail) => SourceError::Unreachable {
             server,

@@ -180,7 +180,7 @@ impl TargetProgress {
         let options = sqlx::ConnectOptions::disable_statement_logging(options);
         let pool = PgPoolOptions::new()
             .max_connections(4)
-            .acquire_timeout(std::time::Duration::from_secs(20))
+            .acquire_timeout(std::time::Duration::from_secs(10))
             .connect_with(options)
             .await?;
         // Compared by content too, since one database can have two addresses.

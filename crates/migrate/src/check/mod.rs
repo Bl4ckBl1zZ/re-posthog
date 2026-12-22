@@ -17,6 +17,16 @@
 
 use std::time::{Duration, Instant};
 
+mod accounts;
+mod deletes;
+pub mod events;
+mod instance;
+mod persons;
+mod product;
+mod products;
+pub mod recordings;
+mod secrets;
+
 use chrono::{DateTime, Utc};
 use futures::future::BoxFuture;
 use serde::Serialize;
@@ -72,7 +82,6 @@ pub struct Check {
     run: Run,
 }
 
-#[allow(unused_macros)]
 macro_rules! check {
     ($id:literal, $title:literal, $run:path) => {
         Check {
@@ -84,7 +93,53 @@ macro_rules! check {
 }
 
 /// All checks, in the order in which they run.
-pub const ALL: &[Check] = &[];
+pub const ALL: &[Check] = &[
+    check!(
+        "connections",
+        "Connections and versions",
+        instance::connections
+    ),
+    check!("schema", "Tables and columns", instance::shape),
+    check!(
+        "projects",
+        "Organisations, projects and environments",
+        accounts::tenancy
+    ),
+    check!("access", "Who may see what", accounts::access),
+    check!(
+        "sign-in",
+        "Users, passwords and API keys",
+        accounts::sign_in
+    ),
+    check!("secrets", "Encrypted values", secrets::secrets),
+    check!(
+        "persons",
+        "Persons, groups and static cohorts",
+        persons::persons
+    ),
+    check!("events", "Events", events::events),
+    check!("deletes", "Deletes that are not done", deletes::deletes),
+    check!("recordings", "Recordings", recordings::recordings),
+    check!("insights", "Insights and dashboards", product::insights),
+    check!("flags", "Feature flags", product::flags),
+    check!("cohorts", "Cohorts and actions", product::cohorts),
+    check!(
+        "transformations",
+        "Changes to events at intake",
+        products::transformations
+    ),
+    check!(
+        "products",
+        "Products that would stay behind",
+        products::left_behind
+    ),
+    check!(
+        "others",
+        "Other things that are not copied",
+        products::others
+    ),
+    check!("volumes", "Sizes and times", products::volumes),
+];
 
 /// Runs all checks, or the rest of an interrupted run.
 pub async fn run(

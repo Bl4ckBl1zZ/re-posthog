@@ -22,6 +22,9 @@ pub struct KnownTable {
 pub struct KnownColumn {
     #[serde(rename = "type")]
     pub kind: String,
+    /// The migration that added it.
+    #[serde(default)]
+    pub since: String,
 }
 
 pub static KNOWN: LazyLock<BTreeMap<String, KnownTable>> = LazyLock::new(|| {
@@ -298,6 +301,15 @@ impl ClickHouseSchema {
         self.tables
             .iter()
             .find(|table| table.database == database && table.name == name)
+    }
+
+    /// Its name, with the database if that is not the one of the source.
+    pub fn label(&self, table: &ChTable) -> String {
+        if table.database == self.database {
+            table.name.clone()
+        } else {
+            format!("{}.{}", table.database, table.name)
+        }
     }
 
     /// The table that holds the rows of `name`: the one behind the Distributed

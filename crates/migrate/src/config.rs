@@ -28,8 +28,6 @@ Settings, from the environment or a file given with --config (the environment wi
                  _FLAGS_SECRET_KEYS, _SITE_URL, ...
                                       settings of PostHog by their own name; or give its
                                       .env file with --source-env
-  MIGRATE_LOGIN_PROVIDERS             social logins that work at the new instance,
-                                      comma separated, such as github,google-oauth2
   MIGRATE_MAX_THREADS [2], MIGRATE_MAX_MEMORY_MB [2048], MIGRATE_QUERY_SECONDS [120]
                                       limits of each query at the source
   MIGRATE_MAX_LOAD [1.0]              pause while the load per core of the source is higher
@@ -129,8 +127,6 @@ pub struct Config {
     pub source_site_url: Option<String>,
     /// The new instance. None: only a first look at the source.
     pub target: Option<app_core::config::Config>,
-    /// Social logins that work at the target.
-    pub login_providers: Vec<String>,
     pub limits: Limits,
     settings: Settings,
 }
@@ -399,7 +395,6 @@ impl Config {
             },
             source_site_url: settings.posthog("SITE_URL").map(str::to_owned),
             target,
-            login_providers: settings.list("MIGRATE_LOGIN_PROVIDERS"),
             limits,
             settings,
         })
