@@ -31,7 +31,9 @@ export function run(command: string, args: string[], input?: string): Promise<st
       if (error) reject(new Error(`${command} ${args.slice(0, 6).join(" ")}: ${stderr.trim() || error.message}`));
       else resolve(stdout);
     });
-    child.stdin?.end(input ?? "");
+    // A program that ends before it reads its input: the exit code says how it went.
+    child.stdin?.on("error", () => {});
+    child.stdin?.end(input);
   });
 }
 

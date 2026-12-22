@@ -21,7 +21,7 @@ The command builds what it needs and exits with 0 if all is well. It works in Gi
 
 "Alone" means that no other slot is in use: the stack gets 2 CPUs and 4 GB in total, but other jobs still slow down the
 disk and the caches of the processor, and may run on the same two CPUs (the last two of the machine). Use `dev run --mem 8`: the stack may use 4 GB, the generator and checker up to
-1 GB, and the disk 20 GB. A quick load run next to other jobs is good for correctness, not for its times.
+1 GB, and the disk 20 GB. The quick runs fit in `--mem 3`. A quick load run next to other jobs is good for correctness, not for its times.
 
 | Option | Meaning |
 |---|---|
