@@ -1,0 +1,15 @@
+#!/usr/bin/env bash
+# Entry point on PATH inside the distro: dev <tool> [args...]
+set -euo pipefail
+here=$(dirname "$(readlink -f "$0")")
+tool=${1:-}
+case $tool in
+  slot | sync | run | lane-env | lane-db | lane-clean | shared | watch-load | test)
+    shift
+    exec "$here/$tool" "$@"
+    ;;
+  *)
+    echo "usage: dev slot|sync|run|lane-env|lane-db|lane-clean|shared|watch-load|test ..." >&2
+    exit 2
+    ;;
+esac

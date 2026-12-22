@@ -1,0 +1,261 @@
+#!/usr/bin/env bash
+# Run a heavy command in one of 4 machine-wide slots, at low priority.
+#   slot [--mem GB] [--lane NAME] [--] <cmd...>
+#   slot --status
+# Starts only if Windows keeps 10 GB free after this job's allowance (--mem or
+# SLOT_MEM_GB, default 5) and the unused allowance of jobs admitted recently.
+source "$(dirname "$(readlink -f "$0")")/lib.sh"
+
+SLOTS=4
+KEEP_FREE_MB=10240
+RECENT=180        # seconds during which a job's unused allowance is reserved
+FREE_CACHE=5      # seconds a Windows memory reading is reused
+DIR=$STATE/slot
+LOG=$DIR/slot.log
+CGROUPS=/sys/fs/cgroup/rewrite-slots   # one cgroup per job, named by its token
+mkdir -p "$DIR/waiters"
+
+log() { echo "$(date -Is) $*" >>"$LOG"; }
+
+# Holder files: pid start_ticks epoch lane mem_mb token cmd...
+# Waiter files: pid start_ticks epoch lane mem_mb cmd... / second line: reason
+alive() { [[ -n ${1:-} && $(pid_start "$1") == "${2:-}" ]]; }
+
+job_rss_mb() {
+  local pids
+  pids=$(paste -sd, "$CGROUPS/$1/cgroup.procs" 2>/dev/null) || true
+  { ps -o rss= -p "${pids:-0}" 2>/dev/null || true; } | awk '{ sum += $1 } END { print int(sum / 1024) }'
+}
+
+free_mb() {
+  local mb age
+  if [[ -f $DIR/free.cache ]]; then
+    age=$(($(date +%s) - $(stat -c %Y "$DIR/free.cache")))
+    if ((age < FREE_CACHE)); then cat "$DIR/free.cache"; return; fi
+  fi
+  if mb=$(win_free_mb); then
+    echo "$mb windows" >"$DIR/free.cache"
+  else
+    mb=$(meminfo_mb MemAvailable)
+    log "fallback: Windows memory query failed, using WSL MemAvailable ${mb} MB"
+    echo "$mb wsl-fallback" >"$DIR/free.cache"
+  fi
+  cat "$DIR/free.cache"
+}
+
+# Memory promised to recently started jobs that they do not use yet.
+pending_mb() {
+  local file pid start epoch mem token rss total=0
+  for file in "$DIR"/*.holder; do
+    [[ -f $file ]] || continue
+    read -r pid start epoch _ mem token _ <"$file" || continue
+    if ! alive "$pid" "$start" || (($(date +%s) - epoch >= RECENT)); then continue; fi
+    rss=$(job_rss_mb "$token")
+    if ((rss < mem)); then total=$((total + mem - rss)); fi
+  done
+  echo "$total"
+}
+
+# Kill every process of a job, also those with their own group or session.
+kill_job() {
+  local dir=$CGROUPS/${1:?} _
+  [[ -d $dir ]] || return 0
+  echo 1 | sudo -n tee "$dir/cgroup.kill" >/dev/null
+  for _ in {1..100}; do
+    if sudo -n rmdir "$dir" 2>/dev/null; then return 0; fi
+    sleep 0.05
+  done
+  log "WARNING could not end job $1"
+}
+
+# End the jobs of holders that died: their slot lock is free, their file is still
+# there. Needs the admission lock, so no job is just starting.
+reap_dead() {
+  local file token
+  for file in "$DIR"/*.holder; do
+    [[ -f $file ]] || continue
+    if (flock -n 9) 9>"${file%.holder}.lock"; then
+      read -r _ _ _ _ _ token _ <"$file" || true
+      kill_job "${token:-none}"
+      rm -f "${file:?}"
+      log "ended the job of a dead holder, $(basename "$file")"
+    fi
+  done
+}
+
+count_live() {
+  local file pid start n=0
+  for file in "$@"; do
+    [[ -f $file ]] || continue
+    read -r pid start _ <"$file" || continue
+    if alive "$pid" "$start"; then n=$((n + 1)); fi
+  done
+  echo "$n"
+}
+
+# Hand page cache back to Windows when it is large.
+drop_cache() {
+  [[ $STATE == /home/dev/state ]] || return 0   # not in tests
+  (($(meminfo_mb Cached) > 2048)) || return 0
+  sync -f /home/dev   # only written pages can be dropped
+  sudo -n sh -c 'echo 1 >/proc/sys/vm/drop_caches; echo 1 >/proc/sys/vm/compact_memory' \
+    2>/dev/null || true
+  log "dropped page cache"
+}
+
+status() {
+  local i file pid start epoch lane mem cmd reason now live=0
+  exec 6>"$DIR/admit.lock"
+  flock 6
+  reap_dead
+  exec 6>&-
+  now=$(date +%s)
+  for ((i = 1; i <= SLOTS; i++)); do
+    file=$DIR/$i.holder
+    if [[ -f $file ]] && read -r pid start epoch lane mem _ cmd <"$file" && alive "$pid" "$start"; then
+      echo "slot $i  held $((now - epoch))s  pid $pid  lane $lane  allowance ${mem}MB  $cmd"
+    else
+      echo "slot $i  free"
+    fi
+  done
+  for file in "$DIR"/waiters/*; do
+    [[ -f $file ]] || continue
+    { read -r pid start epoch lane mem cmd && read -r reason; } <"$file" || continue
+    alive "$pid" "$start" || { rm -f "${file:?}"; continue; }
+    live=$((live + 1))
+    echo "waiting $((now - epoch))s  pid $pid  lane $lane  allowance ${mem}MB  $cmd"
+    echo "        reason: $reason"
+  done
+  echo "waiters: $live"
+}
+
+lane=${LANE:--}
+mem_gb=${SLOT_MEM_GB:-5}
+label=
+while (($#)); do
+  case $1 in
+    --status) status; exit 0 ;;
+    --mem) mem_gb=${2:-}; shift 2 ;;
+    --lane) lane=${2:-}; shift 2 ;;
+    --label) label=${2:-}; shift 2 ;;   # what --status shows
+    --) shift; break ;;
+    -*) die "unknown option $1" ;;
+    *) break ;;
+  esac
+done
+(($#)) || die "usage: slot [--mem GB] [--lane NAME] [--] <cmd...> | slot --status"
+[[ $mem_gb =~ ^[1-9][0-9]?$ ]] || die "--mem wants whole GB, 1-99"
+# WSL's own ceiling is half of the RAM. A job over it would block the queue forever.
+max_gb=$(($(meminfo_mb MemTotal) / 1024))
+((mem_gb <= max_gb)) || die "--mem $mem_gb can never fit, WSL has $max_gb GB"
+[[ $lane =~ ^[a-z0-9-]+$ ]] || die "bad lane name '$lane'"
+mem=$((mem_gb * 1024))
+
+# Already inside a slot: waiting for a second one could deadlock.
+if [[ -n ${REWRITE_SLOT_TOKEN:-} ]]; then exec "$@"; fi
+
+began=$(date +%s)
+label=$(printf '%s' "${label:-$*}" | tr '\n\t' '  ' | cut -c1-160)
+waiter=$DIR/waiters/$$
+set_reason() {
+  printf '%s %s %s %s %s %s\n%s\n' $$ "$(pid_start $$)" "$began" "$lane" "$mem" "$label" "$1" \
+    >"$DIR/$$.tmp"
+  mv "$DIR/$$.tmp" "$waiter"
+}
+trap 'rm -f "${waiter:?}"' EXIT
+
+# Fd 8 is the queue: only its owner tries to get in, so admission is serial and
+# each check sees the jobs admitted before it. Fd 6 is held only while a slot is
+# taken or cleaned up. Fd 9 is the slot, fd 7 the lane lock from `run`. The job
+# never inherits them, so all locks end with this process.
+exec 8>"$DIR/queue.lock"
+set_reason "queued behind another waiter"
+flock 8
+
+slot_no=
+try_slot() {
+  local i free source pending
+  read -r free source < <(free_mb 7>&- 8>&-)   # may take seconds, so before the lock
+  exec 6>"$DIR/admit.lock"
+  flock 6
+  reap_dead
+  reason="all $SLOTS slots are busy"
+  for ((i = 1; i <= SLOTS; i++)); do
+    exec 9>"$DIR/$i.lock"
+    if flock -n 9; then slot_no=$i; break; fi
+  done
+  if [[ -n $slot_no ]]; then
+    pending=$(pending_mb)
+    if ((free - pending - mem >= KEEP_FREE_MB)); then return 0; fi
+    reason="memory: ${free} MB free ($source) - ${pending} MB reserved - ${mem} MB for this job is under ${KEEP_FREE_MB} MB"
+  fi
+  slot_no=
+  exec 6>&- 9>&-
+  return 1
+}
+
+shown=
+said=0
+dropped=0
+until try_slot; do
+  now=$(date +%s)
+  if [[ $reason != "$shown" ]]; then set_reason "$reason"; shown=$reason; fi
+  if ((now - said >= 60)); then
+    echo "slot: waiting $((now - began))s: $reason" >&2
+    log "waiting pid=$$ lane=$lane waited=$((now - began))s reason=$reason"
+    said=$now
+  fi
+  if [[ $reason == memory:* ]] && ((now - dropped >= 60)); then drop_cache 7>&- 8>&-; dropped=$now; fi
+  sleep 0.5 7>&- 8>&-
+done
+
+waited=$(($(date +%s) - began))
+token=$$-$(date +%s%N)
+holder=${DIR:?}/${slot_no:?}.holder
+child=
+signalled=
+# shellcheck disable=SC2317  # called by the traps
+forward() {
+  signalled=1
+  [[ -n $child ]] || return 0
+  # Without a process group yet, the job has not started: just stop it.
+  kill -s "$1" -- "-$child" 2>/dev/null || kill "$child" 2>/dev/null || true
+}
+trap 'forward INT' INT
+trap 'forward TERM' TERM
+trap 'forward HUP' HUP
+
+# Own session, so signals reach the whole job, and own cgroup, so all of it can be
+# ended. The first process dies with this one; reap_dead gets the rest. bash
+# starts background jobs with INT and QUIT ignored.
+echo "$$ $(pid_start $$) $(date +%s) $lane $mem $token $label" >"$holder"
+(
+  exec 6>&- 7>&- 8>&- 9>&-
+  # shellcheck disable=SC2016  # expanded by sh
+  sudo -n sh -c 'mkdir -p "$1" && echo "$2" >"$1/cgroup.procs"' sh "$CGROUPS/$token" "$BASHPID" </dev/null ||
+    { echo "slot: cannot create a cgroup for the job" >&2; exit 125; }
+  export REWRITE_SLOT_TOKEN=$token CARGO_BUILD_JOBS=7
+  export NEXTEST_TEST_THREADS=${NEXTEST_TEST_THREADS:-7} RUST_TEST_THREADS=${RUST_TEST_THREADS:-7}
+  exec setsid setpriv --pdeathsig KILL env --default-signal=INT,QUIT,TERM,HUP \
+    nice -n 10 ionice -c 2 -n 7 "$@"
+) <&0 &
+child=$!
+rm -f "${waiter:?}"
+exec 6>&- 8>&-
+echo "slot: got slot $slot_no after ${waited}s" >&2
+log "start slot=$slot_no pid=$$ lane=$lane waited=${waited}s mem=${mem}MB cmd=$label"
+
+while :; do
+  signalled=
+  code=0
+  wait "$child" || code=$?
+  [[ -n $signalled ]] || break
+done
+trap '' INT TERM HUP
+kill_job "$token"   # background processes the job left
+
+log "end slot=$slot_no pid=$$ lane=$lane code=$code ran=$(($(date +%s) - began - waited))s"
+rm -f "${holder:?}"
+exec 9>&-
+if (($(count_live "$DIR"/*.holder "$DIR"/waiters/*) == 0)); then drop_cache; fi
+exit "$code"

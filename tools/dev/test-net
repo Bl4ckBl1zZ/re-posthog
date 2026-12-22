@@ -1,0 +1,72 @@
+#!/usr/bin/env bash
+# Tests rewrite-net in a private network that copies the real one: another
+# Docker's docker0 and rules, an outside host behind eth0, and two of our
+# networks. Nothing here touches the shared network.   sudo test-net [script]
+set -euo pipefail
+here=$(dirname "$(readlink -f "$0")")
+script=${1:-$here/rewrite-net}
+if [[ ${PRIVATE:-} != 1 ]]; then
+  exec env PRIVATE=1 unshare --net --mount --pid --fork --kill-child --mount-proc bash "$0" "$script"
+fi
+check() { if "${@:2}"; then echo "ok    net: $1"; else echo "FAIL  net: $1"; fi; }
+
+echo 1 >/proc/sys/net/ipv4/ip_forward
+ip link set lo up
+declare -A pid
+# host <name> <address> <gateway> <our end of the cable> [bridge]
+host() {
+  unshare --net sleep 60 & pid[$1]=$!
+  until [[ $(readlink "/proc/${pid[$1]}/ns/net") != "$(readlink /proc/self/ns/net)" ]]; do sleep 0.02; done
+  ip link add "$4" type veth peer name c0 netns "${pid[$1]}"
+  if [[ -n ${5:-} ]]; then
+    ip link show "$5" >/dev/null 2>&1 || ip link add "$5" type bridge
+    ip link set "$4" master "$5"; ip link set "$5" up
+  fi
+  ip addr replace "$3" dev "${5:-$4}"; ip link set "$4" up
+  inside "$1" ip addr add "$2" dev c0
+  inside "$1" ip link set c0 up
+  inside "$1" ip route add default via "${3%/*}"
+  inside "$1" python3 -m http.server 80 --directory /proc/self/fd >/dev/null 2>&1 &
+}
+inside() { nsenter --net="/proc/${pid[$1]}/ns/net" "${@:2}"; }
+opens() { inside "$1" timeout 1 bash -c "echo >/dev/tcp/$2/80" 2>/dev/null; }
+blocked() { ! opens "$@"; }
+
+host outside 192.0.2.2/24 192.0.2.1/24 eth0
+host foreign 172.17.0.2/16 172.17.0.1/16 veth9 docker0
+host ours 10.210.1.2/24 10.210.1.1/24 v1 br-ours1
+host ours2 10.210.2.2/24 10.210.2.1/24 v2 br-ours2
+# What the other Docker installs, plus the first version of our rules.
+iptables-restore <<'END'
+*filter
+:FORWARD DROP [0:0]
+:DOCKER - [0:0]
+:DOCKER-FORWARD - [0:0]
+-A FORWARD -d 10.210.0.0/15 -j ACCEPT
+-A FORWARD -s 10.210.0.0/15 -j ACCEPT
+-A FORWARD -j DOCKER-FORWARD
+-A DOCKER ! -i docker0 -o docker0 -j DROP
+-A DOCKER-FORWARD -o docker0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+-A DOCKER-FORWARD -o docker0 -j DOCKER
+-A DOCKER-FORWARD -i docker0 -j ACCEPT
+COMMIT
+*nat
+-A POSTROUTING -s 10.210.0.0/15 ! -d 10.210.0.0/15 -j MASQUERADE
+-A POSTROUTING -s 172.17.0.0/16 ! -o docker0 -j MASQUERADE
+COMMIT
+END
+foreign_rules() { iptables-save | grep -E 'DOCKER|172\.17|:FORWARD' | sed 's/\[.*//'; }
+before=$(foreign_rules)
+sh "$script"
+sh "$script"
+sleep 0.5
+
+check "our container reaches the outside" opens ours 192.0.2.2
+check "our networks reach each other" opens ours 10.210.2.2
+check "our container cannot open a foreign container" blocked ours 172.17.0.2
+check "a foreign container cannot open ours" blocked foreign 10.210.1.2
+check "the outside cannot open our container" blocked outside 10.210.1.2
+check "the foreign container still reaches the outside" opens foreign 192.0.2.2
+check "the wide rules are gone" bash -c '! iptables -S FORWARD | grep -q 10.210'
+check "running twice adds one jump" test "$(iptables -S FORWARD | grep -c REWRITE)" = 1
+check "foreign rules are unchanged" test "$(foreign_rules)" = "$before"

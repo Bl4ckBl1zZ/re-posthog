@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Lane lock, slot, sync, then the command with the lane's environment.
+#   run [--mem GB] <lane> <worktree> [--] <cmd...>
+# The sync comes after the wait, so the job builds what is in the worktree when
+# it starts. A second command on a busy lane waits, without taking a slot.
+source "$(dirname "$(readlink -f "$0")")/lib.sh"
+here=$(dirname "$(readlink -f "$0")")
+
+if [[ ${1:-} == --in-slot ]]; then
+  "$here/sync" "$LANE" "$2"
+  cd "$LANE_DIR/src" || exit
+  shift 2
+  exec "$@"
+fi
+
+options=()
+if [[ ${1:-} == --mem ]]; then options=(--mem "${2:-}"); shift 2; fi
+[[ $# -ge 3 ]] || die "usage: run [--mem GB] <lane> <worktree> [--] <cmd...>"
+exports=$("$here/lane-env" "$1")
+parse_lane "$1"
+resolve_worktree "$2"
+shift 2
+if [[ $1 == -- ]]; then shift; fi
+[[ $# -ge 1 ]] || die "no command"
+lock_lane
+eval "$exports"
+exec "$here/slot" "${options[@]}" --lane "$LANE" --label "$*" -- "$here/run" --in-slot "$FROM" "$@"

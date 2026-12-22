@@ -1,0 +1,38 @@
+#!/bin/sh
+# Bridge and firewall rules for the Docker in `rewrite`. Installed by
+# provision.sh, run as root at boot, safe to repeat.
+# All WSL distros share one network, and another distro's Docker owns docker0 and
+# the DOCKER chains. Everything here is in our own chains. The shared chains only
+# get one jump each. Ours handle only our addresses, and never let our
+# containers and a foreign bridge reach each other.
+set -e
+ours=10.210.0.0/15
+
+ip link show rwdocker0 >/dev/null 2>&1 || ip link add rwdocker0 type bridge
+ip addr replace 10.211.0.1/24 dev rwdocker0
+ip link set rwdocker0 up
+
+# Replaces the content of our chains in one step.
+iptables-restore -w --noflush <<END
+*filter
+:REWRITE-FORWARD - [0:0]
+-A REWRITE-FORWARD -s $ours -d $ours -j ACCEPT
+-A REWRITE-FORWARD -s $ours -o eth0 -j ACCEPT
+-A REWRITE-FORWARD -d $ours -i eth0 -m conntrack --ctstate RELATED,ESTABLISHED -j ACCEPT
+-A REWRITE-FORWARD -s $ours -j DROP
+-A REWRITE-FORWARD -d $ours -j DROP
+COMMIT
+*nat
+:REWRITE-POSTROUTING - [0:0]
+-A REWRITE-POSTROUTING -s $ours ! -d $ours -o eth0 -j MASQUERADE
+COMMIT
+END
+iptables -w -C FORWARD -j REWRITE-FORWARD 2>/dev/null || iptables -w -I FORWARD -j REWRITE-FORWARD
+iptables -w -t nat -C POSTROUTING -j REWRITE-POSTROUTING 2>/dev/null ||
+  iptables -w -t nat -I POSTROUTING -j REWRITE-POSTROUTING
+
+# Rules of the first version, which were too wide.
+drop_old() { while iptables -w -t "$@" 2>/dev/null; do :; done; }
+drop_old filter -D FORWARD -s $ours -j ACCEPT
+drop_old filter -D FORWARD -d $ours -j ACCEPT
+drop_old nat -D POSTROUTING -s $ours ! -d $ours -j MASQUERADE

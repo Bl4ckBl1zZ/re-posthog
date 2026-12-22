@@ -1,0 +1,133 @@
+#!/usr/bin/env bash
+# Sample the machine every 60 s. Exits 1 with a reason only on overload.
+#   watch-load          wait until the machine is overloaded
+#   watch-load --once   print one snapshot
+source "$(dirname "$(readlink -f "$0")")/lib.sh"
+
+INTERVAL=${WATCH_INTERVAL:-60}
+MIN_FREE_MB=8192                       # Windows free RAM ...
+LOW_FOR=${WATCH_LOW_FOR:-300}          # ... under that, or unreadable, for this many seconds
+MAX_SWAP_MBS=20                        # swap traffic, three samples in a row
+MAX_WAIT=900                           # slot waiter age in seconds
+MIN_C_FREE_GB=${WATCH_MIN_C_GB:-150}
+WARN_DISK_GB=${WATCH_WARN_DISK_GB:-400}
+WSL_DIR=/mnt/c/Users/user/rewrite/wsl # holds this distro's virtual disk
+LOG=$STATE/watch-load.log
+OOM_SEEN=$STATE/oom-last
+mkdir -p "$STATE"
+
+vmstat() { awk -v key="$1" '$1 == key { print $2 }' /proc/vmstat; }
+
+kernel_log() {
+  if [[ -n ${REWRITE_FAKE_DMESG:-} ]]; then cat "$REWRITE_FAKE_DMESG"; else sudo -n dmesg; fi
+}
+
+# OOM kills after kernel time $1: "<machine-wide> <container> <time of the last>".
+# A kill by a container's own memory limit has constraint MEMCG. WSL's own groups
+# /wsl-user and /wsl-user/distro-N stand for the machine or a whole distro.
+oom_since() {
+  kernel_log | awk -v seen="$1" '
+    BEGIN { last = seen }
+    /oom-kill:constraint=/ {
+      time = $0; sub(/^\[ */, "", time); sub(/\].*/, "", time)
+      if (time + 0 <= seen + 0) next
+      last = time
+      if (/CONSTRAINT_MEMCG/ && !/oom_memcg=\/wsl-user(\/distro-[0-9]+)?,/) container++; else machine++
+    }
+    END { print machine + 0, container + 0, last }'
+}
+
+oldest_waiter() {
+  local file pid start epoch max=0 age
+  for file in "$STATE"/slot/waiters/*; do
+    [[ -f $file ]] || continue
+    read -r pid start epoch _ <"$file" || continue
+    [[ $(pid_start "$pid") == "$start" ]] || continue
+    age=$(($(date +%s) - epoch))
+    if ((age > max)); then max=$age; fi
+  done
+  echo "$max"
+}
+
+sample() {
+  win_free=$(win_free_mb) || win_free=unknown
+  wsl_avail=$(meminfo_mb MemAvailable)
+  swap_used=$(($(meminfo_mb SwapTotal) - $(meminfo_mb SwapFree)))
+  swap_pages=$(($(vmstat pswpin) + $(vmstat pswpout)))
+  read -r oom oom_container oom_last < <(oom_since "$oom_seen")
+  waiter=$(oldest_waiter)
+  c_free=$(df -BG --output=avail /mnt/c | tail -1 | tr -dc 0-9)
+  disk=$(du -sBG "$WSL_DIR" 2>/dev/null | cut -dG -f1) || true
+  disk=${disk:-0}
+  line="win_free=${win_free}MB wsl_avail=${wsl_avail}MB swap_used=${swap_used}MB"
+  line+=" oom_machine=$oom oom_container=$oom_container oldest_waiter=${waiter}s c_free=${c_free}GB job_disk=${disk}GB"
+  line+=" load=$(cut -d' ' -f1 /proc/loadavg)"
+  echo "$(date -Is) $line" >>"$LOG"
+  if [[ $win_free == unknown ]]; then echo "watch-load: WARNING cannot read Windows free RAM" >&2; fi
+  if ((disk > WARN_DISK_GB)); then
+    echo "watch-load: WARNING this job uses ${disk} GB of disk, over $WARN_DISK_GB GB" >&2
+  fi
+}
+
+overload() {
+  echo "$(date -Is) OVERLOAD $*" >>"$LOG"
+  echo "OVERLOAD: $*"
+  echo "$line"
+  exit 1
+}
+
+oom_seen=0
+if [[ ${1:-} == --once ]]; then
+  sample
+  echo "$line" | tr ' ' '\n'
+  exit 0
+fi
+[[ $# -eq 0 ]] || die "usage: watch-load [--once]"
+
+# Remember the last OOM kill per boot, so kills between two runs are not missed.
+boot=$(cat /proc/sys/kernel/random/boot_id)
+if [[ -f $OOM_SEEN ]] && read -r seen_boot seen_time <"$OOM_SEEN" && [[ $seen_boot == "$boot" ]]; then
+  oom_seen=$seen_time
+else
+  read -r _ _ oom_seen < <(oom_since 0)   # first run: older kills are not news
+fi
+sample
+low_since=
+unknown_since=
+swap_hits=0
+while :; do
+  now=$(date +%s)
+  oom_seen=$oom_last
+  echo "$boot $oom_seen" >"$OOM_SEEN"
+  if ((oom_container > 0)); then
+    echo "watch-load: WARNING $oom_container container(s) hit their own memory limit, see: sudo dmesg" >&2
+  fi
+  if ((oom > 0)); then overload "$oom new machine-wide OOM kill(s), see: sudo dmesg"; fi
+  if ((c_free < MIN_C_FREE_GB)); then overload "C: has ${c_free} GB free, under $MIN_C_FREE_GB GB"; fi
+  if ((waiter > MAX_WAIT)); then overload "a job has waited ${waiter} s for a slot, see: slot --status"; fi
+  if ((swap_hits >= 3)); then overload "swapping over $MAX_SWAP_MBS MB/s for 3 samples"; fi
+  if [[ $win_free == unknown ]]; then   # says nothing about low_since
+    unknown_since=${unknown_since:-$now}
+    if ((now - unknown_since >= LOW_FOR)); then
+      overload "cannot read Windows free RAM for $((now - unknown_since)) s"
+    fi
+  else
+    unknown_since=
+    if ((win_free >= MIN_FREE_MB)); then
+      low_since=
+    else
+      low_since=${low_since:-$now}
+      if ((now - low_since >= LOW_FOR)); then
+        overload "Windows free RAM under $MIN_FREE_MB MB for $((now - low_since)) s"
+      fi
+    fi
+  fi
+  pages_before=$swap_pages
+  sleep "$INTERVAL"
+  sample
+  if (((swap_pages - pages_before) / 256 / INTERVAL >= MAX_SWAP_MBS)); then # 4 KB pages
+    swap_hits=$((swap_hits + 1))
+  else
+    swap_hits=0
+  fi
+done

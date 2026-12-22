@@ -1,0 +1,425 @@
+#!/usr/bin/env bash
+# Tests for tools/dev.   dev test [group...]
+# They use their own state directory, faked free RAM, their own lane and their own
+# database stack on free ports, so they do not touch real work, and two runs at
+# the same time do not touch each other.
+source "$(dirname "$(readlink -f "$0")")/lib.sh"
+here=$(dirname "$(readlink -f "$0")")
+unset REWRITE_SLOT_TOKEN REWRITE_LANE_LOCK LANE SLOT_MEM_GB REWRITE_STATE REWRITE_FAKE_FREE_MB
+run_id=$$
+tmp=$(mktemp -d /home/dev/.test-XXXXXX)
+lane=zz-test-$run_id
+stack=zz-test-$run_id
+# Sync only accepts Windows paths, so its source lives there.
+win=/mnt/c/Users/user/rewrite/.devtools-selftest-$run_id
+cleanup() {
+  local ids
+  ids=$(docker ps -aq --filter "name=^${stack:?}-")
+  if [[ -n $ids ]]; then xargs docker rm -f -v <<<"$ids" >/dev/null; fi
+  ids=$(docker volume ls -q --filter "name=^${stack:?}-")
+  if [[ -n $ids ]]; then xargs docker volume rm <<<"$ids" >/dev/null; fi
+  docker network rm "$stack-shared_default" >/dev/null 2>&1 || true
+  pkill -xf "$stack-keepalive infinity" || true
+  rm -rf "${tmp:?}" "${win:?}" "${LANES:?}/${lane:?}" "${LANES:?}/${lane:?}-other"
+}
+trap cleanup EXIT
+
+ok() { echo "ok    $1"; }
+fail() { echo "FAIL  $1"; }
+check() { local name=$1; shift; if "$@" >/dev/null 2>&1; then ok "$name"; else fail "$name"; fi; }
+refused() { local name=$1; shift; if "$@" >/dev/null 2>&1; then fail "$name"; else ok "$name"; fi; }
+equal() { if [[ $2 == "$3" ]]; then ok "$1"; else fail "$1: got '$2', want '$3'"; fi; }
+# until_true <seconds> <cmd...>
+until_true() {
+  local end=$((SECONDS + $1)); shift
+  until "$@" >/dev/null 2>&1; do ((SECONDS < end)) || return 1; sleep 0.1; done
+}
+gone() { ! kill -0 "$1" 2>/dev/null; }
+# Private slot state with this much faked Windows RAM.
+fake() { export REWRITE_STATE=$tmp/$1 REWRITE_FAKE_FREE_MB=$tmp/$1/free; mkdir -p "$tmp/$1"; echo "$2" >"$REWRITE_FAKE_FREE_MB"; }
+slot() { "$here/slot" "$@" 2>>"$REWRITE_STATE/err"; }
+status_has() { "$here/slot" --status | grep -Eq -- "$1"; }
+held() { "$here/slot" --status | grep -c '  held ' || true; }
+held_is() { [[ $(held) == "$1" ]]; }
+
+t_concurrency() {
+  fake conc 900000
+  local pids=()
+  for _ in 1 2 3 4 5; do
+    slot bash -c "echo + >>$REWRITE_STATE/ev; sleep 3; echo - >>$REWRITE_STATE/ev" & pids+=($!)
+  done
+  check "slot: 4 jobs run" until_true 10 held_is 4
+  check "slot: the 5th waits and --status shows why" until_true 10 status_has 'reason: all 4 slots are busy'
+  wait "${pids[@]}"
+  equal "slot: 5 jobs, at most 4 at once" \
+    "$(awk '{ n += ($1 == "+") ? 1 : -1; if (n > m) m = n } END { print NR, m }' "$REWRITE_STATE/ev")" "10 4"
+  equal "slot: all free afterwards" "$("$here/slot" --status | grep -c '  free')" 4
+}
+
+t_kill9() {
+  fake kill 900000
+  local fifth
+  kill9_slot() { kill -9 "$("$here/slot" --status | sed -n "s/^slot $1 .* pid \([0-9]*\) .*/\1/p")"; sleep 0.3; }
+  alive_jobs() { pgrep -fc "^sleep 65[.]$run_id"; }
+  for _ in 1 2 3 4; do slot bash -c "sleep 65.$run_id & wait" & done
+  until_true 10 held_is 4 || fail "slot: setup"
+  slot true & fifth=$!
+  until_true 5 status_has '^waiting' || fail "slot: 5th should wait"
+  kill9_slot 2
+  check "slot: kill -9 of a holder frees its slot" until_true 5 gone "$fifth"
+  equal "slot: the dead holder's job is ended too" "$(alive_jobs)" 3
+  # Slot 2 is free, so the next job takes that one, not the dead holder's.
+  kill9_slot 4
+  slot true
+  equal "slot: a job in another slot ends a dead holder's job" "$(alive_jobs)" 2
+  kill9_slot 3
+  "$here/slot" --status >/dev/null
+  equal "slot: --status ends it too" "$(alive_jobs)" 1
+  kill9_slot 1
+  "$here/slot" --status >/dev/null
+  wait
+}
+
+t_exit_and_signals() {
+  fake sig 900000
+  local code=0 s pid
+  slot bash -c 'exit 37' || code=$?
+  equal "slot: exit code passes through" "$code" 37
+  equal "slot: stdin and stdout pass through" "$(echo hi | slot cat)" hi
+  equal "slot: arguments with spaces survive" "$(slot printf '%s|' 'a b' c)" 'a b|c|'
+  # shellcheck disable=SC2016  # expanded by the job
+  equal "slot: job gets 7 build jobs at nice 10" "$(slot bash -c 'echo $CARGO_BUILD_JOBS $(nice)')" "7 10"
+  equal "slot: nested call does not take a second slot" "$(slot "$here/slot" bash -c "$here/slot --status | grep -c '  held '")" 1
+  for s in TERM INT; do
+    # Background jobs of a script ignore INT, so give slot the default back.
+    env --default-signal=INT "$here/slot" bash -c "trap 'echo $s >$REWRITE_STATE/got; exit 9' $s; touch $REWRITE_STATE/up$s; while :; do sleep 0.1; done" 2>/dev/null &
+    pid=$!
+    until_true 10 test -f "$REWRITE_STATE/up$s" || fail "slot: setup $s"
+    kill -s "$s" "$pid"
+    code=0; wait "$pid" || code=$?
+    equal "slot: SIG$s reaches the job, its exit code returns" "$(cat "$REWRITE_STATE/got") $code" "$s 9"
+  done
+  slot bash -c "sleep 62.3$run_id & timeout 63.3$run_id sleep 63.3$run_id & setsid -f sleep 64.3$run_id; true"
+  refused "slot: background processes of a job end with it" pgrep -f "sleep 62[.]3$run_id"
+  refused "slot: also those with their own process group" pgrep -f "sleep 63[.]3$run_id"
+  refused "slot: also those with their own session" pgrep -f "sleep 64[.]3$run_id"
+}
+
+t_memory() {
+  fake mem 15359
+  local pid pids=()
+  slot true & pid=$!
+  check "memory: waits under 10 GB + 5 GB, reason shown" until_true 10 status_has 'reason: memory: 15359 MB free'
+  sleep 1
+  check "memory: still waiting" kill -0 "$pid"
+  echo 15360 >"$REWRITE_FAKE_FREE_MB"
+  check "memory: starts at 15 GB" until_true 12 gone "$pid"
+
+  fake memopt 12288
+  check "memory: --mem 2 fits in 12 GB" timeout 10 "$here/slot" --mem 2 true
+  check "memory: SLOT_MEM_GB=2 fits in 12 GB" timeout 10 env SLOT_MEM_GB=2 "$here/slot" true
+  refused "memory: --mem 3 does not" timeout 3 "$here/slot" --mem 3 true
+
+  local code=0
+  timeout 3 "$here/slot" --mem 60 true 2>/dev/null || code=$?
+  equal "memory: a job that can never fit is refused, not queued" "$code" 2
+
+  # 21 GB is room for two 5 GB allowances. Three start together.
+  fake memrace 21504
+  for _ in 1 2 3; do slot sleep 6 & pids+=($!); done
+  check "memory: two of three simultaneous jobs start" until_true 5 held_is 2
+  sleep 2
+  equal "memory: the third is held back by the reserved allowance" "$(held)" 2
+  check "memory: reason names the reservation" status_has 'reason: memory: 21504 MB free .* - [0-9]{4,5} MB reserved'
+  check "memory: running jobs are not killed, the third starts later" wait "${pids[@]}"
+
+  fake memfall 0
+  rm "${REWRITE_FAKE_FREE_MB:?}"
+  check "memory: a failed Windows query falls back" timeout 15 "$here/slot" --mem 1 true
+  check "memory: the fallback is logged" grep -q 'fallback: Windows memory query failed' "$REWRITE_STATE/slot/slot.log"
+  unset REWRITE_FAKE_FREE_MB
+  check "memory: the real Windows query works" win_free_mb
+}
+
+t_sync() {
+  fake sync 900000
+  local dst=$LANES/$lane/src p
+  mkdir -p "$win/tree/node_modules" "$win/tree/target" "$win/nogit" "$win/tree/web/src/target"
+  echo 'gitdir: C:/somewhere' >"$win/tree/.git"
+  echo one >"$win/tree/keep"
+  echo two >"$win/tree/gone"
+  echo x >"$win/tree/target/win"
+  echo y >"$win/tree/web/src/target/a.ts"
+  check "sync: worktree whose .git is a file" "$here/sync" $lane "$win/tree"
+  mkdir -p "$dst/target" "$dst/web/node_modules" "$LANES/$lane/target"
+  touch "$dst/target/t" "$dst/web/node_modules/n" "$LANES/$lane/target/t"
+  rm "${win:?}/tree/gone"
+  check "sync: C:\\ path" "$here/sync" $lane "$(wslpath -w "$win/tree")"
+  check "sync: C:/ path" "$here/sync" $lane "$(wslpath -m "$win/tree")"
+  check "sync: . as path" bash -c "cd $win/tree && $here/sync $lane ."
+  check "sync: copies files" test -f "$dst/keep"
+  check "sync: a nested source directory called target is copied" test -f "$dst/web/src/target/a.ts"
+  refused "sync: deletes removed files" test -e "$dst/gone"
+  check "sync: keeps target" test -f "$dst/target/t"
+  check "sync: keeps node_modules" test -f "$dst/web/node_modules/n"
+  check "sync: keeps the lane target directory" test -f "$LANES/$lane/target/t"
+  refused "sync: does not copy target" test -e "$dst/target/win"
+  refused "sync: does not copy .git" test -e "$dst/.git"
+  for p in / /mnt/c /mnt/c/Windows /home/dev "$win/nogit" "$win/missing" "$win/tree/../../../../.." ''; do
+    refused "sync: refuses path '$p'" "$here/sync" $lane "$p"
+  done
+  for p in .. a/b '' A '-x' 'a b' 'x;id' z 'a:21000'; do
+    refused "sync: refuses lane '$p'" "$here/sync" "$p" "$win/tree"
+  done
+  mv "$dst" "$tmp/moved"
+  ln -s "$tmp" "$dst"
+  refused "sync: refuses a symlinked lane directory" "$here/sync" $lane "$win/tree"
+  unlink "$dst"
+}
+
+t_env() {
+  equal "lane-env: a" "$(eval "$("$here/lane-env" a)"; echo "$LANE_PORT_FIRST $LANE_PORT_LAST ${DATABASE_URL##*/} $CARGO_TARGET_DIR")" \
+    "20000 20099 lane_a /home/dev/lanes/a/target"
+  equal "lane-env: h" "$(eval "$("$here/lane-env" h)"; echo "$LANE_PORT_FIRST $CLICKHOUSE_DATABASE")" "20700 lane_h"
+  equal "lane-env: named" "$(eval "$("$here/lane-env" phase-2:21300)"; echo "$LANE_PORT_FIRST ${DATABASE_URL##*/}")" "21300 lane_phase_2"
+  refused "lane-env: a name needs a port" "$here/lane-env" phase-2
+  refused "lane-env: lane ports are reserved" "$here/lane-env" phase-2:20000
+}
+
+pg() { docker exec "$stack-postgres" psql -qtAX -U dev -d "$1" -c "$2"; }
+ch() { docker exec "$stack-clickhouse" clickhouse-client --user dev --password dev -q "$1"; }
+db_count() {
+  echo "$(pg postgres "SELECT count(*) FROM pg_database WHERE datname = '$1'") $(ch "SELECT count() FROM system.databases WHERE name = '$1'")"
+}
+
+# A program that prints its version, and a build of it through `run`.
+write_app() { # tree version [date]
+  mkdir -p "$win/$1/src"
+  touch "$win/$1/.git"
+  printf '[package]\nname = "app"\nversion = "0.1.0"\nedition = "2024"\n' >"$win/$1/Cargo.toml"
+  echo "fn main() { println!(\"$2\"); }" >"$win/$1/src/main.rs"
+  if [[ -n ${3:-} ]]; then touch -d "$3" "$win/$1/src/main.rs"; fi
+}
+t_run() {
+  fake run 900000
+  export REWRITE_STACK=$stack
+  local l=$lane:21900 code=0 log=$REWRITE_STATE/second second
+  write_app one v1
+  "$here/run" $l "$win/one" -- bash -c 'exit 6' 2>/dev/null || code=$?
+  equal "run: exit code" "$code" 6
+  # shellcheck disable=SC2016  # expanded by the job
+  equal "run: environment and directory" "$("$here/run" $l "$win/one" bash -c 'echo $LANE $PWD $LANE_PORT_FIRST $(nice)' 2>/dev/null)" \
+    "$lane $LANES/$lane/src 21900 10"
+
+  # Edit between the first job's sync and its build, then once more while the
+  # second run waits.
+  "$here/run" $l "$win/one" -- bash -c "touch $REWRITE_STATE/started; sleep 2; cargo run -q" >"$REWRITE_STATE/first" 2>/dev/null &
+  until_true 10 test -e "$REWRITE_STATE/started" || fail "run: setup"
+  sleep 0.5
+  write_app one v2
+  "$here/run" $l "$win/one" -- cargo run -q >"$log" 2>"$log.err" & second=$!
+  check "run: a second command on a busy lane says that it waits" until_true 5 grep -q "lane $lane is busy" "$log.err"
+  equal "run: and takes no slot meanwhile" "$(held)" 1
+  check "sync: also waits for a busy lane" bash -c "timeout 0.5 $here/sync $lane $win/one; test \$? = 124"
+  refused "lane-clean: refuses a busy lane" "$here/lane-clean" $lane
+  check "lane-clean: left the busy lane alone" test -d "$LANES/$lane/src"
+  wait $second
+  equal "run: an edit made during a job is built by the next" "$(cat "$REWRITE_STATE/first") $(cat "$log")" "v1 v2"
+
+  # An edit while the job waits for a slot is part of that job.
+  echo 1000 >"$REWRITE_FAKE_FREE_MB"
+  sleep 5   # until the cached reading is old
+  "$here/run" $l "$win/one" -- cargo run -q >"$log" 2>/dev/null & second=$!
+  until_true 10 status_has '^waiting' || fail "run: setup"
+  write_app one v3
+  echo 900000 >"$REWRITE_FAKE_FREE_MB"
+  wait $second
+  equal "run: an edit made while the job is queued is in it" "$(cat "$log")" v3
+
+  build() { "$here/run" $l "$win/$1" -- cargo run -q 2>/dev/null; }
+  write_app one v4 2020-01-01
+  equal "run: a file restored with an old time is built" "$(build one)" v4
+  write_app two v5 2021-01-01
+  equal "run: another worktree on the same lane is built" "$(build two)" v5
+  equal "run: and back" "$(build one)" v4
+
+  # A holder killed with -9 leaves a process; lane-clean must end it first.
+  "$here/run" $l "$win/one" -- bash -c "setsid -f sleep 66.$run_id; sleep 60" 2>/dev/null & second=$!
+  until_true 10 pgrep -f "^sleep 66[.]$run_id" || fail "run: setup"
+  kill -9 $second
+  sleep 0.3
+  check "lane-clean: works after kill -9" "$here/lane-clean" $lane
+  refused "lane-clean: ended what the dead job left" pgrep -f "^sleep 66[.]$run_id"
+}
+
+t_db() {
+  # Never against the real stack: a copy with its own names and free ports.
+  if ! (cd "$here" && REWRITE_STACK=$stack docker compose -f compose.yaml config | grep -q "container_name: $stack-postgres"); then
+    fail "shared: the test cannot use its own stack"
+    return
+  fi
+  fake db 900000
+  export REWRITE_STACK=$stack REWRITE_PG_PORT='' REWRITE_CH_PORT='' REWRITE_CH_NATIVE_PORT=''
+  local canary=zzcanary_$run_id db=lane_${lane//-/_} real p anon port
+  real=$(docker ps -a --filter name=^rewrite- --format '{{.ID}} {{.Status}}' | cut -d' ' -f1,2)
+  check "shared: up" "$here/shared" up
+  check "shared: both healthy" "$here/shared" status
+  check "shared: keeps the distro running" pgrep -xf "$stack-keepalive infinity"
+  equal "shared: bound to 127.0.0.1 only" \
+    "$(docker inspect -f '{{range .NetworkSettings.Ports}}{{range .}}{{.HostIp}} {{end}}{{end}}' $stack-postgres $stack-clickhouse | xargs -n1 | sort -u | xargs)" 127.0.0.1
+  equal "shared: memory limits" "$(docker inspect -f '{{.HostConfig.Memory}}' $stack-postgres $stack-clickhouse | xargs)" "1073741824 4294967296"
+  equal "shared: ClickHouse answers over HTTP" "$(curl -s -u dev:dev "http://$(docker port "$stack-clickhouse" 8123)/?query=SELECT%201")" 1
+
+  pg postgres "CREATE DATABASE $canary"
+  ch "CREATE DATABASE $canary"
+  check "lane-db: create" "$here/lane-db" $lane create
+  check "lane-db: create again is fine" "$here/lane-db" $lane create
+  equal "lane-db: both databases exist" "$(db_count "$db")" "1 1"
+  pg "$db" 'CREATE TABLE t (i int)'
+  ch "CREATE TABLE $db.t (i Int32) ENGINE = MergeTree ORDER BY i"
+  check "lane-db: reset" "$here/lane-db" $lane reset
+  equal "lane-db: reset empties both" "$(pg "$db" "SELECT count(*) FROM pg_tables WHERE tablename = 't'") $(ch "EXISTS $db.t")" "0 0"
+  port=$(docker port "$stack-postgres" 5432)
+  mkdir -p "$tmp/m"
+  check "sqlx reaches the lane database" env DATABASE_URL="postgres://dev:dev@$port/$db" sqlx migrate info --source "$tmp/m"
+  for p in "$canary" postgres_x 'x"; DROP DATABASE postgres; --' '../a' lane_a ''; do
+    refused "lane-db: refuses '$p'" "$here/lane-db" "$p" drop
+  done
+  check "lane-db: a server database name only ever gets the prefix" "$here/lane-db" postgres drop
+  equal "lane-db: postgres and canary untouched" "$(db_count "$canary") $(pg postgres "SELECT count(*) FROM pg_database WHERE datname = 'postgres'")" "1 1 1"
+
+  # lane-clean removes this lane's things and leaves another lane's alone.
+  mkdir -p "$LANES/$lane" "$LANES/$lane-other"
+  docker volume create --label job=rewrite --label lane=$lane $lane-vol-mine >/dev/null
+  docker volume create --label job=rewrite --label lane=$lane-other $lane-vol-other >/dev/null
+  docker run -d --name $lane-vol-mine --memory 64m --label job=rewrite --label lane=$lane \
+    -v $lane-vol-mine:/v --entrypoint sleep "$(docker inspect -f '{{.Config.Image}}' "$stack-postgres")" 300 >/dev/null
+  # The image declares a volume, so the container also has an unnamed one.
+  anon=$(docker inspect -f '{{range .Mounts}}{{.Name}} {{end}}' $lane-vol-mine | tr ' ' '\n' | grep -E '^[0-9a-f]{64}$')
+  check "lane-clean: container is there first" docker volume inspect "$anon"
+  check "lane-clean: runs" "$here/lane-clean" $lane
+  equal "lane-clean: databases gone, canary stays" "$(db_count "$db") $(db_count "$canary")" "0 0 1 1"
+  refused "lane-clean: directory gone" test -e "$LANES/$lane"
+  refused "lane-clean: container gone" docker inspect $lane-vol-mine
+  refused "lane-clean: volume gone" docker volume inspect $lane-vol-mine
+  refused "lane-clean: the container's unnamed volume gone" docker volume inspect "$anon"
+  check "lane-clean: other lane's volume untouched" docker volume inspect $lane-vol-other
+  check "lane-clean: other lane's directory untouched" test -d "$LANES/$lane-other"
+  check "shared: still healthy after lane-clean" "$here/shared" status
+  docker volume rm $lane-vol-other >/dev/null
+  rmdir "${LANES:?}/${lane:?}-other"
+  pg postgres "DROP DATABASE $canary"
+  ch "DROP DATABASE $canary SYNC"
+  check "shared: down" "$here/shared" down
+  refused "shared: status fails when down" "$here/shared" status
+  refused "shared: down lets the distro stop" pgrep -xf "$stack-keepalive infinity"
+  equal "the real stack was not touched" "$(docker ps -a --filter name=^rewrite- --format '{{.ID}} {{.Status}}' | cut -d' ' -f1,2)" "$real"
+}
+
+t_watch() {
+  fake watch 50000
+  local out code=0
+  equal "watch-load: --once" "$("$here/watch-load" --once | head -1)" "win_free=50000MB"
+  WATCH_INTERVAL=1 timeout 4 "$here/watch-load" >/dev/null || code=$?
+  equal "watch-load: keeps waiting while healthy" "$code" 124
+  code=0; out=$(WATCH_MIN_C_GB=9999999 timeout 20 "$here/watch-load") || code=$?
+  equal "watch-load: low disk" "$code ${out:0:12}" "1 OVERLOAD: C:"
+  code=0; out=$(WATCH_WARN_DISK_GB=0 "$here/watch-load" --once 2>&1) || code=$?
+  equal "watch-load: disk use only warns" "$code $(grep -c WARNING <<<"$out")" "0 1"
+  # OOM kills, after a remembered one at kernel time 100.
+  export REWRITE_FAKE_DMESG=$tmp/dmesg
+  seen_100() { echo "$(cat /proc/sys/kernel/random/boot_id) 100.5" >"$REWRITE_STATE/oom-last"; }
+  local group=/wsl-user/distro-9156
+  echo "[  200.000001] oom-kill:constraint=CONSTRAINT_MEMCG,nodemask=(null),oom_memcg=$group/system.slice/docker-1.scope,task=x" >"$REWRITE_FAKE_DMESG"
+  seen_100
+  code=0; out=$(WATCH_INTERVAL=1 timeout 4 "$here/watch-load" 2>&1) || code=$?
+  equal "watch-load: a container at its own limit only warns, once" "$code $(grep -c 'WARNING 1 container' <<<"$out")" "124 1"
+  echo "[  300.000001] oom-kill:constraint=CONSTRAINT_NONE,nodemask=(null),global_oom,task=x" >>"$REWRITE_FAKE_DMESG"
+  code=0; out=$(timeout 20 "$here/watch-load") || code=$?
+  equal "watch-load: machine-wide OOM kill" "$code $(grep -c 'OVERLOAD: 1 new machine-wide OOM' <<<"$out")" "1 1"
+  code=0; WATCH_INTERVAL=1 timeout 3 "$here/watch-load" >/dev/null 2>&1 || code=$?
+  equal "watch-load: an OOM kill alarms only once" "$code" 124
+  echo "[  100.400000] oom-kill:constraint=CONSTRAINT_NONE,nodemask=(null),global_oom,task=x" >"$REWRITE_FAKE_DMESG"
+  seen_100
+  code=0; WATCH_INTERVAL=1 timeout 3 "$here/watch-load" >/dev/null 2>&1 || code=$?
+  equal "watch-load: an old OOM kill does not alarm" "$code" 124
+  mkdir -p "$REWRITE_STATE/slot/waiters"
+  sleep 30 &
+  printf '%s %s %s a 5120 cargo\nx\n' $! "$(pid_start $!)" $(($(date +%s) - 901)) >"$REWRITE_STATE/slot/waiters/$!"
+  code=0; out=$(timeout 20 "$here/watch-load") || code=$?
+  equal "watch-load: old slot waiter" "$code $(grep -c 'has waited 90' <<<"$out")" "1 1"
+  kill $!
+  echo 5000 >"$REWRITE_FAKE_FREE_MB"
+  code=0; out=$(WATCH_INTERVAL=1 WATCH_LOW_FOR=2 timeout 20 "$here/watch-load") || code=$?
+  equal "watch-load: low Windows RAM for the whole period" "$code $(grep -c 'free RAM under' <<<"$out")" "1 1"
+  # A pipe hands out one reading per sample.
+  readings() { local v; for v in "$@"; do echo "$v" >"$REWRITE_FAKE_FREE_MB"; sleep 0.3; done; }
+  rm "${REWRITE_FAKE_FREE_MB:?}"
+  mkfifo "$REWRITE_FAKE_FREE_MB"
+  readings 5000 x 5000 x 5000 x 5000 x 5000 2>/dev/null &
+  code=0; out=$(WATCH_INTERVAL=1 WATCH_LOW_FOR=4 timeout 9 "$here/watch-load" 2>/dev/null) || code=$?
+  kill %% 2>/dev/null
+  equal "watch-load: failed readings in between do not hide low RAM" "$code $(grep -c 'free RAM under' <<<"$out")" "1 1"
+  rm "${REWRITE_FAKE_FREE_MB:?}"
+  code=0; out=$(WATCH_INTERVAL=1 WATCH_LOW_FOR=2 timeout 9 "$here/watch-load" 2>/dev/null) || code=$?
+  equal "watch-load: only failed readings give their own reason" "$code $(grep -c 'cannot read Windows free RAM' <<<"$out")" "1 1"
+}
+
+t_net() { sudo -n "$here/test-net"; }
+
+# An interrupted provisioning run leaves a changed file and an old running unit.
+t_provision() {
+  source "$here/provision-lib.sh" || { fail "provision: no library"; return; }
+  # The library runs as root in provisioning.
+  # shellcheck disable=SC2032,SC2033
+  systemctl() { sudo -n systemctl "$@"; }
+  local unit=zz-test-$run_id.service conf=$tmp/unit.conf in_use=''
+  busy() { [[ -n $in_use ]]; }
+  sudo -n tee "/run/systemd/system/$unit" >/dev/null <<END
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/bin/cp $conf $tmp/unit.active
+END
+  systemctl daemon-reload
+  put "$conf" <<<one
+  apply "$unit" "$conf"
+  sleep 0.1
+  put "$conf" <<<two   # the first run stops here
+  put "$conf" <<<two   # the second run finds nothing to write
+  in_use=1
+  apply "$unit" "$conf" 2>/dev/null
+  equal "provision: does not restart while the machine is in use" "$(cat "$tmp/unit.active") $not_applied" "one 1"
+  in_use=''
+  apply "$unit" "$conf"
+  equal "provision: applies what an interrupted run left behind" "$(cat "$tmp/unit.active")" two
+  refused "provision: then leaves the unit alone" stale "$unit" "$conf"
+  systemctl stop "$unit"
+  sudo -n unlink "/run/systemd/system/$unit"
+  systemctl daemon-reload
+}
+
+t_static() {
+  local out
+  out=$(cd "$here" && shellcheck -x dev lib.sh slot sync run lane-env lane-db lane-clean shared watch-load test test-net rewrite-net provision.sh provision-lib.sh 2>&1)
+  equal "shellcheck" "$out" ""
+  equal "native docker, not Docker Desktop" "$(command -v docker) $(docker info -f '{{.OperatingSystem}}' | cut -d' ' -f1)" "/usr/bin/docker Ubuntu"
+}
+
+# These use the same lane, so they run in sequence.
+t_lane() { t_sync; t_run; t_db; }
+groups=("$@")
+if ((${#groups[@]} == 0)); then
+  groups=(concurrency kill9 exit_and_signals memory lane env watch net provision static)
+fi
+for t in "${groups[@]}"; do
+  (trap - EXIT; set +e; "t_$t"; echo "end t_$t") >"$tmp/t_$t.out" 2>&1 &
+done
+wait
+grep -hv '^end t_' "$tmp"/t_*.out
+all=$(cat "$tmp"/t_*.out)
+passed=$(grep -c '^ok ' <<<"$all" || true)
+failed=$(grep -c '^FAIL ' <<<"$all" || true)
+ended=$(grep -c '^end t_' <<<"$all" || true)
+echo "$passed passed, $failed failed, $ended of ${#groups[@]} groups finished"
+((failed == 0 && ended == ${#groups[@]}))

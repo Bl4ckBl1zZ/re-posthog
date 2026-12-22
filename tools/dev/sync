@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# One-way copy of a Windows worktree to /home/dev/lanes/<lane>/src.
+#   sync <lane> <worktree>     C:\..., C:/..., /mnt/c/... or . for the current one
+source "$(dirname "$(readlink -f "$0")")/lib.sh"
+
+[[ $# -eq 2 ]] || die "usage: sync <lane> <windows-worktree>"
+parse_lane "$1"
+resolve_worktree "$2"
+lock_lane
+to=$LANES/$LANE/src
+mkdir -p "$to"
+[[ $(realpath -e "$to") == "$to" ]] || die "refusing $to: it goes through a symlink"
+
+# Compare by content and do not copy times: a changed file gets the time of this
+# sync. With the Windows time, cargo would take an edit made before the last
+# build started for old and run the old code.
+rsync -rl --checksum --delete-delay --chmod=D755,F755 \
+  --exclude=/.git --exclude=/target/ --exclude=node_modules/ \
+  -- "$FROM/" "$to/"
+echo "synced $FROM -> $to" >&2

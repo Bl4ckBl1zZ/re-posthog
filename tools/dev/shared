@@ -1,0 +1,40 @@
+#!/usr/bin/env bash
+# The shared test Postgres and ClickHouse.   shared up|down|status
+# `up` also keeps the distro running until `down`. `down` stops the servers for
+# every lane and keeps the data volumes.
+source "$(dirname "$(readlink -f "$0")")/lib.sh"
+here=$(dirname "$(readlink -f "$0")")
+export REWRITE_STACK=$STACK
+compose=(docker compose -p "$STACK-shared" -f "$here/compose.yaml")
+
+# WSL stops an idle distro after seconds, containers included. A process started
+# from a WSL session keeps it up; systemd services do not count.
+keepalive="$STACK-keepalive infinity"
+# shellcheck disable=SC2016  # expanded by the inner shell
+hold() { pgrep -xf "$keepalive" >/dev/null || setsid -f bash -c 'exec -a "$1-keepalive" sleep infinity' _ "$STACK" </dev/null >/dev/null 2>&1; }
+
+health() { docker inspect -f '{{.State.Health.Status}}' "$1" 2>/dev/null || echo down; }
+
+mkdir -p "$STATE"
+case ${1:-} in
+  up)
+    exec 7>"$STATE/shared.lock"
+    flock 7
+    "${compose[@]}" up -d --wait --wait-timeout 120 7>&-
+    hold 7>&-
+    ;;
+  down)
+    exec 7>"$STATE/shared.lock"
+    flock 7
+    "${compose[@]}" down 7>&-
+    pkill -xf "$keepalive" || true
+    ;;
+  status)
+    pg=$(health "$STACK-postgres" | tail -1)
+    ch=$(health "$STACK-clickhouse" | tail -1)
+    echo "postgres   127.0.0.1:15432        $pg"
+    echo "clickhouse 127.0.0.1:18123,19000  $ch"
+    [[ $pg == healthy && $ch == healthy ]]
+    ;;
+  *) die "usage: shared up|down|status" ;;
+esac

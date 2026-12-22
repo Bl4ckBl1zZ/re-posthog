@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Print the exports of a lane.   eval "$(dev lane-env <a-h | name:port>)"
+source "$(dirname "$(readlink -f "$0")")/lib.sh"
+
+[[ $# -eq 1 ]] || die "usage: lane-env <a-h | name:base-port>"
+parse_lane "$1"
+[[ -n $LANE_PORT ]] || die "lane '$LANE' needs a base port: $LANE:21000"
+# SCCACHE_BASEDIRS lets lanes share cached crates although their paths differ.
+cat <<END
+export LANE=$LANE
+export LANE_DIR=$LANES/$LANE
+export LANE_PORT_FIRST=$LANE_PORT
+export LANE_PORT_LAST=$((LANE_PORT + 99))
+export PATH=$PATH
+export CARGO_TARGET_DIR=$LANES/$LANE/target
+export RUSTC_WRAPPER=sccache
+export SCCACHE_SERVER_UDS=/run/rewrite-sccache/server.sock
+export SCCACHE_BASEDIRS=$LANES/$LANE
+export SCCACHE_BASEDIRS_VERBATIM_ENV_DEPS=CARGO_MANIFEST_DIR,CARGO_MANIFEST_PATH
+export SCCACHE_CACHE_PROC_MACROS=1
+export DATABASE_URL=postgres://dev:dev@127.0.0.1:15432/$LANE_DB
+export CLICKHOUSE_URL=http://127.0.0.1:18123
+export CLICKHOUSE_NATIVE_PORT=19000
+export CLICKHOUSE_USER=dev
+export CLICKHOUSE_PASSWORD=dev
+export CLICKHOUSE_DATABASE=$LANE_DB
+END
