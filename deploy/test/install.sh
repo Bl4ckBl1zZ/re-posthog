@@ -21,6 +21,8 @@ refuses 'cannot get the image' "$DIR/analytics" install --image localhost:1/none
 check 'refusals'
 
 real_path=$PATH
+# Other software's variables in the shell must not end up in the installation.
+export CLICKHOUSE_PASSWORD=dev POSTGRES_PASSWORD=dev SECRET_KEY=dev
 fake timedatectl 'echo no'
 fake chronyc 'exit 1'
 export PATH=$WORK/fake:$PATH

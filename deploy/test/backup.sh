@@ -116,7 +116,9 @@ inside "cd /b/recordings && find . -type f -printf '%P\n' | sort > /tmp/a; cat /
   fail 'recordings that no backup needs'
 third=$(analytics backups | tail -1 | cut -d' ' -f1)
 key=$(sed -n 's/^SECRET_KEY=//p' "$DIR/.env")
-refuses 'SECRET_KEY is not the one' env SECRET_KEY="${key/[a-z]/0}" bash -c "'$DIR/analytics' install && '$DIR/analytics' restore $third --yes"
+sed -i "s|^SECRET_KEY=.*|SECRET_KEY=${key/[a-z]/0}|" "$DIR/.env"
+analytics install > "$WORK/out" 2>&1 || { cat "$WORK/out"; fail 'another key'; }
+refuses 'SECRET_KEY is not the one' "$DIR/analytics" restore "$third" --yes
 inside "f=\$(head -1 /b/$third/recordings.sha256 | cut -c 67-); printf x | dd of=/b/recordings/\$f conv=notrunc status=none"
 refuses FAILED "$DIR/analytics" verify "$third"
 inside "echo x >> /b/$third/postgres.dump"

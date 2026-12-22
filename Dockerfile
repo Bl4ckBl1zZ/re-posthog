@@ -15,19 +15,19 @@ FROM rust:1.100.1-alpine@sha256:1906bb6dd3d6de828a5b0707f06fb35c1f1de4e79c3bceb0
 WORKDIR /src
 ARG CARGO_BUILD_JOBS
 # The dependencies alone, with empty crates, so that this layer is reused until a
-# manifest changes.
+# manifest changes. `-p` keeps features that only the tests need out of the binary.
 COPY Cargo.toml Cargo.lock ./
-COPY --parents crates/*/Cargo.toml ./
-RUN for crate in crates/*; do mkdir "$crate/src" && touch "$crate/src/lib.rs"; done \
+COPY --parents crates/*/Cargo.toml tests/Cargo.toml ./
+RUN for crate in crates/* tests; do mkdir "$crate/src" && touch "$crate/src/lib.rs"; done \
     && echo 'fn main() {}' > crates/api/src/main.rs \
-    && cargo build --release --locked --bin analytics \
+    && cargo build --release --locked -p app-api --bin analytics \
     && rm -r crates
 COPY migrations migrations
 COPY crates crates
 COPY --from=web /src/web/dist web/dist
 # Cargo compares times, and the empty crates are newer than the real ones.
 RUN find crates -type f -exec touch {} + \
-    && cargo build --release --locked --bin analytics \
+    && cargo build --release --locked -p app-api --bin analytics \
     && mkdir -p /out/data /out/etc/ssl/certs \
     && cp target/release/analytics /out/ \
     && cp /etc/ssl/certs/ca-certificates.crt /out/etc/ssl/certs/ \

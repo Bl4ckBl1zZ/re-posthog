@@ -122,7 +122,8 @@ services:
       - ${BACKUP_DIR:-./backups}/.clickhouse:/backups
     stop_grace_period: 60s
     healthcheck:
-      test: wget -q -O /dev/null http://127.0.0.1:8123/ping
+      # During the first start a temporary server answers, and process 1 is a shell.
+      test: grep -q clickhouse /proc/1/comm && wget -q -O /dev/null http://127.0.0.1:8123/ping
       interval: 15s
       timeout: 5s
       retries: 4

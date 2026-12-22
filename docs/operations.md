@@ -1,0 +1,105 @@
+# Operations
+
+All commands run in `/opt/analytics/deploy`. `./analytics status` shows the
+services, whether the app is ready, and the last backup. Logs:
+`docker compose logs -f app`.
+
+## Update
+
+    ./analytics update v0.2.0
+
+This fetches the version, makes a backup, switches the files and the image, and
+waits until the app is ready. Intake stops for a few seconds while the app
+restarts; SDKs send again. At the end it prints the command to go back. That
+restores the backup with the old version, and then processes again what the disk
+log received since. Do it within the time the log keeps events.
+
+## Backups
+
+    ./analytics backup               # while everything runs
+    ./analytics backups              # list
+    ./analytics verify 20261222T031500Z
+
+A backup has the disk log, Postgres, ClickHouse and the recordings in `DATA_DIR`.
+The app is paused for a moment, under half a second in tests, while the log is
+copied; requests wait. It does not have:
+
+- `.env`. Keep a copy elsewhere. **Without `SECRET_KEY`, second factors and
+  encrypted flag payloads cannot be restored.**
+- Recordings in S3, if you set `S3_BUCKET`. Use versioning of the bucket.
+
+Settings in `.env`:
+
+| Setting | Default | |
+|---|---|---|
+| `BACKUP_DIR` | `./backups` | Another disk is better. Run `install` after a change |
+| `BACKUP_KEEP` | 7 | Backups to keep here |
+| `BACKUP_S3_BUCKET`, `_ENDPOINT`, `_REGION`, `_ACCESS_KEY`, `_SECRET_KEY` | none | Copy each backup to S3 or a compatible service |
+| `BACKUP_S3_PREFIX` | `analytics` | Folder in the bucket. Every server needs its own |
+| `BACKUP_S3_KEEP` | as `BACKUP_KEEP` | Backups to keep there |
+
+Each backup holds a full copy of the databases: with ClickHouse at 26 GB, seven of
+them need about 180 GB. Recordings never change and are stored once for all
+backups. The backup stops before it starts if the disk would get too full.
+
+Backups are not encrypted. They hold personal data.
+
+## Restore
+
+    ./analytics restore 20261222T031500Z
+
+It checks all files, loads both databases next to the current ones, stops the app,
+switches, and starts it. If something fails before the switch, the current data is
+untouched. If the backup is not here, it comes from S3.
+
+| Option | |
+|---|---|
+| `--keep-log` | Keep the disk log of this server and process it again from the time of the backup. **Use this if the log is intact**, for example when only ClickHouse is damaged: no event is lost |
+| `--with-version` | Also go back to the version that made the backup |
+| `--new-key` | Accept another `SECRET_KEY`, and lose what the old one encrypted |
+| `--yes` | Do not ask |
+
+Without `--keep-log`, events from after the backup are gone from the databases.
+The replaced log and recordings stay in the data volume as `log.before-...` and
+`blobs.before-...`. Delete them when you no longer need them:
+
+    docker run --rm -v analytics_app-data:/data --entrypoint sh postgres:18.7-trixie -c 'ls -d /data/*.before-*'
+    docker run --rm -v analytics_app-data:/data --entrypoint sh postgres:18.7-trixie -c 'rm -r /data/*.before-*'
+
+Whoever was deleted after the backup, for example on a privacy request, is back
+after a restore. Delete them again.
+
+### On a new server
+1. Clone the same version as in [install.md](install.md), and put your saved `.env`
+   into `deploy/`.
+2. If the backups are not in S3, copy the backup folder to `BACKUP_DIR`.
+3. `./analytics install`, then `./analytics restore <backup>`.
+
+If a database is too damaged to start, `docker compose down` and remove only its
+volume (`docker volume rm analytics_clickhouse-data`), then the same: `install` and
+`restore <backup> --keep-log`.
+
+## Memory
+Measured with 2 CPUs on x86-64, in MB, as `docker stats` shows it. "Loaded" is after
+inserting 3 million events and running seven typical queries.
+
+| | Limit | Idle, empty | Idle, loaded | Peak | Same images, default settings: idle / loaded |
+|---|---|---|---|---|---|
+RAMTABLE
+
+To give ClickHouse more, put this in `compose.override.yml`, set
+`max_server_memory_usage` in `compose.yml` to 80 % of it, and run `install`:
+
+    services:
+      clickhouse:
+        mem_limit: 6g
+
+Settings that must stay, because events could get lost or doubled without them:
+
+| Setting | Why |
+|---|---|
+| `non_replicated_deduplication_window` (tables) | Drops a batch that is sent again after a crash. Off by default |
+| `insert_deduplicate = 1`, `async_insert = 0` (profile) | ASYNCNOTE |
+| `fsync_after_insert`, `fsync_part_directory`, `min_compressed_bytes_to_fsync_after_merge` (tables) | The app deletes events from its log once ClickHouse has them. Without fsync, a power cut in between loses them |
+
+The rest of the configuration is only about size.

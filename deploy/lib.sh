@@ -5,12 +5,11 @@ say() { echo "==> $*"; }
 warn() { echo "warning: $*" >&2; }
 die() { echo "error: $*" >&2; exit 1; }
 
-# A setting from the environment, .env, or the default.
+# A setting from .env, the environment, or the default.
 setting() {
-  local name=$1 value=${!1:-}
-  if [[ -z $value && -f $HERE/.env ]]; then
-    value=$(sed -n "s/^$name=//p" "$HERE/.env" | tail -1)
-  fi
+  local value=''
+  if [[ -f $HERE/.env ]]; then value=$(sed -n "s/^$1=//p" "$HERE/.env" | tail -1); fi
+  value=${value:-${!1:-}}
   echo "${value:-${2:-}}"
 }
 
@@ -24,9 +23,13 @@ set_setting() {
 PROJECT=
 
 compose() {
-  local files=(-f "$HERE/compose.yml")
+  local files=(-f "$HERE/compose.yml") names
   if [[ -f $HERE/compose.override.yml ]]; then files+=(-f "$HERE/compose.override.yml"); fi
-  docker compose --progress quiet --project-directory "$HERE" "${files[@]}" "$@"
+  # Compose prefers the environment to .env. A CLICKHOUSE_PASSWORD that happens to
+  # be set in this shell must not replace the one of the installation.
+  names=$(grep -oE '\$\{[A-Z0-9_]+' "$HERE/compose.yml" | sort -u | sed 's/^../-u /')
+  # shellcheck disable=SC2086
+  env $names COMPOSE_PROJECT_NAME="$PROJECT" docker compose --progress quiet --project-directory "$HERE" "${files[@]}" "$@"
 }
 
 # Containers are found by label, so this also works when a panel started them.

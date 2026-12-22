@@ -93,14 +93,15 @@ install_stack() {
   say "checking this server"
   check_docker
   check_server
-  if [[ -z $(setting POSTGRES_PASSWORD) && -n $(docker volume ls -q --filter "label=com.docker.compose.project=$PROJECT") ]]; then
+  if ! grep -qs '^POSTGRES_PASSWORD=.' "$HERE/.env" && [[ -n $(docker volume ls -q --filter "label=com.docker.compose.project=$PROJECT") ]]; then
     die "there is data of an earlier installation, but .env with its passwords is gone. Put .env back, or remove the volumes."
   fi
   if [[ -n $image ]]; then set_setting ANALYTICS_IMAGE "$image"; fi
-  if [[ -z $(setting SECRET_KEY) ]]; then set_setting SECRET_KEY "$(head -c 32 /dev/urandom | base64 -w 0)"; fi
+  stored() { grep -q "^$1=." "$HERE/.env"; }
+  if ! stored SECRET_KEY; then set_setting SECRET_KEY "$(head -c 32 /dev/urandom | base64 -w 0)"; fi
   # Hexadecimal, because they are part of URLs.
   for name in POSTGRES_PASSWORD CLICKHOUSE_PASSWORD CLICKHOUSE_READ_PASSWORD; do
-    if [[ -z $(setting "$name") ]]; then set_setting "$name" "$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"; fi
+    if ! stored "$name"; then set_setting "$name" "$(head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n')"; fi
   done
   address=$(setting HTTP_BIND 127.0.0.1:8000)
   if [[ -z $(setting PUBLIC_URL) ]]; then
