@@ -4,12 +4,12 @@ set -euo pipefail
 here=$(dirname "$(readlink -f "$0")")
 tool=${1:-}
 case $tool in
-  slot | sync | run | lane-env | lane-db | lane-clean | shared | watch-load | test)
+  slot | sync | run | lane-env | lane-db | lane-clean | shared | watch-load | boat-run | test)
     shift
     exec "$here/$tool" "$@"
     ;;
   *)
-    echo "usage: dev slot|sync|run|lane-env|lane-db|lane-clean|shared|watch-load|test ..." >&2
+    echo "usage: dev slot|sync|run|lane-env|lane-db|lane-clean|shared|watch-load|boat-run|test ..." >&2
     exit 2
     ;;
 esac
