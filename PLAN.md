@@ -20,7 +20,7 @@ Phase 1 is running. Started 2026-12-22. The limit of 8 agents was lifted by the 
 | E1 HogQL | running | e | crates/query except insights |
 | F1 Web shell | running | f | web except charts |
 | F2 Charts | merged (PR 7) | charts:22100 | web/src/charts |
-| G1 Migration base and check | PR 11, review | g | crates/migrate except convert |
+| G1 Migration base and check | PR 11, fixing review findings | g | crates/migrate except convert |
 | G2 Format converters | PR 14, review | convert:22200 | crates/migrate/src/convert |
 | H1 Reference PostHog, differential tests | running | h | tests/reference, tests/differential, tools/test/reference |
 | H2 SDK, load, crash and browser tests | running | sdke2e:22300 | tests/{sdk,load,crash,e2e}, tools/test |
