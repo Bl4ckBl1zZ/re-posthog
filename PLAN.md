@@ -1,0 +1,37 @@
+# Plan
+
+Owned by the orchestrator. Enough to resume from after an interruption.
+Shared rules for agents: [docs/agent-rules.md](docs/agent-rules.md).
+
+## State
+Phase 0 in progress. Started 2026-12-22.
+
+| Task | Owner | Status | Depends on | Runs on |
+|---|---|---|---|---|
+| P0.1 Machine setup and dev tools | agent | running | - | the PC |
+| P0.2 SDK wire formats and fixtures | agent | running | - | the PC |
+| P0.3 Migration inventory | agent | running | - | the PC |
+| P0.4 Current stack measurements | - | blocked: production access not approved; using [A] values | user | - |
+| P0.5 Architecture, skeleton, traits, schemas, CI | orchestrator | next | P0.1-P0.3 | the PC |
+| Phase 1 lanes A-H | - | waiting | P0.5 green | - |
+
+## Machine facts (measured 2026-12-22)
+- WSL distro `rewrite` (Ubuntu 24.04, systemd), disk in `C:\Users\user\rewrite\wsl`
+- References in `C:\Users\user\rewrite\ref`: posthog 91bf421c, posthog-js
+  ac91809b, posthog-python 4b57eac8. `ee/` excluded by sparse checkout.
+- Other distros and all existing boat VMs belong to other work: never touch
+
+## Decisions
+1. Repo: the existing private, empty `re-posthog`.
+2. Docker Engine inside `rewrite`, not Docker Desktop: Desktop runs its own
+   2 GB VM outside WSL. A separate daemon also isolates this job.
+3. "Never run the dev server" (user's global rule) applies: UI tests run
+   against the built binary.
+
+## Waiting on the user
+   stops the running OrcaSlicer-BambuBridge distro
+
+## boat.dev
+`boat create`. Extra starts are off; keep them off.
+At 2026-12-22 the account had 1,233 h left until 2027-01-08, and other work had
+used about 245 h in the last 24 h. Check the 200 h reserve before every start.
