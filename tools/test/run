@@ -49,6 +49,7 @@ case $suite in
     packages tests/sdk
     tests/sdk/python/install
     trap clean EXIT
+    node --test --test-reporter=dot tools/test/lib/sampler.test.ts
     node tools/test/faults.ts "$@"
     ;;
   clean) clean ;;

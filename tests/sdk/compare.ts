@@ -14,7 +14,8 @@ const PERSON = ["$set", "$set_once", "$unset"];
 
 const show = (value: unknown) => JSON.stringify(value)?.slice(0, 120);
 
-function compareEvent(wire: WireEvent, stored: StoredEvent): string[] {
+/** `late`: ms between the first and the accepted attempt. */
+function compareEvent(wire: WireEvent, stored: StoredEvent, late: number): string[] {
   const problems: string[] = [];
   if (wire.event !== stored.event) problems.push(`name ${show(wire.event)} became ${show(stored.event)}`);
   if (wire.distinct_id !== stored.distinct_id) problems.push(`distinct id ${show(wire.distinct_id)} became ${show(stored.distinct_id)}`);
@@ -34,19 +35,21 @@ function compareEvent(wire: WireEvent, stored: StoredEvent): string[] {
   if (chain !== undefined && chain !== stored.elements_chain) problems.push("the elements chain changed");
   if (wire.timestamp) {
     // Client and server share a clock here, so the correction is only the way there.
+    // Old SDKs repeat a request with the first sent_at, which moves the event by the
+    // time in between. The server cannot see that.
     const apart = Math.abs(Date.parse(wire.timestamp) - Date.parse(`${stored.timestamp.replace(" ", "T")}Z`));
-    if (!(apart < 3000)) problems.push(`time ${wire.timestamp} became ${stored.timestamp}`);
+    if (!(apart < 3000 + late)) problems.push(`time ${wire.timestamp} became ${stored.timestamp}`);
   }
-  return problems.map((problem) => `${wire.event} ${wire.uuid}: ${problem}`);
+  return problems.map((problem) => `${wire.event} ${stored.uuid}: ${problem}`);
 }
 
-/** Looks until nothing is missing, at most `seconds`, then once more. */
-export async function settledEvents(api: Api, team: Team, wanted: Set<string>, seconds = 20): Promise<StoredEvent[]> {
+/** Looks until `count` events and all of `wanted` are there, at most `seconds`, then once more. */
+export async function settledEvents(api: Api, team: Team, wanted: Set<string>, count: number, seconds = 20): Promise<StoredEvent[]> {
   const end = Date.now() + seconds * 1000;
   for (;;) {
     const stored = await api.events(team);
     const seen = new Set(stored.map((event) => event.uuid));
-    const complete = [...wanted].every((uuid) => seen.has(uuid));
+    const complete = seen.size >= count && [...wanted].every((uuid) => seen.has(uuid));
     if (complete || Date.now() > end) {
       // Duplicates and unwanted events can come later than the last one we want.
       await new Promise((resolve) => setTimeout(resolve, 1500));
@@ -72,33 +75,48 @@ export async function compare(api: Api, subject: Subject): Promise<{ problems: s
 
   // Rules of docs/architecture.md that every SDK depends on.
   for (const exchange of proxy.captures.filter((exchange) => !exchange.own)) {
-    if (exchange.status !== 200 && !(exchange.status === 503 && exchange.retryAfter)) {
+    const fine = exchange.status === 200 || (exchange.status === 204 && exchange.beacon);
+    if (!fine && !(exchange.status === 503 && exchange.retryAfter)) {
       problems.push(`${exchange.path} answered ${exchange.status}`);
     }
   }
 
   // Wire against store
-  const wire = new Map<string, WireEvent>();
-  const accepted = new Set<string>();
-  for (const exchange of proxy.captures) {
-    for (const event of exchange.events) {
-      if (event.uuid) wire.set(event.uuid, event);
-      else problems.push(`${event.event} was sent without a uuid, so it cannot be compared`);
-    }
-    for (const uuid of exchange.accepted) accepted.add(uuid);
+  const wire = new Map<string, { event: WireEvent; first: number }>();
+  const accepted = new Map<string, number>();
+  for (const { events, at, accepted: taken } of proxy.captures) {
+    for (const event of events) if (!wire.has(event.id)) wire.set(event.id, { event, first: at });
+    for (const id of taken) if (!accepted.has(id)) accepted.set(id, at);
   }
-  const stored = await settledEvents(api, team, accepted);
+  const wanted = new Set([...wire.values()].flatMap(({ event }) => (accepted.has(event.id) && event.uuid) || []));
+  const stored = await settledEvents(api, team, wanted, accepted.size);
   const byUuid = Map.groupBy(stored, (event) => event.uuid);
-  for (const [uuid, event] of wire) {
-    const found = byUuid.get(uuid) ?? [];
-    if (!accepted.has(uuid)) problems.push(`${event.event} ${uuid} was never accepted, the SDK gave up`);
-    else if (found.length === 0) problems.push(`${event.event} ${uuid} was accepted but is missing`);
-    if (found.length > 1) problems.push(`${event.event} ${uuid} is visible ${found.length} times`);
-    if (found.length > 0) problems.push(...compareEvent(event, found[0]));
+  const unsent = new Set(stored);
+  const nameless: { event: WireEvent; late: number }[] = [];
+  for (const [id, { event, first }] of wire) {
+    const label = `${event.event} ${event.uuid ?? "without a uuid"}`;
+    const time = accepted.get(id);
+    const late = (time ?? first) - first;
+    if (time === undefined) problems.push(`${label} was never accepted, the SDK gave up`);
+    if (!event.uuid) {
+      if (time !== undefined) nameless.push({ event, late });
+      continue;
+    }
+    const found = byUuid.get(event.uuid) ?? [];
+    for (const one of found) unsent.delete(one);
+    if (time !== undefined && found.length === 0) problems.push(`${label} was accepted but is missing`);
+    if (found.length > 1) problems.push(`${label} is visible ${found.length} times`);
+    if (found.length > 0) problems.push(...compareEvent(event, found[0], late));
   }
-  for (const [uuid, [event]] of byUuid) {
-    if (!wire.has(uuid)) problems.push(`${event.event} ${uuid} is stored but was not sent`);
+  // posthog-python 3 sends no uuids, so these are recognised by all they contain.
+  for (const { event, late } of nameless) {
+    const same = [...unsent].filter((one) => one.event === event.event && one.distinct_id === event.distinct_id);
+    const match = same.find((one) => compareEvent(event, one, late).length === 0);
+    if (match) unsent.delete(match);
+    else if (same.length === 0) problems.push(`${event.event} of ${event.distinct_id} was accepted but is missing`);
+    else problems.push(`${event.event} of ${event.distinct_id} was accepted but no stored event equals it, such as ${compareEvent(event, same[0], late)[0]}`);
   }
+  for (const event of unsent) problems.push(`${event.event} ${event.uuid} is stored but was not sent`);
 
   // Calls against store
   const left = [...stored];

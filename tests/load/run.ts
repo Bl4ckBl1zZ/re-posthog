@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { check, generate, judge, type CheckReport, type LoadReport, type Segment } from "../../tools/test/lib/load.ts";
 import { app, finish, minutes, profile as wanted, seed, standin } from "../../tools/test/lib/options.ts";
-import { Sampler } from "../../tools/test/lib/sampler.ts";
+import { leaks, Sampler } from "../../tools/test/lib/sampler.ts";
 import { LOAD_FLAGS, seedAccounts, seedFlags } from "../../tools/test/lib/seed.ts";
 import { results, SERVICES, Stack } from "../../tools/test/lib/stack.ts";
 
@@ -105,8 +105,7 @@ if (!plan.mustShed && refused > 0) problems.push(`${refused} requests were refus
 if (load.flags_checked === 0 && profile !== "idle") problems.push("no flag was checked");
 if (usage.outOfMemoryKills > 0) problems.push(`${usage.outOfMemoryKills} processes were killed for lack of memory`);
 const { growth } = usage;
-// 12 MB: more than the noise of the stand-in and an allocator, in runs of a minute.
-if (growth.steady && growth.mb > 12) {
+if (leaks(growth)) {
   problems.push(`the app's memory grows steadily: ${growth.mb.toFixed(0)} MB in half the run, ${growth.mbPerHour.toFixed(0)} MB per hour`);
 }
 // The product's budgets, docs/architecture.md.

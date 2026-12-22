@@ -87,6 +87,9 @@ await control("refuse-flags?on=0");
 await client.disable();
 client.capture({ distinctId: "user-1", event: "while opted out" });
 say({ forbidden: "while opted out" });
+// capture() checks this only when it adds the event to the queue, a little later.
+await client.flush();
+await new Promise((resolve) => setTimeout(resolve, 200));
 await client.enable();
 capture("after opting in", "user-1");
 

@@ -5,7 +5,9 @@ import { gunzipSync } from "node:zlib";
 import { setTimeout as sleep } from "node:timers/promises";
 
 export interface WireEvent {
-  uuid: string;
+  /** The uuid, or the whole content where an SDK sends none. */
+  id: string;
+  uuid?: string;
   event: string;
   distinct_id: string;
   properties: Record<string, unknown>;
@@ -13,6 +15,7 @@ export interface WireEvent {
 }
 
 export interface Exchange {
+  at: number;
   method: string;
   path: string;
   status: number;
@@ -20,7 +23,9 @@ export interface Exchange {
   own: boolean;
   retryAfter: boolean;
   events: WireEvent[];
-  /** Uuids that the server took. */
+  /** A beacon, whose answer nobody reads, may get 204. */
+  beacon: boolean;
+  /** Ids of the events that the server took. */
   accepted: string[];
   /** Number of rrweb events, by session. */
   snapshots: Map<string, number>;
@@ -63,7 +68,8 @@ function wireEvents(path: string, body: Buffer): WireEvent[] {
       if (event.options?.process_person_profile !== undefined) properties.$process_person_profile = event.options.process_person_profile;
     }
     const distinct_id = String(event.distinct_id ?? event.$distinct_id ?? properties.distinct_id);
-    return { uuid: event.uuid, event: event.event, distinct_id, properties, timestamp: event.timestamp };
+    const content = { event: event.event, distinct_id, properties, timestamp: event.timestamp };
+    return { id: event.uuid ?? JSON.stringify(content), uuid: event.uuid, ...content };
   });
 }
 
@@ -112,8 +118,8 @@ export class Proxy {
   async untilAccepted(seconds = 40): Promise<boolean> {
     for (const end = Date.now() + seconds * 1000; Date.now() < end; await sleep(100)) {
       const accepted = new Set(this.captures.flatMap((exchange) => exchange.accepted));
-      const refused = this.captures.filter((exchange) => exchange.status !== 200).flatMap((exchange) => exchange.events);
-      if (this.refuse === 0 && refused.every((event) => accepted.has(event.uuid))) return true;
+      const refused = this.captures.filter((exchange) => exchange.accepted.length === 0).flatMap((exchange) => exchange.events);
+      if (this.refuse === 0 && refused.every((event) => accepted.has(event.id))) return true;
     }
     return false;
   }
@@ -142,12 +148,13 @@ export class Proxy {
     if (own && capture) this.refuse--;
     // Recorded before the SDK can react to the answer.
     const events = capture ? wireEvents(path, body) : [];
+    const beacon = url.searchParams.get("beacon") === "1";
     let accepted: string[] = [];
     if (answer.status === 200 && path.startsWith("/i/v1/")) {
       const { results = {} } = JSON.parse(answer.body.toString() || "{}") as { results?: Record<string, { result: string }> };
       accepted = Object.keys(results).filter((uuid) => ["ok", "warning"].includes(results[uuid].result));
-    } else if (answer.status === 200) {
-      accepted = events.map((event) => event.uuid);
+    } else if (answer.status === 200 || (answer.status === 204 && beacon)) {
+      accepted = events.map((event) => event.id);
     }
     const snapshots = new Map<string, number>();
     if (posted && REPLAY.test(path) && answer.status === 200) {
@@ -157,7 +164,7 @@ export class Proxy {
       }
     }
     this.exchanges.push({
-      method: request.method ?? "", path, status: answer.status, own, events, accepted, snapshots,
+      at: Date.now(), method: request.method ?? "", path, status: answer.status, own, beacon, events, accepted, snapshots,
       retryAfter: answer.headers["retry-after"] !== undefined,
     });
     response.writeHead(answer.status, answer.headers);

@@ -75,8 +75,6 @@ let passwordHash: string | undefined;
 
 /** A new organisation with one owner and a project for each name. */
 export async function seedAccounts(stack: Sql, names: string[]): Promise<Accounts> {
-  // Far above the ids that the product gives, so they never meet.
-  await stack.sql("CREATE SEQUENCE IF NOT EXISTS test_ids START 1000000;");
   const ids = await stack.sql(`SELECT nextval('test_ids') FROM generate_series(0, ${names.length});`);
   const [userId, ...teamIds] = ids.trim().split("\n").map(Number);
   const organization = randomUUID();

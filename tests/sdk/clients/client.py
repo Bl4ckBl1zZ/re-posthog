@@ -58,7 +58,7 @@ else:
     client.set(distinct_id="user-2", properties={"plan": "pro", "city": "Berlin"})
     say(sent={"event": "$set", "distinct_id": "user-2"})
 client.set_once(distinct_id="user-2", properties={"first": "one"})
-say(sent={"event": "$set_once" if OLD else "$set", "distinct_id": "user-2"})
+say(sent={"event": "$set_once", "distinct_id": "user-2"})
 capture("with properties", "user-2", {"$set": {"city": "Paris"}, "$set_once": {"first": "two"}})
 say(person={"distinct_id": "user-2", "properties": {"plan": "pro", "city": "Paris", "first": "one"}})
 capture("before alias", "user-3-old")
@@ -78,6 +78,14 @@ capture("in a group", "user-1", groups={"company": "acme"})
 client.flush()
 
 
+def parsed(payload):
+    """The versions differ in whether they parse the JSON text."""
+    try:
+        return json.loads(payload)
+    except (TypeError, ValueError):
+        return payload
+
+
 # Flags, from the server and with local evaluation
 def flags(client, how, **options):
     for index in range(12):
@@ -90,8 +98,7 @@ def flags(client, how, **options):
             say(flag={**named, "key": key, "value": values.get(key, False)})
         value = client.get_feature_flag("variant", user, **about)
         payload = client.get_feature_flag_payload("variant", user, match_value=value, **about)
-        # The versions differ in whether they parse the text.
-        payload = json.loads(payload) if payload is not None and isinstance(payload, str) else payload
+        payload = parsed(payload)
         say(flag={**named, "key": "variant", "value": value, "payload": payload})
 
 

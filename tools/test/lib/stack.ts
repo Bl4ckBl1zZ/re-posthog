@@ -174,6 +174,8 @@ export class Stack {
       "--entrypoint", "/server", POSTGRES_IMAGE,
     ]);
     await this.ready("app", 60);
+    // For seed.ts. Far above the ids that the product gives, so they never meet.
+    await this.sql("CREATE SEQUENCE test_ids START 1000000;");
   }
 
   private async container(service: Service, memory: string, args: string[]) {

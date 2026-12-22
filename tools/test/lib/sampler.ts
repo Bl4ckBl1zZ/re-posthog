@@ -125,6 +125,9 @@ export interface Growth {
   steady: boolean;
 }
 
+/** 12 MB is more than the noise of an allocator in runs of a minute. */
+export const leaks = (found: Growth) => found.steady && found.mb > 12;
+
 /** Compares the lowest memory of the quarters of a run. The first one is warm-up.
  * A working set goes up and down; a leak lifts the lowest value every time. */
 export function growth(points: [number, number][]): Growth {
