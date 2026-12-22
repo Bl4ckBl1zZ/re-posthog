@@ -534,7 +534,7 @@ mod tests {
             (event("gt", json!("5")), "properties.a > 5.0"),
             (
                 event("is_date_after", json!("-1d")),
-                "toDateTime64(properties.a, 6) > toDateTime('2024-05-14 11:30:00', 'UTC')",
+                "toDateTime64(properties.a, 6) > toDateTime('2024-05-14T11:30:00.000000Z')",
             ),
             (
                 event("between", json!([1, "2"])),

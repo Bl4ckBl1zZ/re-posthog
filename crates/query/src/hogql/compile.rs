@@ -185,16 +185,7 @@ impl Compiler<'_> {
         let asked = Sql::Int(i64::try_from(rows + u64::from(cut.is_some())).unwrap_or(i64::MAX));
         if matches!(statement.body, Body::Set(..)) {
             // A limit after the last part would only be for that part.
-            let name = self.shared.name('q');
-            let columns = outputs.iter().map(|output| {
-                let column = Sql::Column(name, output.name);
-                (column, output.name)
-            });
-            statement = sql::query(Select {
-                columns: columns.collect(),
-                from: Some(Source::Query(Box::new(statement), name)),
-                ..Select::default()
-            });
+            statement = self.wrap(statement, &outputs).0;
         }
         statement.limit = Some(asked);
         if let Some(state) = outputs
@@ -207,6 +198,21 @@ impl Compiler<'_> {
         }
         let columns = outputs.into_iter().map(|output| output.label).collect();
         Ok(((statement, cut), columns))
+    }
+
+    /// `SELECT` all columns of the statement, which gets a name.
+    fn wrap(&mut self, statement: sql::Query, outputs: &[Output]) -> (sql::Query, Name) {
+        let name = self.shared.name('q');
+        let columns = outputs.iter().map(|output| {
+            let column = Sql::Column(name, output.name);
+            (column, output.name)
+        });
+        let select = Select {
+            columns: columns.collect(),
+            from: Some(Source::Query(Box::new(statement), name)),
+            ..Select::default()
+        };
+        (sql::query(select), name)
     }
 
     /// `finished` is for results that leave ClickHouse or meet those of other
@@ -239,6 +245,10 @@ impl Compiler<'_> {
             this.lambdas = lambdas;
             this.aggregates = aggregates;
             let (mut statement, outputs) = result?;
+            if !with.is_empty() && matches!(statement.body, Body::Set(..)) {
+                // `WITH` belongs to one `SELECT`, not to a union.
+                statement = this.wrap(statement, &outputs).0;
+            }
             statement.with = with;
             Ok((statement, outputs))
         })
@@ -288,16 +298,7 @@ impl Compiler<'_> {
         if plain {
             return Ok((statement, outputs));
         }
-        let name = self.shared.name('q');
-        let columns = outputs.iter().map(|output| {
-            let column = Sql::Column(name, output.name);
-            (column, output.name)
-        });
-        let mut statement = sql::query(Select {
-            columns: columns.collect(),
-            from: Some(Source::Query(Box::new(statement), name)),
-            ..Select::default()
-        });
+        let (mut statement, name) = self.wrap(statement, &outputs);
         self.scopes.push(Scope {
             bindings: vec![Binding::Query(None, name, outputs.clone())],
             ..Scope::default()
@@ -789,15 +790,15 @@ impl Compiler<'_> {
             return self.table_column(index, &keys(chain), span);
         }
         let position = self.withs.iter().rposition(|with| with.label == *first);
-        if let Some(position) = position {
-            if let WithValue::Expr(expr) = &self.withs[position].value {
-                let expr = expr.clone();
-                // The value sees only names from before it, so it cannot use itself.
-                let after = self.withs.split_off(position);
-                let value = self.raw(&expr);
-                self.withs.extend(after);
-                return self.descend(value?, &keys(rest), span);
-            }
+        if let Some(position) = position
+            && let WithValue::Expr(expr) = &self.withs[position].value
+        {
+            let expr = expr.clone();
+            // The value sees only names from before it, so it cannot use itself.
+            let after = self.withs.split_off(position);
+            let value = self.raw(&expr);
+            self.withs.extend(after);
+            return self.descend(value?, &keys(rest), span);
         }
         Err(self.unknown_field(first, span))
     }
@@ -813,20 +814,20 @@ impl Compiler<'_> {
         let Some(scope) = self.scopes.last() else {
             return error;
         };
-        if let [Binding::Table(_, table)] = scope.bindings.as_slice() {
-            if name == "team_id" || name.starts_with('$') {
-                // Says it better.
-                let mut shared = Shared {
-                    env: self.shared.env,
-                    params: Params::default(),
-                    made: 0,
-                    labels: vec![],
-                };
-                let mut table = TableUse::new(table.view, table.name);
-                let path = [Key::Name(name.to_owned())];
-                if let Err(error) = table.column(&mut shared, &path, span) {
-                    return error;
-                }
+        if let [Binding::Table(_, table)] = scope.bindings.as_slice()
+            && (name == "team_id" || name.starts_with('$'))
+        {
+            // Says it better.
+            let mut shared = Shared {
+                env: self.shared.env,
+                params: Params::default(),
+                made: 0,
+                labels: vec![],
+            };
+            let mut table = TableUse::new(table.view, table.name);
+            let path = [Key::Name(name.to_owned())];
+            if let Err(error) = table.column(&mut shared, &path, span) {
+                return error;
             }
         }
         if scope.bindings.is_empty() {
@@ -1042,10 +1043,10 @@ impl Compiler<'_> {
                 span,
             )),
             ExprKind::Placeholder(path) => {
-                if let ([name], Some(filters)) = (path.as_slice(), &self.options.filters) {
-                    if name == "filters" {
-                        return self.filters(filters, span);
-                    }
+                if let ([name], Some(filters)) = (path.as_slice(), &self.options.filters)
+                    && name == "filters"
+                {
+                    return self.filters(filters, span);
                 }
                 let path = path.join(".");
                 Err(Error::new(
@@ -1096,13 +1097,12 @@ impl Compiler<'_> {
         let table = TableUse::new(view, Name::Fixed("f"));
         condition.visit_mut(&mut |expr| {
             expr.span = span;
-            if let ExprKind::Field(chain) = &mut expr.kind {
-                if chain
+            if let ExprKind::Field(chain) = &mut expr.kind
+                && chain
                     .first()
                     .is_some_and(|name| *name != alias && table.has(name, env))
-                {
-                    chain.insert(0, alias.clone());
-                }
+            {
+                chain.insert(0, alias.clone());
             }
             Ok(())
         })?;
@@ -1167,12 +1167,12 @@ impl Compiler<'_> {
             }
             inner = base;
         }
-        if let (Some(_), ExprKind::Field(chain)) = (&key, &inner.kind) {
-            if let Some(table) = self.json_table(chain) {
-                path.extend(chain[table.1..].iter().cloned().map(Key::Name));
-                path.extend(keys.into_iter().rev());
-                return self.table_column(table.0, &path, inner.span);
-            }
+        if let (Some(_), ExprKind::Field(chain)) = (&key, &inner.kind)
+            && let Some(table) = self.json_table(chain)
+        {
+            path.extend(chain[table.1..].iter().cloned().map(Key::Name));
+            path.extend(keys.into_iter().rev());
+            return self.table_column(table.0, &path, inner.span);
         }
         let base = self.expr(base)?;
         match (base.kind.base, key) {
@@ -1742,19 +1742,16 @@ impl Compiler<'_> {
         };
         self.aggregates = before;
         let mut lowered = lowered?;
-        if function.numeric {
-            if let Some(first) = lowered.first_mut() {
-                if first.kind.base == Base::String {
-                    *first = as_number(std::mem::replace(first, null()));
-                }
-            }
+        if function.numeric
+            && let Some(first) = lowered.first_mut()
+            && first.kind.base == Base::String
+        {
+            *first = as_number(std::mem::replace(first, null()));
         }
         let json = function.name.starts_with("JSON") || function.name.starts_with("simpleJSON");
-        if json {
-            if let Some(first) = lowered.first_mut() {
-                let lists = function.returns == functions::Returns::Type(Base::Array);
-                *first = json_text(std::mem::replace(first, null()), lists);
-            }
+        if json && let Some(first) = lowered.first_mut() {
+            let lists = function.returns == functions::Returns::Type(Base::Array);
+            *first = json_text(std::mem::replace(first, null()), lists);
         }
         let params = match &call.params {
             Some(params) => Some(self.function_params(params)?),

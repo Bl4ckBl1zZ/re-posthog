@@ -276,6 +276,7 @@ async fn shapes_of_queries() {
         ("SELECT (SELECT count() FROM events) AS n", "[[6]]"),
         ("SELECT 1 AS x UNION ALL SELECT 2 UNION ALL SELECT 2", "[[1],[2],[2]]"),
         ("SELECT dateAdd('day', 1, toDate('2024-01-31')), dateSub(toDate('2024-01-31'), INTERVAL 1 MONTH)", r#"[["2024-02-01","2023-12-31"]]"#),
+("WITH a AS (SELECT 1 AS x) SELECT x FROM a UNION ALL SELECT x + 1 FROM a", "[[1],[2]]"),
 ("SELECT 1 AS x UNION ALL WITH a AS (SELECT 2 AS y) SELECT y FROM a", "[[1],[2]]"),
 ("SELECT * FROM (SELECT 1 AS x UNION DISTINCT SELECT 1) AS u", "[[1]]"),
         ("(SELECT 1 AS x UNION ALL SELECT 2) ORDER BY x DESC LIMIT 1", "[[2]]"),

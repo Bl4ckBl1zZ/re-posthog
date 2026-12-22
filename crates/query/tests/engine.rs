@@ -12,7 +12,7 @@ use app_core::query::{Freshness, QueryEngine, QueryRequest};
 use app_core::teams::Team;
 use app_core::testing::{self, FakeAuth, FakeTeams};
 use app_query::engine::{Engine, Run};
-use app_query::execute::Limits;
+use app_query::execute::{Database, Limits};
 use app_query::hogql::parse_query;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
@@ -33,7 +33,7 @@ async fn setup(change: impl FnOnce(&mut Team)) -> (Context, Arc<Engine>, Team) {
     context.teams = Arc::new(teams);
     let engine = Arc::new(Engine::new(
         context.postgres.clone(),
-        context.clickhouse_read.clone(),
+        Database::of(&context),
         context.teams.clone(),
         context.persons.clone(),
         10_000_000,

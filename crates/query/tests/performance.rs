@@ -9,7 +9,7 @@ use std::time::Instant;
 
 use app_core::context::Context;
 use app_core::ids::TeamId;
-use app_query::execute::{Limits, execute};
+use app_query::execute::{Database, Limits, execute};
 use app_query::hogql::{Environment, Options, PropertyOwner, PropertyType, compile, parse_query};
 use serde::Deserialize;
 
@@ -130,11 +130,12 @@ async fn five_million_events() {
     for (name, hogql) in QUERIES {
         let query = parse_query(hogql).unwrap();
         let compiled = compile(&query, &env, &Options::default()).unwrap();
+        let since = chrono::Utc::now().format("%Y-%m-%d %H:%M:%S%.6f");
         let mut best = u128::MAX;
         let mut rows = 0;
         for _ in 0..3 {
             let start = Instant::now();
-            let result = execute(&context.clickhouse_read, &compiled, env.timezone, limits).await;
+            let result = execute(&Database::of(&context), &compiled, env.timezone, limits).await;
             best = best.min(start.elapsed().as_millis());
             rows = result
                 .unwrap_or_else(|error| panic!("{name}: {error}"))
@@ -150,9 +151,9 @@ async fn five_million_events() {
         let cost = context.clickhouse.statement(
             "SELECT toUInt64(max(memory_usage)) AS memory, toUInt64(max(read_bytes)) AS bytes FROM system.query_log \
              WHERE event_date >= today() - 1 AND type = 'QueryFinish' AND current_database = currentDatabase() \
-             AND query = {query:String} SETTINGS output_format_json_quote_64bit_integers = 0",
+             AND query LIKE '%FORMAT JSONCompact' AND event_time_microseconds >= {since:DateTime64(6, 'UTC')} SETTINGS output_format_json_quote_64bit_integers = 0",
         );
-        let cost = cost.param("query", format!("{}\nFORMAT JSONCompact", compiled.sql));
+        let cost = cost.param("since", since);
         let cost = cost.rows::<Cost>().await.unwrap();
         let (read, used) = (cost[0].bytes / 1_000_000, cost[0].memory / 1_000_000);
         println!("{name:<24}{best:>8}{read:>10}{used:>10}{rows:>7}");

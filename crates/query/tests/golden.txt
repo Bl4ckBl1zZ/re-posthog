@@ -1,36 +1,68 @@
 SELECT 1
+=> SELECT 1 AS c0 LIMIT 101
+=>
 
 SELECT count() FROM events
+=> SELECT count() AS c1 FROM (SELECT 1 AS one FROM (SELECT * FROM events FINAL WHERE team_id = 7) AS r) AS t0 LIMIT 101
+=>
 
 SELECT event, count() AS total FROM events WHERE timestamp >= '2024-01-01' GROUP BY event ORDER BY total DESC LIMIT 10
+=> SELECT t0.c1 AS c2, count() AS c3 FROM (SELECT r.event AS c1, r.timestamp AS c4 FROM (SELECT * FROM events FINAL WHERE team_id = 7) AS r) AS t0 WHERE (t0.c4 >= {p0:DateTime64(6, 'UTC')}) GROUP BY t0.c1 ORDER BY c3 DESC LIMIT 10
+=> Text("2024-01-01 00:00:00.000000")
 
 -- Berlin
 SELECT toStartOfDay(timestamp) AS day, uniq(person_id) FROM events WHERE timestamp >= '2024-01-01' GROUP BY day
+=> SELECT toStartOfDay(toTimeZone(t0.c1, {p0:String})) AS c2, uniq(t0.c3) AS c4 FROM (SELECT r.timestamp AS c1, if(notEmpty(o.distinct_id), o.person_id, r.person_id) AS c3 FROM (SELECT * FROM events FINAL WHERE team_id = 7) AS r LEFT JOIN (SELECT r.distinct_id AS distinct_id, r.person_id AS person_id FROM (SELECT * FROM person_overrides FINAL WHERE team_id = 7) AS r WHERE (r.is_deleted = 0)) AS o ON (o.distinct_id = r.distinct_id)) AS t0 WHERE (t0.c1 >= {p1:DateTime64(6, 'UTC')}) GROUP BY c2 LIMIT 101
+=> Text("Europe/Berlin"), Text("2023-12-31 23:00:00.000000")
 
 -- Berlin
 SELECT person.properties.email, toStartOfWeek(timestamp) FROM events
+=> SELECT t0.c1 AS c2, toStartOfWeek(toTimeZone(t0.c3, {p0:String}), 3) AS c4 FROM (SELECT JSONExtract(r.person_properties, {p1:String}, 'Nullable(String)') AS c1, r.timestamp AS c3 FROM (SELECT * FROM events FINAL WHERE team_id = 7) AS r) AS t0 LIMIT 101
+=> Text("Europe/Berlin"), Text("email")
 
 SELECT person.properties.email, company.properties.size FROM events WHERE properties.price > 5 AND properties.plan != 'free'
+=> SELECT t0.c2 AS c3, t0.c5 AS c6 FROM (SELECT p.c1 AS c2, g0.c4 AS c5, accurateCastOrNull(JSONExtract(r.properties, {p0:String}, 'Nullable(String)'), 'Float64') AS c7, JSONExtract(r.properties, {p1:String}, 'Nullable(String)') AS c8 FROM (SELECT * FROM events FINAL WHERE team_id = 7) AS r LEFT JOIN (SELECT r.distinct_id AS distinct_id, r.person_id AS person_id FROM (SELECT * FROM person_overrides FINAL WHERE team_id = 7) AS r WHERE (r.is_deleted = 0)) AS o ON (o.distinct_id = r.distinct_id) LEFT JOIN (SELECT JSONExtract(r.properties, {p2:String}, 'Nullable(String)') AS c1, r.id AS key FROM (SELECT * FROM persons FINAL WHERE team_id = 7) AS r WHERE (r.is_deleted = 0)) AS p ON (p.key = if(notEmpty(o.distinct_id), o.person_id, r.person_id)) LEFT JOIN (SELECT JSONExtract(r.properties, {p3:String}, 'Nullable(String)') AS c4, r.group_key AS key FROM (SELECT * FROM groups FINAL WHERE team_id = 7) AS r WHERE ((r.is_deleted = 0) AND (r.type_index = 0))) AS g0 ON (g0.key = r.group_0)) AS t0 WHERE (ifNull((t0.c7 > 5), false) AND ifNull((t0.c8 != {p4:String}), true)) LIMIT 101
+=> Text("price"), Text("plan"), Text("email"), Text("size"), Text("free")
 
 SELECT id FROM persons WHERE properties.age > 30 AND id IN COHORT 'fans'
+=> SELECT t0.c1 AS c2 FROM (SELECT r.id AS c1, JSONExtract(r.properties, {p0:String}, 'Nullable(String)') AS c3, r.id AS key FROM (SELECT * FROM persons FINAL WHERE team_id = 7) AS r WHERE (r.is_deleted = 0)) AS t0 WHERE (ifNull((accurateCastOrNull(t0.c3, 'Float64') > 30), false) AND (t0.c1 IN (SELECT r.person_id AS person_id FROM (SELECT * FROM cohort_members FINAL WHERE team_id = 7) AS r WHERE ((r.cohort_id = 3) AND (r.version = 12))))) LIMIT 101
+=> Text("age")
 
 SELECT person_id FROM cohort_people WHERE cohort_id = 3
+=> SELECT t0.c1 AS c2 FROM (SELECT r.person_id AS c1, r.cohort_id AS c3 FROM (SELECT * FROM cohort_members FINAL WHERE team_id = 7) AS r WHERE (tuple(r.cohort_id, r.version) IN [tuple(3, 12)])) AS t0 WHERE (t0.c3 = 3) LIMIT 101
+=>
 
 SELECT session_id, $session_duration FROM sessions WHERE $start_timestamp > '2024-01-01'
+=> SELECT t0.c1 AS c2, t0.c3 AS c4 FROM (SELECT r.session_id AS c1, dateDiff('second', min(r.timestamp), max(r.timestamp)) AS c3, min(r.timestamp) AS c5, r.session_id AS key FROM (SELECT * FROM events FINAL WHERE team_id = 7) AS r WHERE (notEmpty(r.session_id) AND (r.timestamp >= ({p0:DateTime64(6, 'UTC')} - toIntervalDay(3)))) GROUP BY r.session_id) AS t0 WHERE (t0.c5 > {p0:DateTime64(6, 'UTC')}) LIMIT 101
+=> Text("2024-01-01 00:00:00.000000")
 
 SELECT session.$entry_pathname, count() FROM events WHERE timestamp > '2024-01-01' AND timestamp <= '2024-01-08' GROUP BY 1
+=> SELECT t0.c2 AS c3, count() AS c4 FROM (SELECT s.c1 AS c2, r.timestamp AS c5 FROM (SELECT * FROM events FINAL WHERE team_id = 7) AS r LEFT JOIN (SELECT path(argMin(JSONExtract(r.properties, {p0:String}, 'Nullable(String)'), r.timestamp)) AS c1, r.session_id AS key FROM (SELECT * FROM events FINAL WHERE team_id = 7) AS r WHERE (notEmpty(r.session_id) AND (r.timestamp >= ({p1:DateTime64(6, 'UTC')} - toIntervalDay(3))) AND (r.timestamp <= ({p2:DateTime64(6, 'UTC')} + toIntervalDay(3)))) GROUP BY r.session_id) AS s ON (s.key = r.session_id)) AS t0 WHERE ((t0.c5 > {p1:DateTime64(6, 'UTC')}) AND (t0.c5 <= {p2:DateTime64(6, 'UTC')})) GROUP BY c3 LIMIT 101
+=> Text("$current_url"), Text("2024-01-01 00:00:00.000000"), Text("2024-01-08 00:00:00.000000")
 
 SELECT session_id, click_count FROM session_replay_events ORDER BY start_time DESC
+=> SELECT t0.c1 AS c2, t0.c3 AS c4 FROM (SELECT r.session_id AS c1, sum(r.click_count) AS c3, min(r.first_timestamp) AS c5, r.session_id AS key FROM (SELECT * FROM replay_blocks FINAL WHERE team_id = 7) AS r WHERE ((r.is_deleted = 0) AND (r.expires_at > now())) GROUP BY r.session_id) AS t0 ORDER BY t0.c5 DESC LIMIT 101
+=>
 
 WITH buyers AS (SELECT person_id FROM events WHERE event = 'purchase')
 SELECT e.event, count() FROM events AS e LEFT JOIN persons p ON e.person_id = p.id WHERE e.person_id IN buyers GROUP BY 1
+=> WITH w4 AS (SELECT t0.c1 AS c2 FROM (SELECT if(notEmpty(o.distinct_id), o.person_id, r.person_id) AS c1, r.event AS c3 FROM (SELECT * FROM events FINAL WHERE team_id = 7) AS r LEFT JOIN (SELECT r.distinct_id AS distinct_id, r.person_id AS person_id FROM (SELECT * FROM person_overrides FINAL WHERE team_id = 7) AS r WHERE (r.is_deleted = 0)) AS o ON (o.distinct_id = r.distinct_id)) AS t0 WHERE (t0.c3 = {p0:String})) SELECT t5.c9 AS c10, count() AS c11 FROM (SELECT if(notEmpty(o.distinct_id), o.person_id, r.person_id) AS c7, r.event AS c9 FROM (SELECT * FROM events FINAL WHERE team_id = 7) AS r LEFT JOIN (SELECT r.distinct_id AS distinct_id, r.person_id AS person_id FROM (SELECT * FROM person_overrides FINAL WHERE team_id = 7) AS r WHERE (r.is_deleted = 0)) AS o ON (o.distinct_id = r.distinct_id)) AS t5 LEFT JOIN (SELECT r.id AS c8, r.id AS key FROM (SELECT * FROM persons FINAL WHERE team_id = 7) AS r WHERE (r.is_deleted = 0)) AS t6 ON (t5.c7 = t6.c8) WHERE (t5.c7 IN (SELECT w.c2 AS c2 FROM w4 AS w)) GROUP BY c10 LIMIT 101
+=> Text("purchase")
 
 SELECT properties.a = 1, properties.a > 1, properties.a = properties.b, properties.a = NULL, properties.a IN ('x', 'y') FROM events
+=> SELECT ifNull((t0.c1 = {p0:String}), false) AS c2, ifNull((accurateCastOrNull(t0.c1, 'Float64') > 1), false) AS c3, ifNull((t0.c1 = t0.c4), (isNull(t0.c1) AND isNull(t0.c4))) AS c5, isNull(t0.c1) AS c6, ifNull((t0.c1 IN {p1:Array(String)}), false) AS c7 FROM (SELECT JSONExtract(r.properties, {p2:String}, 'Nullable(String)') AS c1, JSONExtract(r.properties, {p3:String}, 'Nullable(String)') AS c4 FROM (SELECT * FROM events FINAL WHERE team_id = 7) AS r) AS t0 LIMIT 101
+=> Text("1"), List(["x", "y"]), Text("a"), Text("b")
 
 SELECT event FROM events UNION ALL SELECT properties.plan FROM persons LIMIT 5
+=> SELECT q6.c2 AS c2 FROM ((SELECT t0.c1 AS c2 FROM (SELECT r.event AS c1 FROM (SELECT * FROM events FINAL WHERE team_id = 7) AS r) AS t0) UNION ALL (SELECT t3.c4 AS c5 FROM (SELECT JSONExtract(r.properties, {p0:String}, 'Nullable(String)') AS c4, r.id AS key FROM (SELECT * FROM persons FINAL WHERE team_id = 7) AS r WHERE (r.is_deleted = 0)) AS t3 LIMIT 5)) AS q6 LIMIT 101
+=> Text("plan")
 
 SELECT count() FROM events WHERE evnt = 1
+=> There is no column `evnt`. (line 1, column 34) Did you mean `event`?
 
 SELECT sum(count()) FROM events
+=> `count` cannot be used in another aggregate function. (line 1, column 12)
 
 SELECT toDate('2024-13-01x') = timestamp, timestamp > 'tomorrow' FROM events
+=> `tomorrow` is not a date or time. (line 1, column 55) Write it as `2024-12-31` or `2024-12-31 23:59:59`.
+

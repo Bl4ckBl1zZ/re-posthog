@@ -5,7 +5,6 @@ use std::collections::{BTreeMap, HashMap};
 use std::sync::{Arc, Mutex, PoisonError, Weak};
 use std::time::Duration;
 
-use app_core::clickhouse::ClickHouse;
 use app_core::context::Context;
 use app_core::error::ApiError;
 use app_core::ids::TeamId;
@@ -22,7 +21,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::dates::Clock;
 use crate::events_query::EventsQuery;
-use crate::execute::{Limits, Rows, RunError, execute};
+use crate::execute::{Database, Limits, Rows, RunError, execute};
 use crate::filters::{Filters, constant};
 use crate::hogql::ast;
 use crate::hogql::{
@@ -130,7 +129,7 @@ fn general(error: &RunError) -> ApiError {
 /// The [`QueryEngine`] of the server.
 pub struct Engine {
     postgres: sqlx::PgPool,
-    clickhouse: ClickHouse,
+    database: Database,
     teams: Arc<dyn TeamDirectory>,
     persons: Arc<dyn PersonStore>,
     running: Arc<Semaphore>,
@@ -142,7 +141,7 @@ impl Engine {
     /// `cache_bytes` is for all kept results together.
     pub fn new(
         postgres: sqlx::PgPool,
-        clickhouse_read: ClickHouse,
+        database: Database,
         teams: Arc<dyn TeamDirectory>,
         persons: Arc<dyn PersonStore>,
         cache_bytes: u64,
@@ -156,7 +155,7 @@ impl Engine {
             .build();
         Self {
             postgres,
-            clickhouse: clickhouse_read,
+            database,
             teams,
             persons,
             running: Arc::new(Semaphore::new(RUNNING)),
@@ -196,7 +195,7 @@ impl Engine {
         let work = async {
             let _permits = self.wait(team).await?;
             let timezone = target.environment.timezone;
-            let rows = execute(&self.clickhouse, &compiled, timezone, run.limits).await?;
+            let rows = execute(&self.database, &compiled, timezone, run.limits).await?;
             let calculated_at = Utc::now();
             Ok::<_, RunError>(Arc::new(Answer {
                 rows,

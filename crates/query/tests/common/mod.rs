@@ -5,7 +5,7 @@ use app_core::clickhouse::ClickHouse;
 use app_core::context::Context;
 use app_core::ids::TeamId;
 use app_core::testing;
-use app_query::execute::{Limits, Rows, RunError, execute};
+use app_query::execute::{Database, Limits, Rows, RunError, execute};
 use app_query::hogql::{Environment, Options, compile, parse_query};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -57,7 +57,7 @@ pub async fn run(context: &Context, env: &Environment, hogql: &str) -> Result<Ro
     let compiled = compile(&query, env, &Options::default())
         .unwrap_or_else(|e| panic!("{hogql}: {}", e.describe(hogql)));
     let result = execute(
-        &context.clickhouse_read,
+        &Database::of(context),
         &compiled,
         env.timezone,
         Limits::default(),

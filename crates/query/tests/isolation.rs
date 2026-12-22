@@ -8,7 +8,7 @@ mod random;
 use app_core::clickhouse::ClickHouse;
 use app_core::ids::TeamId;
 use app_core::testing;
-use app_query::execute::{Limits, execute};
+use app_query::execute::{Database, Limits, execute};
 use app_query::hogql::build::{call, field, select};
 use app_query::hogql::{Cohort, Environment, Inputs, Options, compile, parse_query};
 use common::{event, insert, person, with};
@@ -270,7 +270,7 @@ async fn data_of_another_team_changes_nothing() {
                 threads: 1,
                 ..Limits::default()
             };
-            match execute(&context.clickhouse_read, &compiled, env.timezone, limits).await {
+            match execute(&Database::of(context), &compiled, env.timezone, limits).await {
                 Ok(rows) => {
                     let mut rows: Vec<String> = rows
                         .rows
@@ -305,7 +305,7 @@ async fn data_of_another_team_changes_nothing() {
     let query = parse_query("SELECT count() FROM events WHERE event = 'OTHER'").unwrap();
     let compiled = compile(&query, &environment(other), &Options::default()).unwrap();
     let rows = execute(
-        &context.clickhouse_read,
+        &Database::of(&context),
         &compiled,
         env.timezone,
         Limits::default(),

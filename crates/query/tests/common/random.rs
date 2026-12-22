@@ -139,7 +139,7 @@ impl Random {
                         self.condition(columns, depth - 1)
                     );
                 }
-                2 => return format!("NOT {}", self.condition(columns, depth - 1)),
+                2 => return format!("(NOT ({}))", self.condition(columns, depth - 1)),
                 3 => {
                     if let Some(id) = self.of(columns, 'u') {
                         return format!("{id} {} COHORT 5", self.pick(&["IN", "NOT IN"]));

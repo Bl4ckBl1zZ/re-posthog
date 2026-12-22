@@ -3,11 +3,14 @@
 use std::time::Duration;
 
 use app_core::clickhouse::{self, ClickHouse};
+use app_core::context::Context;
 use app_core::error::ApiError;
 use chrono::{DateTime, SecondsFormat, Utc};
 use chrono_tz::Tz;
 use serde::Deserialize;
 use serde_json::Value;
+use tokio::runtime::Handle;
+use uuid::Uuid;
 
 use crate::hogql::{Compiled, ParamValue};
 
@@ -90,15 +93,61 @@ struct Meta {
     r#type: String,
 }
 
-/// `clickhouse` must be the client that cannot write. If the future is dropped, the
-/// connection closes and ClickHouse stops the query.
+/// The two ways to ClickHouse.
+#[derive(Clone)]
+pub struct Database {
+    /// Runs the queries, and cannot write.
+    pub read: ClickHouse,
+    /// Only stops them.
+    pub control: ClickHouse,
+}
+
+impl Database {
+    pub fn of(context: &Context) -> Self {
+        Self {
+            read: context.clickhouse_read.clone(),
+            control: context.clickhouse.clone(),
+        }
+    }
+}
+
+/// Stops the query when it is dropped before ClickHouse has answered. ClickHouse also
+/// notices a closed connection, but not while it is busy with a large join.
+struct StopOnDrop<'a> {
+    control: &'a ClickHouse,
+    id: Option<String>,
+}
+
+impl Drop for StopOnDrop<'_> {
+    fn drop(&mut self) {
+        let (Some(id), Ok(runtime)) = (self.id.take(), Handle::try_current()) else {
+            return;
+        };
+        let control = self.control.clone();
+        runtime.spawn(async move {
+            let stop = control
+                .statement("KILL QUERY WHERE query_id = {id:String} ASYNC")
+                .param("id", id)
+                .timeout(Duration::from_secs(10));
+            if let Err(error) = stop.execute().await {
+                tracing::warn!(%error, "could not stop a query");
+            }
+        });
+    }
+}
+
+/// If the future is dropped, ClickHouse stops the query.
 pub async fn execute(
-    clickhouse: &ClickHouse,
+    database: &Database,
     query: &Compiled,
     timezone: Tz,
     limits: Limits,
 ) -> Result<Rows, RunError> {
-    let mut statement = clickhouse.statement(format!("{}\nFORMAT JSONCompact", query.sql));
+    let id = Uuid::new_v4().to_string();
+    let statement = database
+        .read
+        .statement(format!("{}\nFORMAT JSONCompact", query.sql));
+    let mut statement = statement.setting("query_id", &id);
     for (index, param) in query.params.0.iter().enumerate() {
         let name = format!("p{index}");
         statement = match &param.value {
@@ -145,10 +194,15 @@ pub async fn execute(
         .setting("date_time_output_format", "iso")
         // ClickHouse stops first, and says so.
         .timeout(limits.timeout + Duration::from_secs(5));
-    let body = statement
-        .execute()
-        .await
-        .map_err(|error| explain(error, query))?;
+    let mut stop = StopOnDrop {
+        control: &database.control,
+        id: Some(id),
+    };
+    let result = statement.execute().await;
+    if !matches!(result, Err(clickhouse::Error::Unreachable(_))) {
+        stop.id = None;
+    }
+    let body = result.map_err(|error| explain(error, query))?;
     let bytes = body.len();
     // ClickHouse does not count a result that it makes in one piece.
     if bytes as u64 > limits.result_bytes {
