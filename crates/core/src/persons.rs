@@ -23,13 +23,15 @@ pub fn person_uuid(team: TeamId, distinct_id: &str) -> Uuid {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum MergeKind {
-    /// `$identify` and `$create_alias`: refused if the source is identified.
+    /// `$identify` and `$create_alias`: refused if the source is identified. Also if
+    /// the event's own id is new: it gets a person of its own.
     Safe,
     /// `$merge_dangerously`.
     Force,
 }
 
-/// Merges the person of `source` into the person of the event's distinct id.
+/// Merges the person of `source` into the person of the event's distinct id. If only
+/// one of the two ids has a person, the other one joins it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Merge {
     pub source: String,
@@ -57,6 +59,11 @@ pub struct PersonChange {
     pub merge: Option<Merge>,
     /// The event marks the person as identified, also if there is nothing to merge.
     pub identify: bool,
+    /// Save every change of properties. Otherwise new values of properties that change
+    /// all the time, such as `$browser`, wait for a change that is worth a write. As in
+    /// PostHog, true for the events `$set`, `$identify`, `$create_alias` and
+    /// `$merge_dangerously`.
+    pub force: bool,
     /// Applied as in PostHog: first `set_once` for keys that are missing, then
     /// `set`, then `unset` for keys that the person had before this event.
     pub set: Properties,
@@ -130,7 +137,7 @@ pub struct ImportReport {
     pub updated: u64,
     /// Existing persons that were merged into an imported one.
     pub merged: u64,
-    /// Deleted here, so not imported.
+    /// Deleted or split off here, so not imported.
     pub skipped: u64,
 }
 
@@ -159,7 +166,14 @@ pub trait PersonStore: Send + Sync {
     /// that, the remaining events of a person can share its last properties.
     ///
     /// A merge also moves `flag_hash_key_overrides` and `static_cohort_members` in
-    /// the same transaction. Where both persons have a row, the target's stays.
+    /// the same transaction. Where both persons have a row, the target's stays, except
+    /// that a real hash key replaces `$posthog_cookieless`.
+    ///
+    /// For that, others who write these tables follow two rules. Rows of several
+    /// persons in one transaction are written in the order of the persons' ids in
+    /// Postgres. `static_cohort_members` has no foreign key to persons, so members are
+    /// added with `INSERT … SELECT … FROM persons … FOR KEY SHARE`: otherwise a merge
+    /// at the same moment leaves the member with a person that is gone.
     async fn apply(
         &self,
         team: TeamId,
@@ -174,7 +188,9 @@ pub trait PersonStore: Send + Sync {
     /// stays. An imported uuid that was merged away here means the person it was
     /// merged into, which keeps its uuid. Any other person that owns one of the
     /// distinct ids is merged into the imported one, and its newer values win.
-    /// Persons in `person_deletions` are skipped.
+    /// Persons that were deleted here after they were created there are skipped, by
+    /// their uuid or one of their distinct ids. A distinct id that was split off here
+    /// stays where it is, unless the copied person has no other one.
     async fn import(
         &self,
         team: TeamId,

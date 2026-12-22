@@ -87,6 +87,9 @@ impl State {
                         self.merge(team, source, target);
                     }
                 }
+                (Some(_), None) if is_identified && kind == MergeKind::Safe => {
+                    refused = Some(MergeRefusal::SourceIdentified);
+                }
                 (Some(source), None) => {
                     self.ids.insert(own.clone(), source);
                 }

@@ -94,6 +94,23 @@ fn cases() -> Vec<Case> {
             ],
         },
         Case {
+            name: "the anonymous one is identified and the target is new: refused",
+            before: vec![identified("old", 0, json!({"a": 1}))],
+            change: with(merge("new", 5, "old", Safe), json!({"b": 1}), json!({})),
+            refused: Some(MergeRefusal::SourceIdentified),
+            after: vec![
+                (&["old"], "old", json!({"a": 1}), 0, true),
+                (&["new"], "new", json!({"b": 1}), 5, true),
+            ],
+        },
+        Case {
+            name: "$merge_dangerously of an identified one into a new id",
+            before: vec![identified("old", 0, json!({"a": 1}))],
+            change: merge("new", 5, "old", Force),
+            refused: None,
+            after: vec![(&["new", "old"], "old", json!({"a": 1}), 0, true)],
+        },
+        Case {
             name: "only the target is identified",
             before: vec![change("old", 0, json!({})), identified("new", 3, json!({}))],
             change: merge("new", 5, "old", Safe),

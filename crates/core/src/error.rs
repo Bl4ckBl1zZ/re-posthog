@@ -64,6 +64,12 @@ impl From<sqlx::Error> for ApiError {
         match error {
             sqlx::Error::RowNotFound => Self::NotFound,
             sqlx::Error::PoolTimedOut => Self::Unavailable("The database is busy.".into()),
+            // Waited too long for a lock, or for each other.
+            sqlx::Error::Database(cause)
+                if matches!(cause.code().as_deref(), Some("55P03" | "40P01")) =>
+            {
+                Self::Unavailable("The database is busy.".into())
+            }
             other => Self::internal(other),
         }
     }

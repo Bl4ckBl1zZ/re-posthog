@@ -12,9 +12,13 @@ use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use uuid::Uuid;
 
-use crate::erase::{self, Erased, Request};
-use crate::text::clean_all;
-use crate::work::{Outbox, Steps, Work, deleted_person_row, override_row};
+use crate::erase::{self, Request};
+use crate::results;
+use crate::text::{clean, clean_all};
+use crate::work::{BRIEF, Outbox, Steps, Work, deleted_person_row, override_row};
+
+/// Ids that get persons of their own in one call.
+const MAX_SPLIT: usize = 10_000;
 
 /// How the API names a person.
 #[derive(Debug, Clone, Copy)]
@@ -32,7 +36,7 @@ impl Key {
 }
 
 async fn begin(context: &Context, team: TeamId) -> Result<Work, ApiError> {
-    Work::begin(&context.postgres, team, Steps::default()).await
+    Work::begin(&context.postgres, team, Steps::default(), BRIEF).await
 }
 
 /// For the activity log, which many can read: no values and no distinct ids.
@@ -64,6 +68,8 @@ pub(crate) async fn set_properties(
     unset: Vec<String>,
 ) -> Result<i64, ApiError> {
     let team = access.team.id;
+    let set = clean_all(set);
+    let unset: Vec<_> = unset.iter().map(|key| clean(key)).collect();
     let mut work = begin(context, team).await?;
     let (ids, uuids) = match key {
         Key::Id(id) => (vec![id], vec![]),
@@ -83,9 +89,10 @@ pub(crate) async fn set_properties(
         process: true,
         merge: None,
         identify: false,
-        set: clean_all(set),
+        force: true,
+        set,
         set_once: Properties::new(),
-        unset: unset.iter().map(|key| crate::text::clean(key)).collect(),
+        unset,
     };
     if work.update(person, &change, true) {
         let detail = format!("The person would have more than {MAX_PROPERTIES_BYTES} bytes.");
@@ -115,7 +122,7 @@ pub(crate) async fn delete(
     let (mut row_ids, mut uuids, mut distinct_ids) = (vec![], vec![], vec![]);
     match selection {
         Selection::DistinctIds(ids) => {
-            distinct_ids = ids.iter().map(|id| crate::text::clean(id)).collect();
+            distinct_ids = ids.iter().map(|id| clean(id)).collect();
         }
         Selection::Keys(keys) => {
             for key in keys {
@@ -129,8 +136,8 @@ pub(crate) async fn delete(
     let team = access.team.id;
     let mut work = begin(context, team).await?;
     // The lock also stops whoever adds a flag override at this moment.
-    let persons: Vec<(i64, Uuid, i64)> = sqlx::query_as(
-        "SELECT id, uuid, version FROM persons
+    let persons: Vec<(i64, Uuid)> = sqlx::query_as(
+        "SELECT id, uuid FROM persons
          WHERE team_id = $1 AND (id = ANY($2) OR uuid = ANY($3) OR id IN
              (SELECT person_id FROM person_distinct_ids
               WHERE team_id = $1 AND distinct_id = ANY($4)))
@@ -145,80 +152,100 @@ pub(crate) async fn delete(
     if persons.is_empty() {
         return Ok(0);
     }
-    let ids: Vec<_> = persons.iter().map(|(id, _, _)| *id).collect();
-    let uuids: Vec<_> = persons.iter().map(|(_, uuid, _)| *uuid).collect();
-    let owned: Vec<(i64, String, i64)> = sqlx::query_as(
+    let (ids, uuids): (Vec<_>, Vec<_>) = persons.into_iter().unzip();
+    let owned: Vec<(i64, String)> = sqlx::query_as(
         "DELETE FROM person_distinct_ids WHERE team_id = $1 AND person_id = ANY($2)
-         RETURNING person_id, distinct_id, version",
+         RETURNING person_id, distinct_id",
     )
     .bind(team)
     .bind(&ids)
     .fetch_all(&mut *work.transaction)
     .await?;
+    let owner = |(person, id)| Some((uuids[ids.binary_search(&person).ok()?], id));
+    let (owners, distinct_ids): (Vec<_>, Vec<_>) = owned.into_iter().filter_map(owner).unzip();
+    work.detach("deleted_at", &distinct_ids).await?;
     // Persons that were merged into these go too, or an import would bring them back.
-    // Postgres keeps microseconds, and this has to be equal to the stored time.
-    let requested_at = DateTime::from_timestamp_micros(work.now).unwrap_or_else(Utc::now);
-    sqlx::query(
+    // The job that deletes events needs the distinct ids.
+    let kept = if delete_events { distinct_ids.len() } else { 0 };
+    let requested_at = work.now;
+    let gone: Vec<Uuid> = sqlx::query_scalar(
         "WITH flags AS (
              DELETE FROM flag_hash_key_overrides WHERE team_id = $1 AND person_id = ANY($2)
          ), members AS (
              DELETE FROM static_cohort_members WHERE team_id = $1 AND person_uuid = ANY($3)
          )
-         INSERT INTO person_deletions (team_id, person_uuid, delete_events, requested_at)
-         SELECT $1, uuid, $4, $5 FROM unnest($3) AS deleted (uuid)
-         UNION SELECT $1, uuid, $4, $5 FROM merged_persons
-         WHERE team_id = $1 AND person_id = ANY($2)",
+         INSERT INTO person_deletions
+             (team_id, person_uuid, delete_events, requested_at, distinct_ids)
+         SELECT $1, uuid, $4, $5, coalesce(ids, '{}') FROM (
+             SELECT uuid FROM unnest($3::uuid[]) AS deleted (uuid)
+             UNION SELECT uuid FROM merged_persons WHERE team_id = $1 AND person_id = ANY($2)
+         ) AS gone
+         LEFT JOIN (
+             SELECT uuid, array_agg(id) AS ids FROM unnest($6::uuid[], $7::text[]) AS own (uuid, id)
+             GROUP BY uuid
+         ) AS owned USING (uuid)
+         RETURNING person_uuid",
     )
     .bind(team)
     .bind(&ids)
     .bind(&uuids)
     .bind(delete_events)
     .bind(requested_at)
-    .execute(&mut *work.transaction)
+    .bind(&owners[..kept])
+    .bind(&distinct_ids[..kept])
+    .fetch_all(&mut *work.transaction)
     .await?;
     sqlx::query("DELETE FROM persons WHERE team_id = $1 AND id = ANY($2)")
         .bind(team)
         .bind(&ids)
         .execute(&mut *work.transaction)
         .await?;
+    forget_results(&mut work, &gone.into_iter().collect()).await?;
 
     // The same ids can come back with another person, which must not be hidden by
     // what ClickHouse knows from now.
     let mut outbox = Outbox::default();
-    for (_, uuid, version) in &persons {
-        let version = work.now.max(version + 1);
-        outbox.add("person", deleted_person_row(team, *uuid, version));
+    for uuid in &uuids {
+        outbox.add("person", deleted_person_row(team, *uuid, work.version));
     }
-    let mut erased: Vec<_> = uuids
-        .iter()
-        .map(|uuid| Erased {
-            uuid: *uuid,
-            distinct_ids: vec![],
-        })
-        .collect();
-    for (person, distinct_id, version) in owned {
-        let index = ids.binary_search(&person).map_err(|_| ApiError::NotFound)?;
-        let version = work.now.max(version + 1);
-        let row = override_row(team, &distinct_id, uuids[index], version, true);
+    for (uuid, distinct_id) in owners.iter().zip(&distinct_ids) {
+        let row = override_row(team, distinct_id, *uuid, work.version, true);
         outbox.add("override", row);
-        erased[index].distinct_ids.push(distinct_id);
     }
     work.enqueue(outbox).await?;
+    let count = uuids.len();
     for uuid in uuids {
         let detail = json!({"delete_events": delete_events});
         record(&mut work, access, uuid, "deleted", detail).await?;
     }
     if delete_events {
-        let request = Request {
-            team,
-            requested_at,
-            persons: erased,
-        };
+        let request = Request { team, requested_at };
         let job = erase::job(&request).map_err(ApiError::internal)?;
         context.jobs.enqueue_in(&mut work.transaction, job).await?;
     }
     work.commit().await?;
-    Ok(persons.len())
+    Ok(count)
+}
+
+/// The results of the last batch have the properties of its persons.
+async fn forget_results(work: &mut Work, persons: &HashSet<Uuid>) -> Result<(), ApiError> {
+    let stored: Option<Vec<u8>> =
+        sqlx::query_scalar("SELECT results FROM person_batches WHERE team_id = $1")
+            .bind(work.team)
+            .fetch_optional(&mut *work.transaction)
+            .await?;
+    let Some(stored) = stored else {
+        return Ok(());
+    };
+    let changed = results::forget(&stored, persons).map_err(ApiError::Internal)?;
+    if let Some(changed) = changed {
+        sqlx::query("UPDATE person_batches SET results = $2 WHERE team_id = $1")
+            .bind(work.team)
+            .bind(changed)
+            .execute(&mut *work.transaction)
+            .await?;
+    }
+    Ok(())
 }
 
 pub(crate) enum Split {
@@ -250,22 +277,22 @@ pub(crate) async fn split(
     .fetch_optional(&mut *work.transaction)
     .await?;
     let (id, old, created_at) = person.ok_or(ApiError::NotFound)?;
-    let mut owned: Vec<(String, i64)> = sqlx::query_as(
-        "SELECT distinct_id, version FROM person_distinct_ids
+    let mut owned: Vec<String> = sqlx::query_scalar(
+        "SELECT distinct_id FROM person_distinct_ids
          WHERE team_id = $1 AND person_id = $2 ORDER BY version, distinct_id",
     )
     .bind(team)
     .bind(id)
     .fetch_all(&mut *work.transaction)
     .await?;
-    let known: HashSet<_> = owned.iter().map(|(id, _)| id.clone()).collect();
+    let known: HashSet<_> = owned.iter().cloned().collect();
     match split {
         Split::AllBut(main) => {
             if main.as_ref().is_some_and(|main| !known.contains(main)) {
                 return Err(ApiError::invalid("main_distinct_id", "Not on this person."));
             }
-            let main = main.or_else(|| owned.first().map(|(id, _)| id.clone()));
-            owned.retain(|(id, _)| Some(id) != main.as_ref());
+            let main = main.or_else(|| owned.first().cloned());
+            owned.retain(|id| Some(id) != main.as_ref());
         }
         Split::These(ids) => {
             let ids: HashSet<_> = ids.into_iter().collect();
@@ -276,13 +303,18 @@ pub(crate) async fn split(
             if ids.len() == owned.len() {
                 return Err(ApiError::invalid(attr, "Must leave at least one."));
             }
-            owned.retain(|(id, _)| ids.contains(id));
+            owned.retain(|id| ids.contains(id));
         }
     }
     if owned.is_empty() {
         return Ok(());
     }
-    let mut uuids: Vec<_> = owned.iter().map(|(id, _)| person_uuid(team, id)).collect();
+    if owned.len() > MAX_SPLIT {
+        let detail = format!("One call can split off at most {MAX_SPLIT} ids.");
+        return Err(ApiError::invalid("distinct_ids_to_split", detail));
+    }
+    let ids = owned;
+    let mut uuids: Vec<_> = ids.iter().map(|id| person_uuid(team, id)).collect();
     let taken: Vec<Uuid> =
         sqlx::query_scalar("SELECT uuid FROM persons WHERE team_id = $1 AND uuid = ANY($2)")
             .bind(team)
@@ -295,8 +327,7 @@ pub(crate) async fn split(
             *uuid = Uuid::new_v4();
         }
     }
-    let (ids, versions): (Vec<_>, Vec<_>) = owned.into_iter().unzip();
-    let versions: Vec<_> = versions.iter().map(|old| work.now.max(old + 1)).collect();
+    work.detach("split_at", &ids).await?;
     sqlx::query(
         "WITH known AS (
              DELETE FROM merged_persons WHERE team_id = $1 AND uuid = ANY($2)
@@ -305,24 +336,22 @@ pub(crate) async fn split(
              SELECT $1, uuid, $3, $4 FROM unnest($2::uuid[]) AS new (uuid)
              RETURNING id, uuid
          )
-         UPDATE person_distinct_ids AS id SET person_id = made.id, version = new.version
-         FROM made JOIN unnest($2::uuid[], $5::text[], $6::bigint[])
-             AS new (uuid, distinct_id, version) USING (uuid)
+         UPDATE person_distinct_ids AS id SET person_id = made.id, version = $4
+         FROM made JOIN unnest($2::uuid[], $5::text[]) AS new (uuid, distinct_id) USING (uuid)
          WHERE id.team_id = $1 AND id.distinct_id = new.distinct_id",
     )
     .bind(team)
     .bind(&uuids)
     .bind(created_at)
-    .bind(work.now)
+    .bind(work.version)
     .bind(&ids)
-    .bind(&versions)
     .execute(&mut *work.transaction)
     .await?;
     let mut outbox = Outbox::default();
-    for ((uuid, id), version) in uuids.iter().zip(&ids).zip(versions) {
-        let person = crate::work::empty_person_row(team, *uuid, created_at, work.now);
+    for (uuid, id) in uuids.iter().zip(&ids) {
+        let person = crate::work::empty_person_row(team, *uuid, created_at, work.version);
         outbox.add("person", person);
-        outbox.add("override", override_row(team, id, *uuid, version, false));
+        outbox.add("override", override_row(team, id, *uuid, work.version, false));
     }
     work.enqueue(outbox).await?;
     let detail = json!({"new_persons": uuids});

@@ -1,13 +1,15 @@
 //! The stored results of the last batch. Many events change little of the same
 //! person, so only the first copy of its properties is whole.
 
-use std::collections::{HashMap, VecDeque};
+use std::collections::{HashMap, HashSet, VecDeque};
 use std::sync::Arc;
 
 use app_core::persons::{MergeRefusal, PersonMode, PersonResult, Properties};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+
+type Error = Box<dyn std::error::Error + Send + Sync>;
 
 #[derive(Serialize, Deserialize)]
 struct Stored {
@@ -61,13 +63,21 @@ pub(crate) fn encode(
             too_large: result.too_large,
         });
     }
-    let mut out = zstd::Encoder::new(Vec::new(), 1)?;
-    let stored = Stored {
+    write(&Stored {
         properties,
         results: rows,
-    };
-    serde_json::to_writer(std::io::BufWriter::new(&mut out), &stored)?;
+    })
+}
+
+fn write(stored: &Stored) -> std::io::Result<Vec<u8>> {
+    let mut out = zstd::Encoder::new(Vec::new(), 1)?;
+    serde_json::to_writer(std::io::BufWriter::new(&mut out), stored)?;
     out.finish()
+}
+
+fn read(stored: &[u8]) -> Result<Stored, Error> {
+    let stored = std::io::BufReader::new(zstd::Decoder::new(stored)?);
+    Ok(serde_json::from_reader(stored)?)
 }
 
 fn snapshot(base: Option<(usize, &Arc<Properties>)>, now: &Properties) -> Snapshot {
@@ -90,12 +100,41 @@ fn snapshot(base: Option<(usize, &Arc<Properties>)>, now: &Properties) -> Snapsh
     }
 }
 
+/// Removes the properties of these persons. The rest stays, because a repeat of the
+/// batch must still find it. `None` if there are none.
+pub(crate) fn forget(stored: &[u8], persons: &HashSet<Uuid>) -> Result<Option<Vec<u8>>, Error> {
+    let mut stored = read(stored)?;
+    let nothing = stored.properties.len();
+    let mut found = false;
+    for row in stored.results.iter_mut().filter(|row| persons.contains(&row.person)) {
+        found = true;
+        row.properties = nothing;
+    }
+    if !found {
+        return Ok(None);
+    }
+    stored.properties.push(Snapshot::default());
+    let mut used = vec![false; stored.properties.len()];
+    for row in &stored.results {
+        let mut next = Some(row.properties);
+        while let Some(index) = next.filter(|index| used.get(*index) == Some(&false)) {
+            used[index] = true;
+            next = stored.properties[index].base;
+        }
+    }
+    for (snapshot, used) in stored.properties.iter_mut().zip(used) {
+        if !used {
+            *snapshot = Snapshot::default();
+        }
+    }
+    Ok(Some(write(&stored)?))
+}
+
 /// By event uuid. Several results if a batch has the same event more than once.
 pub(crate) type ByEvent = HashMap<Uuid, VecDeque<PersonResult>>;
 
-pub(crate) fn decode(stored: &[u8]) -> Result<ByEvent, Box<dyn std::error::Error + Send + Sync>> {
-    let stored = std::io::BufReader::new(zstd::Decoder::new(stored)?);
-    let stored: Stored = serde_json::from_reader(stored)?;
+pub(crate) fn decode(stored: &[u8]) -> Result<ByEvent, Error> {
+    let stored = read(stored)?;
     let damaged = "stored results are damaged";
     let mut properties: Vec<Arc<Properties>> = Vec::with_capacity(stored.properties.len());
     for snapshot in stored.properties {

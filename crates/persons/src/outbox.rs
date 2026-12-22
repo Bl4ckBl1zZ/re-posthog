@@ -23,7 +23,7 @@ const TABLES: [(&str, &str); 3] = [
     ("group", "INSERT INTO groups FORMAT JSONEachRow"),
 ];
 
-/// Rows and stored bytes of one round. The text can be some times larger.
+/// Rows and bytes of text of one round. It is in memory about twice.
 const MAX_ROWS: i64 = 20_000;
 const MAX_BYTES: i64 = 8 * 1024 * 1024;
 
@@ -88,25 +88,26 @@ pub(crate) enum Error {
 /// send the same rows.
 static ROUND: Mutex<()> = Mutex::const_new(());
 
-/// Sends one batch, and returns how many rows it had.
-pub(crate) async fn send(pool: &PgPool, clickhouse: &ClickHouse) -> Result<usize, Error> {
+/// Sends one batch. Returns how many rows it had, and if more were waiting.
+pub(crate) async fn send(pool: &PgPool, clickhouse: &ClickHouse) -> Result<(usize, bool), Error> {
     let _round = ROUND.lock().await;
-    let (ids, inserted) = insert(pool, clickhouse).await?;
-    if inserted > 0 {
+    let (ids, has_more) = insert(pool, clickhouse).await?;
+    if !ids.is_empty() {
         delete(pool, &ids).await?;
-        METRICS.sent.fetch_add(inserted as u64, Ordering::Relaxed);
+        METRICS.sent.fetch_add(ids.len() as u64, Ordering::Relaxed);
     }
-    Ok(inserted)
+    Ok((ids.len(), has_more))
 }
 
 pub(crate) async fn insert(
     pool: &PgPool,
     clickhouse: &ClickHouse,
-) -> Result<(Vec<i64>, usize), Error> {
-    let rows: Vec<(i64, String, String)> = sqlx::query_as(
-        "SELECT id, kind, payload::text FROM (
-             SELECT id, kind, payload, sum(pg_column_size(payload)) OVER (ORDER BY id) AS total,
-                 row_number() OVER (ORDER BY id) AS position
+) -> Result<(Vec<i64>, bool), Error> {
+    // Postgres adds up the sizes without reading the rows that do not fit.
+    let rows: Vec<(i64, String, String, i64)> = sqlx::query_as(
+        "SELECT id, kind, payload::text, found FROM (
+             SELECT id, kind, payload, sum(bytes) OVER (ORDER BY id) AS total,
+                 row_number() OVER (ORDER BY id) AS position, count(*) OVER () AS found
              FROM (SELECT * FROM person_outbox ORDER BY id LIMIT $1) AS first
          ) AS rows
          WHERE total <= $2 OR position = 1 ORDER BY id",
@@ -115,21 +116,24 @@ pub(crate) async fn insert(
     .bind(MAX_BYTES)
     .fetch_all(pool)
     .await?;
-    for (kind, insert) in TABLES {
-        let mut data = String::new();
-        for (_, _, row) in rows.iter().filter(|(_, of, _)| of == kind) {
-            data.push_str(row);
+    let found = rows.first().map_or(0, |(_, _, _, found)| *found);
+    let has_more = found == MAX_ROWS || found > rows.len() as i64;
+    let mut ids = Vec::with_capacity(rows.len());
+    let mut data = TABLES.map(|_| String::new());
+    for (id, kind, row, _) in rows {
+        ids.push(id);
+        let table = TABLES.iter().position(|(of, _)| *of == kind);
+        if let Some(data) = table.and_then(|table| data.get_mut(table)) {
+            data.push_str(&row);
             data.push('\n');
         }
+    }
+    for ((_, insert), data) in TABLES.into_iter().zip(data) {
         if !data.is_empty() {
-            clickhouse
-                .statement(insert)
-                .insert(data.into(), None)
-                .await?;
+            clickhouse.statement(insert).insert(data.into(), None).await?;
         }
     }
-    let count = rows.len();
-    Ok((rows.into_iter().map(|(id, _, _)| id).collect(), count))
+    Ok((ids, has_more))
 }
 
 async fn delete(pool: &PgPool, ids: &[i64]) -> Result<(), Error> {
@@ -189,7 +193,10 @@ pub(crate) async fn run(context: &Context, stop: &CancellationToken) {
         // Not stopped half way: that would only send rows twice.
         match send(&context.postgres, &context.clickhouse).await {
             // More waits.
-            Ok(rows) if rows as i64 == MAX_ROWS && !stop.is_cancelled() => continue,
+            Ok((_, true)) if !stop.is_cancelled() => {
+                pause = PAUSE;
+                continue;
+            }
             Ok(_) => pause = PAUSE,
             Err(error) => {
                 METRICS.failures.fetch_add(1, Ordering::Relaxed);

@@ -3,6 +3,7 @@
 use std::time::Duration;
 
 use app_core::log::{Consumer, Start, Stream};
+use app_core::migration;
 use app_core::persons::{MergeKind, PersonStore, person_uuid};
 use app_core::testing::MemoryLog;
 use chrono::{DateTime, TimeDelta, Utc};
@@ -15,7 +16,7 @@ use super::support::{Setup, change, merge, personless};
 use crate::edit::{self, Selection};
 use crate::{erase, fold, outbox};
 
-async fn insert(setup: &Setup, events: Vec<Value>) {
+pub async fn insert(setup: &Setup, events: Vec<Value>) {
     let data: Vec<_> = events.iter().map(Value::to_string).collect();
     let insert = setup
         .context
@@ -29,7 +30,7 @@ fn time(time: DateTime<Utc>) -> String {
     time.format("%Y-%m-%d %H:%M:%S%.6f").to_string()
 }
 
-fn event(setup: &Setup, name: &str, id: &str, person: Uuid, at: DateTime<Utc>) -> Value {
+pub fn event(setup: &Setup, name: &str, id: &str, person: Uuid, at: DateTime<Utc>) -> Value {
     json!({
         "team_id": setup.team(), "uuid": Uuid::new_v4(), "event": name, "distinct_id": id,
         "timestamp": time(at), "created_at": time(Utc::now()), "properties": "{}",
@@ -37,7 +38,7 @@ fn event(setup: &Setup, name: &str, id: &str, person: Uuid, at: DateTime<Utc>) -
     })
 }
 
-async fn names(setup: &Setup) -> Vec<String> {
+pub async fn names(setup: &Setup) -> Vec<String> {
     let events = "SELECT event FROM events FINAL WHERE team_id = {team:Int64} ORDER BY event";
     let events = rows(setup, events).await.into_iter();
     events
@@ -45,7 +46,7 @@ async fn names(setup: &Setup) -> Vec<String> {
         .collect()
 }
 
-async fn erase_all(setup: &Setup) {
+pub async fn erase_all(setup: &Setup) {
     let jobs = std::mem::take(&mut *setup.jobs.0.lock().unwrap());
     assert!(!jobs.is_empty());
     for job in jobs {
@@ -327,20 +328,104 @@ async fn a_merge_while_folding_keeps_its_override() {
 }
 
 #[tokio::test]
-async fn no_folding_while_copying() {
+async fn no_folding_during_a_migration() {
+    let mut setup = Setup::new().await;
+    let _alone = setup.clickhouse_alone().await;
+    setup.context.log = std::sync::Arc::new(MemoryLog::default());
+    let (stream, consumer) = (Stream::Events, Consumer::Ingest);
+    let (log, pool) = (&setup.context.log, &setup.context.postgres);
+    log.register(stream, consumer, Start::Oldest).await.unwrap();
+    log.append(stream, vec!["x".into()]).await.unwrap();
+    let person = person_uuid(setup.team(), "b");
+    insert(&setup, vec![event(&setup, "1", "b", person, Utc::now())]).await;
+    setup.apply(vec![change("a", 0, json!({})), merge("a", 0, "b", MergeKind::Safe)]).await;
+    outbox::flush(pool, &setup.context.clickhouse).await.unwrap();
+
+    assert!(!migration::is_open(pool).await.unwrap());
+    migration::open(pool).await.unwrap();
+    migration::open(pool).await.unwrap();
+    fold_now(&setup).await.unwrap();
+    let unchanged = [json!({"event": "1", "person": person})];
+    assert_eq!(rows(&setup, EVENTS).await, unchanged);
+    assert_eq!(rows(&setup, OVERRIDES).await.len(), 1);
+
+    // It begins while the fold waits for events that are on their way.
+    migration::close(pool).await.unwrap();
+    log.prepare(stream, consumer, 1).await.unwrap();
+    let begin = async {
+        tokio::time::sleep(Duration::from_millis(500)).await;
+        migration::open(pool).await.unwrap();
+        log.commit(stream, consumer, 1).await.unwrap();
+    };
+    let (folded, ()) = tokio::join!(fold_now(&setup), begin);
+    folded.unwrap();
+    let folded = [json!({"event": "1", "person": person_uuid(setup.team(), "a")})];
+    assert_eq!(rows(&setup, EVENTS).await, folded, "that is no harm");
+    assert_eq!(rows(&setup, OVERRIDES).await.len(), 1, "copied events need it");
+
+    // Nobody can begin while overrides are being removed.
+    migration::close(pool).await.unwrap();
+    let mut transaction = pool.begin().await.unwrap();
+    assert!(!migration::is_open(&mut *transaction).await.unwrap());
+    let open = tokio::time::timeout(Duration::from_millis(300), migration::open(pool)).await;
+    assert!(open.is_err());
+    transaction.rollback().await.unwrap();
+    fold_now(&setup).await.unwrap();
+    assert_eq!(rows(&setup, OVERRIDES).await.len(), 0);
+    setup.finish().await;
+}
+
+/// Later events have the right person already, also if it is not the one of the
+/// override that was copied.
+#[tokio::test]
+async fn folding_leaves_later_events() {
     let setup = Setup::new().await;
     let _alone = setup.clickhouse_alone().await;
+    let uuid = |id: &str| person_uuid(setup.team(), id);
     setup.apply(vec![merge("a", 0, "b", MergeKind::Safe)]).await;
-    outbox::flush(&setup.context.postgres, &setup.context.clickhouse)
-        .await
-        .unwrap();
-    let unit = "INSERT INTO migration_units (source, entity, unit) SELECT 'x', 'events', $1::text";
-    sqlx::query(unit)
-        .bind("2025-01")
-        .execute(&setup.context.postgres)
-        .await
-        .unwrap();
+    let mut later = event(&setup, "later", "b", uuid("c"), Utc::now());
+    later["created_at"] = json!(time(Utc::now() + TimeDelta::minutes(5)));
+    let earlier = event(&setup, "earlier", "b", uuid("b"), Utc::now());
+    insert(&setup, vec![earlier, later]).await;
     fold_now(&setup).await.unwrap();
-    assert_eq!(rows(&setup, OVERRIDES).await.len(), 1);
+    let expected = [
+        json!({"event": "earlier", "person": uuid("a")}),
+        json!({"event": "later", "person": uuid("c")}),
+    ];
+    assert_eq!(rows(&setup, EVENTS).await, expected);
+    setup.finish().await;
+}
+
+/// The process ended while ClickHouse worked, and the table that the change needs is
+/// gone. That would hold up every later change.
+#[tokio::test]
+async fn folding_after_a_run_that_was_cut_off() {
+    let setup = Setup::new().await;
+    let _alone = setup.clickhouse_alone().await;
+    let uuid = |id: &str| person_uuid(setup.team(), id);
+    let run = async |sql: String| {
+        let statement = setup.context.clickhouse.statement(sql);
+        statement.execute().await.unwrap();
+    };
+    insert(&setup, vec![event(&setup, "1", "b", uuid("b"), Utc::now())]).await;
+    setup.apply(vec![merge("a", 0, "b", MergeKind::Safe)]).await;
+    let (table, database) = (fold::TABLE, &setup.context.config.clickhouse.database);
+    run(format!(
+        "CREATE TABLE {table} (key String, person_id UUID) ENGINE = Join(ANY, LEFT, key)"
+    ))
+    .await;
+    run("SYSTEM STOP MERGES events".into()).await;
+    run(format!(
+        "ALTER TABLE events
+         UPDATE person_id = joinGet('{database}.{table}', 'person_id', distinct_id)
+         WHERE team_id = {}",
+        setup.team()
+    ))
+    .await;
+    run(format!("DROP TABLE {table} SYNC")).await;
+    run("SYSTEM START MERGES events".into()).await;
+    fold_now(&setup).await.unwrap();
+    let expected = [json!({"event": "1", "person": uuid("a")})];
+    assert_eq!(rows(&setup, EVENTS).await, expected);
     setup.finish().await;
 }
