@@ -15,7 +15,7 @@ Phase 1 is running. Started 2026-12-22. The limit of 8 agents was lifted by the 
 | P0.5a Skeleton and log contract | merged (PR 1) | | |
 | P0.5b Schemas, contracts, fakes | merged (PR 3) | main:21500 | |
 | A1 On-disk log | PR 21 (950a25d), review | a | crates/capture/src/disk_log |
-| C1 Accounts | PR 8, green, security re-check running | c | crates/api/src/accounts |
+| C1 Accounts | PR 8, second round of security fixes (3 high) | c | crates/api/src/accounts |
 | C2 Jobs | PR 23, last fixes after re-check, then merge | jobs:22000 | crates/jobs |
 | E1 HogQL | fixing review findings (2 critical); then ClickHouse migration 0003 (own columns) | e | crates/query except insights |
 | F1 Web shell | PR 17, review | f | web except charts |
@@ -70,8 +70,8 @@ trend 22 ms, with `FINAL` 263 ms.
 - Migration numbers: Postgres 0006 `teams.ingested_event` (C1; set by A3, copied by G3).
   Planned: 0007 persons (drop `personless_distinct_ids`, `person_deletions.distinct_ids`),
   ClickHouse 0003 own columns for common properties (E1).
-- Migration copies whether an e-mail address was confirmed. Otherwise users lose their
-  keys and second factor at the first password reset.
+- Migration copies `is_email_verified`: null counts as confirmed, only `false` as not.
+  Otherwise users lose their keys and second factor at the first password reset.
 - Allocator: jemalloc in the binary (after nine attacks 149 MiB stay, glibc 523 MiB). Server
   start-up: half-close and a header read timeout.
 - Wiring: a panic hook that logs only the location, since panic texts can hold customer data.
