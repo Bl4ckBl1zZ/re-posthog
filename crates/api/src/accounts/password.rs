@@ -236,6 +236,24 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn only_some_run_and_wait_at_once() {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let hasher = Hasher::new(2);
+        let (running, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let runs = (0..MAX_WAITING + 10).map(|_| {
+            let (running, most) = (running.clone(), most.clone());
+            hasher.run(move || {
+                most.fetch_max(running.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
+                std::thread::sleep(std::time::Duration::from_millis(5));
+                running.fetch_sub(1, Ordering::SeqCst);
+            })
+        });
+        let results = futures::future::join_all(runs).await;
+        let refused = results.iter().filter(|result| result.is_err()).count();
+        assert_eq!((most.load(Ordering::SeqCst), refused), (2, 10));
+    }
+
     #[test]
     fn old_api_key_hashes_match_the_migration_vectors() {
         for vector in vectors()["api_keys"].as_array().unwrap() {

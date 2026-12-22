@@ -112,4 +112,60 @@ mod tests {
         let error = SmtpMailer::new("http://user:hunter2@host", "a@b.de");
         assert!(!error.err().unwrap().to_string().contains("hunter2"));
     }
+
+    /// Plays a mail server for one message and returns what the client sent.
+    async fn serve(listener: tokio::net::TcpListener, answer: &'static str) -> String {
+        use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+        let (stream, _) = listener.accept().await.unwrap();
+        let (read, mut write) = stream.into_split();
+        let mut lines = BufReader::new(read).lines();
+        let mut received = String::new();
+        let mut in_message = false;
+        write.write_all(b"220 test\r\n").await.unwrap();
+        while let Ok(Some(line)) = lines.next_line().await {
+            received += &line;
+            received.push('\n');
+            let reply = match line.as_str() {
+                "." => {
+                    in_message = false;
+                    answer
+                }
+                _ if in_message => continue,
+                "DATA" => {
+                    in_message = true;
+                    "354 go on"
+                }
+                "QUIT" => "221 bye",
+                _ => "250 ok",
+            };
+            let reply = format!("{reply}\r\n");
+            write.write_all(reply.as_bytes()).await.unwrap();
+        }
+        received
+    }
+
+    #[tokio::test]
+    async fn mails_are_sent_over_smtp() {
+        for (answer, works) in [("250 ok", true), ("550 no me@example.com here", false)] {
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("smtp://{}", listener.local_addr().unwrap());
+            let mailer = SmtpMailer::new(&url, "Analytics <from@example.com>").unwrap();
+            let server = tokio::spawn(serve(listener, answer));
+            let mail = Mail {
+                to: "me@example.com".into(),
+                subject: "Invitation to A\r\nBcc: x@example.com".into(),
+                text: "The link".into(),
+            };
+            let sent = mailer.send(mail).await;
+            assert_eq!(sent.is_ok(), works);
+            if let Err(error) = sent {
+                assert!(!error.to_string().contains("example.com"), "{error}");
+            }
+            drop(mailer);
+            let received = server.await.unwrap();
+            assert!(received.contains("RCPT TO:<me@example.com>"));
+            assert!(received.contains("The link"));
+            assert!(!received.contains("\nBcc:"), "{received}");
+        }
+    }
 }

@@ -1,0 +1,11 @@
+//! Accounts and access over HTTP, on the lane's Postgres.
+// The exemption for tests does not reach helper functions.
+#![allow(clippy::unwrap_used)]
+
+mod access;
+mod endpoints;
+mod keys;
+mod login;
+mod organizations;
+mod support;
+mod teams;

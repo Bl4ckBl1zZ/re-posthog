@@ -1,0 +1,95 @@
+//! `TeamDirectory`.
+
+use app_core::error::ApiError;
+use app_core::ids::TeamId;
+use app_core::teams::TeamDirectory as _;
+use serde_json::{Value, json};
+
+use crate::support::Server;
+
+#[tokio::test]
+async fn finds_teams_and_shows_changes() {
+    let server = Server::new(false).await;
+    let organization = server.organization().await;
+    let owner = server.member(organization, 15).await;
+    let (project, teams) = server.project(organization, false, 1).await;
+    let (id, token) = (TeamId(teams[0]), server.token(teams[0]).await);
+    let directory = &server.accounts;
+    let team = directory.by_token(&token).await.unwrap().unwrap();
+    assert_eq!((team.id, team.project_id.0), (id, project));
+    assert_eq!(team.organization_id, organization);
+    assert_eq!(directory.by_id(id).await.unwrap().unwrap().api_token, token);
+    for unknown in ["", "phc_unknown", "nul\0", &"x".repeat(100_000)] {
+        assert!(directory.by_token(unknown).await.unwrap().is_none());
+    }
+    assert!(directory.by_id(TeamId(-1)).await.unwrap().is_none());
+
+    // A change over the API shows at once.
+    let path = format!("/api/environments/{id}/");
+    let change = json!({ "anonymize_ips": true, "drop_events_older_than_seconds": 86400 });
+    server
+        .call(&owner.cookie, "PATCH", &path, change)
+        .await
+        .expect(200);
+    let team = directory.by_token(&token).await.unwrap().unwrap();
+    assert!(team.anonymize_ips);
+    assert_eq!(team.drop_events_older_than_seconds, Some(86400));
+    let reset = format!("{path}reset_token/");
+    let reset = server
+        .call(&owner.cookie, "PATCH", &reset, Value::Null)
+        .await;
+    let new = reset.expect(200).body["api_token"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(directory.by_token(&token).await.unwrap().is_none());
+    assert_eq!(directory.by_token(&new).await.unwrap().unwrap().id, id);
+
+    // One from elsewhere, also for a token that was unknown, within seconds.
+    let later = format!("{new}later");
+    assert!(directory.by_token(&later).await.unwrap().is_none());
+    let change =
+        sqlx::query("UPDATE teams SET api_token = $2, timezone = 'Asia/Tokyo' WHERE id = $1");
+    let change = change.bind(id).bind(&later);
+    change.execute(&server.pool).await.unwrap();
+    tokio::time::sleep(std::time::Duration::from_secs(6)).await;
+    let team = directory.by_token(&later).await.unwrap().unwrap();
+    assert_eq!(team.timezone, "Asia/Tokyo");
+    assert!(directory.by_token(&new).await.unwrap().is_none());
+
+    let project = format!("/api/projects/{project}/");
+    server
+        .call(&owner.cookie, "DELETE", &project, Value::Null)
+        .await
+        .expect(204);
+    assert!(directory.by_token(&later).await.unwrap().is_none());
+    assert!(directory.by_id(id).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn an_unreachable_database_is_an_error() {
+    let server = Server::new(false).await;
+    let organization = server.organization().await;
+    let (_, teams) = server.project(organization, false, 1).await;
+    let token = server.token(teams[0]).await;
+    server.pool.close().await;
+    let error = server.accounts.by_token(&token).await;
+    assert!(matches!(error, Err(ApiError::Unavailable(_))));
+    let error = server.accounts.by_id(TeamId(teams[0])).await;
+    assert!(matches!(error, Err(ApiError::Unavailable(_))));
+}
+
+#[tokio::test]
+async fn requests_at_the_same_time_share_one_query() {
+    let server = Server::new(false).await;
+    let organization = server.organization().await;
+    let (_, teams) = server.project(organization, false, 1).await;
+    let token = server.token(teams[0]).await;
+    // With one connection, a thousand queries in a row would show in the time.
+    let lookups = (0..1000).map(|_| server.accounts.by_token(&token));
+    let start = std::time::Instant::now();
+    for team in futures::future::join_all(lookups).await {
+        assert_eq!(team.unwrap().unwrap().id.0, teams[0]);
+    }
+    assert!(start.elapsed() < std::time::Duration::from_secs(2));
+}
