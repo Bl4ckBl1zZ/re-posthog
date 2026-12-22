@@ -48,14 +48,15 @@ export const projectRoute = createRoute({
     stringify: ({ teamId }) => ({ teamId: String(teamId) }),
   },
   beforeLoad: async ({ context: { queryClient, me }, params: { teamId } }) => {
-    if (findTeam(me, teamId) && me.team?.id === teamId) return
+    if (me.organization && findTeam(me, teamId) && me.team?.id === teamId) return { organization: me.organization }
     // Also changes the organisation if the project belongs to another one of this user.
     const next = await setCurrentTeam(teamId).catch((error: unknown) => {
       if (error instanceof ApiError && error.status >= 400 && error.status < 500) throw notFound()
       throw error
     })
-    if (!findTeam(next, teamId)) throw notFound()
+    if (!next.organization || !findTeam(next, teamId)) throw notFound()
     queryClient.setQueryData(meQuery.queryKey, next)
+    return { organization: next.organization }
   },
   component: lazyRouteComponent(() => import('./shell'), 'Shell'),
 })

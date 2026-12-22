@@ -17,7 +17,8 @@ export function SettingsLayout() {
   // On small screens the open section can be out of sight in the row.
   useEffect(() => {
     const current = menu.current?.querySelector<HTMLElement>('[aria-current=page]')
-    if (menu.current && current) menu.current.scrollLeft = current.offsetLeft - 16
+    if (!menu.current || !current) return
+    menu.current.scrollLeft = current.offsetLeft - (menu.current.clientWidth - current.offsetWidth) / 2
   }, [path])
   return (
     <div className="flex max-w-6xl flex-col gap-5 lg:flex-row lg:gap-8">

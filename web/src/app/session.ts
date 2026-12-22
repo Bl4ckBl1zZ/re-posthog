@@ -1,5 +1,5 @@
 import { useSuspenseQuery } from '@tanstack/react-query'
-import { useParams } from '@tanstack/react-router'
+import { useParams, useRouteContext } from '@tanstack/react-router'
 
 import { LEVELS, type Me, meQuery, type Organization, type ProjectSummary, type TeamSummary } from '@/features/auth/api'
 
@@ -25,7 +25,11 @@ export interface CurrentProject {
 /** Organisation, project and environment of the page, with what this person may do. */
 export function useCurrentProject(): CurrentProject {
   const teamId = useTeamId()
-  const { organization } = useMe()
+  const me = useMe()
+  const loaded = useRouteContext({ strict: false }).organization
+  const has = (item: Organization | null) => item?.teams.some(({ id }) => id === teamId)
+  // While someone goes to another organisation, this page still shows the old one.
+  const organization = has(me.organization) ? me.organization : loaded
   const team = organization?.teams.find(({ id }) => id === teamId)
   const project = organization?.projects.find(({ id }) => id === team?.project_id)
   // The route has loaded this project before any page below it renders.

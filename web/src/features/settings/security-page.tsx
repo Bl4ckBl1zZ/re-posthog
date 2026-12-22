@@ -157,7 +157,7 @@ function SessionsPanel() {
       header: 'Device',
       sortValue: (session) => session.device,
       cell: (session) => (
-        <span className="inline-flex items-center gap-1.5 font-medium">
+        <span className="inline-flex items-center gap-1.5 font-medium whitespace-nowrap">
           {session.device || 'Unknown device'}
           {session.is_current && <Badge tone="success">This one</Badge>}
         </span>

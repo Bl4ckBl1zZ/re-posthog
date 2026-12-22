@@ -59,6 +59,8 @@ async function sendMock(server: MockServer, request: IncomingMessage, response: 
 }
 
 interface Fixtures {
+  /** Set to true where the app shows an error page: React logs what caused it. */
+  allowErrors: boolean
   /** The state of the fake server. Each test starts with a fresh one and may change it. */
   world: World
   /** Checks accessibility and that nothing sticks out, and keeps a screenshot. */
@@ -70,6 +72,7 @@ interface WorkerFixtures {
 }
 
 export const test = base.extend<Fixtures, WorkerFixtures>({
+  allowErrors: [false, { option: true }],
   server: [
     async ({}, use, { parallelIndex }) => {
       let mock = createMockServer(createWorld(), mockFeatures)
@@ -110,7 +113,7 @@ export const test = base.extend<Fixtures, WorkerFixtures>({
     },
     { auto: true },
   ],
-  page: async ({ page }, use) => {
+  page: async ({ page, allowErrors }, use) => {
     const problems: string[] = []
     page.on('pageerror', (error) => problems.push(error.message))
     page.on('console', (message) => {
@@ -120,7 +123,7 @@ export const test = base.extend<Fixtures, WorkerFixtures>({
       }
     })
     await use(page)
-    expect(problems, 'errors in the browser console').toEqual([])
+    if (!allowErrors) expect(problems, 'errors in the browser console').toEqual([])
   },
   checkPage: async ({ page }, use, { project }) => {
     await use(async (name) => {

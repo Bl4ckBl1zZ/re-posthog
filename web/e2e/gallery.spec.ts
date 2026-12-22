@@ -78,6 +78,6 @@ test('dialogs, menu and toasts', async ({ page, checkPage }) => {
   await page.getByRole('button', { name: 'Menu', exact: true }).click()
   await checkPage('menu')
   await page.getByRole('menuitem', { name: 'Delete' }).click()
-  await expect(page.getByText('Could not delete')).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Could not delete' })).toBeVisible()
   await checkPage('toast')
 })

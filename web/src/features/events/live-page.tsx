@@ -169,7 +169,9 @@ function StatusBadge({ status }: { status: 'paused' | 'connecting' | 'open' | 'r
 function Details({ event, timezone, onClose }: { event: LiveEvent; timezone: string; onClose: () => void }) {
   const panel = useRef<HTMLElement>(null)
   // On small screens the details are below the table, out of sight.
-  useEffect(() => panel.current?.scrollIntoView({ block: 'nearest' }), [event.uuid])
+  useEffect(() => {
+    panel.current?.scrollIntoView({ block: 'nearest' })
+  }, [event.uuid])
   return (
     <section
       ref={panel}

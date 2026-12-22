@@ -136,14 +136,18 @@ test('the keyboard can skip the navigation', async ({ page }) => {
   await expect(page.locator('main')).toBeFocused()
 })
 
-test('a server that does not answer', async ({ page, checkPage }) => {
-  await page.route('**/api/users/@me/', (route) =>
-    route.fulfill({ status: 500, json: { code: 'error', detail: 'A server error occurred.' } }),
-  )
-  await page.goto('/project/1/dashboard')
-  await expect(page.getByRole('alert')).toContainText('A server error occurred.')
-  await checkPage('server-error')
-  await page.unroute('**/api/users/@me/')
-  await page.getByRole('button', { name: 'Try again' }).click()
-  await expect(heading(page, 'Dashboards')).toBeVisible()
+test.describe('error page', () => {
+  test.use({ allowErrors: true })
+
+  test('a server that does not answer', async ({ page, checkPage }) => {
+    await page.route('**/api/users/@me/', (route) =>
+      route.fulfill({ status: 500, json: { code: 'error', detail: 'A server error occurred.' } }),
+    )
+    await page.goto('/project/1/dashboard')
+    await expect(page.getByRole('alert')).toContainText('A server error occurred.')
+    await checkPage('server-error')
+    await page.unroute('**/api/users/@me/')
+    await page.getByRole('button', { name: 'Try again' }).click()
+    await expect(heading(page, 'Dashboards')).toBeVisible()
+  })
 })
