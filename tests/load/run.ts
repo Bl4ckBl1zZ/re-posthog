@@ -98,14 +98,15 @@ try {
   await Stack.clean();
 }
 
-problems.push(...judge(load, checked));
+problems.push(...judge(load, checked, plan.mustShed));
 const refused = Object.values(load.statuses).reduce((sum, all) => sum + (all["503"] ?? 0) + (all["429"] ?? 0), 0);
 if (plan.mustShed && refused === 0) problems.push("no request was refused, so the overload was not one: raise the rate");
 if (!plan.mustShed && refused > 0) problems.push(`${refused} requests were refused at a load that must fit`);
 if (load.flags_checked === 0 && profile !== "idle") problems.push("no flag was checked");
 if (usage.outOfMemoryKills > 0) problems.push(`${usage.outOfMemoryKills} processes were killed for lack of memory`);
 const { growth } = usage;
-if (leaks(growth)) {
+// An overload has no steady state to compare. Its peak has a limit below.
+if (leaks(growth) && !plan.mustShed) {
   problems.push(`the app's memory grows steadily: ${growth.mb.toFixed(0)} MB in half the run, ${growth.mbPerHour.toFixed(0)} MB per hour`);
 }
 // The product's budgets, docs/architecture.md.

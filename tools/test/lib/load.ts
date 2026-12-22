@@ -81,10 +81,10 @@ export async function check(
 }
 
 /** Problems that make a run fail, in words. */
-export function judge(load: LoadReport, checked: CheckReport | undefined): string[] {
+export function judge(load: LoadReport, checked: CheckReport | undefined, overload = false): string[] {
   const problems: string[] = [];
   if (load.acknowledged_events === 0) problems.push("no event was acknowledged");
-  if (load.left_out_events > 0) problems.push(`the generator left out ${load.left_out_events} events: too many open requests`);
+  if (load.left_out_events > 0 && !overload) problems.push(`the generator left out ${load.left_out_events} events: too many open requests`);
   const kinds = Object.entries(load.violations).sort((a, b) => b[1] - a[1]);
   problems.push(...kinds.slice(0, 5).map(([text, count]) => `${text} (${count} times)`));
   if (kinds.length > 5) problems.push(`and ${kinds.length - 5} more kinds of rule violations`);

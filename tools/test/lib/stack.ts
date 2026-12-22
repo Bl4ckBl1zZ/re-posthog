@@ -89,6 +89,7 @@ export class Stack {
   /** On localhost, which browsers treat as secure. */
   readonly url = `http://127.0.0.1:${port(0)}`;
   private options: Options;
+  private killsBefore = 0;
   private paths: Partial<Record<Service, string>> = {};
 
   private constructor(options: Options) {
@@ -133,6 +134,7 @@ export class Stack {
       // does not show. These are two threads of one core, like 2 vCPU of a server.
       `AllowedCPUs=${limits ? `${cpus().length - limits.cpus}-${cpus().length - 1}` : ""}`,
     ]);
+    this.killsBefore = this.countKills();
     await run("docker", [
       "network", "create", "--label", "job=rewrite", "--label", `lane=${LANE}`,
       "--subnet", `${address(0)}/24`, network,
@@ -169,6 +171,8 @@ export class Stack {
     };
     const assets = this.options.assets ? ["-v", `${realpathSync(this.options.assets)}:/assets:ro`, "-e", "ASSETS_DIR=/assets"] : [];
     await this.container("app", "1g", [
+      // Docker's default of 1024 is less than the connections of an overload.
+      "--ulimit", "nofile=65536:65536",
       ...Object.entries(settings).flatMap(([key, value]) => ["-e", `${key}=${value}`]),
       ...assets,
       "-p", `127.0.0.1:${port(0)}:8000`,
@@ -283,7 +287,10 @@ export class Stack {
     }
   }
 
-  outOfMemoryKills(): number {
+  /** Since the start of this stack. The counter itself outlives it. */
+  outOfMemoryKills = () => this.countKills() - this.killsBefore;
+
+  private countKills(): number {
     try {
       const text = readFileSync(`/sys/fs/cgroup/${slice}/memory.events`, "utf8");
       return Number(text.match(/^oom_kill (\d+)/m)?.[1] ?? 0);
