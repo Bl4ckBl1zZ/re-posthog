@@ -217,6 +217,13 @@ pub(crate) fn infix(operator: &'static str, left: Sql, right: Sql) -> Sql {
     Sql::Infix(operator, vec![left, right])
 }
 
+pub(crate) fn query(select: Select) -> Query {
+    Query {
+        body: Body::Select(Box::new(select)),
+        ..Query::default()
+    }
+}
+
 /// Joined with `AND`, or nothing for an empty list.
 pub(crate) fn all(mut list: Vec<Sql>) -> Option<Sql> {
     match list.len() {

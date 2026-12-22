@@ -818,13 +818,6 @@ impl TableUse {
     }
 }
 
-pub(crate) fn query(select: Select) -> Query {
-    Query {
-        body: Body::Select(Box::new(select)),
-        ..Query::default()
-    }
-}
-
 /// Members of a cohort, for `person_id IN COHORT 1`.
 pub(crate) fn cohort_members(env: &Environment, cohort: &Cohort) -> Query {
     let id = equals(row("cohort_id"), Sql::Int(cohort.id));
@@ -872,9 +865,8 @@ fn session_column(shared: &mut Shared, name: &str) -> Sql {
     let first = |value| func("argMin", [value, row("timestamp")]);
     let last = |value| func("argMax", [value, row("timestamp")]);
     if let Some(name) = name.strip_prefix("$entry_") {
-        let url = |value: Sql| value;
         return match name {
-            "current_url" => first(url(property("$current_url"))),
+            "current_url" => first(property("$current_url")),
             "pathname" => func("path", [first(property("$current_url"))]),
             "hostname" => func("domain", [first(property("$current_url"))]),
             "referring_domain" => first(property("$referring_domain")),
