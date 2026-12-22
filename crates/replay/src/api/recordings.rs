@@ -665,6 +665,7 @@ async fn existing(
         let rows: Vec<Id> = rows.map_err(query_failed)?;
         found.extend(rows.into_iter().map(|row| row.session_id));
     }
+    found.sort_unstable();
     Ok(found)
 }
 
