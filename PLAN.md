@@ -14,22 +14,23 @@ Phase 1 is running. Started 2026-12-22. The limit of 8 agents was lifted by the 
 | P0.3 Migration inventory | merged (PR 5) | | |
 | P0.5a Skeleton and log contract | merged (PR 1) | | |
 | P0.5b Schemas, contracts, fakes | merged (PR 3) | main:21500 | |
-| A1 On-disk log | PR 21, fixing review findings (3 high) | a | crates/capture/src/disk_log |
+| A1 On-disk log | PR 21, fixes written; full suite, 60 planted bugs and benchmark started again after the T3 restart | a | crates/capture/src/disk_log |
 | C1 Accounts | PR 8, second round of security fixes (3 high) | c | crates/api/src/accounts |
-| C2 Jobs | PR 23, last fixes after re-check, then merge | jobs:22000 | crates/jobs |
+| C2 Jobs | merged (PR 23) | jobs:22000 | crates/jobs |
 | E1 HogQL | fixing review findings (2 critical); then ClickHouse migration 0003 (own columns) | e | crates/query except insights |
 | F1 Web shell | PR 17, fixing review findings (7 high); then shared pickers and query runner | f | web except charts |
 | F2 Charts | merged (PR 7) | charts:22100 | web/src/charts |
 | G1 Migration base and check | PR 11, fixing re-check findings (6 before copy); migration 0009 | g | crates/migrate except convert |
 | G2 Format converters | merged (PR 14) | convert:22200 | crates/migrate/src/convert |
 | H1 Reference PostHog, differential tests | running | h | tests/reference, tests/differential, tools/test/reference |
-| H2 SDK, load, crash and browser tests | done (19f386b), PR next, review running | sdke2e:22300 | tests/{sdk,load,crash,e2e}, tools/test |
+| H2 SDK, load, crash and browser tests | PR 25, review running | sdke2e:22300 | tests/{sdk,load,crash,e2e}, tools/test |
 | P1 Images, install, backup | PR 12, fixed (1892bcb), re-check running | pack:22400 | deploy, Dockerfile, docs/install.md, docs/operations.md |
-| A2 Capture endpoints | PR 18, fixing review findings | cap:22500 | crates/capture except disk_log |
+| A2 Capture endpoints | PR 18, fixed (9f2f600), short re-check, then merge | cap:22500 | crates/capture except disk_log |
 | A3 Ingestion, writer, GeoIP, mirror | PR 24, fixing review findings (4 high); then `prepare` and `ingested_event` | ingest:22600 | crates/ingest |
 | B1 Persons, groups, merges | PR 16, fixing review findings (3 high); migration 0007 | b | crates/persons |
 | D1 Flags and remote config | PR 15, last fixes after re-check, then merge | d | crates/flags |
-| R1 Recording storage and API | fixing review findings (2 critical); may use migration 0008 | replay:22700 | crates/replay |
+| R1 Recording storage and API | fixes done (ec76ab3, migration 0008), re-check running (rev30); PR after regeneration; then `prepare` | replay:22700 | crates/replay |
+| O1, O2 Overflow builds on boat.dev | merged (PR 10, 22); PR 26 (skip VMs with a full disk, delete nothing), review running. Until merged: a job on a VM counts only with the line `boat-run: started` and a test summary | - | tools/dev/boat-run |
 | G3 Copy of app data | after G1, G2 | | crates/migrate/src/copy |
 | Start-up wiring in `main` | orchestrator, once A, B, C, E are merged | | |
 
@@ -79,12 +80,20 @@ trend 22 ms, with `FINAL` 263 ms.
 - Migration copies `is_email_verified`: null counts as confirmed, only `false` as not.
   Otherwise users lose their keys and second factor at the first password reset.
 - Allocator: jemalloc in the binary (after nine attacks 149 MiB stay, glibc 523 MiB). Server
-  start-up: half-close and a header read timeout.
+  start-up: HTTP/1 half-close with hyper-util's `auto::Builder` (`axum::serve` cannot: 8
+  of 200 beacons of closing pages were stored, 200 with it), with a permanent test over a
+  real socket; a header read timeout.
 - Wiring: a panic hook that logs only the location, since panic texts can hold customer data.
 - Wiring: the shared Postgres pool needs a time limit for sqlx's ping on release, as the
-  jobs worker has. Without it, connections that go silent use up the pool for good.
+  jobs worker has. Without it, connections that go silent use up the pool for good. The
+  `after_release` hook only makes this rarer: sqlx pings a second time without a limit. The
+  jobs worker therefore replaces its pool. For the shared pool: try TCP keepalives and a
+  TCP user timeout, with a test that silences the network (untested so far).
 - Local checks only regenerate files (`rewrite/tmp/regen.sh`); CI runs the full suite.
 - O2 merged (PR 22): up to 3 overflow VMs, 40 hours together; checked with 3 real VMs.
+- Recordings: the unused end of a file may be cut off; expiry follows the clock by at most
+  6 h per hourly run (28 h to catch up after a week off). Restore guide: if only Postgres is
+  lost, cleaning stops until the file `replay-installation` is removed.
 - Rule: bytes of a deleted recording are wiped from shared files within 7 days.
 - The ClickHouse client sets `wait_end_of_query=1`, so ClickHouse writes every result to
   its own disk. Give the read client a `buffer_size` (lane E, after its review).
