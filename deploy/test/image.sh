@@ -36,5 +36,5 @@ grep -qP '^CapEff:\t0+$' <<< "$status" || fail 'the process has capabilities'
 grep -qP '^NoNewPrivs:\t1$' <<< "$status" || fail 'the process can gain privileges'
 awk '$2 == "/" { print $4 }' "/proc/$pid/mounts" | grep -q '^ro,' || fail 'the root is writable'
 wait "$smoke"
-# The same commit gives the same binary.
+# To compare builds: the same sources should give the same binary.
 echo "image: ok, $(docker image inspect -f '{{.Architecture}}, {{.Size}} bytes' "$image"), binary $(tar -xOf "$work/tar" analytics | sha256sum | cut -c 1-64)"
