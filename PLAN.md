@@ -21,14 +21,14 @@ Phase 1 is running. Started 2026-12-22. The limit of 8 agents was lifted by the 
 | F1 Web shell | PR 17, review | f | web except charts |
 | F2 Charts | merged (PR 7) | charts:22100 | web/src/charts |
 | G1 Migration base and check | PR 11, fixed (9068e90), re-check running | g | crates/migrate except convert |
-| G2 Format converters | PR 14, last fixes after re-check, then merge | convert:22200 | crates/migrate/src/convert |
+| G2 Format converters | PR 14 (962d12c), merge when CI is green | convert:22200 | crates/migrate/src/convert |
 | H1 Reference PostHog, differential tests | running | h | tests/reference, tests/differential, tools/test/reference |
 | H2 SDK, load, crash and browser tests | running | sdke2e:22300 | tests/{sdk,load,crash,e2e}, tools/test |
 | P1 Images, install, backup | PR 12, fixed (1892bcb), re-check running | pack:22400 | deploy, Dockerfile, docs/install.md, docs/operations.md |
 | A2 Capture endpoints | PR 18, fixing review findings | cap:22500 | crates/capture except disk_log |
 | A3 Ingestion, writer, GeoIP, mirror | PR 24, review running; then `prepare` and `ingested_event` | ingest:22600 | crates/ingest |
 | B1 Persons, groups, merges | PR 16, review running | b | crates/persons |
-| D1 Flags and remote config | PR 15, fixed (c7e8648), re-check running | d | crates/flags |
+| D1 Flags and remote config | PR 15, last fixes after re-check, then merge | d | crates/flags |
 | R1 Recording storage and API | fixing review findings (2 critical); may use migration 0008 | replay:22700 | crates/replay |
 | G3 Copy of app data | after G1, G2 | | crates/migrate/src/copy |
 | Start-up wiring in `main` | orchestrator, once A, B, C, E are merged | | |
@@ -70,6 +70,8 @@ trend 22 ms, with `FINAL` 263 ms.
 - Migration numbers: Postgres 0006 `teams.ingested_event` (C1; set by A3, copied by G3).
   Planned: 0007 persons (drop `personless_distinct_ids`, `person_deletions.distinct_ids`),
   ClickHouse 0003 own columns for common properties (E1).
+- Migration reports flags stored in version 2 (PostHog pilot): they are not evaluated here.
+- fancy-regex, regex-automata and regex-syntax are pinned to PostHog's versions (flags).
 - Migration copies `is_email_verified`: null counts as confirmed, only `false` as not.
   Otherwise users lose their keys and second factor at the first password reset.
 - Allocator: jemalloc in the binary (after nine attacks 149 MiB stay, glibc 523 MiB). Server
