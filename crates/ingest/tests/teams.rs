@@ -164,7 +164,7 @@ async fn parked_events_survive_crashes() {
             };
             // Something in the log, so that it does not end at once.
             send(&world, 10..12).await;
-            drain_until_crash(&world.context, options, rand::random_range(5..100)).await;
+            drain_until_crash(&world.context, options, rand::random_range(1..50)).await;
         }
         settle(&world).await;
         let all: Vec<_> = (0..12).collect();
@@ -174,6 +174,49 @@ async fn parked_events_survive_crashes() {
     }
     println!("{crashes:?}");
     assert!(crashes.get(&false).is_some_and(|crashes| *crashes > 5));
+}
+
+/// Dies at each point of working off the parked events.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_crash_while_parked_events_are_stored() {
+    for point in 1..30 {
+        let (world, teams, persons) = broken_world().await;
+        send(&world, 0..5).await;
+        drain(&world.context, impatient()).await;
+        assert_eq!(parked_files(&world.context), 1);
+        teams.broken.lock().unwrap().clear();
+        // The parked ones come first.
+        send(&world, 5..6).await;
+        drain_until_crash(&world.context, impatient(), point).await;
+        settle(&world).await;
+        let all: Vec<_> = (0..6).collect();
+        assert_eq!(numbers(&world.context, &world.team).await, all, "{point}");
+        assert_eq!(persons.changes(), 12, "point {point}");
+    }
+}
+
+/// The lookup works again, but the parked events are not looked at yet.
+#[tokio::test]
+async fn new_events_wait_behind_the_parked_ones() {
+    let (world, teams, _) = broken_world().await;
+    let options = Options {
+        retry: Duration::from_secs(3),
+        ..impatient()
+    };
+    let mut consumer = Consumer::open(world.context.clone(), options).await;
+    for n in 0..2 {
+        send(&world, n..n + 1).await;
+        consumer.step().await;
+    }
+    teams.broken.lock().unwrap().clear();
+    send(&world, 2..5).await;
+    consumer.step().await;
+    assert!(is_drained(&*world.context.log).await);
+    assert!(stored(&world.context, &world.team).await.is_empty());
+    assert_eq!(stored(&world.context, &world.other).await.len(), 5);
+    settle(&world).await;
+    let all: Vec<_> = (0..5).collect();
+    assert_eq!(numbers(&world.context, &world.team).await, all);
 }
 
 /// The directory can miss a new team for a second.
