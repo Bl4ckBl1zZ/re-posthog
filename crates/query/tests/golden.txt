@@ -50,7 +50,7 @@ SELECT e.event, count() FROM events AS e LEFT JOIN persons p ON e.person_id = p.
 => Text("purchase")
 
 SELECT properties.a = 1, properties.a > 1, properties.a = properties.b, properties.a = NULL, properties.a IN ('x', 'y') FROM events
-=> SELECT ifNull((t0.c1 = {p0:String}), false) AS c2, ifNull((accurateCastOrNull(t0.c1, 'Float64') > 1), false) AS c3, ifNull((t0.c1 = t0.c4), (isNull(t0.c1) AND isNull(t0.c4))) AS c5, isNull(t0.c1) AS c6, ifNull((t0.c1 IN {p1:Array(String)}), false) AS c7 FROM (SELECT JSONExtract(r.properties, {p2:String}, 'Nullable(String)') AS c1, JSONExtract(r.properties, {p3:String}, 'Nullable(String)') AS c4 FROM (SELECT * FROM events FINAL WHERE team_id = 7) AS r) AS t0 LIMIT 101
+=> SELECT ifNull((t0.c1 = {p0:String}), false) AS c2, ifNull((accurateCastOrNull(t0.c1, 'Float64') > 1), false) AS c3, isNotDistinctFrom(t0.c1, t0.c4) AS c5, isNull(t0.c1) AS c6, ifNull((t0.c1 IN {p1:Array(String)}), false) AS c7 FROM (SELECT JSONExtract(r.properties, {p2:String}, 'Nullable(String)') AS c1, JSONExtract(r.properties, {p3:String}, 'Nullable(String)') AS c4 FROM (SELECT * FROM events FINAL WHERE team_id = 7) AS r) AS t0 LIMIT 101
 => Text("1"), List(["x", "y"]), Text("a"), Text("b")
 
 SELECT event FROM events UNION ALL SELECT properties.plan FROM persons LIMIT 5

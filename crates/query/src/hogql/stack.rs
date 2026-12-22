@@ -1,28 +1,34 @@
 //! Room for recursion.
 
+use std::cell::Cell;
+
 use super::error::{Error, Result, Span};
 
-/// Levels of a tree that are handled on one stack. In debug builds, a level of the
-/// parser needs up to 55 KB, and threads have 2 MB.
-const LEVELS: usize = 16;
+/// Trees have up to 200 levels, and in debug builds one level needs up to 100 KB.
+/// Threads have only 2 MB. The system gives memory for the part that is used.
+const STACK: usize = 32 << 20;
 
-/// Runs `inner`, on a new stack for every 16th level. Ordinary queries are not that
-/// deep.
-pub(super) fn with_room<T: Send>(
-    depth: usize,
-    inner: impl FnOnce() -> Result<T> + Send,
-) -> Result<T> {
-    if depth == 0 || !depth.is_multiple_of(LEVELS) {
+thread_local! {
+    static LARGE: Cell<bool> = const { Cell::new(false) };
+}
+
+/// Runs `inner` on a large stack. It costs a thread, unless this is one already.
+pub(super) fn with_stack<T: Send>(inner: impl FnOnce() -> Result<T> + Send) -> Result<T> {
+    if LARGE.get() {
         return inner();
     }
     std::thread::scope(|scope| {
-        let thread = std::thread::Builder::new().stack_size(4 << 20);
-        match thread.spawn_scoped(scope, inner) {
+        let thread = std::thread::Builder::new().stack_size(STACK);
+        let started = thread.spawn_scoped(scope, || {
+            LARGE.set(true);
+            inner()
+        });
+        match started {
             Ok(thread) => thread
                 .join()
                 .unwrap_or_else(|panic| std::panic::resume_unwind(panic)),
             Err(_) => Err(Error::new(
-                "The server has no room for such a deep query now.",
+                "The server has no room for this query now.",
                 Span::default(),
             )),
         }

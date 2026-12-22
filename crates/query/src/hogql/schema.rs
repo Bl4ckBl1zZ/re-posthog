@@ -293,7 +293,7 @@ pub(crate) enum Key {
 /// What compiling adds to while it goes on.
 pub(crate) struct Shared<'a> {
     pub env: &'a Environment,
-    pub params: Params,
+    pub params: Values,
     pub made: u32,
     /// What generated columns are called in the query, for error messages.
     pub labels: Vec<(Name, String)>,
@@ -335,6 +335,8 @@ pub(crate) struct TableUse {
     pub view: View,
     pub name: Name,
     columns: Vec<(Sql, Name)>,
+    /// The same, by what is read.
+    known: HashMap<String, Name>,
     overrides: bool,
     person: Option<Box<TableUse>>,
     groups: [Option<Box<TableUse>>; 5],
@@ -373,6 +375,7 @@ impl TableUse {
             view,
             name,
             columns: vec![],
+            known: HashMap::new(),
             overrides: false,
             person: None,
             groups: Default::default(),
@@ -405,9 +408,9 @@ impl TableUse {
         span: Span,
     ) -> Result<(Sql, Type)> {
         let (sql, kind) = self.read(shared, path, span)?;
-        let known = self.columns.iter().find(|(other, _)| *other == sql);
-        let name = match known {
-            Some((_, name)) => *name,
+        let text = format!("{sql:?}");
+        let name = match self.known.get(&text) {
+            Some(name) => *name,
             None => {
                 let name = shared.name('c');
                 let label = path.iter().map(|key| match key {
@@ -418,6 +421,7 @@ impl TableUse {
                 let label = label.collect::<Vec<_>>().join(".");
                 shared.labels.push((name, label));
                 self.columns.push((sql, name));
+                self.known.insert(text, name);
                 name
             }
         };

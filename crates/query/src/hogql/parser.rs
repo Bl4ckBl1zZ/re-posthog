@@ -5,7 +5,7 @@
 use super::ast::*;
 use super::error::{Error, Result, Span};
 use super::lexer::{Spanned, Token, tokenize};
-use super::stack::with_room;
+use super::stack::with_stack;
 
 /// Longer queries are refused.
 pub const MAX_LENGTH: usize = 200_000;
@@ -79,35 +79,43 @@ pub(crate) fn is_reserved(word: &str) -> bool {
 
 /// A whole query. One `;` at the end is allowed.
 pub fn parse_query(text: &str) -> Result<Query> {
-    let mut parser = Parser::new(text)?;
-    let query = parser.query()?;
-    parser.symbol(";");
-    parser.end()?;
-    Ok(query)
+    with_stack(|| {
+        let mut parser = Parser::new(text)?;
+        let query = parser.query()?;
+        parser.symbol(";");
+        parser.end()?;
+        Ok(query)
+    })
 }
 
 /// One expression, such as `properties.$browser = 'Chrome'`.
 pub fn parse_expr(text: &str) -> Result<Expr> {
-    let mut parser = Parser::new(text)?;
-    let expr = parser.expr()?;
-    parser.end()?;
-    Ok(expr)
+    with_stack(|| {
+        let mut parser = Parser::new(text)?;
+        let expr = parser.expr()?;
+        parser.end()?;
+        Ok(expr)
+    })
 }
 
 /// An expression with an optional name, as after `SELECT`.
 pub fn parse_column(text: &str) -> Result<Column> {
-    let mut parser = Parser::new(text)?;
-    let column = parser.column()?;
-    parser.end()?;
-    Ok(column)
+    with_stack(|| {
+        let mut parser = Parser::new(text)?;
+        let column = parser.column()?;
+        parser.end()?;
+        Ok(column)
+    })
 }
 
 /// An expression with an optional direction, as after `ORDER BY`.
 pub fn parse_order_by(text: &str) -> Result<OrderBy> {
-    let mut parser = Parser::new(text)?;
-    let order = parser.order_by_item()?;
-    parser.end()?;
-    Ok(order)
+    with_stack(|| {
+        let mut parser = Parser::new(text)?;
+        let order = parser.order_by_item()?;
+        parser.end()?;
+        Ok(order)
+    })
 }
 
 struct Parser {
@@ -260,17 +268,15 @@ impl Parser {
     }
 
     /// Runs `inner` one level deeper.
-    fn nested<T: Send>(&mut self, inner: impl FnOnce(&mut Self) -> Result<T> + Send) -> Result<T> {
+    fn nested<T>(&mut self, inner: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
         if self.depth == MAX_DEPTH {
             return Err(self.too_deep());
         }
         self.depth += 1;
-        let result = with_room(self.depth, || {
-            self.beside(|parser| {
-                let result = inner(parser)?;
-                parser.grow()?;
-                Ok(result)
-            })
+        let result = self.beside(|parser| {
+            let result = inner(parser)?;
+            parser.grow()?;
+            Ok(result)
         });
         self.depth -= 1;
         result

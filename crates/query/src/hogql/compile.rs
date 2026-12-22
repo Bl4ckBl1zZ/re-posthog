@@ -14,7 +14,7 @@ use super::error::{Error, Result, Span};
 use super::functions::{self, Kind};
 use super::schema::*;
 use super::sql::{self, *};
-use super::stack::with_room;
+use super::stack::with_stack;
 use super::types::{Base, Type};
 
 /// How to compile a query.
@@ -57,17 +57,23 @@ pub struct Compiled {
     pub(crate) labels: Vec<(Name, String)>,
 }
 
-/// More expressions than this are refused. `WITH 1 AS a, a + a AS b, ...` doubles
-/// with every step.
+/// More expressions than this are refused, with every copy counted: `WITH 1 AS a,
+/// a + a AS b, ...` doubles with every step.
 const MAX_NODES: usize = 100_000;
+/// More tables in one `SELECT` are refused.
+const MAX_TABLES: usize = 100;
 /// Trees that are built in code can be a little deeper than those of the parser.
 const MAX_DEPTH: usize = 200;
 
 pub fn compile(query: &ast::Query, env: &Environment, options: &Options) -> Result<Compiled> {
+    with_stack(|| compile_here(query, env, options))
+}
+
+fn compile_here(query: &ast::Query, env: &Environment, options: &Options) -> Result<Compiled> {
     let mut compiler = Compiler {
         shared: Shared {
             env,
-            params: Params::default(),
+            params: Values::default(),
             made: 0,
             labels: vec![],
         },
@@ -82,7 +88,7 @@ pub fn compile(query: &ast::Query, env: &Environment, options: &Options) -> Resu
     let (compiled, columns) = compiler.root(query)?;
     let (statement, limit) = compiled;
     let Shared { params, labels, .. } = compiler.shared;
-    let (sql, params) = Writer::write(&statement, &params);
+    let (sql, params) = Writer::write(&statement, &params).ok_or_else(|| too_large(query.span))?;
     Ok(Compiled {
         sql,
         params,
@@ -90,6 +96,11 @@ pub fn compile(query: &ast::Query, env: &Environment, options: &Options) -> Resu
         limit,
         labels,
     })
+}
+
+fn too_large(span: Span) -> Error {
+    Error::new("The query is too large.", span)
+        .suggest("Use `WITH name AS (SELECT ...)` for parts that are used often.")
 }
 
 struct Typed {
@@ -111,9 +122,27 @@ struct Output {
     kind: Type,
 }
 
+/// The columns of a subquery, by name.
+struct Columns {
+    list: Vec<Output>,
+    /// Position, or `None` if several columns have the name.
+    by_label: HashMap<String, Option<usize>>,
+}
+
+impl Columns {
+    fn new(list: Vec<Output>) -> Self {
+        let mut by_label = HashMap::new();
+        for (index, column) in list.iter().enumerate() {
+            let place = by_label.entry(column.label.clone());
+            place.and_modify(|at| *at = None).or_insert(Some(index));
+        }
+        Self { list, by_label }
+    }
+}
+
 enum Binding {
     Table(Option<String>, Box<TableUse>),
-    Query(Option<String>, Name, Vec<Output>),
+    Query(Option<String>, Name, Columns),
 }
 
 impl Binding {
@@ -156,6 +185,14 @@ enum Aggregates {
     Refused(&'static str),
 }
 
+/// One side of a comparison.
+struct Operand {
+    value: Typed,
+    /// If the query has it as a constant.
+    constant: Option<Constant>,
+    span: Span,
+}
+
 struct Compiler<'a> {
     shared: Shared<'a>,
     scopes: Vec<Scope>,
@@ -185,7 +222,7 @@ impl Compiler<'_> {
         let asked = Sql::Int(i64::try_from(rows + u64::from(cut.is_some())).unwrap_or(i64::MAX));
         if matches!(statement.body, Body::Set(..)) {
             // A limit after the last part would only be for that part.
-            statement = self.wrap(statement, &outputs).0;
+            statement = self.wrap(statement, &outputs, query.span)?.0;
         }
         statement.limit = Some(asked);
         if let Some(state) = outputs
@@ -201,7 +238,13 @@ impl Compiler<'_> {
     }
 
     /// `SELECT` all columns of the statement, which gets a name.
-    fn wrap(&mut self, statement: sql::Query, outputs: &[Output]) -> (sql::Query, Name) {
+    fn wrap(
+        &mut self,
+        statement: sql::Query,
+        outputs: &[Output],
+        span: Span,
+    ) -> Result<(sql::Query, Name)> {
+        self.charge(outputs.len(), span)?;
         let name = self.shared.name('q');
         let columns = outputs.iter().map(|output| {
             let column = Sql::Column(name, output.name);
@@ -212,7 +255,7 @@ impl Compiler<'_> {
             from: Some(Source::Query(Box::new(statement), name)),
             ..Select::default()
         };
-        (sql::query(select), name)
+        Ok((sql::query(select), name))
     }
 
     /// `finished` is for results that leave ClickHouse or meet those of other
@@ -247,7 +290,7 @@ impl Compiler<'_> {
             let (mut statement, outputs) = result?;
             if !with.is_empty() && matches!(statement.body, Body::Set(..)) {
                 // `WITH` belongs to one `SELECT`, not to a union.
-                statement = this.wrap(statement, &outputs).0;
+                statement = this.wrap(statement, &outputs, query.span)?.0;
             }
             statement.with = with;
             Ok((statement, outputs))
@@ -298,12 +341,13 @@ impl Compiler<'_> {
         if plain {
             return Ok((statement, outputs));
         }
-        let (mut statement, name) = self.wrap(statement, &outputs);
+        let (mut statement, name) = self.wrap(statement, &outputs, whole.span)?;
         self.scopes.push(Scope {
-            bindings: vec![Binding::Query(None, name, outputs.clone())],
+            bindings: vec![Binding::Query(None, name, Columns::new(outputs.clone()))],
             ..Scope::default()
         });
-        let result = self.tail(whole, &mut statement, outputs.len());
+        let columns: Vec<Name> = outputs.iter().map(|output| output.name).collect();
+        let result = self.tail(whole, &mut statement, &columns);
         self.scopes.pop();
         result?;
         Ok((statement, outputs))
@@ -387,9 +431,10 @@ impl Compiler<'_> {
             self.limit_time(&filter.sql);
             out.filter = Some(filter.sql);
         }
+        let names: Vec<Name> = out.columns.iter().map(|(_, name)| *name).collect();
         for by in &select.group_by {
-            let by = self
-                .without_aggregates("GROUP BY", |this| this.position_or_expr(by, &out.columns))?;
+            let by =
+                self.without_aggregates("GROUP BY", |this| this.position_or_expr(by, &names))?;
             out.group_by.push(by);
         }
         if let Some(having) = &select.having {
@@ -404,29 +449,13 @@ impl Compiler<'_> {
         if let Some(qualify) = &select.qualify {
             out.qualify = Some(self.expr(qualify)?.sql);
         }
-        let count = out.columns.len();
-        let columns = out.columns.clone();
         let mut statement = sql::query(out);
-        self.tail_with(whole, &mut statement, count, &columns)?;
+        self.tail(whole, &mut statement, &names)?;
         Ok((statement, outputs))
     }
 
-    fn tail(&mut self, query: &ast::Query, out: &mut sql::Query, count: usize) -> Result<()> {
-        let columns = match &out.body {
-            Body::Select(select) => select.columns.clone(),
-            Body::Set(..) => vec![],
-        };
-        self.tail_with(query, out, count, &columns)
-    }
-
     /// `ORDER BY`, `LIMIT` and so on.
-    fn tail_with(
-        &mut self,
-        query: &ast::Query,
-        out: &mut sql::Query,
-        _count: usize,
-        columns: &[(Sql, Name)],
-    ) -> Result<()> {
+    fn tail(&mut self, query: &ast::Query, out: &mut sql::Query, columns: &[Name]) -> Result<()> {
         for order in &query.order_by {
             out.order_by.push(sql::OrderBy {
                 by: self.position_or_expr(&order.expr, columns)?,
@@ -474,7 +503,7 @@ impl Compiler<'_> {
     }
 
     /// `GROUP BY 1` is the first column.
-    fn position_or_expr(&mut self, expr: &Expr, columns: &[(Sql, Name)]) -> Result<Sql> {
+    fn position_or_expr(&mut self, expr: &Expr, columns: &[Name]) -> Result<Sql> {
         let ExprKind::Constant(Constant::Int(position)) = expr.kind else {
             return Ok(self.raw(expr)?.sql);
         };
@@ -482,7 +511,7 @@ impl Compiler<'_> {
             .ok()
             .and_then(|n| n.checked_sub(1));
         match index.and_then(|index| columns.get(index)) {
-            Some((_, name)) => Ok(Sql::Name(*name)),
+            Some(name) => Ok(Sql::Name(*name)),
             None => {
                 let message = format!("There is no column number {position}.");
                 Err(Error::new(message, expr.span))
@@ -552,7 +581,7 @@ impl Compiler<'_> {
                     found.extend(used.star().map(|name| (index, name.to_owned(), None)));
                 }
                 Binding::Query(_, name, columns) => {
-                    let columns = columns.iter().map(|column| {
+                    let columns = columns.list.iter().map(|column| {
                         let sql = Sql::Column(*name, column.name);
                         let value = Some((sql, column.kind));
                         (index, column.label.clone(), value)
@@ -567,6 +596,9 @@ impl Compiler<'_> {
                 None => Error::new("`*` needs a `FROM`.", span),
             });
         }
+        // Names can be long too, and every level of subqueries has them again.
+        let cost = found.iter().map(|(_, label, _)| 1 + label.len() / 50).sum();
+        self.charge(cost, span)?;
         for (index, label, value) in found {
             let value = match value {
                 Some((sql, kind)) => Typed::new(sql, kind),
@@ -604,6 +636,10 @@ impl Compiler<'_> {
                     .suggest("Give them names with `AS`."),
             );
         }
+        if self.scope().bindings.len() == MAX_TABLES {
+            let message = format!("A query can join at most {MAX_TABLES} tables.");
+            return Err(Error::new(message, table.span));
+        }
         let name = self.shared.name('t');
         if let Some(label) = &label {
             self.shared.labels.push((name, label.clone()));
@@ -611,7 +647,7 @@ impl Compiler<'_> {
         let (source, binding) = match &table.source {
             ast::TableSource::Query(query) => {
                 let (query, outputs) = self.query(query, false)?;
-                let binding = Binding::Query(label, name, outputs);
+                let binding = Binding::Query(label, name, Columns::new(outputs));
                 (Source::Query(Box::new(query), name), binding)
             }
             ast::TableSource::Name(text) => {
@@ -619,7 +655,9 @@ impl Compiler<'_> {
                 match with.map(|with| &with.value) {
                     Some(WithValue::Query(query, outputs)) => {
                         let source = Source::With(*query, name);
-                        (source, Binding::Query(label, name, outputs.clone()))
+                        let outputs = outputs.clone();
+                        self.charge(outputs.len(), table.span)?;
+                        (source, Binding::Query(label, name, Columns::new(outputs)))
                     }
                     Some(WithValue::Expr(_)) => {
                         let message = format!("`{text}` is a value, not a table.");
@@ -631,6 +669,10 @@ impl Compiler<'_> {
                         let Some((_, view, _)) = view else {
                             return Err(self.unknown_table(text, table.span));
                         };
+                        if *view == View::CohortPeople {
+                            // Every use has all versions in it.
+                            self.charge(self.shared.env.cohorts.len(), table.span)?;
+                        }
                         let binding = Binding::Table(label, Box::new(TableUse::new(*view, name)));
                         (Source::With(name, name), binding)
                     }
@@ -714,9 +756,7 @@ impl Compiler<'_> {
         let scope = self.scopes.last();
         match scope.and_then(|scope| scope.bindings.get(index)) {
             Some(Binding::Table(_, table)) => table.has(name, self.shared.env),
-            Some(Binding::Query(_, _, columns)) => {
-                columns.iter().any(|column| column.label == name)
-            }
+            Some(Binding::Query(_, _, columns)) => columns.by_label.contains_key(name),
             None => false,
         }
     }
@@ -733,17 +773,16 @@ impl Compiler<'_> {
                 Ok(Typed::new(sql, kind))
             }
             (Some(Binding::Query(alias, name, columns)), Some((Key::Name(first), rest))) => {
-                let mut same = columns.iter().filter(|column| column.label == *first);
-                let Some(column) = same.next() else {
+                let Some(place) = columns.by_label.get(first) else {
                     let alias = alias.as_deref().unwrap_or("The subquery");
                     let message = format!("{alias} has no column `{first}`.");
-                    let known = columns.iter().map(|column| column.label.as_str());
+                    let known = columns.list.iter().map(|column| column.label.as_str());
                     return Err(Error::new(message, span).did_you_mean(first, known));
                 };
-                if same.next().is_some() {
+                let Some(column) = place.and_then(|index| columns.list.get(index)) else {
                     let message = format!("Two columns of the subquery are called `{first}`.");
                     return Err(Error::new(message, span).suggest("Rename one with `AS`."));
-                }
+                };
                 let value = Typed::new(Sql::Column(*name, column.name), column.kind);
                 self.descend(value, rest, span)
             }
@@ -820,7 +859,7 @@ impl Compiler<'_> {
             // Says it better.
             let mut shared = Shared {
                 env: self.shared.env,
-                params: Params::default(),
+                params: Values::default(),
                 made: 0,
                 labels: vec![],
             };
@@ -839,7 +878,7 @@ impl Compiler<'_> {
             match binding {
                 Binding::Table(_, table) => known.extend(table.names(self.shared.env)),
                 Binding::Query(_, _, columns) => {
-                    known.extend(columns.iter().map(|column| column.label.as_str()));
+                    known.extend(columns.list.iter().map(|column| column.label.as_str()));
                 }
             }
         }
@@ -884,21 +923,51 @@ impl Compiler<'_> {
 
     // Expressions
 
-    fn deeper<T: Send>(
-        &mut self,
-        span: Span,
-        inner: impl FnOnce(&mut Self) -> Result<T> + Send,
-    ) -> Result<T> {
-        self.nodes += 1;
-        if self.nodes > MAX_NODES || self.depth >= MAX_DEPTH {
-            return Err(Error::new("The query is too large.", span)
-                .suggest("Use `WITH name AS (SELECT ...)` for parts that are used often."));
+    fn deeper<T>(&mut self, span: Span, inner: impl FnOnce(&mut Self) -> Result<T>) -> Result<T> {
+        self.charge(1, span)?;
+        if self.depth >= MAX_DEPTH {
+            return Err(too_large(span));
         }
         self.depth += 1;
-        let depth = self.depth;
-        let result = with_room(depth, || inner(self));
+        let result = inner(self);
         self.depth -= 1;
         result
+    }
+
+    /// Counts parts of the statement. Whatever can be there more often than it is
+    /// written must be counted.
+    fn charge(&mut self, nodes: usize, span: Span) -> Result<()> {
+        self.nodes = self.nodes.saturating_add(nodes);
+        match self.nodes > MAX_NODES {
+            true => Err(too_large(span)),
+            false => Ok(()),
+        }
+    }
+
+    /// Compiles an expression that the statement has `count` times.
+    fn repeated(&mut self, expr: &Expr, count: usize) -> Result<Vec<Operand>> {
+        let before = self.nodes;
+        let Operand {
+            value,
+            constant,
+            span,
+        } = self.operand(expr)?;
+        let copies = count.saturating_sub(1);
+        self.charge((self.nodes - before).saturating_mul(copies), span)?;
+        let copy = |_| Operand {
+            value: Typed::new(value.sql.clone(), value.kind),
+            constant: constant.clone(),
+            span,
+        };
+        Ok((0..count).map(copy).collect())
+    }
+
+    fn operand(&mut self, expr: &Expr) -> Result<Operand> {
+        Ok(Operand {
+            value: self.raw(expr)?,
+            constant: text(expr),
+            span: expr.span,
+        })
     }
 
     fn without_aggregates<T>(
@@ -959,7 +1028,7 @@ impl Compiler<'_> {
                 let right = self.expr(right)?;
                 Ok(arithmetic(*op, left, right))
             }
-            ExprKind::Compare { op, left, right } => self.compare(*op, left, right, span),
+            ExprKind::Compare { op, left, right } => self.compare(*op, left, right),
             ExprKind::And(list) => self.logic("AND", list, true),
             ExprKind::Or(list) => self.logic("OR", list, false),
             ExprKind::Not(inner) => {
@@ -980,8 +1049,15 @@ impl Compiler<'_> {
                     false => (CompareOp::GtEq, CompareOp::LtEq, "AND"),
                     true => (CompareOp::Lt, CompareOp::Gt, "OR"),
                 };
-                let low = self.compare(first, expr, low, span)?;
-                let high = self.compare(second, expr, high, span)?;
+                let mut value = self.repeated(expr, 2)?.into_iter();
+                let mut half = |op, bound| {
+                    let bound = self.operand(bound)?;
+                    match value.next() {
+                        Some(value) => self.compare_values(op, value, bound),
+                        None => Err(too_large(span)),
+                    }
+                };
+                let (low, high) = (half(first, low)?, half(second, high)?);
                 let kind = Type::new(Base::Bool);
                 Ok(Typed::new(infix(joined, low.sql, high.sql), kind))
             }
@@ -992,9 +1068,17 @@ impl Compiler<'_> {
             } => {
                 let mut args = Vec::new();
                 let mut kinds = Vec::new();
+                let operands = match operand {
+                    Some(operand) => self.repeated(operand, branches.len())?,
+                    None => vec![],
+                };
+                let mut operands = operands.into_iter();
                 for (condition, result) in branches {
-                    args.push(match operand {
-                        Some(operand) => self.compare(CompareOp::Eq, operand, condition, span)?.sql,
+                    args.push(match operands.next() {
+                        Some(operand) => {
+                            let condition = self.operand(condition)?;
+                            self.compare_values(CompareOp::Eq, operand, condition)?.sql
+                        }
                         None => self.condition(condition)?.sql,
                     });
                     let result = self.expr(result)?;
@@ -1279,29 +1363,34 @@ impl Compiler<'_> {
 
     // Comparing
 
-    fn compare(&mut self, op: CompareOp, left: &Expr, right: &Expr, span: Span) -> Result<Typed> {
+    fn compare(&mut self, op: CompareOp, left: &Expr, right: &Expr) -> Result<Typed> {
         match op {
-            CompareOp::In | CompareOp::NotIn => return self.is_in(op, left, right),
-            CompareOp::InCohort | CompareOp::NotInCohort => {
-                return self.in_cohort(op, left, right);
+            CompareOp::In | CompareOp::NotIn => self.is_in(op, left, right),
+            CompareOp::InCohort | CompareOp::NotInCohort => self.in_cohort(op, left, right),
+            _ => {
+                let left = self.operand(left)?;
+                let right = self.operand(right)?;
+                self.compare_values(op, left, right)
             }
-            _ => {}
         }
+    }
+
+    fn compare_values(&mut self, op: CompareOp, left: Operand, right: Operand) -> Result<Typed> {
         // `x = NULL` asks whether x is NULL, as in PostHog.
-        let is_null = |expr: &Expr| matches!(expr.kind, ExprKind::Constant(Constant::Null));
-        if matches!(op, CompareOp::Eq | CompareOp::NotEq) && (is_null(left) || is_null(right)) {
-            let value = self.raw(if is_null(right) { left } else { right })?;
+        let is_null = |side: &Operand| side.constant == Some(Constant::Null);
+        if matches!(op, CompareOp::Eq | CompareOp::NotEq) && (is_null(&left) || is_null(&right)) {
+            let side = if is_null(&right) { left } else { right };
             let name = if op == CompareOp::Eq {
                 "isNull"
             } else {
                 "isNotNull"
             };
-            return Ok(Typed::new(func(name, [value.sql]), Type::new(Base::Bool)));
+            let sql = func(name, [side.value.sql]);
+            return Ok(Typed::new(sql, Type::new(Base::Bool)));
         }
-        let (left_constant, right_constant) = (text(left), text(right));
         let (left_span, right_span) = (left.span, right.span);
-        let mut left = self.raw(left)?;
-        let mut right = self.raw(right)?;
+        let (left_constant, right_constant) = (left.constant, right.constant);
+        let (mut left, mut right) = (left.value, right.value);
         if is_pattern(op) {
             left = as_text(left);
             right = as_text(right);
@@ -1340,7 +1429,6 @@ impl Compiler<'_> {
             left = self.in_zone(left);
             right = self.in_zone(right);
         }
-        let _ = span;
         Ok(self.compared(op, left, right))
     }
 
@@ -1348,22 +1436,17 @@ impl Compiler<'_> {
     /// every other value, and equal to another missing value.
     fn compared(&mut self, op: CompareOp, left: Typed, right: Typed) -> Typed {
         let nullable = left.kind.nullable || right.kind.nullable;
-        let constant = left.sql.is_constant() || right.sql.is_constant();
-        let keep = nullable && !constant && !self.scope().in_join;
+        let nullable = nullable && !self.scope().in_join;
+        // Both sides can be missing. Never use a side twice here: in nested
+        // comparisons, the statement would double with every level.
+        let both = nullable && !left.sql.is_constant() && !right.sql.is_constant();
         let (l, r) = (left.sql, right.sql);
-        let both_null = |sql: fn(Sql) -> Sql, joined| infix(joined, sql(l.clone()), sql(r.clone()));
-        let on_null = match (op, keep) {
-            (
-                CompareOp::Eq
-                | CompareOp::Like
-                | CompareOp::ILike
-                | CompareOp::Regex
-                | CompareOp::IRegex,
-                true,
-            ) => both_null(|sql| func("isNull", [sql]), "AND"),
-            (_, true) if op.is_negative() => both_null(|sql| func("isNotNull", [sql]), "OR"),
-            _ => Sql::Bool(op.is_negative()),
-        };
+        let kind = Type::new(Base::Bool);
+        match op {
+            CompareOp::Eq if both => return Typed::new(func("isNotDistinctFrom", [l, r]), kind),
+            CompareOp::NotEq if both => return Typed::new(func("isDistinctFrom", [l, r]), kind),
+            _ => {}
+        }
         let sql = match op {
             CompareOp::Eq => infix("=", l, r),
             CompareOp::NotEq => infix("!=", l, r),
@@ -1382,11 +1465,11 @@ impl Compiler<'_> {
             CompareOp::In | CompareOp::InCohort => infix("IN", l, r),
             CompareOp::NotIn | CompareOp::NotInCohort => infix("NOT IN", l, r),
         };
-        let sql = match nullable && !self.scope().in_join {
-            true => func("ifNull", [sql, on_null]),
+        let sql = match nullable {
+            true => func("ifNull", [sql, Sql::Bool(op.is_negative())]),
             false => sql,
         };
-        Typed::new(sql, Type::new(Base::Bool))
+        Typed::new(sql, kind)
     }
 
     /// A text or number from the query, in the type of what it is compared with.
@@ -1537,6 +1620,7 @@ impl Compiler<'_> {
         let WithValue::Query(query, outputs) = &with.value else {
             return None;
         };
+        self.nodes += outputs.len();
         let table = Name::Fixed("w");
         let columns = outputs.iter().map(|output| {
             let column = Sql::Column(table, output.name);
@@ -1555,7 +1639,7 @@ impl Compiler<'_> {
         let mut list = None;
         for value in &values {
             let Sql::Param(index) = value else { break };
-            let Param { kind, value } = &self.shared.params.0[*index];
+            let Param { kind, value } = &self.shared.params.list[*index];
             let (ParamValue::Text(text), "String" | "UUID") = (value, *kind) else {
                 break;
             };
@@ -1831,7 +1915,7 @@ impl Compiler<'_> {
             _ => None,
         };
         if let (Some(op), [left, right]) = (comparison, args) {
-            return self.compare(op, left, right, span);
+            return self.compare(op, left, right);
         }
         match (name, args) {
             ("and", _) => return self.logic("AND", args, true),
@@ -1959,17 +2043,18 @@ impl Compiler<'_> {
         let mut args = args.into_iter();
         let value = args.next().unwrap_or(Sql::Null);
         let second = args.next();
-        let text_value = || match first.base {
-            Base::String | Base::Json => value.clone(),
-            _ => func("toString", [value.clone()]),
+        // Only one of these runs, once.
+        let text_value = |value| match first.base {
+            Base::String | Base::Json => value,
+            _ => func("toString", [value]),
         };
-        let cast = |to| func("accurateCastOrNull", [value.clone(), to]);
-        let hex = |hash| func("lower", [func("hex", [func(hash, [text_value()])])]);
+        let cast = |value, to| func("accurateCastOrNull", [value, to]);
+        let hex = |value, hash| func("lower", [func("hex", [func(hash, [text_value(value)])])]);
         match name {
-            "toInt" => typed(cast(int)),
-            "toFloat" => typed(cast(float)),
-            "toBool" => typed(cast(Sql::Text("Bool"))),
-            "toUUID" => typed(cast(Sql::Text("UUID"))),
+            "toInt" => typed(cast(value, int)),
+            "toFloat" => typed(cast(value, float)),
+            "toBool" => typed(cast(value, Sql::Text("Bool"))),
+            "toUUID" => typed(cast(value, Sql::Text("UUID"))),
             "toIntOrZero" | "toIntOrDefault" | "toFloatOrZero" | "toFloatOrDefault" => {
                 let to = if name.starts_with("toInt") {
                     int
@@ -1983,19 +2068,19 @@ impl Compiler<'_> {
                 };
                 let other = second.unwrap_or(Sql::Int(0));
                 Ok(Typed::new(
-                    func("ifNull", [cast(to), other]),
+                    func("ifNull", [cast(value, to), other]),
                     Type::new(base),
                 ))
             }
             "toDecimal" => {
                 let scale = second.unwrap_or(Sql::Int(0));
-                let sql = func("toDecimal64OrNull", [text_value(), scale]);
+                let sql = func("toDecimal64OrNull", [text_value(value), scale]);
                 Ok(Typed::new(sql, Type::nullable(Base::Float)))
             }
-            "toString" => typed(text_value()),
-            "sha1Hex" => typed(hex("SHA1")),
-            "md5Hex" => typed(hex("MD5")),
-            "sha256Hex" => typed(hex("SHA256")),
+            "toString" => typed(text_value(value)),
+            "sha1Hex" => typed(hex(value, "SHA1")),
+            "md5Hex" => typed(hex(value, "MD5")),
+            "sha256Hex" => typed(hex(value, "SHA256")),
             "toDate" => {
                 let nullable = first.nullable || first.base == Base::String;
                 let base = Base::Date;
@@ -2026,7 +2111,7 @@ impl Compiler<'_> {
             }
             "parseDateTimeBestEffort" => {
                 let parse = "parseDateTime64BestEffortOrNull";
-                typed(func(parse, [text_value(), Sql::Int(6), zone]))
+                typed(func(parse, [text_value(value), Sql::Int(6), zone]))
             }
             "fromUnixTimestamp" => typed(func("toDateTime64", [value, Sql::Int(6), zone])),
             "toTimeZone" => {
@@ -2057,7 +2142,7 @@ impl Compiler<'_> {
                 // unequal to everything.
                 let pattern =
                     r"^\s*v?((0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*))(?:[-+][^\s]*)?\s*$";
-                let text = func("ifNull", [text_value(), Sql::Text("")]);
+                let text = func("ifNull", [text_value(value), Sql::Text("")]);
                 let version = func("extract", [text, Sql::Text(pattern)]);
                 let version = func(
                     "coalesce",

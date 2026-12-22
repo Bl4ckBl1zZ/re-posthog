@@ -4,6 +4,7 @@
 //! which always filters on the team. And there is no variant that takes text from
 //! outside: names are fixed or generated, and values go into [`Params`].
 
+use std::collections::HashMap;
 use std::fmt::{Display, Formatter, Result, Write as _};
 
 use app_core::ids::TeamId;
@@ -175,28 +176,35 @@ impl Table {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct Params(pub Vec<Param>);
 
-#[derive(Debug, Clone, PartialEq)]
+/// Values while the statement is made.
+#[derive(Default)]
+pub(crate) struct Values {
+    pub list: Vec<Param>,
+    known: HashMap<Param, usize>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct Param {
     /// Its type in ClickHouse.
     pub kind: &'static str,
     pub value: ParamValue,
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum ParamValue {
     Text(String),
     List(Vec<String>),
 }
 
-impl Params {
+impl Values {
     /// Equal values share a parameter.
     pub(crate) fn add(&mut self, kind: &'static str, value: ParamValue) -> Sql {
         let param = Param { kind, value };
-        let known = self.0.iter().position(|other| *other == param);
-        Sql::Param(known.unwrap_or_else(|| {
-            self.0.push(param);
-            self.0.len() - 1
-        }))
+        let index = *self.known.entry(param).or_insert_with_key(|param| {
+            self.list.push(param.clone());
+            self.list.len() - 1
+        });
+        Sql::Param(index)
     }
 }
 
@@ -256,27 +264,41 @@ impl Sql {
 
 // Writing
 
+/// Longer statements are refused. ClickHouse has a limit too, `max_query_size`.
+pub(crate) const MAX_SQL: usize = 4_000_000;
+
 pub(crate) struct Writer<'a> {
     out: String,
-    params: &'a Params,
+    params: &'a Values,
     /// Those that are in the text. Compiling can make some that are not needed.
     used: Vec<usize>,
+    /// The new number of each parameter that is used.
+    numbers: HashMap<usize, usize>,
 }
 
 impl<'a> Writer<'a> {
-    pub(crate) fn write(query: &Query, params: &'a Params) -> (String, Params) {
-        let out = String::new();
-        let used = vec![];
-        let mut writer = Self { out, params, used };
+    /// `None` if the text gets too long.
+    pub(crate) fn write(query: &Query, params: &'a Values) -> Option<(String, Params)> {
+        let mut writer = Self {
+            out: String::new(),
+            params,
+            used: vec![],
+            numbers: HashMap::new(),
+        };
         writer.query(query);
-        let used = writer.used.iter().map(|&index| params.0[index].clone());
+        if writer.out.len() > MAX_SQL {
+            return None;
+        }
+        let used = writer.used.iter().map(|&index| params.list[index].clone());
         let used = Params(used.collect());
-        (writer.out, used)
+        Some((writer.out, used))
     }
 
     fn put(&mut self, value: impl Display) {
-        // Writing to a string cannot fail.
-        let _ = write!(self.out, "{value}");
+        if self.out.len() <= MAX_SQL {
+            // Writing to a string cannot fail.
+            let _ = write!(self.out, "{value}");
+        }
     }
 
     fn list<T>(&mut self, items: &[T], separator: &str, mut item: impl FnMut(&mut Self, &T)) {
@@ -305,9 +327,8 @@ impl<'a> Writer<'a> {
                 self.put(format_args!("'{text}'"));
             }
             Sql::Param(index) => {
-                let kind = self.params.0[*index].kind;
-                let known = self.used.iter().position(|other| other == index);
-                let number = known.unwrap_or_else(|| {
+                let kind = self.params.list[*index].kind;
+                let number = *self.numbers.entry(*index).or_insert_with(|| {
                     self.used.push(*index);
                     self.used.len() - 1
                 });
