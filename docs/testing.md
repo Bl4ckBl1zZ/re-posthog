@@ -1,0 +1,83 @@
+# Testing the whole product
+
+These suites use the built binary from outside, like users do. Every suite starts Postgres, ClickHouse and the app in
+containers on a small disk of their own, and removes them at the end. Unit tests are in the crates (`cargo nextest run`).
+
+    wsl -d rewrite -e dev run <lane>:<port> . -- bash tools/test/run <suite> [options]
+
+The command builds what it needs and exits with 0 if all is well. It works in Git Bash and in PowerShell.
+
+| Suite | Checks | When | Time | Needs |
+|---|---|---|---|---|
+| `sdk` | posthog-js 1.467.5 and 1.150.0 (npm and script tag), posthog-node 6 and 4, posthog-python 8 and 3 | Before merging capture, ingestion, persons, flags or replay | SDK_TIME | 1 slot |
+| `load quick` | 45 s at 200 to 500 events a second | Before each merge | 1 min | 1 slot |
+| `crash --quick` | Each kind of disturbance once | Before each merge | 1.5 min | 1 slot |
+| `e2e --quick` | Browser tests without those marked `@slow` | Before each merge | 0.5 min and more | 1 slot |
+| `crash` | Disturbances in random order, ClickHouse away for up to 5 min | Every night, and after changes to the disk log or the writer | 25 min | 1 slot |
+| `load bursts`, `load idle`, `load overload` | Budgets of [architecture.md](architecture.md) | Before a release | 16, 12, 5 min | **Alone** |
+| `load month` | A day of 15 million events a month, in one hour | Before a release | 62 min | **Alone** |
+| `load soak` | 6 hours at 40 events a second, for leaks | Before a release | 6 h | **Alone** |
+| `faults` | That the suites find mistakes, see below | After changes to these tools | 15 min | 1 slot |
+
+"Alone" means that no other slot is in use: the stack gets 2 CPUs and 4 GB in total, but other jobs still slow down the
+disk and the caches of the processor. Use `dev run --mem 8`: the stack may use 4 GB, the generator and checker up to
+1 GB, and the disk 20 GB. A quick load run next to other jobs is good for correctness, not for its times.
+
+| Option | Meaning |
+|---|---|
+| `--quick` | The short version of `crash` and `e2e` |
+| `--seed N` | Repeats a run: same events, same order of disturbances. What the server is doing at the moment of a kill still differs. Every run prints its seed |
+| `--minutes N` | Another length for `load` and `crash` |
+| `--only NAME` | SDKs whose name contains this (`python`, `browser 1.150`), kinds of disturbance (`power-cut,kill-app`), titles of browser tests, or cases of `faults` |
+| `--standin` | Tests the stand-in server and not the product |
+| `--faults a,b=1` | The stand-in with faults, see `tests/standin/faults.rs` |
+
+Results are in `/home/dev/lanes/<lane>/results/<suite>/<time>`, which Windows shows as `\\wsl.localhost\rewrite\home\...`:
+`report.md`, the same as JSON, logs of the three services, and for `e2e` the traces and `screenshots.html`.
+A run that was killed leaves containers and a mounted disk. The next run removes them, and so does `tools/test/run clean`.
+Do that before `dev lane-clean`.
+
+## What each suite proves
+**Every acknowledged event is visible exactly once.** The generator gives each event a number and a uuid and writes down
+what was acknowledged. The checker compares this with the query API. An event without an acknowledgement may be there
+or not, but never twice. Some requests are sent again on purpose, as if the answer had been lost.
+
+**Answers follow the rules that SDKs depend on**: 200, or 503 with `Retry-After`, and nothing else, also when the disk is
+full. Every flag value is compared with the documented hash.
+
+**Crash** kills the app, ClickHouse and Postgres alone and together, kills the app while it recovers, stops or freezes
+ClickHouse, fills the disk and cuts the power. `kill -9` alone cannot find a missing fsync, because the kernel still writes its
+cache. The power cut stops the file system without writing anything that was not fsynced, for all three services. While
+only a database is gone, the app must go on accepting events.
+
+**SDK** compares three views: the calls of the application, what a recording proxy saw, and what queries show. The proxy
+also answers 503 for a moment. Each client has a project of its own, so anything unexpected is noticed too.
+
+**Memory growth**: the lowest memory of the app must not rise in each of the last three quarters by more than noise,
+12 MB in total. A quick run finds about 2 KB per event, the soak run about 50 bytes per event.
+
+## Browser tests
+Write them in `tests/e2e/specs`, and import `test` from `../fixtures.ts`, which explains itself. Each test gets its own user,
+organisation and project, is signed in, and has:
+- `data.capture([...])`: sends events and waits until queries show them. `data.shop()`: two weeks of a small shop.
+- `data.flags([...])`, `data.sql(...)`, `data.api.query(...)`
+- `shot("name")`: pictures at desktop and phone width for review, collected on one page
+
+## The stand-in
+`tests/standin` is a small server that keeps the promises above, with the real schemas. `faults` switches mistakes on and
+checks that the right suite finds each one: it loses one event in 10,000, stores one twice, acknowledges before storing or
+before fsync, answers 429, gives one user a wrong flag, leaks memory, or answers queries with nothing.
+
+## What the product must offer
+Until these exist, the suites fail on the product and pass with `--standin`.
+
+| What | Used by |
+|---|---|
+| Settings of [configuration.md](configuration.md); applies its schemas at start; `/_health` answers 200 only when they are applied. Starts and accepts events while a database is away | all |
+| `POST /api/projects/<id>/query/` with a personal API key and `{"query": {"kind": "HogQLQuery", "query": "..."}}`, answering `results` as rows. HogQL with `intDiv`, `toInt`, `uniqExact`, `countIf`, `toString`, `LIMIT 50000`, the tables `events` and `groups`, `properties.x`, `person.properties.x`, `person_id` | all |
+| `GET /api/projects/<id>/session_recordings/<session>/snapshots/`: the rrweb events, at any depth of the JSON; 404 if there are none | load, crash, sdk |
+| `/e/`, `/i/v0/e/`, `/batch/`, `/s/`, `/i/v1/analytics/events` | load, crash, sdk |
+| `/flags/`, `/decide/`, `/flags/definitions`, `/api/feature_flag/local_evaluation`, `/array/<token>/config`, `/static/*.js` | sdk |
+| Rows written with SQL into `teams`, `feature_flags`, `personal_api_keys` and `sessions` take effect within 3 s (`CACHE_SECONDS`). The session cookie is called `session` (`SESSION_COOKIE`) and `sessions.token_hash` is the sha256 of its value | all, e2e |
+
+Paths are in `tools/test/lib/api.ts` and `tests/load/loadcheck.rs`.

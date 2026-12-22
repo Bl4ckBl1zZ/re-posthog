@@ -2,6 +2,7 @@
 import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
+import type { Options } from "./stack.ts";
 
 const { values, positionals } = parseArgs({
   allowPositionals: true,
@@ -30,7 +31,7 @@ if (!existsSync(binary)) throw new Error(`${binary} is missing: start this with 
 
 const scripts = "tests/sdk/node_modules/posthog-js/dist";
 /** For Stack.start. */
-export const app = {
+export const app: Options = {
   binary,
   env: standin ? { FAULTS: faults } : {},
   assets: standin && existsSync(scripts) ? scripts : undefined,

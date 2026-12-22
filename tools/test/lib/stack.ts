@@ -218,12 +218,15 @@ export class Stack {
   }
 
   async fillDisk() {
-    // Several times, because what is running may free some space again.
-    for (let part = 0; part < 3; part++) {
-      const free = Number((await run("df", ["--output=avail", "-B1", mount])).split("\n")[1]);
-      if (free > 0) await quiet("sudo", ["fallocate", "-l", String(free), join(mount, `filler${part}`)]);
+    const free = async () => Number((await run("df", ["--output=avail", "-B1", mount])).split("\n")[1]);
+    // Several times, because what is running frees some space again.
+    for (let part = 0; part < 20; part++) {
+      const left = await free();
+      if (left < 1 << 20) return;
+      await quiet("sudo", ["fallocate", "-l", String(left), join(mount, `filler${part}`)]);
       await quiet("sudo", ["dd", "if=/dev/zero", `of=${join(mount, `rest${part}`)}`, "bs=4k"]);
     }
+    throw new Error(`the disk still has ${await free()} bytes, so it is not full`);
   }
 
   async freeDisk() {
