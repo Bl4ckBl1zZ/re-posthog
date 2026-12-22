@@ -16,7 +16,7 @@ Phase 1 is running. Started 2026-12-22. The limit of 8 agents was lifted by the 
 | P0.5b Schemas, contracts, fakes | merged (PR 3) | main:21500 | |
 | A1 On-disk log | running | a | crates/capture/src/disk_log |
 | C1 Accounts | PR 8, security review | c | crates/api/src/accounts |
-| C2 Jobs | built, in review | jobs:22000 | crates/jobs |
+| C2 Jobs | reviewed, fixing findings | jobs:22000 | crates/jobs |
 | E1 HogQL | running | e | crates/query except insights |
 | F1 Web shell | running | f | web except charts |
 | F2 Charts | PR 7, fixing review findings | charts:22100 | web/src/charts |
