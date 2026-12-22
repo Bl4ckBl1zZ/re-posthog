@@ -35,7 +35,7 @@ and login. Everything in it is made up on this machine.
 ## Migration source
 
     wsl -d rewrite -e bash tools/test/reference/migration-source create --events 20000 --recordings 60
-    wsl -d rewrite -e bash tools/test/reference/migration-source run -- <cmd>
+    wsl -d rewrite -e bash tools/test/reference/migration-source run -- python3 -I tests/reference/check_source.py
     wsl -d rewrite -e bash tools/test/reference/migration-source remove
 
 `create` leaves the filled databases on disk with PostHog stopped. The keys for
