@@ -188,3 +188,23 @@ async fn data_of_another_team_does_not_exist() {
     let items = s.get(&format!("/playlists/{playlist}/recordings")).await;
     assert_eq!(items["results"][0]["id"], "s");
 }
+
+#[tokio::test]
+async fn odd_ids_do_not_exist() {
+    let (s, playlist) = with_playlist().await;
+    for id in ["%00", "a%00b", "%27", "%C3%A9%5C", "..%2F"] {
+        for (method, path, body, _) in endpoints(id) {
+            let path = path.replace("/s", &format!("/{id}"));
+            if ["", "/playlists", "/bulk_delete"].contains(&path.as_str()) {
+                continue;
+            }
+            let answer = s.call(method.clone(), &path, body).await;
+            assert_eq!(answer.status, StatusCode::NOT_FOUND, "{method} {path}");
+        }
+        for method in [Method::PUT, Method::DELETE] {
+            let path = format!("/playlists/{playlist}/recordings/{id}");
+            let answer = s.call(method.clone(), &path, None).await;
+            assert_eq!(answer.status, StatusCode::NOT_FOUND, "{method} {path}");
+        }
+    }
+}

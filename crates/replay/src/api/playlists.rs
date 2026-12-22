@@ -14,7 +14,7 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use super::recordings::{Recording, check_exists, recordings_by_id};
-use super::{READ, READ_PLAYLIST, WRITE_PLAYLIST, record};
+use super::{READ, READ_PLAYLIST, WRITE_PLAYLIST, check_id, record};
 use crate::jobs::hold_expiry;
 
 /// Of entries in the activity log.
@@ -97,6 +97,7 @@ pub fn read_body<T>(body: Result<Json<T>, JsonRejection>) -> Result<Json<T>, Api
 }
 
 async fn find(context: &Context, team: TeamId, short_id: &str) -> Result<Playlist, ApiError> {
+    check_id(short_id)?;
     let playlist = sqlx::query_as(sqlx::AssertSqlSafe(format!("{SELECT} AND short_id = $2")));
     let playlist = playlist
         .bind(team)
@@ -203,6 +204,7 @@ pub async fn update(
 ) -> Result<Json<Playlist>, ApiError> {
     let access = context.auth.team(&headers, team, WRITE_PLAYLIST).await?;
     let team = access.team.id;
+    check_id(&short_id)?;
     let Json(input) = read_body(body)?;
     input.check()?;
     let fields = [
@@ -254,6 +256,7 @@ pub async fn delete(
 ) -> Result<StatusCode, ApiError> {
     let access = context.auth.team(&headers, team, WRITE_PLAYLIST).await?;
     let team = access.team.id;
+    check_id(&short_id)?;
     let mut transaction = context.postgres.begin().await?;
     let deleted = sqlx::query(
         "UPDATE recording_playlists SET deleted_at = now() \
@@ -315,6 +318,8 @@ pub async fn add(
 ) -> Result<StatusCode, ApiError> {
     let access = context.auth.team(&headers, team, WRITE_PLAYLIST).await?;
     let team = access.team.id;
+    check_id(&short_id)?;
+    check_id(&session_id)?;
     let mut transaction = context.postgres.begin().await?;
     hold_expiry(&mut transaction, team).await?;
     // Locked, so that two requests cannot both take the last place.
@@ -370,6 +375,8 @@ pub async fn remove(
 ) -> Result<StatusCode, ApiError> {
     let access = context.auth.team(&headers, team, WRITE_PLAYLIST).await?;
     let team = access.team.id;
+    check_id(&short_id)?;
+    check_id(&session_id)?;
     let mut transaction = context.postgres.begin().await?;
     let removed = sqlx::query(
         "DELETE FROM recording_playlist_items item USING recording_playlists playlist \

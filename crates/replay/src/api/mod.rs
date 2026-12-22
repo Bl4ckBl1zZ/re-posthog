@@ -61,12 +61,22 @@ async fn check_not_deleted(
     team: TeamId,
     session_id: &str,
 ) -> Result<(), ApiError> {
+    check_id(session_id)?;
     let ids = [session_id.to_owned()].into();
     let deleted = store::deleted(context, &Sessions::from([(team, ids)])).await?;
     if deleted.is_empty() {
         Ok(())
     } else {
         Err(ApiError::NotFound)
+    }
+}
+
+/// Nothing has NUL in its id, and Postgres would fail on it.
+fn check_id(id: &str) -> Result<(), ApiError> {
+    if id.contains('\0') {
+        Err(ApiError::NotFound)
+    } else {
+        Ok(())
     }
 }
 
