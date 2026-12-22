@@ -16,15 +16,15 @@ Phase 1 is running. Started 2026-12-22. The limit of 8 agents was lifted by the 
 | P0.5b Schemas, contracts, fakes | merged (PR 3) | main:21500 | |
 | A1 On-disk log | running | a | crates/capture/src/disk_log |
 | C1 Accounts | PR 8, security review | c | crates/api/src/accounts |
-| C2 Jobs | running | jobs:22000 | crates/jobs |
+| C2 Jobs | built, in review | jobs:22000 | crates/jobs |
 | E1 HogQL | running | e | crates/query except insights |
 | F1 Web shell | running | f | web except charts |
-| F2 Charts | PR 7, review | charts:22100 | web/src/charts |
-| G1 Migration base and check | running | g | crates/migrate except convert |
-| G2 Format converters | running | convert:22200 | crates/migrate/src/convert |
+| F2 Charts | PR 7, fixing review findings | charts:22100 | web/src/charts |
+| G1 Migration base and check | PR 11, review | g | crates/migrate except convert |
+| G2 Format converters | built, last change, then review | convert:22200 | crates/migrate/src/convert |
 | H1 Reference PostHog, differential tests | running | h | tests/reference, tests/differential, tools/test/reference |
 | H2 SDK, load, crash and browser tests | running | sdke2e:22300 | tests/{sdk,load,crash,e2e}, tools/test |
-| P1 Images, install, backup | running | pack:22400 | deploy, Dockerfile, docs/install.md, docs/operations.md |
+| P1 Images, install, backup | PR 12, review | pack:22400 | deploy, Dockerfile, docs/install.md, docs/operations.md |
 | A2 Capture endpoints | running | cap:22500 | crates/capture except disk_log |
 | A3 Ingestion, writer, GeoIP, mirror | running | ingest:22600 | crates/ingest |
 | B1 Persons, groups, merges | running | b | crates/persons |
@@ -60,12 +60,20 @@ trend 22 ms, with `FINAL` 263 ms.
 ## Follow-ups to build
 - Start-up wiring: `Accounts` as auth and teams, connect info for client addresses,
   no logging of paths with invite or reset tokens, `jobs()` and `run()` of all modules
+- Start-up, as install, update and backup need it: `analytics health` (can accept
+  events; independent of the databases), `GET /_ready` (log open, both databases
+  reachable and migrated), accepting events before the databases are up, `analytics
+  log reset --to-copy <dir>`, end within 40 s of SIGTERM, tracing of `migrate` on stderr
+- After a restore the log has a new id, but `person_batches` holds a token with the old
+  one, so one unfinished batch could be applied twice. The reset must rewrite the token.
+- `TRUSTED_PROXIES` is only a count: add an optional list of proxy addresses
+- CI: chart gallery tests, migration container tests, image and install tests
+- arm64 tests run on GitHub's own arm64 runners (real hardware)
 - Job that deletes ClickHouse data and files of a deleted environment (B or A)
 - Function in core to write activity log entries, for all modules
 - Accounts: change e-mail address, deactivate and delete users, admin reset of a
   lost second factor, passkeys, social sign-in
 - Funnel charts compared with a previous period
-- arm64 tests of all crates, on real arm64
 
 ## Rules learned from reviews
 - Person uuids are reused when a distinct id returns, so every deletion is
