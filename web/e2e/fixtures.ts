@@ -122,6 +122,11 @@ export const test = base.extend<Fixtures, WorkerFixtures>({
         problems.push(message.text())
       }
     })
+    page.on('requestfailed', (request) => {
+      const reason = request.failure()?.errorText
+      // Leaving a page aborts what it was still loading.
+      if (reason !== 'net::ERR_ABORTED') problems.push(`${reason ?? 'failed'}: ${request.url()}`)
+    })
     await use(page)
     if (!allowErrors) expect(problems, 'errors in the browser console').toEqual([])
   },
@@ -130,6 +135,12 @@ export const test = base.extend<Fixtures, WorkerFixtures>({
       await page.evaluate(() => document.fonts.ready)
       await settle(page)
       await page.screenshot({ path: `e2e/screenshots/${name}-${project.name}.png`, animations: 'disabled' })
+      // Text that is still fading in has too little contrast. Spinners never end.
+      await page.waitForFunction(() =>
+        document.getAnimations().every(
+          ({ playState, effect }) => playState !== 'running' || effect?.getTiming().iterations === Infinity,
+        ),
+      )
       const { violations } = await new AxeBuilder({ page }).analyze()
       const found = violations.flatMap(({ id, help, nodes }) =>
         nodes
