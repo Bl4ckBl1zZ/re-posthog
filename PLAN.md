@@ -17,18 +17,18 @@ Phase 1 is running. Started 2026-12-22. The limit of 8 agents was lifted by the 
 | A1 On-disk log | PR 21 (950a25d), review | a | crates/capture/src/disk_log |
 | C1 Accounts | PR 8, green, security re-check running | c | crates/api/src/accounts |
 | C2 Jobs | PR 23, green, re-check running | jobs:22000 | crates/jobs |
-| E1 HogQL | done (3ff7282), review; then property columns | e | crates/query except insights |
+| E1 HogQL | fixing review findings (2 critical); then ClickHouse migration 0003 (own columns) | e | crates/query except insights |
 | F1 Web shell | PR 17, review | f | web except charts |
 | F2 Charts | merged (PR 7) | charts:22100 | web/src/charts |
 | G1 Migration base and check | PR 11, fixed (9068e90), re-check running | g | crates/migrate except convert |
-| G2 Format converters | PR 14, fixed (fed2cde), re-check running | convert:22200 | crates/migrate/src/convert |
+| G2 Format converters | PR 14, last fixes after re-check, then merge | convert:22200 | crates/migrate/src/convert |
 | H1 Reference PostHog, differential tests | running | h | tests/reference, tests/differential, tools/test/reference |
 | H2 SDK, load, crash and browser tests | running | sdke2e:22300 | tests/{sdk,load,crash,e2e}, tools/test |
-| P1 Images, install, backup | PR 12, fixing review findings | pack:22400 | deploy, Dockerfile, docs/install.md, docs/operations.md |
+| P1 Images, install, backup | PR 12, fixed (1892bcb), re-check running | pack:22400 | deploy, Dockerfile, docs/install.md, docs/operations.md |
 | A2 Capture endpoints | PR 18, review running | cap:22500 | crates/capture except disk_log |
 | A3 Ingestion, writer, GeoIP, mirror | PR 24, review running; then `prepare` and `ingested_event` | ingest:22600 | crates/ingest |
 | B1 Persons, groups, merges | PR 16, review running | b | crates/persons |
-| D1 Flags and remote config | PR 15, fixing review findings | d | crates/flags |
+| D1 Flags and remote config | PR 15, fixed (c7e8648), re-check running | d | crates/flags |
 | R1 Recording storage and API | fixing review findings (2 critical); may use migration 0008 | replay:22700 | crates/replay |
 | G3 Copy of app data | after G1, G2 | | crates/migrate/src/copy |
 | Start-up wiring in `main` | orchestrator, once A, B, C, E are merged | | |
@@ -76,7 +76,7 @@ trend 22 ms, with `FINAL` 263 ms.
 - Wiring: the shared Postgres pool needs a time limit for sqlx's ping on release, as the
   jobs worker has. Without it, connections that go silent use up the pool for good.
 - Local checks only regenerate files (`rewrite/tmp/regen.sh`); CI runs the full suite.
-- O2 merged (PR 22): up to 3 overflow VMs, 40 hours together. Real check with several VMs open.
+- O2 merged (PR 22): up to 3 overflow VMs, 40 hours together; checked with 3 real VMs.
 - Rule: bytes of a deleted recording are wiped from shared files within 7 days.
 - The ClickHouse client sets `wait_end_of_query=1`, so ClickHouse writes every result to
   its own disk. Give the read client a `buffer_size` (lane E, after its review).
@@ -85,6 +85,12 @@ trend 22 ms, with `FINAL` 263 ms.
   size on disk from the log. Default GeoIP file: DB-IP City Lite (CC BY 4.0, needs a link).
 - The mirror gives up half of its backlog when the log is 80 % full: the old instance then
   misses events. Must be shown clearly, and blocks a rollback without a gap.
+- Limits of the ClickHouse read profile: 2 threads, 1 GiB and 300 s per query, spilling at
+  402,653,184 bytes, 0 refused. The engine must stay below them.
+- Repeat all backup and restore tests with the real server once `main` is wired. Idea for
+  later: the app copies its own log (`analytics backup-log`) instead of being paused.
+- Cohorts lane: for insights a `cohort` condition with `not_in` counts as negated
+  (posthog/models/property/parse.py), see crates/migrate/src/convert/README.md.
 - CI: run the browser tests through `web/e2e/run.sh`.
 - `analytics log reset` must be wired in `main` (`DiskLog::open`, `reset_to_copy`).
 - `from_legacy_groups` counts for `/flags` only; `/flags/definitions` sends the conditions.
