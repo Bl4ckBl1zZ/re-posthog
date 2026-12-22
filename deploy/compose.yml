@@ -226,9 +226,10 @@ configs:
       <clickhouse>
         <profiles>
           <default>
-            <!-- Correctness: a batch sent again with its token is dropped, and an
-                 answer means stored. Do not remove. -->
+            <!-- Correctness: a batch sent again with its token is dropped. This is
+                 the default today. Do not remove. -->
             <insert_deduplicate>1</insert_deduplicate>
+            <!-- The app already sends batches, so ClickHouse need not collect them. -->
             <async_insert>0</async_insert>
             <max_threads>2</max_threads>
             <max_insert_threads>1</max_insert_threads>

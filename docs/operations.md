@@ -99,7 +99,7 @@ Settings that must stay, because events could get lost or doubled without them:
 | Setting | Why |
 |---|---|
 | `non_replicated_deduplication_window` (tables) | Drops a batch that is sent again after a crash. Off by default |
-| `insert_deduplicate = 1`, `async_insert = 0` (profile) | ASYNCNOTE |
+| `insert_deduplicate = 1` (profile) | Turns that on. Also the default, written down so that it stays |
 | `fsync_after_insert`, `fsync_part_directory`, `min_compressed_bytes_to_fsync_after_merge` (tables) | The app deletes events from its log once ClickHouse has them. Without fsync, a power cut in between loses them |
 
 The rest of the configuration is only about size.

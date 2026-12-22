@@ -72,8 +72,7 @@ query "${write[@]}" insert_deduplication_token=a "$insert"
 query "${write[@]}" insert_deduplication_token=a "$insert"
 [[ $(query "${read[@]}" '' 'SELECT count() FROM events') == 3 ]] || fail 'the same token was stored twice'
 query "${write[@]}" insert_deduplication_token=b "$insert"
-# Rows in the body, as the app sends them, take another path when inserts are
-# asynchronous, which is ClickHouse's default.
+# Rows in the body, as the app sends them.
 for id in 1 2; do
   query "${write[@]}" insert_deduplication_token=c \
     "INSERT INTO events (team_id, uuid, event) FORMAT JSONEachRow {\"team_id\":1,\"uuid\":\"00000000-0000-0000-0000-00000000000$id\",\"event\":\"y\"}"
