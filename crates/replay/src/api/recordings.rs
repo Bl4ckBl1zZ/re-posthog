@@ -1,0 +1,667 @@
+use std::collections::{BTreeSet, HashMap};
+
+use app_core::context::Context;
+use app_core::error::{ApiError, ErrorBody};
+use app_core::ids::TeamId;
+use axum::Json;
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
+use serde::{Deserialize, Serialize};
+use utoipa::{IntoParams, ToSchema};
+use uuid::Uuid;
+
+use super::{READ, WRITE, check_not_deleted, query_failed};
+use crate::jobs::Delete;
+use crate::store::{self, IDS_PER_QUERY, Sessions};
+
+const MAX_PAGE: u32 = 100;
+const MAX_DELETE: usize = 1000;
+/// A person with more ids than this cannot be filtered on.
+const MAX_DISTINCT_IDS: usize = 1000;
+/// Recordings whose last event is newer than this may get more.
+const ONGOING: TimeDelta = TimeDelta::minutes(5);
+
+/// Figures of one recording.
+#[derive(Debug, Clone, Serialize, ToSchema)]
+pub struct Recording {
+    /// The session id.
+    pub id: String,
+    /// The last one, after the user was identified.
+    pub distinct_id: String,
+    /// Uuid of the person that the distinct id belongs to now.
+    pub person_id: Option<Uuid>,
+    pub start_time: DateTime<Utc>,
+    pub end_time: DateTime<Utc>,
+    /// Seconds.
+    pub recording_duration: f64,
+    pub active_seconds: f64,
+    pub inactive_seconds: f64,
+    pub start_url: Option<String>,
+    pub click_count: u64,
+    pub keypress_count: u64,
+    pub mouse_activity_count: u64,
+    pub console_log_count: u64,
+    pub console_warn_count: u64,
+    pub console_error_count: u64,
+    pub event_count: u64,
+    /// Number of blocks.
+    pub block_count: u64,
+    /// Compressed size in bytes.
+    pub size: u64,
+    /// `web` or `mobile`.
+    pub snapshot_source: String,
+    /// More may come.
+    pub ongoing: bool,
+    /// When it is deleted, unless it is in a playlist.
+    pub expires_at: DateTime<Utc>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct RecordingList {
+    pub results: Vec<Recording>,
+    /// Pass it as `after` for the next page.
+    pub next: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, Default, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Order {
+    #[default]
+    StartTime,
+    Duration,
+    ActiveSeconds,
+    ClickCount,
+    KeypressCount,
+    MouseActivityCount,
+    ConsoleErrorCount,
+}
+
+impl Order {
+    /// A whole number, so that a cursor is exact.
+    fn column(self) -> &'static str {
+        match self {
+            Self::StartTime => "start_ms",
+            Self::Duration => "end_ms - start_ms",
+            Self::ActiveSeconds => "active_ms",
+            Self::ClickCount => "clicks",
+            Self::KeypressCount => "keypresses",
+            Self::MouseActivityCount => "mouse",
+            Self::ConsoleErrorCount => "errors",
+        }
+    }
+
+    fn value(self, row: &Row) -> i64 {
+        match self {
+            Self::StartTime => row.start_ms,
+            Self::Duration => row.end_ms - row.start_ms,
+            Self::ActiveSeconds => row.active_ms as i64,
+            Self::ClickCount => row.clicks as i64,
+            Self::KeypressCount => row.keypresses as i64,
+            Self::MouseActivityCount => row.mouse as i64,
+            Self::ConsoleErrorCount => row.errors as i64,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Direction {
+    Asc,
+    #[default]
+    Desc,
+}
+
+#[derive(Debug, Default, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+#[serde(default, deny_unknown_fields)]
+pub struct Filters {
+    /// Recordings that start at this time or later: ISO 8601, a day, or relative such
+    /// as `-7d`, `-24h`. 3 days ago if missing, `all` for no limit.
+    date_from: Option<String>,
+    /// Recordings that start before this time.
+    date_to: Option<String>,
+    /// Seconds.
+    duration_min: Option<f64>,
+    duration_max: Option<f64>,
+    active_seconds_min: Option<f64>,
+    active_seconds_max: Option<f64>,
+    /// All recordings of a person, also from before it was identified.
+    person_id: Option<Uuid>,
+    distinct_id: Option<String>,
+    /// Part of a page address, with upper and lower case.
+    url: Option<String>,
+    /// At least this many console errors.
+    console_errors_min: Option<u64>,
+    /// Text in a console message, in any case.
+    console_text: Option<String>,
+    /// JSON list of event names. The session has all of them.
+    events: Option<String>,
+    /// JSON list of recordings to choose from. Then there is no default for
+    /// `date_from`.
+    session_ids: Option<String>,
+    order: Order,
+    direction: Direction,
+    /// 1 to 100, 50 if missing.
+    limit: Option<u32>,
+    /// `next` of the page before.
+    after: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Row {
+    session_id: String,
+    distinct_id: String,
+    start_ms: i64,
+    end_ms: i64,
+    active_ms: u64,
+    url: String,
+    clicks: u64,
+    keypresses: u64,
+    mouse: u64,
+    logs: u64,
+    warnings: u64,
+    errors: u64,
+    events: u64,
+    blocks: u64,
+    size: u64,
+    source: String,
+    expires: i64,
+}
+
+/// `FINAL` leaves one of several blocks with the same id.
+const SELECT: &str = "SELECT session_id, \
+    argMax(b.distinct_id, (b.last_timestamp, b.block_id)) AS distinct_id, \
+    toUnixTimestamp64Milli(min(b.first_timestamp)) AS start_ms, \
+    toUnixTimestamp64Milli(max(b.last_timestamp)) AS end_ms, \
+    sum(b.active_milliseconds) AS active_ms, \
+    argMinIf(b.first_url, (b.first_timestamp, b.block_id), b.first_url != '') AS url, \
+    sum(b.click_count) AS clicks, sum(b.keypress_count) AS keypresses, \
+    sum(b.mouse_activity_count) AS mouse, sum(b.console_log_count) AS logs, \
+    sum(b.console_warn_count) AS warnings, sum(b.console_error_count) AS errors, \
+    sum(b.event_count) AS events, count() AS blocks, sum(b.length) AS size, \
+    any(b.snapshot_source) AS source, toInt64(toUnixTimestamp(max(b.expires_at))) AS expires \
+    FROM replay_blocks AS b FINAL WHERE b.team_id = {team:Int64}";
+
+fn milliseconds(value: i64) -> DateTime<Utc> {
+    DateTime::from_timestamp_millis(value).unwrap_or_default()
+}
+
+/// Reads a time from a filter. `end` makes a day mean its end.
+fn read_time(name: &str, text: &str, now: DateTime<Utc>, end: bool) -> Result<i64, ApiError> {
+    let invalid = || ApiError::invalid(name, "Use a time such as 2026-01-31T12:00:00Z or -7d.");
+    if let Some(relative) = text.strip_prefix('-') {
+        let split = relative.len().checked_sub(1).filter(|at| relative.is_char_boundary(*at));
+        let (number, unit) = relative.split_at(split.ok_or_else(invalid)?);
+        let number: i64 = number.parse().ok().filter(|n| *n >= 0).ok_or_else(invalid)?;
+        let time = match unit {
+            "h" => TimeDelta::try_hours(number),
+            "d" => TimeDelta::try_days(number),
+            "w" => TimeDelta::try_weeks(number),
+            _ => None,
+        };
+        let time = time.and_then(|time| now.checked_sub_signed(time));
+        return Ok(time.ok_or_else(invalid)?.timestamp_millis());
+    }
+    if let Ok(day) = NaiveDate::parse_from_str(text, "%Y-%m-%d") {
+        let day = day.checked_add_signed(TimeDelta::days(i64::from(end)));
+        let time = day.and_then(|day| day.and_hms_opt(0, 0, 0)).ok_or_else(invalid)?;
+        return Ok(time.and_utc().timestamp_millis());
+    }
+    let time = DateTime::parse_from_rfc3339(text).map_err(|_| invalid())?;
+    Ok(time.timestamp_millis())
+}
+
+/// Seconds to milliseconds.
+fn read_seconds(name: &str, seconds: f64) -> Result<i64, ApiError> {
+    if (0.0..1e12).contains(&seconds) {
+        return Ok((seconds * 1000.0).round() as i64);
+    }
+    Err(ApiError::invalid(name, "This is not a number of seconds."))
+}
+
+fn read_list(name: &str, json: &str, max: usize) -> Result<Vec<String>, ApiError> {
+    let list: Vec<String> = serde_json::from_str(json)
+        .map_err(|_| ApiError::invalid(name, "This is not a JSON list of texts."))?;
+    if list.len() > max {
+        return Err(ApiError::invalid(name, format!("At most {max} values.")));
+    }
+    Ok(list)
+}
+
+/// Conditions and their parameters. Text from users only gets into the parameters.
+#[derive(Default)]
+struct Sql {
+    rows: String,
+    recordings: Vec<String>,
+    values: Vec<(String, String)>,
+    lists: Vec<(String, Vec<String>)>,
+}
+
+impl Sql {
+    fn value(&mut self, name: &str, value: impl ToString) {
+        self.values.push((name.into(), value.to_string()));
+    }
+
+    fn list(&mut self, name: &str, values: Vec<String>) {
+        self.lists.push((name.into(), values));
+    }
+
+    async fn run(self, context: &Context, team: TeamId, end: &str) -> Result<Vec<Row>, ApiError> {
+        let mut sql = format!("{SELECT}{} GROUP BY session_id", self.rows);
+        if !self.recordings.is_empty() {
+            sql.push_str(" HAVING ");
+            sql.push_str(&self.recordings.join(" AND "));
+        }
+        sql.push_str(end);
+        let mut query = context.clickhouse_read.statement(sql).param("team", team);
+        for (name, value) in self.values {
+            query = query.param(&name, value);
+        }
+        for (name, values) in self.lists {
+            query = query.param_array(&name, values);
+        }
+        let query = query
+            .setting("max_memory_usage", 1_u64 << 30)
+            .setting("max_bytes_before_external_group_by", 512_u64 << 20)
+            .setting("output_format_json_quote_64bit_integers", 0)
+            .timeout(std::time::Duration::from_secs(30));
+        query.rows().await.map_err(query_failed)
+    }
+}
+
+async fn finish(
+    context: &Context,
+    team: TeamId,
+    rows: Vec<Row>,
+) -> Result<Vec<Recording>, ApiError> {
+    if rows.is_empty() {
+        return Ok(vec![]);
+    }
+    let ids: BTreeSet<String> = rows.iter().map(|row| row.session_id.clone()).collect();
+    let deleted = store::deleted(context, &Sessions::from([(team, ids)])).await?;
+    let deleted = deleted.get(&team);
+    let distinct_ids: Vec<&str> = rows.iter().map(|row| row.distinct_id.as_str()).collect();
+    let persons: Vec<(String, Uuid)> = sqlx::query_as(
+        "SELECT known.distinct_id, person.uuid FROM person_distinct_ids known \
+         JOIN persons person ON person.team_id = known.team_id AND person.id = known.person_id \
+         WHERE known.team_id = $1 AND known.distinct_id = ANY($2)",
+    )
+    .bind(team)
+    // Text with NUL is not in Postgres, and would be an error.
+    .bind(distinct_ids.into_iter().filter(|id| !id.contains('\0')).collect::<Vec<_>>())
+    .fetch_all(&context.postgres)
+    .await?;
+    let persons: HashMap<String, Uuid> = persons.into_iter().collect();
+    let now = Utc::now();
+    let rows = rows.into_iter();
+    let rows = rows.filter(|row| deleted.is_none_or(|ids| !ids.contains(&row.session_id)));
+    let recordings = rows.map(|row| {
+        let duration = (row.end_ms - row.start_ms) as f64 / 1000.0;
+        // Uploads can overlap.
+        let active = (row.active_ms as f64 / 1000.0).min(duration);
+        let end_time = milliseconds(row.end_ms);
+        Recording {
+            person_id: persons.get(&row.distinct_id).copied(),
+            id: row.session_id,
+            distinct_id: row.distinct_id,
+            start_time: milliseconds(row.start_ms),
+            end_time,
+            recording_duration: duration,
+            active_seconds: active,
+            inactive_seconds: duration - active,
+            start_url: Some(row.url).filter(|url| !url.is_empty()),
+            click_count: row.clicks,
+            keypress_count: row.keypresses,
+            mouse_activity_count: row.mouse,
+            console_log_count: row.logs,
+            console_warn_count: row.warnings,
+            console_error_count: row.errors,
+            event_count: row.events,
+            block_count: row.blocks,
+            size: row.size,
+            snapshot_source: row.source,
+            ongoing: now - end_time < ONGOING,
+            expires_at: DateTime::from_timestamp(row.expires, 0).unwrap_or_default(),
+        }
+    });
+    Ok(recordings.collect())
+}
+
+/// Those that exist, from the newest to the oldest.
+pub async fn recordings_by_id(
+    context: &Context,
+    team: TeamId,
+    ids: &[String],
+) -> Result<Vec<Recording>, ApiError> {
+    let mut found = vec![];
+    for ids in ids.chunks(IDS_PER_QUERY) {
+        let mut sql = Sql::default();
+        sql.rows.push_str(" AND b.session_id IN {ids:Array(String)}");
+        sql.list("ids", ids.to_vec());
+        let rows = sql.run(context, team, "").await?;
+        found.extend(finish(context, team, rows).await?);
+    }
+    found.sort_by(|a, b| (b.start_time, &b.id).cmp(&(a.start_time, &a.id)));
+    Ok(found)
+}
+
+async fn read_filters(
+    context: &Context,
+    team: TeamId,
+    filters: &Filters,
+) -> Result<Sql, ApiError> {
+    let now = Utc::now();
+    let mut sql = Sql::default();
+    let default = if filters.session_ids.is_some() { "all" } else { "-3d" };
+    let from = match filters.date_from.as_deref().unwrap_or(default) {
+        "all" => None,
+        text => Some(read_time("date_from", text, now, false)?),
+    };
+    let to = filters.date_to.as_deref();
+    let to = to.map(|text| read_time("date_to", text, now, true)).transpose()?;
+    // ClickHouse reads these as `DateTime64`, which ends in 2299.
+    let limit = |time: i64| time.clamp(0, 10_000_000_000_000);
+    // A recording that starts in this time has a block in it. All of its blocks are
+    // read then, since the first one decides.
+    let mut near = String::new();
+    // Events and logs of a recording are up to a day away from its start.
+    let mut around = String::new();
+    if let Some(from) = from {
+        sql.value("from", limit(from));
+        near.push_str(" AND first_timestamp >= fromUnixTimestamp64Milli({from:Int64}, 'UTC')");
+        around.push_str(
+            " AND timestamp >= fromUnixTimestamp64Milli({from:Int64}, 'UTC') - INTERVAL 1 DAY",
+        );
+        sql.recordings.push("start_ms >= {from:Int64}".into());
+    }
+    if let Some(to) = to {
+        sql.value("to", limit(to));
+        near.push_str(" AND first_timestamp < fromUnixTimestamp64Milli({to:Int64}, 'UTC')");
+        around.push_str(
+            " AND timestamp < fromUnixTimestamp64Milli({to:Int64}, 'UTC') + INTERVAL 2 DAY",
+        );
+        sql.recordings.push("start_ms < {to:Int64}".into());
+    }
+    if !near.is_empty() {
+        sql.rows.push_str(&format!(
+            " AND b.session_id IN (SELECT session_id FROM replay_blocks \
+             WHERE team_id = {{team:Int64}}{near})"
+        ));
+    }
+    if let Some(ids) = &filters.session_ids {
+        sql.rows.push_str(" AND b.session_id IN {ids:Array(String)}");
+        sql.list("ids", read_list("session_ids", ids, IDS_PER_QUERY)?);
+    }
+    let numbers = [
+        ("duration_min", "end_ms - start_ms >=", filters.duration_min),
+        ("duration_max", "end_ms - start_ms <=", filters.duration_max),
+        ("active_seconds_min", "active_ms >=", filters.active_seconds_min),
+        ("active_seconds_max", "active_ms <=", filters.active_seconds_max),
+    ];
+    for (name, condition, seconds) in numbers {
+        if let Some(seconds) = seconds {
+            sql.value(name, read_seconds(name, seconds)?);
+            sql.recordings.push(format!("{condition} {{{name}:Int64}}"));
+        }
+    }
+    if let Some(count) = filters.console_errors_min {
+        sql.value("errors_min", count);
+        sql.recordings.push("errors >= {errors_min:UInt64}".into());
+    }
+    if let Some(id) = &filters.distinct_id {
+        sql.value("distinct_id", id);
+        sql.recordings.push("countIf(b.distinct_id = {distinct_id:String}) > 0".into());
+    }
+    if let Some(url) = &filters.url {
+        sql.value("url_part", url);
+        sql.recordings.push("countIf(position(b.first_url, {url_part:String}) > 0) > 0".into());
+    }
+    if let Some(person) = filters.person_id {
+        let ids: Vec<String> = sqlx::query_scalar(
+            "SELECT known.distinct_id FROM person_distinct_ids known \
+             JOIN persons person ON person.team_id = known.team_id AND person.id = known.person_id \
+             WHERE person.team_id = $1 AND person.uuid = $2 LIMIT $3",
+        )
+        .bind(team)
+        .bind(person)
+        .bind(MAX_DISTINCT_IDS as i64 + 1)
+        .fetch_all(&context.postgres)
+        .await?;
+        if ids.len() > MAX_DISTINCT_IDS {
+            let detail = "This person has too many distinct ids to filter on.";
+            return Err(ApiError::invalid("person_id", detail));
+        }
+        sql.list("person", ids);
+        sql.recordings.push("countIf(b.distinct_id IN {person:Array(String)}) > 0".into());
+    }
+    if let Some(text) = &filters.console_text {
+        sql.value("console_text", text);
+        sql.rows.push_str(&format!(
+            " AND b.session_id IN (SELECT session_id FROM replay_console_logs \
+             WHERE team_id = {{team:Int64}}{around} \
+             AND positionCaseInsensitiveUTF8(message, {{console_text:String}}) > 0)"
+        ));
+    }
+    if let Some(events) = &filters.events {
+        for (index, event) in read_list("events", events, 10)?.into_iter().enumerate() {
+            sql.value(&format!("event_{index}"), event);
+            sql.rows.push_str(&format!(
+                " AND b.session_id IN (SELECT session_id FROM events \
+                 WHERE team_id = {{team:Int64}} AND event = {{event_{index}:String}} \
+                 AND session_id != ''{around})"
+            ));
+        }
+    }
+    Ok(sql)
+}
+
+/// Lists recordings.
+///
+/// Pages stay in order while new recordings arrive. A page can have fewer results than
+/// `limit` although there are more: only `next` tells.
+#[utoipa::path(get, path = "/api/projects/{team_id}/session_recordings",
+    operation_id = "listRecordings", tag = "session_recordings",
+    params(("team_id" = TeamId, Path), Filters),
+    responses((status = 200, body = RecordingList), (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
+        (status = 404, body = ErrorBody)))]
+pub async fn list(
+    State(context): State<Context>,
+    Path(team): Path<TeamId>,
+    headers: HeaderMap,
+    filters: Result<Query<Filters>, axum::extract::rejection::QueryRejection>,
+) -> Result<Json<RecordingList>, ApiError> {
+    let team = context.auth.team(&headers, team, READ).await?.team.id;
+    let Query(filters) = filters.map_err(|error| ApiError::Invalid {
+        code: "invalid_input",
+        detail: error.body_text(),
+        attr: None,
+    })?;
+    let limit = filters.limit.unwrap_or(50);
+    if !(1..=MAX_PAGE).contains(&limit) {
+        return Err(ApiError::invalid("limit", format!("Use 1 to {MAX_PAGE}.")));
+    }
+    let mut sql = read_filters(&context, team, &filters).await?;
+    let column = filters.order.column();
+    let (compare, direction) = match filters.direction {
+        Direction::Asc => (">", "ASC"),
+        Direction::Desc => ("<", "DESC"),
+    };
+    if let Some(after) = &filters.after {
+        let parts = after.split_once(':').and_then(|(value, id)| Some((value.parse::<i64>().ok()?, id)));
+        let invalid = || ApiError::invalid("after", "Use `next` of the page before.");
+        let (value, id) = parts.ok_or_else(invalid)?;
+        sql.value("after", value);
+        sql.value("after_id", id);
+        sql.recordings.push(format!(
+            "(toInt64({column}), session_id) {compare} ({{after:Int64}}, {{after_id:String}})"
+        ));
+    }
+    let end = format!(" ORDER BY toInt64({column}) {direction}, session_id {direction} LIMIT {}", limit + 1);
+    let mut rows = sql.run(&context, team, &end).await?;
+    let has_more = rows.len() > limit as usize;
+    rows.truncate(limit as usize);
+    let last = rows.last().filter(|_| has_more);
+    let next = last.map(|row| format!("{}:{}", filters.order.value(row), row.session_id));
+    let results = finish(&context, team, rows).await?;
+    Ok(Json(RecordingList { results, next }))
+}
+
+/// One recording with its figures.
+#[utoipa::path(get, path = "/api/projects/{team_id}/session_recordings/{session_id}",
+    operation_id = "getRecording", tag = "session_recordings",
+    params(("team_id" = TeamId, Path), ("session_id" = String, Path)),
+    responses((status = 200, body = Recording), (status = 401, body = ErrorBody),
+        (status = 403, body = ErrorBody), (status = 404, body = ErrorBody)))]
+pub async fn get(
+    State(context): State<Context>,
+    Path((team, session_id)): Path<(TeamId, String)>,
+    headers: HeaderMap,
+) -> Result<Json<Recording>, ApiError> {
+    let team = context.auth.team(&headers, team, READ).await?.team.id;
+    let mut found = recordings_by_id(&context, team, &[session_id]).await?;
+    found.pop().map(Json).ok_or(ApiError::NotFound)
+}
+
+/// Deletes recordings for good: later uploads and copies do not bring them back, also
+/// for ids that have no data yet. They disappear at once. Their rows follow within
+/// seconds, and each file once all recordings in it are gone.
+pub async fn delete_recordings(
+    context: &Context,
+    team: TeamId,
+    session_ids: Vec<String>,
+) -> Result<(), ApiError> {
+    for ids in session_ids.chunks(IDS_PER_QUERY) {
+        let mut transaction = context.postgres.begin().await?;
+        // The time is that of the last request, so that the hourly job looks again.
+        sqlx::query(
+            "INSERT INTO recording_deletions (team_id, session_id) \
+             SELECT DISTINCT $1, id FROM unnest($2::text[]) id \
+             ON CONFLICT (team_id, session_id) DO UPDATE SET requested_at = now()",
+        )
+        .bind(team)
+        .bind(ids)
+        .execute(&mut *transaction)
+        .await?;
+        sqlx::query(
+            "DELETE FROM recording_playlist_items item USING recording_playlists playlist \
+             WHERE playlist.id = item.playlist_id AND playlist.team_id = $1 \
+             AND item.session_id = ANY($2)",
+        )
+        .bind(team)
+        .bind(ids)
+        .execute(&mut *transaction)
+        .await?;
+        let job = Delete::job(team, ids.to_vec());
+        context.jobs.enqueue_in(&mut transaction, job).await?;
+        transaction.commit().await?;
+    }
+    Ok(())
+}
+
+/// Deletes a recording for good.
+#[utoipa::path(delete, path = "/api/projects/{team_id}/session_recordings/{session_id}",
+    operation_id = "deleteRecording", tag = "session_recordings",
+    params(("team_id" = TeamId, Path), ("session_id" = String, Path)),
+    responses((status = 204), (status = 401, body = ErrorBody),
+        (status = 403, body = ErrorBody), (status = 404, body = ErrorBody)))]
+pub async fn delete(
+    State(context): State<Context>,
+    Path((team, session_id)): Path<(TeamId, String)>,
+    headers: HeaderMap,
+) -> Result<StatusCode, ApiError> {
+    let team = context.auth.team(&headers, team, WRITE).await?.team.id;
+    check_exists(&context, team, &session_id).await?;
+    delete_recordings(&context, team, vec![session_id]).await?;
+    Ok(StatusCode::NO_CONTENT)
+}
+
+/// Whether a player could open it.
+pub async fn check_exists(context: &Context, team: TeamId, id: &str) -> Result<(), ApiError> {
+    check_not_deleted(context, team, id).await?;
+    let found = existing(context, team, &[id.to_owned()]).await?;
+    if found.is_empty() { Err(ApiError::NotFound) } else { Ok(()) }
+}
+
+async fn existing(
+    context: &Context,
+    team: TeamId,
+    ids: &[String],
+) -> Result<Vec<String>, ApiError> {
+    #[derive(Deserialize)]
+    struct Id {
+        session_id: String,
+    }
+    let mut found = vec![];
+    for ids in ids.chunks(IDS_PER_QUERY) {
+        let query = context.clickhouse_read.statement(
+            "SELECT DISTINCT session_id FROM replay_blocks \
+             WHERE team_id = {team:Int64} AND session_id IN {ids:Array(String)}",
+        );
+        let rows = query.param("team", team).param_array("ids", ids).rows().await;
+        let rows: Vec<Id> = rows.map_err(query_failed)?;
+        found.extend(rows.into_iter().map(|row| row.session_id));
+    }
+    Ok(found)
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct BulkDelete {
+    /// 1 to 1000.
+    session_recording_ids: Vec<String>,
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct BulkDeleted {
+    /// Ids that do not exist are left out.
+    deleted_count: usize,
+}
+
+/// Deletes several recordings for good.
+#[utoipa::path(post, path = "/api/projects/{team_id}/session_recordings/bulk_delete",
+    operation_id = "deleteRecordings", tag = "session_recordings",
+    params(("team_id" = TeamId, Path)), request_body = BulkDelete,
+    responses((status = 200, body = BulkDeleted), (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
+        (status = 404, body = ErrorBody)))]
+pub async fn bulk_delete(
+    State(context): State<Context>,
+    Path(team): Path<TeamId>,
+    headers: HeaderMap,
+    body: Result<Json<BulkDelete>, axum::extract::rejection::JsonRejection>,
+) -> Result<Json<BulkDeleted>, ApiError> {
+    let team = context.auth.team(&headers, team, WRITE).await?.team.id;
+    let Json(body) = super::playlists::read_body(body)?;
+    let ids: BTreeSet<String> = body.session_recording_ids.into_iter().collect();
+    if ids.is_empty() || ids.len() > MAX_DELETE {
+        let detail = format!("Give 1 to {MAX_DELETE} ids.");
+        return Err(ApiError::invalid("session_recording_ids", detail));
+    }
+    let ids: Vec<String> = ids.into_iter().collect();
+    let found = existing(&context, team, &ids).await?;
+    let deleted_count = found.len();
+    delete_recordings(&context, team, found).await?;
+    Ok(Json(BulkDeleted { deleted_count }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn times_in_filters() {
+        let now = milliseconds(1_800_000_000_000);
+        let read = |text, end| read_time("x", text, now, end).ok();
+        assert_eq!(read("-1h", false), Some(1_800_000_000_000 - 3_600_000));
+        assert_eq!(read("-2w", false), read("-14d", true));
+        assert_eq!(read("1970-01-02", false), Some(86_400_000));
+        assert_eq!(read("1970-01-02", true), Some(2 * 86_400_000));
+        assert_eq!(read("1970-01-01T01:00:00+01:00", true), Some(0));
+        for text in ["", "-", "-d", "-1", "-é", "--1d", "-99999999999999d", "1970-01-32", "x", "5"] {
+            assert_eq!(read(text, false), None, "{text}");
+        }
+        assert!(read_seconds("x", f64::NAN).is_err() && read_seconds("x", -1.0).is_err());
+        assert_eq!(read_seconds("x", 1.5).unwrap(), 1500);
+    }
+}
