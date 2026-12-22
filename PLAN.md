@@ -16,7 +16,7 @@ Phase 1 is running. Started 2026-12-22. The limit of 8 agents was lifted by the 
 | P0.5b Schemas, contracts, fakes | merged (PR 3) | main:21500 | |
 | A1 On-disk log | PR 21 (950a25d), review | a | crates/capture/src/disk_log |
 | C1 Accounts | PR 8, green, security re-check running | c | crates/api/src/accounts |
-| C2 Jobs | PR 23, green, re-check running | jobs:22000 | crates/jobs |
+| C2 Jobs | PR 23, last fixes after re-check, then merge | jobs:22000 | crates/jobs |
 | E1 HogQL | fixing review findings (2 critical); then ClickHouse migration 0003 (own columns) | e | crates/query except insights |
 | F1 Web shell | PR 17, review | f | web except charts |
 | F2 Charts | merged (PR 7) | charts:22100 | web/src/charts |
@@ -74,6 +74,7 @@ trend 22 ms, with `FINAL` 263 ms.
   keys and second factor at the first password reset.
 - Allocator: jemalloc in the binary (after nine attacks 149 MiB stay, glibc 523 MiB). Server
   start-up: half-close and a header read timeout.
+- Wiring: a panic hook that logs only the location, since panic texts can hold customer data.
 - Wiring: the shared Postgres pool needs a time limit for sqlx's ping on release, as the
   jobs worker has. Without it, connections that go silent use up the pool for good.
 - Local checks only regenerate files (`rewrite/tmp/regen.sh`); CI runs the full suite.
