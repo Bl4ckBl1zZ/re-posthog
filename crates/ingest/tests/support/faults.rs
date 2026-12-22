@@ -24,6 +24,8 @@ pub enum Fault {
         month: u32,
     },
     Slow(Duration),
+    /// Nothing goes wrong.
+    None,
 }
 
 #[derive(Clone)]
@@ -101,7 +103,7 @@ async fn forward(State(proxy): State<Proxy>, request: Request) -> Response {
             let query: Vec<_> = url.query_pairs().map(query).collect();
             url.query_pairs_mut().clear().extend_pairs(query);
         }
-        Some(Fault::NoAnswer) | None => {}
+        Some(Fault::NoAnswer | Fault::None) | None => {}
     }
     let mut request = proxy.http.post(url).body(body);
     for name in ["X-ClickHouse-User", "X-ClickHouse-Key"] {

@@ -14,7 +14,9 @@ use serde_json::Value;
 
 type Version = (SystemTime, u64);
 
-/// Reads the file into memory, and again when it has changed.
+/// Reads the file into memory, and again when it has changed. While it checks a new file,
+/// both are in memory: for a few seconds once per update, that is about 60 MB more for
+/// the city database. Without the old one, events would have no place meanwhile.
 #[derive(Clone)]
 pub struct MaxMind(Arc<Inner>);
 

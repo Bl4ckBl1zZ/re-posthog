@@ -1,9 +1,11 @@
 //! Log consumers, deduplication, the ClickHouse writer and mirroring.
 
+mod batch;
 mod consumer;
 mod cookieless;
 mod definitions;
 mod elements;
+mod files;
 mod geoip;
 mod json;
 mod metrics;
@@ -16,6 +18,7 @@ mod rules;
 mod warnings;
 mod window;
 
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -38,7 +41,7 @@ pub fn routes() -> OpenApiRouter<Context> {
 
 /// Handlers for the background jobs of this module.
 pub fn jobs() -> Vec<Arc<dyn JobHandler>> {
-    vec![Arc::new(ForgetCookieless)]
+    vec![Arc::new(ForgetCookieless), Arc::new(ForgetUnreadable)]
 }
 
 /// Makes the ids of cookieless visitors anonymous when their day is over.
@@ -65,6 +68,56 @@ impl JobHandler for ForgetCookieless {
     }
 }
 
+/// Deletes records that could not be read after a while, because they can hold
+/// personal data.
+struct ForgetUnreadable;
+
+const KEEP_UNREADABLE: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+
+fn unreadable(context: &Context) -> PathBuf {
+    context.config.data_dir.join("ingest/unreadable")
+}
+
+#[async_trait]
+impl JobHandler for ForgetUnreadable {
+    fn kind(&self) -> &'static str {
+        "ingest.forget_unreadable"
+    }
+
+    fn every(&self) -> Option<Duration> {
+        Some(Duration::from_secs(60 * 60))
+    }
+
+    async fn run(
+        &self,
+        context: &Context,
+        _payload: Value,
+        _stop: CancellationToken,
+    ) -> Result<(), JobError> {
+        let directory = unreadable(context);
+        let work = move || delete_old(&directory, KEEP_UNREADABLE);
+        let result = tokio::task::spawn_blocking(work).await;
+        let result = result.unwrap_or_else(|error| Err(std::io::Error::other(error)));
+        result.map_err(|error| JobError::Retry(error.to_string()))
+    }
+}
+
+fn delete_old(directory: &Path, age: Duration) -> std::io::Result<()> {
+    let entries = match std::fs::read_dir(directory) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        other => other?,
+    };
+    for entry in entries {
+        let entry = entry?;
+        let written = entry.metadata()?.modified()?;
+        // An error means that it is from the future.
+        if written.elapsed().is_ok_and(|elapsed| elapsed > age) {
+            std::fs::remove_file(entry.path())?;
+        }
+    }
+    Ok(())
+}
+
 /// Background work, until `stop`.
 pub async fn run(context: Context, stop: CancellationToken) -> anyhow::Result<()> {
     let ingest = async {
@@ -78,4 +131,25 @@ pub async fn run(context: Context, stop: CancellationToken) -> anyhow::Result<()
     stop.run_until_cancelled(async { tokio::join!(ingest, mirror) })
         .await;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_old_files_are_deleted() {
+        let directory = tempfile::tempdir().unwrap();
+        for (name, days) in [("old", 31), ("new", 29)] {
+            let path = directory.path().join(name);
+            std::fs::write(&path, name).unwrap();
+            let time = std::time::SystemTime::now() - Duration::from_secs(days * 86_400);
+            let file = std::fs::File::options().write(true).open(&path).unwrap();
+            file.set_modified(time).unwrap();
+        }
+        delete_old(directory.path(), KEEP_UNREADABLE).unwrap();
+        assert!(!directory.path().join("old").exists());
+        assert!(directory.path().join("new").exists());
+        delete_old(&directory.path().join("none"), KEEP_UNREADABLE).unwrap();
+    }
 }

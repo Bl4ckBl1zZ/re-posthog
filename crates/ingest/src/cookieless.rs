@@ -11,6 +11,7 @@ use std::hash::Hasher;
 use app_core::error::ApiError;
 use app_core::event::CapturedEvent;
 use app_core::ids::TeamId;
+use app_core::log::Offset;
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD_NO_PAD;
 use chrono::{DateTime, Duration, NaiveDate, Utc};
@@ -43,7 +44,7 @@ pub struct Ids {
 /// A row of `cookieless_visitors`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Visitor {
-    team: TeamId,
+    pub team: TeamId,
     day: NaiveDate,
     hash: Hash,
     identifies: i32,
@@ -53,7 +54,7 @@ pub struct Visitor {
 /// What the ids of an event are made from.
 #[derive(Debug, Clone)]
 pub struct Visit {
-    index: usize,
+    offset: Offset,
     team: TeamId,
     day: NaiveDate,
     /// Everything except the count of `$identify`.
@@ -66,7 +67,7 @@ pub struct Visit {
 
 impl Visit {
     pub fn read(
-        index: usize,
+        offset: Offset,
         team: TeamId,
         event: &CapturedEvent,
         properties: &Object<'_>,
@@ -105,7 +106,7 @@ impl Visit {
             return Err(Skip::CookielessOutOfRange);
         }
         Ok(Self {
-            index,
+            offset,
             team,
             day,
             before: format!("{team}-{ip}-{}-{agent}-", root_domain(&host)),
@@ -138,7 +139,7 @@ type Key = (TeamId, NaiveDate, Hash);
 pub async fn assign(
     postgres: &PgPool,
     visits: &[Visit],
-) -> Result<(BTreeMap<usize, Ids>, Vec<Visitor>), ApiError> {
+) -> Result<(BTreeMap<Offset, Ids>, Vec<Visitor>), ApiError> {
     if visits.is_empty() {
         return Ok(Default::default());
     }
@@ -182,7 +183,7 @@ pub async fn assign(
         visitor.session = Some((session, seen));
         let encode = |hash: Hash| STANDARD_NO_PAD.encode(hash);
         ids.insert(
-            visit.index,
+            visit.offset,
             Ids {
                 distinct_id: format!("cookieless_{}", encode(key.2)),
                 device_id: format!("cookielessd_{}", encode(base.2)),

@@ -18,9 +18,10 @@ use rand::seq::SliceRandom;
 use serde_json::{Value, json};
 use support::disk::{DiskLog, DiskPersons, NamedLog, OpenLog};
 use support::faults::{Fault, Faults};
+use support::persons::FlakyPersons;
 use support::{
-    Stored, World, append, drain, drain_until_crash, drain_until_early_crash, event, fast, stored,
-    warnings, with_clickhouse, world,
+    Stored, World, append, drain, drain_until_crash, drain_until_early_crash, event, fast,
+    is_drained, stored, warnings, with_clickhouse, world,
 };
 
 /// Something of everything whose result could depend on doing it twice.
@@ -358,9 +359,15 @@ async fn only_the_commit_is_missing() {
     world.context.log = Arc::new(log.clone());
     append(&log, &mixed(&world)).await;
     log.holds_commits.store(true, SeqCst);
-    for _ in 0..3 {
-        let run = tokio::time::timeout(Duration::from_secs(1), drain(&world.context, fast()));
-        assert!(run.await.is_err());
+    for run in 1..4 {
+        tokio::select! {
+            () = drain(&world.context, fast()) => panic!("it is committed"),
+            () = async {
+                while log.held.load(SeqCst) < run {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            } => {}
+        }
         assert_eq!(stored(&world.context, &world.other).await.len(), 1);
     }
     log.holds_commits.store(false, SeqCst);
@@ -405,6 +412,254 @@ async fn an_old_plan_is_not_used_again() {
     }
     println!("{prepared} crashes with a prepared batch");
     assert!(prepared > 0);
+}
+
+/// Records can become unreadable between a crash and the repeat. What was decided about
+/// the others must still be about them.
+#[tokio::test]
+async fn records_lost_in_between_move_no_decision() {
+    for lost in [vec![1, 2], vec![0], vec![1, 2, 3, 6]] {
+        let mut world = world(|_| {}).await;
+        let log = NamedLog::default();
+        world.context.log = Arc::new(log.clone());
+        let mut events: Vec<_> = (0..12)
+            .map(|n| event(&world.team, "e", "d", n, &json!({"n": n})))
+            .collect();
+        // Not stored: sent again.
+        events[5] = events[4].clone();
+        events[9] = events[8].clone();
+        append(&log, &events).await;
+        let slow = [Fault::Slow(Duration::from_secs(60))];
+        let faults = Faults::start(&world.context.config.clickhouse.url, slow).await;
+        let context = with_clickhouse(&world.context, &faults.url);
+        tokio::select! {
+            () = drain(&context, fast()) => panic!("it is not held up"),
+            () = async {
+                while faults.left() > 0 {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            } => {}
+        }
+        for offset in &lost {
+            log.log.lose(Stream::Events, *offset);
+        }
+        drain(&world.context, fast()).await;
+        let rows = stored(&world.context, &world.team).await;
+        let found: Vec<_> = rows
+            .iter()
+            .map(|row| row.properties()["n"].clone())
+            .collect();
+        let expected: Vec<_> = (0..12)
+            .filter(|n| ![5, 9].contains(n) && !lost.contains(n))
+            .map(Value::from)
+            .collect();
+        assert_eq!(found, expected, "without {lost:?}");
+    }
+}
+
+/// PostHog looks the person up and leaves it alone.
+#[tokio::test]
+async fn exceptions_only_read_the_person() {
+    let world = world(|_| {}).await;
+    let context = &world.context;
+    let team = &world.team;
+    let shown = json!({"$browser": "Firefox", "$set": {"a": 2}, "$set_once": {"b": 2},
+        "$groups": {"company": "acme"}});
+    append(
+        &*context.log,
+        &[
+            event(team, "$exception", "nobody", 0, &shown),
+            event(team, "e", "known", 1, &json!({"$set": {"a": 1}})),
+            event(team, "$exception", "known", 2, &shown),
+        ],
+    )
+    .await;
+    drain(context, fast()).await;
+    let rows = stored(context, team).await;
+    assert!(
+        context
+            .persons
+            .person(team.id, "nobody")
+            .await
+            .unwrap()
+            .is_none()
+    );
+    let person = context.persons.person(team.id, "known").await.unwrap();
+    assert_eq!(person.unwrap().properties["a"], 1);
+    let of = |row: &Stored| serde_json::from_str::<Value>(&row.person_properties).unwrap();
+    assert_eq!(of(&rows[0]), json!({}));
+    assert_eq!(of(&rows[2])["a"], 1);
+    assert_eq!(of(&rows[2]).get("$browser"), None);
+    assert_eq!(rows[1].person_id, rows[2].person_id);
+    let properties = rows[2].properties();
+    assert_eq!(properties["$browser"], "Firefox");
+    assert!(properties.get("$set").is_none() && properties.get("$set_once").is_none());
+    let types = context.persons.group_types(team.project_id).await.unwrap();
+    assert!(types.is_empty(), "{types:?}");
+    assert!(rows.iter().all(|row| row.person_mode == "full"));
+}
+
+/// The version before can read nothing that this one writes. It must not throw it away.
+#[tokio::test]
+async fn records_of_a_newer_version_wait() {
+    let world = world(|_| {}).await;
+    let log = &world.context.log;
+    append(&**log, &[event(&world.team, "before", "d", 0, &json!({}))]).await;
+    log.append(Stream::Events, vec!["\x09new".into()])
+        .await
+        .unwrap();
+    append(&**log, &[event(&world.team, "after", "d", 1, &json!({}))]).await;
+    tokio::select! {
+        () = drain(&world.context, fast()) => panic!("it goes on"),
+        reason = support::stopped(&**log, "ingest") => assert!(reason.contains("newer version")),
+    }
+    let position = log.position(Stream::Events, app_core::log::Consumer::Ingest);
+    assert_eq!(position.await.unwrap().committed, 1);
+    let rows = stored(&world.context, &world.team).await;
+    assert_eq!(rows.len(), 1);
+}
+
+#[tokio::test]
+async fn a_type_without_an_index_is_asked_once_per_batch() {
+    let mut world = world(|_| {}).await;
+    let persons = FlakyPersons::new(world.context.persons.clone());
+    persons.no_room.store(true, SeqCst);
+    world.context.persons = persons.clone();
+    let send = async |from: u32| {
+        let events: Vec<_> = (from..from + 20)
+            .map(|n| {
+                event(
+                    &world.team,
+                    "e",
+                    "d",
+                    n,
+                    &json!({"$groups": {"sixth": "a"}}),
+                )
+            })
+            .collect();
+        append(&*world.context.log, &events).await;
+    };
+    send(0).await;
+    let mut consumer = app_ingest::Consumer::open(world.context.clone(), fast()).await;
+    consumer.step().await;
+    assert_eq!(persons.calls("group_index"), 1);
+    // There can be room later.
+    persons.no_room.store(false, SeqCst);
+    send(100).await;
+    consumer.step().await;
+    let rows = stored(&world.context, &world.team).await;
+    let groups: Vec<_> = rows.iter().map(|row| row.group_0.as_str()).collect();
+    assert_eq!(groups[..20], [""; 20]);
+    assert_eq!(groups[20..], ["a"; 20]);
+}
+
+/// A team that wants no persons gets none, also for ids that are known.
+#[tokio::test]
+async fn nobody_is_upgraded_against_the_setting() {
+    for (opt_out, expected) in [(false, "force_upgrade"), (true, "propertyless")] {
+        let mut world = world(|team| team.person_processing_opt_out = opt_out).await;
+        let persons = FlakyPersons::new(world.context.persons.clone());
+        persons.upgrades.store(true, SeqCst);
+        world.context.persons = persons;
+        let without = json!({"$process_person_profile": false});
+        append(
+            &*world.context.log,
+            &[event(&world.team, "e", "d", 0, &without)],
+        )
+        .await;
+        drain(&world.context, fast()).await;
+        let rows = stored(&world.context, &world.team).await;
+        assert_eq!(rows[0].person_mode, expected);
+    }
+}
+
+#[tokio::test]
+async fn a_batch_of_unreadable_records_is_reported_today() {
+    let world = world(|_| {}).await;
+    let old = async || {
+        sqlx::query_scalar::<_, i64>(
+            "SELECT coalesce(sum(count), 0)::bigint FROM ingestion_warnings \
+             WHERE type = 'unreadable_record' AND day < now() - interval '2 days'",
+        )
+        .fetch_one(&world.context.postgres)
+        .await
+        .unwrap()
+    };
+    let before = old().await;
+    let log = &world.context.log;
+    log.append(Stream::Events, vec!["\x01{\"secret".into()])
+        .await
+        .unwrap();
+    drain(&world.context, fast()).await;
+    assert_eq!(old().await, before);
+    let directory = world.directory.path().join("ingest/unreadable");
+    let file = std::fs::read_dir(directory)
+        .unwrap()
+        .next()
+        .unwrap()
+        .unwrap();
+    let mode = std::os::unix::fs::PermissionsExt::mode(&file.metadata().unwrap().permissions());
+    assert_eq!(mode & 0o777, 0o600, "it can hold personal data");
+}
+
+#[tokio::test]
+async fn cookieless_sessions_end_after_half_an_hour() {
+    let world = world(|team| team.cookieless_enabled = true).await;
+    let visit = json!({"$cookieless_mode": true, "$raw_user_agent": "a", "$host": "h.example"});
+    let events: Vec<_> = [0, 29, 58, 89]
+        .map(|minute| event(&world.team, "e", "$posthog_cookieless", minute * 60, &visit))
+        .into();
+    append(&*world.context.log, &events).await;
+    drain(&world.context, fast()).await;
+    let rows = stored(&world.context, &world.team).await;
+    let sessions: Vec<_> = rows.iter().map(|row| &row.session_id).collect();
+    assert_eq!(sessions[0], sessions[1]);
+    assert_eq!(sessions[1], sessions[2]);
+    assert_ne!(sessions[2], sessions[3]);
+    assert!(
+        rows.iter()
+            .all(|row| row.distinct_id == rows[0].distinct_id)
+    );
+}
+
+/// The process dies just after each of the inserts of a batch, before it knows that it
+/// worked. Then the limit is another one, as if the rows had changed their size.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_insert_that_was_sent_never_changes() {
+    let cases = (0..7).flat_map(|passed| [200_000, 1_000_000].map(|limit| (passed, limit)));
+    let one = async |(passed, limit): (usize, usize)| {
+        let world = world(|_| {}).await;
+        let large = json!({"$set": {"large": "x".repeat(50_000)}});
+        let mut events = vec![event(&world.team, "e", "user", 0, &large)];
+        events.extend((1..60).map(|n| event(&world.team, "e", "user", n, &json!({}))));
+        append(&*world.context.log, &events).await;
+        let mut faults = vec![Fault::None; passed];
+        faults.extend([Fault::NoAnswer, Fault::Slow(Duration::from_secs(60))]);
+        let proxy = Faults::start(&world.context.config.clickhouse.url, faults).await;
+        let options = Options {
+            insert_bytes: 500_000,
+            ..fast()
+        };
+        let context = with_clickhouse(&world.context, &proxy.url);
+        tokio::select! {
+            () = drain(&context, options.clone()) => panic!("only {passed} inserts"),
+            () = async {
+                while proxy.left() > 0 {
+                    tokio::time::sleep(Duration::from_millis(10)).await;
+                }
+            } => {}
+        }
+        let options = Options {
+            insert_bytes: limit,
+            ..options
+        };
+        drain(&world.context, options).await;
+        let rows = stored(&world.context, &world.team).await.len();
+        assert_eq!(rows, 60, "after {passed} inserts, then {limit}");
+    };
+    futures::stream::iter(cases)
+        .for_each_concurrent(4, one)
+        .await;
 }
 
 /// Settings can change while a batch waits to be done again.
@@ -521,8 +776,11 @@ async fn child() {
     let (log, id) = DiskLog::open(&directory.join("log"));
     context.log = Arc::new(OpenLog(log, id));
     context.persons = Arc::new(DiskPersons::open(&directory.join("persons")).await);
-    drain(&context, small()).await;
-    println!("done");
+    let mut consumer = app_ingest::Consumer::open(context.clone(), small()).await;
+    std::fs::write(directory.join("started"), "").unwrap();
+    while !is_drained(&*context.log).await {
+        consumer.step().await;
+    }
 }
 
 fn small() -> Options {
@@ -578,20 +836,33 @@ async fn kill_9_at_any_time_changes_nothing() {
                 .spawn()
                 .unwrap()
         };
-        let mut kills = 0;
+        let started = directory.join("started");
+        let (mut kills, mut in_a_batch) = (0, 0);
         loop {
+            let _ = std::fs::remove_file(&started);
             let mut child = start();
-            // The last one may finish, so that the test ends.
-            let time = if kills < 40 {
-                rand::random_range(40..400)
-            } else {
-                60_000
+            let wait = async |until: &dyn Fn() -> bool, child: &mut std::process::Child| {
+                let mut status = child.try_wait().unwrap();
+                while status.is_none() && !until() {
+                    tokio::time::sleep(Duration::from_millis(1)).await;
+                    status = child.try_wait().unwrap();
+                }
+                status
             };
-            let end = tokio::time::Instant::now() + Duration::from_millis(time);
-            let mut status = child.try_wait().unwrap();
-            while status.is_none() && tokio::time::Instant::now() < end {
-                tokio::time::sleep(Duration::from_millis(5)).await;
-                status = child.try_wait().unwrap();
+            // A few die while they start, the others while they work. The last one may
+            // finish, so that the test ends.
+            let mut status = None;
+            if kills % 8 != 7 {
+                status = wait(&|| started.exists(), &mut child).await;
+            }
+            let time = if kills < 40 {
+                Duration::from_micros(rand::random_range(0..120_000))
+            } else {
+                Duration::from_secs(60)
+            };
+            let end = tokio::time::Instant::now() + time;
+            if status.is_none() {
+                status = wait(&|| tokio::time::Instant::now() >= end, &mut child).await;
             }
             if let Some(status) = status {
                 assert!(status.success());
@@ -602,9 +873,14 @@ async fn kill_9_at_any_time_changes_nothing() {
             child.wait().unwrap();
             assert!(kills < 40, "it does not finish");
             kills += 1;
+            let (log, _) = DiskLog::open(&directory.join("log"));
+            let position = OpenLog(log, String::new());
+            let ingest = app_core::log::Consumer::Ingest;
+            let position = position.position(Stream::Events, ingest).await;
+            in_a_batch += usize::from(position.is_ok_and(|p| p.prepared.is_some()));
         }
-        println!("killed {kills} times");
-        assert!(kills > 3);
+        println!("killed {kills} times, {in_a_batch} of them in a batch");
+        assert!(in_a_batch >= 3);
         let rows = stored(&world.context, &world.team).await;
         let unique: HashSet<_> = rows.iter().map(|row| row.uuid).collect();
         assert_eq!(
@@ -780,7 +1056,7 @@ async fn strange_text_does_no_harm() {
     world
         .context
         .log
-        .append(Stream::Events, vec!["\x09new".into()])
+        .append(Stream::Events, vec!["\x01{new".into()])
         .await
         .unwrap();
     drain(&world.context, fast()).await;
@@ -801,7 +1077,7 @@ async fn strange_text_does_no_harm() {
         .map(|f| f.unwrap().path())
         .collect();
     assert_eq!(files.len(), 1);
-    assert_eq!(std::fs::read(&files[0]).unwrap(), b"\x09new");
+    assert_eq!(std::fs::read(&files[0]).unwrap(), b"\x01{new");
 }
 
 #[tokio::test]

@@ -194,6 +194,8 @@ pub struct NamedLog {
     id: std::sync::Arc<str>,
     /// Commits never end while it is set.
     pub holds_commits: std::sync::Arc<std::sync::atomic::AtomicBool>,
+    /// How many of those there were.
+    pub held: std::sync::Arc<std::sync::atomic::AtomicUsize>,
 }
 
 impl Default for NamedLog {
@@ -202,6 +204,7 @@ impl Default for NamedLog {
             log: MemoryLog::default(),
             id: uuid::Uuid::new_v4().to_string().into(),
             holds_commits: std::sync::Arc::default(),
+            held: std::sync::Arc::default(),
         }
     }
 }
@@ -223,7 +226,21 @@ impl DurableLog for NamedLog {
         until: Option<Offset>,
         max_bytes: usize,
     ) -> Result<Batch, LogError> {
-        self.log.read(s, from, until, max_bytes).await
+        let mut batch = self.log.read(s, from, until, max_bytes).await?;
+        // The log on disk reports neighbours that are lost as one entry.
+        batch.entries.dedup_by(|next, before| match (before, next) {
+            (
+                Entry::Lost {
+                    offsets: before, ..
+                },
+                Entry::Lost { offsets: next, .. },
+            ) => {
+                before.end = next.end;
+                true
+            }
+            _ => false,
+        });
+        Ok(batch)
     }
 
     async fn wait_for(&self, s: Stream, offset: Offset) -> Result<(), LogError> {
@@ -256,6 +273,7 @@ impl DurableLog for NamedLog {
 
     async fn commit(&self, s: Stream, c: Consumer, next: Offset) -> Result<(), LogError> {
         if self.holds_commits.load(std::sync::atomic::Ordering::SeqCst) {
+            self.held.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
             std::future::pending::<()>().await;
         }
         self.log.commit(s, c, next).await
@@ -266,6 +284,8 @@ impl DurableLog for NamedLog {
 /// It panics if a batch is applied again with other changes, which would mean that
 /// the batch was not rebuilt as it was.
 pub struct DiskPersons {
+    /// A batch can come again with fewer changes, for events that are known to be stored.
+    pub allows_fewer: std::sync::atomic::AtomicBool,
     memory: MemoryPersons,
     state: Mutex<State>,
 }
@@ -280,9 +300,16 @@ impl DiskPersons {
         let memory = MemoryPersons::default();
         let mut applied = HashMap::new();
         let text = std::fs::read_to_string(path).unwrap_or_default();
-        // A last line that was cut off never took effect.
+        // A last line that was cut off never took effect. Only the rest is cut, since
+        // this process can be killed here as well.
         let whole = text.rfind('\n').map_or("", |end| &text[..=end]);
-        std::fs::write(path, whole).unwrap();
+        let file = OpenOptions::new()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(path)
+            .unwrap();
+        file.set_len(whole.len() as u64).unwrap();
         for line in whole.lines() {
             let line: Value = serde_json::from_str(line).unwrap();
             if let Some(kind) = line["group_type"].as_str() {
@@ -307,6 +334,7 @@ impl DiskPersons {
         }
         let file = OpenOptions::new().append(true).open(path).unwrap();
         Self {
+            allows_fewer: false.into(),
             memory,
             state: Mutex::new(State { file, applied }),
         }
@@ -371,7 +399,12 @@ impl PersonStore for DiskPersons {
             let mut state = self.state.lock().unwrap();
             let key = (team.0, batch.to_owned());
             if let Some(before) = state.applied.get(&key) {
-                assert_eq!(*before, changes, "the batch was not rebuilt as it was");
+                let is_fewer = self.allows_fewer.load(std::sync::atomic::Ordering::SeqCst)
+                    && changes.iter().all(|change| before.contains(change));
+                assert!(
+                    is_fewer || *before == changes,
+                    "the batch was not rebuilt as it was"
+                );
             } else {
                 let list: Vec<_> = changes.iter().map(write).collect();
                 let line = json!({"team": team, "batch": batch, "changes": list});

@@ -69,6 +69,12 @@ impl Window {
         true
     }
 
+    /// For an event that is not stored now, but comes again.
+    pub fn remove(&mut self, key: &Key) {
+        self.newer.remove(key);
+        self.older.remove(key);
+    }
+
     /// Fills it with the last events that are stored, up to 3 days back.
     pub async fn load(&mut self, clickhouse: &ClickHouse) -> Result<(), clickhouse::Error> {
         // The newest go in last. Copied rows have version 0.

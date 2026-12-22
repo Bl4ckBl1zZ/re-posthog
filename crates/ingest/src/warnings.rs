@@ -81,3 +81,29 @@ impl Warnings {
         Ok(())
     }
 }
+
+/// Adds a range of the log to the list of the day. It is all that is known later about
+/// records that are gone, so none replaces another.
+pub async fn add_range(
+    postgres: &PgPool,
+    kind: &str,
+    range: &Value,
+    count: u64,
+) -> Result<(), ApiError> {
+    sqlx::query(
+        "INSERT INTO ingestion_warnings AS w (team_id, day, type, count, sample, last_seen_at) \
+         VALUES (NULL, (now() AT TIME ZONE 'UTC')::date, $1, $2, \
+         jsonb_build_object('ranges', jsonb_build_array($3::jsonb)), now()) \
+         ON CONFLICT (team_id, day, type) DO UPDATE SET count = w.count + excluded.count, \
+         sample = jsonb_build_object('ranges', \
+         coalesce(w.sample->'ranges', '[]') || (excluded.sample->'ranges')), \
+         last_seen_at = excluded.last_seen_at \
+         WHERE NOT coalesce(w.sample->'ranges', '[]') @> (excluded.sample->'ranges')",
+    )
+    .bind(kind)
+    .bind(i64::try_from(count).unwrap_or(i64::MAX))
+    .bind(range)
+    .execute(postgres)
+    .await?;
+    Ok(())
+}

@@ -6,16 +6,19 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::Hasher;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use app_core::ids::{ProjectId, TeamId};
+use app_core::log::Offset;
+use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use siphasher::sip::SipHasher24;
 use tokio::sync::Mutex;
 
 use crate::cookieless::{Ids, Visitor};
+use crate::files;
+use crate::retry::json_cause;
 use crate::rules::{Rules, Skip};
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -25,28 +28,27 @@ pub struct PlannedTeam {
     pub rules: Rules,
 }
 
+/// Events have their offset as the key: a record that becomes unreadable before the
+/// batch is done again must not move what was decided about the others.
 #[derive(Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct Plan {
     /// By API token. `None`: no team has it.
     pub teams: BTreeMap<String, Option<PlannedTeam>>,
-    /// By index in the batch. All other events are stored.
-    pub skipped: BTreeMap<usize, Skip>,
-    /// By index in the batch: events whose project cannot be looked up. They are set
-    /// aside instead of stored.
-    #[serde(default)]
-    pub parked: BTreeSet<usize>,
-    /// By index in the batch.
-    pub cookieless: BTreeMap<usize, Ids>,
+    /// All other events are stored or parked.
+    pub skipped: BTreeMap<Offset, Skip>,
+    /// Events whose project keeps failing. They are set aside instead of stored.
+    pub parked: BTreeSet<Offset>,
+    pub cookieless: BTreeMap<Offset, Ids>,
     /// Their state after the batch.
     pub visitors: Vec<Visitor>,
-    /// Normally empty. If the rows are too large for one insert, the index of the first
-    /// row of each further insert, added before the insert that ends there.
-    #[serde(default)]
-    pub splits: Vec<usize>,
+    /// Normally empty. If the rows are too large for one insert, the first event of each
+    /// further insert, added before the insert that ends there.
+    pub splits: Vec<Offset>,
     /// The last insert may have been sent, so it must not be split any more. Kept only
     /// for batches that come near the limit.
-    #[serde(default)]
     pub is_closed: bool,
+    /// The date of what has no time of its own.
+    pub decided_at: DateTime<Utc>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -55,7 +57,7 @@ struct Stored<T> {
     plan: T,
 }
 
-/// One file, which each batch overwrites.
+/// One file, which each batch replaces.
 #[derive(Clone)]
 pub struct PlanFile {
     path: PathBuf,
@@ -72,24 +74,13 @@ impl PlanFile {
         }
     }
 
-    /// Returns once it is durable.
+    /// Returns once it is durable. Until then the one before is still there: parts of the
+    /// batch can be stored already, and then its decisions are needed.
     pub async fn save(&self, batch: &str, plan: &Plan) -> std::io::Result<()> {
         let batch = batch.to_owned();
         let json = serde_json::to_vec(&Stored { batch, plan })?;
-        self.blocking(move |path| {
-            let directory = path.parent().unwrap_or(Path::new("."));
-            let is_new = !path.exists();
-            std::fs::create_dir_all(directory)?;
-            let mut file = std::fs::File::create(path)?;
-            file.write_all(&checksum(&json))?;
-            file.write_all(&json)?;
-            file.sync_all()?;
-            if is_new && cfg!(unix) {
-                std::fs::File::open(directory)?.sync_all()?;
-            }
-            Ok(())
-        })
-        .await
+        self.blocking(move |path| files::write(path, &[&checksum(&json), &json]))
+            .await
     }
 
     /// Forgets the last plan, when its batch is finished and before the next is prepared.
@@ -105,8 +96,8 @@ impl PlanFile {
         .await
     }
 
-    /// The plan of this batch. `None` if there is none, or only a part of it: then
-    /// nothing of the batch has happened yet.
+    /// The plan of this batch. `None` if there is none: then nothing of the batch
+    /// has happened yet.
     pub async fn load(&self, batch: &str) -> std::io::Result<Option<Plan>> {
         let last = self.last().await?;
         Ok(last.and_then(|(of, plan)| (of == batch).then_some(plan)))
@@ -119,14 +110,23 @@ impl PlanFile {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             other => other?,
         };
-        let Some((sum, json)) = bytes.split_first_chunk::<8>() else {
-            return Ok(None);
-        };
-        if checksum(json) != *sum {
+        if bytes.is_empty() {
             return Ok(None);
         }
-        let stored: Stored<Plan> = serde_json::from_slice(json)?;
-        Ok(Some((stored.batch, stored.plan)))
+        // Both can only come from outside: a disk that loses data, or another version.
+        let whole = bytes.split_first_chunk::<8>();
+        let Some((_, json)) = whole.filter(|(sum, json)| checksum(json) == **sum) else {
+            tracing::error!("the plan of the last batch is damaged, so it is decided again");
+            return Ok(None);
+        };
+        match serde_json::from_slice::<Stored<Plan>>(json) {
+            Ok(stored) => Ok(Some((stored.batch, stored.plan))),
+            Err(error) => {
+                let cause = json_cause(&error);
+                tracing::error!(cause, "the plan of the last batch cannot be used");
+                Ok(None)
+            }
+        }
     }
 
     async fn blocking<T: Send + 'static>(
@@ -168,6 +168,18 @@ mod tests {
         assert_eq!(file.load("b").await.unwrap(), None);
         assert!(file.last().await.unwrap().is_some_and(|(of, _)| of == "a"));
         let whole = std::fs::read(&file.path).unwrap();
+        // The process can die in the middle of saving it again, when parts of the batch
+        // are stored already. So the old one must stay as it is until the new one is
+        // complete.
+        let mut old = std::fs::File::open(&file.path).unwrap();
+        file.save("a", &Plan::default()).await.unwrap();
+        let mut still = vec![];
+        std::io::Read::read_to_end(&mut old, &mut still).unwrap();
+        assert_eq!(still, whole, "written over in place");
+        // Cut off by a crash.
+        std::fs::write(file.path.with_extension("new"), "x").unwrap();
+        assert_eq!(file.load("a").await.unwrap(), Some(Plan::default()));
+        file.save("a", &Plan::default()).await.unwrap();
         for length in 0..whole.len() {
             std::fs::write(&file.path, &whole[..length]).unwrap();
             assert_eq!(file.load("a").await.unwrap(), None, "cut at {length}");

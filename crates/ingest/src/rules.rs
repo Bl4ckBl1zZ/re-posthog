@@ -31,6 +31,8 @@ pub enum Skip {
     NotAllowedWithoutPerson,
     InvalidGroupSet,
     DistinctIdTooLong,
+    GroupKeyTooLong,
+    GroupTypeTooLong,
     /// Heatmaps are not stored yet.
     Heatmap,
     ClientWarning,
@@ -53,6 +55,8 @@ impl Skip {
             Self::NotAllowedWithoutPerson => "invalid_event_when_process_person_profile_is_false",
             Self::InvalidGroupSet => "invalid_group_set",
             Self::DistinctIdTooLong => "skipping_event_invalid_distinct_id",
+            Self::GroupKeyTooLong => "group_key_too_long",
+            Self::GroupTypeTooLong => "group_type_too_long",
             Self::Heatmap => "heatmap_not_stored",
             Self::ClientWarning => "client_ingestion_warning",
             Self::CookielessDisabled => "cookieless_team_disabled",
@@ -165,8 +169,19 @@ pub fn is_cookieless(properties: &Object<'_>) -> bool {
     is_truthy(properties.get("$cookieless_mode"))
 }
 
-/// Whether the event may create or change a person.
+/// Exceptions come by another way in PostHog, which looks the person up, whatever the
+/// event or the team say about persons, and never changes it. The same goes for the
+/// group types: none is made.
+pub fn only_reads(event: &CapturedEvent) -> bool {
+    event.event == "$exception"
+}
+
+/// Whether the event has a person, and may create or change it if it does not
+/// [only read](only_reads) it.
 fn processes_person(event: &CapturedEvent, properties: &Object<'_>, rules: &Rules) -> bool {
+    if only_reads(event) {
+        return !event.skip_person_processing;
+    }
     !event.skip_person_processing
         && !rules.person_processing_opt_out
         // Anything else than a real `false` counts as true.
@@ -185,6 +200,20 @@ pub fn skip(event: &CapturedEvent, properties: &Object<'_>, rules: &Rules) -> Op
         return Some(Skip::DistinctIdTooLong);
     }
     let is_group = event.event == "$groupidentify";
+    if is_group {
+        let limits = [
+            ("$group_key", Skip::GroupKeyTooLong),
+            ("$group_type", Skip::GroupTypeTooLong),
+        ];
+        for (key, skip) in limits {
+            // The length that JavaScript sees.
+            let is_long = |raw: &str| text_of(raw).encode_utf16().count() > MAX_ID_CHARS;
+            let raw = properties.get(key).filter(|raw| raw.len() > MAX_ID_CHARS);
+            if raw.is_some_and(is_long) {
+                return Some(skip);
+            }
+        }
+    }
     // Zero counts as not set, as in PostHog.
     if let Some(limit) = rules
         .drop_events_older_than_seconds
@@ -268,10 +297,12 @@ pub struct Built {
     /// Applied on top of the person's properties in the row, because an event shows
     /// what it sets, also if that was changed before it was stored.
     pub set: Properties,
-    /// `None`: the person is not looked up, and the event stays without one.
+    /// `None`: the event stays without a person, or only reads it.
     pub change: Option<PersonChange>,
     /// There was a change, which the caller has taken.
     pub has_person: bool,
+    /// The person is looked up and stays as it is.
+    pub reads_person: bool,
     /// The team wants no persons, so an event is never upgraded to one.
     pub person_opt_out: bool,
     pub group: Option<GroupChange>,
@@ -350,7 +381,8 @@ pub fn build<'a>(
         }
     }
     // Group events belong to a group and leave the person alone.
-    let changes_person = process && event.event != "$groupidentify";
+    let reads_person = process && only_reads(event);
+    let changes_person = process && !reads_person && event.event != "$groupidentify";
     if changes_person {
         copy_to_person(&properties, &mut set, &mut set_once, is_server);
         for (key, object) in [("$set", &set), ("$set_once", &set_once)] {
@@ -365,13 +397,16 @@ pub fn build<'a>(
         vec![]
     };
     if !changes_person {
-        for key in ["$set", "$set_once", "$unset"] {
+        let keys = ["$set", "$set_once", "$unset"];
+        for key in &keys[..if reads_person { 2 } else { 3 }] {
             properties.remove(key);
         }
         set = Object::default();
         set_once = Object::default();
     }
-    if process {
+    if reads_person {
+        // It stays as it was sent.
+    } else if process {
         properties.remove("$process_person_profile");
     } else {
         properties.set_raw("$process_person_profile", "false");
@@ -390,7 +425,8 @@ pub fn build<'a>(
         raw.map(text_of).unwrap_or_default()
     });
 
-    let change = (!event.skip_person_processing).then(|| {
+    let has_change = !event.skip_person_processing && !reads_person;
+    let change = has_change.then(|| {
         let merge = process
             .then(|| merge(event, &properties, &distinct_id))
             .flatten();
@@ -400,8 +436,6 @@ pub fn build<'a>(
         let identify = merge.as_ref().is_some_and(|merge| {
             merge.source != distinct_id && is_id(&merge.source) && is_id(&distinct_id)
         });
-        // Exceptions come by another way in PostHog and never change the person.
-        let denied = event.event == "$exception";
         let mut once = set_once.to_properties();
         let set = set.to_properties();
         once.retain(|key, _| !set.contains_key(key));
@@ -412,31 +446,14 @@ pub fn build<'a>(
             process,
             merge,
             identify,
-            set: if denied { Properties::new() } else { set },
-            set_once: if denied { Properties::new() } else { once },
-            unset: if denied { vec![] } else { unset },
+            set,
+            set_once: once,
+            unset,
         }
     });
     let mut notices = vec![];
-    if process && profile.is_some_and(|raw| raw != "true") {
+    if process && !reads_person && profile.is_some_and(|raw| raw != "true") {
         notices.push("invalid_process_person_profile");
-    }
-    let too_long = |key| {
-        properties
-            .get(key)
-            .is_some_and(|raw| too_long(&text_of(raw)))
-    };
-    if process && event.event == "$groupidentify" {
-        let limits = [
-            ("$group_key", "group_key_too_long"),
-            ("$group_type", "group_type_too_long"),
-        ];
-        notices.extend(
-            limits
-                .into_iter()
-                .filter(|(key, _)| too_long(key))
-                .map(|(_, name)| name),
-        );
     }
     look(&properties);
     Built {
@@ -453,6 +470,7 @@ pub fn build<'a>(
         groups,
         set: set.to_properties(),
         has_person: change.is_some(),
+        reads_person,
         person_opt_out: rules.person_processing_opt_out,
         change,
         group,
@@ -805,15 +823,20 @@ mod tests {
     }
 
     #[test]
-    fn exceptions_never_change_the_person() {
-        let built = built(
-            "$exception",
-            &json!({"$set": {"a": 1}, "$unset": ["b"], "$os": "x"}),
-        );
-        let change = change(&built);
-        assert!(change.process && change.set.is_empty() && change.set_once.is_empty());
-        assert!(change.unset.is_empty());
-        assert_eq!(built.set.len(), 2, "but the event shows them");
+    fn exceptions_only_read_the_person() {
+        for profile in [json!(null), json!(false)] {
+            let built = built(
+                "$exception",
+                &json!({"$set": {"a": 1}, "$set_once": {"c": 1}, "$unset": ["b"], "$os": "x",
+                    "$browser": "y", "$process_person_profile": profile}),
+            );
+            assert!(built.reads_person && !built.has_person && built.change.is_none());
+            assert!(built.set.is_empty(), "the event does not show them");
+            let properties: Value = serde_json::from_str(&built.properties).unwrap();
+            assert!(properties.get("$set").is_none() && properties.get("$set_once").is_none());
+            assert_eq!(properties["$unset"], json!(["b"]));
+            assert_eq!(properties["$process_person_profile"], profile);
+        }
     }
 
     #[test]
@@ -1034,11 +1057,21 @@ mod tests {
             );
             assert!(built.group.is_none(), "but the event is stored");
         }
-        let long = json!({"$group_type": "x".repeat(401), "$group_key": "k"});
-        assert_eq!(
-            self::built("$groupidentify", &long).notices,
-            ["group_type_too_long"]
-        );
+        assert_eq!(group.timestamp, event("e", &json!({})).timestamp);
+        // As long as JavaScript finds them.
+        for (kind, key, expected) in [
+            ("x".repeat(400), "🦔".repeat(200), None),
+            ("x".repeat(401), "k".into(), Some(Skip::GroupTypeTooLong)),
+            ("x".into(), "k".repeat(401), Some(Skip::GroupKeyTooLong)),
+            ("x".into(), "🦔".repeat(201), Some(Skip::GroupKeyTooLong)),
+        ] {
+            let mut properties = json!({"$group_type": kind, "$group_key": key});
+            let skip = |properties: &Value| skipped(&event("$groupidentify", properties), &rules());
+            assert_eq!(skip(&properties), expected);
+            properties["$process_person_profile"] = json!(false);
+            let without = expected.or(Some(Skip::NotAllowedWithoutPerson));
+            assert_eq!(skip(&properties), without);
+        }
     }
 
     #[test]

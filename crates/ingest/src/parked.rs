@@ -1,13 +1,12 @@
-//! Events of projects that cannot be looked up, set aside on disk.
+//! Events of projects that keep failing, set aside on disk.
 //!
-//! The log is finished in order, so one project whose lookup keeps failing would hold
-//! up all others. Its events move from the log to files here before the log may forget
-//! them, and are worked off once the lookup answers. While a project has files, its new
-//! events come here as well, so that they stay in order.
+//! The log is finished in order, so one project whose lookup or whose persons keep
+//! failing would hold up all others. Its events move from the log to files here before
+//! the log may forget them, and are worked off once it works again. While a project has
+//! files, its new events come here as well, so that they stay in order.
 
 use std::collections::HashMap;
 use std::hash::Hasher;
-use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::Ordering::Relaxed;
 
@@ -16,6 +15,7 @@ use bytes::Bytes;
 use serde::{Deserialize, Serialize};
 use siphasher::sip::SipHasher24;
 
+use crate::files::{self, sync};
 use crate::metrics::COUNTERS;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -24,6 +24,9 @@ struct Header {
     token: String,
     /// Name of the batch that these events are when they are worked off.
     batch: String,
+    /// Name of the batch of the log that they come from. The call for the persons may
+    /// have worked before the project was given up, so it is repeated with this one.
+    log_batch: String,
     /// Offset and length of each record. The records follow the header.
     records: Vec<(Offset, usize)>,
 }
@@ -31,11 +34,16 @@ struct Header {
 #[derive(Debug, Clone, PartialEq)]
 pub struct File {
     path: PathBuf,
+    pub token: String,
     pub batch: String,
+    pub log_batch: String,
     pub first: Offset,
-    count: u64,
+    pub count: u64,
     bytes: u64,
 }
+
+/// What a file is called when it cannot be read.
+const DAMAGED: &str = "damaged";
 
 pub struct Parked {
     directory: PathBuf,
@@ -52,14 +60,18 @@ impl Parked {
             Ok(entries) => {
                 for entry in entries {
                     let path = entry?.path();
-                    if path.extension().is_some_and(|extension| extension == "new") {
+                    match path.extension().and_then(|extension| extension.to_str()) {
                         // Cut off by a crash. The log still has its events.
-                        std::fs::remove_file(&path)?;
-                        continue;
+                        Some(files::NEW) => {
+                            std::fs::remove_file(&path)?;
+                            continue;
+                        }
+                        Some(_) => continue,
+                        None => {}
                     }
                     match read(&path)? {
                         Some((token, file, _)) => files.entry(token).or_default().push(file),
-                        None => tracing::error!(?path, "damaged file of parked events, kept"),
+                        None => move_aside(&path)?,
                     }
                 }
             }
@@ -115,13 +127,14 @@ impl Parked {
         let Some((first, _)) = records.first() else {
             return Ok(());
         };
-        let batch = format!("{batch}/parked-{:016x}", hash(token.as_bytes()));
-        if self.named(&batch).is_some() {
+        let name = format!("{batch}/parked-{:016x}", hash(token.as_bytes()));
+        if self.named(&name).is_some() {
             return Ok(());
         }
         let header = Header {
             token: token.into(),
-            batch: batch.clone(),
+            batch: name.clone(),
+            log_batch: batch.into(),
             records: records
                 .iter()
                 .map(|(offset, record)| (*offset, record.len()))
@@ -133,24 +146,16 @@ impl Parked {
             .iter()
             .for_each(|(_, record)| content.extend(&**record));
 
-        std::fs::create_dir_all(&self.directory)?;
         let path = self
             .directory
-            .join(format!("{:016x}", hash(batch.as_bytes())));
-        let new = path.with_extension("new");
-        let mut file = std::fs::File::create(&new)?;
-        file.write_all(&hash(&content).to_le_bytes())?;
-        file.write_all(&content)?;
-        file.sync_all()?;
-        std::fs::rename(&new, &path)?;
-        sync(&self.directory)?;
-        if let Some(parent) = self.directory.parent() {
-            sync(parent)?;
-        }
+            .join(format!("{:016x}", hash(name.as_bytes())));
+        files::write(&path, &[&hash(&content).to_le_bytes(), &content])?;
         let files = self.files.entry(token.into()).or_default();
         files.push(File {
             path,
-            batch,
+            token: token.into(),
+            batch: name,
+            log_batch: batch.into(),
             first: *first,
             count: records.len() as u64,
             bytes: content.len() as u64,
@@ -159,6 +164,7 @@ impl Parked {
         Ok(())
     }
 
+    /// The error `InvalidData` or `NotFound` means that trying again does not help.
     pub fn records(file: &File) -> std::io::Result<Vec<Record>> {
         let read = read(&file.path)?;
         let (_, _, records) = read.ok_or(std::io::ErrorKind::InvalidData)?;
@@ -171,12 +177,24 @@ impl Parked {
             Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
             _ => sync(&self.directory)?,
         }
+        self.forget(file);
+        Ok(())
+    }
+
+    /// Keeps a file that cannot be read under another name, for somebody to repair it,
+    /// so that the project goes on without it.
+    pub fn move_aside(&mut self, file: &File) -> std::io::Result<()> {
+        move_aside(&file.path)?;
+        self.forget(file);
+        Ok(())
+    }
+
+    fn forget(&mut self, file: &File) {
         for files in self.files.values_mut() {
             files.retain(|other| other != file);
         }
         self.files.retain(|_, files| !files.is_empty());
         self.count();
-        Ok(())
     }
 
     fn count(&self) {
@@ -208,7 +226,9 @@ fn parse(path: &Path, content: &Bytes) -> Option<(String, File, Vec<Record>)> {
     }
     let file = File {
         path: path.to_owned(),
+        token: header.token.clone(),
         batch: header.batch,
+        log_batch: header.log_batch,
         first: records.first()?.offset,
         count: records.len() as u64,
         bytes: content.len() as u64,
@@ -216,11 +236,13 @@ fn parse(path: &Path, content: &Bytes) -> Option<(String, File, Vec<Record>)> {
     Some((header.token, file, records))
 }
 
-/// Makes the names in a directory durable.
-fn sync(directory: &Path) -> std::io::Result<()> {
-    if cfg!(unix) {
-        std::fs::File::open(directory)?.sync_all()?;
+fn move_aside(path: &Path) -> std::io::Result<()> {
+    tracing::error!(?path, "a file of parked events is damaged");
+    match std::fs::rename(path, path.with_extension(DAMAGED)) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error),
+        _ => {}
     }
+    COUNTERS.parked_files_damaged.fetch_add(1, Relaxed);
     Ok(())
 }
 
@@ -258,10 +280,11 @@ mod tests {
             offsets.extend(records.iter().map(|record| record.offset));
             assert!(records.iter().all(|r| record(r.offset).1 == r.payload));
             assert_eq!(parked.named(&file.batch), Some(&file));
+            assert!(file.batch.starts_with(&file.log_batch));
             parked.remove(&file).unwrap();
         }
         assert_eq!(offsets, [3, 12, 14]);
         assert!(!parked.has("a") && parked.has("b"));
-        assert!(path.join("damaged").exists() && !path.join("cut.new").exists());
+        assert!(path.join("damaged.damaged").exists() && !path.join("cut.new").exists());
     }
 }

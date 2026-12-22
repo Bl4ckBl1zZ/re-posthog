@@ -3,6 +3,7 @@
 
 pub mod disk;
 pub mod faults;
+pub mod persons;
 pub mod server;
 
 use std::pin::Pin;
@@ -136,6 +137,22 @@ pub async fn drain(context: &Context, options: Options) {
     tokio::time::timeout(Duration::from_secs(60), work)
         .await
         .expect("the log is not drained");
+}
+
+/// Until this part says that it does not go on, and then a little longer. Returns the
+/// reason.
+pub async fn stopped(log: &dyn DurableLog, part: &str) -> String {
+    let wait = async {
+        loop {
+            if let Some(reason) = app_ingest::metrics(log).await.stopped.get(part) {
+                return reason.clone();
+            }
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    let reason = tokio::time::timeout(Duration::from_secs(30), wait).await;
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    reason.expect("it goes on")
 }
 
 /// Stops a future for good when it has to wait for the `left`th time, which is where

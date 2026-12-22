@@ -6,8 +6,10 @@
 
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
+use std::ops::Range;
 use std::path::Path;
 use std::sync::atomic::Ordering::Relaxed;
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use app_core::context::Context;
@@ -16,18 +18,19 @@ use app_core::log::{Consumer as Name, Entry, LogError, Offset, RECORD_OVERHEAD, 
 use chrono::{DateTime, SecondsFormat, Utc};
 use flate2::Compression;
 use flate2::write::GzEncoder;
-use futures::StreamExt;
+use futures::{StreamExt, TryStreamExt};
 use reqwest::StatusCode;
 use reqwest::header::{CONTENT_ENCODING, CONTENT_TYPE, HeaderValue, RETRY_AFTER};
 use serde_json::json;
 use tokio::time::Instant;
 use uuid::Uuid;
 
+use crate::consumer::newer;
 use crate::json::{Object, clean, is_truthy, quoted};
 use crate::metrics::{COUNTERS, MirrorCounters};
 use crate::retry::{Backoff, until_done};
 use crate::rules::iso;
-use crate::warnings::Warnings;
+use crate::warnings::{self, Warnings};
 
 #[derive(Debug, Clone)]
 pub struct MirrorOptions {
@@ -41,6 +44,9 @@ pub struct MirrorOptions {
     pub timeout: Duration,
     /// How often to look if the log is getting full.
     pub check: Duration,
+    /// The limits of the log for events and for recordings, if each has its own.
+    /// Otherwise they share `log_max_bytes`.
+    pub log_limits: Option<(u64, u64)>,
 }
 
 impl Default for MirrorOptions {
@@ -53,14 +59,24 @@ impl Default for MirrorOptions {
             retry: Duration::from_secs(60),
             timeout: Duration::from_secs(30),
             check: Duration::from_secs(60),
+            log_limits: None,
         }
     }
 }
 
 /// Requests at the same time, each for other tokens or sessions.
 const CONNECTIONS: usize = 4;
-/// Recordings per read. All of them can be lost in a crash, see [`Mirror::recordings`].
+/// Recordings per read. All of them can be sent again after a crash.
 const RECORDINGS: usize = 8;
+/// Failures in a row after which the content of a request can be the cause, first and
+/// for the parts of a request for which that was so.
+const SUSPECTED: u32 = 5;
+const SUSPECTED_AGAIN: u32 = 2;
+/// How often another request has to work in between before one record is given up. An
+/// old instance that just comes back would pass once.
+const CONFIRMED: u32 = 3;
+/// Larger recordings are not used to test whether the old instance works.
+const MAX_TEST: usize = 256 << 10;
 /// Refusals in a row after which the fault is probably not in the records.
 const SUSPICIOUS: u32 = 20;
 /// Header of all requests, by which the receiver can see a loop.
@@ -72,7 +88,7 @@ pub async fn run(context: Context, options: MirrorOptions) {
     let Some(config) = context.config.mirror.clone() else {
         for stream in [Stream::Events, Stream::Replay] {
             until_done("mirror", options.retry, async |_| {
-                stop(&context, stream).await
+                stop(&context, stream, options.retry).await
             })
             .await;
         }
@@ -81,8 +97,8 @@ pub async fn run(context: Context, options: MirrorOptions) {
     let http = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(10))
         .timeout(options.timeout)
-        // Shorter than what servers use. A request on a connection that they close just
-        // then has no answer, and a recording would not be sent again.
+        // Shorter than what servers use, so that they do not close it just when a
+        // request is sent.
         .pool_idle_timeout(Duration::from_secs(10))
         // A redirect would turn the request into a GET. The address must be right.
         .redirect(reqwest::redirect::Policy::none())
@@ -101,6 +117,7 @@ pub async fn run(context: Context, options: MirrorOptions) {
         marker: config.marker.clone(),
         http: http.clone(),
         stream,
+        last_taken: Mutex::default(),
         counters: match stream {
             Stream::Replay => &COUNTERS.replay,
             _ => &COUNTERS.events,
@@ -109,17 +126,56 @@ pub async fn run(context: Context, options: MirrorOptions) {
     tokio::join!(mirror(Stream::Events).run(), mirror(Stream::Replay).run());
 }
 
-async fn stop(context: &Context, stream: Stream) -> Result<(), LogError> {
+async fn stop(context: &Context, stream: Stream, retry: Duration) -> Result<(), LogError> {
     let position = match context.log.position(stream, Name::Mirror).await {
         Err(LogError::NotRegistered) => return Ok(()),
         other => other?,
     };
-    let end = context.log.bounds(stream).await?.end;
-    if position.committed < end {
-        let unsent = position.committed..end;
+    let unsent = position.committed..context.log.bounds(stream).await?.end;
+    if !unsent.is_empty() {
         tracing::warn!(stream = stream.name(), ?unsent, "the mirror was turned off");
+        give_up(context, stream, unsent, retry).await?;
     }
     context.log.unregister(stream, Name::Mirror).await
+}
+
+/// Stores that these records are not in the old instance, where the comparison of both
+/// looks for it. The caller moves the position after that, so a crash in between can
+/// only list records that arrive after all.
+async fn give_up(
+    context: &Context,
+    stream: Stream,
+    range: Range<Offset>,
+    retry: Duration,
+) -> Result<(), LogError> {
+    let received = async |offset| {
+        let batch = context.log.read(stream, offset, Some(range.end), 1).await?;
+        Ok::<_, LogError>(batch.entries.first().and_then(|entry| {
+            let Entry::Record(record) = entry else {
+                return None;
+            };
+            match stream {
+                Stream::Replay => {
+                    CapturedReplay::decode(&record.payload).map(|replay| replay.received_at)
+                }
+                _ => CapturedEvent::decode(&record.payload).map(|event| event.received_at),
+            }
+            .ok()
+        }))
+    };
+    let range_json = json!({
+        "stream": stream.name(),
+        "first": range.start,
+        "end": range.end,
+        "from": received(range.start).await?,
+        "to": received(range.end - 1).await?,
+    });
+    let count = range.end - range.start;
+    until_done("warnings", retry, async |_| {
+        warnings::add_range(&context.postgres, "mirror_given_up", &range_json, count).await
+    })
+    .await;
+    Ok(())
 }
 
 struct Mirror {
@@ -130,6 +186,9 @@ struct Mirror {
     http: reqwest::Client,
     stream: Stream,
     counters: &'static MirrorCounters,
+    /// A request with one record that was taken. Sent again, it shows whether the old
+    /// instance works.
+    last_taken: Mutex<Option<String>>,
 }
 
 /// What the old instance said to a request.
@@ -138,10 +197,29 @@ enum Answer {
     Accepted,
     /// It will never take this. 0: we could not make a request of it.
     Refused(u16),
-    /// It took nothing. Trying again can help.
-    Later(Option<Duration>),
+    /// The address leads to a server that takes nothing from a mirror.
+    Loop,
+    /// It is too much now, whatever the content is.
+    Busy(Option<Duration>),
+    /// It took nothing. Trying again can help. 0: there was no connection.
+    Later(u16, Option<Duration>),
     /// Nobody knows whether it took it.
     Unknown,
+}
+
+/// Why the mirror cannot go on until somebody changes something.
+struct Stopped(String);
+
+/// Records that have to arrive in order.
+struct Queue {
+    token: String,
+    items: Vec<Item>,
+}
+
+struct Item {
+    uuid: Uuid,
+    received_at: DateTime<Utc>,
+    json: String,
 }
 
 /// A record that was not taken.
@@ -166,15 +244,14 @@ impl Mirror {
             // Checked from outside, because an old instance that is away holds up the
             // rest for as long as it takes.
             let forward = async {
-                match self.stream {
-                    Stream::Replay => self.recordings().await,
-                    _ => self.events().await,
-                }
+                let Stopped(reason) = self.forward().await;
+                COUNTERS.stopped(self.part(), reason);
+                tokio::time::sleep(self.options.retry).await;
             };
             let needs_room = async {
                 loop {
                     check.tick().await;
-                    if self.is_log_filling().await {
+                    if self.is_in_the_way().await {
                         return;
                     }
                 }
@@ -189,11 +266,25 @@ impl Mirror {
         }
     }
 
-    /// Sends events for ever. One that is sent twice after a crash does no harm,
-    /// because it has the same uuid.
-    async fn events(&self) {
+    fn part(&self) -> &'static str {
+        match self.stream {
+            Stream::Replay => "mirror_replay",
+            _ => "mirror_events",
+        }
+    }
+
+    /// Sends what is in the log for ever, each record at least once: a batch is sent
+    /// again after a crash, or if its answer got lost.
+    ///
+    /// For events that changes nothing, because they have the same uuid. A recording is
+    /// stored twice there: its size and its counts of clicks and keys are too high, and
+    /// it takes the space twice until it expires. The player leaves out snapshots that
+    /// are identical, so it looks the same. A recording that is missing would have a gap.
+    async fn forward(&self) -> Stopped {
         let retry = self.options.retry;
         let log = &self.context.log;
+        let is_replay = self.stream == Stream::Replay;
+        let mut sent_before = HashSet::new();
         let mut refusals_in_a_row = 0;
         loop {
             let position = async |_| log.position(self.stream, Name::Mirror).await;
@@ -202,45 +293,51 @@ impl Mirror {
                 log.wait_for(self.stream, start).await
             })
             .await;
-            tokio::time::sleep(self.options.gather).await;
+            if !is_replay {
+                tokio::time::sleep(self.options.gather).await;
+            }
             let started = Instant::now();
             let limit = self.options.batch_bytes;
             let read = async |_| log.read(self.stream, start, None, limit).await;
-            let batch = until_done("mirror", retry, read).await;
+            let mut batch = until_done("mirror", retry, read).await;
+            if is_replay && let Some(Entry::Record(next)) = batch.entries.get(RECORDINGS) {
+                batch.next = next.offset;
+                batch.entries.truncate(RECORDINGS);
+            }
+            if let Some((index, offset, version)) = newer(&batch.entries) {
+                if index == 0 {
+                    return Stopped(format!(
+                        "the log has a record of a newer version of this server: offset \
+                         {offset}, format {version}. Start the newer version again"
+                    ));
+                }
+                batch.next = offset;
+                batch.entries.truncate(index);
+            }
 
-            // One queue per project keeps the events of each person in order.
-            let mut by_token: HashMap<String, Vec<(CapturedEvent, String)>> = HashMap::new();
-            let mut last = None;
-            let mut count = 0;
-            for entry in &batch.entries {
-                // Lost and unreadable records are reported by ingestion.
-                let Entry::Record(record) = entry else {
-                    continue;
-                };
-                let Ok(event) = CapturedEvent::decode(&record.payload) else {
-                    continue;
-                };
-                last = Some(event.received_at);
-                count += 1;
-                match event_json(&event, &self.marker) {
-                    Some(json) => {
-                        by_token
-                            .entry(event.token.clone())
-                            .or_default()
-                            .push((event, json));
-                    }
-                    None => tracing::warn!(
-                        offset = record.offset,
-                        "MIRROR_URL leads back to this server: event not forwarded"
-                    ),
+            let mut queues = self.queues(&batch.entries);
+            if is_replay {
+                // The client sent some of them twice.
+                for (key, queue) in &mut queues {
+                    let session = &key.1;
+                    queue
+                        .items
+                        .retain(|item| sent_before.insert((item.uuid, session.clone())));
+                }
+                if sent_before.len() > 10_000 {
+                    sent_before.clear();
                 }
             }
-            let sends = by_token
-                .into_iter()
-                .map(|(token, events)| self.send_events(token, events));
+            let count: usize = queues.values().map(|queue| queue.items.len()).sum();
+            let sends = queues
+                .into_values()
+                .map(|queue| self.send(queue, batch.next));
             let sends = futures::stream::iter(sends).buffer_unordered(CONNECTIONS);
-            let results: Vec<_> = sends.collect().await;
-            let refused: Vec<Refusal> = results.into_iter().flatten().collect();
+            let results: Result<Vec<_>, Stopped> = sends.try_collect().await;
+            let refused: Vec<Refusal> = match results {
+                Ok(refused) => refused.into_iter().flatten().collect(),
+                Err(stopped) => return stopped,
+            };
 
             refusals_in_a_row = if refused.len() < count {
                 0
@@ -250,200 +347,227 @@ impl Mirror {
             self.report(&refused, start..batch.next).await;
             let commit = async |_| log.commit(self.stream, Name::Mirror, batch.next).await;
             until_done("mirror", retry, commit).await;
-            self.finished(last, count as u64, refused.len() as u64);
+            COUNTERS.goes_on(self.part());
+            let sent = count - refused.len();
+            self.counters.sent.fetch_add(sent as u64, Relaxed);
+            self.counters
+                .refused
+                .fetch_add(refused.len() as u64, Relaxed);
             self.slow_down(refusals_in_a_row).await;
-            let rate = f64::from(self.options.events_per_second.max(1));
-            let pause = Duration::from_secs_f64(count as f64 / rate);
-            tokio::time::sleep_until(started + pause).await;
+            let pause = if is_replay {
+                let sizes = batch.entries.iter().map(|entry| match entry {
+                    Entry::Record(record) => record.payload.len() + RECORD_OVERHEAD,
+                    Entry::Lost { .. } => 0,
+                });
+                let rate = f64::from(self.options.replay_bytes_per_second.max(1));
+                sizes.sum::<usize>() as f64 / rate
+            } else {
+                count as f64 / f64::from(self.options.events_per_second.max(1))
+            };
+            tokio::time::sleep_until(started + Duration::from_secs_f64(pause)).await;
         }
     }
 
-    /// Sends the events of one project in order. Returns those that are refused.
-    async fn send_events(
-        &self,
-        token: String,
-        events: Vec<(CapturedEvent, String)>,
-    ) -> Vec<Refusal> {
-        let mut refused = vec![];
-        // Parts still to send, the next one last.
-        let mut parts = Vec::from([(0, events.len())]);
-        let url = format!("{}/batch/", self.url);
-        while let Some((from, to)) = parts.pop() {
-            let mut body = format!("{{\"api_key\":{},\"batch\":[", quoted(&token));
-            for (n, (_, json)) in events[from..to].iter().enumerate() {
-                if n > 0 {
-                    body.push(',');
-                }
-                body.push_str(json);
-            }
-            body.push_str("]}");
-            let mut backoff = Backoff::new(self.options.retry / 60, self.options.retry);
-            let answer = loop {
-                match self.post(&url, body.as_bytes()).await {
-                    Answer::Later(wait) => self.wait(&mut backoff, wait).await,
-                    // The uuids make sending again harmless.
-                    Answer::Unknown => self.wait(&mut backoff, None).await,
-                    answer => break answer,
-                }
-            };
-            let Answer::Refused(status) = answer else {
+    /// By token, which keeps the events of each person in order, and for recordings by
+    /// token and session.
+    fn queues(&self, entries: &[Entry]) -> HashMap<(String, String), Queue> {
+        let mut queues: HashMap<(String, String), Queue> = HashMap::new();
+        for entry in entries {
+            let Entry::Record(record) = entry else {
                 continue;
             };
+            // Lost and unreadable events are reported by ingestion.
+            let (token, session, item) = if self.stream == Stream::Replay {
+                let Ok(replay) = CapturedReplay::decode(&record.payload) else {
+                    tracing::error!(offset = record.offset, "unreadable recording not forwarded");
+                    continue;
+                };
+                let item = Item {
+                    uuid: replay.uuid,
+                    received_at: replay.received_at,
+                    json: replay_json(&replay),
+                };
+                (replay.token, replay.session_id, item)
+            } else {
+                let Ok(event) = CapturedEvent::decode(&record.payload) else {
+                    continue;
+                };
+                let Some(json) = event_json(&event, &self.marker) else {
+                    let offset = record.offset;
+                    tracing::warn!(
+                        offset,
+                        "MIRROR_URL leads back to this server: event not forwarded"
+                    );
+                    continue;
+                };
+                let item = Item {
+                    uuid: event.uuid,
+                    received_at: event.received_at,
+                    json,
+                };
+                (event.token, String::new(), item)
+            };
+            let queue = queues.entry((token.clone(), session));
+            let queue = queue.or_insert_with(|| Queue {
+                token,
+                items: vec![],
+            });
+            queue.items.push(item);
+        }
+        queues
+    }
+
+    /// The body for these. Recordings are sent one by one.
+    fn body(&self, token: &str, items: &[Item]) -> String {
+        let mut list = items.iter().map(|item| item.json.as_str());
+        if self.stream == Stream::Replay {
+            return list.next().unwrap_or_default().into();
+        }
+        let list = list.collect::<Vec<_>>().join(",");
+        format!("{{\"api_key\":{},\"batch\":[{list}]}}", quoted(token))
+    }
+
+    /// Sends a queue in order. Returns those that are refused. `after` is where the
+    /// batch ends.
+    async fn send(&self, queue: Queue, after: Offset) -> Result<Vec<Refusal>, Stopped> {
+        let count = queue.items.len();
+        let mut refused = vec![];
+        let refuse = |item: &Item, status| Refusal {
+            uuid: item.uuid,
+            status,
+            at: item.received_at,
+        };
+        // Parts still to send, the next one last.
+        let mut parts: Vec<(usize, usize)> = match self.stream {
+            Stream::Replay => (0..count).rev().map(|n| (n, n + 1)).collect(),
+            _ => Vec::from([(0, count)]),
+        };
+        let mut suspected = SUSPECTED;
+        while let Some((from, to)) = parts.pop() {
+            if from == to {
+                continue;
+            }
+            let part = from..to;
+            let Some(status) = self.deliver(&queue, part, after, &mut suspected).await? else {
+                continue;
+            };
+            if status == 401 {
+                // About the token, so it goes for all that is left.
+                refused.extend(queue.items[from..].iter().map(|item| refuse(item, status)));
+                break;
+            }
             // One bad event makes it refuse the whole request.
             if to - from > 1 {
                 let middle = from.midpoint(to);
                 parts.push((middle, to));
                 parts.push((from, middle));
-            } else if let Some((event, _)) = events.get(from) {
-                refused.push(Refusal {
-                    uuid: event.uuid,
-                    status,
-                    at: event.received_at,
-                });
-            }
-        }
-        refused
-    }
-
-    /// Sends recordings for ever. The old side does not notice a repeat, and would
-    /// play it twice. So whatever may have arrived is not sent again: `prepare` marks
-    /// what is on its way, and is taken back only if it certainly did not arrive.
-    async fn recordings(&self) {
-        let retry = self.options.retry;
-        let log = &self.context.log;
-        let mut sent_before = HashSet::new();
-        let mut refusals_in_a_row = 0;
-        loop {
-            let position = async |_| log.position(self.stream, Name::Mirror).await;
-            let position = until_done("mirror", retry, position).await;
-            let start = position.committed;
-            if let Some(end) = position.prepared {
-                tracing::warn!(records = ?(start..end), "recordings may be missing in the old PostHog");
-                self.counters.given_up.fetch_add(end - start, Relaxed);
-                let commit = async |_| log.commit(self.stream, Name::Mirror, end).await;
-                until_done("mirror", retry, commit).await;
-                continue;
-            }
-            until_done("mirror", retry, async |_| {
-                log.wait_for(self.stream, start).await
-            })
-            .await;
-            let started = Instant::now();
-            let limit = self.options.batch_bytes;
-            let read = async |_| log.read(self.stream, start, None, limit).await;
-            let mut batch = until_done("mirror", retry, read).await;
-            if let Some(Entry::Record(next)) = batch.entries.get(RECORDINGS) {
-                batch.next = next.offset;
-                batch.entries.truncate(RECORDINGS);
-            }
-
-            // One queue per session keeps its parts in order.
-            let mut by_session: HashMap<String, Vec<CapturedReplay>> = HashMap::new();
-            let mut last = None;
-            let (mut count, mut bytes) = (0, 0);
-            for entry in &batch.entries {
-                let Entry::Record(record) = entry else {
-                    continue;
-                };
-                bytes += record.payload.len() + RECORD_OVERHEAD;
-                let Ok(replay) = CapturedReplay::decode(&record.payload) else {
-                    tracing::error!(offset = record.offset, "unreadable recording not forwarded");
-                    continue;
-                };
-                last = Some(replay.received_at);
-                // The client sent it twice.
-                if !sent_before.insert((replay.uuid, replay.session_id.clone())) {
-                    continue;
-                }
-                count += 1;
-                by_session
-                    .entry(replay.session_id.clone())
-                    .or_default()
-                    .push(replay);
-            }
-            if sent_before.len() > 10_000 {
-                sent_before.clear();
-            }
-
-            let prepare = async |_| log.prepare(self.stream, Name::Mirror, batch.next).await;
-            until_done("mirror", retry, prepare).await;
-            let mut waiting: Vec<_> = by_session.into_values().collect();
-            let mut refused: Vec<Refusal> = vec![];
-            let mut any_left = false;
-            let mut backoff = Backoff::new(retry / 60, retry);
-            loop {
-                let sends = std::mem::take(&mut waiting).into_iter();
-                let sends = sends.map(|parts| self.send_session(parts));
-                let sends = futures::stream::iter(sends).buffer_unordered(CONNECTIONS);
-                let mut wait = None;
-                for result in sends.collect::<Vec<_>>().await {
-                    refused.extend(result.refused);
-                    any_left |= result.any_sent;
-                    wait = wait.max(result.wait);
-                    if !result.left.is_empty() {
-                        waiting.push(result.left);
-                    }
-                }
-                if waiting.is_empty() {
-                    break;
-                }
-                // It can take hours. A restart then finds the batch as if new.
-                if !any_left {
-                    let back = Start::At(start);
-                    let reset = async |_| log.reset(self.stream, Name::Mirror, back).await;
-                    until_done("mirror", retry, reset).await;
-                }
-                self.wait(&mut backoff, wait).await;
-                if !any_left {
-                    until_done("mirror", retry, prepare).await;
-                }
-            }
-            refusals_in_a_row = if refused.len() < count {
-                0
             } else {
-                refusals_in_a_row + refused.len() as u32
-            };
-            self.report(&refused, start..batch.next).await;
-            let commit = async |_| log.commit(self.stream, Name::Mirror, batch.next).await;
-            until_done("mirror", retry, commit).await;
-            self.finished(last, count as u64, refused.len() as u64);
-            self.slow_down(refusals_in_a_row).await;
-            let rate = f64::from(self.options.replay_bytes_per_second.max(1));
-            tokio::time::sleep_until(started + Duration::from_secs_f64(bytes as f64 / rate)).await;
-        }
-    }
-
-    /// Stops at the first part that has to wait.
-    async fn send_session(&self, parts: Vec<CapturedReplay>) -> SessionResult {
-        let url = format!("{}/s/", self.url);
-        let mut result = SessionResult::default();
-        let mut parts = parts.into_iter();
-        while let Some(replay) = parts.next() {
-            match self.post(&url, replay_json(&replay).as_bytes()).await {
-                Answer::Accepted => result.any_sent = true,
-                Answer::Unknown => {
-                    result.any_sent = true;
-                    self.counters.given_up.fetch_add(1, Relaxed);
-                    tracing::warn!("no answer to a recording, which is not sent again");
-                }
-                Answer::Refused(status) => result.refused.push(Refusal {
-                    uuid: replay.uuid,
-                    status,
-                    at: replay.received_at,
-                }),
-                Answer::Later(wait) => {
-                    result.wait = wait;
-                    result.left = std::iter::once(replay).chain(parts).collect();
-                    break;
-                }
+                refused.push(refuse(&queue.items[from], status));
             }
         }
-        result
+        Ok(refused)
     }
 
-    async fn post(&self, url: &str, body: &[u8]) -> Answer {
+    /// Sends a part of the queue until there is an answer. Returns the status if it is
+    /// refused, or if it keeps failing while other requests work: then its content is
+    /// the cause, or something in between does not like it.
+    async fn deliver(
+        &self,
+        queue: &Queue,
+        part: Range<usize>,
+        after: Offset,
+        suspected: &mut u32,
+    ) -> Result<Option<u16>, Stopped> {
+        let items = &queue.items[part.clone()];
+        let body = self.body(&queue.token, items);
+        let is_single = items.len() == 1;
+        let mut backoff = Backoff::new(self.options.retry / 60, self.options.retry);
+        let (mut failures, mut confirmed) = (0, 0);
+        loop {
+            let (status, wait) = match self.post(&body).await {
+                Answer::Accepted => {
+                    let one = self.body(&queue.token, &items[..1]);
+                    if one.len() <= MAX_TEST {
+                        *lock(&self.last_taken) = Some(one);
+                    }
+                    return Ok(None);
+                }
+                Answer::Refused(status) => return Ok(Some(status)),
+                Answer::Loop => {
+                    return Err(Stopped(format!(
+                        "MIRROR_URL leads to this server or another one like it, which refuses \
+                         requests with {HEADER}. Set the address of the old PostHog"
+                    )));
+                }
+                Answer::Busy(wait) => {
+                    self.wait(&mut backoff, wait).await;
+                    continue;
+                }
+                Answer::Later(status, wait) => (status, wait),
+                Answer::Unknown => (504, None),
+            };
+            failures += 1;
+            // Giving up needs more than splitting, which loses nothing.
+            if failures >= if is_single { SUSPECTED } else { *suspected } {
+                match self.others_work(queue, &part, after).await {
+                    Some(true) => {
+                        confirmed += 1;
+                        if !is_single || confirmed >= CONFIRMED {
+                            *suspected = SUSPECTED_AGAIN;
+                            return Ok(Some(status));
+                        }
+                        continue;
+                    }
+                    Some(false) => confirmed = 0,
+                    // There is nothing to compare with, until it is split.
+                    None if !is_single => return Ok(Some(status)),
+                    None => {}
+                }
+            }
+            self.wait(&mut backoff, wait).await;
+        }
+    }
+
+    /// Whether the old instance takes another request now. `None`: there is none.
+    async fn others_work(&self, queue: &Queue, part: &Range<usize>, after: Offset) -> Option<bool> {
+        let last = lock(&self.last_taken).clone();
+        let body = if let Some(last) = last {
+            last
+        } else {
+            // One that is sent before its turn comes again in its turn. Any of them, as
+            // it can be another bad one.
+            let mut others: Vec<String> = vec![];
+            for (n, item) in queue.items.iter().enumerate() {
+                if !part.contains(&n) {
+                    others.push(self.body(&queue.token, std::slice::from_ref(item)));
+                }
+            }
+            if others.is_empty() {
+                let limit = self.options.batch_bytes;
+                let read = self.context.log.read(self.stream, after, None, limit);
+                for queue in self.queues(&read.await.ok()?.entries).values() {
+                    let bodies = queue.items.iter();
+                    others.extend(
+                        bodies.map(|item| self.body(&queue.token, std::slice::from_ref(item))),
+                    );
+                }
+            }
+            if others.is_empty() {
+                return None;
+            }
+            others.swap_remove(rand::random_range(0..others.len()))
+        };
+        Some(self.post(&body).await == Answer::Accepted)
+    }
+
+    async fn post(&self, body: &str) -> Answer {
+        let url = match self.stream {
+            Stream::Replay => format!("{}/s/", self.url),
+            _ => format!("{}/batch/", self.url),
+        };
         let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
-        let Ok(body) = encoder.write_all(body).and_then(|()| encoder.finish()) else {
+        let body = encoder.write_all(body.as_bytes());
+        let Ok(body) = body.and_then(|()| encoder.finish()) else {
             return Answer::Refused(0);
         };
         // Not every marker can be a header.
@@ -457,14 +581,18 @@ impl Mirror {
             .header(HEADER, marker)
             .body(body);
         match request.send().await {
-            Ok(response) => {
+            Ok(mut response) => {
                 let header = response.headers().get(RETRY_AFTER);
                 let seconds = header.and_then(|value| value.to_str().ok()?.trim().parse().ok());
-                answer(response.status(), seconds.map(Duration::from_secs))
+                let status = response.status();
+                if status == StatusCode::BAD_REQUEST && is_about_the_header(&mut response).await {
+                    return Answer::Loop;
+                }
+                answer(status, seconds.map(Duration::from_secs))
             }
             Err(error) if error.is_connect() => {
                 tracing::warn!(error = %error.without_url(), "no connection to the old PostHog");
-                Answer::Later(None)
+                Answer::Later(0, None)
             }
             Err(error) => {
                 tracing::warn!(error = %error.without_url(), "no answer from the old PostHog");
@@ -495,16 +623,6 @@ impl Mirror {
                 "the old PostHog refuses everything: check MIRROR_URL"
             );
             tokio::time::sleep(self.options.retry).await;
-        }
-    }
-
-    fn finished(&self, last: Option<DateTime<Utc>>, records: u64, refused: u64) {
-        self.counters.sent.fetch_add(records - refused, Relaxed);
-        self.counters.refused.fetch_add(refused, Relaxed);
-        if let Some(last) = last {
-            self.counters
-                .finished_at
-                .store(last.timestamp_millis(), Relaxed);
         }
     }
 
@@ -542,60 +660,92 @@ impl Mirror {
     }
 
     /// The log keeps what is not sent yet. If it got full, capture would have to refuse
-    /// new events, so the mirror gives way before that.
-    async fn is_log_filling(&self) -> bool {
-        let limit = self.context.config.log_max_bytes / 10 * 8;
-        let directory = self.context.config.data_dir.join("log");
-        let size = tokio::task::spawn_blocking(move || size_of(&directory)).await;
-        if size.unwrap_or(0) < limit {
+    /// new events, so the mirror gives way before that, recordings first.
+    async fn is_in_the_way(&self) -> bool {
+        let Some(own) = self.held(self.stream).await else {
             return false;
+        };
+        let is_replay = self.stream == Stream::Replay;
+        let mut used = own.used;
+        let mut limit = self.context.config.log_max_bytes;
+        let mut replay_can_give = false;
+        if let Some((events, replay)) = self.options.log_limits {
+            limit = if is_replay { replay } else { events };
+        } else {
+            let other = if is_replay {
+                Stream::Events
+            } else {
+                Stream::Replay
+            };
+            if let Some(other) = self.held(other).await {
+                used += other.used;
+                replay_can_give = !is_replay && other.by_mirror >= limit / 20;
+            }
         }
+        // If little is held by the mirror, something else fills the log.
+        used >= limit / 10 * 8 && own.by_mirror >= limit / 20 && !replay_can_give
+    }
+
+    /// How much of the log a stream takes.
+    async fn held(&self, stream: Stream) -> Option<Held> {
         let log = &self.context.log;
-        let mirror = log.position(self.stream, Name::Mirror).await;
-        let ingest = log.position(self.stream, Name::Ingest).await;
-        // Otherwise it is not this mirror that keeps the log full.
-        matches!((mirror, ingest), (Ok(mirror), Ok(ingest)) if mirror.committed < ingest.committed)
+        let ingest = log.position(stream, Name::Ingest).await.ok()?.committed;
+        let mirror = log.position(stream, Name::Mirror).await.ok()?.committed;
+        let directory = self.context.config.data_dir.join("log").join(stream.name());
+        let size = move || {
+            let used = size_from(&directory, mirror.min(ingest));
+            Held {
+                used,
+                by_mirror: used - size_from(&directory, ingest).min(used),
+            }
+        };
+        tokio::task::spawn_blocking(size).await.ok()
     }
 
     async fn give_up_half(&self) -> Result<(), LogError> {
         let log = &self.context.log;
-        let position = log.position(self.stream, Name::Mirror).await?;
-        let start = position.committed;
+        let start = log.position(self.stream, Name::Mirror).await?.committed;
         let end = log.position(self.stream, Name::Ingest).await?.committed;
         if end <= start {
             return Ok(());
         }
-        let half = start + (end - start).div_ceil(2);
-        // Recordings that are on their way must not be sent again.
-        let next = half.max(position.prepared.unwrap_or(half));
-        log.reset(self.stream, Name::Mirror, Start::At(next))
-            .await?;
-        let count = next - start;
+        let next = start + (end - start).div_ceil(2);
         tracing::error!(
             stream = self.stream.name(),
             first = start,
             end = next,
             "the log is nearly full, so these records are not forwarded"
         );
-        self.counters.given_up.fetch_add(count, Relaxed);
-        let mut warnings = Warnings::default();
-        let sample = json!({ "stream": self.stream.name(), "first": start, "end": next });
-        warnings.add(None, "mirror_given_up", Utc::now(), count, sample);
-        let name = format!("mirror:{}:given-up:{start}-{next}", self.stream.name());
-        if let Err(error) = warnings.save(&self.context.postgres, &name).await {
-            tracing::warn!(%error, "cannot store a warning");
-        }
+        give_up(&self.context, self.stream, start..next, self.options.retry).await?;
+        log.reset(self.stream, Name::Mirror, Start::At(next))
+            .await?;
+        self.counters.given_up.fetch_add(next - start, Relaxed);
         Ok(())
     }
 }
 
-#[derive(Default)]
-struct SessionResult {
-    /// Not sent, in order.
-    left: Vec<CapturedReplay>,
-    wait: Option<Duration>,
-    any_sent: bool,
-    refused: Vec<Refusal>,
+/// Bytes of the log of one stream.
+struct Held {
+    /// Not yet read by both ingestion and the mirror.
+    used: u64,
+    /// The part of it that only the mirror still needs.
+    by_mirror: u64,
+}
+
+fn lock<T>(mutex: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Whether the server says that it takes nothing from a mirror.
+async fn is_about_the_header(response: &mut reqwest::Response) -> bool {
+    let mut text = vec![];
+    while text.len() < 4096
+        && let Ok(Some(chunk)) = response.chunk().await
+    {
+        text.extend(chunk);
+    }
+    let text = String::from_utf8_lossy(&text).to_ascii_lowercase();
+    text.contains(&HEADER.to_ascii_lowercase())
 }
 
 fn answer(status: StatusCode, retry_after: Option<Duration>) -> Answer {
@@ -606,18 +756,28 @@ fn answer(status: StatusCode, retry_after: Option<Duration>) -> Answer {
         status @ (400 | 401 | 413 | 422) => Answer::Refused(status),
         // The proxy waited for the server, which may have taken it.
         504 => Answer::Unknown,
-        _ => Answer::Later(retry_after),
+        429 => Answer::Busy(retry_after),
+        status => Answer::Later(status, retry_after),
     }
 }
 
-fn size_of(directory: &Path) -> u64 {
+/// Size of the files of a stream that have records at this offset or later. A file has
+/// the offset of its first record in its name, and those that both consumers have read
+/// are deleted when room is needed.
+fn size_from(directory: &Path, offset: Offset) -> u64 {
     let entries = std::fs::read_dir(directory).into_iter().flatten().flatten();
-    let size = |entry: std::fs::DirEntry| match entry.metadata() {
-        Ok(metadata) if metadata.is_dir() => size_of(&entry.path()),
-        Ok(metadata) => metadata.len(),
-        Err(_) => 0,
-    };
-    entries.map(size).sum()
+    let mut files: Vec<(Offset, u64)> = entries
+        .filter_map(|entry| {
+            let name = entry.file_name();
+            let (first, _) = name.to_str()?.strip_suffix(".seg")?.split_once('-')?;
+            Some((first.parse().ok()?, entry.metadata().ok()?.len()))
+        })
+        .collect();
+    files.sort_unstable();
+    let next = files.iter().skip(1).map(|(first, _)| *first);
+    let ends = next.chain([Offset::MAX]);
+    let needed = files.iter().zip(ends).filter(|(_, end)| *end > offset);
+    needed.map(|((_, size), _)| size).sum()
 }
 
 /// The event as the old instance has to get it. `None` if we sent it ourselves.
@@ -786,15 +946,37 @@ mod tests {
     }
 
     #[test]
+    fn files_of_the_log_count_until_they_are_read() {
+        let directory = tempfile::tempdir().unwrap();
+        for (first, size) in [(0, 1), (10, 20), (30, 300)] {
+            let name = format!("{first:020}-{:016x}.seg", 7);
+            std::fs::write(directory.path().join(name), vec![0; size]).unwrap();
+        }
+        std::fs::write(directory.path().join("other"), "x").unwrap();
+        for (offset, size) in [
+            (0, 321),
+            (9, 321),
+            (10, 320),
+            (29, 320),
+            (30, 300),
+            (99, 300),
+        ] {
+            assert_eq!(size_from(directory.path(), offset), size, "from {offset}");
+        }
+        assert_eq!(size_from(&directory.path().join("none"), 0), 0);
+    }
+
+    #[test]
     fn only_answers_about_the_record_are_final() {
         let of = |status| answer(StatusCode::from_u16(status).unwrap(), None);
         assert_eq!(of(200), Answer::Accepted);
-        for status in [400, 401, 413] {
+        for status in [400, 401, 413, 422] {
             assert_eq!(of(status), Answer::Refused(status));
         }
-        for status in [301, 403, 404, 408, 429, 500, 502, 503] {
-            assert_eq!(of(status), Answer::Later(None), "{status}");
+        for status in [301, 403, 404, 408, 500, 502, 503] {
+            assert_eq!(of(status), Answer::Later(status, None));
         }
+        assert_eq!(of(429), Answer::Busy(None));
         assert_eq!(of(504), Answer::Unknown);
     }
 }

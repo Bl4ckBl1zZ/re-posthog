@@ -302,6 +302,34 @@ mod tests {
         }
     }
 
+    #[tokio::test]
+    async fn names_that_were_not_saved_are_saved_later() {
+        let context = app_core::testing::context_with(vec![]);
+        app_core::testing::seed(&context).await;
+        let team = app_core::testing::new_team(&context).await;
+        let away = sqlx::postgres::PgPoolOptions::new()
+            .acquire_timeout(std::time::Duration::from_millis(50))
+            .connect_lazy("postgres://nobody@127.0.0.1:9/none")
+            .unwrap();
+        let mut definitions = Definitions::default();
+        let properties = Object::parse(r#"{"a":1,"b":2}"#).unwrap();
+        for postgres in [&away, &context.postgres] {
+            definitions.add(team.project_id, "e", None, Utc::now(), &properties);
+            let saved = definitions.save(postgres).await;
+            assert_eq!(saved.is_ok(), !std::ptr::eq(postgres, &away));
+        }
+        for table in ["event_definitions", "property_definitions"] {
+            let count: i64 = sqlx::query_scalar(sqlx::AssertSqlSafe(format!(
+                "SELECT count(*) FROM {table} WHERE project_id = $1"
+            )))
+            .bind(team.project_id)
+            .fetch_one(&context.postgres)
+            .await
+            .unwrap();
+            assert_eq!(count, if table == "event_definitions" { 1 } else { 2 });
+        }
+    }
+
     #[test]
     fn collects_each_name_once() {
         let mut definitions = Definitions::default();
