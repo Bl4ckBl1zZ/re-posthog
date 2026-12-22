@@ -13,10 +13,11 @@ test('all components', async ({ page, checkPage }) => {
 
 test('date range', async ({ page, checkPage }) => {
   await page.getByRole('button', { name: /Date range/ }).click()
-  await expect(page.getByRole('dialog', { name: 'Date range' })).toBeVisible()
+  const dialog = page.getByRole('dialog', { name: 'Date range' })
+  await expect(dialog).toBeVisible()
   await checkPage('date-range')
-  await page.getByLabel('From').fill('2026-12-01')
-  await page.getByLabel('To', { exact: true }).fill('2026-12-15')
+  await dialog.getByLabel('From').fill('2026-12-01')
+  await dialog.getByLabel('To', { exact: true }).fill('2026-12-15')
   await page.getByRole('button', { name: 'Use fixed dates' }).click()
   await expect(page.getByRole('button', { name: /Date range/ })).toHaveText('1 Dec 2026 – 15 Dec 2026')
 })
@@ -32,7 +33,6 @@ test('property filter by keyboard only', async ({ page, checkPage }) => {
   await values.focus()
   await page.keyboard.type('bus')
   await expect(page.getByRole('option', { name: 'business' })).toBeVisible()
-  await page.keyboard.press('ArrowDown')
   await page.keyboard.press('Enter')
   const filters = JSON.parse((await page.getByTestId('filters').textContent()) ?? '[]') as unknown[]
   expect(filters.at(-1)).toEqual({ type: 'person', key: 'plan', operator: 'exact', value: ['business'] })

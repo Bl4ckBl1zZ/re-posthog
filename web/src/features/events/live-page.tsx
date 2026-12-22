@@ -1,6 +1,6 @@
 import { getRouteApi } from '@tanstack/react-router'
 import { Eraser, Pause, Play, Radio, X } from 'lucide-react'
-import { useEffect, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 
 import { useCurrentProject } from '@/app/session'
 import { Badge } from '@/components/badge'
@@ -167,8 +167,12 @@ function StatusBadge({ status }: { status: 'paused' | 'connecting' | 'open' | 'r
 }
 
 function Details({ event, timezone, onClose }: { event: LiveEvent; timezone: string; onClose: () => void }) {
+  const panel = useRef<HTMLElement>(null)
+  // On small screens the details are below the table, out of sight.
+  useEffect(() => panel.current?.scrollIntoView({ block: 'nearest' }), [event.uuid])
   return (
     <section
+      ref={panel}
       aria-label={`Details of ${event.event}`}
       className="min-w-0 rounded-lg border border-line bg-surface p-4 xl:w-96 xl:shrink-0"
     >

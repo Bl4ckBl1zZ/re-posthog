@@ -79,7 +79,8 @@ interface ComboboxProps {
   /** Needed where no `Field` gives a label. */
   'aria-label'?: string
   /**
-   * Set this when the server searches. The list then shows `options` as they are.
+   * Set this when the server searches. The list still shows only what fits the text, so
+   * Enter never picks an old option while new ones load.
    */
   onSearch?: (search: string) => void
   loading?: boolean
@@ -120,14 +121,14 @@ export function Combobox({
         if (option) onChange(option.value, option)
       }}
       isItemEqualToValue={sameOption}
-      {...(onSearch && { onInputValueChange: onSearch, filter: null })}
+      {...(onSearch && { onInputValueChange: onSearch })}
       disabled={disabled}
       defaultOpen={defaultOpen}
       autoHighlight
     >
       <Base.Trigger
         aria-label={ariaLabel}
-        className={cx(CONTROL, 'flex items-center gap-2 text-left', inline && 'w-auto max-w-full')}
+        className={cx(CONTROL, 'flex items-center gap-2 text-left', inline ? 'w-auto max-w-full' : 'w-full')}
       >
         {icon}
         <span className={cx('min-w-0 flex-1 truncate', !selected && 'text-muted')}>
@@ -188,7 +189,7 @@ export function MultiCombobox({
   const groups = useMemo(() => {
     const known = options.some((option) => option.value === text) || values.includes(text)
     if (!allowCustom || text === '' || known) return toGroups(options)
-    return toGroups([{ value: text, label: text, description: 'Use this text' }, ...options])
+    return toGroups([...options, { value: text, label: text, description: 'Use this text' }])
   }, [options, values, text, allowCustom])
   return (
     <Base.Root<ComboboxOption, true>
@@ -205,14 +206,13 @@ export function MultiCombobox({
         onSearch?.(next)
       }}
       isItemEqualToValue={sameOption}
-      {...(onSearch && { filter: null })}
       disabled={disabled}
       autoHighlight
     >
       <Base.Chips
         className={cx(
           CONTROL,
-          'flex h-auto min-h-8 flex-wrap items-center gap-1 px-1.5 py-1 focus-within:border-accent focus-within:outline-1 focus-within:outline-accent',
+          'flex h-auto min-h-8 w-full flex-wrap items-center gap-1 px-1.5 py-1 focus-within:border-accent focus-within:outline-1 focus-within:outline-accent',
         )}
       >
         <Base.Value>
@@ -237,7 +237,7 @@ export function MultiCombobox({
         <Base.Input
           aria-label={ariaLabel}
           placeholder={values.length === 0 ? placeholder : undefined}
-          className="h-5.5 min-w-16 flex-1 bg-transparent px-1 outline-none"
+          className="h-5.5 min-w-16 flex-1 bg-transparent px-1 outline-none pointer-coarse:text-[1rem]"
         />
       </Base.Chips>
       <Base.Portal>

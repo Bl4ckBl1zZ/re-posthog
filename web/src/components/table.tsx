@@ -93,6 +93,7 @@ function HeaderCell<Row>({
           type="button"
           onClick={() => onSort({ column: column.id, descending: active ? !active.descending : false })}
           className={cx(
+            column.align === 'right' && 'flex-row-reverse',
             'group -mx-1 inline-flex h-6 items-center gap-1 rounded-sm px-1 hover:text-text',
             active && 'text-text',
           )}
@@ -181,18 +182,18 @@ export function DataTable<Row>({
   return (
     <div
       ref={scroller}
-      // Scrolls sideways on small screens, so the keyboard must reach it.
+      // Positioned, or hidden labels in cells would widen the page. Scrolls sideways on small screens, so the keyboard must reach it.
       tabIndex={0}
       role="region"
       aria-label={label}
       aria-busy={!sorted}
       style={{ height }}
-      className="overflow-auto rounded-[inherit] outline-offset-[-2px]"
+      className="relative overflow-auto rounded-[inherit] outline-offset-[-2px]"
     >
       <table
         aria-label={label}
         aria-rowcount={isVirtual && sorted ? sorted.length + 1 : undefined}
-        className={cx('w-full border-separate border-spacing-0 [&_td]:border-b [&_td]:border-line [&_tr:last-child_td]:border-b-0', isVirtual && 'table-fixed')}
+        className={cx('w-full border-separate border-spacing-0 [&_td]:border-b [&_td]:border-line [&_tr:last-child_td]:border-b-0 [&_td:first-child]:pl-4 [&_td:last-child]:pr-4 [&_th:first-child]:pl-4 [&_th:last-child]:pr-4', isVirtual && 'table-fixed')}
       >
         <thead className={cx(isVirtual && 'sticky top-0 z-10')}>
           <tr aria-rowindex={isVirtual ? 1 : undefined}>

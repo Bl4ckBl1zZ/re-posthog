@@ -4,9 +4,12 @@ import type { ComponentProps, ReactNode } from 'react'
 
 import { cx } from '@/lib/cx'
 
-/** Look of every control that holds a value. iOS zooms in below 16 px, hence `coarse`. */
+/** Look of every control that holds a value. Set the width next to it. */
 export const CONTROL =
-  'h-8 w-full min-w-0 rounded-md border border-control bg-surface px-2.5 text-sm transition-colors hover:border-muted focus-visible:border-accent focus-visible:outline-1 focus-visible:outline-offset-0 disabled:bg-sunken disabled:text-muted data-invalid:border-danger pointer-coarse:text-[1rem]'
+  'h-8 min-w-0 rounded-md border border-control bg-surface px-2.5 text-sm transition-colors hover:border-muted focus-visible:border-accent focus-visible:outline-1 focus-visible:outline-offset-0 disabled:bg-sunken disabled:text-muted data-invalid:border-danger'
+
+/** For boxes with a text cursor: iOS zooms in when the text is smaller than 16 px. */
+export const TYPING = 'pointer-coarse:text-[1rem]'
 
 interface FieldProps {
   label: ReactNode
@@ -46,7 +49,7 @@ export interface InputProps extends Omit<ComponentProps<'input'>, 'className' | 
 }
 
 export function Input({ mono = false, ...props }: InputProps) {
-  return <BaseInput {...props} className={cx(CONTROL, mono && 'font-mono')} />
+  return <BaseInput {...props} className={cx(CONTROL, TYPING, 'w-full', mono && 'font-mono')} />
 }
 
 type TextFieldProps = InputProps & Omit<FieldProps, 'children'>
@@ -74,7 +77,7 @@ export function TextArea({ mono = false, rows = 4, ...props }: TextAreaProps) {
   return (
     <BaseField.Control
       render={<textarea {...props} rows={rows} />}
-      className={cx(CONTROL, 'h-auto resize-y py-1.5', mono && 'font-mono')}
+      className={cx(CONTROL, TYPING, 'h-auto w-full resize-y py-1.5', mono && 'font-mono')}
     />
   )
 }

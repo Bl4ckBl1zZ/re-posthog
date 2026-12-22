@@ -8,16 +8,23 @@ import { Button } from './button'
 interface EmptyStateProps {
   icon?: ReactNode
   title: string
+  /** Set this when the message is the whole page, so the page has a heading. */
+  isPage?: boolean
   /** What would be here, and how to get it. */
   children?: ReactNode
   action?: ReactNode
 }
 
-export function EmptyState({ icon, title, children, action }: EmptyStateProps) {
+function Title({ isPage, children }: { isPage: boolean; children: string }) {
+  const Tag = isPage ? 'h1' : 'p'
+  return <Tag className="text-base font-semibold">{children}</Tag>
+}
+
+export function EmptyState({ icon, title, isPage = false, children, action }: EmptyStateProps) {
   return (
     <div className="flex flex-col items-center gap-2 px-6 py-14 text-center">
       {icon && <div className="mb-1 text-muted">{icon}</div>}
-      <p className="text-base font-semibold">{title}</p>
+      <Title isPage={isPage}>{title}</Title>
       {children && <div className="max-w-md text-muted">{children}</div>}
       {action && <div className="mt-2">{action}</div>}
     </div>
@@ -28,14 +35,15 @@ interface ErrorStateProps {
   error: Error
   title?: string
   onRetry?: () => void
+  isPage?: boolean
 }
 
 /** Where data should be, but loading it failed. */
-export function ErrorState({ error, title = 'This could not be loaded', onRetry }: ErrorStateProps) {
+export function ErrorState({ error, title = 'This could not be loaded', onRetry, isPage = false }: ErrorStateProps) {
   return (
     <div role="alert" className="flex flex-col items-center gap-2 px-6 py-14 text-center">
       <CircleAlert size={20} className="mb-1 text-danger" aria-hidden />
-      <p className="text-base font-semibold">{title}</p>
+      <Title isPage={isPage}>{title}</Title>
       <p className="max-w-md text-muted">{error.message}</p>
       {onRetry && (
         <div className="mt-2">

@@ -144,7 +144,8 @@ and dark, at 1440 and 390 px. Look at the screenshots.
   query key. `useCurrentProject()` also gives names, time zone and `isAdmin`.
 - Dates and times of events are in `team.timezone`, never in that of the browser.
 - **State that someone may want to share** (filters, tabs, date range) goes into the address with
-  `validateSearch`.
+  `validateSearch`. Return every key, with `undefined` for a bad value: the router keeps the unchecked one
+  otherwise.
 - **Every view of data** has a loading, an empty and an error state. `DataTable` has all three.
 - Errors from the server go to `<Form error>`, which shows them at the field in `attr`. Outside of forms use
   `ErrorState`, or `toast.error` after an action.

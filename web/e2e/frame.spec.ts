@@ -87,6 +87,7 @@ test('command palette', async ({ page, checkPage }) => {
   await page.keyboard.press('Enter')
   await expect(heading(page, 'Sign-in and sessions')).toBeVisible()
   await page.keyboard.press('ControlOrMeta+k')
+  await expect(page.getByRole('combobox')).toBeFocused()
   await page.keyboard.type('zzz')
   await expect(page.getByText('Nothing matches “zzz”.')).toBeVisible()
   await page.keyboard.press('Escape')

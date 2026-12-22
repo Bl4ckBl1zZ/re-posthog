@@ -104,7 +104,7 @@ function Members() {
       sortValue: (member) => displayName(member.user),
       cell: (member) => (
         <div>
-          <div className="flex items-center gap-1.5 font-medium">
+          <div className="flex items-center gap-1.5 font-medium whitespace-nowrap">
             {displayName(member.user)}
             {isSelf(member) && <Badge>You</Badge>}
           </div>

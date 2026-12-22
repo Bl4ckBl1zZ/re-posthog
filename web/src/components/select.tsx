@@ -50,7 +50,7 @@ export function Select<T extends string>({
     >
       <Base.Trigger
         aria-label={ariaLabel}
-        className={cx(CONTROL, 'flex items-center justify-between gap-2 text-left', inline && 'w-auto shrink-0')}
+        className={cx(CONTROL, 'flex items-center justify-between gap-2 text-left', inline ? 'w-auto shrink-0' : 'w-full')}
       >
         <Base.Value placeholder={placeholder} className="truncate data-placeholder:text-muted" />
         <Base.Icon className="shrink-0 text-muted">

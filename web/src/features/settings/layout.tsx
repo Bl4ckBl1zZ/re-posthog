@@ -1,4 +1,5 @@
-import { Link, Outlet } from '@tanstack/react-router'
+import { Link, Outlet, useRouterState } from '@tanstack/react-router'
+import { useEffect, useRef } from 'react'
 
 import { useTeamId } from '@/app/session'
 
@@ -11,9 +12,20 @@ const GROUPS = [...new Set(SECTIONS.map(({ group }) => group))].map(
 /** A menu of links next to the open section. On small screens it is a row that scrolls. */
 export function SettingsLayout() {
   const teamId = useTeamId()
+  const path = useRouterState({ select: (state) => state.location.pathname })
+  const menu = useRef<HTMLElement>(null)
+  // On small screens the open section can be out of sight in the row.
+  useEffect(() => {
+    const current = menu.current?.querySelector<HTMLElement>('[aria-current=page]')
+    if (menu.current && current) menu.current.scrollLeft = current.offsetLeft - 16
+  }, [path])
   return (
     <div className="flex max-w-6xl flex-col gap-5 lg:flex-row lg:gap-8">
-      <nav aria-label="Settings" className="-mx-4 overflow-x-auto px-4 lg:mx-0 lg:w-48 lg:shrink-0 lg:overflow-visible lg:px-0">
+      <nav
+        ref={menu}
+        aria-label="Settings"
+        className="relative -mx-4 overflow-x-auto px-4 lg:mx-0 lg:w-48 lg:shrink-0 lg:overflow-visible lg:px-0"
+      >
         <ul className="flex gap-1 border-b border-line lg:sticky lg:top-5 lg:flex-col lg:gap-5 lg:border-0">
           {GROUPS.map(([group, sections]) => (
             <li key={group}>

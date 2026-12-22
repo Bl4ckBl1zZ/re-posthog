@@ -31,14 +31,15 @@ import {
 } from './api'
 import { AuthLayout, TEXT_LINK } from './layout'
 import { NewPasswordField } from './new-password'
+import { safeNext } from './routes'
 
 /** Starts the app for the person who just signed in, with nothing left of anyone before. */
 function useEnter() {
   const queryClient = useQueryClient()
   const router = useRouter()
-  return (next = '/') => {
+  return (next?: string) => {
     queryClient.clear()
-    router.history.push(next)
+    router.history.push(safeNext(next) ?? '/')
   }
 }
 
@@ -61,6 +62,8 @@ export function LoginPage() {
   if (needsCode) {
     return (
       <AuthLayout
+        // A new key, or the box would keep the e-mail address that was in its place.
+        key="code"
         title="Enter your code"
         description="Open your authenticator app and type the 6 digits. A backup code works too."
         footer={

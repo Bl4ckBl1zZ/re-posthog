@@ -21,7 +21,7 @@ export function NotFoundPage() {
   return (
     <main className="p-6">
       <title>Page not found · Analytics</title>
-      <EmptyState title="Page not found" action={<LinkButton to="/">Go to the start page</LinkButton>}>
+      <EmptyState isPage title="Page not found" action={<LinkButton to="/">Go to the start page</LinkButton>}>
         The address may be wrong, or you may not have access to it.
       </EmptyState>
     </main>
@@ -40,7 +40,9 @@ export function ErrorPage({ error: thrown }: ErrorComponentProps) {
     : 'Something went wrong in the app. Reloading may help.'
   return (
     <main className="p-6">
+      <title>Error · Analytics</title>
       <ErrorState
+        isPage
         title={stale ? 'This page needs a reload' : 'This page could not be shown'}
         error={error instanceof ApiError ? error : new Error(message)}
         onRetry={() => {

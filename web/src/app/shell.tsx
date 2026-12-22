@@ -64,10 +64,9 @@ export function Shell() {
             <Dialog.Popup className="fixed inset-y-0 left-0 z-30 flex w-72 max-w-[85vw] bg-page shadow-popup transition-transform outline-none data-ending-style:-translate-x-full data-starting-style:-translate-x-full">
               <Dialog.Title className="sr-only">Navigation</Dialog.Title>
               <Sidebar onSearch={openPalette} />
-              <Dialog.Close
-                render={<IconButton label="Close navigation" icon={<X size={16} aria-hidden />} />}
-                className="absolute top-2 right-2"
-              />
+              <div className="absolute top-3 right-2">
+                <Dialog.Close render={<IconButton label="Close navigation" icon={<X size={16} aria-hidden />} />} />
+              </div>
             </Dialog.Popup>
           </Dialog.Portal>
         </Dialog.Root>

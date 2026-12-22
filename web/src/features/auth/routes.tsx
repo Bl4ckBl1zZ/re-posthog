@@ -6,7 +6,7 @@ const pages = () => import('./pages')
 
 interface LoginSearch {
   /** Where to go after signing in. Only paths of this app. */
-  next?: string
+  next?: string | undefined
 }
 
 /** `//evil.example` and `/\evil.example` leave this site, so the whole address is checked. */
@@ -20,10 +20,8 @@ export function safeNext(value: unknown): string | undefined {
 const login = createRoute({
   getParentRoute: () => rootRoute,
   path: '/login',
-  validateSearch: (search: Record<string, unknown>): LoginSearch => {
-    const next = safeNext(search.next)
-    return next === undefined ? {} : { next }
-  },
+  // `next` must always be in the result: the router keeps the unchecked value otherwise.
+  validateSearch: (search: Record<string, unknown>): LoginSearch => ({ next: safeNext(search.next) }),
   component: lazyRouteComponent(pages, 'LoginPage'),
 })
 

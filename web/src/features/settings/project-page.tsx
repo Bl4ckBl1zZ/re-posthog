@@ -99,7 +99,7 @@ function General({ settings, disabled }: { settings: ProjectSettings; disabled: 
             </Field>
             <Switch
               label="Do not store IP addresses"
-              hint="Applies to new events. The country and city are still worked out from the address."
+              hint="Applies to new events. Addresses that are already stored stay."
               checked={anonymize}
               onChange={setAnonymize}
               disabled={disabled}

@@ -3,8 +3,8 @@ import { createRoute, lazyRouteComponent } from '@tanstack/react-router'
 import { projectRoute } from '@/app/routes'
 
 interface LiveSearch {
-  event?: string
-  person?: string
+  event?: string | undefined
+  person?: string | undefined
 }
 
 const text = (value: unknown) => (typeof value === 'string' && value !== '' ? value : undefined)
@@ -12,11 +12,10 @@ const text = (value: unknown) => (typeof value === 'string' && value !== '' ? va
 const live = createRoute({
   getParentRoute: () => projectRoute,
   path: 'activity/live',
-  validateSearch: (search: Record<string, unknown>): LiveSearch => {
-    const event = text(search.event)
-    const person = text(search.person)
-    return { ...(event !== undefined && { event }), ...(person !== undefined && { person }) }
-  },
+  validateSearch: (search: Record<string, unknown>): LiveSearch => ({
+    event: text(search.event),
+    person: text(search.person),
+  }),
   component: lazyRouteComponent(() => import('./live-page'), 'LivePage'),
 })
 

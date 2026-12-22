@@ -6,14 +6,20 @@ import { meQuery } from './features/auth/api'
 import { createAppRouter } from './router'
 
 export function createApp(history?: RouterHistory) {
+  let leaving = false
   const queryClient: QueryClient = new QueryClient({
     queryCache: new QueryCache({
-      // The session ended while the app was open: the sign-in route takes over.
-      onError: (error, query) => {
+      // The session ended while the app was open. Pages still need their data until the
+      // sign-in page has replaced them.
+      onError: (error) => {
         const expired = error instanceof ApiError && error.status === 401
-        if (!expired || query.queryKey[0] === 'me' || !queryClient.getQueryData(meQuery.queryKey)) return
-        queryClient.removeQueries({ queryKey: meQuery.queryKey })
-        void router.invalidate()
+        if (!expired || leaving || !queryClient.getQueryData(meQuery.queryKey)) return
+        leaving = true
+        const next = router.latestLocation.href
+        void router.navigate({ to: '/login', search: { next } }).finally(() => {
+          leaving = false
+          queryClient.clear()
+        })
       },
     }),
     defaultOptions: {

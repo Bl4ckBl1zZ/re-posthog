@@ -61,7 +61,7 @@ test('token and snippets', async ({ page, checkPage, baseURL }) => {
 
 test('personal keys are shown once', async ({ page, checkPage }) => {
   await page.goto(settings('api-keys'))
-  await expect(page.getByRole('cell', { name: 'Nightly export' })).toBeVisible()
+  await expect(page.getByRole('cell', { name: 'Nightly export', exact: true })).toBeVisible()
   await checkPage('settings-api-keys')
   await page.getByRole('button', { name: 'New key' }).click()
   await page.getByLabel('Name').fill('Reports')
@@ -76,10 +76,10 @@ test('personal keys are shown once', async ({ page, checkPage }) => {
   await checkPage('key-created')
   await page.getByRole('button', { name: 'I have copied it' }).click()
   await expect(page.getByText(/^phx_example_value/)).toHaveCount(0)
-  await expect(page.getByRole('cell', { name: 'Cohorts (read)' })).toBeVisible()
+  await expect(page.getByRole('cell', { name: 'Cohorts (read)', exact: true })).toBeVisible()
   await page.getByRole('button', { name: 'Delete Reports' }).click()
   await page.getByRole('button', { name: 'Delete key' }).click()
-  await expect(page.getByRole('cell', { name: 'Reports' })).toHaveCount(0)
+  await expect(page.getByRole('cell', { name: 'Reports', exact: true })).toHaveCount(0)
 })
 
 test('server keys', async ({ page, checkPage, world }) => {
@@ -91,7 +91,7 @@ test('server keys', async ({ page, checkPage, world }) => {
   await page.getByRole('button', { name: 'Create key' }).click()
   await expect(page.getByText(/^phs_example_value/)).toBeVisible()
   await page.getByRole('button', { name: 'I have copied it' }).click()
-  await expect(page.getByRole('cell', { name: 'Feature flags (read)' })).toBeVisible()
+  await expect(page.getByRole('cell', { name: 'Feature flags (read)', exact: true })).toBeVisible()
   const [organization] = world.organizations
   if (organization) organization.membership_level = 1
   await page.reload()
@@ -127,7 +127,7 @@ test('members and invites', async ({ page, checkPage }) => {
   await expect(page.getByText(/\/signup\/invite-token$/)).toBeVisible()
   await checkPage('invite-created')
   await page.getByRole('button', { name: 'Done' }).click()
-  await expect(page.getByRole('cell', { name: 'sam@example.com' })).toBeVisible()
+  await expect(page.getByRole('cell', { name: 'sam@example.com', exact: true })).toBeVisible()
 
   await page.getByRole('button', { name: 'Remove Kim Sample' }).click()
   await page.getByRole('alertdialog').getByRole('button', { name: 'Remove' }).click()
@@ -201,5 +201,5 @@ test('data that does not load can be asked for again', async ({ page, checkPage 
   await checkPage('settings-error')
   await page.unroute('**/personal_api_keys/')
   await page.getByRole('button', { name: 'Try again' }).click()
-  await expect(page.getByRole('cell', { name: 'Nightly export' })).toBeVisible()
+  await expect(page.getByRole('cell', { name: 'Nightly export', exact: true })).toBeVisible()
 })
