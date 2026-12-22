@@ -18,9 +18,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::Result;
+use app_core::clickhouse::ClickHouse;
+use app_core::config::Config;
 use axum::Router;
 use axum::body::Body;
-use axum::extract::{DefaultBodyLimit, Request, State};
+use axum::extract::{DefaultBodyLimit, Request};
 use axum::http::{HeaderValue, Method, StatusCode, header};
 use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Response};
@@ -28,22 +30,9 @@ use axum::routing::{any, get, post};
 use clap::Parser;
 use tokio::sync::Semaphore;
 
+/// The other settings are those of the product, see docs/configuration.md.
 #[derive(Parser)]
 struct Options {
-    #[arg(long, env = "LISTEN", default_value = "127.0.0.1:8000")]
-    listen: String,
-    #[arg(long, env)]
-    database_url: String,
-    #[arg(long, env)]
-    clickhouse_url: String,
-    #[arg(long, env)]
-    clickhouse_user: String,
-    #[arg(long, env)]
-    clickhouse_password: String,
-    #[arg(long, env)]
-    clickhouse_database: String,
-    #[arg(long, env)]
-    data_dir: PathBuf,
     /// `dist` of posthog-js, for `/static/`.
     #[arg(long, env)]
     assets_dir: Option<PathBuf>,
@@ -53,15 +42,12 @@ struct Options {
     /// Capture requests handled at once. More are refused with 503.
     #[arg(long, env, default_value_t = 200)]
     max_open: usize,
-    /// Unread log. Above it, capture answers 503.
-    #[arg(long, env, default_value_t = 1024)]
-    log_limit_mb: u64,
 }
 
 pub struct App {
     pub log: log::Log,
     pub postgres: sqlx::PgPool,
-    pub clickhouse: query::ClickHouse,
+    pub clickhouse: ClickHouse,
     pub faults: faults::Faults,
     pub flags: flags::Cache,
     pub open: Semaphore,
@@ -73,36 +59,38 @@ pub type Shared = Arc<App>;
 #[tokio::main]
 async fn main() -> Result<()> {
     let options = Options::parse();
+    let config = Config::from_env()?;
     let faults = faults::Faults::parse(&options.faults)?;
     let app = Arc::new(App {
-        log: log::Log::open(&options.data_dir, options.log_limit_mb << 20, &faults)?,
+        log: log::Log::open(&config.data_dir, config.log_max_bytes, &faults)?,
         // Lazy: capture must work while the databases are away, also at start.
         postgres: sqlx::postgres::PgPoolOptions::new()
             .max_connections(8)
             .acquire_timeout(Duration::from_secs(3))
-            .connect_lazy(&options.database_url)?,
-        clickhouse: query::ClickHouse::new(
-            &options.clickhouse_url,
-            &options.clickhouse_user,
-            &options.clickhouse_password,
-            &options.clickhouse_database,
-        )?,
+            .connect_lazy(&config.database_url.0)?,
+        clickhouse: ClickHouse::new(config.clickhouse)?,
         faults,
         flags: flags::Cache::default(),
         open: Semaphore::new(options.max_open),
         assets: options.assets_dir,
     });
     tokio::spawn(ingest::run(app.clone()));
-    let listener = tokio::net::TcpListener::bind(&options.listen).await?;
-    eprintln!("standin: listening on {}, faults: {:?}", options.listen, options.faults);
-    axum::serve(listener, router(app).into_make_service_with_connect_info::<std::net::SocketAddr>())
-        .with_graceful_shutdown(async {
-            use tokio::signal::unix::{SignalKind, signal};
-            if let Ok(mut terminate) = signal(SignalKind::terminate()) {
-                terminate.recv().await;
-            }
-        })
-        .await?;
+    let listener = tokio::net::TcpListener::bind(&config.listen).await?;
+    eprintln!(
+        "standin: listening on {}, faults: {:?}",
+        config.listen, options.faults
+    );
+    axum::serve(
+        listener,
+        router(app).into_make_service_with_connect_info::<std::net::SocketAddr>(),
+    )
+    .with_graceful_shutdown(async {
+        use tokio::signal::unix::{SignalKind, signal};
+        if let Ok(mut terminate) = signal(SignalKind::terminate()) {
+            terminate.recv().await;
+        }
+    })
+    .await?;
     Ok(())
 }
 
@@ -110,7 +98,9 @@ fn router(app: Shared) -> Router {
     let mut router = Router::new();
     let mut both = |path: &str, method: axum::routing::MethodRouter<Shared>| {
         let old = std::mem::take(&mut router);
-        router = old.route(path, method.clone()).route(&format!("{path}/"), method);
+        router = old
+            .route(path, method.clone())
+            .route(&format!("{path}/"), method);
     };
     both("/_health", get(health));
     for path in ["/e", "/i/v0/e", "/batch", "/capture", "/track", "/engage"] {
@@ -121,8 +111,14 @@ fn router(app: Shared) -> Router {
     both("/flags", any(flags::evaluate));
     both("/decide", any(flags::evaluate));
     both("/flags/definitions", get(flags::definitions));
-    both("/api/feature_flag/local_evaluation", get(flags::definitions));
-    both("/api/surveys", get(|| async { axum::Json(serde_json::json!({"surveys": []})) }));
+    both(
+        "/api/feature_flag/local_evaluation",
+        get(flags::definitions),
+    );
+    both(
+        "/api/surveys",
+        get(|| async { axum::Json(serde_json::json!({"surveys": []})) }),
+    );
     both("/api/projects/{team}/query", post(query::handle));
     both(
         "/api/projects/{team}/session_recordings/{session}/snapshots",
@@ -141,11 +137,11 @@ fn router(app: Shared) -> Router {
 }
 
 /// Ready once the schemas are there, because test data is written after this.
-async fn health(State(app): State<Shared>) -> Response {
+async fn health() -> Response {
     if ingest::READY.load(std::sync::atomic::Ordering::Acquire) {
-        axum::Json(serde_json::json!({"version": "standin", "web_version": "standin"})).into_response()
+        axum::Json(serde_json::json!({"version": "standin", "web_version": "standin"}))
+            .into_response()
     } else {
-        let _ = app;
         StatusCode::SERVICE_UNAVAILABLE.into_response()
     }
 }
@@ -153,7 +149,10 @@ async fn health(State(app): State<Shared>) -> Response {
 /// Browsers send credentials, so the origin is repeated and never `*`.
 async fn cors(request: Request, next: Next) -> Response {
     let origin = request.headers().get(header::ORIGIN).cloned();
-    let asked = request.headers().get(header::ACCESS_CONTROL_REQUEST_HEADERS).cloned();
+    let asked = request
+        .headers()
+        .get(header::ACCESS_CONTROL_REQUEST_HEADERS)
+        .cloned();
     let mut response = if request.method() == Method::OPTIONS {
         Response::new(Body::empty())
     } else {
@@ -162,9 +161,18 @@ async fn cors(request: Request, next: Next) -> Response {
     if let Some(origin) = origin {
         let headers = response.headers_mut();
         headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, origin);
-        headers.insert(header::ACCESS_CONTROL_ALLOW_CREDENTIALS, HeaderValue::from_static("true"));
-        headers.insert(header::ACCESS_CONTROL_ALLOW_METHODS, HeaderValue::from_static("GET, POST, OPTIONS"));
-        headers.insert(header::ACCESS_CONTROL_EXPOSE_HEADERS, HeaderValue::from_static("retry-after"));
+        headers.insert(
+            header::ACCESS_CONTROL_ALLOW_CREDENTIALS,
+            HeaderValue::from_static("true"),
+        );
+        headers.insert(
+            header::ACCESS_CONTROL_ALLOW_METHODS,
+            HeaderValue::from_static("GET, POST, OPTIONS"),
+        );
+        headers.insert(
+            header::ACCESS_CONTROL_EXPOSE_HEADERS,
+            HeaderValue::from_static("retry-after"),
+        );
         if let Some(asked) = asked {
             headers.insert(header::ACCESS_CONTROL_ALLOW_HEADERS, asked);
         }
@@ -184,6 +192,11 @@ impl<E: Into<anyhow::Error>> From<E> for Failure {
 impl IntoResponse for Failure {
     fn into_response(self) -> Response {
         eprintln!("standin: {:#}", self.0);
-        (StatusCode::SERVICE_UNAVAILABLE, [("retry-after", "1")], "unavailable").into_response()
+        (
+            StatusCode::SERVICE_UNAVAILABLE,
+            [("retry-after", "1")],
+            "unavailable",
+        )
+            .into_response()
     }
 }

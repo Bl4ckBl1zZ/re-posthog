@@ -12,12 +12,11 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
+use app_tests::ledger::{Entry, Kind, State, Writer};
+use app_tests::{Rng, event_uuid, expected_flag};
 use bytes::Bytes;
 use chrono::{DateTime, SecondsFormat, Utc};
 use clap::Parser;
-use load::ledger::{Entry, Kind, State, Writer};
-use load::{Rng, event_uuid, expected_flag};
-use reqwest::StatusCode;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::mpsc;
@@ -292,7 +291,10 @@ async fn send(shared: &Arc<Shared>, schedule: &[Segment]) -> Offered {
                 flags -= 1.0;
                 let user = format!("lt-user-{}", flag_user % options.flag_users);
                 flag_user += 1;
-                spawn(shared, |shared| async move { ask_flags(&shared, user).await });
+                spawn(
+                    shared,
+                    |shared| async move { ask_flags(&shared, user).await },
+                );
             }
             replays += size as f64 * options.replay_per_event;
             while replays >= 1.0 {
@@ -303,7 +305,11 @@ async fn send(shared: &Arc<Shared>, schedule: &[Segment]) -> Offered {
                 if recording.1 == 20 {
                     recording = (recording.0 + 1, 0);
                 }
-                let uuid = event_uuid(options.seed ^ 0x5e55, offered.replays, now.timestamp_millis() as u64);
+                let uuid = event_uuid(
+                    options.seed ^ 0x5e55,
+                    offered.replays,
+                    now.timestamp_millis() as u64,
+                );
                 let session = recording.0;
                 let body = replay_json(options, session, uuid, now, &snapshot);
                 spawn(shared, move |shared| async move {
@@ -366,7 +372,10 @@ fn event_json(
     let timestamp = iso(now);
     if !browser {
         let (event, more) = match rng.below(20) {
-            0 => ("subscription changed", format!(r#""$set":{{"plan":"plan-{}"}},"#, rng.below(4))),
+            0 => (
+                "subscription changed",
+                format!(r#""$set":{{"plan":"plan-{}"}},"#, rng.below(4)),
+            ),
             1..=9 => ("api request", String::new()),
             _ => ("order completed", String::new()),
         };
@@ -389,9 +398,15 @@ fn event_json(
         ),
         15..=17 => (
             "$pageleave",
-            format!(r#""$prev_pageview_pathname":"/p/{page}","$prev_pageview_duration":{},"$prev_pageview_max_scroll_percentage":0.8,"#, rng.below(300)),
+            format!(
+                r#""$prev_pageview_pathname":"/p/{page}","$prev_pageview_duration":{},"$prev_pageview_max_scroll_percentage":0.8,"#,
+                rng.below(300)
+            ),
         ),
-        _ => ("item added", format!(r#""sku":"sku-{page}","quantity":{},"#, rng.between(1, 5))),
+        _ => (
+            "item added",
+            format!(r#""sku":"sku-{page}","quantity":{},"#, rng.between(1, 5)),
+        ),
     };
     // Most visitors are anonymous, as with `identified_only`.
     let known = rng.below(5) == 0;
@@ -422,13 +437,19 @@ fn snapshot_text(rng: &mut Rng) -> String {
     nodes
 }
 
-fn replay_json(options: &Options, session: u64, uuid: Uuid, now: DateTime<Utc>, nodes: &str) -> String {
+fn replay_json(
+    options: &Options,
+    session: u64,
+    uuid: Uuid,
+    now: DateTime<Utc>,
+    nodes: &str,
+) -> String {
     let ms = now.timestamp_millis();
     format!(
         r#"[{{"event":"$snapshot","uuid":"{uuid}","timestamp":"{at}","sent_at":"{at}","properties":{{"token":"{token}","distinct_id":"lt-user-{session}","$session_id":"{id}","$window_id":"{id}","$lib":"web","$snapshot_bytes":{size},"$snapshot_data":[{{"type":4,"timestamp":{ms},"data":{{"href":"https://app.example.test/","width":2560,"height":1271}}}},{{"type":5,"timestamp":{ms},"data":{{"tag":"lt_upload","payload":{{"uuid":"{uuid}"}}}}}},{{"type":2,"timestamp":{ms},"data":{{"node":{{"type":0,"childNodes":[{nodes}],"id":1}},"initialOffset":{{"left":0,"top":0}}}}}}]}}}}]"#,
         at = iso(now),
         token = options.token,
-        id = load::session_id(options.seed, session),
+        id = app_tests::session_id(options.seed, session),
         size = nodes.len(),
     )
 }
@@ -455,10 +476,22 @@ impl Shared {
 
     fn settle(&self, kind: Kind, state: State, http: u16, number: u64, uuid: Uuid) {
         let at_ms = self.start.elapsed().as_millis() as u32;
-        self.report(Outcome::Settled(Entry { kind, state, http, at_ms, number, uuid }));
+        self.report(Outcome::Settled(Entry {
+            kind,
+            state,
+            http,
+            at_ms,
+            number,
+            uuid,
+        }));
     }
 
-    async fn call(&self, path: &'static str, events: u32, request: reqwest::RequestBuilder) -> Reply {
+    async fn call(
+        &self,
+        path: &'static str,
+        events: u32,
+        request: reqwest::RequestBuilder,
+    ) -> Reply {
         let begin = Instant::now();
         let answer = async {
             let response = request.send().await?;
@@ -466,9 +499,17 @@ impl Shared {
             let retry_after = response.headers().get("retry-after");
             let retry_after = retry_after.and_then(|value| value.to_str().ok()?.parse().ok());
             let body = response.bytes().await?;
-            Ok::<_, reqwest::Error>(Reply { status, body, retry_after })
+            Ok::<_, reqwest::Error>(Reply {
+                status,
+                body,
+                retry_after,
+            })
         };
-        let none = Reply { status: 0, body: Bytes::new(), retry_after: None };
+        let none = Reply {
+            status: 0,
+            body: Bytes::new(),
+            retry_after: None,
+        };
         let reply = answer.await.unwrap_or(none);
         self.report(Outcome::Answer {
             path,
@@ -481,7 +522,9 @@ impl Shared {
         match reply.status {
             0 | 200 => {}
             503 if reply.retry_after.is_some() => {}
-            503 => self.report(Outcome::Violation(format!("{path}: 503 without Retry-After"))),
+            503 => self.report(Outcome::Violation(format!(
+                "{path}: 503 without Retry-After"
+            ))),
             429 => self.report(Outcome::Violation(format!(
                 "{path}: 429, on which browsers drop their events"
             ))),
@@ -509,7 +552,13 @@ impl Shared {
 
 /// posthog-js: gzip without any hint in the headers, success is status 200 only,
 /// 4xx is final.
-async fn v0(shared: &Shared, path: &'static str, body: Bytes, events: u32, resend: bool) -> (bool, u16) {
+async fn v0(
+    shared: &Shared,
+    path: &'static str,
+    body: Bytes,
+    events: u32,
+    resend: bool,
+) -> (bool, u16) {
     let mut attempt = 0;
     loop {
         let send = |attempt: u32| {
@@ -545,7 +594,11 @@ async fn browser_batch(shared: &Shared, items: Vec<Item>, resend: bool) {
     let work = v0(shared, "/e/", body, items.len() as u32, resend);
     let done = tokio::time::timeout_at(shared.deadline, work).await;
     let (stored, http) = done.unwrap_or((false, 0));
-    let state = if stored { State::Acknowledged } else { State::Open };
+    let state = if stored {
+        State::Acknowledged
+    } else {
+        State::Open
+    };
     for item in items {
         shared.settle(Kind::Event, state, http, item.number, item.uuid);
     }
@@ -555,7 +608,11 @@ async fn replay_upload(shared: &Shared, session: u64, uuid: Uuid, body: String) 
     let work = v0(shared, "/s/", gzip(&body), 0, false);
     let done = tokio::time::timeout_at(shared.deadline, work).await;
     let (stored, http) = done.unwrap_or((false, 0));
-    let state = if stored { State::Acknowledged } else { State::Open };
+    let state = if stored {
+        State::Acknowledged
+    } else {
+        State::Open
+    };
     shared.settle(Kind::Replay, state, http, session, uuid);
 }
 
@@ -567,7 +624,10 @@ async fn server_batch(shared: &Shared, items: Vec<Item>, resend: bool) {
     let mut attempt = 1u32;
     let work = async {
         while !open.is_empty() {
-            let mut list: Vec<_> = open.values().map(|item| (item.number, item.json.as_str())).collect();
+            let mut list: Vec<_> = open
+                .values()
+                .map(|item| (item.number, item.json.as_str()))
+                .collect();
             list.sort_unstable();
             let list: Vec<_> = list.into_iter().map(|(_, json)| json).collect();
             let events = list.len() as u32;
@@ -627,7 +687,9 @@ async fn server_batch(shared: &Shared, items: Vec<Item>, resend: bool) {
         }
         200
     };
-    let http = tokio::time::timeout_at(shared.deadline, work).await.unwrap_or(0);
+    let http = tokio::time::timeout_at(shared.deadline, work)
+        .await
+        .unwrap_or(0);
     for (uuid, item) in open {
         shared.settle(Kind::Event, State::Open, http, item.number, uuid);
     }
@@ -642,7 +704,7 @@ async fn ask_flags(shared: &Shared, user: String) {
         .header("content-type", "application/json")
         .body(body);
     let reply = shared.call("/flags/", 0, request).await;
-    if StatusCode::from_u16(reply.status) != Ok(StatusCode::OK) {
+    if reply.status != 200 {
         return;
     }
     let parsed = serde_json::from_slice::<Value>(&reply.body).unwrap_or_default();
@@ -680,7 +742,13 @@ async fn record(mut inbox: mpsc::UnboundedReceiver<Outcome>, mut ledger: Writer)
                 counts[entry.kind as usize][entry.state as usize - 1] += 1;
                 ledger.add(&entry)?;
             }
-            Outcome::Answer { path, status, micros, at, events } => {
+            Outcome::Answer {
+                path,
+                status,
+                micros,
+                at,
+                events,
+            } => {
                 *statuses.entry(path).or_default().entry(status).or_default() += 1;
                 if status == 200 {
                     latency.entry(path).or_default().add(micros);
@@ -712,7 +780,10 @@ async fn record(mut inbox: mpsc::UnboundedReceiver<Outcome>, mut ledger: Writer)
         }
     }
     ledger.flush()?;
-    let latency: BTreeMap<_, _> = latency.iter().map(|(path, all)| (path, all.summary())).collect();
+    let latency: BTreeMap<_, _> = latency
+        .iter()
+        .map(|(path, all)| (path, all.summary()))
+        .collect();
     let timeline: Vec<_> = seconds
         .iter()
         .map(|second| [second.acknowledged, second.refused, second.unanswered])
@@ -745,8 +816,13 @@ fn usage() -> Result<Usage> {
     let ticks: f64 = fields[11].parse::<f64>()? + fields[12].parse::<f64>()?;
     let status = std::fs::read_to_string("/proc/self/status")?;
     let peak = status.lines().find_map(|line| line.strip_prefix("VmHWM:"));
-    let peak = peak.and_then(|line| line.split_whitespace().next()).context("VmHWM")?;
-    Ok(Usage { cpu: ticks / 100.0, peak_mb: peak.parse::<f64>()? / 1024.0 })
+    let peak = peak
+        .and_then(|line| line.split_whitespace().next())
+        .context("VmHWM")?;
+    Ok(Usage {
+        cpu: ticks / 100.0,
+        peak_mb: peak.parse::<f64>()? / 1024.0,
+    })
 }
 
 #[cfg(test)]
@@ -755,15 +831,28 @@ mod tests {
 
     fn options() -> Options {
         Options::parse_from([
-            "loadgen", "--url", "http://x", "--token", "phc_t", "--run", "r", "--schedule", "[]",
-            "--ledger", "l", "--report", "r",
+            "loadgen",
+            "--url",
+            "http://x",
+            "--token",
+            "phc_t",
+            "--run",
+            "r",
+            "--schedule",
+            "[]",
+            "--ledger",
+            "l",
+            "--report",
+            "r",
         ])
     }
 
     #[test]
     fn schedule_adds_up() {
-        let schedule: Vec<Segment> =
-            serde_json::from_str(r#"[{"seconds":10,"from":0,"to":100},{"seconds":5,"from":20,"to":20}]"#).unwrap();
+        let schedule: Vec<Segment> = serde_json::from_str(
+            r#"[{"seconds":10,"from":0,"to":100},{"seconds":5,"from":20,"to":20}]"#,
+        )
+        .unwrap();
         assert_eq!(due(&schedule, 10.0), 500.0);
         assert_eq!(due(&schedule, 5.0), 125.0);
         assert_eq!(due(&schedule, 99.0), 600.0);
@@ -775,14 +864,24 @@ mod tests {
         let options = options();
         for number in 0..500 {
             let uuid = event_uuid(1, number, 1_700_000_000_000);
-            let text = event_json(&options, &mut rng, number % 2 == 0, number, uuid, Utc::now());
+            let text = event_json(
+                &options,
+                &mut rng,
+                number % 2 == 0,
+                number,
+                uuid,
+                Utc::now(),
+            );
             let event: Value = serde_json::from_str(&text).unwrap();
             assert_eq!(event["properties"]["lt_seq"], number);
             assert_eq!(event["properties"]["lt_uuid"], uuid.to_string());
         }
         let nodes = snapshot_text(&mut rng);
         let replay = replay_json(&options, 1, Uuid::nil(), Utc::now(), &nodes);
-        assert!(serde_json::from_str::<Value>(&replay).unwrap()[0]["properties"]["$snapshot_data"].is_array());
+        assert!(
+            serde_json::from_str::<Value>(&replay).unwrap()[0]["properties"]["$snapshot_data"]
+                .is_array()
+        );
     }
 
     #[test]

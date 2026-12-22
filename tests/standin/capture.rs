@@ -63,9 +63,10 @@ pub fn gunzip(data: &[u8]) -> Result<Vec<u8>, Refused> {
     let reader = flate2::read::MultiGzDecoder::new(data);
     let read = reader.take(26_214_401).read_to_end(&mut out);
     match read {
-        Ok(size) if size > 26_214_400 => {
-            Err((StatusCode::PAYLOAD_TOO_LARGE, "maximum event size exceeded".into()))
-        }
+        Ok(size) if size > 26_214_400 => Err((
+            StatusCode::PAYLOAD_TOO_LARGE,
+            "maximum event size exceeded".into(),
+        )),
         Ok(_) => Ok(out),
         Err(error) => Err(bad(format!("failed to decode request: {error}"))),
     }
@@ -73,11 +74,16 @@ pub fn gunzip(data: &[u8]) -> Result<Vec<u8>, Refused> {
 
 fn unbase64(data: &[u8]) -> Option<Vec<u8>> {
     let strict = |byte: &u8| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/' | b'=');
-    let likely = !data.is_empty() && data.len().is_multiple_of(4) && data.iter().take(128).all(strict);
+    let likely =
+        !data.is_empty() && data.len().is_multiple_of(4) && data.iter().take(128).all(strict);
     likely.then(|| STANDARD.decode(data).ok()).flatten()
 }
 
-pub fn decode(query: &HashMap<String, String>, headers: &HeaderMap, body: &[u8]) -> Result<Value, Refused> {
+pub fn decode(
+    query: &HashMap<String, String>,
+    headers: &HeaderMap,
+    body: &[u8],
+) -> Result<Value, Refused> {
     let mut data = match query.get("data") {
         Some(data) if !data.is_empty() => data.replace(' ', "+").into_bytes(),
         _ => body.to_vec(),
@@ -85,9 +91,14 @@ pub fn decode(query: &HashMap<String, String>, headers: &HeaderMap, body: &[u8])
     if data.is_empty() {
         return Err(bad("request missing data payload"));
     }
-    let kind = headers.get("content-type").and_then(|value| value.to_str().ok());
-    if kind == Some("application/x-www-form-urlencoded") && data.windows(5).take(128).any(|part| part == b"data=") {
-        data = form_field(&data, "data").ok_or_else(|| bad("expected form data in POST request payload"))?;
+    let kind = headers
+        .get("content-type")
+        .and_then(|value| value.to_str().ok());
+    if kind == Some("application/x-www-form-urlencoded")
+        && data.windows(5).take(128).any(|part| part == b"data=")
+    {
+        data = form_field(&data, "data")
+            .ok_or_else(|| bad("expected form data in POST request payload"))?;
     }
     for _ in 0..2 {
         if data.starts_with(&[0x1f, 0x8b]) {
@@ -103,7 +114,9 @@ pub fn decode(query: &HashMap<String, String>, headers: &HeaderMap, body: &[u8])
 
 fn form_field(data: &[u8], wanted: &str) -> Option<Vec<u8>> {
     let text = std::str::from_utf8(data).ok()?;
-    let value = text.split('&').find_map(|pair| pair.strip_prefix(wanted)?.strip_prefix('='))?;
+    let value = text
+        .split('&')
+        .find_map(|pair| pair.strip_prefix(wanted)?.strip_prefix('='))?;
     let mut out = Vec::with_capacity(value.len());
     let mut bytes = value.bytes();
     while let Some(byte) = bytes.next() {
@@ -131,7 +144,9 @@ fn take_text(object: &mut Map<String, Value>, names: &[&str]) -> Option<String> 
 
 fn check_token(token: Option<String>) -> Result<String, Refused> {
     let token = token.ok_or_else(|| unauthorized("event submitted without an api_key"))?;
-    let secret = ["phx_", "phs_", "pha_", "phr_"].iter().any(|prefix| token.starts_with(prefix));
+    let secret = ["phx_", "phs_", "pha_", "phr_"]
+        .iter()
+        .any(|prefix| token.starts_with(prefix));
     if token.is_empty() || token.len() > 64 || !token.is_ascii() || secret {
         return Err(unauthorized("API key is not valid"));
     }
@@ -144,17 +159,27 @@ fn parse_time(text: &str) -> Option<DateTime<Utc>> {
 }
 
 /// Corrects the client's clock, and refuses the far future.
-fn correct(at: Option<DateTime<Utc>>, sent: Option<DateTime<Utc>>, now: DateTime<Utc>) -> DateTime<Utc> {
+fn correct(
+    at: Option<DateTime<Utc>>,
+    sent: Option<DateTime<Utc>>,
+    now: DateTime<Utc>,
+) -> DateTime<Utc> {
     let at = match (at, sent) {
         (Some(at), Some(sent)) => now + (at - sent),
         (Some(at), None) => at,
         (None, _) => now,
     };
-    if at > now + TimeDelta::hours(23) { now } else { at }
+    if at > now + TimeDelta::hours(23) {
+        now
+    } else {
+        at
+    }
 }
 
 fn address(headers: &HeaderMap, peer: SocketAddr) -> String {
-    let forwarded = headers.get("x-forwarded-for").and_then(|value| value.to_str().ok());
+    let forwarded = headers
+        .get("x-forwarded-for")
+        .and_then(|value| value.to_str().ok());
     let first = forwarded.and_then(|all| all.split(',').next());
     first.map_or_else(|| peer.ip().to_string(), |text| text.trim().to_owned())
 }
@@ -174,7 +199,12 @@ fn shed(app: &Shared) -> Response {
         true => StatusCode::TOO_MANY_REQUESTS,
         false => StatusCode::SERVICE_UNAVAILABLE,
     };
-    (status, [("retry-after", "1")], "transient error, please retry").into_response()
+    (
+        status,
+        [("retry-after", "1")],
+        "transient error, please retry",
+    )
+        .into_response()
 }
 
 async fn store(app: &Shared, records: &[Record]) -> bool {
@@ -227,7 +257,9 @@ fn v0_events(
             let at = take_text(&mut root, &["sent_at"]);
             sent = at.and_then(|text| parse_time(&text)).or(sent);
             let token = take_text(&mut root, &["api_key", "token"]);
-            let Some(Value::Array(events)) = root.remove("batch") else { unreachable!() };
+            let Some(Value::Array(events)) = root.remove("batch") else {
+                unreachable!()
+            };
             (Some(check_token(token)?), events)
         }
         one @ Value::Object(_) => (None, vec![one]),
@@ -251,11 +283,16 @@ fn v0_events(
             merge(&mut properties, name, event.remove(name));
         }
         if !batch {
-            let in_properties = properties.get("token").and_then(Value::as_str).map(str::to_owned);
+            let in_properties = properties
+                .get("token")
+                .and_then(Value::as_str)
+                .map(str::to_owned);
             let own = take_text(&mut event, &["token", "$token", "api_key"]).or(in_properties);
             let own = check_token(own)?;
             if token.get_or_insert_with(|| own.clone()) != &own {
-                return Err(unauthorized("batch submitted with inconsistent api_key values"));
+                return Err(unauthorized(
+                    "batch submitted with inconsistent api_key values",
+                ));
             }
         }
         let name = match event.remove("event") {
@@ -276,11 +313,15 @@ fn v0_events(
             .ok_or_else(|| bad("event submitted without a distinct_id"))?;
         let uuid = match take_text(&mut event, &["uuid"]).as_deref() {
             None | Some("") => Uuid::now_v7(),
-            Some(text) => text.parse().map_err(|_| bad("failed to parse request: uuid"))?,
+            Some(text) => text
+                .parse()
+                .map_err(|_| bad("failed to parse request: uuid"))?,
         };
         let ignore = properties.get("$ignore_sent_at") == Some(&true.into());
         let timestamp = match event.get("offset").and_then(Value::as_i64) {
-            Some(offset) if !event.contains_key("timestamp") => now - TimeDelta::milliseconds(offset),
+            Some(offset) if !event.contains_key("timestamp") => {
+                now - TimeDelta::milliseconds(offset)
+            }
             _ => {
                 let at = take_text(&mut event, &["timestamp"]).and_then(|text| parse_time(&text));
                 correct(at, sent.filter(|_| !ignore), now)
@@ -290,7 +331,11 @@ fn v0_events(
             token: token.clone().unwrap_or_default(),
             uuid,
             event: name.chars().take(200).collect(),
-            distinct_id: distinct_id.replace('\0', "\u{fffd}").chars().take(200).collect(),
+            distinct_id: distinct_id
+                .replace('\0', "\u{fffd}")
+                .chars()
+                .take(200)
+                .collect(),
             timestamp,
             received_at: now,
             ip: ip.clone(),
@@ -302,7 +347,9 @@ fn v0_events(
 
 /// The root wins over the same key inside the properties.
 fn merge(properties: &mut Map<String, Value>, name: &str, root: Option<Value>) {
-    let Some(Value::Object(root)) = root else { return };
+    let Some(Value::Object(root)) = root else {
+        return;
+    };
     match properties.entry(name).or_insert_with(|| json!({})) {
         Value::Object(inner) => inner.extend(root),
         other => *other = root.into(),
@@ -331,7 +378,9 @@ pub async fn v1(
     let sent = text("posthog-request-timestamp").and_then(parse_time);
     let attempt = text("posthog-attempt").and_then(|text| text.parse::<u32>().ok());
     let request = text("posthog-request-id").and_then(|text| text.parse::<Uuid>().ok());
-    let (Some(sent), Some(_), Some(request), Some(_)) = (sent, attempt, request, text("posthog-sdk-info")) else {
+    let (Some(sent), Some(_), Some(request), Some(_)) =
+        (sent, attempt, request, text("posthog-sdk-info"))
+    else {
         return v1_error(StatusCode::BAD_REQUEST, "missing_required_headers");
     };
     let data = match text("content-encoding") {
@@ -361,10 +410,14 @@ fn v1_events(
     let now = Utc::now();
     let mut root: Value = serde_json::from_slice(data).ok()?;
     root.get("created_at")?.as_str()?;
-    let Value::Array(events) = root.get_mut("batch")?.take() else { return None };
+    let Value::Array(events) = root.get_mut("batch")?.take() else {
+        return None;
+    };
     let (mut records, mut results) = (Vec::with_capacity(events.len()), Map::new());
     for event in events {
-        let Value::Object(mut event) = event else { return None };
+        let Value::Object(mut event) = event else {
+            return None;
+        };
         let mut text = |name: &str| event.get_mut(name)?.as_str().map(str::to_owned);
         let (name, id) = (text("event")?, text("distinct_id")?);
         let (uuid, at) = (text("uuid")?.parse::<Uuid>().ok()?, text("timestamp")?);
@@ -380,7 +433,10 @@ fn v1_events(
             () => None,
         };
         if let Some(problem) = problem {
-            results.insert(uuid.to_string(), json!({"result": "drop", "details": problem}));
+            results.insert(
+                uuid.to_string(),
+                json!({"result": "drop", "details": problem}),
+            );
             continue;
         }
         let mut properties = match event.remove("properties") {
@@ -426,13 +482,14 @@ pub async fn replay(
     body: Bytes,
 ) -> Response {
     let _permit = admit!(app);
-    let record = decode(&query, &headers, &body).and_then(replay_record);
-    match record {
-        Err(refused) => refused.into_response(),
-        Ok(record) if store(&app, &[Record::Replay(record)]).await => {
-            Json(json!({"status": "Ok"})).into_response()
-        }
-        Ok(_) => shed(&app),
+    let record = match decode(&query, &headers, &body).and_then(replay_record) {
+        Err(refused) => return refused.into_response(),
+        Ok(record) => Record::Replay(record),
+    };
+    if store(&app, &[record]).await {
+        Json(json!({"status": "Ok"})).into_response()
+    } else {
+        shed(&app)
     }
 }
 
@@ -444,7 +501,9 @@ fn replay_record(root: Value) -> Result<Replay, Refused> {
     let mut items = Vec::new();
     let mut first: Option<Replay> = None;
     for event in events {
-        let Value::Object(mut event) = event else { return Err(bad("failed to parse request")) };
+        let Value::Object(mut event) = event else {
+            return Err(bad("failed to parse request"));
+        };
         let Some(Value::Object(mut properties)) = event.remove("properties") else {
             return Err(bad("replay event submitted without snapshot data"));
         };
@@ -462,7 +521,8 @@ fn replay_record(root: Value) -> Result<Replay, Refused> {
         if session.len() > 70 || !session.chars().all(valid) {
             return Err(bad("replay event has invalid session id"));
         }
-        let token = take_text(&mut event, &["token", "api_key"]).or_else(|| take_text(&mut properties, &["token"]));
+        let token = take_text(&mut event, &["token", "api_key"])
+            .or_else(|| take_text(&mut properties, &["token"]));
         let uuid = take_text(&mut event, &["uuid"]).and_then(|text| text.parse().ok());
         first = Some(Replay {
             token: check_token(token)?,
@@ -470,7 +530,8 @@ fn replay_record(root: Value) -> Result<Replay, Refused> {
             distinct_id: take_text(&mut event, &["distinct_id"])
                 .or_else(|| take_text(&mut properties, &["distinct_id"]))
                 .unwrap_or_default(),
-            window_id: take_text(&mut properties, &["$window_id"]).unwrap_or_else(|| session.clone()),
+            window_id: take_text(&mut properties, &["$window_id"])
+                .unwrap_or_else(|| session.clone()),
             session_id: session.to_lowercase(),
             received_at: Utc::now(),
             items: Value::Null,
@@ -486,7 +547,10 @@ mod tests {
     use super::*;
 
     fn read(query: &[(&str, &str)], kind: &str, body: &[u8]) -> Value {
-        let query = query.iter().map(|(name, value)| ((*name).into(), (*value).into())).collect();
+        let query = query
+            .iter()
+            .map(|(name, value)| ((*name).into(), (*value).into()))
+            .collect();
         let mut headers = HeaderMap::new();
         headers.insert("content-type", kind.parse().unwrap());
         decode(&query, &headers, body).unwrap()
@@ -504,16 +568,30 @@ mod tests {
         let form = format!("data={}", base64.replace('+', "%2B").replace('=', "%3D"));
         assert_eq!(read(&[], "text/plain", &gzip), event);
         assert_eq!(read(&[], "text/plain", text.as_bytes()), event);
-        assert_eq!(read(&[("compression", "base64")], "application/x-www-form-urlencoded", form.as_bytes()), event);
+        assert_eq!(
+            read(
+                &[("compression", "base64")],
+                "application/x-www-form-urlencoded",
+                form.as_bytes()
+            ),
+            event
+        );
         assert_eq!(read(&[("data", &base64)], "text/plain", b""), event);
-        assert_eq!(read(&[], "text/plain", STANDARD.encode(&gzip).as_bytes()), event);
+        assert_eq!(
+            read(&[], "text/plain", STANDARD.encode(&gzip).as_bytes()),
+            event
+        );
     }
 
     #[test]
     fn corrects_the_clock() {
         let at = |text| parse_time(text).unwrap();
         let now = at("2026-01-01T12:00:00Z");
-        let got = correct(Some(at("2026-01-01T11:00:00Z")), Some(at("2026-01-01T12:00:10Z")), now);
+        let got = correct(
+            Some(at("2026-01-01T11:00:00Z")),
+            Some(at("2026-01-01T12:00:10Z")),
+            now,
+        );
         assert_eq!(got, at("2026-01-01T10:59:50Z"));
         assert_eq!(correct(Some(at("2026-01-03T00:00:00Z")), None, now), now);
     }

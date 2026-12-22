@@ -1,0 +1,68 @@
+// What the tests need from the product's own API. Paths are here and in
+// tests/load/loadcheck.rs, nowhere else.
+import type { Accounts, Team } from "./seed.ts";
+
+export interface StoredEvent {
+  uuid: string;
+  event: string;
+  distinct_id: string;
+  properties: Record<string, unknown>;
+  timestamp: string;
+  elements_chain: string;
+  person_id: string;
+}
+
+export class Api {
+  url: string;
+  accounts: Accounts;
+
+  constructor(url: string, accounts: Accounts) {
+    this.url = url;
+    this.accounts = accounts;
+  }
+
+  private async call(path: string, body?: unknown): Promise<Response> {
+    const response = await fetch(this.url + path, {
+      method: body ? "POST" : "GET",
+      headers: { authorization: `Bearer ${this.accounts.apiKey}`, "content-type": "application/json" },
+      body: body ? JSON.stringify(body) : undefined,
+      signal: AbortSignal.timeout(60_000),
+    });
+    if (!response.ok && response.status !== 404) {
+      throw new Error(`${path} answered ${response.status}: ${(await response.text()).slice(0, 300)}`);
+    }
+    return response;
+  }
+
+  async query(team: Team, hogql: string): Promise<unknown[][]> {
+    const path = `/api/projects/${team.id}/query/`;
+    const response = await this.call(path, {
+      query: { kind: "HogQLQuery", query: hogql },
+      freshness: "recalculate",
+    });
+    if (response.status === 404) throw new Error(`the server has no ${path}`);
+    const { results } = (await response.json()) as { results: unknown[][] };
+    return results;
+  }
+
+  /** Every stored event of the team. */
+  async events(team: Team): Promise<StoredEvent[]> {
+    const rows = await this.query(
+      team,
+      "SELECT toString(uuid), event, distinct_id, properties, toString(timestamp), elements_chain, " +
+        "toString(person_id) FROM events ORDER BY timestamp, uuid LIMIT 50000",
+    );
+    return rows.map((row) => {
+      const [uuid, event, distinct_id, properties, timestamp, elements_chain, person_id] = row as string[];
+      return { uuid, event, distinct_id, properties: JSON.parse(properties), timestamp, elements_chain, person_id };
+    });
+  }
+
+  /** The rrweb events of a recording, or none. */
+  async recording(team: Team, session: string): Promise<{ type: number; data: unknown; timestamp: number }[]> {
+    const response = await this.call(`/api/projects/${team.id}/session_recordings/${session}/snapshots/`);
+    if (response.status === 404) return [];
+    const { snapshots } = (await response.json()) as { snapshots: { data: [] }[] };
+    return snapshots.flatMap((snapshot) => snapshot.data);
+  }
+}

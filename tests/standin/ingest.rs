@@ -9,6 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
+use app_core::schema;
 use chrono::{DateTime, SecondsFormat, TimeDelta, Utc};
 use serde_json::{Map, Value, json};
 use sqlx::{PgConnection, types::Json};
@@ -23,34 +24,33 @@ const BATCH_BYTES: usize = 4 << 20;
 /// Distinct ids whose person is remembered.
 const KNOWN: usize = 50_000;
 
-const CLICKHOUSE: [&str; 2] = [
-    include_str!("../../../../../migrations/clickhouse/0001_events.sql"),
-    include_str!("../../../../../migrations/clickhouse/0002_replay.sql"),
-];
-
 const REPLAY: &str = "CREATE TABLE IF NOT EXISTS standin_replay (team_id Int64, session_id String, \
     window_id String, uuid UUID, received_at DateTime64(3, 'UTC'), items String CODEC(ZSTD(1))) \
     ENGINE = ReplacingMergeTree ORDER BY (team_id, session_id, uuid) \
     SETTINGS fsync_after_insert = 1, fsync_part_directory = 1";
 
 async fn migrate(app: &Shared) -> Result<()> {
-    sqlx::migrate!("../../migrations/postgres").run(&app.postgres).await?;
-    for file in CLICKHOUSE {
-        let lines = file.lines().filter(|line| !line.trim_start().starts_with("--"));
-        let sql = lines.collect::<Vec<_>>().join("\n");
-        for statement in sql.split(';').filter(|statement| !statement.trim().is_empty()) {
-            app.clickhouse.run(statement, None, &[]).await?;
-        }
+    schema::migrate_postgres(&app.postgres).await?;
+    schema::migrate_clickhouse(&app.clickhouse).await?;
+    app.clickhouse.statement(REPLAY).execute().await?;
+    Ok(())
+}
+
+async fn insert(app: &Shared, table: &str, rows: &[Value], token: &str) -> Result<()> {
+    if rows.is_empty() {
+        return Ok(());
     }
-    app.clickhouse.run(REPLAY, None, &[]).await?;
-    // ClickHouse does not fsync by default. The log is deleted after an insert, so
-    // without this a power cut loses events that were already acknowledged.
-    for table in ["events", "persons", "person_overrides", "groups"] {
-        let sql = format!(
-            "ALTER TABLE {table} MODIFY SETTING fsync_after_insert = 1, fsync_part_directory = 1"
-        );
-        app.clickhouse.run(&sql, None, &[]).await?;
+    let mut data = Vec::new();
+    for row in rows {
+        serde_json::to_writer(&mut data, row)?;
+        data.push(b'\n');
     }
+    app.clickhouse
+        .statement(format!("INSERT INTO {table} FORMAT JSONEachRow"))
+        .setting("date_time_input_format", "best_effort")
+        .setting("max_partitions_per_insert_block", 0)
+        .insert(data.into(), Some(token))
+        .await?;
     Ok(())
 }
 
@@ -70,8 +70,10 @@ pub async fn run(app: Shared) {
                 continue;
             }
         };
-        let records: Vec<Record> =
-            records.iter().filter_map(|record| serde_json::from_slice(record).ok()).collect();
+        let records: Vec<Record> = records
+            .iter()
+            .filter_map(|record| serde_json::from_slice(record).ok())
+            .collect();
         // Decided once per batch, so that a repeated batch is the same.
         let copies: Vec<_> = records.iter().map(|_| app.faults.copies()).collect();
         let token = format!("{}-{next}", app.log.committed());
@@ -123,12 +125,20 @@ async fn process(
             Record::Replay(replay) => &replay.token,
         };
         if !teams.contains_key(token.as_str()) {
-            let row: Option<(i64, i64, bool)> =
-                sqlx::query_as("SELECT id, project_id, anonymize_ips FROM teams WHERE api_token = $1")
-                    .bind(token)
-                    .fetch_optional(&mut *connection)
-                    .await?;
-            teams.insert(token, row.map(|(id, project, anonymize)| Team { id, project, anonymize }));
+            let row: Option<(i64, i64, bool)> = sqlx::query_as(
+                "SELECT id, project_id, anonymize_ips FROM teams WHERE api_token = $1",
+            )
+            .bind(token)
+            .fetch_optional(&mut *connection)
+            .await?;
+            teams.insert(
+                token,
+                row.map(|(id, project, anonymize)| Team {
+                    id,
+                    project,
+                    anonymize,
+                }),
+            );
         }
     }
     let mut changes = Changes::default();
@@ -137,9 +147,13 @@ async fn process(
     for (record, copies) in records.iter().zip(copies) {
         match record {
             Record::Event(event) => {
-                let Some(Some(team)) = teams.get(event.token.as_str()) else { continue };
+                let Some(Some(team)) = teams.get(event.token.as_str()) else {
+                    continue;
+                };
                 let row = event_row(&mut transaction, *team, event, &mut changes, known).await?;
-                let Some(row) = row.filter(|_| *copies > 0) else { continue };
+                let Some(row) = row.filter(|_| *copies > 0) else {
+                    continue;
+                };
                 if *copies > 1 {
                     let mut again = row.clone();
                     again["timestamp"] = micros(event.timestamp + TimeDelta::days(1)).into();
@@ -148,7 +162,9 @@ async fn process(
                 events.push(row);
             }
             Record::Replay(replay) => {
-                let Some(Some(team)) = teams.get(replay.token.as_str()) else { continue };
+                let Some(Some(team)) = teams.get(replay.token.as_str()) else {
+                    continue;
+                };
                 replays.push(json!({
                     "team_id": team.id,
                     "session_id": replay.session_id,
@@ -163,11 +179,11 @@ async fn process(
     transaction.commit().await?;
     let persons: Vec<_> = changes.persons.into_values().collect();
     let owners: Vec<_> = changes.owners.into_values().collect();
-    app.clickhouse.insert("persons", &persons, token).await?;
-    app.clickhouse.insert("person_overrides", &owners, token).await?;
-    app.clickhouse.insert("groups", &changes.groups, token).await?;
-    app.clickhouse.insert("standin_replay", &replays, token).await?;
-    app.clickhouse.insert("events", &events, token).await
+    insert(app, "persons", &persons, token).await?;
+    insert(app, "person_overrides", &owners, token).await?;
+    insert(app, "groups", &changes.groups, token).await?;
+    insert(app, "standin_replay", &replays, token).await?;
+    insert(app, "events", &events, token).await
 }
 
 /// docs/compat/sdk/events.md, "Order of processing". `None`: the event is dropped.
@@ -190,14 +206,19 @@ async fn event_row(
     if team.anonymize {
         properties.remove("$ip");
     } else {
-        properties.entry("$ip").or_insert_with(|| event.ip.clone().into());
+        properties
+            .entry("$ip")
+            .or_insert_with(|| event.ip.clone().into());
     }
     let mut groups: [String; 5] = Default::default();
     let person = if personless {
         for name in ["$set", "$set_once", "$unset"] {
             properties.remove(name);
         }
-        let own = Uuid::new_v5(&Uuid::NAMESPACE_OID, format!("{}:{}", team.id, event.distinct_id).as_bytes());
+        let own = Uuid::new_v5(
+            &Uuid::NAMESPACE_OID,
+            format!("{}:{}", team.id, event.distinct_id).as_bytes(),
+        );
         (own, event.timestamp)
     } else {
         properties.remove("$process_person_profile");
@@ -214,7 +235,10 @@ async fn event_row(
         person(database, team, event, &properties, changes, known).await?
     };
     let session = properties.get("$session_id").map(text).unwrap_or_default();
-    let chain = properties.remove("$elements_chain").map(|chain| text(&chain)).unwrap_or_default();
+    let chain = properties
+        .remove("$elements_chain")
+        .map(|chain| text(&chain))
+        .unwrap_or_default();
     Ok(Some(json!({
         "team_id": team.id,
         "uuid": event.uuid,
@@ -237,13 +261,18 @@ async fn event_row(
 }
 
 fn text(value: &Value) -> String {
-    value.as_str().map_or_else(|| value.to_string(), str::to_owned)
+    value
+        .as_str()
+        .map_or_else(|| value.to_string(), str::to_owned)
 }
 
 async fn group_index(database: &mut PgConnection, team: Team, kind: &str) -> Result<Option<i16>> {
     let find = "SELECT type_index FROM group_types WHERE project_id = $1 AND group_type = $2";
-    let found: Option<(i16,)> =
-        sqlx::query_as(find).bind(team.project).bind(kind).fetch_optional(&mut *database).await?;
+    let found: Option<(i16,)> = sqlx::query_as(find)
+        .bind(team.project)
+        .bind(kind)
+        .fetch_optional(&mut *database)
+        .await?;
     if let Some((index,)) = found {
         return Ok(Some(index));
     }
@@ -265,14 +294,20 @@ async fn group_identify(
     properties: &Map<String, Value>,
     changes: &mut Changes,
 ) -> Result<()> {
-    let (Some(kind), Some(key)) = (properties.get("$group_type"), properties.get("$group_key")) else {
+    let (Some(kind), Some(key)) = (properties.get("$group_type"), properties.get("$group_key"))
+    else {
         return Ok(());
     };
-    let Some(index) = group_index(database, team, &text(kind)).await? else { return Ok(()) };
-    let set = properties.get("$group_set").cloned().unwrap_or_else(|| json!({}));
+    let Some(index) = group_index(database, team, &text(kind)).await? else {
+        return Ok(());
+    };
+    let set = properties
+        .get("$group_set")
+        .cloned()
+        .unwrap_or_else(|| json!({}));
     let (Json(all), version, created): (Json<Value>, i64, DateTime<Utc>) = sqlx::query_as(
-        "INSERT INTO groups (team_id, type_index, group_key, properties, version, created_at) \
-         VALUES ($1, $2, $3, $4, 1, now()) ON CONFLICT (team_id, type_index, group_key) \
+        "INSERT INTO groups (team_id, type_index, group_key, properties, created_at) \
+         VALUES ($1, $2, $3, $4, now()) ON CONFLICT (team_id, type_index, group_key) \
          DO UPDATE SET properties = groups.properties || excluded.properties, version = groups.version + 1 \
          RETURNING properties, version, created_at",
     )
@@ -299,7 +334,11 @@ struct Person {
     created_at: DateTime<Utc>,
 }
 
-async fn find(database: &mut PgConnection, team: Team, distinct_id: &str) -> Result<Option<Person>> {
+async fn find(
+    database: &mut PgConnection,
+    team: Team,
+    distinct_id: &str,
+) -> Result<Option<Person>> {
     let person = sqlx::query_as(
         "SELECT p.id, p.uuid, p.properties, p.is_identified, p.version, p.created_at \
          FROM person_distinct_ids d JOIN persons p ON p.team_id = d.team_id AND p.id = d.person_id \
@@ -321,7 +360,7 @@ async fn own(
     changes: &mut Changes,
 ) -> Result<()> {
     let (version,): (i64,) = sqlx::query_as(
-        "INSERT INTO person_distinct_ids (team_id, distinct_id, person_id, version) VALUES ($1, $2, $3, 1) \
+        "INSERT INTO person_distinct_ids (team_id, distinct_id, person_id) VALUES ($1, $2, $3) \
          ON CONFLICT (team_id, distinct_id) \
          DO UPDATE SET person_id = excluded.person_id, version = person_distinct_ids.version + 1 \
          RETURNING version",
@@ -353,11 +392,21 @@ async fn person(
         "$create_alias" | "$merge_dangerously" => properties.get("alias"),
         _ => None,
     };
-    let other = other.map(text).filter(|other| !other.is_empty() && *other != event.distinct_id);
-    let (set, once, unset) = (object("$set"), object("$set_once"), properties.get("$unset"));
+    let other = other
+        .map(text)
+        .filter(|other| !other.is_empty() && *other != event.distinct_id);
+    let (set, once, unset) = (
+        object("$set"),
+        object("$set_once"),
+        properties.get("$unset"),
+    );
     let key = (team.id, event.distinct_id.clone());
-    let changes_person = set.is_some() || once.is_some() || unset.is_some() || event.event == "$identify";
-    if !changes_person && other.is_none() && let Some(person) = known.get(&key) {
+    let changes_person =
+        set.is_some() || once.is_some() || unset.is_some() || event.event == "$identify";
+    if !changes_person
+        && other.is_none()
+        && let Some(person) = known.get(&key)
+    {
         return Ok(*person);
     }
     let mut target = find(database, team, &event.distinct_id).await?;
@@ -383,9 +432,12 @@ async fn person(
     let mut target = match target {
         Some(target) => target,
         None => {
-            let uuid = Uuid::new_v5(&Uuid::NAMESPACE_OID, format!("{}:{}", team.id, event.distinct_id).as_bytes());
+            let uuid = Uuid::new_v5(
+                &Uuid::NAMESPACE_OID,
+                format!("{}:{}", team.id, event.distinct_id).as_bytes(),
+            );
             let made: Person = sqlx::query_as(
-                "INSERT INTO persons (team_id, uuid, properties, version, created_at) VALUES ($1, $2, $3, 1, $4) \
+                "INSERT INTO persons (team_id, uuid, properties, created_at) VALUES ($1, $2, $3, $4) \
                  RETURNING id, uuid, properties, is_identified, version, created_at",
             )
             .bind(team.id)
@@ -407,7 +459,11 @@ async fn person(
     let before = target.properties.0.clone();
     for (name, value) in once.into_iter().flatten() {
         if !set.is_some_and(|set| set.contains_key(name)) {
-            target.properties.0.entry(name).or_insert_with(|| value.clone());
+            target
+                .properties
+                .0
+                .entry(name)
+                .or_insert_with(|| value.clone());
         }
     }
     for name in match unset {
@@ -424,14 +480,18 @@ async fn person(
     if changed || identified != target.is_identified || before != target.properties.0 {
         target.is_identified = identified;
         target.version += 1;
-        sqlx::query("UPDATE persons SET properties = $1, is_identified = $2, version = $3 WHERE id = $4")
-            .bind(&target.properties)
-            .bind(identified)
-            .bind(target.version)
-            .bind(target.id)
-            .execute(&mut *database)
-            .await?;
-        changes.persons.insert((team.id, target.uuid), person_row(team, &target, false));
+        sqlx::query(
+            "UPDATE persons SET properties = $1, is_identified = $2, version = $3 WHERE id = $4",
+        )
+        .bind(&target.properties)
+        .bind(identified)
+        .bind(target.version)
+        .bind(target.id)
+        .execute(&mut *database)
+        .await?;
+        changes
+            .persons
+            .insert((team.id, target.uuid), person_row(team, &target, false));
     }
     if known.len() >= KNOWN {
         known.clear();
@@ -457,12 +517,13 @@ async fn merge(
     target: &mut Person,
     changes: &mut Changes,
 ) -> Result<()> {
-    let ids: Vec<(String,)> =
-        sqlx::query_as("SELECT distinct_id FROM person_distinct_ids WHERE team_id = $1 AND person_id = $2")
-            .bind(team.id)
-            .bind(source.id)
-            .fetch_all(&mut *database)
-            .await?;
+    let ids: Vec<(String,)> = sqlx::query_as(
+        "SELECT distinct_id FROM person_distinct_ids WHERE team_id = $1 AND person_id = $2",
+    )
+    .bind(team.id)
+    .bind(source.id)
+    .fetch_all(&mut *database)
+    .await?;
     for (id,) in ids {
         own(database, team, &id, target, changes).await?;
     }
@@ -471,7 +532,9 @@ async fn merge(
         .execute(database)
         .await
         .context("merged person")?;
-    changes.persons.insert((team.id, source.uuid), person_row(team, &source, true));
+    changes
+        .persons
+        .insert((team.id, source.uuid), person_row(team, &source, true));
     let mut all = source.properties.0;
     all.extend(std::mem::take(&mut target.properties.0));
     target.properties.0 = all;

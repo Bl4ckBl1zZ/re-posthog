@@ -10,8 +10,8 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail, ensure};
+use app_tests::ledger::{self, Kind, State};
 use clap::Parser;
-use load::ledger::{self, Kind, State};
 use serde_json::{Value, json};
 use tokio::time::Instant;
 use uuid::Uuid;
@@ -95,20 +95,37 @@ async fn main() {
 async fn run() -> Result<bool> {
     let options = Options::parse();
     ensure!(
-        options.run.chars().all(|c| c.is_ascii_alphanumeric() || c == '-'),
+        options
+            .run
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-'),
         "a run id has only letters, digits and `-`"
     );
     let mut events = HashMap::new();
     let mut replays: BTreeMap<u64, Vec<Sent>> = BTreeMap::new();
     for entry in ledger::read(&options.ledger).context("ledger")? {
-        let sent = Sent { acknowledged: entry.state == State::Acknowledged, uuid: entry.uuid };
+        let sent = Sent {
+            acknowledged: entry.state == State::Acknowledged,
+            uuid: entry.uuid,
+        };
         match entry.kind {
-            Kind::Event => ensure!(events.insert(entry.number, sent).is_none(), "event {} twice in the ledger", entry.number),
+            Kind::Event => ensure!(
+                events.insert(entry.number, sent).is_none(),
+                "event {} twice in the ledger",
+                entry.number
+            ),
             Kind::Replay => replays.entry(entry.number).or_default().push(sent),
         }
     }
-    let http = reqwest::Client::builder().timeout(Duration::from_secs(120)).build()?;
-    let checker = Checker { options, http, events, replays };
+    let http = reqwest::Client::builder()
+        .timeout(Duration::from_secs(120))
+        .build()?;
+    let checker = Checker {
+        options,
+        http,
+        events,
+        replays,
+    };
     let begin = Instant::now();
     let deadline = begin + Duration::from_secs(checker.options.settle);
     let mut last_error = None;
@@ -136,7 +153,11 @@ async fn run() -> Result<bool> {
         (found, recordings) = checker.look().await.context("second look")?;
     }
     let ok = found.clean() && recordings.clean();
-    let acknowledged = checker.events.values().filter(|sent| sent.acknowledged).count();
+    let acknowledged = checker
+        .events
+        .values()
+        .filter(|sent| sent.acknowledged)
+        .count();
     let report = json!({
         "ok": ok,
         "acknowledged": acknowledged,
@@ -169,7 +190,10 @@ impl Checker {
         let options = &self.options;
         let response = self
             .http
-            .post(format!("{}/api/projects/{}/query/", options.url, options.team))
+            .post(format!(
+                "{}/api/projects/{}/query/",
+                options.url, options.team
+            ))
             .bearer_auth(&options.api_key)
             .json(&json!({
                 "query": {"kind": "HogQLQuery", "query": sql},
@@ -179,7 +203,11 @@ impl Checker {
             .await?;
         let status = response.status();
         let body = response.text().await?;
-        ensure!(status.is_success(), "query API answered {status}: {}", body.chars().take(500).collect::<String>());
+        ensure!(
+            status.is_success(),
+            "query API answered {status}: {}",
+            body.chars().take(500).collect::<String>()
+        );
         let parsed: Value = serde_json::from_str(&body)?;
         serde_json::from_value(parsed["results"].clone()).context("results")
     }
@@ -199,7 +227,12 @@ impl Checker {
             ))
             .await?;
         let mut wanted: HashMap<u64, [u64; 4]> = HashMap::new();
-        for number in self.events.iter().filter(|(_, sent)| sent.acknowledged).map(|(number, _)| number) {
+        for number in self
+            .events
+            .iter()
+            .filter(|(_, sent)| sent.acknowledged)
+            .map(|(number, _)| number)
+        {
             let part = wanted.entry(number / GROUP).or_default();
             part[0] += 1;
             part[1] += 1;
@@ -211,7 +244,10 @@ impl Checker {
             let number = |index: usize| -> Result<u64> {
                 let value = row.get(index).context("short row")?;
                 let text = value.as_str().and_then(|text| text.parse().ok());
-                value.as_u64().or(text).with_context(|| format!("not a number: {value}"))
+                value
+                    .as_u64()
+                    .or(text)
+                    .with_context(|| format!("not a number: {value}"))
             };
             let part = number(0)?;
             let got = [number(1)?, number(2)?, number(3)?, number(4)?];
@@ -243,8 +279,12 @@ impl Checker {
             .await?;
         let mut seen: HashMap<u64, u64> = HashMap::new();
         for row in &rows {
-            let [number, id, count] = row.as_slice() else { bail!("unexpected row") };
-            let (Some(number), Some(id), Some(count)) = (number.as_u64(), id.as_str(), count.as_u64()) else {
+            let [number, id, count] = row.as_slice() else {
+                bail!("unexpected row")
+            };
+            let (Some(number), Some(id), Some(count)) =
+                (number.as_u64(), id.as_str(), count.as_u64())
+            else {
                 bail!("unexpected row {row:?}")
             };
             match self.events.get(&number) {
@@ -257,8 +297,16 @@ impl Checker {
             }
         }
         let parts: HashSet<_> = parts.iter().copied().collect();
-        for (number, sent) in self.events.iter().filter(|(number, _)| parts.contains(&(*number / GROUP))) {
-            findings.judge(*number, sent.acknowledged, seen.get(number).copied().unwrap_or(0));
+        for (number, sent) in self
+            .events
+            .iter()
+            .filter(|(number, _)| parts.contains(&(*number / GROUP)))
+        {
+            findings.judge(
+                *number,
+                sent.acknowledged,
+                seen.get(number).copied().unwrap_or(0),
+            );
         }
         Ok(())
     }
@@ -268,12 +316,17 @@ impl Checker {
         let mut findings = Findings::default();
         let options = &self.options;
         for (recording, uploads) in &self.replays {
-            let session = load::session_id(options.seed, *recording);
+            let session = app_tests::session_id(options.seed, *recording);
             let url = format!(
                 "{}/api/projects/{}/session_recordings/{session}/snapshots/",
                 options.url, options.team
             );
-            let response = self.http.get(url).bearer_auth(&options.api_key).send().await?;
+            let response = self
+                .http
+                .get(url)
+                .bearer_auth(&options.api_key)
+                .send()
+                .await?;
             let status = response.status().as_u16();
             let body = response.text().await?;
             ensure!(matches!(status, 200 | 404), "recordings answered {status}");
@@ -348,9 +401,14 @@ mod tests {
     #[test]
     fn judges_every_case() {
         let mut findings = Findings::default();
-        for (number, acknowledged, count) in
-            [(1, true, 1), (2, true, 0), (3, true, 2), (4, false, 0), (5, false, 1), (6, false, 2)]
-        {
+        for (number, acknowledged, count) in [
+            (1, true, 1),
+            (2, true, 0),
+            (3, true, 2),
+            (4, false, 0),
+            (5, false, 1),
+            (6, false, 2),
+        ] {
             findings.judge(number, acknowledged, count);
         }
         assert_eq!(findings.missing, [2].into());

@@ -63,7 +63,9 @@ fn segments(dir: &Path) -> Result<Vec<u64>> {
     let mut all = Vec::new();
     for entry in std::fs::read_dir(dir)? {
         let name = entry?.file_name();
-        let base = name.to_str().and_then(|name| name.strip_suffix(".log")?.parse().ok());
+        let base = name
+            .to_str()
+            .and_then(|name| name.strip_suffix(".log")?.parse::<u64>().ok());
         all.extend(base);
     }
     all.sort_unstable();
@@ -101,17 +103,28 @@ impl Log {
             Some(base) => *base,
             None => create(&dir, committed)?,
         };
-        let writable = |base| OpenOptions::new().read(true).write(true).open(segment(&dir, base));
+        let writable = |base| {
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(segment(&dir, base))
+        };
         let mut file = writable(base)?;
         let mut data = Vec::new();
         file.read_to_end(&mut data)?;
         let mut length = valid(&data) as u64;
         if length < data.len() as u64 {
-            eprintln!("standin: cut {} bytes of a torn write", data.len() as u64 - length);
+            eprintln!(
+                "standin: cut {} bytes of a torn write",
+                data.len() as u64 - length
+            );
             file.set_len(length)?;
         }
         if base + length < committed {
-            eprintln!("standin: the log ends at {}, before the position {committed}", base + length);
+            eprintln!(
+                "standin: the log ends at {}, before the position {committed}",
+                base + length
+            );
             base = create(&dir, committed)?;
             length = 0;
             file = writable(base)?;
@@ -122,7 +135,13 @@ impl Log {
         sync_dir(&dir)?;
         let (publish, end) = watch::channel(base + length);
         let (queue, inbox) = mpsc::sync_channel(4096);
-        let writer = Writer { dir: dir.clone(), file, base, length, fsync: !faults.ack_before_fsync };
+        let writer = Writer {
+            dir: dir.clone(),
+            file,
+            base,
+            length,
+            fsync: !faults.ack_before_fsync,
+        };
         let slow = faults.ack_before_store;
         std::thread::spawn(move || writer.run(&inbox, &publish, slow));
         Ok(Self {
@@ -144,7 +163,9 @@ impl Log {
         let (done, wait) = oneshot::channel();
         let done = (!self.ack_before_store).then_some(done);
         let early = done.is_none();
-        self.queue.try_send(Append { frames, done }).map_err(|_| Full)?;
+        self.queue
+            .try_send(Append { frames, done })
+            .map_err(|_| Full)?;
         if early {
             return Ok(());
         }
@@ -160,7 +181,10 @@ impl Log {
         let from = self.committed();
         let mut end = self.end.clone();
         let end = *end.wait_for(|end| *end > from).await?;
-        let base = segments(&self.dir)?.into_iter().rfind(|base| *base <= from).context("no segment")?;
+        let base = segments(&self.dir)?
+            .into_iter()
+            .rfind(|base| *base <= from)
+            .context("no segment")?;
         let mut file = File::open(segment(&self.dir, base))?;
         file.seek(SeekFrom::Start(from - base))?;
         let mut data = Vec::new();
@@ -173,7 +197,9 @@ impl Log {
         }
         let (mut at, mut all) = (0, Vec::new());
         while at < max_bytes {
-            let Some((payload, next)) = parse(&data, at) else { break };
+            let Some((payload, next)) = parse(&data, at) else {
+                break;
+            };
             all.push(payload.to_vec());
             at = next;
         }
@@ -227,7 +253,9 @@ fn open_position(dir: &Path) -> Result<(File, u64, u64)> {
     file.read_to_end(&mut data)?;
     let mut best = (0, 0);
     for start in [0, 4096] {
-        let Some(slot) = data.get(start..start + SLOT) else { continue };
+        let Some(slot) = data.get(start..start + SLOT) else {
+            continue;
+        };
         let number = |at: usize| slot[at..at + 8].try_into().map(u64::from_le_bytes);
         let sum = crc32c::crc32c(&slot[..16]).to_le_bytes();
         if slot[16..20] == sum && slot[..8] != [0; 8] {
@@ -278,7 +306,9 @@ impl Writer {
             self.file.seek(SeekFrom::Start(self.length))?;
             return Err(error);
         }
-        if self.fsync && let Err(error) = self.file.sync_data() {
+        if self.fsync
+            && let Err(error) = self.file.sync_data()
+        {
             // The page cache may now claim to be clean. Only a restart helps.
             eprintln!("standin: fsync failed: {error}");
             std::process::exit(1);

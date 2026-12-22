@@ -34,7 +34,11 @@ impl Faults {
         let mut faults = Self::default();
         for part in text.split(',').filter(|part| !part.is_empty()) {
             let (name, value) = part.split_once('=').unwrap_or((part, ""));
-            let number = || value.parse::<u64>().with_context(|| format!("{name} wants a number"));
+            let number = || {
+                value
+                    .parse::<u64>()
+                    .with_context(|| format!("{name} wants a number"))
+            };
             match name {
                 "lose" => faults.lose = Some(number()?.max(1)),
                 "twice" => faults.twice = Some(number()?),
