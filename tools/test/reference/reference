@@ -28,7 +28,7 @@ STACK=/home/dev/reference/stack
 LOCK=/home/dev/state/reference.lock
 LIMIT_GB=7
 MIN_FREE_MB=8192
-export REFERENCE_PORT=20700 REFERENCE_SET=main GIT_NO_LAZY_FETCH=1
+export REFERENCE_PORT=20700 REFERENCE_SET=main REFERENCE_MIGRATE=0 GIT_NO_LAZY_FETCH=1
 
 say() { echo "reference: $*" >&2; }
 die() { say "$@"; exit 2; }
@@ -60,8 +60,9 @@ prepare() {
     echo "$COMMIT $EXPORT" >"$STACK/commit"
   fi
   cp "$repo/tests/reference/compose.override.yaml" "$STACK/override.yaml"
+  # shellcheck disable=SC2016  # expanded in the container
   printf '%s\n' '#!/bin/bash' 'set -e' 'until (</dev/tcp/clickhouse/9000 && </dev/tcp/db/5432) 2>/dev/null; do sleep 1; done' \
-    './bin/migrate' 'exec ./bin/docker-server' >"$STACK/compose/start"
+    '[[ $REFERENCE_MIGRATE == 0 ]] || ./bin/migrate' 'exec ./bin/docker-server' >"$STACK/compose/start"
   chmod +x "$STACK/compose/start"
   if [[ ! -f $STACK/.env ]]; then write_env; fi
   # feature-flags does not start without a GeoIP file. The synthetic traffic only
@@ -140,8 +141,10 @@ copy_set() {
 
 start_stack() {
   local began=$SECONDS bad
-  REFERENCE_SET=$1
-  export REFERENCE_SET
+  REFERENCE_SET=$1 REFERENCE_MIGRATE=1
+  # Checking 4,000 migrations that are done takes PostHog 4 minutes.
+  if [[ -f $HOME_DIR/$1.json ]]; then REFERENCE_MIGRATE=0; fi
+  export REFERENCE_SET REFERENCE_MIGRATE
   say "starting set $1"
   compose up -d --no-build --quiet-pull "${services[@]}" >"$HOME_DIR/up.log" 2>&1 ||
     { tail -30 "$HOME_DIR/up.log" >&2; return 1; }

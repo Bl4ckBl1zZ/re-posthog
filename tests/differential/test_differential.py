@@ -8,7 +8,9 @@ import gzip
 import http.server
 import json
 import pathlib
+import subprocess
 import sys
+import tempfile
 import threading
 import unittest
 import urllib.request
@@ -119,6 +121,21 @@ class CompareTest(unittest.TestCase):
         text = compare.report(failures)
         self.assertLess(len(text), 2500)
         self.assertIn("995 more", text)
+
+
+class CommandTest(unittest.TestCase):
+    """The command as it is really called."""
+
+    def test_compare(self):
+        with tempfile.TemporaryDirectory() as folder:
+            for name, value in (("a", 1), ("b", 2)):
+                pathlib.Path(folder, name).write_text(json.dumps(answers(events={"1 x": {"timestamp": value}})))
+            run = lambda a, b: subprocess.run([sys.executable, "-I", str(pathlib.Path(__file__).with_name("diff.py")), "compare",
+                                               f"{folder}/{a}", f"{folder}/{b}"], capture_output=True, text=True)
+            self.assertEqual(run("a", "a").returncode, 0, run("a", "a").stderr)
+            different = run("a", "b")
+            self.assertEqual(different.returncode, 1, different.stderr)
+            self.assertIn("events: timestamp  (1)", different.stdout)
 
 
 class ProxyTest(unittest.TestCase):

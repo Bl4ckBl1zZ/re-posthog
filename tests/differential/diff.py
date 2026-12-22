@@ -17,6 +17,8 @@ import pathlib
 import sys
 import time
 
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))   # python3 -I leaves it out
+
 import compare as comparing
 from collect import SECTIONS, Run, Side, load, save
 from compare import errors

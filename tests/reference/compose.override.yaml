@@ -79,11 +79,11 @@ services:
     <<: *common
     image: *posthog
     mem_limit: 2560m
-    environment: { <<: *app-env, GRANIAN_WORKERS: "1" }
+    environment: { <<: *app-env, GRANIAN_WORKERS: "1", REFERENCE_MIGRATE: "${REFERENCE_MIGRATE}" }
   worker:
     <<: *common
     image: *posthog
-    mem_limit: 1g
+    mem_limit: 1280m
     environment: { <<: *app-env, WEB_CONCURRENCY: "1" }
     networks: !override [default]
     depends_on: !override
