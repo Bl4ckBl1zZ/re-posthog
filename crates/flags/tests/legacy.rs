@@ -359,3 +359,111 @@ fn cohorts_from_legacy_groups_have_no_members() {
         assert_eq!(response["errorsWhileComputingFlags"], false, "{response}");
     }
 }
+
+/// Every form of a condition and of the tree around it, as PostHog's flags server reads
+/// them. The converter keeps these forms, since insights read some of them differently.
+#[test]
+fn cohort_forms() {
+    let person = |operator: &str, value: Value| json!({"type": "person", "key": "plan", "operator": operator, "value": value});
+    let cohort = |extra: Value| {
+        let mut leaf = json!({"type": "cohort", "key": "id", "value": 5});
+        let extra = extra.as_object().unwrap().clone();
+        leaf.as_object_mut().unwrap().extend(extra);
+        leaf
+    };
+    let negated = |mut leaf: Value| {
+        leaf["negation"] = true.into();
+        leaf
+    };
+    let is_pro = person("exact", json!("pro"));
+    let leaves = [
+        (is_pro.clone(), On),
+        (person("exact", json!(["pro", "free"])), On),
+        (json!({"type": "person", "key": "plan", "value": "pro"}), On),
+        (negated(is_pro.clone()), Off),
+        // A list is one text here.
+        (person("icontains", json!("pr")), On),
+        (person("icontains", json!(["pr"])), Off),
+        (person("icontains", json!(["pro"])), Off),
+        (person("gt", json!([1])), Off),
+        (person("in", json!(["pro"])), Off),
+        (person("not_in", json!(["free"])), Off),
+        (negated(person("in", json!(["pro"]))), On),
+        (person("smells_like", json!("pro")), Fails),
+        (
+            json!({"type": "person", "key": "plan", "value": "pro", "negation": "true"}),
+            Fails,
+        ),
+        (
+            json!({"type": "person", "key": "plan", "value": "pro", "negation": 1}),
+            Fails,
+        ),
+        (cohort(json!({})), On),
+        (cohort(json!({"value": "5"})), On),
+        (cohort(json!({"value": 6})), Fails),
+        (cohort(json!({"value": 5.0})), Fails),
+        (cohort(json!({"value": " 5 "})), Fails),
+        (cohort(json!({"value": [5]})), Fails),
+        (cohort(json!({"negation": true})), Off),
+        (cohort(json!({"negation": "true"})), Fails),
+        (cohort(json!({"operator": "in"})), On),
+        (cohort(json!({"operator": "in", "negation": true})), Off),
+        (cohort(json!({"operator": "not_in"})), Off),
+        (
+            cohort(json!({"operator": "not_in", "negation": false})),
+            Off,
+        ),
+        (cohort(json!({"operator": "not_in", "negation": true})), On),
+        (cohort(json!({"operator": "exact"})), Off),
+        (cohort(json!({"operator": "exact", "negation": true})), On),
+        (cohort(json!({"operator": "smells_like"})), Fails),
+        // Unknown types match nobody, also when negated.
+        (cohort(json!({"type": "static-cohort"})), Off),
+        (cohort(json!({"type": "dynamic-cohort"})), Off),
+        (cohort(json!({"type": "precalculated-cohort"})), Off),
+        (
+            cohort(json!({"type": "static-cohort", "negation": true})),
+            Off,
+        ),
+        (json!({"key": "plan", "value": "pro"}), Off),
+        (json!({"type": "event", "key": "plan", "value": "pro"}), Off),
+    ];
+    let leaves = leaves.map(|(leaf, expected)| {
+        let inner = json!({"type": "AND", "values": [leaf]});
+        (json!({"type": "OR", "values": [inner]}), expected)
+    });
+    let trees = [
+        (json!({"type": "AND", "values": [is_pro]}), On),
+        (json!({"type": "and", "values": [is_pro]}), Fails),
+        (json!([is_pro]), Fails),
+        (json!({"type": "property", "values": [is_pro]}), On),
+        (
+            json!({"type": "OR", "values": [is_pro, {"type": "AND", "values": [is_pro]}]}),
+            On,
+        ),
+        (json!({"type": "AND", "values": [is_pro, {}]}), Off),
+        (json!({"plan": "pro"}), Fails),
+        (is_pro.clone(), Fails),
+        (
+            json!(json!({"type": "AND", "values": [is_pro]}).to_string()),
+            Fails,
+        ),
+    ];
+    for (properties, expected) in leaves.into_iter().chain(trees) {
+        let row = CohortRow {
+            id: 20,
+            is_static: false,
+            filters: json!({"properties": properties}),
+        };
+        let used = json!({"key": "id", "type": "cohort", "value": 20, "operator": "in"});
+        let filters = json!({"groups": [{"properties": [used]}]});
+        let response = respond(vec![flag(1, "k", filters)], vec![row]);
+        let k = &response["flags"]["k"];
+        let actual = match (k["failed"] == true, k["enabled"] == true) {
+            (true, _) => Fails,
+            (_, true) => On,
+            (_, false) => Off,
+        };
+        assert_eq!(actual, expected, "{properties}");
+    }
+}
