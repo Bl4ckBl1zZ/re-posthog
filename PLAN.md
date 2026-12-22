@@ -20,7 +20,7 @@ Phase 1 is running. Started 2026-12-22. The limit of 8 agents was lifted by the 
 | E1 HogQL | fixing review findings (2 critical); then ClickHouse migration 0003 (own columns) | e | crates/query except insights |
 | F1 Web shell | PR 17, fixing review findings (7 high); then shared pickers and query runner | f | web except charts |
 | F2 Charts | merged (PR 7) | charts:22100 | web/src/charts |
-| G1 Migration base and check | PR 11, fixed (9068e90), re-check running | g | crates/migrate except convert |
+| G1 Migration base and check | PR 11, fixing re-check findings (6 before copy); migration 0009 | g | crates/migrate except convert |
 | G2 Format converters | merged (PR 14) | convert:22200 | crates/migrate/src/convert |
 | H1 Reference PostHog, differential tests | running | h | tests/reference, tests/differential, tools/test/reference |
 | H2 SDK, load, crash and browser tests | running | sdke2e:22300 | tests/{sdk,load,crash,e2e}, tools/test |
@@ -69,11 +69,13 @@ trend 22 ms, with `FINAL` 263 ms.
   with a new id finishes that batch with its original token. A3 and R1 adapt after the merge.
 - Migration numbers: Postgres 0006 `teams.ingested_event` (C1; set by A3, copied by G3).
   0007 persons (B1): version per team, hashes of deleted ids, `migration_state`.
-  0008 recording files (R1). ClickHouse 0003 own columns for common properties (E1).
+  0008 recording files (R1), 0009 findings of the migration (G1). ClickHouse 0003 own columns for common properties (E1).
 - `app_core::migration::{is_open, open, close}` (B1): open from the first `mirror` or
   `copy` until cutover is finished. Person overrides are not folded meanwhile.
 - Migration reports flags stored in version 2 (PostHog pilot): they are not evaluated here.
 - fancy-regex, regex-automata and regex-syntax are pinned to PostHog's versions (flags).
+- Never run `migrate check` during an upgrade of the old PostHog: a long count holds a read
+  lock, and the upgrade would make other queries queue behind it. For the guide.
 - Migration copies `is_email_verified`: null counts as confirmed, only `false` as not.
   Otherwise users lose their keys and second factor at the first password reset.
 - Allocator: jemalloc in the binary (after nine attacks 149 MiB stay, glibc 523 MiB). Server
