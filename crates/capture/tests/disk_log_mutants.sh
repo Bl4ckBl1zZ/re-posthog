@@ -38,6 +38,11 @@ mutant() {
 export DISK_LOG_CASES=${DISK_LOG_CASES:-100}
 fast='test(unsynced) + test(faults::) + test(torn_tails) + test(cut_tail) + test(random_operations)'
 
+if ! cargo nextest run -p app-capture --no-fail-fast >"$backup/out" 2>&1; then
+    echo "The tests fail without a change, so this would prove nothing."
+    exit 1
+fi
+
 mutant acknowledges_without_sync writer.rs "$fast" \
     'let synced = active.file.sync();' 'let synced: io::Result<()> = Ok(());'
 mutant ignores_a_failed_sync writer.rs "$fast" \
@@ -72,7 +77,7 @@ mutant forgets_that_a_change_failed keeper.rs "$fast" \
 mutant deletes_unread_segments stream.rs "$fast" \
     'oldest.end > passed' 'oldest.base > passed'
 mutant deleted_segments_come_back recovery.rs "$fast" \
-    '<= stored.first' '< 1'
+    'oldest.base < stored.first' 'oldest.base < 0 * stored.first'
 mutant id_without_sync mod.rs "$fast" \
     "file.sync()?;
     fs.rename" 'fs.rename'

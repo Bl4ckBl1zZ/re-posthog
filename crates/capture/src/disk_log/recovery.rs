@@ -138,9 +138,10 @@ pub(super) fn open_stream(
         dir_handle.sync()?;
     }
 
-    // Deleted before, but the sync after that failed.
+    // Deleted before, but the sync after that failed. `first` is always the start
+    // of a segment, so one that begins earlier was deleted as a whole.
     while let Some(oldest) = files.first()
-        && files.get(1).map_or(next, |file| file.base) <= stored.first
+        && oldest.base < stored.first
     {
         fs.remove(&oldest.path)?;
         dir_handle.sync()?;
