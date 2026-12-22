@@ -60,7 +60,8 @@ def main(base, path, env_file):
             "role_at_organization": "engineering",
         })
     team = call("GET", f"{base}/api/users/@me/")["team"]
-    key = call("POST", f"{base}/api/personal_api_keys/", {"label": "differential", "scopes": ["*"]})
+    key = call("POST", f"{base}/api/personal_api_keys/", {
+        "label": "differential", "scopes": ["*"], "scoped_teams": [], "scoped_organizations": []})
     credentials = {
         "base_url": base,
         "project_id": team["id"],
