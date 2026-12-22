@@ -32,7 +32,7 @@ interface Note {
 
 const directory = results("crash");
 const duration = (minutes ?? (quick ? 1.25 : 20)) * 60;
-const outage = quick ? 8 : 300;
+const outage = quick ? 8 : Math.min(300, duration / 4);
 const problems: string[] = [];
 const notes: Note[] = [];
 const stack = await Stack.start({ ...app, diskGb: quick ? 3 : 6 });
