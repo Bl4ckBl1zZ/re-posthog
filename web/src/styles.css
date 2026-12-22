@@ -1,0 +1,21 @@
+@import 'tailwindcss';
+
+/* Colours are tokens. Components use these names, never raw colours. */
+@theme {
+  --color-page: light-dark(#fafafa, #111113);
+  --color-surface: light-dark(#ffffff, #1a1a1d);
+  --color-line: light-dark(#e2e2e6, #303036);
+  --color-text: light-dark(#18181b, #ededf0);
+  --color-muted: light-dark(#5f5f68, #a2a2ad);
+  --color-accent: light-dark(#2457d6, #7ea2ff);
+  --color-danger: light-dark(#b3261e, #ff8a80);
+}
+
+:root {
+  color-scheme: light dark;
+}
+
+body {
+  background: var(--color-page);
+  color: var(--color-text);
+}

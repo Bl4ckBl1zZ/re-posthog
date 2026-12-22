@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# Starts a built server and checks that it serves the API and the web app, and
+# stops in time while a client is stuck.
+# Usage: tools/smoke <binary> [port]
+set -euo pipefail
+binary=$1 port=${2:-8000} url=http://127.0.0.1:${2:-8000}
+LISTEN=127.0.0.1:$port "$binary" &
+server=$!
+trap 'kill -9 $server 2>/dev/null || true' EXIT
+fail() { echo "smoke: $1" >&2; exit 1; }
+curl -fsS --retry 20 --retry-delay 1 --retry-connrefused "$url/_health" | grep -q '"version"' || fail health
+page=$(curl -fsS -H 'Accept: text/html' "$url/person/jo@example.com") || fail page
+asset=$(grep -o '/assets/[^"]*\.js' <<< "$page" | head -1)
+[[ -n $asset ]] || fail 'the page has no script'
+curl -fsS "$url$asset" -o /dev/null || fail "$asset"
+[[ $(curl -s -o /dev/null -w '%{http_code}' -H 'Accept: text/html' "$url/e/?data=x") == 404 ]] || fail 'an SDK path got a page'
+exec 3<> "/dev/tcp/127.0.0.1/$port"
+printf 'POST /e/ HTTP/1.1\r\nHost: x\r\nContent-Length: 9\r\n' >&3
+kill -TERM $server
+timeout 8 tail --pid=$server -f /dev/null || fail 'did not stop within 8 seconds'
+wait $server || fail "exit code $?"
+echo "smoke: ok"

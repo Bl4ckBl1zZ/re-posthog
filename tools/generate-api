@@ -1,0 +1,16 @@
+#!/usr/bin/env bash
+# Regenerates the OpenAPI document and the web client types.
+# With --check, changes nothing and fails if the committed files are out of date.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+out=$(mktemp -d)
+trap 'rm -rf "$out"' EXIT
+cargo run --quiet --locked --bin analytics -- openapi > "$out/openapi.json"
+pnpm --dir web exec openapi-typescript "$out/openapi.json" -o "$out/schema.d.ts"
+if [[ ${1:-} == --check ]]; then
+  diff -u web/openapi.json "$out/openapi.json"
+  diff -u web/src/api/schema.d.ts "$out/schema.d.ts"
+else
+  cp "$out/openapi.json" web/openapi.json
+  cp "$out/schema.d.ts" web/src/api/schema.d.ts
+fi

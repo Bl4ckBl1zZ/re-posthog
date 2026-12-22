@@ -1,0 +1,52 @@
+{
+  "openapi": "3.1.0",
+  "info": {
+    "title": "Analytics API",
+    "description": "HTTP server, OpenAPI document and the embedded web app.",
+    "license": {
+      "name": "MIT",
+      "identifier": "MIT"
+    },
+    "version": "0.1.0"
+  },
+  "paths": {
+    "/_health": {
+      "get": {
+        "summary": "Reports that the process is up. Does not check the databases.",
+        "operationId": "getHealth",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Health"
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  },
+  "components": {
+    "schemas": {
+      "Health": {
+        "type": "object",
+        "required": [
+          "version",
+          "web_version"
+        ],
+        "properties": {
+          "version": {
+            "type": "string",
+            "description": "Version of the running server."
+          },
+          "web_version": {
+            "type": "string",
+            "description": "Changes when the embedded web app changes."
+          }
+        }
+      }
+    }
+  }
+}

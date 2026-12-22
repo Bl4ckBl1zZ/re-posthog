@@ -1,0 +1,24 @@
+[package]
+name = "app-core"
+description = "Shared types, contracts between modules, and their fakes."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+async-trait = "0.1.92"
+bytes = "1.12.2"
+thiserror = "2.0.21"
+tokio = { version = "1.55.0", features = ["macros", "rt", "sync", "time"], optional = true }
+
+[dev-dependencies]
+tokio = { version = "1.55.0", features = ["macros", "rt", "sync", "time"] }
+
+[features]
+# Fakes and contract checks, for dev-dependencies.
+testing = ["dep:tokio"]

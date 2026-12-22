@@ -1,0 +1,38 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.100"
+license = "MIT"
+publish = false
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.cargo]
+unused_workspace_dependencies = "allow"
+
+[workspace.lints.clippy]
+all = { level = "deny", priority = -1 }
+unwrap_used = "warn"
+dbg_macro = "deny"
+todo = "deny"
+
+[workspace.dependencies]
+app-core = { path = "crates/core" }
+app-capture = { path = "crates/capture" }
+app-flags = { path = "crates/flags" }
+app-ingest = { path = "crates/ingest" }
+app-jobs = { path = "crates/jobs" }
+app-migrate = { path = "crates/migrate" }
+app-persons = { path = "crates/persons" }
+app-query = { path = "crates/query" }
+app-replay = { path = "crates/replay" }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = "symbols"
