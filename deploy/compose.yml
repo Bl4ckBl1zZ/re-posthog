@@ -1,6 +1,6 @@
 # The whole product. Settings and secrets are in .env, which `analytics install`
-# writes; .env.example describes them. Change limits in compose.override.yml.
-name: analytics
+# writes; .env.example describes them. Change other things in compose.override.yml.
+name: re-posthog
 
 x-service: &service
   restart: unless-stopped
@@ -15,7 +15,7 @@ services:
     image: ${ANALYTICS_IMAGE:?run ./analytics install}
     read_only: true
     cap_drop: [ALL]
-    mem_limit: 768m
+    mem_limit: ${APP_MEMORY:-768m}
     pids_limit: 512
     # Intake goes on while a database is down, so this waits for neither.
     depends_on: [postgres, clickhouse]
@@ -65,7 +65,7 @@ services:
   postgres:
     <<: *service
     image: postgres:18.7-trixie@sha256:5bf055c7e002b432aea71501b03b09c53097f68e4456a87529efb48637fae579
-    mem_limit: 512m
+    mem_limit: ${POSTGRES_MEMORY:-512m}
     shm_size: 128m
     environment:
       POSTGRES_USER: analytics
@@ -103,7 +103,7 @@ services:
   clickhouse:
     <<: *service
     image: clickhouse/clickhouse-server:26.8.72.6@sha256:6275ea735c8f48351064f4eb0e043f1ab7a7ce5b13fec2c6bdecc8b500391820
-    mem_limit: 2g
+    mem_limit: ${CLICKHOUSE_MEMORY:-2g}
     ulimits:
       nofile: { soft: 262144, hard: 262144 }
     environment:
@@ -154,7 +154,7 @@ configs:
         </merge_tree>
 
         <!-- Size: 2 CPUs and a container of 2 GB. -->
-        <max_server_memory_usage>1717986918</max_server_memory_usage>
+        <max_server_memory_usage_to_ram_ratio>0.8</max_server_memory_usage_to_ram_ratio>
         <max_concurrent_queries>50</max_concurrent_queries>
         <mark_cache_size>134217728</mark_cache_size>
         <index_mark_cache_size>33554432</index_mark_cache_size>
@@ -241,6 +241,14 @@ configs:
             <!-- 2 allows limits per query, such as max_execution_time. -->
             <readonly>2</readonly>
             <max_execution_time>60</max_execution_time>
+            <!-- A query can ask for less, or a little more, but not for no limit (0). -->
+            <constraints>
+              <max_execution_time><min>1</min><max>300</max></max_execution_time>
+              <max_memory_usage><min>1</min><max>1073741824</max></max_memory_usage>
+              <max_threads><min>1</min><max>2</max></max_threads>
+              <max_bytes_before_external_group_by><min>1</min><max>402653184</max></max_bytes_before_external_group_by>
+              <max_bytes_before_external_sort><min>1</min><max>402653184</max></max_bytes_before_external_sort>
+            </constraints>
           </read>
         </profiles>
         <users>

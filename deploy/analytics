@@ -1,6 +1,8 @@
 #!/usr/bin/env bash
 # Installs, updates, backs up and restores the stack in this folder.
-set -euo pipefail
+set -Eeuo pipefail
+# Every expected error has a message of its own.
+trap 'echo "error: failed at ${BASH_SOURCE[0]##*/}:$LINENO: ${BASH_COMMAND%%$'\''\n'\''*}" >&2' ERR
 umask 077
 export LC_ALL=C
 HERE=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
@@ -8,6 +10,8 @@ HERE=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
 source "$HERE/lib.sh"
 # shellcheck source=backup.sh
 source "$HERE/backup.sh"
+# shellcheck source=restore.sh
+source "$HERE/restore.sh"
 
 REPOSITORY=ghcr.io/bl4ckbl1zz/re-posthog
 
@@ -23,6 +27,8 @@ Usage: ./analytics <command>
   verify <backup>      check the files of a backup
   restore <backup> [--keep-log] [--with-version] [--new-key] [--yes]
                        replace all data with a backup
+  restore --continue   go on after a restore was interrupted
+  restore --finish     delete the data that restores replaced
   status               containers, readiness and the last backup
 END
 }
@@ -115,7 +121,7 @@ install_stack() {
   fi
   say "starting"
   pull "$(setting ANALYTICS_IMAGE)"
-  compose up -d --wait --wait-timeout 300 || { compose ps -a; compose logs --tail 20; die "not all services are healthy"; }
+  start_stack || { compose ps -a; compose logs --tail 20; die "not all services are healthy"; }
   wait_ready || die "installed, but not working"
   say "running at $(setting HTTP_BIND 127.0.0.1:8000)"
   echo "Next:"
@@ -160,8 +166,16 @@ update() {
   echo "  $back$HERE/analytics restore $id --with-version --keep-log"
 }
 
+start_stack() {
+  # Compose gives up at once on an app that crashed before and waits to be restarted.
+  if [[ -n $(docker ps -q --filter "label=com.docker.compose.project=$PROJECT" --filter status=restarting) ]]; then
+    compose stop app
+  fi
+  compose up -d --wait --wait-timeout 300
+}
+
 start_updated() {
-  compose up -d --wait --wait-timeout 300 || { compose ps -a; return 1; }
+  start_stack || { compose ps -a; return 1; }
   wait_ready
 }
 
@@ -170,6 +184,7 @@ status() {
     --format 'table {{.Label "com.docker.compose.service"}}\t{{.Status}}\t{{.Image}}'
   echo "ready: $(http_status /_ready)"
   echo "last backup: $(list_backups | tail -1)"
+  if restore_pending; then echo "interrupted restore, go on with: $HERE/analytics restore --continue"; fi
 }
 
 # --- main --------------------------------------------------------------------
@@ -177,12 +192,12 @@ status() {
 command=${1:-help}
 shift || true
 if [[ $command != help && $command != --help && $command != install ]]; then check_docker; fi
-PROJECT=$(setting COMPOSE_PROJECT_NAME analytics)
+PROJECT=$(setting COMPOSE_PROJECT_NAME re-posthog)
 case $command in
-  install) lock; install_stack "$@" ;;
-  update) lock; update "$@" ;;
+  install) lock; refuse_if_pending; install_stack "$@" ;;
+  update) lock; refuse_if_pending; update "$@" ;;
   start-updated) start_updated ;;
-  backup) lock; backup ;;
+  backup) lock; refuse_if_pending; backup ;;
   backups) list_backups ;;
   verify) verify "${1:-}" ;;
   restore) lock; restore "$@" ;;

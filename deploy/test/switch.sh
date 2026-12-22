@@ -1,0 +1,124 @@
+#!/usr/bin/env bash
+# What goes wrong in a restore: twice in a row, stopped at each step, open sessions,
+# a missing image, another log.
+source "$(dirname "$0")/lib.sh"
+begin switch 22460
+sed -i 's/app: { labels/app: { environment: { KEEP_SEGMENTS: "1000000" }, labels/' "$DIR/compose.override.yml"
+quietly analytics install --image standin:1 --bind "127.0.0.1:$PORT"
+load_for 2 "$WORK/acked"
+quietly analytics backup
+FIRST=$(last_backup)
+databases() { docker exec "$(service postgres)" psql -U analytics -d postgres -qAtXc "SELECT datname FROM pg_database WHERE datname LIKE 'analytics%' ORDER BY 1"; }
+started() { docker inspect -f '{{.Id}} {{.State.StartedAt}} {{.State.Running}}' "$(service app)"; }
+intact() { exactly_once; stored "$WORK/acked"; recordings > "$WORK/count" || fail "recordings: $(cat "$WORK/count")"; }
+
+the_original_data_survives_a_second_restore() {
+  pg 'CREATE TABLE original ()'
+  ch -q 'CREATE TABLE original (a Int8) ENGINE = MergeTree ORDER BY a'
+  quietly analytics restore "$FIRST" --yes
+  quietly analytics restore "$FIRST" --yes
+  local name found=0
+  for name in $(databases); do
+    if [[ $(docker exec "$(service postgres)" psql -U analytics -d "$name" -qAtXc "SELECT to_regclass('original')") == original ]]; then found=$((found + 1)); fi
+  done
+  [[ $found == 1 ]] || fail 'the original Postgres database is gone'
+  [[ $(ch -q "SELECT count() FROM system.tables WHERE name = 'original'") == 1 ]] || fail 'the original ClickHouse database is gone'
+  intact
+  quietly analytics restore --finish
+  [[ $(databases) == analytics ]] || fail 'databases are left after --finish'
+  [[ $(ch -q "SELECT count() FROM system.databases WHERE name LIKE 'analytics%'") == 1 ]] || fail 'ClickHouse databases are left'
+  [[ -z $(in_data 'ls -d /data/*.before-* 2>/dev/null || true') ]] || fail 'files are left'
+  intact
+}
+
+not_ready_keeps_the_old_data() {
+  # The version crashes after the restore, so nobody knows if the new data works.
+  in_data 'echo 1 > /data/crash'
+  READY_TIMEOUT=5 refuses 'not ready' "$DIR/analytics" restore "$FIRST" --yes
+  [[ $(databases | wc -l) == 2 ]] || fail 'the old database is gone'
+  refuses 'not ready' "$DIR/analytics" restore --finish
+  [[ $(databases | wc -l) == 2 ]] || fail 'the old database is gone'
+  in_data 'rm /data/crash'
+  quietly analytics install
+  quietly analytics restore --finish
+  intact
+}
+
+# Fails at each step of the switch, and goes on from there.
+stopped_halfway() {
+  local step before
+  for step in 'RENAME TO analytics_before' 'RENAME DATABASE' 'switch-files'; do
+    # shellcheck disable=SC2016
+    wrap_docker 'case "$*" in *"'"$step"'"*) echo "planted failure" >&2; exit 1;; esac'
+    if with_wrapped restore "$FIRST" --yes > "$WORK/out" 2>&1; then fail "went on after a failure at $step"; fi
+    grep -q 'planted failure' "$WORK/out" || { cat "$WORK/out"; fail "never reached $step"; }
+    grep -q 'analytics restore --continue' "$WORK/out" || fail "does not say how to go on after $step"
+    [[ $(started) == *false ]] || fail "the app runs with mixed data after $step"
+    for before in install backup 'update standin:2' "restore $FIRST --yes" 'restore --finish'; do
+      # shellcheck disable=SC2086
+      READY_TIMEOUT=5 refuses 'restore --continue' "$DIR/analytics" $before
+    done
+    quietly analytics restore --continue
+    intact
+    quietly analytics restore --finish
+  done
+}
+
+killed_halfway() {
+  # shellcheck disable=SC2016
+  wrap_docker 'case "$*" in *"RENAME DATABASE"*) kill -9 -- -$(ps -o pgid= -p $$ | tr -d " ");; esac'
+  setsid -w env PATH="$WORK/fake:$PATH" "$DIR/analytics" restore "$FIRST" --yes > "$WORK/out" 2>&1 && fail 'was not killed'
+  docker ps -q --filter "volume=${COMPOSE_PROJECT_NAME}_app-data" --filter "ancestor=$POSTGRES_IMAGE" | xargs -r docker rm -f > /dev/null
+  refuses 'restore --continue' "$DIR/analytics" backup
+  quietly analytics restore --continue
+  intact
+  quietly analytics restore --finish
+}
+
+open_sessions_do_not_stop_it() {
+  docker exec -d "$(service postgres)" psql -U analytics -d analytics -c 'SELECT pg_sleep(600)'
+  sleep 1
+  quietly analytics restore "$FIRST" --yes
+  intact
+  quietly analytics restore --finish
+}
+
+problems_are_found_before_the_app_stops() {
+  local before
+  before=$(started)
+  inside "cd /b && cp -a $FIRST 20200101T000000Z && cd 20200101T000000Z && sed -i 's/^image=.*/image=localhost:1\/none:1/' manifest && sha256sum log.tar.zst postgres.dump clickhouse.tar recordings.sha256 manifest > SHA256SUMS"
+  refuses 'cannot get the image' "$DIR/analytics" restore 20200101T000000Z --with-version --yes
+  inside 'rm -r /b/20200101T000000Z'
+  mv "$DIR/.env" "$WORK/env"
+  refuses 'needs .env' "$DIR/analytics" restore "$FIRST" --with-version --yes
+  mv "$WORK/env" "$DIR/.env"
+  # shellcheck disable=SC2016
+  wrap_docker 'case "$*" in *" df "*) echo Filesystem; echo "/dev/x 1 1 5000 1% /"; exit;; esac'
+  if with_wrapped restore "$FIRST" --yes > "$WORK/out" 2>&1; then fail 'restores without space'; fi
+  grep -q 'free' "$WORK/out" || fail 'does not name the space'
+  [[ $(started) == "$before" ]] || fail 'the app was stopped'
+  [[ $(databases) == analytics ]] || fail 'databases are left'
+}
+
+# After a restore the log uses offsets again, so positions of older backups mean
+# other events.
+another_log_is_refused() {
+  local before second
+  quietly analytics restore "$FIRST" --yes
+  load_for 2 "$WORK/later"
+  before=$(started)
+  refuses 'another log' "$DIR/analytics" restore "$FIRST" --keep-log --yes
+  [[ $(started) == "$before" ]] || fail 'the app was stopped'
+  quietly analytics backup
+  second=$(last_backup)
+  load_for 2 "$WORK/later"
+  quietly analytics restore "$second" --keep-log --yes
+  # And again: the log is still the same one.
+  load_for 1 "$WORK/later"
+  quietly analytics restore "$second" --keep-log --yes
+  intact
+  stored "$WORK/later"
+}
+
+run_cases the_original_data_survives_a_second_restore not_ready_keeps_the_old_data stopped_halfway killed_halfway \
+  open_sessions_do_not_stop_it problems_are_found_before_the_app_stops another_log_is_refused

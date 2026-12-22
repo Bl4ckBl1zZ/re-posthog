@@ -105,7 +105,19 @@ denied "SELECT * FROM executable('id', 'LineAsString', 'x String')"
 denied "SELECT * FROM system.query_log"
 denied "SYSTEM SHUTDOWN"
 denied "BACKUP DATABASE analytics TO File('/backups/x.tar')"
+# No limit at all, or a much higher one.
+for limit in max_execution_time=0 max_execution_time=301 max_memory_usage=0 max_memory_usage=2000000000 max_threads=64; do
+  answer=$(query "${read[@]}" "$limit" 'SELECT 1') && fail "the read user may set $limit"
+  grep -q SETTING_CONSTRAINT_VIOLATION <<< "$answer" || fail "$limit: $answer"
+done
 check 'the read user only reads this database'
+
+echo 'POSTGRES_MEMORY="600m"' >> "$DIR/.env"
+sed -i "s/^HTTP_BIND=.*/HTTP_BIND='127.0.0.1:$PORT'/" "$DIR/.env"
+quietly analytics install
+grep -q "running at 127.0.0.1:$PORT" "$WORK/out" || fail 'quotes in .env'
+[[ $(docker inspect -f '{{.HostConfig.Memory}}' "$(service postgres)") == 629145600 ]] || fail 'memory limit from .env'
+check 'memory limits and quotes in .env'
 
 start=$SECONDS
 docker stop "$(service app)" "$(service clickhouse)" "$(service postgres)" > /dev/null

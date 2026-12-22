@@ -9,6 +9,8 @@ die() { echo "error: $*" >&2; exit 1; }
 setting() {
   local value=''
   if [[ -f $HERE/.env ]]; then value=$(sed -n "s/^$1=//p" "$HERE/.env" | tail -1); fi
+  # As Compose does, without quotes around the whole value.
+  if [[ $value =~ ^\"(.*)\"$ || $value =~ ^\'(.*)\'$ ]]; then value=${BASH_REMATCH[1]}; fi
   value=${value:-${!1:-}}
   echo "${value:-${2:-}}"
 }

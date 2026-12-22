@@ -1,11 +1,13 @@
 # shellcheck shell=bash
-# Backup and restore, while the app runs.
+# The scripts in single quotes run in a container.
+# shellcheck disable=SC2016
+# Backup, while the app runs. restore.sh has the way back.
 #
 # The order of the parts matters:
-#   1. The log, with the positions of its consumers, and Postgres, both as they
-#      are at one moment, while the app is paused. A restore processes what the log
-#      has after the positions. Merges of persons must not run twice, so Postgres
-#      must not be newer than the log.
+#   1. The log, with the positions of its consumers, the files of ingestion, and
+#      Postgres, all as they are at one moment, while the app is paused. A restore
+#      processes what the log has after the positions. Merges of persons must not
+#      run twice, so Postgres must not be newer than the log.
 #   2. ClickHouse, later than both. So it has everything that the log calls done,
 #      and rows that wait in Postgres for ClickHouse (person_outbox,
 #      event_deletions) are sent again, never lost. Events that are processed again
@@ -13,17 +15,20 @@
 #   3. Recordings, after the index of them in ClickHouse, so no row in the index
 #      lacks its file.
 #
-# The id of the log is left out. A restored log uses offsets again that the lost
-# server used for other events, so with the same id ClickHouse could take new
-# batches for repeats and drop them.
+# In the copy of the log, `id` is renamed to `copy-of`. A restored log uses offsets
+# again that the lost server used for other events, so it gets a new id: with the
+# old one, ClickHouse could take new batches for repeats and drop them. A batch that
+# was already prepared keeps its token, in the file with the positions. `copy-of`
+# tells whether offsets in a backup and in a log mean the same events.
 #
 # In the backup folder:
 #   recordings/     files of all backups; they never change, so each is there once
-#   <id>/           log.tar.zst postgres.dump clickhouse.tar recordings.sha256
-#                   manifest SHA256SUMS
+#   <id>/           log.tar.zst (with ingest/) postgres.dump clickhouse.tar
+#                   recordings.sha256 manifest SHA256SUMS
+#   .partial-<id>/  not complete. A folder without SHA256SUMS is not either.
 
 RCLONE=ghcr.io/rclone/rclone:1.76.1@sha256:62dae32d3bf7a5d665b6bdb184ae8a154f94a4ef3481de0172d9f25768166134
-HELPER='' SNAPSHOT_GUARD='' BACKUP_ID=''
+HELPER='' GUARD='' BACKUP_ID='' START_AGAIN=''
 # More options for the helper containers. The tests set labels with it.
 read -ra HELPER_OPTIONS <<< "${HELPER_OPTIONS:-}"
 
@@ -34,23 +39,32 @@ helper_start() {
   BACKUPS=$(inspect "$CLICKHOUSE" '{{range .Mounts}}{{if eq .Destination "/backups"}}{{.Source}}{{end}}{{end}}')
   [[ $BACKUPS == */.clickhouse ]] || die "ClickHouse has no backup folder mounted at /backups"
   BACKUPS=${BACKUPS%/.clickhouse}
-  trap cleanup EXIT
-  HELPER=$(docker run -d --rm --init --network none --memory 512m "${HELPER_OPTIONS[@]}" \
+  trap on_exit EXIT
+  HELPER=$(docker run -d --rm --init --network none --memory 192m "${HELPER_OPTIONS[@]}" \
     --volumes-from "$APP" -v "$BACKUPS:/backups" --entrypoint sleep \
     "$(inspect "$POSTGRES" '{{.Config.Image}}')" infinity)
 }
 
-cleanup() {
-  if [[ -n $SNAPSHOT_GUARD ]]; then thaw; fi
+helper_stop() {
   if [[ -n $HELPER ]]; then docker rm -f "$HELPER" > /dev/null 2>&1 || true; fi
   HELPER=''
 }
 
-# Runs the script on stdin in the helper, with arguments.
-helper() { docker exec -i "$HELPER" bash -c 'umask 077; export LC_ALL=C; set -euo pipefail; source /dev/stdin' helper "$@"; }
+on_exit() {
+  local code=$?
+  if [[ -n $GUARD ]]; then thaw || true; fi
+  if [[ -n $START_AGAIN ]]; then docker start "$APP" > /dev/null || true; fi
+  helper_stop
+  if ((code)) && restore_pending; then
+    echo "The restore is not finished, and the app is stopped. Go on with:" >&2
+    echo "  $HERE/analytics restore --continue" >&2
+  fi
+}
+
+# Runs the script on stdin in the helper, with arguments. The first one is a name.
+helper() { docker exec -i "$HELPER" bash -c 'umask 077; export LC_ALL=C; set -euo pipefail; source /dev/stdin' "$@"; }
 
 ch() {
-  # shellcheck disable=SC2016  # expanded in the container
   docker exec "$CLICKHOUSE" sh -c 'exec clickhouse-client --receive_timeout 86400 \
     --user "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD" -q "$1"' _ "$1"
 }
@@ -60,22 +74,30 @@ sql() { pg psql -d postgres -qAtX -v ON_ERROR_STOP=1 -c "$1"; }
 
 key_fingerprint() { container_env "$APP" SECRET_KEY | sha256sum | cut -c 1-16; }
 
+valid_id() { [[ $1 =~ ^2[0-9]{7}T[0-9]{6}Z$ ]] || die "'$1' is not a backup. List them: ./analytics backups"; }
+
 # --- backup ------------------------------------------------------------------
 
 backup() {
-  local start=$SECONDS databases owner
+  local start=$SECONDS postgres clickhouse keep newest old
+  keep=$(setting BACKUP_KEEP 7)
+  [[ $keep =~ ^[1-9][0-9]*$ ]] || die "BACKUP_KEEP must be 1 or more"
   BACKUP_ID=$(date -u +%Y%m%dT%H%M%SZ)
   helper_start
+  # Ids are times. Everything that picks the newest backup depends on their order.
+  newest=$(helper newest <<< "find /backups -maxdepth 1 -type d -name '2*Z' -printf '%P\n' | sort | tail -1")
+  [[ $BACKUP_ID > $newest ]] || die "the backup $newest is not older than now, $BACKUP_ID. Check the clock of this server. If the clock is right, move that backup away."
   say "backup $BACKUP_ID in $BACKUPS"
-  owner=$(docker exec "$CLICKHOUSE" id -u clickhouse)
-  databases=$(($(ch "SELECT sum(bytes_on_disk) FROM system.parts WHERE active AND database = 'analytics'") +
-    $(sql "SELECT pg_database_size('analytics')")))
-  helper "$BACKUP_ID" "$owner" "$databases" <<'END'
-rm -rf /data/.backup-* /backups/.partial-* /backups/.recordings /backups/.clickhouse/*
+  postgres=$(sql "SELECT pg_database_size('analytics')")
+  clickhouse=$(ch "SELECT sum(bytes_on_disk) FROM system.parts WHERE active AND database = 'analytics'")
+  prune_recordings
+  helper prepare "$BACKUP_ID" "$(docker exec "$CLICKHOUSE" id -u clickhouse)" $((postgres + clickhouse)) <<'END'
+rm -rf /data/.backup-* /data/.new-* /backups/.partial-* /backups/.recordings /backups/.clickhouse/*
 mkdir -p /backups/recordings "/backups/.partial-$1"
 chown "$2" /backups/.clickhouse
 chmod 700 /backups/.clickhouse
-data=$(du -scB1 /data/log /data/blobs 2>/dev/null | tail -1 | cut -f1)
+# du complains about files that disappear meanwhile.
+data=$({ du -scB1 /data/log /data/ingest /data/blobs 2>/dev/null || true; } | tail -1 | cut -f1)
 stored=$(du -sB1 /backups/recordings | cut -f1)
 free=$(df -PB1 /backups | awk 'NR == 2 { print $4 }')
 recordings=$((data > stored ? data - stored : 0))
@@ -87,7 +109,6 @@ fi
 END
   backup_log
   say "Postgres"
-  # shellcheck disable=SC2016
   pg pg_dump -Fc --compress=zstd:3 --snapshot="$PG_SNAPSHOT" analytics |
     docker exec -i "$HELPER" sh -c 'umask 077; cat > "$1"' _ "/backups/.partial-$BACKUP_ID/postgres.dump"
   echo '\q' >&"${PG_SESSION[1]}"
@@ -95,126 +116,194 @@ END
   ch "BACKUP DATABASE analytics TO File('/backups/$BACKUP_ID.tar')" > /dev/null
   say "recordings"
   backup_recordings
-  helper "$BACKUP_ID" "$(inspect "$APP" '{{.Config.Image}}')" "$(key_fingerprint)" "$(setting BACKUP_KEEP 7)" <<'END'
+  helper complete "$BACKUP_ID" "$(inspect "$APP" '{{.Config.Image}}')" "$(key_fingerprint)" "$postgres" "$clickhouse" <<'END'
 cd "/backups/.partial-$1"
 mv "/backups/.clickhouse/$1.tar" clickhouse.tar
 chown 0:0 clickhouse.tar
-printf 'format=1\nimage=%s\nkey=%s\n' "$2" "$3" > manifest
+printf 'format=1\nimage=%s\nkey=%s\npostgres_bytes=%s\nclickhouse_bytes=%s\n' "$2" "$3" "$4" "$5" > manifest
+cat log.txt >> manifest
+rm log.txt
 sha256sum -- * > SHA256SUMS
 # On disk before the name says that it is complete.
 sync -f /backups
 mv "/backups/.partial-$1" "/backups/$1"
 sync -f /backups
-
-[[ $4 =~ ^[1-9][0-9]*$ ]] || { echo "error: BACKUP_KEEP must be 1 or more" >&2; exit 1; }
-cd /backups
-mapfile -t all < <(find . -maxdepth 1 -type d -name '2*Z' -printf '%P\n' | sort -r)
-for old in "${all[@]:$4}"; do rm -rf "./$old"; echo "removed the old backup $old"; done
-# Recordings that no backup needs any more.
-comm -13 <(cat ./2*Z/recordings.sha256 | cut -c 67- | sort -u) \
-  <(cd recordings && find . -type f -printf '%P\n' | sort) > .unused
-(cd recordings && xargs -rd '\n' rm -f -- < ../.unused && find . -mindepth 1 -type d -empty -delete)
-rm .unused
 END
+  for old in $(sizes_here | expired "$keep"); do
+    helper remove "$old" <<< 'rm -rf "/backups/$1"'
+    echo "removed the old backup $old"
+  done
+  prune_recordings
   if [[ -n $(setting BACKUP_S3_BUCKET) ]]; then s3_upload; fi
+  helper check "$BACKUP_ID" <<< '[[ -s /backups/$1/SHA256SUMS ]]' || die "the backup $BACKUP_ID is gone"
   say "backup $BACKUP_ID done in $((SECONDS - start)) s, $(docker exec "$HELPER" du -sh "/backups/$BACKUP_ID" | cut -f1) and recordings"
-  cleanup
+  helper_stop
 }
 
-# Copies the log and opens a Postgres snapshot, both of one moment. The app is
+# Deletes recordings that no complete backup lists: those of deleted backups, and
+# those that a killed backup left behind, which may be half written.
+prune_recordings() {
+  helper prune <<'END'
+mkdir -p /backups/recordings
+cd /backups
+for id in 2*Z; do
+  if [[ -s $id/SHA256SUMS ]]; then cut -c 67- "$id/recordings.sha256"; fi
+done | sort -u > /tmp/listed
+cd recordings
+find . -type f -printf '%P\n' | sort | comm -13 /tmp/listed - | xargs -rd '\n' rm -f --
+find . -mindepth 1 -type d -empty -delete
+END
+}
+
+# The complete backups, as "<id> <bytes of the databases>".
+sizes_here() {
+  helper sizes <<'END'
+cd /backups
+for id in 2*Z; do
+  if [[ -s $id/SHA256SUMS ]]; then echo "$id $(cat "$id/postgres.dump" "$id/clickhouse.tar" | wc -c)"; fi
+done
+END
+}
+
+# Reads such lines and prints the ids to delete, never the backup just made. Keeps
+# those that are much larger than it: after data was lost, they are the good ones.
+expired() {
+  sort -r | awk -v keep="$1" -v new="$BACKUP_ID" '
+    NR == 1 && $1 != new { print "error: the newest backup is " $1 ", not " new > "/dev/stderr"; exit 1 }
+    NR == 1 { size = $2 }
+    NR <= keep { next }
+    $2 > 10485760 && $2 > 2 * size {
+      print "warning: the new backup is much smaller than " $1 ", so that one is not deleted. If this is right, delete it yourself." > "/dev/stderr"
+      next
+    }
+    { print $1 }'
+}
+
+# Copies the log and ingest/, and opens a Postgres snapshot, all of one moment. The app is
 # paused for that, usually for less than half a second; requests wait. Files that
-# can still change (small ones, and the newest in each folder) are copied, the
-# others get a second name.
+# can still change (small ones, and the newest segment of each stream) are copied,
+# the others get a second name. In ingest/ all files are written once.
 backup_log() {
-  local paused='' _
+  local state
   say "log"
   # Holds the snapshot open until the dump is done.
   coproc PG_SESSION { pg psql -d analytics -qAtX 2>&1; }
   echo "BEGIN ISOLATION LEVEL REPEATABLE READ;" >&"${PG_SESSION[1]}"
-  helper <<'END'
-if [[ -d /data/log && ! -s /data/log/id ]]; then
-  echo "error: /data/log has no file 'id', so it cannot be left out" >&2
+  state=$(inspect "$APP" '{{.State.Status}}')
+  helper before "$state" <<'END'
+# A log that is in use has an id. After a restore it has none until the first start.
+if [[ $1 == running && -d /data/log && ! -s /data/log/id ]]; then
+  echo "error: /data/log has no file 'id', so it cannot be renamed" >&2
   exit 1
 fi
+# Less to write while the app is paused.
+sync -f /data
 END
-  if [[ $(inspect "$APP" '{{.State.Running}}') == true ]]; then
-    # If this script is killed, the app still continues.
-    # shellcheck disable=SC2016
-    setsid bash -c 'sleep "$1"; docker kill --signal CONT "$2"' _ "$(setting PAUSE_LIMIT 30)" "$APP" > /dev/null 2>&1 9>&- &
-    SNAPSHOT_GUARD=$!
-    # Not `docker pause`: that marks the app as unhealthy, and Traefik then stops
-    # sending requests to it.
-    docker kill --signal STOP "$APP" > /dev/null
-    paused=1
-    for _ in {1..100}; do if stopped; then break; fi; sleep 0.05; done
-    stopped || die "the app could not be paused"
+  if [[ $state == running || $state == restarting ]] && ! freeze; then
+    # An app that keeps crashing cannot be paused, and must not prevent an update.
+    warn "the app does not keep running. It stays stopped while the log is copied."
+    docker stop "$APP" > /dev/null
+    START_AGAIN=1
   fi
-  helper "$BACKUP_ID" <<'END'
+  helper copy-log "$BACKUP_ID" <<'END'
 to=/data/.backup-$1
 mkdir "$to"
-if [[ -d /data/log ]]; then
-  cp -al /data/log "$to/log"
-  cd /data/log
-  { find . -type f -size -2048k
-    find . -type d | while read -r folder; do
-      find "$folder" -maxdepth 1 -type f -printf '%T@ %p\n' | sort -n | tail -1 | cut -d' ' -f2-
-    done; } | sort -u | xargs -rd '\n' cp --parents --remove-destination -pt "$to/log" --
-fi
+cd /data
+for part in log ingest; do
+  if [[ ! -d $part ]]; then continue; fi
+  cp -al "$part" "$to/$part"
+  { find "$part" -type f -size -2048k
+    find "$part" -type d | while read -r folder; do
+      find "$folder" -maxdepth 1 -type f -name '*.seg' -printf '%T@ %p\n' | sort -n | tail -1 | cut -d' ' -f2-
+    done; } | sort -u | xargs -rd '\n' cp --parents --remove-destination -pt "$to" --
+done
 END
   echo "SELECT pg_export_snapshot();" >&"${PG_SESSION[1]}"
   read -r -t 20 PG_SNAPSHOT <&"${PG_SESSION[0]}" || die "Postgres did not give a snapshot"
   [[ $PG_SNAPSHOT =~ ^[0-9A-F-]+$ ]] || die "Postgres: $PG_SNAPSHOT"
-  if [[ -n $paused ]]; then
+  if [[ -n $GUARD ]]; then
     stopped || die "copying the log took too long. Raise PAUSE_LIMIT (seconds)."
-    thaw
+    thaw || die "the app does not go on"
   fi
-  helper "$BACKUP_ID" <<'END'
+  if [[ -n $START_AGAIN ]]; then
+    docker start "$APP" > /dev/null
+    START_AGAIN=''
+  fi
+  helper pack-log "$BACKUP_ID" <<'END'
 cd "/data/.backup-$1"
-if [[ -d log ]]; then rm log/id; else mkdir log; fi
-tar -cf - log | zstd -q -3 -o "/backups/.partial-$1/log.tar.zst"
+mkdir -p log ingest
+if [[ -s log/id ]]; then mv log/id log/copy-of; fi
+printf 'copy_of=%s\nlog_bytes=%s\n' "$(sha256sum < log/copy-of 2>/dev/null | cut -c 1-64 || true)" "$(du -scB1 log ingest | tail -1 | cut -f1)" > "/backups/.partial-$1/log.txt"
+tar -cf - log ingest | zstd -q -3 -o "/backups/.partial-$1/log.tar.zst"
 rm -rf "/data/.backup-$1"
 END
+}
+
+# Stops all threads of the app. Not `docker pause`: that marks the app as
+# unhealthy, and Traefik then stops sending requests to it.
+freeze() {
+  local pid
+  pid=$(inspect "$APP" '{{.State.Pid}}')
+  ((pid)) || return 1
+  # If this script is killed, the app still goes on. In a session of its own, so
+  # that it is not killed too.
+  setsid bash -c 'sleep "$1"; until docker kill --signal CONT "$2" || ! docker inspect "$2"; do sleep 1; done' _ \
+    "$(setting PAUSE_LIMIT 30)" "$APP" > /dev/null 2>&1 9>&- &
+  GUARD=$!
+  until [[ $(ps -o sid= -p "$GUARD" | tr -d ' ') == "$GUARD" ]]; do
+    kill -0 "$GUARD" || die "cannot guard the pause"
+    sleep 0.01
+  done
+  if docker kill --signal STOP "$APP" > /dev/null 2>&1; then
+    for _ in {1..100}; do if stopped; then return 0; fi; sleep 0.05; done
+  fi
+  thaw || true
+  if [[ $(inspect "$APP" '{{.State.Pid}} {{.State.Status}}') == "$pid running" ]]; then die "the app could not be paused"; fi
+  return 1
 }
 
 # Every thread of the app stands still, also one that was writing.
 stopped() {
   local pid states
   pid=$(inspect "$APP" '{{.State.Pid}}')
-  states=$(sed -n 's/^State:[[:space:]]*//p' "/proc/$pid/task/"*/status) || return 1
+  states=$(sed -n 's/^State:[[:space:]]*//p' "/proc/$pid/task/"*/status 2> /dev/null) || return 1
   [[ -n $states ]] && ! grep -qv '^T' <<< "$states"
 }
 
+# Lets the app go on. If that fails, the guard keeps trying.
 thaw() {
-  docker kill --signal CONT "$APP" > /dev/null 2>&1 || true
-  # The guard is the leader of its own process group.
-  kill -- "-$SNAPSHOT_GUARD" 2>/dev/null || kill "$SNAPSHOT_GUARD" 2>/dev/null || true
-  SNAPSHOT_GUARD=''
+  local guard=$GUARD
+  GUARD=''
+  docker kill --signal CONT "$APP" > /dev/null 2>&1 || return 1
+  kill -- "-$guard" 2> /dev/null || true
 }
 
 backup_recordings() {
-  helper "$BACKUP_ID" <<'END'
+  helper recordings "$BACKUP_ID" <<'END'
 out=/backups/.partial-$1/recordings.sha256
 work=/backups/.recordings
 mkdir "$work"
 : > "$out"
 [[ -d /data/blobs ]] || { rmdir "$work"; exit 0; }
-list() { (cd "$1" && find . -type f ! -name '.tmp-*' -printf '%P\t%s\n' | LC_ALL=C sort); }
+list() { (cd "$1" && find . -ignore_readdir_race -type f ! -name '.tmp-*' -printf '%P\t%s\n' | sort); }
 list /data/blobs > /tmp/now
+# prune_recordings ran before, so a complete backup lists all of these.
 list /backups/recordings > /tmp/stored
 changed=$(join -t $'\t' /tmp/now /tmp/stored | awk -F'\t' '$2 != $3 { print $1; exit }')
 if [[ -n $changed ]]; then echo "error: the recording $changed was changed after an earlier backup" >&2; exit 1; fi
 comm -23 /tmp/now /tmp/stored | cut -f1 > /tmp/new
-# Files that expire during the copy are skipped.
+# Files that expire during the copy are skipped. The check at the end finds others.
 tar -C /data/blobs --ignore-failed-read --verbatim-files-from -T /tmp/new -cf - 2> /tmp/skipped | tar -C "$work" -xf -
-(cd "$work" && find . -type f -printf '%P\n' | sort) > /tmp/copied
-while read -r missing; do
-  if [[ -e /data/blobs/$missing ]]; then cat /tmp/skipped >&2; echo "error: cannot copy the recording $missing" >&2; exit 1; fi
-done < <(comm -23 /tmp/new /tmp/copied)
-(cd "$work" && xargs -rd '\n' sha256sum -- < /tmp/copied) > /tmp/sums
+(cd "$work" && find . -type f -printf '%P\0' | sort -z | xargs -r0 sha256sum --) > /tmp/sums
 # Older files keep the checksum of the backup that copied them.
-{ cat /tmp/sums; cat /backups/2*Z/recordings.sha256 2>/dev/null || true; } |
+{ cat /tmp/sums
+  for id in /backups/2*Z; do if [[ -s $id/SHA256SUMS ]]; then cat "$id/recordings.sha256"; fi; done; } |
   awk 'NR == FNR { sub(/\t[0-9]+$/, ""); wanted[$0]; next }
        { name = substr($0, 67) } name in wanted { print; delete wanted[name] }' /tmp/now - > "$out"
+cut -c 67- "$out" | sort > /tmp/listed
+cut -f1 /tmp/now | sort | comm -23 - /tmp/listed | while read -r missing; do
+  if [[ -e /data/blobs/$missing ]]; then cat /tmp/skipped >&2; echo "error: the recording $missing is not in the backup" >&2; exit 1; fi
+done
 cp -al "$work/." /backups/recordings/
 rm -rf "$work"
 END
@@ -222,165 +311,27 @@ END
 
 list_backups() {
   helper_start
-  # A backup without its checksums is not complete, for example a broken download.
-  helper <<'END'
+  helper list <<'END'
 cd /backups
-find . -mindepth 2 -maxdepth 2 -path './2*Z/SHA256SUMS' -printf '%h\n' | sort | while read -r id; do
-  printf '%s  %s  %s\n' "${id#./}" "$(du -sh "$id" | cut -f1)" "$(sed -n 's/^image=//p' "$id/manifest")"
+for id in 2*Z; do
+  if [[ -s $id/SHA256SUMS ]]; then echo "$id  $(du -sh "$id" | cut -f1)  $(sed -n 's/^image=//p' "$id/manifest")"; fi
 done
 END
-  cleanup
+  helper_stop
 }
-
-# --- restore -----------------------------------------------------------------
 
 verify() {
   valid_id "$1"
   if [[ -z $HELPER ]]; then helper_start; fi
-  helper "$1" <<'END'
-cd "/backups/$1" 2>/dev/null && [[ -s SHA256SUMS ]] || { echo "error: there is no complete backup $1" >&2; exit 1; }
-sha256sum -c --quiet SHA256SUMS >&2
-if [[ -s recordings.sha256 ]]; then cd ../recordings && sha256sum -c --quiet "../$1/recordings.sha256" >&2; fi
-END
+  verify_folder "$1"
   say "the files of $1 are complete and unchanged"
 }
 
-valid_id() { [[ $1 =~ ^2[0-9]{7}T[0-9]{6}Z$ ]] || die "'$1' is not a backup. List them: ./analytics backups"; }
-
-restore() {
-  local id=${1:-} keep_log='' with_version='' new_key='' yes='' image answer
-  valid_id "$id"
-  shift
-  while (($#)); do
-    case $1 in
-      --keep-log) keep_log=1 ;;
-      --with-version) with_version=1 ;;
-      --new-key) new_key=1 ;;
-      --yes) yes=1 ;;
-      *) die "unknown option $1" ;;
-    esac
-    shift
-  done
-  helper_start
-  if ! docker exec "$HELPER" test -d "/backups/$id" && [[ -n $(setting BACKUP_S3_BUCKET) ]]; then s3_download "$id"; fi
-  say "checking the backup"
-  verify "$id"
-  manifest() { docker exec "$HELPER" sed -n "s/^$1=//p" "/backups/$id/manifest"; }
-  [[ $(manifest format) == 1 ]] || die "this backup was made by a newer version"
-  if [[ $(manifest key) != "$(key_fingerprint)" && -z $new_key ]]; then
-    die "SECRET_KEY is not the one of this backup, so credentials stored in it cannot be read. Put the old .env back, or accept that with --new-key."
-  fi
-  image=$(manifest image)
-  if [[ $image != "$(inspect "$APP" '{{.Config.Image}}')" && -z $with_version ]]; then
-    warn "the backup was made with $image. The version running now will upgrade it. Use --with-version for that version."
-  fi
-  if [[ -z $yes ]]; then
-    echo "This replaces all data on this server with the backup $id."
-    if [[ -n $keep_log ]]; then echo "Events that the log still has are processed again."; fi
-    read -rp "Type yes to go on: " answer
-    [[ $answer == yes ]] || die "nothing was changed"
-  fi
-
-  say "loading the databases next to the current ones"
-  sql "DROP DATABASE IF EXISTS analytics_new WITH (FORCE)"
-  sql "CREATE DATABASE analytics_new"
-  # shellcheck disable=SC2016
-  docker exec "$HELPER" cat "/backups/$id/postgres.dump" | pg pg_restore -d analytics_new --no-owner --exit-on-error
-  pg psql -d analytics_new -qX -c ANALYZE
-  helper "$id" "$(docker exec "$CLICKHOUSE" id -u clickhouse)" <<'END'
-rm -rf /backups/.clickhouse/*
-chown "$2" /backups/.clickhouse
-chmod 700 /backups/.clickhouse
-ln "/backups/$1/clickhouse.tar" /backups/.clickhouse/restore.tar
-chmod o+r /backups/.clickhouse/restore.tar
-END
-  ch "DROP DATABASE IF EXISTS analytics_new SYNC"
-  ch "RESTORE DATABASE analytics AS analytics_new FROM File('/backups/restore.tar')" > /dev/null
-  helper "$id" <<'END'
-rm /backups/.clickhouse/restore.tar
-chmod o-r "/backups/$1/clickhouse.tar"
-END
-
-  say "stopping the app"
-  docker stop "$APP" > /dev/null
-  if [[ -n $with_version ]]; then
-    pull "$image"
-    set_setting ANALYTICS_IMAGE "$image"
-    docker rm -f "$HELPER" > /dev/null
-    compose up --no-start --no-deps app
-    helper_start
-  fi
-  restore_log "$id" "$keep_log"
-  restore_recordings "$id"
-  say "switching the databases"
-  if [[ -n $(sql "SELECT 1 FROM pg_database WHERE datname = 'analytics'") ]]; then
-    sql "DROP DATABASE IF EXISTS analytics_old WITH (FORCE)"
-    sql "ALTER DATABASE analytics RENAME TO analytics_old"
-  fi
-  sql "ALTER DATABASE analytics_new RENAME TO analytics"
-  if [[ $(ch "EXISTS DATABASE analytics") == 1 ]]; then
-    ch "DROP DATABASE IF EXISTS analytics_old SYNC"
-    ch "RENAME DATABASE analytics TO analytics_old"
-  fi
-  ch "RENAME DATABASE analytics_new TO analytics"
-
-  say "starting the app"
-  docker start "$APP" > /dev/null
-  wait_ready || die "the data is restored, but the app does not start. The old databases are still there as analytics_old."
-  sql "DROP DATABASE IF EXISTS analytics_old WITH (FORCE)"
-  ch "DROP DATABASE IF EXISTS analytics_old SYNC"
-  say "restored $id"
-  docker exec "$HELPER" find /data -maxdepth 1 -name '*.before-*' -printf 'The replaced files are kept in the data volume: %f\n'
-  cleanup
-}
-
-# Without --keep-log, the log of the backup replaces the one on this server, which
-# is kept under another name. With it, the log stays, and ingestion goes back to
-# the position in the backup.
-restore_log() {
-  helper "$1" "$2" <<'END'
-owner=$(stat -c %u:%g /data)
-rm -rf /data/.restore
-mkdir /data/.restore
-zstd -dcq "/backups/$1/log.tar.zst" | tar -C /data/.restore -xf -
-chown -R "$owner" /data/.restore
-END
-  if [[ -n $2 ]]; then
-    say "moving ingestion back in the log"
-    docker run --rm --read-only --network none "${HELPER_OPTIONS[@]}" --volumes-from "$APP" \
-      "$(inspect "$APP" '{{.Config.Image}}')" log reset --to-copy /data/.restore/log || {
-      docker start "$APP" > /dev/null
-      die "the log on this server cannot be used. The data was not changed; try without --keep-log."
-    }
-  fi
-  helper "$2" <<'END'
-if [[ -z $1 ]]; then
-  if [[ -d /data/log ]]; then mv /data/log "/data/log.before-$(date -u +%Y%m%dT%H%M%SZ)"; fi
-  if [[ -n $(ls -A /data/.restore/log) ]]; then mv /data/.restore/log /data/log; fi
-fi
-# The app makes a new id; see the top of this file.
-rm -rf /data/.restore /data/log/id
-sync -f /data
-END
-}
-
-# Recordings that are already here are linked, not copied.
-restore_recordings() {
-  say "recordings"
-  helper "$1" <<'END'
-new=/data/.blobs
-rm -rf "$new"
-mkdir "$new"
-cut -c 67- "/backups/$1/recordings.sha256" | sort > /tmp/wanted
-sizes() { (cd "$1" 2>/dev/null && find . -type f -printf '%P\t%s\n' | sort) || true; }
-comm -12 <(sizes /data/blobs) <(sizes /backups/recordings) | cut -f1 | comm -12 - /tmp/wanted > /tmp/here
-if [[ -s /tmp/here ]]; then (cd /data/blobs && xargs -rd '\n' cp -l --parents -t "$new" -- < /tmp/here); fi
-comm -13 /tmp/here /tmp/wanted | (cd /backups/recordings && xargs -rd '\n' cp --parents -t "$new" --)
-find "$new" -type d -exec chmod 700 {} +
-chown -R "$(stat -c %u:%g /data)" "$new"
-if [[ -d /data/blobs ]]; then mv /data/blobs "/data/blobs.before-$(date -u +%Y%m%dT%H%M%SZ)"; fi
-mv "$new" /data/blobs
-sync -f /data
+verify_folder() {
+  helper verify "$1" <<'END'
+cd "/backups/$1" 2>/dev/null && [[ -s SHA256SUMS ]] || { echo "error: there is no complete backup $1" >&2; exit 1; }
+sha256sum -c --quiet SHA256SUMS >&2
+if [[ -s recordings.sha256 ]]; then cd ../recordings && sha256sum -c --quiet "../$1/recordings.sha256" >&2; fi
 END
 }
 
@@ -392,7 +343,7 @@ rclone() {
     RCLONE_CONFIG_R_REGION=$(setting BACKUP_S3_REGION us-east-1) \
     RCLONE_CONFIG_R_ACCESS_KEY_ID=$(setting BACKUP_S3_ACCESS_KEY) \
     RCLONE_CONFIG_R_SECRET_ACCESS_KEY=$(setting BACKUP_S3_SECRET_KEY) \
-    docker run --rm -i --memory 512m "${HELPER_OPTIONS[@]}" -v "$BACKUPS:/backups" \
+    docker run --rm -i --memory 256m -e GOMEMLIMIT=200MiB "${HELPER_OPTIONS[@]}" -v "$BACKUPS:/backups" \
     -e RCLONE_CONFIG_R_TYPE -e RCLONE_CONFIG_R_PROVIDER -e RCLONE_CONFIG_R_ENDPOINT -e RCLONE_CONFIG_R_REGION \
     -e RCLONE_CONFIG_R_ACCESS_KEY_ID -e RCLONE_CONFIG_R_SECRET_ACCESS_KEY \
     "$RCLONE" --config /dev/null --s3-no-check-bucket --transfers 2 --s3-upload-concurrency 2 --retries 5 "$@"
@@ -400,34 +351,63 @@ rclone() {
 
 s3_path() { echo "R:$(setting BACKUP_S3_BUCKET)/$(setting BACKUP_S3_PREFIX analytics)"; }
 
+# Files under a path as "<bytes> <path>". Nothing if there is no such path.
+s3_list() {
+  local code=0
+  rclone lsf -R --files-only --format sp --separator ' ' "$@" 2> "$HERE/.s3" || code=$?
+  if ((code != 0 && code != 3)); then cat "$HERE/.s3" >&2; die "cannot list $(setting BACKUP_S3_BUCKET)"; fi
+  rm -f "$HERE/.s3"
+}
+
 s3_upload() {
-  local to old keep ids
+  local to keep owner files newest old complete
   to=$(s3_path) keep=$(setting BACKUP_S3_KEEP "$(setting BACKUP_KEEP 7)")
   [[ $keep =~ ^[1-9][0-9]*$ ]] || die "BACKUP_S3_KEEP must be 1 or more"
   say "copying to $(setting BACKUP_S3_BUCKET)"
+  # Another installation would delete our backups, and we theirs.
+  if [[ -z $(s3_list --include /owner "$to") ]]; then key_fingerprint | rclone rcat "$to/owner"; fi
+  owner=$(rclone cat "$to/owner")
+  [[ $owner == "$(key_fingerprint)" ]] ||
+    die "another installation (with another SECRET_KEY) keeps its backups there. Set another BACKUP_S3_PREFIX."
+  newest=$(rclone lsf --dirs-only "$to" | tr -d / | grep -E '^2[0-9]{7}T[0-9]{6}Z$' | sort | tail -1) || true
+  [[ $BACKUP_ID > $newest ]] || die "the backup $newest on S3 is not older than now, $BACKUP_ID. Check the clock of this server."
   rclone copy --size-only /backups/recordings "$to/recordings"
   rclone copy --exclude SHA256SUMS "/backups/$BACKUP_ID" "$to/$BACKUP_ID"
   # Last: a backup without it is not complete.
   rclone copy "/backups/$BACKUP_ID/SHA256SUMS" "$to/$BACKUP_ID"
-  rclone lsf --dirs-only "$to" | tr -d / | grep -E '^2[0-9]{7}T[0-9]{6}Z$' | sort -r > "$HERE/.s3"
-  mapfile -t ids < "$HERE/.s3"
-  for old in "${ids[@]:$keep}"; do
+
+  files=$(s3_list --include '/2*Z/{postgres.dump,clickhouse.tar,SHA256SUMS}' "$to")
+  complete=$(sed -n 's|^[0-9]* \(.*\)/SHA256SUMS$|\1|p' <<< "$files")
+  old=$(awk 'NR == FNR { complete[$1]; next }
+             { split($2, path, "/") } path[1] in complete && path[2] != "SHA256SUMS" { bytes[path[1]] += $1 }
+             END { for (id in bytes) print id, bytes[id] }' <(echo "$complete") <(echo "$files") | expired "$keep")
+  # Older ones that are not complete, from uploads that were interrupted.
+  old+=" $(cut -d' ' -f2 <<< "$files" | cut -d/ -f1 | sort -u | comm -23 - <(sort <<< "$complete") | tr '\n' ' ')"
+  # shellcheck disable=SC2086
+  set -- $old
+  if (($# == 0)); then return; fi
+  for old in "$@"; do
+    [[ $old != "$BACKUP_ID" ]] || die "the upload of $BACKUP_ID is not complete"
     rclone purge "$to/$old"
     echo "removed the old backup $old from S3"
   done
-  if ((${#ids[@]} > keep)); then
-    rclone cat --include '/2*Z/recordings.sha256' "$to" | cut -c 67- | sort -u > "$HERE/.s3"
-    rclone lsf -R --files-only "$to/recordings" | sort | comm -13 "$HERE/.s3" - |
-      rclone delete --files-from-raw - "$to/recordings"
-  fi
+  rclone cat --include '/2*Z/recordings.sha256' "$to" | cut -c 67- | sort -u > "$HERE/.s3"
+  rclone lsf -R --files-only "$to/recordings" | sort | comm -13 "$HERE/.s3" - |
+    rclone delete --files-from-raw - "$to/recordings"
   rm -f "$HERE/.s3"
 }
 
+# Under its real name only when all of it is here.
 s3_download() {
   local from
   from=$(s3_path)
   say "downloading $1"
-  rclone copy "$from/$1" "/backups/$1"
-  docker exec "$HELPER" sh -c 'cut -c 67- "$1"' _ "/backups/$1/recordings.sha256" |
+  helper clean <<< 'rm -rf /backups/.partial-*'
+  rclone copy "$from/$1" "/backups/.partial-$1"
+  helper downloaded "$1" <<< '[[ -s /backups/.partial-$1/SHA256SUMS ]]' ||
+    die "there is no complete backup $1 on S3"
+  helper names "$1" <<< 'cut -c 67- "/backups/.partial-$1/recordings.sha256"' |
     rclone copy --size-only --files-from-raw - "$from/recordings" /backups/recordings
+  verify_folder ".partial-$1"
+  helper rename "$1" <<< 'sync -f /backups; mv "/backups/.partial-$1" "/backups/$1"'
 }

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# All tests of the scripts, at the same time, on ports 22410-22449.
+# All tests of the scripts, at the same time, on ports 22410-22479.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 shellcheck -x -P SCRIPTDIR deploy/analytics deploy/*.sh deploy/test/*.sh
@@ -12,9 +12,9 @@ build -t standin:1
 build --build-arg VERSION=2 -t standin:2
 build --build-arg VERSION=3 --build-arg BROKEN=1 -t standin:broken
 out=$(mktemp -d)
-read -ra tests <<< "${TESTS:-install update backup s3}"
+read -ra tests <<< "${TESTS:-install update backup s3 faults switch ingest}"
 pids=() failed=0
-for name in "${tests[@]}"; do bash "deploy/test/$name.sh" > "$out/$name" 2>&1 & pids+=($!); done
+for name in "${tests[@]}"; do (start=$SECONDS; code=0; bash "deploy/test/$name.sh" || code=$?; echo "$name took $((SECONDS - start)) s"; exit $code) > "$out/$name" 2>&1 & pids+=($!); done
 for i in "${!tests[@]}"; do
   wait "${pids[i]}" || failed=1
   cat "$out/${tests[i]}"

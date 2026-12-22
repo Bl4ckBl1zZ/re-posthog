@@ -20,9 +20,10 @@ log received since. Do it within the time the log keeps events.
     ./analytics backups              # list
     ./analytics verify 20261222T031500Z
 
-A backup has the disk log, Postgres, ClickHouse and the recordings in `DATA_DIR`.
-The app is paused for a moment, under half a second in tests, while the log is
-copied; requests wait. It does not have:
+A backup has the disk log and `ingest/` (events that wait for a retry), Postgres,
+ClickHouse and the recordings in `DATA_DIR`.
+The app is paused for a moment, under half a second in tests, while the first
+two are copied; requests wait. It does not have:
 
 - `.env`. Keep a copy elsewhere. **Without `SECRET_KEY`, second factors and
   encrypted flag payloads cannot be restored.**
@@ -35,12 +36,17 @@ Settings in `.env`:
 | `BACKUP_DIR` | `./backups` | Another disk is better. Run `install` after a change |
 | `BACKUP_KEEP` | 7 | Backups to keep here |
 | `BACKUP_S3_BUCKET`, `_ENDPOINT`, `_REGION`, `_ACCESS_KEY`, `_SECRET_KEY` | none | Copy each backup to S3 or a compatible service |
-| `BACKUP_S3_PREFIX` | `analytics` | Folder in the bucket. Every server needs its own |
+| `BACKUP_S3_PREFIX` | `analytics` | Folder in the bucket. Every installation needs its own; a second one is refused |
 | `BACKUP_S3_KEEP` | as `BACKUP_KEEP` | Backups to keep there |
 
 Each backup holds a full copy of the databases: with ClickHouse at 26 GB, seven of
 them need about 180 GB. Recordings never change and are stored once for all
 backups. The backup stops before it starts if the disk would get too full.
+
+Old backups are deleted only after a new one is complete, and not if they are more
+than twice as large as the new one: then data may have been lost, and you decide. A
+backup refuses to start if an existing one is not older, since then the clock is
+wrong. To move backups elsewhere, move the whole folder, with `recordings`.
 
 Backups are not encrypted. They hold personal data.
 
@@ -55,17 +61,26 @@ If the backup is not here, it comes from S3.
 
 | Option | |
 |---|---|
-| `--keep-log` | Keep the disk log of this server and process it again from the time of the backup. **Use this if the log is intact**, for example when only ClickHouse is damaged: no event is lost |
+| `--keep-log` | Keep the disk log of this server and process it again from the time of the backup. **Use this if the log is intact**, for example when only ClickHouse is damaged: no event is lost. Waiting events of both the server and the backup are kept |
 | `--with-version` | Also go back to the version that made the backup |
 | `--new-key` | Accept another `SECRET_KEY`, and lose what the old one encrypted |
 | `--yes` | Do not ask |
 
 Without `--keep-log`, events from after the backup are gone from the databases.
-The replaced log and recordings stay in the data volume as `log.before-...` and
-`blobs.before-...`. Delete them when you no longer need them:
+After such a restore, backups from before it no longer fit the log, and
+`--keep-log` refuses them.
 
-    docker run --rm -v analytics_app-data:/data --entrypoint sh postgres:18.7-trixie -c 'ls -d /data/*.before-*'
-    docker run --rm -v analytics_app-data:/data --entrypoint sh postgres:18.7-trixie -c 'rm -r /data/*.before-*'
+The data from before is kept, as databases `analytics_before_...` and files
+`*.before-...` in the data volume, also after several restores. It needs disk space.
+When everything works and you do not need it any more:
+
+    ./analytics restore --finish
+
+If a restore is interrupted while it switches, the app stays stopped, and `install`,
+`backup` and `update` refuse to work, because some parts are old and some new. Go on
+with:
+
+    ./analytics restore --continue
 
 Whoever was deleted after the backup, for example on a privacy request, is back
 after a restore. Delete them again.
@@ -77,14 +92,13 @@ after a restore. Delete them again.
 3. `./analytics install`, then `./analytics restore <backup>`.
 
 If a database is too damaged to start, `docker compose down` and remove only its
-volume (`docker volume rm analytics_clickhouse-data`), then the same: `install` and
+volume (`docker volume rm re-posthog_clickhouse-data`), then the same: `install` and
 `restore <backup> --keep-log`.
 
 ## Memory
 Measured with 2 CPUs on arm64, in MB, as `docker stats` shows it. "Loaded" is after
 3 million events (245 MB on disk) and seven typical queries. The last columns are
-the same images with their default settings. x86-64 gives nearly the same. Repeat
-it with `test/measure.sh`.
+the same images with their default settings. x86-64 gives nearly the same.
 
 | | Limit | Idle, empty | Idle, loaded | Peak with page cache | Default, empty | Default, loaded |
 |---|---|---|---|---|---|---|
@@ -92,12 +106,9 @@ it with `test/measure.sh`.
 | Postgres | 512 | 23 | 27 | not measured | 29 | 32 |
 | App, still without its modules | 768 | 2 | - | - | - | - |
 
-To give ClickHouse more, put this in `compose.override.yml`, set
-`max_server_memory_usage` in `compose.yml` to 80 % of it, and run `install`:
-
-    services:
-      clickhouse:
-        mem_limit: 6g
+To change a limit, set `APP_MEMORY`, `POSTGRES_MEMORY` or `CLICKHOUSE_MEMORY` in
+`.env`, such as `CLICKHOUSE_MEMORY=6g`, and run `install`. ClickHouse uses up to 80 %
+of its limit. One query can use 1 GB; that is in `compose.yml`.
 
 Settings that must stay, because events could get lost or doubled without them:
 

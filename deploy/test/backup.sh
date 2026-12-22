@@ -8,8 +8,12 @@ analytics install --image standin:1 --bind "127.0.0.1:$PORT" > "$WORK/out" 2>&1 
 # --- under load
 load "$WORK/acked" 8 > "$WORK/load" & loader=$!
 sleep 6
+# Slow, so that ingestion goes on between the steps: a copy that is taken in the
+# wrong order, or not at the moment of the log, then differs.
+# shellcheck disable=SC2016
+wrap_docker 'case "$*" in *pg_dump*|*"--signal STOP"*) sleep 2;; esac'
 started=$(date +%s.%N)
-analytics backup > "$WORK/out" 2>&1 || { cat "$WORK/out"; fail backup; }
+quietly with_wrapped backup
 ended=$(date +%s.%N)
 # Traefik does not send requests to a container that is not healthy.
 [[ $(docker inspect -f '{{.State.Health.Status}} {{.State.Health.FailingStreak}}' "$(service app)") == 'healthy 0' ]] || fail 'the backup makes the app unhealthy'
@@ -22,13 +26,12 @@ check "backup ${id}: $(sed -n 's/.* done in //p' "$WORK/out"), $(cat "$WORK/load
 awk -v end="$started" '$1 < end' "$WORK/acked" > "$WORK/before"
 during=$(awk -v a="$started" -v b="$ended" '$1 >= a && $1 <= b' "$WORK/acked" | wc -l)
 ((during > 100)) || fail "only $during events during the backup"
-# In the backup folder, which belongs to root.
-inside() { docker run --rm --label job=rewrite --label lane=pack --memory 300m -v "$DIR/backups:/b" --entrypoint bash "$POSTGRES_IMAGE" -c "export LC_ALL=C; $1"; }
 inside "zstd -dc /b/$id/log.tar.zst | tar -tf -" > "$WORK/log"
 if grep -qE '(^|/)id$' "$WORK/log"; then fail 'the backup has the id of the log'; fi
-position=$(inside "zstd -dc /b/$id/log.tar.zst | tar -xOf - log/position")
+grep -qx 'log/copy-of' "$WORK/log" || fail 'the backup does not say which log it is a copy of'
+position=$(inside "zstd -dc /b/$id/log.tar.zst | tar -xOf - log/events/positions")
 segment=$(grep -oE 'events/[0-9]+' "$WORK/log" | sort | tail -1)
-last=$(inside "zstd -dc /b/$id/log.tar.zst | tar -xOf - log/$segment.log | wc -l")
+last=$(inside "zstd -dc /b/$id/log.tar.zst | tar -xOf - log/$segment-1.seg | wc -l")
 end=$((10#${segment#events/} + last)) committed=$(grep -oE '[0-9]+' <<< "$position" | head -1)
 # Otherwise the restore proves little about the log.
 ((end > committed)) || fail 'no event was waiting in the log'
@@ -48,24 +51,18 @@ cut -d' ' -f2 "$WORK/acked" | sort > "$WORK/all"
 [[ $(comm -13 "$WORK/all" "$WORK/stored" | wc -l) == 0 ]] || fail 'events that were never sent'
 [[ $(state id) != "$old_id" ]] || fail 'the restored log has the old id'
 [[ $(ch -q 'SELECT count() - uniqExact(uuid) FROM events FINAL') == 0 ]] || fail 'visible duplicates'
+exactly_once
 [[ $(ch -q "SELECT uniqExact(person_id) FROM events") == "$(pg 'SELECT count(*) FROM persons')" ]] || fail 'persons differ'
 check "restore after a total loss: all $(wc -l < "$WORK/before") events from before the backup, $(wc -l < "$WORK/stored") in total"
-recordings() {
-  ch -q "SELECT location, toString(block_id) FROM replay_blocks FINAL ORDER BY location" > "$WORK/index"
-  # shellcheck disable=SC2016
-  docker exec -i "$(service app)" sh -c 'n=0; while read -r file id; do
-    [ "$(head -c 36 "/data/blobs/$file")" = "$id" ] && [ "$(wc -c < "/data/blobs/$file")" = 1800 ] || { echo "bad: $file"; exit 1; }
-    n=$((n + 1)); done; echo $n' < "$WORK/index"
-}
 count=$(recordings) || fail "recordings: $count"
 ((count > 10)) || fail "only $count recordings"
 check "all $count recordings in the index have their file"
 
 # The restored log uses offsets again. Its batches must not count as repeats.
 (($(state end) < old_end)) || fail 'the offsets do not overlap, so this tests nothing'
-load "$WORK/new" 8 > /dev/null & loader=$!
-sleep 5
-kill "$loader"; wait "$loader"
+quietly analytics backup
+short=$(last_backup)
+load_for 5 "$WORK/new"
 drained
 stored "$WORK/new"
 check 'events after the restore are stored, although offsets are used again'
@@ -85,11 +82,13 @@ pg 'TRUNCATE persons CASCADE'
 analytics restore "$second" --keep-log --yes > "$WORK/out" 2>&1 || { cat "$WORK/out"; fail 'restore with the log'; }
 drained
 for file in kept new before; do stored "$WORK/$file"; done
+exactly_once
 count=$(recordings) || fail "recordings: $count"
 [[ $(ch -q 'SELECT count() - uniqExact(uuid) FROM events FINAL') == 0 ]] || fail 'visible duplicates'
 check 'restore that keeps the log: also every event after the backup'
-refuses 'the log on this server cannot be used' "$DIR/analytics" restore "$id" --keep-log --yes
-drained
+# This one is of the same log, but its position is in a segment that was deleted since.
+refuses 'the log on this server cannot be used' "$DIR/analytics" restore "$short" --keep-log --yes
+exactly_once
 stored "$WORK/kept"
 check 'a log that does not reach back is refused, and nothing changes'
 
