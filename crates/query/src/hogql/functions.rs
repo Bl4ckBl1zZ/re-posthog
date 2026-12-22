@@ -88,7 +88,7 @@ const SCALAR: &[(Returns, &str)] = &[
         atanh:1 pow:2 power:2 degrees:1 radians:1 e:0 pi:0 divide:2 JSONExtractFloat:1-
         ngramDistance:2 ngramDistanceCaseInsensitive:2 ngramSearch:2 ngramSearchCaseInsensitive:2
         greatCircleDistance:4 geoDistance:4 greatCircleAngle:4 randCanonical:0 arrayAUC:2
-        cosineDistance:2 L2Distance:2 L1Distance:2 dotProduct:2 jaroSimilarity:2 jaroWinklerSimilarity:2 byteHammingDistance:2
+        arraySum:1-2 arrayAvg:1-2 arrayProduct:1 cosineDistance:2 L2Distance:2 L1Distance:2 dotProduct:2 jaroSimilarity:2 jaroWinklerSimilarity:2 byteHammingDistance:2
     "),
     (is(Base::Bool), "
         empty:1 notEmpty:1 startsWith:2 endsWith:2 match:2 multiMatchAny:2 multiSearchAny:2
@@ -137,8 +137,8 @@ const SCALAR: &[(Returns, &str)] = &[
         toIntervalMonth:1 toIntervalQuarter:1 toIntervalYear:1
     "),
     (Unknown, "
-        arrayElement:2 arrayJoin:1 arrayFirst:2- arrayLast:2- arrayMin:1-2 arrayMax:1-2 arraySum:1-2
-        arrayAvg:1-2 arrayProduct:1 arrayFold:3- arrayElementOrNull:2 tupleElement:2-3 map:0- mapFromArrays:2
+        arrayElement:2 arrayJoin:1 arrayFirst:2- arrayLast:2- arrayMin:1-2 arrayMax:1-2
+        arrayFold:3- arrayElementOrNull:2 tupleElement:2-3 map:0- mapFromArrays:2
         mapFilter:2 mapApply:2 mapAdd:2- mapSubtract:2- mapUpdate:2 toLowCardinality:1
         dateTrunc:2-3 toStartOfInterval:2-4 finalizeAggregation:1 bitmapBuild:1 bitmapCardinality:1
         bitmapAnd:2 bitmapOr:2 bitmapAndCardinality:2 bitmapOrCardinality:2 bitmapContains:2 runningDifference:1

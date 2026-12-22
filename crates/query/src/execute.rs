@@ -4,7 +4,6 @@ use std::time::Duration;
 
 use app_core::clickhouse::{self, ClickHouse};
 use app_core::context::Context;
-use app_core::error::ApiError;
 use chrono::{DateTime, SecondsFormat, Utc};
 use chrono_tz::Tz;
 use serde::Deserialize;
@@ -63,21 +62,6 @@ pub enum RunError {
     Busy,
     #[error(transparent)]
     Other(clickhouse::Error),
-}
-
-impl From<RunError> for ApiError {
-    fn from(error: RunError) -> Self {
-        match error {
-            RunError::Query(message) => Self::invalid("query", message),
-            RunError::Limit(message) => Self::Invalid {
-                code: "query_limit",
-                detail: message.to_owned(),
-                attr: Some("query".to_owned()),
-            },
-            RunError::Busy => Self::Unavailable(RunError::Busy.to_string()),
-            RunError::Other(error) => Self::internal(error),
-        }
-    }
 }
 
 const TOO_LARGE: &str = "The result is too large. Use a lower limit or fewer columns.";

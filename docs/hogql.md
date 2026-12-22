@@ -110,7 +110,7 @@ They are put into the syntax tree and not the text, so a value is always a value
 
 ### Functions
 
-About 480 functions, and the endings `If`, `Array`, `ForEach`, `OrNull`, `OrDefault`,
+Almost 600 functions, and the endings `If`, `Array`, `ForEach`, `OrNull`, `OrDefault`,
 `Distinct`, `State`, `Merge` and `Map` for aggregates. Their list is in
 `functions.rs`. Names have ClickHouse's meaning, with these exceptions:
 

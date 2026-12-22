@@ -455,6 +455,32 @@ async fn clickhouse_stops_when_the_caller_leaves() {
     wait_for(&context, mark, 0).await;
 }
 
+/// Over a real connection, which the client closes.
+#[tokio::test]
+async fn clickhouse_stops_when_the_connection_closes() {
+    let (context, _, team) = setup(|_| {}).await;
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let app = app_query::routes()
+        .split_for_parts()
+        .0
+        .with_state(context.clone());
+    tokio::spawn(async move { axum::serve(listener, app).await });
+    let mark = 1_000_033;
+    let request = reqwest::Client::new()
+        .post(format!(
+            "http://{address}/api/environments/{}/query/",
+            team.id
+        ))
+        .header("Authorization", format!("Test {}", team.id))
+        .header("Content-Type", "application/json")
+        .body(json!({"query": {"kind": "HogQLQuery", "query": slow(mark)}}).to_string());
+    let request = tokio::spawn(request.send());
+    wait_for(&context, mark, 1).await;
+    request.abort();
+    wait_for(&context, mark, 0).await;
+}
+
 #[tokio::test]
 async fn limits_stop_queries() {
     let (_, engine, team) = setup(|_| {}).await;

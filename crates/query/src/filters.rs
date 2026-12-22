@@ -80,8 +80,9 @@ struct Property {
     kind: Option<String>,
     #[serde(default)]
     group_type_index: Option<u8>,
+    /// Only for cohorts. Old filters have it as text or a number.
     #[serde(default)]
-    negation: Option<bool>,
+    negation: Value,
 }
 
 /// One filter, a list of which all must hold, or a group:
@@ -104,7 +105,8 @@ fn nested(filter: &Value, scope: Scope, clock: &Clock, depth: usize) -> Result<E
         Value::Object(map) => match map.get("values") {
             Some(Value::Array(items)) => {
                 let items = list(items)?;
-                let any = map.get("type").and_then(Value::as_str) == Some("OR");
+                let any = map.get("type").and_then(Value::as_str);
+                let any = any.is_some_and(|kind| kind.eq_ignore_ascii_case("or"));
                 // An empty group is no condition.
                 match any && !items.is_empty() {
                     true => Ok(or(items)),
@@ -125,6 +127,18 @@ fn nested(filter: &Value, scope: Scope, clock: &Clock, depth: usize) -> Result<E
 
 fn is_negative(operator: &str) -> bool {
     operator.starts_with("not_") || operator == "is_not"
+}
+
+fn is_yes(value: &Value) -> bool {
+    match value {
+        Value::Bool(value) => *value,
+        Value::Number(number) => number.as_f64() == Some(1.0),
+        Value::String(text) => {
+            let text = text.trim().to_ascii_lowercase();
+            ["true", "t", "yes", "y", "on", "1"].contains(&text.as_str())
+        }
+        _ => false,
+    }
 }
 
 /// As text: numbers without `.0`.
@@ -176,16 +190,19 @@ fn single(property: &Property, scope: Scope, clock: &Clock) -> Result<Expr> {
     };
     match kind {
         "hogql" => return written(&key),
-        "cohort" | "static-cohort" | "precalculated-cohort" => {
+        "cohort" | "static-cohort" | "dynamic-cohort" | "precalculated-cohort" => {
             let person = match scope {
                 Scope::Event => "person_id",
                 Scope::Person => "id",
                 _ => return Err(misplaced()),
             };
-            let id = text(value).parse::<i64>();
-            let id =
-                id.map_err(|_| wrong("The value of a cohort filter must be the id of a cohort."))?;
-            let negated = property.negation == Some(true) || is_negative(operator);
+            // Old filters have it as text, or as `5.0`.
+            let id = text(value).trim().parse::<f64>().ok();
+            let id = id.filter(|id| id.fract() == 0.0 && id.abs() < 1e15);
+            let id = id
+                .ok_or_else(|| wrong("The value of a cohort filter must be the id of a cohort."))?
+                as i64;
+            let negated = is_yes(&property.negation) || operator == "not_in";
             let op = match negated {
                 true => CompareOp::NotInCohort,
                 false => CompareOp::InCohort,
@@ -565,6 +582,26 @@ mod tests {
             (
                 json!({"type": "group", "key": "$group_key", "group_type_index": 2, "value": "x"}),
                 "$group_2 = 'x'",
+            ),
+            (
+                json!({"type": "dynamic-cohort", "key": "id", "value": " 5.0 ", "operator": "exact", "negation": "false"}),
+                "person_id IN COHORT 5",
+            ),
+            (
+                json!({"type": "cohort", "key": "id", "value": 5.0, "negation": "true"}),
+                "person_id NOT IN COHORT 5",
+            ),
+            (
+                json!({"type": "cohort", "key": "id", "value": 5, "operator": "not_in"}),
+                "person_id NOT IN COHORT 5",
+            ),
+            (
+                json!({"type": "person", "key": "a", "operator": "not_in", "value": ["x"]}),
+                "person.properties.a != 'x'",
+            ),
+            (
+                event("gt", json!([1, 2])),
+                "(properties.a > 1.0) OR (properties.a > 2.0)",
             ),
             (
                 json!({"type": "session", "key": "$session_duration", "operator": "gt", "value": 3}),

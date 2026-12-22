@@ -254,7 +254,7 @@ async fn data_of_another_team_changes_nothing() {
     );
     fill(&context.clickhouse, own, "own", 1).await;
     let env = environment(own);
-    let queries: Vec<String> = (1..=250u64)
+    let queries: Vec<String> = (1..=400u64)
         .map(|seed| Random(seed * 104_729).query())
         .collect();
     let results = || {
@@ -280,22 +280,26 @@ async fn data_of_another_team_changes_nothing() {
                     rows.sort();
                     rows
                 }
-                Err(error) => {
-                    if let app_query::execute::RunError::Other(
-                        app_core::clickhouse::Error::Rejected { message, .. },
-                    ) = &error
-                    {
-                        eprintln!("{message}");
-                    }
-                    panic!("{hogql}\n{}\n{error}", compiled.sql)
-                }
+                Err(error) => vec![format!("error: {error}")],
             }
         });
         stream::iter(run).buffered(6).collect::<Vec<_>>()
     };
     let before = results().await;
+    let failed = queries.iter().zip(&before);
+    let failed =
+        failed.filter(|(_, rows)| rows.first().is_some_and(|row| row.starts_with("error: ")));
+    let failed: Vec<_> = failed
+        .map(|(hogql, rows)| format!("{hogql}\n{}\n", rows[0]))
+        .collect();
+    assert!(
+        failed.is_empty(),
+        "{} failed:\n{}",
+        failed.len(),
+        failed.join("\n")
+    );
     let filled = before.iter().filter(|rows| !rows.is_empty()).count();
-    assert!(filled > 150, "only {filled} queries found rows");
+    assert!(filled > 200, "only {filled} queries found rows");
     fill(&context.clickhouse, other, "OTHER", 3).await;
     for ((before, after), hogql) in before.iter().zip(results().await).zip(&queries) {
         assert_eq!(*before, after, "{hogql}");
