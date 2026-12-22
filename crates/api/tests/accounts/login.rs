@@ -8,7 +8,7 @@ use crate::support::{As, ORIGIN, PASSWORD, Server, code, fast_hash, link_token, 
 const NEW: &str = "another good password";
 
 /// A server without any user, in a Postgres schema of its own.
-async fn empty_server(signup_enabled: bool) -> (Server, String) {
+async fn empty_server(signup_enabled: bool, mail: bool) -> (Server, String) {
     let mut context = app_core::testing::context();
     let schema = format!("setup_{}", random());
     sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
@@ -21,7 +21,7 @@ async fn empty_server(signup_enabled: bool) -> (Server, String) {
     let mut config = (*context.config).clone();
     config.signup_enabled = signup_enabled;
     context.config = config.into();
-    (Server::with(context, false).await, schema)
+    (Server::with(context, mail).await, schema)
 }
 
 async fn drop_schema(server: Server, schema: String) {
@@ -36,7 +36,7 @@ fn sign_up(email: &str) -> Value {
 
 #[tokio::test]
 async fn set_up_works_once_even_at_the_same_time() {
-    let (server, schema) = empty_server(false).await;
+    let (server, schema) = empty_server(false, false).await;
     let before = server.get(&As::Nobody, "/_preflight/").await.expect(200);
     assert_eq!(before.body["initiated"], false);
     assert_eq!(before.body["can_sign_up"], true);
@@ -80,7 +80,7 @@ async fn set_up_works_once_even_at_the_same_time() {
 
 #[tokio::test]
 async fn open_sign_up_gives_an_own_organisation_and_no_more() {
-    let (server, schema) = empty_server(true).await;
+    let (server, schema) = empty_server(true, false).await;
     let send = |email| server.post(&As::Nobody, "/api/signup/", sign_up(email));
     let first = As::Cookie(send("ada@example.com").await.expect(201).cookie().unwrap());
     let second = As::Cookie(send("bob@example.com").await.expect(201).cookie().unwrap());
@@ -98,6 +98,21 @@ async fn open_sign_up_gives_an_own_organisation_and_no_more() {
         first["organization"]["projects"][0]["id"]
     );
     server.get(&second, &path).await.expect(404);
+    drop_schema(server, schema).await;
+}
+
+#[tokio::test]
+async fn sign_up_sends_a_link_to_confirm_the_address() {
+    let (server, schema) = empty_server(false, true).await;
+    let made = server.post(&As::Nobody, "/api/signup/", sign_up("ada@example.com"));
+    let who = As::Cookie(made.await.expect(201).cookie().unwrap());
+    let mail = server.mail_to("ada@example.com").await;
+    assert!(mail.text.contains(&format!("{ORIGIN}/verify_email/")));
+    let token = json!({ "token": link_token(&mail.text) });
+    let confirm = server.post(&who, "/api/users/@me/verify_email/", token);
+    confirm.await.expect(200);
+    let me = server.get(&who, "/api/users/@me/").await.body;
+    assert_eq!(me["is_email_verified"], true);
     drop_schema(server, schema).await;
 }
 
