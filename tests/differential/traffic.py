@@ -238,8 +238,12 @@ class Traffic:
                         for into, gone in zip(pairs["merge"][::2], pairs["merge"][1::2])])
         yield Barrier()
 
+        # From here on one person has one active id. Two ids that change the same
+        # person at the same time give a random winner, also in PostHog.
+        merged = {user.id for user in pairs["merge"][1::2]}
+
         def changes(user):
-            if user.kind in ("anonymous", "personless"):
+            if user.kind in ("anonymous", "personless") or user.id in merged:
                 return []
             current = user.id
             return [
@@ -275,7 +279,7 @@ class Traffic:
             per = min(50, max(1, (self.events - self.n) // len(users)))
 
             def fill(user, per=per):
-                if self.n >= self.events:
+                if self.n >= self.events or user.id in merged:
                     return []
                 if user.kind.startswith("personless") and user.kind != "personless_then_identified":
                     return [self.activity(user, user.anon, {"$process_person_profile": False}) for _ in range(per)]

@@ -31,11 +31,13 @@ def read(path):
     return json.loads(pathlib.Path(path).read_text())
 
 
-def collect(credentials, args, ns=None, base_url=None, label="", sections=None):
-    side = Side(credentials, base_url)
-    run = Run(side, args.seed, args.events, ns or args.ns, sections or args.sections, args.users,
-              log=lambda text: print(f"{label}{text}", flush=True))
-    return run.run()
+def make_run(credentials, args, ns=None, base_url=None, label="", sections=None):
+    return Run(Side(credentials, base_url), args.seed, args.events, ns or args.ns, sections or args.sections, args.users,
+               log=lambda text: print(f"{label}{text}", flush=True))
+
+
+def collect(credentials, args, label=""):
+    return make_run(credentials, args, label=label).run()
 
 
 def show(a, b, args):
@@ -52,27 +54,51 @@ def show(a, b, args):
     return failures
 
 
+def recognised(fault, broken, failures):
+    """Whether the differences are those of this fault, and not just any."""
+    if any(comparing.is_error(side) for _, *sides in failures for side in sides):
+        return False
+    events = [(path.split("/", 2)[1:], a, b) for path, a, b in failures if path.startswith("events/")]
+    numbers = {int(where[0].split()[0]) for where, _, _ in events}
+    fields = {where[1] if len(where) > 1 else "" for where, _, _ in events}
+    sections = {path.split("/")[0] for path, _, _ in failures}
+    if fault == "none":
+        return not failures
+    if not broken:
+        return False
+    if fault == "swap":
+        return any(path.startswith("persons/") and path.endswith("/distinct_ids") for path, _, _ in failures)
+    if fault == "flag":
+        return sections == {"flags"} and all(path.split("/")[2] == "pro" for path, _, _ in failures)
+    whole = {"drop": "", "duplicate": "", "timestamp": "timestamp"}
+    return numbers == set(broken) and (fields == {whole[fault]} if fault in whole else "properties/$browser" in fields)
+
+
 def faults(args):
     """Each fault gets its own namespace in one project, next to a clean run."""
     credentials = read(args.to)
     sections = [name for name in args.sections if name in ("events", "persons", "groups", "flags", "queries")]
+    wanted = [fault for fault in FAULTS if not args.only or fault == "none" or fault in args.only]
+    proxies = [Proxy(credentials["base_url"], fault).__enter__() for fault in wanted]
+    runs = [make_run(credentials, args, f"{index}~", proxy.url, f"  {proxy.fault}: ", sections) for index, proxy in enumerate(proxies, 1)]
+    first = make_run(credentials, args, "0~", label="  ", sections=sections)
+    for run in (first, *runs):
+        run.flag_cohort   # before anything asks for a flag
     print("clean run")
-    clean = collect(credentials, args, "0~", label="  ", sections=sections)
+    clean = first.run()
     missed = []
-    wanted = [fault for fault in FAULTS if not args.only or fault in args.only]
 
-    def attempt(job):
-        index, fault = job
+    def attempt(proxy, run):
         began = time.monotonic()
-        with Proxy(credentials["base_url"], fault) as proxy:
-            answers = collect(credentials, args, f"{index}~", proxy.url, f"  {fault}: ", sections)
-        return fault, proxy.broken, comparing.compare(clean, answers)[0], time.monotonic() - began
+        answers = run.run()
+        proxy.__exit__()
+        return proxy.fault, proxy.broken, comparing.compare(clean, answers)[0], time.monotonic() - began
 
     # They mostly wait, so a few at a time. The clean run came first, because it
     # creates the group types in a fixed order.
     with concurrent.futures.ThreadPoolExecutor(4) as pool:
-        for fault, broken, failures, seconds in pool.map(attempt, enumerate(wanted, 1)):
-            good = not failures if fault == "none" else bool(failures and broken)
+        for fault, broken, failures, seconds in pool.map(attempt, proxies, runs):
+            good = recognised(fault, broken, failures)
             if not good:
                 missed.append(fault)
             print(f"{fault}: broke {len(broken)}, {len(failures)} differences, "

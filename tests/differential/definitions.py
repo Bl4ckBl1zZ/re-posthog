@@ -24,7 +24,7 @@ def cohorts(ns):
     }
 
 
-def flags(ns, cohort_ids):
+def flags(ns, cohort_id):
     def simple(properties, rollout=100, **extra):
         return {"groups": [{"properties": properties, "rollout_percentage": rollout}], **extra}
 
@@ -41,7 +41,7 @@ def flags(ns, cohort_ids):
         "regex": simple([person("email", r"^user-\d*[02468]@", "regex")]),
         "is-set": simple([person("first_plan", "is_set", "is_set")]),
         "unicode": simple([person("bio", ["山田太郎", "🦔🚀"])]),
-        "cohort": simple([{"key": "id", "type": "cohort", "value": cohort_ids["payers"]}]),
+        "cohort": simple([{"key": "id", "type": "cohort", "value": cohort_id}]),
         "payload": simple([person("beta", ["true"])], payloads={"true": '{"color": "grün", "n": 1.5}'}),
         "two-groups": {"groups": [{"properties": [person("country", ["DE"])], "rollout_percentage": 100},
                                   {"properties": [person("plan", ["free"]), person("beta", ["true"])], "rollout_percentage": 100}]},

@@ -74,10 +74,13 @@ class Run:
         self.side, self.ns, self.sections = side, ns, sections
         self.traffic = Traffic(seed, events, ns)
         self.users, self.patience, self.log = users, patience, log
+        self.missing = 0    # events given up on
         self.sent_at = {}   # event number -> wall clock, for the events made relative to it
         self.lock = threading.Lock()
 
     def run(self):
+        if "flags" in self.sections:
+            attempt(lambda: self.flag_cohort)   # an error shows up in the section
         self.send()
         self.settle()
         answers = {"meta": {
@@ -93,7 +96,7 @@ class Run:
                 "events": lambda: self.events(people),
                 "persons": lambda: self.persons(people),
                 "groups": self.groups,
-                "flags": lambda: self.flags(self.cohort_ids),
+                "flags": self.flags,
                 "queries": lambda: self.queries(self.cohort_ids),
                 "insights": self.insights,
                 "dashboards": self.dashboards,
@@ -151,12 +154,13 @@ class Run:
         seen, since = -1, time.monotonic()
         while True:
             count = self.count()
-            if count >= self.traffic.n:
+            if count >= self.traffic.n - self.missing:
                 return
             if count != seen:
                 seen, since = count, time.monotonic()
             elif time.monotonic() - since > self.patience:
                 self.log(f"  only {count} of {self.traffic.n} events arrived, going on")
+                self.missing = self.traffic.n - count
                 return
             time.sleep(0.5)
 
@@ -225,6 +229,8 @@ class Run:
                 for key in ("$session_id", "$window_id"):
                     if key in properties:
                         properties[key] = str(properties[key])[:13]   # the time; the rest depends on the namespace
+                if "$sent_at" in properties:
+                    properties["$sent_at"] = self.moment(properties["$sent_at"], n)
                 key = f"{n} {name}"
                 stored = {
                     "distinct_id": distinct_id, "timestamp": self.moment(timestamp, n), "properties": properties,
@@ -300,9 +306,16 @@ class Run:
                 time.sleep(1)
         return ids
 
-    def flags(self, cohort_ids):
+    @functools.cached_property
+    def flag_cohort(self):
+        """Flags that use a cohort fail while the flag service still caches a list
+        of cohorts without it, 5 minutes in PostHog. So this one is made first."""
+        filters = definitions.cohorts(self.ns)["payers"]
+        return self.side.api("POST", "/cohorts/", {"name": f"{self.ns}for flags", "filters": filters})["id"]
+
+    def flags(self):
         prefix = f"{self.ns[0]}_"
-        wanted = definitions.flags(self.ns, cohort_ids)
+        wanted = definitions.flags(self.ns, self.flag_cohort)
         for name, filters in wanted.items():
             self.side.api("POST", "/feature_flags/", {"key": prefix + name, "name": name, "active": True, "filters": filters})
 

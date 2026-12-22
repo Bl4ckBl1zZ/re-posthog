@@ -19,6 +19,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import compare
 from collect import load
+from diff import recognised
 from faulty_proxy import Proxy
 from traffic import Barrier, Traffic, iso
 
@@ -65,6 +66,20 @@ class TrafficTest(unittest.TestCase):
         text = json.dumps(events(1, 1000), ensure_ascii=False)
         for part in ("$process_person_profile", "$unset", "$set_once", "🦔", "日本語", "x" * 220):
             self.assertIn(part, text)
+
+    def test_a_merged_person_has_one_active_id(self):
+        traffic = Traffic(1, 5000)
+        gone, seen = set(), []
+        for item in traffic.requests():
+            if isinstance(item, Barrier):
+                continue
+            for event in item.events:
+                if event["event"] == "$merge_dangerously":
+                    gone.add(event["properties"]["alias"])
+                elif event["distinct_id"] in gone:
+                    seen.append(event)
+        self.assertTrue(gone)
+        self.assertEqual(seen, [])
 
     def test_time(self):
         self.assertEqual(iso(1_793_491_200_123), "2026-11-01T00:00:00.123Z")
@@ -121,6 +136,21 @@ class CompareTest(unittest.TestCase):
         text = compare.report(failures)
         self.assertLess(len(text), 2500)
         self.assertIn("995 more", text)
+
+
+class RecognisedTest(unittest.TestCase):
+    def test_only_the_right_differences_count(self):
+        drop = [("events/97 $pageview", {}, compare.MISSING), ("queries/x/0/1", 1, 2)]
+        self.assertTrue(recognised("drop", [97], drop))
+        self.assertFalse(recognised("drop", [97, 194], drop))          # one was not found
+        self.assertFalse(recognised("drop", [97], drop + [("events/98 $pageview", {}, compare.MISSING)]))
+        self.assertFalse(recognised("drop", [97], [("queries/x/0/1", 1, 2)]))
+        self.assertFalse(recognised("timestamp", [97], drop))
+        self.assertTrue(recognised("none", [], []))
+        self.assertFalse(recognised("none", [], drop))
+        self.assertTrue(recognised("flag", ["7_pro"], [("flags/user-1/pro/0", True, False)]))
+        self.assertFalse(recognised("flag", ["7_pro"], [("flags/user-1/regex/0", True, False)]))
+        self.assertFalse(recognised("flag", ["7_pro"], [("flags", {"error": "x"}, {"error": "x"})]))
 
 
 class CommandTest(unittest.TestCase):
