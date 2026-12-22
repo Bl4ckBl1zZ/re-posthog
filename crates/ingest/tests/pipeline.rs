@@ -27,20 +27,68 @@ fn mixed(world: &World) -> Vec<app_core::event::CapturedEvent> {
         "$device_id": null, "$session_id": null});
     let cookieless = |name, id, n| event(team, name, id, n, &agent);
     let mut events = vec![
-        event(team, "$pageview", "anon", 0, &json!({"$browser": "Firefox", "$set": {"a": 1}})),
+        event(
+            team,
+            "$pageview",
+            "anon",
+            0,
+            &json!({"$browser": "Firefox", "$set": {"a": 1}}),
+        ),
         cookieless("$pageview", "$posthog_cookieless", 1),
-        event(team, "$identify", "user", 2, &json!({"$anon_distinct_id": "anon"})),
+        event(
+            team,
+            "$identify",
+            "user",
+            2,
+            &json!({"$anon_distinct_id": "anon"}),
+        ),
         cookieless("$identify", "visitor", 3),
-        event(team, "$identify", "another", 4, &json!({"$anon_distinct_id": "user"})),
+        event(
+            team,
+            "$identify",
+            "another",
+            4,
+            &json!({"$anon_distinct_id": "user"}),
+        ),
         cookieless("after", "$posthog_cookieless", 5),
         event(&world.other, "elsewhere", "user", 6, &json!({})),
-        event(team, "old", "user", 7, &json!({"$groups": {"company": "acme"}})),
-        event(team, "older", "user", 8, &json!({"$process_person_profile": false})),
-        event(team, "$groupidentify", "user", 9, &json!({"$group_type": "company",
-            "$group_key": "acme", "$group_set": {"size": 5}})),
+        event(
+            team,
+            "old",
+            "user",
+            7,
+            &json!({"$groups": {"company": "acme"}}),
+        ),
+        event(
+            team,
+            "older",
+            "user",
+            8,
+            &json!({"$process_person_profile": false}),
+        ),
+        event(
+            team,
+            "$groupidentify",
+            "user",
+            9,
+            &json!({"$group_type": "company",
+            "$group_key": "acme", "$group_set": {"size": 5}}),
+        ),
         // Not stored: sent again, not allowed, unknown project.
-        event(team, "$pageview", "anon", 0, &json!({"$browser": "Firefox", "$set": {"a": 1}})),
-        event(team, "$create_alias", "user", 10, &json!({"$process_person_profile": false})),
+        event(
+            team,
+            "$pageview",
+            "anon",
+            0,
+            &json!({"$browser": "Firefox", "$set": {"a": 1}}),
+        ),
+        event(
+            team,
+            "$create_alias",
+            "user",
+            10,
+            &json!({"$process_person_profile": false}),
+        ),
         event(team, "last", "user", 11, &json!({"$session_id": "s"})),
     ];
     // Three months, which ClickHouse stores on their own.
@@ -57,33 +105,53 @@ async fn check_mixed(world: &World, persons: &DiskPersons) {
     let rows = stored(&world.context, &world.team).await;
     let names: Vec<_> = rows.iter().map(|row| row.event.as_str()).collect();
     let expected = [
-        "older", "old", "$pageview", "$pageview", "$identify", "$identify", "$identify", "after",
-        "$groupidentify", "last",
+        "older",
+        "old",
+        "$pageview",
+        "$pageview",
+        "$identify",
+        "$identify",
+        "$identify",
+        "after",
+        "$groupidentify",
+        "last",
     ];
     assert_eq!(names, expected, "each event once");
     assert_eq!(stored(&world.context, &world.other).await.len(), 1);
     assert_eq!(persons.changes(), 11);
 
     let row = |name: &str, id: &str| {
-        let found = rows.iter().find(|row| row.event == name && row.distinct_id == id);
+        let found = rows
+            .iter()
+            .find(|row| row.event == name && row.distinct_id == id);
         found.unwrap_or_else(|| panic!("no {name} of {id}"))
     };
     let user = row("last", "user");
     assert_eq!(user.person_id, row("$pageview", "anon").person_id, "merged");
-    assert_ne!(user.person_id, row("$identify", "another").person_id, "refused");
+    assert_ne!(
+        user.person_id,
+        row("$identify", "another").person_id,
+        "refused"
+    );
     assert_eq!(row("old", "user").group_0, "acme");
     assert_eq!(row("older", "user").person_mode, "propertyless");
     let person: Value = serde_json::from_str(&user.person_properties).unwrap();
     assert_eq!(person["$initial_browser"], "Firefox");
 
     // The cookieless visitor: two ids, before and after the identify.
-    let ids: Vec<_> =
-        rows.iter().filter(|row| row.distinct_id.starts_with("cookieless_")).collect();
+    let ids: Vec<_> = rows
+        .iter()
+        .filter(|row| row.distinct_id.starts_with("cookieless_"))
+        .collect();
     assert_eq!(ids.len(), 2);
     assert_ne!(ids[0].distinct_id, ids[1].distinct_id);
     let identify = row("$identify", "visitor").properties();
     assert_eq!(identify["$anon_distinct_id"], ids[0].distinct_id.as_str());
-    assert_eq!(identify["$session_id"], ids[0].session_id.as_str(), "one session");
+    assert_eq!(
+        identify["$session_id"],
+        ids[0].session_id.as_str(),
+        "one session"
+    );
     let count: Vec<i32> = sqlx::query_scalar(
         "SELECT identifies FROM cookieless_visitors WHERE team_id = $1 ORDER BY identifies",
     )
@@ -169,8 +237,15 @@ async fn clickhouse_can_fail_in_any_way() {
         vec![Fault::Unavailable, Fault::Unavailable, Fault::Error(252)],
         vec![Fault::NoAnswer, Fault::NoAnswer],
         vec![Fault::Partial { month: month(0) }],
-        vec![Fault::Partial { month: month(40) }, Fault::Partial { month: month(80) }],
-        vec![Fault::Partial { month: month(80) }, Fault::NoAnswer, Fault::Error(241)],
+        vec![
+            Fault::Partial { month: month(40) },
+            Fault::Partial { month: month(80) },
+        ],
+        vec![
+            Fault::Partial { month: month(80) },
+            Fault::NoAnswer,
+            Fault::Error(241),
+        ],
         // Longer than the time limit of the first attempt.
         vec![Fault::Slow(Duration::from_millis(1500))],
     ] {
@@ -208,7 +283,9 @@ async fn a_batch_can_need_several_inserts() {
     };
     one(None).await;
     let points = futures::stream::iter((3..60).step_by(3));
-    points.for_each_concurrent(6, |point| one(Some(point))).await;
+    points
+        .for_each_concurrent(6, |point| one(Some(point)))
+        .await;
 }
 
 /// Settings can change while a batch waits to be done again.
@@ -262,7 +339,13 @@ async fn nothing_is_lost_or_doubled() {
                 .flat_map(|n| std::iter::repeat_n(n, if n % 7 == 0 { 2 } else { 1 }))
                 .map(|n| {
                     let person = format!("p{}", n % 13);
-                    event(&world.team, &format!("e{}", n % 3), &person, n, &json!({"n": n}))
+                    event(
+                        &world.team,
+                        &format!("e{}", n % 3),
+                        &person,
+                        n,
+                        &json!({"n": n}),
+                    )
                 })
                 .collect();
             events.shuffle(&mut rand::rng());
@@ -270,7 +353,10 @@ async fn nothing_is_lost_or_doubled() {
             append(&log, &events).await;
             if part == 5 {
                 // An event that is not sent again.
-                let at = events.iter().position(|e| e.uuid.as_u128() as u32 == 1299).unwrap();
+                let at = events
+                    .iter()
+                    .position(|e| e.uuid.as_u128() as u32 == 1299)
+                    .unwrap();
                 log.lose(Stream::Events, first + at as u64);
                 lost.insert(1299);
             }
@@ -289,11 +375,15 @@ async fn nothing_is_lost_or_doubled() {
             assert_eq!(row.properties()["n"], row.uuid.as_u128() as u32);
             *count.entry(row.uuid.as_u128() as u32).or_default() += 1;
         }
-        let expected: BTreeMap<u32, u32> =
-            (0..1300).filter(|n| !lost.contains(n)).map(|n| (n, 1)).collect();
+        let expected: BTreeMap<u32, u32> = (0..1300)
+            .filter(|n| !lost.contains(n))
+            .map(|n| (n, 1))
+            .collect();
         assert_eq!(count, expected, "round {round}");
     };
-    futures::stream::iter(0..12).for_each_concurrent(4, round).await;
+    futures::stream::iter(0..12)
+        .for_each_concurrent(4, round)
+        .await;
 }
 
 /// Ends when the test that started it kills it.
@@ -332,16 +422,32 @@ async fn kill_9_at_any_time_changes_nothing() {
         let events: Vec<_> = (0..EVENTS)
             .map(|n| match n % 10 {
                 0 => event(&world.team, "c", "$posthog_cookieless", n, &cookieless),
-                5 if n % 100 == 5 => event(&world.team, "$identify", &format!("c{n}"), n, &cookieless),
+                5 if n % 100 == 5 => {
+                    event(&world.team, "$identify", &format!("c{n}"), n, &cookieless)
+                }
                 1 => {
                     let source = json!({"$anon_distinct_id": format!("p{}", n % 70)});
-                    event(&world.team, "$identify", &format!("u{}", n % 50), n, &source)
+                    event(
+                        &world.team,
+                        "$identify",
+                        &format!("u{}", n % 50),
+                        n,
+                        &source,
+                    )
                 }
-                _ => event(&world.team, "e", &format!("p{}", n % 70), n, &json!({"$set": {"n": n}})),
+                _ => event(
+                    &world.team,
+                    "e",
+                    &format!("p{}", n % 70),
+                    n,
+                    &json!({"$set": {"n": n}}),
+                ),
             })
             .collect();
-        let records: Vec<_> =
-            events.iter().map(|e| app_core::event::LogRecord::encode(e).unwrap()).collect();
+        let records: Vec<_> = events
+            .iter()
+            .map(|e| app_core::event::LogRecord::encode(e).unwrap())
+            .collect();
         let directory = world.directory.path();
         DiskLog::create(&directory.join("log"), &records);
         let start = || {
@@ -376,7 +482,10 @@ async fn kill_9_at_any_time_changes_nothing() {
         assert!(kills > 3);
         let rows = stored(&world.context, &world.team).await;
         let unique: HashSet<_> = rows.iter().map(|row| row.uuid).collect();
-        assert_eq!((rows.len(), unique.len()), (EVENTS as usize, EVENTS as usize));
+        assert_eq!(
+            (rows.len(), unique.len()),
+            (EVENTS as usize, EVENTS as usize)
+        );
         // The same persons as without any crash.
         let calm = DiskPersons::open(&directory.join("persons")).await;
         assert_eq!(calm.batches(), EVENTS as usize / 40, "each batch once");
@@ -389,7 +498,9 @@ async fn kill_9_at_any_time_changes_nothing() {
         .unwrap();
         assert_eq!(identifies, 20);
     };
-    futures::stream::iter(0..3).for_each_concurrent(3, round).await;
+    futures::stream::iter(0..3)
+        .for_each_concurrent(3, round)
+        .await;
 }
 
 /// What capture makes of the requests in `fixtures/sdk`.
@@ -405,7 +516,10 @@ fn fixtures() -> Vec<Value> {
         }
     }
     let mut paths = vec![];
-    files(&std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/sdk/http"), &mut paths);
+    files(
+        &std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/sdk/http"),
+        &mut paths,
+    );
     paths.sort();
     let mut events = vec![];
     for path in paths {
@@ -432,7 +546,13 @@ async fn events_of_the_real_sdks() {
             properties = json!({});
         }
         let text = |key: &str| fixture[key].as_str().unwrap_or_default().to_owned();
-        let mut event = event(&world.team, &text("event"), &text("distinct_id"), n as u32, &properties);
+        let mut event = event(
+            &world.team,
+            &text("event"),
+            &text("distinct_id"),
+            n as u32,
+            &properties,
+        );
         event.timestamp = text("timestamp").parse().unwrap_or(event.timestamp);
         event.ip = text("ip").parse().ok();
         sent.insert(event.uuid, (event, properties));
@@ -440,8 +560,11 @@ async fn events_of_the_real_sdks() {
     let events: Vec<_> = sent.values().map(|(event, _)| event.clone()).collect();
     append(&*world.context.log, &events).await;
     drain(&world.context, fast()).await;
-    let rows: HashMap<_, Stored> =
-        stored(&world.context, &world.team).await.into_iter().map(|row| (row.uuid, row)).collect();
+    let rows: HashMap<_, Stored> = stored(&world.context, &world.team)
+        .await
+        .into_iter()
+        .map(|row| (row.uuid, row))
+        .collect();
     let mut missing = BTreeMap::new();
     for (uuid, (event, properties)) in &sent {
         let Some(row) = rows.get(uuid) else {
@@ -453,23 +576,41 @@ async fn events_of_the_real_sdks() {
         let found = row.properties();
         for (key, value) in properties.as_object().unwrap() {
             let changed = [
-                "$set", "$set_once", "$unset", "$process_person_profile", "$elements",
-                "$elements_chain", "$ip", "$session_id", "$device_id", "$heatmap_data",
-                "$raw_user_agent", "$anon_distinct_id", "$cookieless_extra",
+                "$set",
+                "$set_once",
+                "$unset",
+                "$process_person_profile",
+                "$elements",
+                "$elements_chain",
+                "$ip",
+                "$session_id",
+                "$device_id",
+                "$heatmap_data",
+                "$raw_user_agent",
+                "$anon_distinct_id",
+                "$cookieless_extra",
             ];
             if !changed.contains(&key.as_str()) {
                 assert_eq!(&found[key], value, "{key} of {}", event.event);
             }
         }
     }
-    println!("{} of {} stored, without: {missing:?}", rows.len(), sent.len());
+    println!(
+        "{} of {} stored, without: {missing:?}",
+        rows.len(),
+        sent.len()
+    );
     let allowed = ["$$heatmap", "$$client_ingestion_warning"];
     // Cookieless events of the fixtures come from other days or lack the browser.
     let cookieless = sent.iter().filter(|(uuid, (_, properties))| {
         !rows.contains_key(*uuid) && properties["$cookieless_mode"] == true
     });
     let cookieless = cookieless.count();
-    let other: i32 = missing.iter().filter(|(name, _)| !allowed.contains(&name.as_str())).map(|(_, n)| n).sum();
+    let other: i32 = missing
+        .iter()
+        .filter(|(name, _)| !allowed.contains(&name.as_str()))
+        .map(|(_, n)| n)
+        .sum();
     assert_eq!(other as usize, cookieless, "{missing:?}");
 }
 
@@ -483,9 +624,14 @@ async fn strange_text_does_no_harm() {
         r#"{"n":1,"a":1e400,"b":"kept"}"#.into(),
         r#"{"n":2,"a":"\u0000","\u0000":1,"$set":{"\u0000":"\u0000"},"b":"kept"}"#.into(),
         r#"{"n":3,"b":"first","b":"kept"}"#.into(),
-        format!(r#"{{"n":4,"a":{}{},"b":"kept"}}"#, "[".repeat(3000), "]".repeat(3000)),
+        format!(
+            r#"{{"n":4,"a":{}{},"b":"kept"}}"#,
+            "[".repeat(3000),
+            "]".repeat(3000)
+        ),
         r#"{"n":5,"a":123456789012345678901234567890,"b":"kept"}"#.into(),
-        r#"{"n":6,"$set":{"a":1e400,"c":"\udc00"},"$groups":{"\u0000":"\u0000"},"b":"kept"}"#.into(),
+        r#"{"n":6,"$set":{"a":1e400,"c":"\udc00"},"$groups":{"\u0000":"\u0000"},"b":"kept"}"#
+            .into(),
     ]
     .into_iter()
     .enumerate()
@@ -501,19 +647,29 @@ async fn strange_text_does_no_harm() {
         events.push(event);
     }
     append(&*world.context.log, &events).await;
-    world.context.log.append(Stream::Events, vec!["\x09new".into()]).await.unwrap();
+    world
+        .context
+        .log
+        .append(Stream::Events, vec!["\x09new".into()])
+        .await
+        .unwrap();
     drain(&world.context, fast()).await;
     let read = world
         .context
         .clickhouse_read
-        .statement("SELECT JSONExtractInt(properties, 'n') AS n, JSONExtractString(properties, 'b') AS b \
-                    FROM events WHERE team_id = {team:Int64} ORDER BY n")
+        .statement(
+            "SELECT JSONExtractInt(properties, 'n') AS n, JSONExtractString(properties, 'b') AS b \
+                    FROM events WHERE team_id = {team:Int64} ORDER BY n",
+        )
         .param("team", world.team.id);
     let rows: Vec<Value> = read.rows().await.unwrap();
     let kept = rows.iter().filter(|row| row["b"] == "kept");
     assert_eq!(kept.count(), events.len(), "{rows:?}");
     let unreadable = world.directory.path().join("ingest/unreadable");
-    let files: Vec<_> = std::fs::read_dir(unreadable).unwrap().map(|f| f.unwrap().path()).collect();
+    let files: Vec<_> = std::fs::read_dir(unreadable)
+        .unwrap()
+        .map(|f| f.unwrap().path())
+        .collect();
     assert_eq!(files.len(), 1);
     assert_eq!(std::fs::read(&files[0]).unwrap(), b"\x09new");
 }
@@ -521,13 +677,24 @@ async fn strange_text_does_no_harm() {
 #[tokio::test]
 async fn live_events_only_for_readers() {
     let world = world(|_| {}).await;
-    append(&*world.context.log, &[event(&world.team, "unseen", "d", 0, &json!({}))]).await;
+    append(
+        &*world.context.log,
+        &[event(&world.team, "unseen", "d", 0, &json!({}))],
+    )
+    .await;
     drain(&world.context, fast()).await;
     let mut reader = world.context.live.subscribe();
-    append(&*world.context.log, &[event(&world.team, "seen", "d", 1, &json!({"a": 1}))]).await;
+    append(
+        &*world.context.log,
+        &[event(&world.team, "seen", "d", 1, &json!({"a": 1}))],
+    )
+    .await;
     drain(&world.context, fast()).await;
     let live = reader.recv().await.unwrap();
-    assert_eq!((live.team_id, &*live.event, &*live.distinct_id), (world.team.id, "seen", "d"));
+    assert_eq!(
+        (live.team_id, &*live.event, &*live.distinct_id),
+        (world.team.id, "seen", "d")
+    );
     assert!(live.properties.contains("\"a\":1"));
     assert!(reader.is_empty());
 }
@@ -540,8 +707,9 @@ async fn late_repeats_collapse_in_the_table() {
     // The smallest window, which has 1,000 events.
     config.cache_bytes = 0;
     world.context.config = Arc::new(config);
-    let mut events: Vec<_> =
-        (0..2500).map(|n| event(&world.team, "e", "d", n, &json!({"n": n}))).collect();
+    let mut events: Vec<_> = (0..2500)
+        .map(|n| event(&world.team, "e", "d", n, &json!({"n": n})))
+        .collect();
     let mut again = events[0].clone();
     again.received_at += chrono::Duration::hours(1);
     events.push(again);

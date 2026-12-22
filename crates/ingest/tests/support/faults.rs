@@ -20,7 +20,9 @@ pub enum Fault {
     NoAnswer,
     /// Only the rows of the first of the month's days are stored, then it fails.
     /// ClickHouse stores each partition on its own, so this happens.
-    Partial { month: u32 },
+    Partial {
+        month: u32,
+    },
     Slow(Duration),
 }
 
@@ -60,13 +62,28 @@ impl Faults {
 async fn forward(State(proxy): State<Proxy>, request: Request) -> Response {
     let (parts, body) = request.into_parts();
     let body = axum::body::to_bytes(body, usize::MAX).await.unwrap();
-    let url = format!("{}/?{}", proxy.target, parts.uri.query().unwrap_or_default());
+    let url = format!(
+        "{}/?{}",
+        proxy.target,
+        parts.uri.query().unwrap_or_default()
+    );
     let mut url: reqwest::Url = url.parse().unwrap();
-    let is_insert = url.query_pairs().any(|(k, v)| k == "query" && v.contains("INTO events ("));
-    let fault = if is_insert { proxy.faults.lock().unwrap().pop_front() } else { None };
+    let is_insert = url
+        .query_pairs()
+        .any(|(k, v)| k == "query" && v.contains("INTO events ("));
+    let fault = if is_insert {
+        proxy.faults.lock().unwrap().pop_front()
+    } else {
+        None
+    };
     let error = |code: u32| {
         let headers = [("X-ClickHouse-Exception-Code", code.to_string())];
-        (StatusCode::INTERNAL_SERVER_ERROR, headers, "made up by the test").into_response()
+        (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            headers,
+            "made up by the test",
+        )
+            .into_response()
     };
     match &fault {
         Some(Fault::Unavailable) => return StatusCode::BAD_GATEWAY.into_response(),
@@ -74,7 +91,11 @@ async fn forward(State(proxy): State<Proxy>, request: Request) -> Response {
         Some(Fault::Slow(time)) => tokio::time::sleep(*time).await,
         Some(Fault::Partial { month }) => {
             let query = |(key, value): (std::borrow::Cow<'_, str>, std::borrow::Cow<'_, str>)| {
-                let value = if key == "query" { only(&value, *month) } else { value.into() };
+                let value = if key == "query" {
+                    only(&value, *month)
+                } else {
+                    value.into()
+                };
                 (key.into_owned(), value)
             };
             let query: Vec<_> = url.query_pairs().map(query).collect();
@@ -102,7 +123,9 @@ async fn forward(State(proxy): State<Proxy>, request: Request) -> Response {
             let mut response = Response::new(Body::from(body));
             *response.status_mut() = status;
             if let Some(code) = headers.get("X-ClickHouse-Exception-Code") {
-                response.headers_mut().insert("X-ClickHouse-Exception-Code", code.clone());
+                response
+                    .headers_mut()
+                    .insert("X-ClickHouse-Exception-Code", code.clone());
             }
             response
         }
@@ -119,5 +142,7 @@ fn only(sql: &str, month: u32) -> String {
         group_0 String, group_1 String, group_2 String, group_3 String, group_4 String, \
         session_id String, historical_migration Bool, version UInt64";
     let (insert, format) = sql.split_once(" FORMAT ").unwrap();
-    format!("{insert} SELECT * FROM input('{TYPES}') WHERE toYYYYMM(timestamp) = {month} FORMAT {format}")
+    format!(
+        "{insert} SELECT * FROM input('{TYPES}') WHERE toYYYYMM(timestamp) = {month} FORMAT {format}"
+    )
 }

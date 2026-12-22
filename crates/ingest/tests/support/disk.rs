@@ -87,7 +87,9 @@ impl DurableLog for OpenLog {
         until: Option<Offset>,
         max_bytes: usize,
     ) -> Result<Batch, LogError> {
-        let end = until.unwrap_or(Offset::MAX).min(self.0.records.len() as Offset);
+        let end = until
+            .unwrap_or(Offset::MAX)
+            .min(self.0.records.len() as Offset);
         let mut batch = Batch {
             entries: vec![],
             next: from,
@@ -100,7 +102,9 @@ impl DurableLog for OpenLog {
                 break;
             }
             let offset = batch.next;
-            batch.entries.push(Entry::Record(Record { offset, payload }));
+            batch
+                .entries
+                .push(Entry::Record(Record { offset, payload }));
             batch.next += 1;
         }
         Ok(batch)
@@ -114,7 +118,11 @@ impl DurableLog for OpenLog {
     }
 
     async fn bounds(&self, stream: Stream) -> Result<Range<Offset>, LogError> {
-        let end = if stream == Stream::Events { self.0.records.len() } else { 0 };
+        let end = if stream == Stream::Events {
+            self.0.records.len()
+        } else {
+            0
+        };
         Ok(0..end as Offset)
     }
 
@@ -156,7 +164,13 @@ impl DurableLog for OpenLog {
         let position = self.position(s, consumer).await?;
         assert!(end > position.committed && position.prepared.is_none_or(|p| p == end));
         let prepared = Some(end);
-        self.0.write(consumer, Position { prepared, ..position })
+        self.0.write(
+            consumer,
+            Position {
+                prepared,
+                ..position
+            },
+        )
     }
 
     async fn commit(&self, s: Stream, consumer: Consumer, next: Offset) -> Result<(), LogError> {
@@ -202,8 +216,16 @@ impl DiskPersons {
             }
             let team = line["team"].as_i64().unwrap();
             let batch = line["batch"].as_str().unwrap().to_owned();
-            let changes: Vec<_> = line["changes"].as_array().unwrap().iter().map(read).collect();
-            memory.apply(TeamId(team), &batch, changes.clone()).await.unwrap();
+            let changes: Vec<_> = line["changes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(read)
+                .collect();
+            memory
+                .apply(TeamId(team), &batch, changes.clone())
+                .await
+                .unwrap();
             let again = applied.insert((team, batch), changes);
             assert!(again.is_none(), "a batch was applied twice");
         }
@@ -238,7 +260,11 @@ fn write(change: &PersonChange) -> Value {
 
 fn read(json: &Value) -> PersonChange {
     let get = |key: &str| json[key].clone();
-    let kind = if json["force"] == true { MergeKind::Force } else { MergeKind::Safe };
+    let kind = if json["force"] == true {
+        MergeKind::Force
+    } else {
+        MergeKind::Safe
+    };
     PersonChange {
         distinct_id: serde_json::from_value(get("distinct_id")).unwrap(),
         event_uuid: serde_json::from_value(get("uuid")).unwrap(),
@@ -273,7 +299,10 @@ impl PersonStore for DiskPersons {
             } else {
                 let list: Vec<_> = changes.iter().map(write).collect();
                 let line = json!({"team": team, "batch": batch, "changes": list});
-                state.file.write_all(format!("{line}\n").as_bytes()).unwrap();
+                state
+                    .file
+                    .write_all(format!("{line}\n").as_bytes())
+                    .unwrap();
                 state.applied.insert(key, changes.clone());
             }
         }
@@ -295,7 +324,10 @@ impl PersonStore for DiskPersons {
         let line = json!({"project": project, "group_type": kind});
         let index = self.memory.group_index(project, kind).await?;
         let mut state = self.state.lock().unwrap();
-        state.file.write_all(format!("{line}\n").as_bytes()).unwrap();
+        state
+            .file
+            .write_all(format!("{line}\n").as_bytes())
+            .unwrap();
         Ok(index)
     }
 

@@ -24,14 +24,29 @@ impl Server {
         let name = format!("ingest-clickhouse-{port}");
         // Left over from a run that was killed.
         let _ = Command::new("docker").args(["rm", "-fv", &name]).output();
-        let image = docker(&[
-            "ps", "--filter", "publish=18123", "--format", "{{.Image}}",
-        ]);
+        let image = docker(&["ps", "--filter", "publish=18123", "--format", "{{.Image}}"]);
         docker(&[
-            "run", "-d", "--name", &name, "--label", "job=rewrite", "--label", "lane=ingest",
-            "--memory", memory, "--cpus", cpus, "-p", &format!("127.0.0.1:{port}:8123"),
-            "-e", "CLICKHOUSE_USER=dev", "-e", "CLICKHOUSE_PASSWORD=dev",
-            "--ulimit", "nofile=262144:262144", &image,
+            "run",
+            "-d",
+            "--name",
+            &name,
+            "--label",
+            "job=rewrite",
+            "--label",
+            "lane=ingest",
+            "--memory",
+            memory,
+            "--cpus",
+            cpus,
+            "-p",
+            &format!("127.0.0.1:{port}:8123"),
+            "-e",
+            "CLICKHOUSE_USER=dev",
+            "-e",
+            "CLICKHOUSE_PASSWORD=dev",
+            "--ulimit",
+            "nofile=262144:262144",
+            &image,
         ]);
         let server = Self { name, port };
         server.wait().await;
@@ -40,12 +55,21 @@ impl Server {
 
     pub async fn wait(&self) {
         for _ in 0..240 {
-            if self.client("default").statement("SELECT 1").execute().await.is_ok() {
+            if self
+                .client("default")
+                .statement("SELECT 1")
+                .execute()
+                .await
+                .is_ok()
+            {
                 return;
             }
             tokio::time::sleep(Duration::from_millis(250)).await;
         }
-        panic!("ClickHouse does not start: {}", docker(&["logs", "--tail", "20", &self.name]));
+        panic!(
+            "ClickHouse does not start: {}",
+            docker(&["logs", "--tail", "20", &self.name])
+        );
     }
 
     pub fn config(&self, database: &str) -> app_core::clickhouse::Config {
@@ -65,7 +89,11 @@ impl Server {
     /// A client for a new database with the schema.
     pub async fn database(&self, name: &str) -> ClickHouse {
         let create = format!("CREATE DATABASE {name}");
-        self.client("default").statement(create).execute().await.unwrap();
+        self.client("default")
+            .statement(create)
+            .execute()
+            .await
+            .unwrap();
         let client = self.client(name);
         app_core::schema::migrate_clickhouse(&client).await.unwrap();
         client
@@ -81,18 +109,30 @@ impl Server {
 
     /// Processor time since the start, in seconds, and memory in bytes.
     pub fn usage(&self) -> (f64, u64) {
-        let read = |file: &str| docker(&["exec", &self.name, "cat", &format!("/sys/fs/cgroup/{file}")]);
+        let read =
+            |file: &str| docker(&["exec", &self.name, "cat", &format!("/sys/fs/cgroup/{file}")]);
         let cpu = read("cpu.stat");
-        let micros = cpu.lines().find_map(|line| line.strip_prefix("usage_usec ")).unwrap();
+        let micros = cpu
+            .lines()
+            .find_map(|line| line.strip_prefix("usage_usec "))
+            .unwrap();
         // Without the page cache.
         let memory = read("memory.stat");
-        let anonymous = memory.lines().find_map(|line| line.strip_prefix("anon ")).unwrap();
-        (micros.parse::<f64>().unwrap() / 1e6, anonymous.parse().unwrap())
+        let anonymous = memory
+            .lines()
+            .find_map(|line| line.strip_prefix("anon "))
+            .unwrap();
+        (
+            micros.parse::<f64>().unwrap() / 1e6,
+            anonymous.parse().unwrap(),
+        )
     }
 }
 
 impl Drop for Server {
     fn drop(&mut self) {
-        let _ = Command::new("docker").args(["rm", "-fv", &self.name]).output();
+        let _ = Command::new("docker")
+            .args(["rm", "-fv", &self.name])
+            .output();
     }
 }

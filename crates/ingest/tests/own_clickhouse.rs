@@ -47,7 +47,13 @@ async fn clickhouse_is_killed_again_and_again() {
     let context = with(&world, server.database("killed").await);
     let events: Vec<_> = (0..EVENTS)
         .map(|n| {
-            let mut event = event(&world.team, "e", &format!("p{}", n % 50), n, &json!({"n": n}));
+            let mut event = event(
+                &world.team,
+                "e",
+                &format!("p{}", n % 50),
+                n,
+                &json!({"n": n}),
+            );
             event.timestamp -= chrono::Duration::days(i64::from(n % 30) * 30);
             event
         })
@@ -80,8 +86,15 @@ async fn clickhouse_is_killed_again_and_again() {
     server.wait().await;
     let rows = support::stored(&context, &world.team).await;
     let unique: HashSet<_> = rows.iter().map(|row| row.uuid).collect();
-    println!("killed {kills} times, {} rows, {} events", rows.len(), unique.len());
-    assert_eq!((rows.len(), unique.len()), (EVENTS as usize, EVENTS as usize));
+    println!(
+        "killed {kills} times, {} rows, {} events",
+        rows.len(),
+        unique.len()
+    );
+    assert_eq!(
+        (rows.len(), unique.len()),
+        (EVENTS as usize, EVENTS as usize)
+    );
     assert!(kills >= 5);
 }
 
@@ -135,7 +148,8 @@ impl Generated {
     }
 
     fn add(&self, count: u64) {
-        self.end.fetch_add(count, std::sync::atomic::Ordering::SeqCst);
+        self.end
+            .fetch_add(count, std::sync::atomic::Ordering::SeqCst);
         self.more.notify_waiters();
     }
 
@@ -182,7 +196,9 @@ impl DurableLog for Generated {
                 break;
             }
             let offset = batch.next;
-            batch.entries.push(Entry::Record(Record { offset, payload }));
+            batch
+                .entries
+                .push(Entry::Record(Record { offset, payload }));
             batch.next += 1;
         }
         Ok(batch)
@@ -200,7 +216,11 @@ impl DurableLog for Generated {
     }
 
     async fn bounds(&self, stream: Stream) -> Result<Range<Offset>, LogError> {
-        Ok(0..if stream == Stream::Events { self.end() } else { 0 })
+        Ok(0..if stream == Stream::Events {
+            self.end()
+        } else {
+            0
+        })
     }
 
     async fn register(&self, _: Stream, _: Consumer, _: Start) -> Result<Position, LogError> {
@@ -238,11 +258,22 @@ fn own_usage() -> (f64, u64, u64) {
     let stat = std::fs::read_to_string("/proc/self/stat").unwrap();
     let after_name = stat.rsplit_once(')').unwrap().1;
     let fields: Vec<_> = after_name.split_whitespace().collect();
-    let ticks: f64 = fields[11..13].iter().map(|field| field.parse::<f64>().unwrap()).sum();
+    let ticks: f64 = fields[11..13]
+        .iter()
+        .map(|field| field.parse::<f64>().unwrap())
+        .sum();
     let status = std::fs::read_to_string("/proc/self/status").unwrap();
     let field = |name: &str| {
-        let line = status.lines().find_map(|line| line.strip_prefix(name)).unwrap();
-        line.split_whitespace().next().unwrap().parse::<u64>().unwrap() / 1024
+        let line = status
+            .lines()
+            .find_map(|line| line.strip_prefix(name))
+            .unwrap();
+        line.split_whitespace()
+            .next()
+            .unwrap()
+            .parse::<u64>()
+            .unwrap()
+            / 1024
     };
     (ticks / 100.0, field("VmRSS:"), field("VmHWM:"))
 }
@@ -275,8 +306,15 @@ async fn measure_throughput() {
     println!("record size {size} bytes");
     println!("{:.0} events/s", EVENTS as f64 / time);
     let per_event = |seconds: f64| seconds / EVENTS as f64 * 1e6;
-    println!("app: {:.1} us of CPU per event, {idle} MiB before, {most} MiB at most", per_event(cpu_after - cpu));
-    println!("ClickHouse: {:.1} us of CPU per event, {} MiB", per_event(server_cpu_after - server_cpu), server_memory >> 20);
+    println!(
+        "app: {:.1} us of CPU per event, {idle} MiB before, {most} MiB at most",
+        per_event(cpu_after - cpu)
+    );
+    println!(
+        "ClickHouse: {:.1} us of CPU per event, {} MiB",
+        per_event(server_cpu_after - server_cpu),
+        server_memory >> 20
+    );
     let stored = number(&context.clickhouse, "SELECT count() FROM events").await;
     assert_eq!(stored as u64, EVENTS + 1000);
 }
@@ -315,7 +353,10 @@ async fn measure_parts() {
                 }
             };
             let consume = async {
-                app_ingest::Consumer::open(context.clone(), Options::default()).await.run().await;
+                app_ingest::Consumer::open(context.clone(), Options::default())
+                    .await
+                    .run()
+                    .await;
             };
             tokio::select! { () = produce => {} () = consume => {} }
         }
@@ -323,7 +364,11 @@ async fn measure_parts() {
         let (cpu_after, memory, _) = own_usage();
         let (server_cpu_after, server_memory) = server.usage();
         let clickhouse = &context.clickhouse;
-        clickhouse.statement("SYSTEM FLUSH LOGS").execute().await.unwrap();
+        clickhouse
+            .statement("SYSTEM FLUSH LOGS")
+            .execute()
+            .await
+            .unwrap();
         let parts = "SELECT count() FROM system.parts WHERE active AND table = 'events' \
              AND database = currentDatabase()";
         let new = "SELECT count() FROM system.part_log WHERE event_type = 'NewPart' \
@@ -355,7 +400,12 @@ async fn measure_fsync() {
             let change = format!(
                 "ALTER TABLE events MODIFY SETTING fsync_after_insert = {fsync}, fsync_part_directory = {fsync}"
             );
-            context.clickhouse.statement(change).execute().await.unwrap();
+            context
+                .clickhouse
+                .statement(change)
+                .execute()
+                .await
+                .unwrap();
             let log = Arc::new(Generated::new(&world));
             context.log = log.clone();
             log.add(40 * size as u64);
@@ -364,7 +414,12 @@ async fn measure_fsync() {
                 ..fast()
             };
             drain(&context, options).await;
-            context.clickhouse.statement("SYSTEM FLUSH LOGS").execute().await.unwrap();
+            context
+                .clickhouse
+                .statement("SYSTEM FLUSH LOGS")
+                .execute()
+                .await
+                .unwrap();
             let times: Vec<Value> = context
                 .clickhouse
                 .statement(
@@ -389,9 +444,19 @@ async fn measure_fsync() {
 async fn measure_idle() {
     let mut world = world(|_| {}).await;
     world.context.log = Arc::new(MemoryLog::default());
-    let run = app_ingest::run(world.context.clone(), tokio_util::sync::CancellationToken::new());
+    let run = app_ingest::run(
+        world.context.clone(),
+        tokio_util::sync::CancellationToken::new(),
+    );
     let (cpu, ..) = own_usage();
-    assert!(tokio::time::timeout(Duration::from_secs(20), run).await.is_err());
+    assert!(
+        tokio::time::timeout(Duration::from_secs(20), run)
+            .await
+            .is_err()
+    );
     let (cpu_after, memory, _) = own_usage();
-    println!("idle: {memory} MiB, {:.2}% of a CPU", (cpu_after - cpu) / 20.0 * 100.0);
+    println!(
+        "idle: {memory} MiB, {:.2}% of a CPU",
+        (cpu_after - cpu) / 20.0 * 100.0
+    );
 }

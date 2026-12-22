@@ -81,7 +81,13 @@ pub fn at(second: i64) -> DateTime<Utc> {
     today.and_utc() - chrono::Duration::days(1) + chrono::Duration::seconds(second)
 }
 
-pub fn event(team: &Team, name: &str, distinct_id: &str, n: u32, properties: &Value) -> CapturedEvent {
+pub fn event(
+    team: &Team,
+    name: &str,
+    distinct_id: &str,
+    n: u32,
+    properties: &Value,
+) -> CapturedEvent {
     let time = at(3600 + i64::from(n));
     CapturedEvent {
         token: team.api_token.clone(),
