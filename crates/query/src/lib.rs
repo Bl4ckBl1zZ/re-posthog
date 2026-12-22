@@ -7,6 +7,8 @@ use app_core::jobs::JobHandler;
 use tokio_util::sync::CancellationToken;
 use utoipa_axum::router::OpenApiRouter;
 
+pub mod hogql;
+
 /// All HTTP endpoints of this module.
 pub fn routes() -> OpenApiRouter<Context> {
     OpenApiRouter::new()
