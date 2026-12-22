@@ -14,10 +14,16 @@ async fn snapshots(s: &Setup, path: &str, encoding: &str) -> Answer {
 #[tokio::test]
 async fn compressed_or_not() {
     let s = setup().await;
-    let uploads: Vec<_> = (0..30).map(|n| {
-        let text = format!("{n}\0é").repeat(20_000);
-        upload(&s.team, "s", &json!([{"type": 2, "timestamp": now() + n, "data": text}]))
-    }).collect();
+    let uploads: Vec<_> = (0..30)
+        .map(|n| {
+            let text = format!("{n}\0é").repeat(20_000);
+            upload(
+                &s.team,
+                "s",
+                &json!([{"type": 2, "timestamp": now() + n, "data": text}]),
+            )
+        })
+        .collect();
     // Several files.
     for uploads in uploads.chunks(11) {
         s.store(uploads).await;
@@ -40,12 +46,18 @@ async fn compressed_or_not() {
 async fn in_pieces() {
     let s = setup().await;
     let start = now();
-    let uploads: Vec<_> = (0..10).map(|n| {
-        // Two blocks at each time.
-        let mut upload = upload(&s.team, "s", &json!([click(start + n / 2 * 100), click(start + 1000)]));
-        upload.window_id = format!("w{}", n % 2);
-        upload
-    }).collect();
+    let uploads: Vec<_> = (0..10)
+        .map(|n| {
+            // Two blocks at each time.
+            let mut upload = upload(
+                &s.team,
+                "s",
+                &json!([click(start + n / 2 * 100), click(start + 1000)]),
+            );
+            upload.window_id = format!("w{}", n % 2);
+            upload
+        })
+        .collect();
     s.store(&uploads).await;
 
     let (mut found, mut after) = (vec![], String::new());
@@ -57,13 +69,26 @@ async fn in_pieces() {
         };
         after = format!("&after={next}");
     }
-    let mut ids: Vec<_> = found.iter().map(|block| block["id"].as_str().unwrap()).collect();
-    let mut expected: Vec<_> = uploads.iter().map(|upload| upload.uuid.to_string()).collect();
+    let mut ids: Vec<_> = found
+        .iter()
+        .map(|block| block["id"].as_str().unwrap())
+        .collect();
+    let mut expected: Vec<_> = uploads
+        .iter()
+        .map(|upload| upload.uuid.to_string())
+        .collect();
     ids.sort_unstable();
     expected.sort_unstable();
     assert_eq!(ids, expected);
-    assert_eq!((&found[0]["event_count"], &found[0]["window_id"]), (&json!(2), &json!("w0")));
-    let first: DateTime<Utc> = found[2]["first_timestamp"].as_str().unwrap().parse().unwrap();
+    assert_eq!(
+        (&found[0]["event_count"], &found[0]["window_id"]),
+        (&json!(2), &json!("w0"))
+    );
+    let first: DateTime<Utc> = found[2]["first_timestamp"]
+        .as_str()
+        .unwrap()
+        .parse()
+        .unwrap();
     assert_eq!(first, time(start + 100));
     assert!(found[0]["size"].as_u64().unwrap() > 0);
 
@@ -76,10 +101,15 @@ async fn in_pieces() {
     }
     all.sort_unstable();
     assert_eq!(all, s.played("s").await);
-    let nothing = s.call(Method::GET, "/s/snapshots?start=5&end=6", None).await;
+    let nothing = s
+        .call(Method::GET, "/s/snapshots?start=5&end=6", None)
+        .await;
     assert_eq!((nothing.status, nothing.body.len()), (StatusCode::OK, 0));
     for path in ["/none/snapshots", "/none/blocks", "/none"] {
-        assert_eq!(s.call(Method::GET, path, None).await.status, StatusCode::NOT_FOUND);
+        assert_eq!(
+            s.call(Method::GET, path, None).await.status,
+            StatusCode::NOT_FOUND
+        );
     }
 }
 
@@ -87,18 +117,26 @@ async fn in_pieces() {
 async fn a_missing_file_is_an_error_and_not_an_end() {
     let s = setup().await;
     for n in 0..2 {
-        s.store(&[upload(&s.team, "s", &json!([click(now() + n)]))]).await;
+        s.store(&[upload(&s.team, "s", &json!([click(now() + n)]))])
+            .await;
     }
     let files = s.blobs.list("replay/", "", 10).await.unwrap();
     // The second file: the answer has begun, so it breaks off.
     s.blobs.delete(&files[1]).await.unwrap();
     let team = s.team.id;
-    let request = || Request::builder()
-        .uri(format!("/api/projects/{team}/session_recordings/s/snapshots"))
-        .header(header::AUTHORIZATION, format!("Test {team}"))
-        .body(Body::empty())
-        .unwrap();
-    let router = crate::routes().split_for_parts().0.with_state(s.context.clone());
+    let request = || {
+        Request::builder()
+            .uri(format!(
+                "/api/projects/{team}/session_recordings/s/snapshots"
+            ))
+            .header(header::AUTHORIZATION, format!("Test {team}"))
+            .body(Body::empty())
+            .unwrap()
+    };
+    let router = crate::routes()
+        .split_for_parts()
+        .0
+        .with_state(s.context.clone());
     let response = router.clone().oneshot(request()).await.unwrap();
     assert_eq!(response.status(), StatusCode::OK);
     assert!(response.into_body().collect().await.is_err());

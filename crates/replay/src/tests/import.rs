@@ -1,7 +1,9 @@
 use std::collections::BTreeMap;
 
 use super::*;
-use crate::import::{ConsoleLog, Figures, ImportError, ImportReport, OldBlock, import, split_windows};
+use crate::import::{
+    ConsoleLog, Figures, ImportError, ImportReport, OldBlock, import, split_windows,
+};
 
 fn old_block(team: &Team, session: &str, text: String) -> OldBlock {
     OldBlock {
@@ -12,7 +14,11 @@ fn old_block(team: &Team, session: &str, text: String) -> OldBlock {
         distinct_id: "old-user".into(),
         first_timestamp: time(1_600_000_000_000),
         last_timestamp: time(1_600_000_005_000),
-        figures: Figures { event_count: 1, active_milliseconds: 1500, ..Figures::default() },
+        figures: Figures {
+            event_count: 1,
+            active_milliseconds: 1500,
+            ..Figures::default()
+        },
         first_url: "https://old.example/".into(),
         snapshot_source: "web".into(),
         expires_at: Utc::now() + chrono::TimeDelta::days(9),
@@ -24,26 +30,51 @@ fn old_block(team: &Team, session: &str, text: String) -> OldBlock {
 const LINE: &str = "[\"w\", {\"timestamp\":1,\"x\":\"\\u0000\\ud83d\u{85}\"}]\n";
 
 fn report(written: usize, existing: usize, deleted: usize) -> ImportReport {
-    ImportReport { written, existing, deleted }
+    ImportReport {
+        written,
+        existing,
+        deleted,
+    }
 }
 
 #[tokio::test]
 async fn can_be_repeated() {
     let s = setup().await;
     let mut first = old_block(&s.team, "old", LINE.into());
-    first.console_logs = vec![ConsoleLog { timestamp: 1, level: "info", message: "m".into() }];
+    first.console_logs = vec![ConsoleLog {
+        timestamp: 1,
+        level: "info",
+        message: "m".into(),
+    }];
     let second = old_block(&s.team, "old", LINE.repeat(3));
     let all = vec![first.clone(), second.clone()];
-    assert_eq!(import(&s.context, vec![first.clone()]).await.unwrap(), report(1, 0, 0));
-    assert_eq!(import(&s.context, all.clone()).await.unwrap(), report(1, 1, 0));
-    assert_eq!(import(&s.context, all.clone()).await.unwrap(), report(0, 2, 0));
+    assert_eq!(
+        import(&s.context, vec![first.clone()]).await.unwrap(),
+        report(1, 0, 0)
+    );
+    assert_eq!(
+        import(&s.context, all.clone()).await.unwrap(),
+        report(1, 1, 0)
+    );
+    assert_eq!(
+        import(&s.context, all.clone()).await.unwrap(),
+        report(0, 2, 0)
+    );
     // The same twice in one call, and the same id in another recording.
-    let other = OldBlock { session_id: "other".into(), ..first.clone() };
-    let twice = import(&s.context, vec![other.clone(), other]).await.unwrap();
+    let other = OldBlock {
+        session_id: "other".into(),
+        ..first.clone()
+    };
+    let twice = import(&s.context, vec![other.clone(), other])
+        .await
+        .unwrap();
     assert_eq!(twice, report(1, 1, 0));
     assert_eq!(s.played("old").await, vec![LINE.trim_end(); 4]);
     let recording = s.get("/old").await;
-    assert_eq!((&recording["active_seconds"], &recording["event_count"]), (&json!(3.0), &json!(2)));
+    assert_eq!(
+        (&recording["active_seconds"], &recording["event_count"]),
+        (&json!(3.0), &json!(2))
+    );
     assert_eq!(recording["recording_duration"], 5.0);
 
     s.call(Method::DELETE, "/old", None).await;
@@ -57,9 +88,15 @@ async fn a_live_block_wins() {
     let live = upload(&s.team, "s", &json!([click(now())]));
     let mut old = old_block(&s.team, "s", LINE.into());
     old.block_id = live.uuid;
-    assert_eq!(import(&s.context, vec![old.clone()]).await.unwrap(), report(1, 0, 0));
+    assert_eq!(
+        import(&s.context, vec![old.clone()]).await.unwrap(),
+        report(1, 0, 0)
+    );
     s.store(&[live.clone()]).await;
-    assert_eq!(import(&s.context, vec![old]).await.unwrap(), report(0, 1, 0));
+    assert_eq!(
+        import(&s.context, vec![old]).await.unwrap(),
+        report(0, 1, 0)
+    );
     assert_eq!(s.played("s").await, lines(&live));
 }
 
@@ -67,11 +104,22 @@ async fn a_live_block_wins() {
 async fn invalid_blocks_write_nothing() {
     let s = setup().await;
     let good = old_block(&s.team, "s", LINE.into());
-    for text in ["", "[\"w\",{}]", "[\"v\",{}]\n", "[\"w\",3]\n", "\n", "[\"w\",{},1]\n", "x\n"] {
+    for text in [
+        "",
+        "[\"w\",{}]",
+        "[\"v\",{}]\n",
+        "[\"w\",3]\n",
+        "\n",
+        "[\"w\",{},1]\n",
+        "x\n",
+    ] {
         let bad = old_block(&s.team, "s", text.into());
         let id = bad.block_id;
         let result = import(&s.context, vec![good.clone(), bad]).await;
-        assert!(matches!(result, Err(ImportError::Invalid { block_id, .. }) if block_id == id), "{text}");
+        assert!(
+            matches!(result, Err(ImportError::Invalid { block_id, .. }) if block_id == id),
+            "{text}"
+        );
     }
     let mut backwards = good;
     backwards.last_timestamp = time(5);
@@ -83,21 +131,30 @@ async fn invalid_blocks_write_nothing() {
 #[tokio::test]
 async fn blocks_of_posthog() {
     let s = setup().await;
-    let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/migration/recordings");
+    let root = concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../fixtures/migration/recordings"
+    );
     let read = |path: String| std::fs::read(path).ok();
-    let expected: Value = serde_json::from_slice(&read(format!("{root}/expected.json")).unwrap()).unwrap();
+    let expected: Value =
+        serde_json::from_slice(&read(format!("{root}/expected.json")).unwrap()).unwrap();
     let mut blocks = vec![];
     for row in expected["index"].as_array().unwrap() {
         let number = |name: &str| row[name][0].as_i64().unwrap();
         let url = row["block_urls"][0].as_str().unwrap_or_default();
-        let Some((key, range)) = url.strip_prefix("s3://").and_then(|url| url.split_once("?range=bytes=")) else {
+        let Some((key, range)) = url
+            .strip_prefix("s3://")
+            .and_then(|url| url.split_once("?range=bytes="))
+        else {
             continue;
         };
         let (from, to) = range.split_once('-').unwrap();
         let range = from.parse::<usize>().unwrap()..to.parse::<usize>().unwrap() + 1;
         let decoded = ["seaweedfs", "minio"].iter().find_map(|store| {
             let file = read(format!("{root}/stores/{store}/{key}"))?;
-            snap::raw::Decoder::new().decompress_vec(file.get(range.clone())?).ok()
+            snap::raw::Decoder::new()
+                .decompress_vec(file.get(range.clone())?)
+                .ok()
         });
         let Some(decoded) = decoded else {
             continue;
@@ -116,8 +173,14 @@ async fn blocks_of_posthog() {
     }
     let count = blocks.len();
     assert!(count >= 4);
-    assert_eq!(import(&s.context, blocks.clone()).await.unwrap(), report(count, 0, 0));
-    assert_eq!(import(&s.context, blocks).await.unwrap(), report(0, count, 0));
+    assert_eq!(
+        import(&s.context, blocks.clone()).await.unwrap(),
+        report(count, 0, 0)
+    );
+    assert_eq!(
+        import(&s.context, blocks).await.unwrap(),
+        report(0, count, 0)
+    );
     for session in ["session-a", "session-b"] {
         let mut windows: BTreeMap<String, Vec<Value>> = BTreeMap::new();
         for line in s.played(session).await {
@@ -141,7 +204,10 @@ fn unpack(event: &mut Value) {
         let Some(text) = value.as_str().filter(|text| !text.is_empty()) else {
             return;
         };
-        let bytes: Vec<u8> = text.chars().map(|c| u8::try_from(u32::from(c)).unwrap()).collect();
+        let bytes: Vec<u8> = text
+            .chars()
+            .map(|c| u8::try_from(u32::from(c)).unwrap())
+            .collect();
         let json = if bytes.starts_with(&[0x1f, 0x8b]) {
             let mut json = vec![];
             std::io::copy(&mut flate2::read::GzDecoder::new(&bytes[..]), &mut json).unwrap();

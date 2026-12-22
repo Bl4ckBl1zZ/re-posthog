@@ -123,7 +123,10 @@ pub fn console(timestamp: i64, level: &str, text: &str) -> Value {
 pub fn lines(upload: &CapturedReplay) -> Vec<String> {
     let items: Vec<Box<RawValue>> = serde_json::from_str(upload.items.get()).unwrap();
     let window = json!(upload.window_id);
-    items.iter().map(|item| format!("[{window},{item}]")).collect()
+    items
+        .iter()
+        .map(|item| format!("[{window},{item}]"))
+        .collect()
 }
 
 pub struct Answer {
@@ -140,7 +143,11 @@ impl Answer {
 
 pub async fn request(context: &Context, request: Request<Body>) -> Answer {
     let router = crate::routes().split_for_parts().0;
-    let response = router.with_state(context.clone()).oneshot(request).await.unwrap();
+    let response = router
+        .with_state(context.clone())
+        .oneshot(request)
+        .await
+        .unwrap();
     let (parts, body) = response.into_parts();
     Answer {
         status: parts.status,
@@ -169,7 +176,11 @@ impl Setup {
 
     pub async fn append(&self, uploads: &[CapturedReplay]) {
         let records = uploads.iter().map(|upload| upload.encode().unwrap());
-        self.context.log.append(Stream::Replay, records.collect()).await.unwrap();
+        self.context
+            .log
+            .append(Stream::Replay, records.collect())
+            .await
+            .unwrap();
     }
 
     /// Runs the consumer until it has done everything.
@@ -180,7 +191,8 @@ impl Setup {
     /// `path` comes after `/api/projects/<team>/session_recordings`.
     pub async fn call(&self, method: Method, path: &str, body: Option<Value>) -> Answer {
         let auth = format!("Test {}", self.team.id);
-        self.call_as(&auth, self.team.id.0, method, path, body).await
+        self.call_as(&auth, self.team.id.0, method, path, body)
+            .await
     }
 
     pub async fn call_as(
@@ -216,12 +228,17 @@ impl Setup {
     pub async fn listed(&self, filters: &str) -> Vec<String> {
         let list = self.get(&format!("?{filters}")).await;
         let results = list["results"].as_array().unwrap();
-        results.iter().map(|r| r["id"].as_str().unwrap().to_owned()).collect()
+        results
+            .iter()
+            .map(|r| r["id"].as_str().unwrap().to_owned())
+            .collect()
     }
 
     /// Events of a recording, sorted, or nothing if there is none.
     pub async fn played(&self, session: &str) -> Vec<String> {
-        let answer = self.call(Method::GET, &format!("/{session}/snapshots"), None).await;
+        let answer = self
+            .call(Method::GET, &format!("/{session}/snapshots"), None)
+            .await;
         if answer.status == StatusCode::NOT_FOUND {
             return vec![];
         }

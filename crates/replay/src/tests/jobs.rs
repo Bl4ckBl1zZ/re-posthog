@@ -8,8 +8,13 @@ use crate::import::{Figures, OldBlock, import};
 use crate::jobs::clean_files;
 
 async fn run_job(context: &Context, kind: &str, payload: Value) {
-    let job = crate::jobs().into_iter().find(|job| job.kind() == kind).unwrap();
-    job.run(context, payload, CancellationToken::new()).await.unwrap();
+    let job = crate::jobs()
+        .into_iter()
+        .find(|job| job.kind() == kind)
+        .unwrap();
+    job.run(context, payload, CancellationToken::new())
+        .await
+        .unwrap();
 }
 
 /// A block that expires in so many seconds.
@@ -32,7 +37,12 @@ pub fn expiring(team: &Team, session: &str, seconds: i64) -> OldBlock {
 }
 
 async fn sessions(s: &Setup) -> Vec<String> {
-    let mut sessions: Vec<_> = s.rows().await.into_iter().map(|row| row.session_id).collect();
+    let mut sessions: Vec<_> = s
+        .rows()
+        .await
+        .into_iter()
+        .map(|row| row.session_id)
+        .collect();
     sessions.dedup();
     sessions
 }
@@ -56,9 +66,17 @@ async fn only_what_is_over_expires() {
         .await
         .unwrap();
     }
-    let blocks = vec![block("over", -5), block("over", -100), block("pinned", -5), block("unpinned", -5),
+    let blocks = vec![
+        block("over", -5),
+        block("over", -100),
+        block("pinned", -5),
+        block("unpinned", -5),
         // The end of a recording expires last, and takes the rest with it.
-        block("half", -5), block("half", 500), block("later", 500), expiring(&s.other, "pinned", -5)];
+        block("half", -5),
+        block("half", 500),
+        block("later", 500),
+        expiring(&s.other, "pinned", -5),
+    ];
     // In different files.
     for block in blocks {
         import(&s.context, vec![block]).await.unwrap();
@@ -73,7 +91,9 @@ async fn only_what_is_over_expires() {
     let stop = CancellationToken::new();
     clean_files(&s.context, &stop, Utc::now()).await.unwrap();
     assert_eq!(s.blobs.0.lock().unwrap().len(), 8);
-    clean_files(&s.context, &stop, Utc::now() + TimeDelta::hours(25)).await.unwrap();
+    clean_files(&s.context, &stop, Utc::now() + TimeDelta::hours(25))
+        .await
+        .unwrap();
     assert_eq!(s.blobs.0.lock().unwrap().len(), 4);
     s.check_files().await;
 }
@@ -81,7 +101,13 @@ async fn only_what_is_over_expires() {
 #[tokio::test]
 async fn deletion_removes_rows_and_then_files() {
     let s = setup().await;
-    let part = |session, text| upload(&s.team, session, &json!([click(now()), console(now(), "log", text)]));
+    let part = |session, text| {
+        upload(
+            &s.team,
+            session,
+            &json!([click(now()), console(now(), "log", text)]),
+        )
+    };
     s.store(&[part("a", "1"), part("b", "2")]).await;
     s.store(&[part("a", "3")]).await;
     assert_eq!(s.log_count().await, 3);
@@ -92,13 +118,18 @@ async fn deletion_removes_rows_and_then_files() {
     for _ in 0..2 {
         run_job(&s.context, job.kind, job.payload.clone()).await;
     }
-    assert_eq!((sessions(&s).await, s.log_count().await), (vec!["b".to_owned()], 1));
+    assert_eq!(
+        (sessions(&s).await, s.log_count().await),
+        (vec!["b".to_owned()], 1)
+    );
     // A job cannot remove what nobody deleted.
     let payload = json!({"team_id": s.team.id, "session_ids": ["b"]});
     run_job(&s.context, "replay.delete", payload).await;
     assert_eq!(sessions(&s).await, ["b"]);
     let later = Utc::now() + TimeDelta::hours(25);
-    clean_files(&s.context, &CancellationToken::new(), later).await.unwrap();
+    clean_files(&s.context, &CancellationToken::new(), later)
+        .await
+        .unwrap();
     // The file that both share stays.
     assert_eq!(s.blobs.0.lock().unwrap().len(), 1);
     s.check_files().await;
@@ -107,7 +138,8 @@ async fn deletion_removes_rows_and_then_files() {
 #[tokio::test]
 async fn the_hourly_job_catches_failed_deletions() {
     let s = setup().await;
-    s.store(&[upload(&s.team, "a", &json!([click(now())]))]).await;
+    s.store(&[upload(&s.team, "a", &json!([click(now())]))])
+        .await;
     s.call(Method::DELETE, "/a", None).await;
     run_job(&s.context, "replay.expire", json!({})).await;
     assert!(s.rows().await.is_empty());
@@ -116,13 +148,18 @@ async fn the_hourly_job_catches_failed_deletions() {
 #[tokio::test]
 async fn unknown_files_stay() {
     let s = setup().await;
-    s.store(&[upload(&s.team, "a", &json!([click(now())]))]).await;
+    s.store(&[upload(&s.team, "a", &json!([click(now())]))])
+        .await;
     let old = |age: i64| {
         let seconds = u64::try_from((Utc::now() - TimeDelta::hours(age)).timestamp()).unwrap();
         Uuid::new_v7(uuid::Timestamp::from_unix(uuid::NoContext, seconds, 0))
     };
-    let keys = [format!("replay/x/{}", old(23)), "replay/x/notes.txt".into(),
-        format!("replay/x/{}", Uuid::new_v4()), format!("other/{}", old(100))];
+    let keys = [
+        format!("replay/x/{}", old(23)),
+        "replay/x/notes.txt".into(),
+        format!("replay/x/{}", Uuid::new_v4()),
+        format!("other/{}", old(100)),
+    ];
     let orphan = format!("replay/x/{}", old(25));
     for key in keys.iter().chain([&orphan]) {
         s.blobs.put(key, Bytes::from("x")).await.unwrap();
@@ -146,14 +183,20 @@ async fn an_empty_database_does_not_delete_everything() {
     config.database.clone_from(&name);
     let empty = ClickHouse::new(config).unwrap();
     app_core::schema::migrate_clickhouse(&empty).await.unwrap();
-    s.store(&[upload(&s.team, "a", &json!([click(now())]))]).await;
+    s.store(&[upload(&s.team, "a", &json!([click(now())]))])
+        .await;
     let full = std::mem::replace(&mut s.context.clickhouse, empty);
     let stop = CancellationToken::new();
     let mut left = vec![];
     for days in [2, 29, 31] {
-        clean_files(&s.context, &stop, Utc::now() + TimeDelta::days(days)).await.unwrap();
+        clean_files(&s.context, &stop, Utc::now() + TimeDelta::days(days))
+            .await
+            .unwrap();
         left.push(s.blobs.0.lock().unwrap().len());
     }
-    full.statement(format!("DROP DATABASE {name}")).execute().await.unwrap();
+    full.statement(format!("DROP DATABASE {name}"))
+        .execute()
+        .await
+        .unwrap();
     assert_eq!(left, [1, 1, 0]);
 }

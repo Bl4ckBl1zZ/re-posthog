@@ -252,7 +252,8 @@ mod tests {
 
     #[test]
     fn counts_as_posthog() {
-        let click = |kind: i64| json!({"type": 3, "timestamp": 5, "data": {"source": 2, "type": kind}});
+        let click =
+            |kind: i64| json!({"type": 3, "timestamp": 5, "data": {"source": 2, "type": kind}});
         let source = |source: i64| json!({"type": 3, "timestamp": 5, "data": {"source": source}});
         let clicks: Vec<_> = (0..=10).map(click).collect();
         let figures = read_value(&json!(clicks)).figures;
@@ -269,16 +270,31 @@ mod tests {
         let other = json!([{"type": 5, "timestamp": 5, "data": {"source": 2, "type": 2, "tag": "x"}},
             {"type": 5, "timestamp": 5, "data": {"tag": "$user_activity"}}, {"timestamp": 5}]);
         let upload = read_value(&other);
-        assert_eq!(upload.figures, Figures { event_count: 3, ..Figures::default() });
+        assert_eq!(
+            upload.figures,
+            Figures {
+                event_count: 3,
+                ..Figures::default()
+            }
+        );
         assert_eq!(upload.activity.iter().filter(|a| a.active).count(), 1);
     }
 
     #[test]
     fn finds_the_first_url() {
-        let url = |data: Value| read_value(&json!([{"type": 5, "timestamp": 1, "data": data},
-            {"type": 4, "timestamp": 1, "data": {"href": " https://b "}}])).first_url;
-        assert_eq!(url(json!({"tag": "$pageview", "payload": {"href": "https://a"}})), "https://a");
-        assert_eq!(url(json!({"tag": "$json_ld", "payload": {"href": "https://a"}})), "https://b");
+        let url = |data: Value| {
+            read_value(&json!([{"type": 5, "timestamp": 1, "data": data},
+            {"type": 4, "timestamp": 1, "data": {"href": " https://b "}}]))
+            .first_url
+        };
+        assert_eq!(
+            url(json!({"tag": "$pageview", "payload": {"href": "https://a"}})),
+            "https://a"
+        );
+        assert_eq!(
+            url(json!({"tag": "$json_ld", "payload": {"href": "https://a"}})),
+            "https://b"
+        );
         assert_eq!(url(json!({"href": 7, "payload": [1]})), "https://b");
         assert_eq!(url(json!("packed")), "https://b");
         assert_eq!(url(json!({"href": "x".repeat(5000)})).len(), 4096);
@@ -286,29 +302,62 @@ mod tests {
 
     #[test]
     fn reads_console_logs() {
-        let log = |level: &str, parts: Value| json!({"type": 6, "timestamp": 9,
-            "data": {"plugin": "rrweb/console@1", "payload": {"level": level, "payload": parts}}});
-        let items = json!([log("log", json!(["\"a\"", 3, "", null, "\u{0}b"])),
-            log("log", json!(["\"a\"", "\u{0}b"])), log("countReset", json!("no list")),
-            log("assert", json!(["x".repeat(4000)])), log("other", json!([]))]);
+        let log = |level: &str, parts: Value| {
+            json!({"type": 6, "timestamp": 9,
+            "data": {"plugin": "rrweb/console@1", "payload": {"level": level, "payload": parts}}})
+        };
+        let items = json!([
+            log("log", json!(["\"a\"", 3, "", null, "\u{0}b"])),
+            log("log", json!(["\"a\"", "\u{0}b"])),
+            log("countReset", json!("no list")),
+            log("assert", json!(["x".repeat(4000)])),
+            log("other", json!([]))
+        ]);
         let mut upload = read_value(&items);
         let figures = upload.figures;
-        let counts = (figures.console_log_count, figures.console_warn_count, figures.console_error_count);
+        let counts = (
+            figures.console_log_count,
+            figures.console_warn_count,
+            figures.console_error_count,
+        );
         assert_eq!(counts, (3, 1, 1));
         upload.deduplicate_logs();
-        let logs: Vec<_> = upload.console_logs.iter().map(|l| (l.level, l.message.as_str())).collect();
+        let logs: Vec<_> = upload
+            .console_logs
+            .iter()
+            .map(|l| (l.level, l.message.as_str()))
+            .collect();
         let long = "x".repeat(2999);
-        assert_eq!(logs, [("info", "\"a\" \0b"), ("warn", ""), ("error", &long), ("info", "")]);
+        assert_eq!(
+            logs,
+            [
+                ("info", "\"a\" \0b"),
+                ("warn", ""),
+                ("error", &long),
+                ("info", "")
+            ]
+        );
         let without = read(&items.to_string(), "w", 0, false).unwrap();
-        assert_eq!((without.figures.console_log_count, without.console_logs.len()), (0, 0));
+        assert_eq!(
+            (
+                without.figures.console_log_count,
+                without.console_logs.len()
+            ),
+            (0, 0)
+        );
         let half = r#"[{"type":6,"timestamp":1,"data":{"plugin":"rrweb/console@1","payload":{"payload":["\ud83d"]}}}]"#;
-        assert_eq!(read(half, "w", 0, true).unwrap().console_logs[0].message, "\u{fffd}");
+        assert_eq!(
+            read(half, "w", 0, true).unwrap().console_logs[0].message,
+            "\u{fffd}"
+        );
     }
 
     #[test]
     fn events_are_stored_as_they_came() {
         let binary = r#"{"cv":"2024-10","type":2,"data":"\u001f\u008b\u0000é\ud83d\"]","n":1e400,"timestamp": 1.5,"n":2}"#;
-        let json = format!("[{binary},\n{{\"timestamp\":0}},{{\"timestamp\":\"3\"}},3,{{\"type\":4,\r\n\"timestamp\":1e300}},{{\"timestamp\":\n7}}]");
+        let json = format!(
+            "[{binary},\n{{\"timestamp\":0}},{{\"timestamp\":\"3\"}},3,{{\"type\":4,\r\n\"timestamp\":1e300}},{{\"timestamp\":\n7}}]"
+        );
         let upload = read(&json, "w\"\n", 0, true).unwrap();
         let expected = format!("[\"w\\\"\\n\",{binary}]\n[\"w\\\"\\n\",{{\"timestamp\": 7}}]\n");
         assert_eq!(String::from_utf8(upload.lines).unwrap(), expected);
@@ -322,21 +371,39 @@ mod tests {
     fn a_wrong_clock_is_corrected() {
         let minute = 60_000;
         let skew = |sent: i64| clock_skew(Some(sent * 1000), 0) / minute;
-        assert_eq!([skew(149), skew(150), skew(-150), skew(-151)], [0, 5, 0, -5]);
+        assert_eq!(
+            [skew(149), skew(150), skew(-150), skew(-151)],
+            [0, 5, 0, -5]
+        );
         assert_eq!(clock_skew(None, 5), 0);
-        let json = r#"[{"timestamp":600001,"data":{"timestamp":600001}},{"data":0,"timestamp":600002.5}]"#;
+        let json =
+            r#"[{"timestamp":600001,"data":{"timestamp":600001}},{"data":0,"timestamp":600002.5}]"#;
         let upload = read(json, "w", 5 * minute, true).unwrap();
         let expected = "[\"w\",{\"timestamp\":300001,\"data\":{\"timestamp\":600001}}]\n[\"w\",{\"data\":0,\"timestamp\":300002.5}]\n";
         assert_eq!(String::from_utf8(upload.lines).unwrap(), expected);
-        assert_eq!((upload.first_timestamp, upload.last_timestamp), (300_001, 300_002));
+        assert_eq!(
+            (upload.first_timestamp, upload.last_timestamp),
+            (300_001, 300_002)
+        );
     }
 
     /// The cases of PostHog's own test.
     #[test]
     fn active_time_is_that_of_posthog() {
         let time = |events: &[(i64, bool)]| {
-            let mut events: Vec<_> = events.iter().enumerate()
-                .map(|(index, (timestamp, active))| (Activity { timestamp: *timestamp, active: *active }, index)).collect();
+            let mut events: Vec<_> = events
+                .iter()
+                .enumerate()
+                .map(|(index, (timestamp, active))| {
+                    (
+                        Activity {
+                            timestamp: *timestamp,
+                            active: *active,
+                        },
+                        index,
+                    )
+                })
+                .collect();
             let mut sum = 0;
             active_time(&mut events, |_, piece| sum += piece);
             sum
@@ -345,16 +412,45 @@ mod tests {
         assert_eq!(time(&[(1000, false), (2000, false)]), 0);
         assert_eq!(time(&[(1000, true)]), 1);
         assert_eq!(time(&[(1000, true), (2000, true), (3000, true)]), 2000);
-        assert_eq!(time(&[(1000, true), (2100, false), (6001, true), (7001, true)]), 2100);
+        assert_eq!(
+            time(&[(1000, true), (2100, false), (6001, true), (7001, true)]),
+            2100
+        );
         assert_eq!(time(&[(3000, true), (1000, true), (2000, true)]), 2000);
-        assert_eq!(time(&[(500, false), (1000, true), (1500, false), (2000, true), (2500, false), (3000, true)]), 2000);
-        let quiet = [(1000, true), (2000, false), (3000, false), (4000, false), (5000, false), (6000, false), (6001, false)];
+        assert_eq!(
+            time(&[
+                (500, false),
+                (1000, true),
+                (1500, false),
+                (2000, true),
+                (2500, false),
+                (3000, true)
+            ]),
+            2000
+        );
+        let quiet = [
+            (1000, true),
+            (2000, false),
+            (3000, false),
+            (4000, false),
+            (5000, false),
+            (6000, false),
+            (6001, false),
+        ];
         assert_eq!(time(&quiet), 5000);
     }
 
     #[test]
     fn active_time_goes_to_the_later_upload() {
-        let at = |timestamp, index| (Activity { timestamp, active: true }, index);
+        let at = |timestamp, index| {
+            (
+                Activity {
+                    timestamp,
+                    active: true,
+                },
+                index,
+            )
+        };
         let mut parts = [0; 3];
         let mut events = [at(1000, 0), at(1500, 0), at(3000, 1), at(20_000, 2)];
         active_time(&mut events, |index, piece| parts[index] += piece);

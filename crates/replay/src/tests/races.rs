@@ -31,7 +31,9 @@ async fn in_the_middle<T>(
 
 /// Calls `one` with 0, 1, 2 … until it returns false.
 async fn at_every_point(one: impl AsyncFn(usize) -> bool) {
-    let mut results = futures::stream::iter(0..200).map(&one).buffered(6);
+    let mut results = futures::stream::iter(0..200)
+        .map(|count| one(count))
+        .buffered(6);
     let mut points = 0;
     while results.next().await == Some(true) {
         points += 1;
@@ -45,20 +47,32 @@ async fn at_every_point(one: impl AsyncFn(usize) -> bool) {
 async fn a_deletion_while_storing() {
     at_every_point(async |count| {
         let s = setup().await;
-        s.store(&[upload(&s.team, "s", &json!([click(now())]))]).await;
+        s.store(&[upload(&s.team, "s", &json!([click(now())]))])
+            .await;
         s.append(&[
             upload(&s.team, "s", &json!([console(now(), "log", "x")])),
             upload(&s.team, "kept", &json!([click(now())])),
         ])
         .await;
         let delete = async {
-            crate::delete_recordings(&s.context, s.team.id, vec!["s".into()]).await.unwrap();
+            crate::delete_recordings(&s.context, s.team.id, vec!["s".into()])
+                .await
+                .unwrap();
             let sessions = Sessions::from([(s.team.id, ["s".to_owned()].into())]);
             remove_deleted(&s.context, &sessions).await.unwrap();
         };
         let ((), middle) = in_the_middle(s.drain(), count, delete).await;
-        let stored: Vec<_> = s.rows().await.into_iter().map(|row| row.session_id).collect();
-        assert_eq!((stored, s.log_count().await), (vec!["kept".to_owned()], 0), "{count}");
+        let stored: Vec<_> = s
+            .rows()
+            .await
+            .into_iter()
+            .map(|row| row.session_id)
+            .collect();
+        assert_eq!(
+            (stored, s.log_count().await),
+            (vec!["kept".to_owned()], 0),
+            "{count}"
+        );
         middle
     })
     .await;
@@ -69,9 +83,17 @@ async fn a_deletion_while_storing() {
 async fn a_playlist_while_expiring() {
     at_every_point(async |count| {
         let s = setup().await;
-        import(&s.context, vec![expiring(&s.team, "s", -5)]).await.unwrap();
-        let made = s.call(Method::POST, "/playlists", Some(json!({}))).await.json();
-        let path = format!("/playlists/{}/recordings/s", made["short_id"].as_str().unwrap());
+        import(&s.context, vec![expiring(&s.team, "s", -5)])
+            .await
+            .unwrap();
+        let made = s
+            .call(Method::POST, "/playlists", Some(json!({})))
+            .await
+            .json();
+        let path = format!(
+            "/playlists/{}/recordings/s",
+            made["short_id"].as_str().unwrap()
+        );
         let now = Utc::now().timestamp();
         let expire = expire_recordings(&s.context, s.team.id, vec!["s".into()], now);
         let add = async { s.call(Method::PUT, &path, None).await.status };
@@ -86,7 +108,11 @@ async fn a_playlist_while_expiring() {
         });
         // The hourly job of another test may have been first.
         let exists = !s.rows().await.is_empty();
-        assert_eq!(status == StatusCode::NO_CONTENT, exists, "{count}: {status}");
+        assert_eq!(
+            status == StatusCode::NO_CONTENT,
+            exists,
+            "{count}: {status}"
+        );
         early.is_none()
     })
     .await;
@@ -111,10 +137,14 @@ async fn cleaning_while_writing() {
         let mut runs = 0;
         while !stop.is_cancelled() {
             // Files of now are young, so none may go, also if its rows are not there yet.
-            clean_files(&s.context, &CancellationToken::new(), Utc::now()).await.unwrap();
+            clean_files(&s.context, &CancellationToken::new(), Utc::now())
+                .await
+                .unwrap();
             let over: Vec<_> = (0..25).map(|n| format!("over-{n}")).collect();
             let now = Utc::now().timestamp();
-            expire_recordings(&s.context, s.team.id, over, now).await.unwrap();
+            expire_recordings(&s.context, s.team.id, over, now)
+                .await
+                .unwrap();
             runs += 1;
         }
         runs
@@ -123,12 +153,16 @@ async fn cleaning_while_writing() {
     assert!(runs > 3, "{runs}");
     let over: Vec<_> = (0..25).map(|n| format!("over-{n}")).collect();
     let now = Utc::now().timestamp();
-    expire_recordings(&s.context, s.team.id, over, now).await.unwrap();
+    expire_recordings(&s.context, s.team.id, over, now)
+        .await
+        .unwrap();
     assert_eq!(s.rows().await.len(), 50);
     s.check_files().await;
     // A day later, exactly the files in use are left.
     let later = Utc::now() + chrono::TimeDelta::hours(25);
-    clean_files(&s.context, &CancellationToken::new(), later).await.unwrap();
+    clean_files(&s.context, &CancellationToken::new(), later)
+        .await
+        .unwrap();
     s.check_files().await;
     assert_eq!(s.blobs.list("replay/", "", 1000).await.unwrap().len(), 50);
 }

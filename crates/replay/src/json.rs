@@ -147,7 +147,8 @@ mod tests {
 
     #[test]
     fn finds_values_in_odd_json() {
-        let json = r#" [ {"a" : "x\"]}" , "b":[1,{"c":"\\"}],"n":-1e400,"a":"\ud83d"} , 7,"",[],null ] "#;
+        let json =
+            r#" [ {"a" : "x\"]}" , "b":[1,{"c":"\\"}],"n":-1e400,"a":"\ud83d"} , 7,"",[],null ] "#;
         let found: Vec<_> = items(json).collect();
         assert_eq!(found.len(), 5);
         assert_eq!(found[1..], ["7", "\"\"", "[]", "null"]);
@@ -158,7 +159,10 @@ mod tests {
         assert_eq!(none, None);
         let [escaped] = fields(r#"{"\u0061b":1,"\ud83d":2}"#, ["ab"]);
         assert_eq!(escaped, Some("1"));
-        assert_eq!(items("{}").count() + items("[]").count() + items("3").count(), 0);
+        assert_eq!(
+            items("{}").count() + items("[]").count() + items("3").count(),
+            0
+        );
         assert_eq!(fields("[1]", ["a"]), [None]);
         let deep = "[".repeat(100_000) + &"]".repeat(100_000);
         assert_eq!(items(&deep).next().unwrap().len(), 199_998);
@@ -166,7 +170,12 @@ mod tests {
 
     #[test]
     fn cuts_at_utf16_units() {
-        for (text, units, expected) in [("abc", 2, "ab"), ("a😀b", 2, "a"), ("a😀b", 3, "a😀"), ("é", 1, "é")] {
+        for (text, units, expected) in [
+            ("abc", 2, "ab"),
+            ("a😀b", 2, "a"),
+            ("a😀b", 3, "a😀"),
+            ("é", 1, "é"),
+        ] {
             let mut text = text.to_owned();
             cut(&mut text, units);
             assert_eq!(text, expected);

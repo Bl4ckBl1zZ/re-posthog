@@ -4,10 +4,10 @@
 use std::io::Write;
 use std::time::Instant;
 
-use flate2::Compression;
-use flate2::write::GzEncoder;
 use app_core::blob::BlobStore;
 use app_core::log::{DurableLog, Stream};
+use flate2::Compression;
+use flate2::write::GzEncoder;
 use tokio_util::sync::CancellationToken;
 
 use super::*;
@@ -30,7 +30,9 @@ fn pack(value: &Value) -> Value {
 }
 
 fn node(seed: u64, id: u64) -> Value {
-    let words = ["price", "order", "Settings", "customer", "total", "open", "Invoice", "table"];
+    let words = [
+        "price", "order", "Settings", "customer", "total", "open", "Invoice", "table",
+    ];
     let word = |n: u64| words[(mix(seed + n) % 8) as usize];
     json!({"type": 2, "tagName": "div", "id": id, "attributes": {"class":
         format!("flex items-{} p-{} text-{}", word(1), mix(seed) % 9, word(2)),
@@ -48,7 +50,10 @@ fn hour(team: &Team, session: &str, seed: u64, start: i64, packed: bool) -> Vec<
         let random = |n: u64| mix(seed * 1_000_003 + tick * 101 + n);
         let mut items = vec![];
         if tick % 150 == 0 {
-            items.push(meta(time, &format!("https://app.example.com/orders/{}", random(0) % 100)));
+            items.push(meta(
+                time,
+                &format!("https://app.example.com/orders/{}", random(0) % 100),
+            ));
             let nodes: Vec<_> = (0..1500).map(|n| node(seed * 7 + n, n * 2 + 10)).collect();
             let data = json!({"node": {"type": 0, "id": 1, "childNodes": nodes}, "initialOffset": {"top": 0, "left": 0}});
             let mut item = json!({"type": 2, "timestamp": time, "data": pack(data)});
@@ -66,14 +71,20 @@ fn hour(team: &Team, session: &str, seed: u64, start: i64, packed: bool) -> Vec<
                 items.push(json!({"type": 3, "timestamp": time + part as i64 * 500, "data": {"source": 1, "positions": positions}}));
             }
             items.push(click(time + 700));
-            let adds: Vec<_> = (0..12).map(|n| json!({"parentId": 10, "nextId": null, "node": node(random(n), 9000 + n)})).collect();
+            let adds: Vec<_> = (0..12)
+                .map(|n| json!({"parentId": 10, "nextId": null, "node": node(random(n), 9000 + n)}))
+                .collect();
             let mut item = json!({"type": 3, "timestamp": time + 800, "data": {"source": 0, "texts": [],
                 "attributes": [], "removes": [], "adds": pack(json!(adds))}});
             if packed {
                 item["cv"] = "2024-10".into();
             }
             items.push(item);
-            items.push(console(time + 900, "log", &format!("request {} took {} ms", random(50), random(51) % 900)));
+            items.push(console(
+                time + 900,
+                "log",
+                &format!("request {} took {} ms", random(50), random(51) % 900),
+            ));
         }
         if items.is_empty() {
             continue;
@@ -92,7 +103,12 @@ fn time_of(milliseconds: i64) -> DateTime<Utc> {
 fn status(name: &str) -> u64 {
     let status = std::fs::read_to_string("/proc/self/status").unwrap();
     let line = status.lines().find(|line| line.starts_with(name)).unwrap();
-    line.split_whitespace().nth(1).unwrap().parse::<u64>().unwrap() / 1024
+    line.split_whitespace()
+        .nth(1)
+        .unwrap()
+        .parse::<u64>()
+        .unwrap()
+        / 1024
 }
 
 /// Which compression level is worth its time.
@@ -101,15 +117,32 @@ fn status(name: &str) -> u64 {
 fn levels() {
     for packed in [true, false] {
         let uploads = hour(&testing::team(1), "s", 1, 1_800_000_000_000, packed);
-        let blocks: Vec<_> = uploads.iter()
-            .map(|u| crate::rrweb::read(u.items.get(), "w", 0, true).unwrap().lines).collect();
+        let blocks: Vec<_> = uploads
+            .iter()
+            .map(|u| {
+                crate::rrweb::read(u.items.get(), "w", 0, true)
+                    .unwrap()
+                    .lines
+            })
+            .collect();
         let raw: usize = blocks.iter().map(Vec::len).sum();
-        println!("SDK compression {packed}: {} uploads, {} kB of JSON per hour", blocks.len(), raw / 1000);
+        println!(
+            "SDK compression {packed}: {} uploads, {} kB of JSON per hour",
+            blocks.len(),
+            raw / 1000
+        );
         for level in [1, 3, 6, 9, 12, 15, 19] {
             let start = Instant::now();
             let mut compressor = zstd::bulk::Compressor::new(level).unwrap();
-            let size: usize = blocks.iter().map(|block| compressor.compress(block).unwrap().len()).sum();
-            println!("  level {level:2}: {:6} kB, {:6.1} ms", size / 1000, start.elapsed().as_secs_f64() * 1000.0);
+            let size: usize = blocks
+                .iter()
+                .map(|block| compressor.compress(block).unwrap().len())
+                .sum();
+            println!(
+                "  level {level:2}: {:6} kB, {:6.1} ms",
+                size / 1000,
+                start.elapsed().as_secs_f64() * 1000.0
+            );
         }
     }
 }
@@ -120,14 +153,19 @@ async fn storing_hours() {
     let directory = tempfile::tempdir().unwrap();
     for packed in [true, false] {
         let mut s = setup().await;
-        s.context.blobs = Arc::new(DiskBlobs::open(directory.path().join(packed.to_string())).unwrap());
+        s.context.blobs =
+            Arc::new(DiskBlobs::open(directory.path().join(packed.to_string())).unwrap());
         let hours = 40;
         let start = now() - 3 * 3_600_000;
         // Users at the same time, as the log sees them.
         let mut uploads: Vec<_> = (0..hours)
-            .flat_map(|n| hour(&s.team, &format!("s{n}"), n, start, packed)).collect();
+            .flat_map(|n| hour(&s.team, &format!("s{n}"), n, start, packed))
+            .collect();
         uploads.sort_by_key(|upload| upload.received_at);
-        let records: Vec<_> = uploads.iter().map(|upload| upload.encode().unwrap()).collect();
+        let records: Vec<_> = uploads
+            .iter()
+            .map(|upload| upload.encode().unwrap())
+            .collect();
         let raw: usize = records.iter().map(Bytes::len).sum();
         let count = records.len();
         drop(uploads);
@@ -135,36 +173,65 @@ async fn storing_hours() {
         // From here on, the highest memory use is that of storing.
         std::fs::write("/proc/self/clear_refs", "5").unwrap();
         let (before, begin) = (status("VmRSS"), Instant::now());
-        drain(&s.context, Settings { wait: Duration::ZERO, ..Settings::default() }).await;
+        drain(
+            &s.context,
+            Settings {
+                wait: Duration::ZERO,
+                ..Settings::default()
+            },
+        )
+        .await;
         let elapsed = begin.elapsed().as_secs_f64();
         let rows = s.rows().await;
         assert_eq!(rows.len(), count);
         let stored: u64 = rows.iter().map(|row| row.length).sum();
         let files: std::collections::HashSet<_> = rows.iter().map(|row| &row.location).collect();
-        println!("SDK compression {packed}: {hours} hours, {count} uploads, {} MB in the log, \
+        println!(
+            "SDK compression {packed}: {hours} hours, {count} uploads, {} MB in the log, \
             {} files, {:.2} MB stored per hour, {:.0} ms per hour, memory {before} MB and at most {} MB more",
-            raw / 1_000_000, files.len(), stored as f64 / 1e6 / hours as f64,
-            elapsed * 1000.0 / hours as f64, status("VmHWM").saturating_sub(before));
+            raw / 1_000_000,
+            files.len(),
+            stored as f64 / 1e6 / hours as f64,
+            elapsed * 1000.0 / hours as f64,
+            status("VmHWM").saturating_sub(before)
+        );
 
         std::fs::write("/proc/self/clear_refs", "5").unwrap();
         let before = status("VmRSS");
         for (name, encoding) in [("zstd", "zstd"), ("plain", "gzip")] {
             let team = s.team.id;
             let request = Request::builder()
-                .uri(format!("/api/projects/{team}/session_recordings/s1/snapshots"))
+                .uri(format!(
+                    "/api/projects/{team}/session_recordings/s1/snapshots"
+                ))
                 .header(header::AUTHORIZATION, format!("Test {team}"))
                 .header(header::ACCEPT_ENCODING, encoding)
-                .body(Body::empty()).unwrap();
-            let router = crate::routes().split_for_parts().0.with_state(s.context.clone());
+                .body(Body::empty())
+                .unwrap();
+            let router = crate::routes()
+                .split_for_parts()
+                .0
+                .with_state(s.context.clone());
             let begin = Instant::now();
             let mut body = router.oneshot(request).await.unwrap().into_body();
-            let first = body.frame().await.unwrap().unwrap().into_data().unwrap().len();
+            let first = body
+                .frame()
+                .await
+                .unwrap()
+                .unwrap()
+                .into_data()
+                .unwrap()
+                .len();
             let (first_time, mut size) = (begin.elapsed(), first);
             while let Some(frame) = body.frame().await {
                 size += frame.unwrap().into_data().unwrap().len();
             }
-            println!("  reading one hour, {name}: first data after {first_time:?}, all {} kB after {:?}, at most {} MB more memory",
-                size / 1000, begin.elapsed(), status("VmHWM").saturating_sub(before));
+            println!(
+                "  reading one hour, {name}: first data after {first_time:?}, all {} kB after {:?}, at most {} MB more memory",
+                size / 1000,
+                begin.elapsed(),
+                status("VmHWM").saturating_sub(before)
+            );
         }
     }
 }
@@ -175,15 +242,28 @@ async fn storing_hours() {
 async fn largest_upload() {
     let s = setup().await;
     let text = "\0".repeat(9 << 20);
-    let large = upload(&s.team, "s", &json!([{"type": 2, "timestamp": now(), "data": text}]));
+    let large = upload(
+        &s.team,
+        "s",
+        &json!([{"type": 2, "timestamp": now(), "data": text}]),
+    );
     s.append(&[large]).await;
-    let size = s.log.read(Stream::Replay, 0, None, 1).await.unwrap().entries.len();
+    let size = s
+        .log
+        .read(Stream::Replay, 0, None, 1)
+        .await
+        .unwrap()
+        .entries
+        .len();
     assert_eq!(size, 1);
     std::fs::write("/proc/self/clear_refs", "5").unwrap();
     let (before, begin) = (status("VmRSS"), Instant::now());
     s.drain().await;
-    println!("one upload of 57 MB: {:?}, memory {before} MB and at most {} MB more",
-        begin.elapsed(), status("VmHWM").saturating_sub(before));
+    println!(
+        "one upload of 57 MB: {:?}, memory {before} MB and at most {} MB more",
+        begin.elapsed(),
+        status("VmHWM").saturating_sub(before)
+    );
 }
 
 /// A million blocks: 10,000 recordings in 30 days, 100 uploads each, 40 uploads per file.
@@ -206,11 +286,17 @@ async fn a_million_blocks() {
     insert.param("team", s.team.id).execute().await.unwrap();
     println!("inserted after {:?}", begin.elapsed());
     let queries = [
-        "?limit=50", "?date_from=all", "?date_from=-7d", "?date_from=all&order=duration",
+        "?limit=50",
+        "?date_from=all",
+        "?date_from=-7d",
+        "?date_from=all&order=duration",
         "?date_from=all&duration_min=60&active_seconds_min=30&console_errors_min=2",
-        "?date_from=all&url=page%2F7", "?date_from=all&distinct_id=user-77",
-        "?date_from=all&console_text=x", "?date_from=all&events=%5B%22paid%22%5D",
-        "/00000005-0000-7000-8000-000000000000", "/00000005-0000-7000-8000-000000000000/blocks",
+        "?date_from=all&url=page%2F7",
+        "?date_from=all&distinct_id=user-77",
+        "?date_from=all&console_text=x",
+        "?date_from=all&events=%5B%22paid%22%5D",
+        "/00000005-0000-7000-8000-000000000000",
+        "/00000005-0000-7000-8000-000000000000/blocks",
     ];
     for query in queries {
         let mut times = vec![];
@@ -223,17 +309,33 @@ async fn a_million_blocks() {
         println!("{:4.0} ms (most {:4.0})  {query}", times[3], times[6]);
     }
     let begin = Instant::now();
-    clean_files(&s.context, &CancellationToken::new(), Utc::now()).await.unwrap();
+    clean_files(&s.context, &CancellationToken::new(), Utc::now())
+        .await
+        .unwrap();
     println!("nothing to clean: {:?}", begin.elapsed());
-    s.blobs.put(&format!("replay/2000-01-01/{}", Uuid::nil()), Bytes::new()).await.unwrap();
-    let clean = s.context.clickhouse.statement("SELECT count() FROM (SELECT DISTINCT location FROM replay_blocks)");
+    s.blobs
+        .put(&format!("replay/2000-01-01/{}", Uuid::nil()), Bytes::new())
+        .await
+        .unwrap();
+    let clean = s
+        .context
+        .clickhouse
+        .statement("SELECT count() FROM (SELECT DISTINCT location FROM replay_blocks)");
     let begin = Instant::now();
     clean.execute().await.unwrap();
     println!("names of all files in use: {:?}", begin.elapsed());
     let begin = Instant::now();
-    let job = crate::jobs().into_iter().find(|job| job.kind() == "replay.expire").unwrap();
-    job.run(&s.context, json!({}), CancellationToken::new()).await.unwrap();
+    let job = crate::jobs()
+        .into_iter()
+        .find(|job| job.kind() == "replay.expire")
+        .unwrap();
+    job.run(&s.context, json!({}), CancellationToken::new())
+        .await
+        .unwrap();
     println!("expiry with nothing to do: {:?}", begin.elapsed());
-    let delete = s.context.clickhouse.statement("DELETE FROM replay_blocks WHERE team_id = {team:Int64}");
+    let delete = s
+        .context
+        .clickhouse
+        .statement("DELETE FROM replay_blocks WHERE team_id = {team:Int64}");
     delete.param("team", s.team.id).execute().await.unwrap();
 }

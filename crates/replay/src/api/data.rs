@@ -12,7 +12,7 @@ use axum::body::Body;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, header};
 use axum::response::{IntoResponse, Response};
-use bytes::{Buf, Bytes};
+use bytes::Bytes;
 use chrono::DateTime;
 use futures::stream::{self, BoxStream, StreamExt, TryStreamExt};
 use serde::{Deserialize, Serialize};
@@ -64,7 +64,10 @@ async fn read_rows(
     let conditions = [
         (selection.start.is_some(), "first_ms >= {start:Int64}"),
         (selection.end.is_some(), "first_ms < {end:Int64}"),
-        (selection.after.is_some(), "(first_ms, block_id) > ({after:Int64}, {after_id:UUID})"),
+        (
+            selection.after.is_some(),
+            "(first_ms, block_id) > ({after:Int64}, {after_id:UUID})",
+        ),
     ];
     for (_, condition) in conditions.iter().filter(|(wanted, _)| *wanted) {
         sql.push_str(" AND ");
@@ -74,7 +77,11 @@ async fn read_rows(
     if let Some(limit) = selection.limit {
         sql.push_str(&format!(" LIMIT {limit}"));
     }
-    let mut query = context.clickhouse_read.statement(sql).param("team", team).param("session", session_id);
+    let mut query = context
+        .clickhouse_read
+        .statement(sql)
+        .param("team", team)
+        .param("session", session_id);
     if let Some(start) = selection.start {
         query = query.param("start", start);
     }
@@ -134,7 +141,10 @@ pub async fn blocks(
     let Query(page) = page.map_err(|error| ApiError::invalid("limit", error.body_text()))?;
     let limit = page.limit.unwrap_or(MAX_BLOCKS);
     if !(1..=MAX_BLOCKS).contains(&limit) {
-        return Err(ApiError::invalid("limit", format!("Use 1 to {MAX_BLOCKS}.")));
+        return Err(ApiError::invalid(
+            "limit",
+            format!("Use 1 to {MAX_BLOCKS}."),
+        ));
     }
     let after = page.after.map(|after| {
         let parts = after.split_once(':');
@@ -212,7 +222,11 @@ pub async fn snapshots(
     }
     // Before the status is sent. A later error breaks the connection off, so that the
     // browser does not take a part for the whole.
-    let first = chunks.next().await.transpose().map_err(ApiError::internal)?;
+    let first = chunks
+        .next()
+        .await
+        .transpose()
+        .map_err(ApiError::internal)?;
     let body = stream::iter(first.map(Ok)).chain(chunks);
     let mut response = Body::from_stream(body).into_response();
     let headers = response.headers_mut();
@@ -281,12 +295,15 @@ fn read_chunks(blobs: Arc<dyn BlobStore>, pieces: Vec<Piece>) -> Chunks {
 
 /// In small pieces, since the text can be 100 times larger.
 fn decompress(data: Bytes) -> Chunks {
-    let decoder = zstd::stream::read::Decoder::with_buffer(Cursor::new(data).into_inner().reader());
+    let decoder = zstd::stream::read::Decoder::with_buffer(Cursor::new(data));
     let stream = stream::once(async { decoder }).map_err(anyhow::Error::from);
     let pieces = stream.map_ok(|decoder| {
         stream::try_unfold(decoder, |mut decoder| async move {
             let mut piece = Vec::with_capacity(PIECE);
-            decoder.by_ref().take(PIECE as u64).read_to_end(&mut piece)?;
+            decoder
+                .by_ref()
+                .take(PIECE as u64)
+                .read_to_end(&mut piece)?;
             anyhow::Ok((!piece.is_empty()).then(|| (Bytes::from(piece), decoder)))
         })
     });
@@ -320,12 +337,27 @@ mod tests {
             offset,
             length,
         };
-        let rows = vec![row("a", 5, 5), row("a", 10, 1), row("a", 12, 1), row("b", 13, MAX_READ),
-            row("b", 13 + MAX_READ, 1)];
+        let rows = vec![
+            row("a", 5, 5),
+            row("a", 10, 1),
+            row("a", 12, 1),
+            row("b", 13, MAX_READ),
+            row("b", 13 + MAX_READ, 1),
+        ];
         let pieces = join(rows);
-        let pieces: Vec<_> = pieces.iter().map(|p| (p.location.as_str(), p.start, p.end)).collect();
-        assert_eq!(pieces, [("a", 5, 11), ("a", 12, 13), ("b", 13, 13 + MAX_READ),
-            ("b", 13 + MAX_READ, 14 + MAX_READ)]);
+        let pieces: Vec<_> = pieces
+            .iter()
+            .map(|p| (p.location.as_str(), p.start, p.end))
+            .collect();
+        assert_eq!(
+            pieces,
+            [
+                ("a", 5, 11),
+                ("a", 12, 13),
+                ("b", 13, 13 + MAX_READ),
+                ("b", 13 + MAX_READ, 14 + MAX_READ)
+            ]
+        );
     }
 
     #[tokio::test]
@@ -333,7 +365,10 @@ mod tests {
         let text = "é\0x".repeat(200_000);
         let mut frames = zstd::encode_all(text.as_bytes(), 3).unwrap();
         frames.extend(zstd::encode_all(&b"end"[..], 3).unwrap());
-        let pieces: Vec<Bytes> = decompress(frames.clone().into()).try_collect().await.unwrap();
+        let pieces: Vec<Bytes> = decompress(frames.clone().into())
+            .try_collect()
+            .await
+            .unwrap();
         assert!(pieces.len() > 5 && pieces.iter().all(|piece| piece.len() <= PIECE));
         assert_eq!(pieces.concat(), format!("{text}end").into_bytes());
         frames.truncate(frames.len() - 2);

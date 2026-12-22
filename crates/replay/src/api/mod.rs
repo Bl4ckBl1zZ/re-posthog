@@ -28,7 +28,11 @@ pub fn routes() -> OpenApiRouter<Context> {
         .routes(routes!(data::blocks))
         .routes(routes!(data::snapshots))
         .routes(routes!(playlists::list, playlists::create))
-        .routes(routes!(playlists::get, playlists::update, playlists::delete))
+        .routes(routes!(
+            playlists::get,
+            playlists::update,
+            playlists::delete
+        ))
         .routes(routes!(playlists::recordings))
         .routes(routes!(playlists::add, playlists::remove))
 }
@@ -56,5 +60,9 @@ async fn check_not_deleted(
 ) -> Result<(), ApiError> {
     let ids = [session_id.to_owned()].into();
     let deleted = store::deleted(context, &Sessions::from([(team, ids)])).await?;
-    if deleted.is_empty() { Ok(()) } else { Err(ApiError::NotFound) }
+    if deleted.is_empty() {
+        Ok(())
+    } else {
+        Err(ApiError::NotFound)
+    }
 }

@@ -71,7 +71,10 @@ impl PlaylistInput {
                 return Err(ApiError::invalid(field, detail));
             }
         }
-        let filters = self.filters.as_ref().map(|filters| Value::from(filters.clone()));
+        let filters = self
+            .filters
+            .as_ref()
+            .map(|filters| Value::from(filters.clone()));
         if filters.is_some_and(|filters| filters.to_string().contains("\\u0000")) {
             return Err(ApiError::invalid("filters", "NUL is not allowed."));
         }
@@ -93,7 +96,11 @@ pub fn read_body<T>(body: Result<Json<T>, JsonRejection>) -> Result<Json<T>, Api
 
 async fn find(context: &Context, team: TeamId, short_id: &str) -> Result<Playlist, ApiError> {
     let playlist = sqlx::query_as(sqlx::AssertSqlSafe(format!("{SELECT} AND short_id = $2")));
-    let playlist = playlist.bind(team).bind(short_id).fetch_one(&context.postgres).await?;
+    let playlist = playlist
+        .bind(team)
+        .bind(short_id)
+        .fetch_one(&context.postgres)
+        .await?;
     Ok(playlist)
 }
 
@@ -108,7 +115,12 @@ pub async fn list(
     Path(team): Path<TeamId>,
     headers: HeaderMap,
 ) -> Result<Json<PlaylistList>, ApiError> {
-    let team = context.auth.team(&headers, team, READ_PLAYLIST).await?.team.id;
+    let team = context
+        .auth
+        .team(&headers, team, READ_PLAYLIST)
+        .await?
+        .team
+        .id;
     let sql = format!("{SELECT} ORDER BY created_at DESC, id DESC");
     let playlists = sqlx::query_as(sqlx::AssertSqlSafe(sql)).bind(team);
     let results = playlists.fetch_all(&context.postgres).await?;
@@ -160,7 +172,12 @@ pub async fn get(
     Path((team, short_id)): Path<(TeamId, String)>,
     headers: HeaderMap,
 ) -> Result<Json<Playlist>, ApiError> {
-    let team = context.auth.team(&headers, team, READ_PLAYLIST).await?.team.id;
+    let team = context
+        .auth
+        .team(&headers, team, READ_PLAYLIST)
+        .await?
+        .team
+        .id;
     Ok(Json(find(&context, team, &short_id).await?))
 }
 
@@ -178,7 +195,12 @@ pub async fn update(
     headers: HeaderMap,
     body: Result<Json<PlaylistInput>, JsonRejection>,
 ) -> Result<Json<Playlist>, ApiError> {
-    let team = context.auth.team(&headers, team, WRITE_PLAYLIST).await?.team.id;
+    let team = context
+        .auth
+        .team(&headers, team, WRITE_PLAYLIST)
+        .await?
+        .team
+        .id;
     let Json(input) = read_body(body)?;
     input.check()?;
     sqlx::query(
@@ -207,13 +229,26 @@ pub async fn delete(
     Path((team, short_id)): Path<(TeamId, String)>,
     headers: HeaderMap,
 ) -> Result<StatusCode, ApiError> {
-    let team = context.auth.team(&headers, team, WRITE_PLAYLIST).await?.team.id;
+    let team = context
+        .auth
+        .team(&headers, team, WRITE_PLAYLIST)
+        .await?
+        .team
+        .id;
     let deleted = sqlx::query(
         "UPDATE recording_playlists SET deleted_at = now() \
          WHERE team_id = $1 AND short_id = $2 AND deleted_at IS NULL",
     );
-    let deleted = deleted.bind(team).bind(&short_id).execute(&context.postgres).await?;
-    if deleted.rows_affected() == 0 { Err(ApiError::NotFound) } else { Ok(StatusCode::NO_CONTENT) }
+    let deleted = deleted
+        .bind(team)
+        .bind(&short_id)
+        .execute(&context.postgres)
+        .await?;
+    if deleted.rows_affected() == 0 {
+        Err(ApiError::NotFound)
+    } else {
+        Ok(StatusCode::NO_CONTENT)
+    }
 }
 
 /// The recordings in a playlist.
@@ -256,7 +291,12 @@ pub async fn add(
     Path((team, short_id, session_id)): Path<(TeamId, String, String)>,
     headers: HeaderMap,
 ) -> Result<StatusCode, ApiError> {
-    let team = context.auth.team(&headers, team, WRITE_PLAYLIST).await?.team.id;
+    let team = context
+        .auth
+        .team(&headers, team, WRITE_PLAYLIST)
+        .await?
+        .team
+        .id;
     let mut transaction = context.postgres.begin().await?;
     lock_expiry(&mut transaction, true).await?;
     // Locked, so that two requests cannot both take the last place.
@@ -305,7 +345,12 @@ pub async fn remove(
     Path((team, short_id, session_id)): Path<(TeamId, String, String)>,
     headers: HeaderMap,
 ) -> Result<StatusCode, ApiError> {
-    let team = context.auth.team(&headers, team, WRITE_PLAYLIST).await?.team.id;
+    let team = context
+        .auth
+        .team(&headers, team, WRITE_PLAYLIST)
+        .await?
+        .team
+        .id;
     let removed = sqlx::query(
         "DELETE FROM recording_playlist_items item USING recording_playlists playlist \
          WHERE playlist.id = item.playlist_id AND playlist.team_id = $1 \
@@ -313,5 +358,9 @@ pub async fn remove(
     );
     let removed = removed.bind(team).bind(&short_id).bind(&session_id);
     let removed = removed.execute(&context.postgres).await?;
-    if removed.rows_affected() == 0 { Err(ApiError::NotFound) } else { Ok(StatusCode::NO_CONTENT) }
+    if removed.rows_affected() == 0 {
+        Err(ApiError::NotFound)
+    } else {
+        Ok(StatusCode::NO_CONTENT)
+    }
 }

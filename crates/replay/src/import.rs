@@ -67,10 +67,7 @@ pub enum ImportError {
 /// from another process than the server. Blocks that exist are left out, and a live
 /// block with the same id wins. Give 10 to 50 MB of lines in one call: less makes many
 /// small files, and all of it is in memory.
-pub async fn import(
-    context: &Context,
-    blocks: Vec<OldBlock>,
-) -> Result<ImportReport, ImportError> {
+pub async fn import(context: &Context, blocks: Vec<OldBlock>) -> Result<ImportReport, ImportError> {
     let mut sessions = Sessions::new();
     for block in &blocks {
         let ids = sessions.entry(block.team_id).or_default();
@@ -125,7 +122,10 @@ async fn existing(context: &Context, blocks: &[OldBlock]) -> anyhow::Result<Hash
             );
             let rows = rows.param("team", team).param_array("sessions", sessions);
             let rows: Vec<Row> = rows.param_array("ids", ids).rows().await?;
-            found.extend(rows.into_iter().map(|row| (team, row.session_id, row.block_id)));
+            found.extend(
+                rows.into_iter()
+                    .map(|row| (team, row.session_id, row.block_id)),
+            );
         }
     }
     Ok(found)
@@ -205,7 +205,9 @@ pub fn split_windows(text: &[u8]) -> Option<Vec<(String, Bytes)>> {
             windows.push((name, vec![]));
             windows.len() - 1
         });
-        windows[index].1.extend(line.strip_suffix(b"\n").unwrap_or(line));
+        windows[index]
+            .1
+            .extend(line.strip_suffix(b"\n").unwrap_or(line));
         windows[index].1.push(b'\n');
     }
     let windows = windows.into_iter();

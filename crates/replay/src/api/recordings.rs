@@ -162,7 +162,7 @@ struct Row {
     logs: u64,
     warnings: u64,
     errors: u64,
-    events: u64,
+    event_total: u64,
     blocks: u64,
     size: u64,
     source: String,
@@ -179,7 +179,7 @@ const SELECT: &str = "SELECT session_id, \
     sum(b.click_count) AS clicks, sum(b.keypress_count) AS keypresses, \
     sum(b.mouse_activity_count) AS mouse, sum(b.console_log_count) AS logs, \
     sum(b.console_warn_count) AS warnings, sum(b.console_error_count) AS errors, \
-    sum(b.event_count) AS events, count() AS blocks, sum(b.length) AS size, \
+    sum(b.event_count) AS event_total, count() AS blocks, sum(b.length) AS size, \
     any(b.snapshot_source) AS source, toInt64(toUnixTimestamp(max(b.expires_at))) AS expires \
     FROM replay_blocks AS b FINAL WHERE b.team_id = {team:Int64}";
 
@@ -191,9 +191,16 @@ fn milliseconds(value: i64) -> DateTime<Utc> {
 fn read_time(name: &str, text: &str, now: DateTime<Utc>, end: bool) -> Result<i64, ApiError> {
     let invalid = || ApiError::invalid(name, "Use a time such as 2026-01-31T12:00:00Z or -7d.");
     if let Some(relative) = text.strip_prefix('-') {
-        let split = relative.len().checked_sub(1).filter(|at| relative.is_char_boundary(*at));
+        let split = relative
+            .len()
+            .checked_sub(1)
+            .filter(|at| relative.is_char_boundary(*at));
         let (number, unit) = relative.split_at(split.ok_or_else(invalid)?);
-        let number: i64 = number.parse().ok().filter(|n| *n >= 0).ok_or_else(invalid)?;
+        let number: i64 = number
+            .parse()
+            .ok()
+            .filter(|n| *n >= 0)
+            .ok_or_else(invalid)?;
         let time = match unit {
             "h" => TimeDelta::try_hours(number),
             "d" => TimeDelta::try_days(number),
@@ -205,7 +212,9 @@ fn read_time(name: &str, text: &str, now: DateTime<Utc>, end: bool) -> Result<i6
     }
     if let Ok(day) = NaiveDate::parse_from_str(text, "%Y-%m-%d") {
         let day = day.checked_add_signed(TimeDelta::days(i64::from(end)));
-        let time = day.and_then(|day| day.and_hms_opt(0, 0, 0)).ok_or_else(invalid)?;
+        let time = day
+            .and_then(|day| day.and_hms_opt(0, 0, 0))
+            .ok_or_else(invalid)?;
         return Ok(time.and_utc().timestamp_millis());
     }
     let time = DateTime::parse_from_rfc3339(text).map_err(|_| invalid())?;
@@ -289,7 +298,12 @@ async fn finish(
     )
     .bind(team)
     // Text with NUL is not in Postgres, and would be an error.
-    .bind(distinct_ids.into_iter().filter(|id| !id.contains('\0')).collect::<Vec<_>>())
+    .bind(
+        distinct_ids
+            .into_iter()
+            .filter(|id| !id.contains('\0'))
+            .collect::<Vec<_>>(),
+    )
     .fetch_all(&context.postgres)
     .await?;
     let persons: HashMap<String, Uuid> = persons.into_iter().collect();
@@ -317,7 +331,7 @@ async fn finish(
             console_log_count: row.logs,
             console_warn_count: row.warnings,
             console_error_count: row.errors,
-            event_count: row.events,
+            event_count: row.event_total,
             block_count: row.blocks,
             size: row.size,
             snapshot_source: row.source,
@@ -337,7 +351,8 @@ pub async fn recordings_by_id(
     let mut found = vec![];
     for ids in ids.chunks(IDS_PER_QUERY) {
         let mut sql = Sql::default();
-        sql.rows.push_str(" AND b.session_id IN {ids:Array(String)}");
+        sql.rows
+            .push_str(" AND b.session_id IN {ids:Array(String)}");
         sql.list("ids", ids.to_vec());
         let rows = sql.run(context, team, "").await?;
         found.extend(finish(context, team, rows).await?);
@@ -346,20 +361,22 @@ pub async fn recordings_by_id(
     Ok(found)
 }
 
-async fn read_filters(
-    context: &Context,
-    team: TeamId,
-    filters: &Filters,
-) -> Result<Sql, ApiError> {
+async fn read_filters(context: &Context, team: TeamId, filters: &Filters) -> Result<Sql, ApiError> {
     let now = Utc::now();
     let mut sql = Sql::default();
-    let default = if filters.session_ids.is_some() { "all" } else { "-3d" };
+    let default = if filters.session_ids.is_some() {
+        "all"
+    } else {
+        "-3d"
+    };
     let from = match filters.date_from.as_deref().unwrap_or(default) {
         "all" => None,
         text => Some(read_time("date_from", text, now, false)?),
     };
     let to = filters.date_to.as_deref();
-    let to = to.map(|text| read_time("date_to", text, now, true)).transpose()?;
+    let to = to
+        .map(|text| read_time("date_to", text, now, true))
+        .transpose()?;
     // ClickHouse reads these as `DateTime64`, which ends in 2299.
     let limit = |time: i64| time.clamp(0, 10_000_000_000_000);
     // A recording that starts in this time has a block in it. All of its blocks are
@@ -390,14 +407,23 @@ async fn read_filters(
         ));
     }
     if let Some(ids) = &filters.session_ids {
-        sql.rows.push_str(" AND b.session_id IN {ids:Array(String)}");
+        sql.rows
+            .push_str(" AND b.session_id IN {ids:Array(String)}");
         sql.list("ids", read_list("session_ids", ids, IDS_PER_QUERY)?);
     }
     let numbers = [
         ("duration_min", "end_ms - start_ms >=", filters.duration_min),
         ("duration_max", "end_ms - start_ms <=", filters.duration_max),
-        ("active_seconds_min", "active_ms >=", filters.active_seconds_min),
-        ("active_seconds_max", "active_ms <=", filters.active_seconds_max),
+        (
+            "active_seconds_min",
+            "active_ms >=",
+            filters.active_seconds_min,
+        ),
+        (
+            "active_seconds_max",
+            "active_ms <=",
+            filters.active_seconds_max,
+        ),
     ];
     for (name, condition, seconds) in numbers {
         if let Some(seconds) = seconds {
@@ -411,11 +437,13 @@ async fn read_filters(
     }
     if let Some(id) = &filters.distinct_id {
         sql.value("distinct_id", id);
-        sql.recordings.push("countIf(b.distinct_id = {distinct_id:String}) > 0".into());
+        sql.recordings
+            .push("countIf(b.distinct_id = {distinct_id:String}) > 0".into());
     }
     if let Some(url) = &filters.url {
         sql.value("url_part", url);
-        sql.recordings.push("countIf(position(b.first_url, {url_part:String}) > 0) > 0".into());
+        sql.recordings
+            .push("countIf(position(b.first_url, {url_part:String}) > 0) > 0".into());
     }
     if let Some(person) = filters.person_id {
         let ids: Vec<String> = sqlx::query_scalar(
@@ -433,7 +461,8 @@ async fn read_filters(
             return Err(ApiError::invalid("person_id", detail));
         }
         sql.list("person", ids);
-        sql.recordings.push("countIf(b.distinct_id IN {person:Array(String)}) > 0".into());
+        sql.recordings
+            .push("countIf(b.distinct_id IN {person:Array(String)}) > 0".into());
     }
     if let Some(text) = &filters.console_text {
         sql.value("console_text", text);
@@ -489,7 +518,9 @@ pub async fn list(
         Direction::Desc => ("<", "DESC"),
     };
     if let Some(after) = &filters.after {
-        let parts = after.split_once(':').and_then(|(value, id)| Some((value.parse::<i64>().ok()?, id)));
+        let parts = after
+            .split_once(':')
+            .and_then(|(value, id)| Some((value.parse::<i64>().ok()?, id)));
         let invalid = || ApiError::invalid("after", "Use `next` of the page before.");
         let (value, id) = parts.ok_or_else(invalid)?;
         sql.value("after", value);
@@ -498,7 +529,10 @@ pub async fn list(
             "(toInt64({column}), session_id) {compare} ({{after:Int64}}, {{after_id:String}})"
         ));
     }
-    let end = format!(" ORDER BY toInt64({column}) {direction}, session_id {direction} LIMIT {}", limit + 1);
+    let end = format!(
+        " ORDER BY toInt64({column}) {direction}, session_id {direction} LIMIT {}",
+        limit + 1
+    );
     let mut rows = sql.run(&context, team, &end).await?;
     let has_more = rows.len() > limit as usize;
     rows.truncate(limit as usize);
@@ -581,7 +615,11 @@ pub async fn delete(
 pub async fn check_exists(context: &Context, team: TeamId, id: &str) -> Result<(), ApiError> {
     check_not_deleted(context, team, id).await?;
     let found = existing(context, team, &[id.to_owned()]).await?;
-    if found.is_empty() { Err(ApiError::NotFound) } else { Ok(()) }
+    if found.is_empty() {
+        Err(ApiError::NotFound)
+    } else {
+        Ok(())
+    }
 }
 
 async fn existing(
@@ -599,7 +637,11 @@ async fn existing(
             "SELECT DISTINCT session_id FROM replay_blocks \
              WHERE team_id = {team:Int64} AND session_id IN {ids:Array(String)}",
         );
-        let rows = query.param("team", team).param_array("ids", ids).rows().await;
+        let rows = query
+            .param("team", team)
+            .param_array("ids", ids)
+            .rows()
+            .await;
         let rows: Vec<Id> = rows.map_err(query_failed)?;
         found.extend(rows.into_iter().map(|row| row.session_id));
     }
@@ -658,7 +700,18 @@ mod tests {
         assert_eq!(read("1970-01-02", false), Some(86_400_000));
         assert_eq!(read("1970-01-02", true), Some(2 * 86_400_000));
         assert_eq!(read("1970-01-01T01:00:00+01:00", true), Some(0));
-        for text in ["", "-", "-d", "-1", "-é", "--1d", "-99999999999999d", "1970-01-32", "x", "5"] {
+        for text in [
+            "",
+            "-",
+            "-d",
+            "-1",
+            "-é",
+            "--1d",
+            "-99999999999999d",
+            "1970-01-32",
+            "x",
+            "5",
+        ] {
             assert_eq!(read(text, false), None, "{text}");
         }
         assert!(read_seconds("x", f64::NAN).is_err() && read_seconds("x", -1.0).is_err());

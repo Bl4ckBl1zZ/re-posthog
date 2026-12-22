@@ -13,17 +13,39 @@ fn encode(text: &str) -> String {
 /// Recordings `a` to `d`, one hour apart, `a` the oldest.
 async fn four() -> (Setup, i64) {
     let s = setup().await;
-    let start = now() - 5 * 3_600_000;
+    let start = now() - 270 * 60_000;
     let at = |n: i64| start + n * 3_600_000;
-    let mut d = upload(&s.team, "d", &json!([meta(at(3), "https://Shop.example/%_"), console(at(3), "error", "Ärger im Paradies")]));
+    let mut d = upload(
+        &s.team,
+        "d",
+        &json!([
+            meta(at(3), "https://Shop.example/%_"),
+            console(at(3), "error", "Ärger im Paradies")
+        ]),
+    );
     d.distinct_id = "o'neil\\\n\t\"é".into();
     s.store(&[
-        upload(&s.team, "a", &json!([meta(at(0), "https://a.example/"), click(at(0) + 90_000)])),
+        upload(
+            &s.team,
+            "a",
+            &json!([meta(at(0), "https://a.example/"), click(at(0) + 90_000)]),
+        ),
         upload(&s.team, "b", &json!([click(at(1)), click(at(1) + 3000)])),
-        upload(&s.team, "c", &json!([console(at(2), "error", "x"), console(at(2), "error", "y"),
-            meta(at(2), "https://c.example/")])),
+        upload(
+            &s.team,
+            "c",
+            &json!([
+                console(at(2), "error", "x"),
+                console(at(2), "error", "y"),
+                meta(at(2), "https://c.example/")
+            ]),
+        ),
         // A second page of the same recording.
-        upload(&s.team, "c", &json!([meta(at(2) + 5000, "https://c.example/checkout")])),
+        upload(
+            &s.team,
+            "c",
+            &json!([meta(at(2) + 5000, "https://c.example/checkout")]),
+        ),
         d,
     ])
     .await;
@@ -58,7 +80,10 @@ async fn filters() {
         ("console_errors_min=1".into(), "dc"),
         ("console_errors_min=2".into(), "c"),
         (format!("console_text={}", encode("ärger")), "d"),
-        (format!("session_ids={}", encode(r#"["a","c","none","it's"]"#)), "ca"),
+        (
+            format!("session_ids={}", encode(r#"["a","c","none","it's"]"#)),
+            "ca",
+        ),
         ("session_ids=%5B%5D".into(), ""),
         ("order=duration".into(), "acbd"),
         ("order=active_seconds".into(), "badc"),
@@ -100,11 +125,21 @@ async fn pages_do_not_repeat_or_skip() {
     let s = setup().await;
     let start = now() - 3_600_000;
     // Many with the same time.
-    let uploads: Vec<_> = (0..23).map(|n| {
-        upload(&s.team, &format!("s{n:02}"), &json!([click(start + n / 10)]))
-    }).collect();
+    let uploads: Vec<_> = (0..23)
+        .map(|n| {
+            upload(
+                &s.team,
+                &format!("s{n:02}"),
+                &json!([click(start + n / 10)]),
+            )
+        })
+        .collect();
     s.store(&uploads).await;
-    for order in ["order=start_time", "order=start_time&direction=asc", "order=click_count"] {
+    for order in [
+        "order=start_time",
+        "order=start_time&direction=asc",
+        "order=click_count",
+    ] {
         let (mut all, mut next) = (vec![], None);
         loop {
             let after = next.map(|next: String| format!("&after={}", encode(&next)));
@@ -118,11 +153,20 @@ async fn pages_do_not_repeat_or_skip() {
             }
             if all.len() == 5 {
                 // New recordings do not move the pages.
-                let time = if order.contains("asc") { start - 1000 } else { now() };
-                s.store(&[upload(&s.team, &format!("x{order}"), &json!([click(time)]))]).await;
+                let time = if order.contains("asc") {
+                    start - 1000
+                } else {
+                    now()
+                };
+                s.store(&[upload(&s.team, &format!("x{order}"), &json!([click(time)]))])
+                    .await;
             }
         }
-        let known: Vec<_> = all.iter().filter(|id| id.starts_with('s')).cloned().collect();
+        let known: Vec<_> = all
+            .iter()
+            .filter(|id| id.starts_with('s'))
+            .cloned()
+            .collect();
         let mut sorted = known.clone();
         sorted.sort_unstable();
         sorted.dedup();
@@ -136,16 +180,24 @@ async fn events_in_the_session() {
     let event = |session: &str, name: &str, team: &Team| {
         json!({"team_id": team.id, "uuid": Uuid::new_v4(), "event": name, "distinct_id": "x",
             "timestamp": time(start + 1000).format("%Y-%m-%d %H:%M:%S").to_string(),
-            "session_id": session}).to_string()
+            "session_id": session})
+        .to_string()
     };
     let rows = [
-        event("a", "paid", &s.team), event("a", "o'clock \\", &s.team), event("b", "paid", &s.team),
-        event("d", "paid", &s.other), event("", "paid", &s.team),
+        event("a", "paid", &s.team),
+        event("a", "o'clock \\", &s.team),
+        event("b", "paid", &s.team),
+        event("d", "paid", &s.other),
+        event("", "paid", &s.team),
     ];
-    let insert = s.context.clickhouse.statement("INSERT INTO events FORMAT JSONEachRow");
+    let insert = s
+        .context
+        .clickhouse
+        .statement("INSERT INTO events FORMAT JSONEachRow");
     insert.insert(rows.join("\n").into(), None).await.unwrap();
     let listed = async |names: Value| {
-        s.listed(&format!("events={}", encode(&names.to_string()))).await
+        s.listed(&format!("events={}", encode(&names.to_string())))
+            .await
     };
     assert_eq!(listed(json!(["paid"])).await, ids(&["b", "a"]));
     assert_eq!(listed(json!(["paid", "o'clock \\"])).await, ids(&["a"]));
@@ -158,7 +210,11 @@ async fn persons() {
     let (mut s, _) = four().await;
     s.context.persons = Arc::new(MemoryPersons::default());
     let person = Uuid::new_v4();
-    for (team, distinct) in [(&s.team, "user-1"), (&s.team, "alias"), (&s.other, "o'neil\\\n\t\"é")] {
+    for (team, distinct) in [
+        (&s.team, "user-1"),
+        (&s.team, "alias"),
+        (&s.other, "o'neil\\\n\t\"é"),
+    ] {
         sqlx::query(
             "WITH person AS (INSERT INTO persons (team_id, uuid, created_at) VALUES ($1, $2, now()) \
              ON CONFLICT (team_id, uuid) DO UPDATE SET is_identified = true RETURNING id) \
@@ -172,8 +228,14 @@ async fn persons() {
         .await
         .unwrap();
     }
-    assert_eq!(s.listed(&format!("person_id={person}")).await, ids(&["c", "b", "a"]));
-    assert_eq!(s.listed(&format!("person_id={}", Uuid::new_v4())).await, ids(&[]));
+    assert_eq!(
+        s.listed(&format!("person_id={person}")).await,
+        ids(&["c", "b", "a"])
+    );
+    assert_eq!(
+        s.listed(&format!("person_id={}", Uuid::new_v4())).await,
+        ids(&[])
+    );
     let list = s.get("").await;
     // The person of `d` is in the other team.
     assert_eq!(list["results"][0]["person_id"], Value::Null);
@@ -189,8 +251,13 @@ async fn persons() {
     .execute(&s.context.postgres)
     .await
     .unwrap();
-    let answer = s.call(Method::GET, &format!("?person_id={person}"), None).await;
-    assert_eq!((answer.status, &answer.json()["attr"]), (StatusCode::BAD_REQUEST, &json!("person_id")));
+    let answer = s
+        .call(Method::GET, &format!("?person_id={person}"), None)
+        .await;
+    assert_eq!(
+        (answer.status, &answer.json()["attr"]),
+        (StatusCode::BAD_REQUEST, &json!("person_id"))
+    );
 }
 
 #[tokio::test]
@@ -199,23 +266,46 @@ async fn invalid_input() {
     let many: Vec<String> = (0..501).map(|n| n.to_string()).collect();
     let many = format!("session_ids={}", encode(&json!(many).to_string()));
     for query in [
-        "limit=0", "limit=101", "limit=x", "after=x", "after=5", "date_from=yesterday", "date_to=-5x",
-        "duration_min=-1", "duration_max=NaN", "active_seconds_min=inf", "person_id=5", "events=paid",
-        "events=%5B1%5D", "session_ids=a", "order=name", "direction=up", "console_errors_min=-1",
-        "unknown=1", &many,
+        "limit=0",
+        "limit=101",
+        "limit=x",
+        "after=x",
+        "after=5",
+        "date_from=yesterday",
+        "date_to=-5x",
+        "duration_min=-1",
+        "duration_max=NaN",
+        "active_seconds_min=inf",
+        "person_id=5",
+        "events=paid",
+        "events=%5B1%5D",
+        "session_ids=a",
+        "order=name",
+        "direction=up",
+        "console_errors_min=-1",
+        "unknown=1",
+        &many,
     ] {
         let answer = s.call(Method::GET, &format!("?{query}"), None).await;
         assert_eq!(answer.status, StatusCode::BAD_REQUEST, "{query}");
         assert_eq!(answer.json()["type"], "validation_error", "{query}");
     }
     for query in ["limit=0", "limit=10001", "limit=x", "after=1", "after=1:x"] {
-        let answer = s.call(Method::GET, &format!("/s/blocks?{query}"), None).await;
+        let answer = s
+            .call(Method::GET, &format!("/s/blocks?{query}"), None)
+            .await;
         assert_eq!(answer.status, StatusCode::BAD_REQUEST, "blocks {query}");
     }
     let answer = s.call(Method::GET, "/s/snapshots?start=x", None).await;
     assert_eq!(answer.status, StatusCode::BAD_REQUEST);
     let too_many: Vec<String> = (0..1001).map(|n| n.to_string()).collect();
-    for ids in [json!([]), json!(too_many), json!([1]), json!("a"), Value::Null] {
+    for ids in [
+        json!([]),
+        json!(too_many),
+        json!([1]),
+        json!("a"),
+        Value::Null,
+    ] {
         let body = json!({"session_recording_ids": ids});
         let answer = s.call(Method::POST, "/bulk_delete", Some(body)).await;
         assert_eq!(answer.status, StatusCode::BAD_REQUEST);
@@ -229,7 +319,10 @@ async fn many_are_deleted_together() {
     let (s, _) = four().await;
     let body = json!({"session_recording_ids": ["a", "c", "c", "none"]});
     let answer = s.call(Method::POST, "/bulk_delete", Some(body)).await;
-    assert_eq!((answer.status, answer.json()), (StatusCode::OK, json!({"deleted_count": 2})));
+    assert_eq!(
+        (answer.status, answer.json()),
+        (StatusCode::OK, json!({"deleted_count": 2}))
+    );
     assert_eq!(s.listed("").await, ids(&["d", "b"]));
     assert_eq!(s.jobs.0.lock().unwrap().len(), 1);
     for missing in ["a", "none"] {

@@ -1,8 +1,8 @@
 use app_core::blob::BlobStore;
-use app_core::event::CapturedReplay;
-use app_core::log::{DurableLog, Stream};
 use app_core::error::ApiError;
+use app_core::event::CapturedReplay;
 use app_core::ids::TeamId;
+use app_core::log::{DurableLog, Stream};
 use app_core::teams::{Team, TeamDirectory};
 use async_trait::async_trait;
 use proptest::prelude::*;
@@ -18,8 +18,15 @@ const DAY: i64 = 24 * 3600 * 1000;
 async fn an_upload_becomes_a_recording() {
     let s = setup().await;
     let (session, start) = (new_session(), now() - 60_000);
-    let first = upload(&s.team, &session, &json!([meta(start, "https://a.example/x?y=1"),
-        click(start + 1000), console(start + 1500, "error", "Broken")]));
+    let first = upload(
+        &s.team,
+        &session,
+        &json!([
+            meta(start, "https://a.example/x?y=1"),
+            click(start + 1000),
+            console(start + 1500, "error", "Broken")
+        ]),
+    );
     let mut second = upload(&s.team, &session, &json!([click(start + 3000)]));
     second.window_id = "window-2".into();
     second.distinct_id = "user-2".into();
@@ -44,7 +51,10 @@ async fn an_upload_becomes_a_recording() {
     all.sort_unstable();
     assert_eq!(s.played(&session).await, all);
     // Both uploads share a file, and the log row is there.
-    assert_eq!((s.blobs.0.lock().unwrap().len(), s.log_count().await), (1, 1));
+    assert_eq!(
+        (s.blobs.0.lock().unwrap().len(), s.log_count().await),
+        (1, 1)
+    );
     assert_eq!(metrics(&s.context).await.unwrap().lag_records, 0);
 }
 
@@ -63,12 +73,21 @@ async fn what_is_not_stored() {
     let mut unknown = upload(&s.team, "unknown", &items);
     unknown.token = "phc_nobody".into();
     let empty = upload(&s.team, "empty", &json!([]));
-    let old = upload(&s.team, "old", &json!([click(now() - 7 * DAY - 1000), click(now())]));
+    let old = upload(
+        &s.team,
+        "old",
+        &json!([click(now() - 7 * DAY - 1000), click(now())]),
+    );
     let recent = upload(&s.team, "recent", &json!([click(now() - 7 * DAY + 60_000)]));
     let logs = upload(&s.team, "logs", &json!([console(now(), "error", "x")]));
     s.store(&[off, unknown, empty, old, recent, logs]).await;
 
-    let stored: Vec<_> = s.rows().await.into_iter().map(|row| row.session_id).collect();
+    let stored: Vec<_> = s
+        .rows()
+        .await
+        .into_iter()
+        .map(|row| row.session_id)
+        .collect();
     assert_eq!(stored, ["logs", "recent"]);
     assert!(super::rows(&s.context, &disabled).await.is_empty());
     assert_eq!(s.log_count().await, 0);
@@ -94,7 +113,10 @@ async fn the_same_upload_twice_counts_once() {
     s.store(&[first.clone(), first.clone()]).await;
     s.store(&[again]).await;
     let recording = s.get("/s").await;
-    assert_eq!((&recording["event_count"], &recording["block_count"]), (&json!(2), &json!(1)));
+    assert_eq!(
+        (&recording["event_count"], &recording["block_count"]),
+        (&json!(2), &json!(1))
+    );
     assert_eq!(s.played("s").await, lines(&first));
     let blocks = s.get("/s/blocks").await;
     assert_eq!(blocks["results"].as_array().unwrap().len(), 1);
@@ -103,20 +125,35 @@ async fn the_same_upload_twice_counts_once() {
 #[tokio::test]
 async fn deleted_recordings_stay_deleted() {
     let s = setup().await;
-    let gone = upload(&s.team, "gone", &json!([click(now()), console(now(), "log", "secret")]));
+    let gone = upload(
+        &s.team,
+        "gone",
+        &json!([click(now()), console(now(), "log", "secret")]),
+    );
     let kept = upload(&s.team, "kept", &json!([click(now())]));
     s.store(&[gone.clone(), kept]).await;
-    assert_eq!(s.call(Method::DELETE, "/gone", None).await.status, StatusCode::NO_CONTENT);
+    assert_eq!(
+        s.call(Method::DELETE, "/gone", None).await.status,
+        StatusCode::NO_CONTENT
+    );
     // At once, although no job has run.
     assert_eq!(s.listed("").await, ["kept"]);
     for path in ["/gone", "/gone/blocks", "/gone/snapshots"] {
-        assert_eq!(s.call(Method::GET, path, None).await.status, StatusCode::NOT_FOUND);
+        assert_eq!(
+            s.call(Method::GET, path, None).await.status,
+            StatusCode::NOT_FOUND
+        );
     }
     let late = upload(&s.team, "gone", &json!([click(now())]));
     // Another team has its own sessions, also with the same id.
     let namesake = upload(&s.other, "gone", &json!([click(now())]));
     s.store(&[late, gone, namesake]).await;
-    let stored: Vec<_> = s.rows().await.into_iter().map(|row| row.session_id).collect();
+    let stored: Vec<_> = s
+        .rows()
+        .await
+        .into_iter()
+        .map(|row| row.session_id)
+        .collect();
     assert_eq!((stored, s.log_count().await), (vec!["kept".to_owned()], 0));
     assert_eq!(super::rows(&s.context, &s.other).await.len(), 1);
 }
@@ -141,7 +178,10 @@ async fn lost_and_unreadable_records_do_not_block() {
     // Kept for people to look at.
     let kept = s.blobs.list("replay-unreadable/", "", 10).await.unwrap();
     assert_eq!(kept.len(), 2);
-    assert_eq!(s.blobs.get(&kept[0], 0..bad.len() as u64).await.unwrap(), bad);
+    assert_eq!(
+        s.blobs.get(&kept[0], 0..bad.len() as u64).await.unwrap(),
+        bad
+    );
     let metrics = metrics(&s.context).await.unwrap();
     assert!(metrics.lost_records >= 1 && metrics.unreadable_records >= 2);
 }
@@ -167,7 +207,8 @@ async fn a_failed_team_lookup_drops_nothing() {
     let mut s = setup().await;
     let teams = FakeTeams(vec![Arc::new(s.team.clone())]);
     s.context.teams = Arc::new(ShakyTeams(teams, AtomicU32::new(0)));
-    s.store(&[upload(&s.team, "s", &json!([click(now())]))]).await;
+    s.store(&[upload(&s.team, "s", &json!([click(now())]))])
+        .await;
     assert_eq!(s.rows().await.len(), 1);
 }
 
@@ -175,10 +216,26 @@ async fn a_failed_team_lookup_drops_nothing() {
 async fn small_batches_and_one_large_record() {
     let s = setup().await;
     let large = "x".repeat(3 << 20);
-    let mut uploads: Vec<_> = (0..20).map(|n| upload(&s.team, "s", &json!([click(now() + n)]))).collect();
-    uploads.insert(7, upload(&s.team, "s", &json!([{"type": 2, "timestamp": now(), "data": large}])));
+    let mut uploads: Vec<_> = (0..20)
+        .map(|n| upload(&s.team, "s", &json!([click(now() + n)])))
+        .collect();
+    uploads.insert(
+        7,
+        upload(
+            &s.team,
+            "s",
+            &json!([{"type": 2, "timestamp": now(), "data": large}]),
+        ),
+    );
     s.append(&uploads).await;
-    drain(&s.context, Settings { batch_bytes: 1000, ..FAST }).await;
+    drain(
+        &s.context,
+        Settings {
+            batch_bytes: 1000,
+            ..FAST
+        },
+    )
+    .await;
     let mut all: Vec<_> = uploads.iter().flat_map(lines).collect();
     all.sort_unstable();
     assert_eq!(s.played("s").await, all);
@@ -187,7 +244,10 @@ async fn small_batches_and_one_large_record() {
 /// Records from `fixtures/sdk/http/s`, as capture makes them.
 pub fn fixtures(team: &Team) -> Vec<(String, CapturedReplay)> {
     let directory = concat!(env!("CARGO_MANIFEST_DIR"), "/../../fixtures/sdk/http/s");
-    let mut paths: Vec<_> = std::fs::read_dir(directory).unwrap().map(|e| e.unwrap().path()).collect();
+    let mut paths: Vec<_> = std::fs::read_dir(directory)
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .collect();
     paths.sort();
     let mut uploads = vec![];
     for path in paths {
@@ -210,7 +270,10 @@ pub fn fixtures(team: &Team) -> Vec<(String, CapturedReplay)> {
                 host: None,
                 items: serde_json::value::to_raw_value(&properties["$snapshot_items"]).unwrap(),
             };
-            uploads.push((path.file_stem().unwrap().to_str().unwrap().to_owned(), upload));
+            uploads.push((
+                path.file_stem().unwrap().to_str().unwrap().to_owned(),
+                upload,
+            ));
         }
     }
     uploads
@@ -218,7 +281,8 @@ pub fn fixtures(team: &Team) -> Vec<(String, CapturedReplay)> {
 
 #[tokio::test]
 async fn fixtures_of_the_sdks_come_back_unchanged() {
-    let s = setup().await;
+    // They are old, and the expiry job of another test must not take them.
+    let s = setup_with(|team| team.replay_retention_days = 10_000).await;
     let fixtures = fixtures(&s.team);
     assert!(fixtures.len() >= 15);
     for (name, mut upload) in fixtures {
@@ -232,7 +296,12 @@ async fn fixtures_of_the_sdks_come_back_unchanged() {
     let recording = s.get("/web-old-2").await;
     assert_eq!(recording["click_count"], 2);
     let recording = s.get("/web-replay-1").await;
-    assert!(recording["start_url"].as_str().unwrap().contains("/web-replay?utm_source=fixture"));
+    assert!(
+        recording["start_url"]
+            .as_str()
+            .unwrap()
+            .contains("/web-replay?utm_source=fixture")
+    );
     assert_eq!(s.get("/source-mobile").await["snapshot_source"], "mobile");
 }
 

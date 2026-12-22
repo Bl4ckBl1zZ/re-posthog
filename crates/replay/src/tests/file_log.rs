@@ -22,7 +22,8 @@ impl FileLog {
         fs::write(directory.join("id"), uuid::Uuid::new_v4().to_string()).unwrap();
         let mut file = fs::File::create_new(directory.join("records")).unwrap();
         for record in records {
-            file.write_all(&(record.len() as u32).to_le_bytes()).unwrap();
+            file.write_all(&(record.len() as u32).to_le_bytes())
+                .unwrap();
             file.write_all(&record).unwrap();
         }
         file.sync_all().unwrap();
@@ -42,7 +43,10 @@ impl FileLog {
             let mut parts = position.split(' ').map(|part| part.parse::<Offset>().ok());
             let (committed, prepared) = (parts.next().flatten().unwrap(), parts.next().flatten());
             let (stream, consumer) = (Stream::Replay, Consumer::Ingest);
-            memory.register(stream, consumer, Start::Oldest).await.unwrap();
+            memory
+                .register(stream, consumer, Start::Oldest)
+                .await
+                .unwrap();
             memory.commit(stream, consumer, committed).await.unwrap();
             if let Some(end) = prepared {
                 memory.prepare(stream, consumer, end).await.unwrap();

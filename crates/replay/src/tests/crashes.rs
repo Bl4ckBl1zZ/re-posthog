@@ -31,9 +31,15 @@ fn some_uploads(team: &Team) -> Vec<CapturedReplay> {
     let part = |session, n: i64| {
         let time = now() + n;
         let text = format!("message {n}");
-        upload(team, session, &json!([click(time), console(time, "warn", &text)]))
+        upload(
+            team,
+            session,
+            &json!([click(time), console(time, "warn", &text)]),
+        )
     };
-    let mut uploads: Vec<_> = (0..6).map(|n| part(["a", "b"][n as usize % 2], n)).collect();
+    let mut uploads: Vec<_> = (0..6)
+        .map(|n| part(["a", "b"][n as usize % 2], n))
+        .collect();
     // The client sent one twice.
     uploads.push(uploads[2].clone());
     uploads
@@ -47,7 +53,11 @@ async fn check(s: &Setup, uploads: &[CapturedReplay], place: &str) {
     let mut found: Vec<_> = s.rows().await.into_iter().map(|row| row.block_id).collect();
     found.sort_unstable();
     assert_eq!(found, ids, "blocks after {place}");
-    assert_eq!(s.log_count().await, ids.len() as u64, "console logs after {place}");
+    assert_eq!(
+        s.log_count().await,
+        ids.len() as u64,
+        "console logs after {place}"
+    );
     s.check_files().await;
     for session in ["a", "b"] {
         let mut expected = std::collections::BTreeMap::new();
@@ -104,7 +114,12 @@ const STEPS: [&str; 9] = [
 fn start_child(directory: &Path, team: &Team, stop_at: &str) -> Child {
     let mut command = Command::new(std::env::current_exe().unwrap());
     command
-        .args(["--exact", "tests::crashes::child", "--ignored", "--nocapture"])
+        .args([
+            "--exact",
+            "tests::crashes::child",
+            "--ignored",
+            "--nocapture",
+        ])
         .env("REPLAY_STOP_AT", stop_at)
         .env("REPLAY_TEST_DIRECTORY", directory)
         .env("REPLAY_TEST_TEAM", team.id.to_string())
@@ -122,7 +137,14 @@ async fn child() {
     let team = std::env::var("REPLAY_TEST_TEAM").unwrap().parse().unwrap();
     let context = on_disk(Path::new(&directory), testing::team(team)).await;
     println!("\nstarted");
-    consumer::run(&context, Settings { batch_bytes: 3000, ..FAST }).await;
+    consumer::run(
+        &context,
+        Settings {
+            batch_bytes: 3000,
+            ..FAST
+        },
+    )
+    .await;
 }
 
 async fn on_disk(directory: &Path, team: Team) -> Context {
@@ -136,16 +158,27 @@ async fn wait_for_line(child: &mut Child, wanted: String) {
     let output = child.stdout.take().unwrap();
     let wait = tokio::task::spawn_blocking(move || {
         let mut lines = BufReader::new(output).lines();
-        assert!(lines.any(|line| line.unwrap() == wanted), "no line `{wanted}`");
+        assert!(
+            lines.any(|line| line.unwrap() == wanted),
+            "no line `{wanted}`"
+        );
     });
-    tokio::time::timeout(Duration::from_secs(30), wait).await.unwrap().unwrap();
+    tokio::time::timeout(Duration::from_secs(30), wait)
+        .await
+        .unwrap()
+        .unwrap();
 }
 
-async fn killed_setup(uploads: impl FnOnce(&Team) -> Vec<CapturedReplay>) -> (Setup, tempfile::TempDir, Vec<CapturedReplay>) {
+async fn killed_setup(
+    uploads: impl FnOnce(&Team) -> Vec<CapturedReplay>,
+) -> (Setup, tempfile::TempDir, Vec<CapturedReplay>) {
     let mut s = setup().await;
     let uploads = uploads(&s.team);
     let directory = tempfile::tempdir().unwrap();
-    let records = uploads.iter().map(|upload| upload.encode().unwrap()).collect();
+    let records = uploads
+        .iter()
+        .map(|upload| upload.encode().unwrap())
+        .collect();
     FileLog::create(directory.path(), records).await;
     s.context.blobs = Arc::new(DiskBlobs::open(directory.path().join("blobs")).unwrap());
     (s, directory, uploads)
@@ -157,23 +190,35 @@ async fn killed_at_every_step() {
     let one = async |step: &'static str| {
         let (mut s, directory, uploads) = killed_setup(some_uploads).await;
         let mut child = start_child(directory.path(), &s.team, step);
-        let line = if step == "nothing" { "started".into() } else { format!("stopped at {step}") };
+        let line = if step == "nothing" {
+            "started".into()
+        } else {
+            format!("stopped at {step}")
+        };
         wait_for_line(&mut child, line).await;
         child.kill().unwrap();
         child.wait().unwrap();
         s.context.log = Arc::new(FileLog::open(directory.path()).await);
-        drain(&s.context, Settings { batch_bytes: 3000, ..FAST }).await;
+        drain(
+            &s.context,
+            Settings {
+                batch_bytes: 3000,
+                ..FAST
+            },
+        )
+        .await;
         check(&s, &uploads, step).await;
     };
-    futures::stream::iter(STEPS).for_each_concurrent(4, one).await;
+    futures::stream::iter(STEPS)
+        .for_each_concurrent(4, one)
+        .await;
 }
 
 /// `kill -9` at random times, many times, during hundreds of batches.
 #[tokio::test(flavor = "multi_thread")]
 async fn killed_again_and_again() {
-    let (mut s, directory, uploads) = killed_setup(|team| {
-        (0..100).flat_map(|_| some_uploads(team)).collect()
-    }).await;
+    let (mut s, directory, uploads) =
+        killed_setup(|team| (0..100).flat_map(|_| some_uploads(team)).collect()).await;
     let mut kills = 0;
     for round in 0..25_u64 {
         let mut child = start_child(directory.path(), &s.team, "nothing");
@@ -189,8 +234,24 @@ async fn killed_again_and_again() {
         }
     }
     s.context.log = Arc::new(FileLog::open(directory.path()).await);
-    let left = s.context.log.position(Stream::Replay, Consumer::Ingest).await.unwrap();
-    println!("{kills} kills, {} of {} records done", left.committed, uploads.len());
-    drain(&s.context, Settings { batch_bytes: 100_000, ..FAST }).await;
+    let left = s
+        .context
+        .log
+        .position(Stream::Replay, Consumer::Ingest)
+        .await
+        .unwrap();
+    println!(
+        "{kills} kills, {} of {} records done",
+        left.committed,
+        uploads.len()
+    );
+    drain(
+        &s.context,
+        Settings {
+            batch_bytes: 100_000,
+            ..FAST
+        },
+    )
+    .await;
     check(&s, &uploads, "many kills").await;
 }

@@ -55,7 +55,13 @@ pub async fn check(store: &dyn BlobStore) {
     put("replay/e/2", b"1").await;
     put("replay/e/1", b"1").await;
     put("replay/f", b"1").await;
-    let replay = ["replay/d/big", "replay/e/1", "replay/e/2", "replay/empty", "replay/f"];
+    let replay = [
+        "replay/d/big",
+        "replay/e/1",
+        "replay/e/2",
+        "replay/empty",
+        "replay/f",
+    ];
     assert_eq!(list("replay/", "", 100).await, replay);
     assert_eq!(list("replay/", "", 2).await, replay[..2]);
     assert_eq!(list("replay/", "replay/e/1", 100).await, replay[2..]);

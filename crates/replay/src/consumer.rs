@@ -5,8 +5,8 @@
 
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-use std::sync::atomic::Ordering::Relaxed;
 use std::sync::Arc;
+use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 
 use app_core::context::Context;
@@ -94,7 +94,9 @@ async fn next_batch(context: &Context, settings: Settings, hurry: bool) -> anyho
     let start = position.committed;
     steps::reached("before reading").await;
     if let Some(end) = position.prepared {
-        let batch = log.read(STREAM, start, Some(end), settings.batch_bytes).await?;
+        let batch = log
+            .read(STREAM, start, Some(end), settings.batch_bytes)
+            .await?;
         process(context, settings, start..end, batch).await?;
         return Ok(true);
     }
@@ -127,7 +129,9 @@ async fn process(
             break;
         }
         let from = batch.next;
-        batch = log.read(STREAM, from, Some(range.end), settings.batch_bytes).await?;
+        batch = log
+            .read(STREAM, from, Some(range.end), settings.batch_bytes)
+            .await?;
         anyhow::ensure!(batch.next > from, "the log ends before the batch");
     }
     let sessions = std::mem::take(&mut pending.sessions);
@@ -225,7 +229,10 @@ impl Pending {
             let id = (team.id, upload.session_id.clone(), upload.uuid);
             let is_new = !is_deleted && self.known.insert(id);
             add(&COUNTERS.dropped_deleted, usize::from(is_deleted));
-            add(&COUNTERS.dropped_repeated, usize::from(!is_deleted && !is_new));
+            add(
+                &COUNTERS.dropped_repeated,
+                usize::from(!is_deleted && !is_new),
+            );
             is_new
         });
         for (block, activity) in spawn_blocking(|| build_blocks(wanted)).await?? {

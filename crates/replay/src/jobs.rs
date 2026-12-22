@@ -131,7 +131,9 @@ impl JobHandler for Expire {
                 teams.entry(row.team_id).or_default().push(row.session_id);
             }
             for (team, sessions) in teams {
-                expire_recordings(context, team, sessions, now).await.map_err(retry)?;
+                expire_recordings(context, team, sessions, now)
+                    .await
+                    .map_err(retry)?;
             }
             if count < IDS_PER_QUERY {
                 break;
@@ -246,15 +248,24 @@ pub async fn clean_files(
     struct Location {
         location: String,
     }
-    let first = context.clickhouse.statement("SELECT location FROM replay_blocks LIMIT 1");
+    let first = context
+        .clickhouse
+        .statement("SELECT location FROM replay_blocks LIMIT 1");
     let first: Vec<Location> = first.rows().await.map_err(retry)?;
-    let min_age = if first.is_empty() { MIN_FILE_AGE_WITHOUT_ROWS } else { MIN_FILE_AGE };
+    let min_age = if first.is_empty() {
+        MIN_FILE_AGE_WITHOUT_ROWS
+    } else {
+        MIN_FILE_AGE
+    };
 
     let mut after = String::new();
     loop {
         go_on(stop)?;
         // First the files, then the rows: old files never get new rows.
-        let listed = context.blobs.list(FILE_PREFIX, &after, FILES_PER_QUERY).await;
+        let listed = context
+            .blobs
+            .list(FILE_PREFIX, &after, FILES_PER_QUERY)
+            .await;
         let mut files = listed.map_err(retry)?;
         let count = files.len();
         let Some(last) = files.last() else {
@@ -272,8 +283,11 @@ pub async fn clean_files(
                  WHERE location >= {from:String} AND location <= {to:String}",
             );
             let used = used.param("from", from).param("to", to);
-            let used: Vec<Location> =
-                used.timeout(Duration::from_secs(600)).rows().await.map_err(retry)?;
+            let used: Vec<Location> = used
+                .timeout(Duration::from_secs(600))
+                .rows()
+                .await
+                .map_err(retry)?;
             let used: HashSet<String> = used.into_iter().map(|row| row.location).collect();
             for key in files.iter().filter(|key| !used.contains(*key)) {
                 go_on(stop)?;

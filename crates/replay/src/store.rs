@@ -16,6 +16,7 @@ use bytes::Bytes;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
+use zstd::zstd_safe::CParameter;
 
 use crate::metrics::{COUNTERS, add};
 use crate::rrweb::{ConsoleLog, Figures};
@@ -41,7 +42,7 @@ impl Compressor {
     pub fn new() -> std::io::Result<Self> {
         let mut compressor = zstd::bulk::Compressor::new(COMPRESSION_LEVEL)?;
         // Finds damaged files.
-        compressor.include_checksum(true)?;
+        compressor.set_parameter(CParameter::ChecksumFlag(true))?;
         Ok(Self(compressor))
     }
 
@@ -182,9 +183,11 @@ impl Write {
             key
         };
         steps::reached("after the file").await;
-        self.insert(context, "replay_blocks", self.block_rows(&key)?).await?;
+        self.insert(context, "replay_blocks", self.block_rows(&key)?)
+            .await?;
         steps::reached("after the blocks").await;
-        self.insert(context, "replay_console_logs", self.log_rows()?).await?;
+        self.insert(context, "replay_console_logs", self.log_rows()?)
+            .await?;
         steps::reached("after the console logs").await;
         Ok(())
     }

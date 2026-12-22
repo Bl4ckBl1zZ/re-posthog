@@ -19,14 +19,39 @@ fn endpoints(playlist: &str) -> Vec<(Method, String, Option<Value>, bool)> {
         (get.clone(), "/s/snapshots".into(), None, false),
         (get.clone(), "/playlists".into(), None, false),
         (get.clone(), format!("/playlists/{playlist}"), None, false),
-        (get, format!("/playlists/{playlist}/recordings"), None, false),
-        (post.clone(), "/playlists".into(), Some(json!({"name": "x"})), true),
-        (Method::PATCH, format!("/playlists/{playlist}"), Some(json!({"name": "x"})), true),
-        (Method::PUT, format!("/playlists/{playlist}/recordings/s"), None, true),
-        (delete.clone(), format!("/playlists/{playlist}/recordings/s"), None, true),
+        (
+            get,
+            format!("/playlists/{playlist}/recordings"),
+            None,
+            false,
+        ),
+        (
+            post.clone(),
+            "/playlists".into(),
+            Some(json!({"name": "x"})),
+            true,
+        ),
+        (
+            Method::PATCH,
+            format!("/playlists/{playlist}"),
+            Some(json!({"name": "x"})),
+            true,
+        ),
+        (
+            Method::PUT,
+            format!("/playlists/{playlist}/recordings/s"),
+            None,
+            true,
+        ),
+        (
+            delete.clone(),
+            format!("/playlists/{playlist}/recordings/s"),
+            None,
+            true,
+        ),
         (delete.clone(), format!("/playlists/{playlist}"), None, true),
-        (post, "/bulk_delete".into(), Some(bulk), true),
         (delete, "/s".into(), None, true),
+        (post, "/bulk_delete".into(), Some(bulk), true),
     ]
 }
 
@@ -47,23 +72,27 @@ impl Authorizer for NoScopes {
         Err(ApiError::Forbidden)
     }
 
-    async fn sdk(
-        &self,
-        _: &HeaderMap,
-        _: Option<&str>,
-        _: Scope,
-    ) -> Result<TeamAccess, ApiError> {
+    async fn sdk(&self, _: &HeaderMap, _: Option<&str>, _: Scope) -> Result<TeamAccess, ApiError> {
         Err(ApiError::Forbidden)
     }
 }
 
 async fn with_playlist() -> (Setup, String) {
     let s = setup().await;
-    s.store(&[upload(&s.team, "s", &json!([click(now())]))]).await;
-    let made = s.call(Method::POST, "/playlists", Some(json!({"name": "mine"}))).await;
+    s.store(&[upload(&s.team, "s", &json!([click(now())]))])
+        .await;
+    let made = s
+        .call(Method::POST, "/playlists", Some(json!({"name": "mine"})))
+        .await;
     assert_eq!(made.status, StatusCode::CREATED);
     let playlist = made.json()["short_id"].as_str().unwrap().to_owned();
-    let added = s.call(Method::PUT, &format!("/playlists/{playlist}/recordings/s"), None).await;
+    let added = s
+        .call(
+            Method::PUT,
+            &format!("/playlists/{playlist}/recordings/s"),
+            None,
+        )
+        .await;
     assert_eq!(added.status, StatusCode::NO_CONTENT);
     (s, playlist)
 }
@@ -74,20 +103,29 @@ async fn every_endpoint_checks_the_caller() {
     let (team, other) = (s.team.id.0, s.other.id.0);
     // A new endpoint has to be added here.
     let documented = crate::routes().into_openapi().paths.paths;
-    let documented: usize = documented.values().map(|path| {
-        let operations = [&path.get, &path.post, &path.put, &path.patch, &path.delete];
-        operations.into_iter().flatten().count()
-    }).sum();
+    let documented: usize = documented
+        .values()
+        .map(|path| {
+            let operations = [&path.get, &path.post, &path.put, &path.patch, &path.delete];
+            operations.into_iter().flatten().count()
+        })
+        .sum();
     assert_eq!(documented, endpoints("x").len());
 
     for (method, path, body, changes) in endpoints(&playlist) {
         let name = format!("{method} {path}");
         let call = async |auth: &str| {
-            let answer = s.call_as(auth, team, method.clone(), &path, body.clone()).await;
+            let answer = s
+                .call_as(auth, team, method.clone(), &path, body.clone())
+                .await;
             answer.status
         };
         assert_eq!(call("").await, StatusCode::UNAUTHORIZED, "{name}");
-        assert_eq!(call(&format!("Test {other}")).await, StatusCode::NOT_FOUND, "{name}");
+        assert_eq!(
+            call(&format!("Test {other}")).await,
+            StatusCode::NOT_FOUND,
+            "{name}"
+        );
         if changes {
             let readonly = call(&format!("Test {team} readonly")).await;
             assert_eq!(readonly, StatusCode::FORBIDDEN, "{name}");
@@ -102,7 +140,11 @@ async fn every_endpoint_checks_the_caller() {
     // None of these did anything, and the owner can do it all.
     for (method, path, body, _) in endpoints(&playlist) {
         let answer = s.call(method.clone(), &path, body).await;
-        assert!(answer.status.is_success(), "{method} {path}: {}", answer.status);
+        assert!(
+            answer.status.is_success(),
+            "{method} {path}: {}",
+            answer.status
+        );
     }
 }
 
@@ -119,13 +161,24 @@ async fn data_of_another_team_does_not_exist() {
             "" => assert_eq!(answer.json()["results"], json!([]), "{name}"),
             "/bulk_delete" => assert_eq!(answer.json(), json!({"deleted_count": 0}), "{name}"),
             "/playlists" => {
-                let own = answer.json().get("results").is_none_or(|results| results == &json!([]));
+                let own = answer
+                    .json()
+                    .get("results")
+                    .is_none_or(|results| results == &json!([]));
                 assert!(own, "{name}");
             }
             _ => assert_eq!(answer.status, StatusCode::NOT_FOUND, "{name}"),
         }
     }
-    let by_id = s.call_as(&auth, other, Method::GET, "?session_ids=%5B%22s%22%5D", None).await;
+    let by_id = s
+        .call_as(
+            &auth,
+            other,
+            Method::GET,
+            "?session_ids=%5B%22s%22%5D",
+            None,
+        )
+        .await;
     assert_eq!(by_id.json()["results"], json!([]));
     assert_eq!(s.played("s").await.len(), 1);
     let items = s.get(&format!("/playlists/{playlist}/recordings")).await;
