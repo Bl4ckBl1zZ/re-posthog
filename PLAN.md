@@ -13,7 +13,7 @@ Phase 1 is running. Started 2026-12-22. The limit of 8 agents was lifted by the 
 | P0.2 SDK wire formats and fixtures | merged (PR 6) | | |
 | P0.3 Migration inventory | merged (PR 5) | | |
 | P0.5a Skeleton and log contract | merged (PR 1) | | |
-| P0.5b Schemas, contracts, fakes | PR 3, review findings fixed, second check next | main:21500 | |
+| P0.5b Schemas, contracts, fakes | merged (PR 3) | main:21500 | |
 | A1 On-disk log | running | a | crates/capture/src/disk_log |
 | C1 Accounts | running | c | crates/api/src/accounts |
 | C2 Jobs | running | jobs:22000 | crates/jobs |
@@ -29,6 +29,7 @@ Phase 1 is running. Started 2026-12-22. The limit of 8 agents was lifted by the 
 | A3 Ingestion, writer, GeoIP, mirror | running | ingest:22600 | crates/ingest |
 | B1 Persons, groups, merges | running | b | crates/persons |
 | D1 Flags and remote config | running | d | crates/flags |
+| R1 Recording storage and API | running | replay:22700 | crates/replay |
 | G3 Copy of app data | after G1, G2 | | crates/migrate/src/copy |
 | Start-up wiring in `main` | orchestrator, once A, B, C, E are merged | | |
 
