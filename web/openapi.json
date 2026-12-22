@@ -26,10 +26,1345 @@
           }
         }
       }
+    },
+    "/api/projects/{team_id}/feature_flags": {
+      "get": {
+        "tags": [
+          "feature_flags"
+        ],
+        "summary": "Lists the feature flags of a project.",
+        "operationId": "listFeatureFlags",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "description": "In the key or the name. Spaces, `-` and `_` are the same.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "active",
+            "in": "query",
+            "description": "`true`, `false`, or `STALE`: enabled, 30 days old, and with one result for\neverybody.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "archived",
+            "in": "query",
+            "description": "Without it, archived flags are left out.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "deleted",
+            "in": "query",
+            "description": "Only deleted flags.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "type",
+            "in": "query",
+            "description": "`boolean`, `multivariant`, `experiment` or `remote_config`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "created_by_id",
+            "in": "query",
+            "description": "Ids of users, with commas or as a JSON list.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "ids",
+            "in": "query",
+            "description": "Ids of flags, with commas or as a JSON list.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "key",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "evaluation_runtime",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "tags",
+            "in": "query",
+            "description": "Flags with one of these tags. A JSON list.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "description": "`key`, `name`, `active`, `version`, `created_at` or `updated_at`, with `-` for\nthe reverse order.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_FeatureFlag"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "feature_flags"
+        ],
+        "summary": "Creates a feature flag.",
+        "operationId": "createFeatureFlag",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FlagChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeatureFlag"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/feature_flags/activity": {
+      "get": {
+        "tags": [
+          "feature_flags"
+        ],
+        "summary": "What happened to all feature flags.",
+        "operationId": "listFeatureFlagActivity",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Entries per page, at most 100.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "description": "Starts at 1.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActivityPage"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/feature_flags/evaluation_reasons": {
+      "get": {
+        "tags": [
+          "feature_flags"
+        ],
+        "summary": "What one person gets from every flag, and why.",
+        "operationId": "getFeatureFlagReasons",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "distinct_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "groups",
+            "in": "query",
+            "description": "Keys of the groups by their type, as a JSON object.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "$ref": "#/components/schemas/FlagReason"
+                  },
+                  "propertyNames": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/feature_flags/user_blast_radius": {
+      "post": {
+        "tags": [
+          "feature_flags"
+        ],
+        "summary": "Counts whom a condition matches. Conditions on other flags are ignored.",
+        "operationId": "getFeatureFlagBlastRadius",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BlastRadiusRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BlastRadius"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/feature_flags/{id}": {
+      "get": {
+        "tags": [
+          "feature_flags"
+        ],
+        "summary": "Returns a feature flag.",
+        "operationId": "getFeatureFlag",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeatureFlag"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "feature_flags"
+        ],
+        "summary": "Not allowed, as in PostHog: a flag is deleted by changing `deleted`.",
+        "operationId": "deleteFeatureFlag",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "405": {}
+        }
+      },
+      "patch": {
+        "tags": [
+          "feature_flags"
+        ],
+        "summary": "Changes a feature flag. `deleted` deletes and restores it.",
+        "operationId": "updateFeatureFlag",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FlagChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeatureFlag"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/feature_flags/{id}/activity": {
+      "get": {
+        "tags": [
+          "feature_flags"
+        ],
+        "summary": "What happened to a feature flag.",
+        "operationId": "getFeatureFlagActivity",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Entries per page, at most 100.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "description": "Starts at 1.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActivityPage"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/feature_flags/{id}/copy": {
+      "post": {
+        "tags": [
+          "feature_flags"
+        ],
+        "summary": "Copies a feature flag to other projects. One with the same key is replaced.",
+        "operationId": "copyFeatureFlag",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CopyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CopyResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/feature_flags/{id}/test_evaluation": {
+      "post": {
+        "tags": [
+          "feature_flags"
+        ],
+        "summary": "What one person gets from a flag now, and why.",
+        "operationId": "testFeatureFlag",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TestRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/scheduled_changes": {
+      "get": {
+        "tags": [
+          "feature_flags"
+        ],
+        "summary": "Lists scheduled changes of flags.",
+        "operationId": "listScheduledChanges",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "record_id",
+            "in": "query",
+            "description": "Only changes of this flag.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "model_name",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_ScheduledChange"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "feature_flags"
+        ],
+        "summary": "Schedules a change of a flag.",
+        "operationId": "createScheduledChange",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewScheduledChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScheduledChange"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/scheduled_changes/{id}": {
+      "get": {
+        "tags": [
+          "feature_flags"
+        ],
+        "summary": "Returns a scheduled change.",
+        "operationId": "getScheduledChange",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScheduledChange"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "feature_flags"
+        ],
+        "summary": "Cancels a scheduled change.",
+        "operationId": "deleteScheduledChange",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "204": {}
+        }
+      },
+      "patch": {
+        "tags": [
+          "feature_flags"
+        ],
+        "summary": "Changes a scheduled change that is not applied yet.",
+        "operationId": "updateScheduledChange",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScheduledChangeEdit"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScheduledChange"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
     "schemas": {
+      "Activity": {
+        "type": "object",
+        "required": [
+          "id",
+          "activity",
+          "scope",
+          "item_id",
+          "detail",
+          "created_at"
+        ],
+        "properties": {
+          "activity": {
+            "type": "string",
+            "description": "`created`, `updated`, `deleted` or `restored`."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "detail": {
+            "type": "object",
+            "description": "`name`, the flag's key, and the names of the changed fields in `changes`."
+          },
+          "id": {
+            "type": "string"
+          },
+          "item_id": {
+            "type": "string"
+          },
+          "scope": {
+            "type": "string"
+          },
+          "user": {
+            "type": [
+              "object",
+              "null"
+            ]
+          }
+        }
+      },
+      "ActivityPage": {
+        "type": "object",
+        "required": [
+          "results",
+          "total_count"
+        ],
+        "properties": {
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "previous": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Activity"
+            }
+          },
+          "total_count": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "BlastRadius": {
+        "type": "object",
+        "required": [
+          "affected",
+          "total"
+        ],
+        "properties": {
+          "affected": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many match. An estimate in large projects."
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "BlastRadiusRequest": {
+        "type": "object",
+        "required": [
+          "condition"
+        ],
+        "properties": {
+          "condition": {
+            "type": "object",
+            "description": "A condition as in the `groups` of a flag. Only its `properties` count."
+          },
+          "group_type_index": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Counts groups of this type instead of persons."
+          }
+        }
+      },
+      "Copied": {
+        "type": "object",
+        "required": [
+          "id",
+          "key",
+          "name",
+          "active",
+          "team_id",
+          "updated_existing",
+          "flag_dependency_warnings"
+        ],
+        "properties": {
+          "active": {
+            "type": "boolean"
+          },
+          "flag_dependency_warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Conditions on flags that the target does not have were left out, and the\ncopy is disabled."
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "key": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "team_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "updated_existing": {
+            "type": "boolean",
+            "description": "There was a flag with this key, and it is replaced."
+          }
+        }
+      },
+      "CopyRequest": {
+        "type": "object",
+        "required": [
+          "target_project_ids"
+        ],
+        "properties": {
+          "copy_schedule": {
+            "type": "boolean",
+            "description": "Copies the changes that are scheduled, too."
+          },
+          "disable_copied_flag": {
+            "type": "boolean",
+            "description": "The copy is disabled, whatever the flag is."
+          },
+          "target_project_ids": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "description": "The projects to copy to, at most 50."
+          }
+        }
+      },
+      "CopyResult": {
+        "type": "object",
+        "required": [
+          "success",
+          "failed"
+        ],
+        "properties": {
+          "failed": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NotCopied"
+            }
+          },
+          "success": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Copied"
+            }
+          }
+        }
+      },
+      "FeatureFlag": {
+        "type": "object",
+        "description": "A feature flag, in the format of PostHog's API.",
+        "required": [
+          "id",
+          "name",
+          "key",
+          "filters",
+          "active",
+          "archived",
+          "deleted",
+          "version",
+          "created_at",
+          "updated_at",
+          "ensure_experience_continuity",
+          "evaluation_runtime",
+          "bucketing_identifier",
+          "evaluation_contexts",
+          "tags",
+          "is_remote_configuration",
+          "has_encrypted_payloads",
+          "status",
+          "can_edit",
+          "user_access_level",
+          "experiment_set",
+          "experiment_set_metadata",
+          "surveys",
+          "features",
+          "analytics_dashboards",
+          "has_enriched_analytics"
+        ],
+        "properties": {
+          "active": {
+            "type": "boolean"
+          },
+          "analytics_dashboards": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "archived": {
+            "type": "boolean"
+          },
+          "bucketing_identifier": {
+            "type": "string",
+            "description": "`distinct_id` or `device_id`."
+          },
+          "can_edit": {
+            "type": "boolean"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "created_by": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "deleted": {
+            "type": "boolean"
+          },
+          "ensure_experience_continuity": {
+            "type": "boolean"
+          },
+          "evaluation_contexts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "evaluation_runtime": {
+            "type": "string",
+            "description": "`all`, `client` or `server`."
+          },
+          "experiment_set": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "experiment_set_metadata": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "features": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "filters": {
+            "type": "object",
+            "description": "Conditions, variants and payloads. Encrypted payloads are never shown."
+          },
+          "has_encrypted_payloads": {
+            "type": "boolean"
+          },
+          "has_enriched_analytics": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "is_remote_configuration": {
+            "type": "boolean"
+          },
+          "key": {
+            "type": "string"
+          },
+          "last_called_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "last_modified_by": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string",
+            "description": "Description for people."
+          },
+          "status": {
+            "type": "string",
+            "description": "`ACTIVE`, `STALE`, `ARCHIVED` or `DELETED`."
+          },
+          "surveys": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "usage_dashboard": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "user_access_level": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
+      "FlagChange": {
+        "type": "object",
+        "description": "What to change. What is absent or null stays as it is.",
+        "properties": {
+          "active": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "default": null
+          },
+          "archived": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "default": null
+          },
+          "bucketing_identifier": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`distinct_id` or `device_id`.",
+            "default": null
+          },
+          "deleted": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "default": null
+          },
+          "ensure_experience_continuity": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "default": null
+          },
+          "evaluation_contexts": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "default": null
+          },
+          "evaluation_runtime": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`all`, `client` or `server`.",
+            "default": null
+          },
+          "filters": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "The given top-level keys replace the stored ones."
+          },
+          "has_encrypted_payloads": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "default": null
+          },
+          "is_remote_configuration": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "default": null
+          },
+          "key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Letters, digits, `-` and `_`.",
+            "default": null
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Description for people.",
+            "default": null
+          },
+          "original_flag": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "The flag as it was before the edit."
+          },
+          "tags": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "default": null
+          },
+          "version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The version that was edited. With `original_flag`, a change that somebody\nelse made in between is not overwritten.",
+            "default": null
+          }
+        }
+      },
+      "FlagReason": {
+        "type": "object",
+        "required": [
+          "value",
+          "evaluation"
+        ],
+        "properties": {
+          "evaluation": {
+            "$ref": "#/components/schemas/Reason"
+          },
+          "value": {
+            "type": "object",
+            "description": "The variant, or whether the flag is on."
+          }
+        }
+      },
       "Health": {
         "type": "object",
         "required": [
@@ -44,6 +1379,527 @@
           "web_version": {
             "type": "string",
             "description": "Changes when the embedded web app changes."
+          }
+        }
+      },
+      "NewScheduledChange": {
+        "type": "object",
+        "required": [
+          "record_id",
+          "model_name",
+          "payload",
+          "scheduled_at"
+        ],
+        "properties": {
+          "is_recurring": {
+            "type": "boolean",
+            "description": "Repeated changes are not supported."
+          },
+          "model_name": {
+            "type": "string",
+            "description": "`FeatureFlag`."
+          },
+          "payload": {
+            "type": "object",
+            "description": "`operation` is `update_status` (`value` is true or false),\n`add_release_condition` (`value.groups`) or `update_variants`\n(`value.variants` and `value.payloads`)."
+          },
+          "record_id": {
+            "type": "string",
+            "description": "The id of the flag, as text or as a number."
+          },
+          "scheduled_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "NotCopied": {
+        "type": "object",
+        "required": [
+          "project_id",
+          "error_message"
+        ],
+        "properties": {
+          "error_message": {
+            "type": "string"
+          },
+          "project_id": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "Page_FeatureFlag": {
+        "type": "object",
+        "description": "One page of a list.",
+        "required": [
+          "count",
+          "results"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Address of the next page."
+          },
+          "previous": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "A feature flag, in the format of PostHog's API.",
+              "required": [
+                "id",
+                "name",
+                "key",
+                "filters",
+                "active",
+                "archived",
+                "deleted",
+                "version",
+                "created_at",
+                "updated_at",
+                "ensure_experience_continuity",
+                "evaluation_runtime",
+                "bucketing_identifier",
+                "evaluation_contexts",
+                "tags",
+                "is_remote_configuration",
+                "has_encrypted_payloads",
+                "status",
+                "can_edit",
+                "user_access_level",
+                "experiment_set",
+                "experiment_set_metadata",
+                "surveys",
+                "features",
+                "analytics_dashboards",
+                "has_enriched_analytics"
+              ],
+              "properties": {
+                "active": {
+                  "type": "boolean"
+                },
+                "analytics_dashboards": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                },
+                "archived": {
+                  "type": "boolean"
+                },
+                "bucketing_identifier": {
+                  "type": "string",
+                  "description": "`distinct_id` or `device_id`."
+                },
+                "can_edit": {
+                  "type": "boolean"
+                },
+                "created_at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "created_by": {
+                  "type": [
+                    "object",
+                    "null"
+                  ]
+                },
+                "deleted": {
+                  "type": "boolean"
+                },
+                "ensure_experience_continuity": {
+                  "type": "boolean"
+                },
+                "evaluation_contexts": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "evaluation_runtime": {
+                  "type": "string",
+                  "description": "`all`, `client` or `server`."
+                },
+                "experiment_set": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                },
+                "experiment_set_metadata": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                },
+                "features": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                },
+                "filters": {
+                  "type": "object",
+                  "description": "Conditions, variants and payloads. Encrypted payloads are never shown."
+                },
+                "has_encrypted_payloads": {
+                  "type": "boolean"
+                },
+                "has_enriched_analytics": {
+                  "type": "boolean"
+                },
+                "id": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "is_remote_configuration": {
+                  "type": "boolean"
+                },
+                "key": {
+                  "type": "string"
+                },
+                "last_called_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time"
+                },
+                "last_modified_by": {
+                  "type": [
+                    "object",
+                    "null"
+                  ]
+                },
+                "name": {
+                  "type": "string",
+                  "description": "Description for people."
+                },
+                "status": {
+                  "type": "string",
+                  "description": "`ACTIVE`, `STALE`, `ARCHIVED` or `DELETED`."
+                },
+                "surveys": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                },
+                "tags": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "updated_at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "usage_dashboard": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int64"
+                },
+                "user_access_level": {
+                  "type": "string"
+                },
+                "version": {
+                  "type": "integer",
+                  "format": "int32"
+                }
+              }
+            }
+          }
+        }
+      },
+      "Page_ScheduledChange": {
+        "type": "object",
+        "description": "One page of a list.",
+        "required": [
+          "count",
+          "results"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Address of the next page."
+          },
+          "previous": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "A change that waits for its time, in the format of PostHog's API.",
+              "required": [
+                "id",
+                "team_id",
+                "record_id",
+                "model_name",
+                "payload",
+                "scheduled_at",
+                "is_recurring"
+              ],
+              "properties": {
+                "created_by": {
+                  "type": [
+                    "object",
+                    "null"
+                  ]
+                },
+                "executed_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time"
+                },
+                "failure_reason": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Why it could not be applied."
+                },
+                "id": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "is_recurring": {
+                  "type": "boolean"
+                },
+                "model_name": {
+                  "type": "string",
+                  "description": "Always `FeatureFlag`."
+                },
+                "payload": {
+                  "type": "object",
+                  "description": "`operation` and `value`."
+                },
+                "record_id": {
+                  "type": "string",
+                  "description": "The id of the flag."
+                },
+                "scheduled_at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "team_id": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              }
+            }
+          }
+        }
+      },
+      "Reason": {
+        "type": "object",
+        "required": [
+          "reason"
+        ],
+        "properties": {
+          "condition_index": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      },
+      "ScheduledChange": {
+        "type": "object",
+        "description": "A change that waits for its time, in the format of PostHog's API.",
+        "required": [
+          "id",
+          "team_id",
+          "record_id",
+          "model_name",
+          "payload",
+          "scheduled_at",
+          "is_recurring"
+        ],
+        "properties": {
+          "created_by": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "executed_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "failure_reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why it could not be applied."
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "is_recurring": {
+            "type": "boolean"
+          },
+          "model_name": {
+            "type": "string",
+            "description": "Always `FeatureFlag`."
+          },
+          "payload": {
+            "type": "object",
+            "description": "`operation` and `value`."
+          },
+          "record_id": {
+            "type": "string",
+            "description": "The id of the flag."
+          },
+          "scheduled_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "team_id": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "ScheduledChangeEdit": {
+        "type": "object",
+        "properties": {
+          "payload": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "scheduled_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "default": null
+          }
+        }
+      },
+      "TestRequest": {
+        "type": "object",
+        "properties": {
+          "distinct_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Either this or `person_id`."
+          },
+          "groups": {
+            "type": "object",
+            "description": "Keys of the groups by their type."
+          },
+          "person_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "UUID of a person."
+          },
+          "timestamp": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Not supported: only the present can be tested."
+          }
+        }
+      },
+      "TestResult": {
+        "type": "object",
+        "required": [
+          "flag_key",
+          "result",
+          "reason",
+          "person_properties",
+          "evaluation_distinct_id"
+        ],
+        "properties": {
+          "condition_index": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "evaluation_distinct_id": {
+            "type": "string"
+          },
+          "flag_key": {
+            "type": "string"
+          },
+          "payload": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "person_properties": {
+            "type": "object",
+            "description": "The person's properties that the flag reads."
+          },
+          "reason": {
+            "type": "string"
+          },
+          "reason_description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "result": {
+            "type": "object",
+            "description": "The variant, or whether the flag is on."
           }
         }
       }
