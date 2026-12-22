@@ -2,7 +2,7 @@
 //! it can limit the output, and a few kilobytes can expand to gigabytes.
 
 use crate::body::{BodyError, Buffer};
-use crate::intake::{Busy, Hold};
+use crate::intake::{Hold, Refused};
 
 /// Reads numbers from base64 characters of 6 bits, lowest bit of a number first.
 /// Other characters are skipped, as in lz-string.
@@ -54,7 +54,7 @@ struct Held<T> {
 }
 
 impl<T> Held<T> {
-    fn reserve(&mut self, more: usize) -> Result<(), Busy> {
+    fn reserve(&mut self, more: usize) -> Result<(), Refused> {
         let (len, capacity) = (self.items.len(), self.items.capacity());
         if len + more > capacity {
             let wanted = (capacity * 2).max(len + more).max(1024);
@@ -64,7 +64,7 @@ impl<T> Held<T> {
         Ok(())
     }
 
-    fn push(&mut self, item: T) -> Result<(), Busy> {
+    fn push(&mut self, item: T) -> Result<(), Refused> {
         self.reserve(1)?;
         self.items.push(item);
         Ok(())
@@ -246,6 +246,13 @@ mod tests {
             Err(BodyError::Corrupt),
             "no end mark"
         );
+
+        // What it needs before there is any output is counted too.
+        let budget = Arc::new(Budget::new(16 << 20));
+        let output = Buffer::new(budget.hold(0).unwrap(), 100 << 20);
+        let result = decompress(bomb.as_bytes(), output, 100 << 20);
+        assert_eq!(result.err(), Some(BodyError::TooLarge(12 << 20)));
+        assert_eq!(budget.used(), 0);
         assert_eq!(run(&bomb, 1 << 20), Err(BodyError::TooLarge(1 << 20)));
     }
 }

@@ -20,28 +20,29 @@ use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use bytes::Bytes;
 use chrono::{DateTime, Utc};
-use serde::de::{Deserializer, Error as _, IgnoredAny, MapAccess, SeqAccess, Visitor};
+use serde::de::{
+    DeserializeSeed, Deserializer, Error as _, IgnoredAny, MapAccess, SeqAccess, Visitor,
+};
 use serde::ser::{SerializeMap as _, Serializer};
 use serde::{Deserialize, Serialize};
 use serde_json::error::Category;
 use serde_json::value::RawValue;
 use uuid::Uuid;
 
-use crate::body::{BodyError, Buffer, Encoding, Format, receive};
+use crate::body::{self, BodyError, Buffer, Encoding, Format, receive};
 use crate::http::{self, OVERLOADED};
-use crate::intake::{Hold, INLINE_BYTES, Intake, MAX_EVENTS};
+use crate::intake::{Hold, Intake, MAX_EVENTS, Refused};
 use crate::json::{self, Object};
-use crate::properties::{Properties, clean_id};
+use crate::properties::{Properties, clean_id, is_too_big};
 use crate::{store, timestamp};
 
 const SENT_BYTES: usize = 10 * 1024 * 1024;
 const DECODED_BYTES: usize = 50 * 1024 * 1024;
-/// The same as on the older endpoints. PostHog has no limit here.
-const MAX_DEPTH: usize = 127;
 /// Of names and distinct ids.
 const MAX_NAME_BYTES: usize = 200;
-/// Memory for one event besides its text.
-const EVENT_BYTES: usize = 1536;
+/// Memory for one event besides its text and its record: while it is read, and for its
+/// answer.
+const EVENT_BYTES: usize = 1024;
 
 const REQUEST_ID: HeaderName = HeaderName::from_static("posthog-request-id");
 
@@ -138,6 +139,12 @@ impl From<BodyError> for Error {
                 Self::bad("request_decoding_error", "Failed to decode request body.")
             }
         }
+    }
+}
+
+impl From<Refused> for Error {
+    fn from(refused: Refused) -> Self {
+        BodyError::from(refused).into()
     }
 }
 
@@ -396,45 +403,105 @@ fn no_properties<'a>() -> &'a RawValue {
     &EMPTY
 }
 
-#[derive(Deserialize)]
+#[derive(Default)]
 struct Batch<'a> {
-    #[serde(borrow, default)]
-    created_at: Text<'a>,
-    #[serde(borrow, default)]
+    created_at: Option<Text<'a>>,
     historical_migration: Option<&'a RawValue>,
-    #[serde(borrow, default)]
     capture_internal: Option<&'a RawValue>,
-    #[serde(borrow)]
-    batch: Events<'a>,
+    batch: Option<Vec<Event<'a>>>,
 }
 
-struct Events<'a>(Vec<Event<'a>>);
+/// Reads a batch, and pays for its events before they are in memory.
+struct BatchReader<'c> {
+    hold: &'c mut Hold,
+    refused: &'c mut Option<Error>,
+}
 
-const TOO_MANY: &str = "too many events";
+impl<'de> Visitor<'de> for BatchReader<'_> {
+    type Value = Batch<'de>;
 
-impl<'de: 'a, 'a> Deserialize<'de> for Events<'a> {
-    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
-        struct List;
-        impl<'de> Visitor<'de> for List {
-            type Value = Events<'de>;
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a batch")
+    }
 
-            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("a sequence")
-            }
-
-            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Events<'de>, A::Error> {
-                let mut events = Vec::new();
-                while let Some(event) = seq.next_element()? {
-                    if events.len() == MAX_EVENTS {
-                        return Err(A::Error::custom(TOO_MANY));
-                    }
-                    events.push(event);
+    fn visit_map<A: MapAccess<'de>>(mut self, mut map: A) -> Result<Batch<'de>, A::Error> {
+        let mut batch = Batch::default();
+        while let Some(key) = map.next_key::<&RawValue>()? {
+            let repeated = match json::string(key).as_deref() {
+                Some("created_at") => batch.created_at.replace(map.next_value()?).is_some(),
+                Some("historical_migration") => {
+                    let value = map.next_value()?;
+                    batch.historical_migration.replace(value).is_some()
                 }
-                Ok(Events(events))
+                Some("capture_internal") => {
+                    batch.capture_internal.replace(map.next_value()?).is_some()
+                }
+                Some("batch") => {
+                    let events = EventsReader(&mut self);
+                    batch.batch.replace(map.next_value_seed(events)?).is_some()
+                }
+                _ => {
+                    map.next_value::<IgnoredAny>()?;
+                    false
+                }
+            };
+            if repeated {
+                return Err(A::Error::custom("duplicate field"));
             }
         }
-        deserializer.deserialize_seq(List)
+        if batch.batch.is_none() {
+            return Err(A::Error::missing_field("batch"));
+        }
+        Ok(batch)
     }
+}
+
+struct EventsReader<'r, 'c>(&'r mut BatchReader<'c>);
+
+impl<'de> DeserializeSeed<'de> for EventsReader<'_, '_> {
+    type Value = Vec<Event<'de>>;
+
+    fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Self::Value, D::Error> {
+        deserializer.deserialize_seq(self)
+    }
+}
+
+impl<'de> Visitor<'de> for EventsReader<'_, '_> {
+    type Value = Vec<Event<'de>>;
+
+    fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("a sequence")
+    }
+
+    fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+        let mut events = Vec::new();
+        while let Some(event) = seq.next_element()? {
+            let refused = if events.len() == MAX_EVENTS {
+                Some(Error::too_large(format_args!("over {MAX_EVENTS} events")))
+            } else {
+                self.0.hold.grow(EVENT_BYTES).err().map(Error::from)
+            };
+            if let Some(refused) = refused {
+                *self.0.refused = Some(refused);
+                return Err(A::Error::custom("refused"));
+            }
+            events.push(event);
+        }
+        Ok(events)
+    }
+}
+
+fn read_batch<'a>(text: &'a [u8], hold: &mut Hold) -> Result<Batch<'a>, Error> {
+    let mut refused = None;
+    let reader = BatchReader {
+        hold,
+        refused: &mut refused,
+    };
+    let mut deserializer = serde_json::Deserializer::from_slice(text);
+    let batch = deserializer
+        .deserialize_map(reader)
+        .and_then(|batch| deserializer.end().map(|()| batch));
+    batch.map_err(|error| refused.unwrap_or_else(|| error.into()))
 }
 
 /// SDKs in loosely typed languages send booleans as text or numbers.
@@ -546,24 +613,39 @@ struct Prepared {
     answers: Answers,
     /// With the index of the answer.
     records: Vec<(usize, Bytes)>,
-    hold: Hold,
+    _hold: Hold,
 }
 
 pub async fn handle(context: Context, intake: Arc<Intake>, request: Request) -> Response {
     let (parts, body) = request.into_parts();
     let ip = http::client_ip(&context.config, &parts);
+    let head = if http::is_mirrored(&parts.headers) {
+        Err(Error::bad("mirrored", http::MIRRORED))
+    } else {
+        Head::read(&parts.headers, intake.now(), ip)
+    };
+    let head = match head {
+        Ok(head) => head,
+        Err(error) => {
+            body::discard(body, SENT_BYTES).await;
+            return error.into_response();
+        }
+    };
     let result = async {
-        let head = Head::read(&parts.headers, intake.now(), ip)?;
         let format = Format::Is(head.encoding);
         let received = receive(&intake, body, format, SENT_BYTES, DECODED_BYTES).await?;
-        let text = received.buffer;
+        let (text, place) = (received.buffer, received.place);
         if text.as_slice().is_empty() && head.encoding == Encoding::Identity {
             return Err(Error::bad("empty_body", "request body is empty"));
         }
-        let long = text.as_slice().len() > INLINE_BYTES;
-        let done = store::compute(&intake, long, move || prepare(text, &head)).await;
-        let prepared = done.unwrap_or_else(|| Err(Error::unavailable()))?;
-        Ok(store_all(&context, prepared).await)
+        let stored = store::finish(async move {
+            let _place = place;
+            let size = text.as_slice().len();
+            let done = store::compute(&intake, size, false, move || prepare(text, &head)).await;
+            let prepared = done.unwrap_or_else(|| Err(Error::unavailable()))?;
+            Ok(store_all(&context, prepared).await)
+        });
+        stored.await.unwrap_or_else(|| Err(Error::unavailable()))
     };
     result.await.unwrap_or_else(Error::into_response)
 }
@@ -573,7 +655,7 @@ async fn store_all(context: &Context, prepared: Prepared) -> Response {
     let Prepared {
         mut answers,
         mut records,
-        mut hold,
+        _hold,
     } = prepared;
     let mut retry_after = None;
     // A second time only without records that can never be stored.
@@ -582,9 +664,7 @@ async fn store_all(context: &Context, prepared: Prepared) -> Response {
             break;
         }
         let payloads = records.iter().map(|(_, record)| record.clone()).collect();
-        let copy = hold.another();
-        let used = std::mem::replace(&mut hold, copy);
-        let result = store::append(context, Stream::Events, payloads, used).await;
+        let result = store::append(context, Stream::Events, payloads).await;
         match result {
             Ok(()) => break,
             Err(LogError::TooLarge { max, .. })
@@ -623,18 +703,9 @@ async fn store_all(context: &Context, prepared: Prepared) -> Response {
 }
 
 fn prepare(text: Buffer, head: &Head) -> Result<Prepared, Error> {
-    let busy = |_| Error::unavailable();
     let mut hold = text.hold().another();
-    // For the copies in the records, which can have twice the capacity they need.
-    hold.grow(text.as_slice().len() * 2).map_err(busy)?;
-    let batch: Batch<'_> = serde_json::from_slice(text.as_slice()).map_err(|error| {
-        if error.is_data() && error.to_string().starts_with(TOO_MANY) {
-            return Error::too_large(format_args!("over {MAX_EVENTS} events"));
-        }
-        error.into()
-    })?;
-    let events = &batch.batch.0;
-    hold.grow(events.len() * EVENT_BYTES).map_err(busy)?;
+    let batch = read_batch(text.as_slice(), &mut hold)?;
+    let events = batch.batch.as_deref().unwrap_or_default();
 
     for (index, event) in events.iter().enumerate() {
         let name = |field| format!("batch[{index}].{field}");
@@ -645,7 +716,8 @@ fn prepare(text: Buffer, head: &Head) -> Result<Prepared, Error> {
         event.session_id.optional(name("session_id"))?;
         event.window_id.optional(name("window_id"))?;
     }
-    let created_at = batch.created_at.required("created_at")?;
+    let created_at = batch.created_at.unwrap_or_default();
+    let created_at = created_at.required("created_at")?;
     if events.is_empty() {
         return Err(Error::bad("empty_batch", "request batch is empty"));
     }
@@ -683,6 +755,7 @@ fn prepare(text: Buffer, head: &Head) -> Result<Prepared, Error> {
         });
         let (result, details) = match encoded {
             Ok((record, details)) => {
+                hold.grow(store::memory(&record))?;
                 records.push((answers.len(), record));
                 (Outcome::Ok, details)
             }
@@ -698,7 +771,7 @@ fn prepare(text: Buffer, head: &Head) -> Result<Prepared, Error> {
     Ok(Prepared {
         answers: Answers(answers),
         records,
-        hold,
+        _hold: hold,
     })
 }
 
@@ -733,10 +806,23 @@ fn captured(
     let timestamp = event.timestamp.required("timestamp").map_err(missing)?;
     let timestamp =
         DateTime::parse_from_rfc3339(timestamp).map_err(|_| "invalid_event_timestamp")?;
-    if !json::is_object(event.properties) || json::depth(event.properties.get()) > MAX_DEPTH {
+    if !json::is_object(event.properties) {
         return Err("malformed_event_properties");
     }
     let options = Options::read(event.options).map_err(|()| "invalid_options")?;
+    // Checked before anything is copied.
+    let length = |field: &Text<'_>| match field {
+        Text::Is(text) => text.len(),
+        _ => 0,
+    };
+    let tour = options.product_tour_id.as_ref().map_or(0, String::len);
+    let size = json::wire_size(event.properties.get(), false)
+        + length(&event.session_id)
+        + length(&event.window_id)
+        + tour;
+    if is_too_big(&head.token, name, id, size) {
+        return Err("event_too_big");
+    }
 
     let mut timestamp = timestamp.to_utc();
     if options.disable_skew_correction != Some(true) {

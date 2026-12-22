@@ -73,6 +73,11 @@ pub fn may_stream(headers: &HeaderMap, query: &Query) -> bool {
     query.data.is_none() && !is_form(headers)
 }
 
+/// Nothing is wrapped around the JSON.
+pub fn is_json(bytes: &[u8]) -> bool {
+    matches!(bytes.first(), Some(b'{' | b'['))
+}
+
 fn looks_like_base64(bytes: &[u8]) -> bool {
     let is_base64 = |b: &u8| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/' | b'=');
     !bytes.is_empty() && bytes.len().is_multiple_of(4) && bytes.iter().take(LOOK).all(is_base64)
@@ -237,6 +242,7 @@ mod tests {
         let received = Received {
             buffer,
             gunzipped: false,
+            place: None,
         };
         let result = decode(received, &headers, &Query::parse(Some(query)), LIMIT, twice);
         let result = result.map(|text| {

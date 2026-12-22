@@ -15,10 +15,10 @@ use serde::Deserialize;
 use serde_json::value::RawValue;
 use uuid::Uuid;
 
-use crate::body::{Buffer, Encoding, Format, receive};
+use crate::body::{self, Buffer, Encoding, Format, receive};
 use crate::fields::{self, Fields, Node, ParseError};
 use crate::http::{self, Reject};
-use crate::intake::{Hold, INLINE_BYTES, Intake, MAX_EVENTS};
+use crate::intake::{Hold, Intake, MAX_EVENTS};
 use crate::json;
 use crate::payload::{self, Query};
 use crate::properties::{clean_id, id_text, new_uuid};
@@ -29,6 +29,12 @@ use crate::v0::DECODED_BYTES;
 const SENT_BYTES: usize = 25 * 1024 * 1024;
 /// posthog-js can nest 100 levels of a page, and each needs two of JSON.
 const MAX_DEPTH: usize = 256;
+/// PostHog's limit, in bytes. Consumers write it in front of every item.
+const MAX_WINDOW_ID: usize = 1024;
+/// PostHog's limit for the items of one record.
+const MAX_ITEMS: usize = 100_000;
+/// Characters of other texts about the recording. Longer ones are cut.
+const MAX_TEXT: usize = 200;
 
 #[derive(Default, Deserialize)]
 struct Properties<'a> {
@@ -64,6 +70,10 @@ pub async fn handle(context: Context, intake: Arc<Intake>, request: Request) -> 
     let (head, body) = request.into_parts();
     let query = Query::parse(head.uri.query());
     let beacon = query.beacon;
+    if http::is_mirrored(&head.headers) {
+        body::discard(body, SENT_BYTES).await;
+        return Reject::bad(http::MIRRORED).into_response();
+    }
 
     let result = async {
         let format = if payload::may_stream(&head.headers, &query) {
@@ -71,7 +81,7 @@ pub async fn handle(context: Context, intake: Arc<Intake>, request: Request) -> 
         } else {
             Format::Is(Encoding::Identity)
         };
-        let received = receive(&intake, body, format, SENT_BYTES, DECODED_BYTES).await?;
+        let mut received = receive(&intake, body, format, SENT_BYTES, DECODED_BYTES).await?;
         let agent = http::user_agent(&head.headers).unwrap_or_default();
         let name = agent
             .split('/')
@@ -82,17 +92,21 @@ pub async fn handle(context: Context, intake: Arc<Intake>, request: Request) -> 
             sent_at: query.sent_at,
             library: name.unwrap_or("web").to_owned(),
         };
-        let bytes = received.buffer.as_slice();
-        let is_json = matches!(bytes.first(), Some(b'{' | b'['));
-        let long = bytes.len() > INLINE_BYTES || !is_json;
-        let work = move || {
-            let text = payload::decode(received, &head.headers, &query, DECODED_BYTES, false)?;
-            record(text, &source)
-        };
-        let done = store::compute(&intake, long, work).await;
-        let (record, hold) = done.unwrap_or_else(|| Err(Reject::unavailable()))?;
-        store::append(&context, Stream::Replay, vec![record], hold).await?;
-        Ok::<_, Reject>(http::ok(beacon))
+        let place = received.place.take();
+        let stored = store::finish(async move {
+            let _place = place;
+            let size = received.buffer.as_slice().len();
+            let wrapped = !payload::is_json(received.buffer.as_slice());
+            let work = move || {
+                let text = payload::decode(received, &head.headers, &query, DECODED_BYTES, false)?;
+                record(text, &source)
+            };
+            let done = store::compute(&intake, size, wrapped, work).await;
+            let (record, _hold) = done.unwrap_or_else(|| Err(Reject::unavailable()))?;
+            store::append(&context, Stream::Replay, vec![record]).await?;
+            Ok(http::ok(beacon))
+        });
+        stored.await.unwrap_or_else(|| Err(Reject::unavailable()))
     };
     result.await.unwrap_or_else(|reject| reject.into_response())
 }
@@ -100,13 +114,14 @@ pub async fn handle(context: Context, intake: Arc<Intake>, request: Request) -> 
 fn record(text: Buffer, source: &Source) -> Result<(Bytes, Hold), Reject> {
     let mut hold = text.hold().another();
     // For the items, and for the record, which can have twice the capacity it needs.
-    hold.grow(text.as_slice().len() * 3)
-        .map_err(|_| Reject::unavailable())?;
+    hold.grow(text.as_slice().len() * 3)?;
+    let mut nodes = text.hold().another();
     let json = std::str::from_utf8(text.as_slice())
         .map_err(|_| Reject::decode("invalid UTF8 in request payload"))?;
     json::check(json, MAX_DEPTH)?;
-    let root = fields::parse(json).map_err(|error| match error {
+    let root = fields::parse(json, &mut nodes).map_err(|error| match error {
         ParseError::TooManyEvents => Reject::too_large(format_args!("over {MAX_EVENTS} events")),
+        ParseError::Refused(refused) => refused.into(),
         ParseError::Json(error) => error.into(),
     })?;
     let replay = captured(&root, source)?;
@@ -182,19 +197,29 @@ fn captured(root: &Node<'_>, source: &Source) -> Result<CapturedReplay, Reject> 
             .resolve(),
         )
     });
-    let text = |raw| id_text(raw).map(Cow::into_owned);
+    let window_id = match id_text(properties.window_id) {
+        Some(id) if id.len() > MAX_WINDOW_ID => {
+            let text = format!("replay event has a window id of over {MAX_WINDOW_ID} bytes");
+            return Err(Reject::bad(text));
+        }
+        Some(id) => id.into_owned(),
+        None => session_id.clone(),
+    };
+    let cut = |text: Cow<'_, str>| text.chars().take(MAX_TEXT).collect::<String>();
     let host = present(properties.snapshot_host).and_then(json::string);
     Ok(CapturedReplay {
         token: token.to_owned(),
         uuid,
         distinct_id: clean_id(&id),
-        window_id: text(properties.window_id).unwrap_or_else(|| session_id.clone()),
+        window_id,
         session_id,
         received_at: source.now,
         sent_at,
-        snapshot_source: text(properties.snapshot_source).unwrap_or_else(|| "web".into()),
-        library: properties.lib.unwrap_or_else(|| source.library.clone()),
-        host: host.map(Cow::into_owned),
+        snapshot_source: id_text(properties.snapshot_source).map_or_else(|| "web".into(), cut),
+        library: cut(properties
+            .lib
+            .map_or(source.library.as_str().into(), Cow::Owned)),
+        host: host.map(cut),
         items,
     })
 }
@@ -206,13 +231,17 @@ fn present(raw: Option<&RawValue>) -> Option<&RawValue> {
 /// The items of all events as one array, with their bytes unchanged.
 fn joined(data: &[Option<&RawValue>]) -> Result<Box<RawValue>, Reject> {
     let missing = || Reject::bad("replay event submitted without snapshot data");
-    let mut size = 2;
+    let (mut size, mut count) = (2, 0);
     for data in data {
         let data = present(*data).ok_or_else(missing)?;
         if !data.get().starts_with(['[', '{']) {
             return Err(missing());
         }
         size += data.get().len();
+        count += json::items(data);
+        if count > MAX_ITEMS {
+            return Err(Reject::too_large(format_args!("over {MAX_ITEMS} items")));
+        }
     }
     if let [Some(only)] = data
         && only.get().starts_with('[')

@@ -14,13 +14,13 @@ use bytes::Bytes;
 use chrono::{DateTime, Utc};
 use serde_json::value::RawValue;
 
-use crate::body::{Buffer, Format, receive};
+use crate::body::{self, Buffer, Format, receive};
 use crate::fields::{self, Event, Fields, Node, ParseError};
 use crate::http::{self, Reject};
-use crate::intake::{Hold, INLINE_BYTES, Intake, MAX_EVENTS};
+use crate::intake::{Hold, Intake, MAX_EVENTS};
 use crate::json::{self, Object};
 use crate::payload::{self, Query};
-use crate::properties::{Properties, clean_id, derived_uuid, id_text, new_uuid};
+use crate::properties::{Properties, clean_id, derived_uuid, id_text, is_too_big, new_uuid};
 use crate::store;
 use crate::timestamp::{Times, parse_sent_at};
 
@@ -28,9 +28,6 @@ const SENT_BYTES: usize = 20 * 1024 * 1024;
 pub const DECODED_BYTES: usize = 25 * 1024 * 1024;
 /// serde_json's limit, which PostHog has too.
 const MAX_DEPTH: usize = 127;
-
-/// Memory for one event besides its text.
-const EVENT_BYTES: usize = 1024;
 
 #[derive(Debug, Clone, Copy, Default)]
 pub struct Path {
@@ -50,6 +47,10 @@ pub async fn handle(
     let query = Query::parse(head.uri.query());
     let beacon = query.beacon;
     let ip = http::client_ip(&context.config, &head);
+    if http::is_mirrored(&head.headers) {
+        body::discard(body, SENT_BYTES).await;
+        return Reject::bad(http::MIRRORED).into_response();
+    }
 
     let result = async {
         let format = if payload::may_stream(&head.headers, &query) {
@@ -57,27 +58,34 @@ pub async fn handle(
         } else {
             Format::Is(crate::body::Encoding::Identity)
         };
-        let received = receive(&intake, body, format, SENT_BYTES, DECODED_BYTES).await?;
+        let mut received = receive(&intake, body, format, SENT_BYTES, DECODED_BYTES).await?;
+        let place = received.place.take();
         let now = intake.now();
-        let bytes = received.buffer.as_slice();
-        let is_json = matches!(bytes.first(), Some(b'{' | b'['));
-        let long = bytes.len() > INLINE_BYTES || !is_json;
-        let work = move || {
-            let twice = path.unwrap_twice;
-            let text = payload::decode(received, &head.headers, &query, DECODED_BYTES, twice)?;
-            let source = Source {
-                now,
-                ip,
-                sent_at: query.sent_at,
+        let stored = store::finish(async move {
+            let _place = place;
+            let size = received.buffer.as_slice().len();
+            let wrapped = !payload::is_json(received.buffer.as_slice());
+            let work = move || {
+                let twice = path.unwrap_twice;
+                let text = payload::decode(received, &head.headers, &query, DECODED_BYTES, twice)?;
+                let source = Source {
+                    now,
+                    ip,
+                    sent_at: query.sent_at,
+                };
+                records(text, &source, path)
             };
-            records(text, &source, path)
-        };
-        let done = store::compute(&intake, long, work).await;
-        let Some((records, hold)) = done.unwrap_or_else(|| Err(Reject::unavailable()))? else {
-            return Ok(http::ok(false));
-        };
-        store::append(&context, Stream::Events, records, hold).await?;
-        Ok::<_, Reject>(http::ok(beacon))
+            let done = store::compute(&intake, size, wrapped, work).await;
+            let Some(records) = done.unwrap_or_else(|| Err(Reject::unavailable()))? else {
+                return Ok(http::ok(false));
+            };
+            store::append(&context, Stream::Events, records.records).await?;
+            if records.is_too_big {
+                return Err(Reject::too_large("an event is over 1000000 bytes"));
+            }
+            Ok(http::ok(beacon))
+        });
+        stored.await.unwrap_or_else(|| Err(Reject::unavailable()))
     };
     result.await.unwrap_or_else(|reject| reject.into_response())
 }
@@ -96,35 +104,50 @@ struct Batch<'a> {
     events: Vec<Event<'a>>,
 }
 
-/// `None` if there is nothing to store, and that is fine.
-type Records = Option<(Vec<Bytes>, Hold)>;
+struct Records {
+    records: Vec<Bytes>,
+    /// Some events were left out. The others are stored all the same, as PostHog does:
+    /// not every SDK splits a batch and tries again after 413.
+    is_too_big: bool,
+    _hold: Hold,
+}
 
-fn records(text: Buffer, source: &Source, path: Path) -> Result<Records, Reject> {
-    let mut hold = text.hold().another();
-    // For the copies in the records, which can have twice the capacity they need.
-    hold.grow(text.as_slice().len() * 2)
-        .map_err(|_| Reject::unavailable())?;
+/// `None` if there is nothing to store, and that is fine.
+fn records(text: Buffer, source: &Source, path: Path) -> Result<Option<Records>, Reject> {
+    let mut nodes = text.hold().another();
     let json = std::str::from_utf8(text.as_slice())
         .map_err(|_| Reject::decode("invalid UTF8 in request payload"))?;
     json::check(json, MAX_DEPTH)?;
-    let root = fields::parse(json).map_err(|error| match error {
+    let root = fields::parse(json, &mut nodes).map_err(|error| match error {
         ParseError::TooManyEvents => Reject::too_large(format_args!("over {MAX_EVENTS} events")),
+        ParseError::Refused(refused) => refused.into(),
         ParseError::Json(error) => error.into(),
     })?;
     let Some(batch) = read_batch(&root, source, path)? else {
         return Ok(None);
     };
-    hold.grow(batch.events.len() * EVENT_BYTES)
-        .map_err(|_| Reject::unavailable())?;
 
+    let mut hold = text.hold().another();
     let mut records = Vec::with_capacity(batch.events.len());
+    let mut is_too_big = false;
     for event in &batch.events {
-        for event in captured(event, &batch, source)?.into_iter().flatten() {
-            let record = event.encode();
-            records.push(record.map_err(|_| Reject::bad("invalid event could not be processed"))?);
+        let Some(events) = captured(event, &batch, source)? else {
+            is_too_big = true;
+            continue;
+        };
+        for event in events.into_iter().flatten() {
+            let record = event
+                .encode()
+                .map_err(|_| Reject::bad("invalid event could not be processed"))?;
+            hold.grow(store::memory(&record))?;
+            records.push(record);
         }
     }
-    Ok(Some((records, hold)))
+    Ok(Some(Records {
+        records,
+        is_too_big,
+        _hold: hold,
+    }))
 }
 
 /// Takes the first of PostHog's shapes that fits: array, batch, event, engage.
@@ -217,12 +240,13 @@ fn is_true(raw: Option<&RawValue>) -> bool {
     raw.is_some_and(|raw| raw.get() == "true")
 }
 
-/// The event, and a second one with its heatmap data if it has any.
+/// The event, and a second one with its heatmap data if it has any. `None` if it is too
+/// big.
 fn captured(
     event: &Event<'_>,
     batch: &Batch<'_>,
     source: &Source,
-) -> Result<[Option<CapturedEvent>; 2], Reject> {
+) -> Result<Option<[Option<CapturedEvent>; 2]>, Reject> {
     let name = event.name.as_deref().unwrap_or_default();
     if name.is_empty() {
         return Err(Reject::bad("event submitted with an empty event name"));
@@ -236,6 +260,14 @@ fn captured(
     if !properties.cookieless_mode.is_none_or(is_boolean) {
         let text = "event submitted with invalid cookieless mode";
         return Err(Reject::bad(text));
+    }
+    // Checked before anything is copied.
+    let parts = [event.properties, event.set, event.set_once];
+    let parts = parts.iter().flatten();
+    let size = parts.map(|raw| json::wire_size(raw.get(), true)).sum();
+    let id = clean_id(&id);
+    if is_too_big(&batch.token, name, &id, size) {
+        return Ok(None);
     }
     let skewed = !is_true(properties.ignore_sent_at);
     let timestamp = Times {
@@ -254,7 +286,7 @@ fn captured(
         token: batch.token.clone(),
         uuid,
         event: name.to_owned(),
-        distinct_id: clean_id(&id),
+        distinct_id: id,
         timestamp,
         received_at: source.now,
         sent_at: batch.sent_at,
@@ -276,7 +308,7 @@ fn captured(
         }),
         None => None,
     };
-    Ok([Some(captured), second])
+    Ok(Some([Some(captured), second]))
 }
 
 /// Moves `$set` and `$set_once` of the event into the properties, and drops heatmap

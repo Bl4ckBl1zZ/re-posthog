@@ -11,7 +11,7 @@ use futures::StreamExt as _;
 use tokio::time::{Instant, timeout, timeout_at};
 use zstd::stream::raw::{DParameter, InBuffer, Operation as _, OutBuffer};
 
-use crate::intake::{Busy, Hold, Intake};
+use crate::intake::{Hold, INLINE_BYTES, Intake, Place, Refused};
 
 /// Enough to recognise a format and the memory that it needs.
 const HEAD_BYTES: usize = 18;
@@ -19,6 +19,10 @@ const HEAD_BYTES: usize = 18;
 /// Time for reading the rest of a body that was refused. Without that, the client
 /// often gets a connection reset instead of the answer.
 const DRAIN: Duration = Duration::from_secs(5);
+
+/// How long a body that is still arriving keeps its [`Place`]. A slow client then
+/// goes on without one: it must not keep others out by what it only announced.
+const PLACE_TIME: Duration = Duration::from_secs(2);
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum BodyError {
@@ -31,9 +35,12 @@ pub enum BodyError {
     Corrupt,
 }
 
-impl From<Busy> for BodyError {
-    fn from(_: Busy) -> Self {
-        Self::Busy
+impl From<Refused> for BodyError {
+    fn from(refused: Refused) -> Self {
+        match refused {
+            Refused::Busy => Self::Busy,
+            Refused::Never(bytes) => Self::TooLarge(bytes),
+        }
     }
 }
 
@@ -330,6 +337,8 @@ pub struct Received {
     pub buffer: Buffer,
     /// The body was gzip, and is decompressed.
     pub gunzipped: bool,
+    /// Only for large bodies that arrived fast. Keep it until the request is done.
+    pub place: Option<Place>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -350,13 +359,19 @@ pub async fn receive(
 ) -> Result<Received, BodyError> {
     let announced = body.size_hint().lower();
     let mut stream = body.into_data_stream();
-    let result = if announced > sent as u64 {
-        Err(BodyError::TooLarge(sent))
-    } else {
-        match intake.admit(announced) {
-            Ok(hold) => read(intake, hold, &mut stream, format, sent, decoded).await,
-            Err(busy) => Err(busy.into()),
-        }
+    let result = match usize::try_from(announced) {
+        Ok(announced) if announced <= sent => match intake.admit() {
+            Ok(hold) => {
+                let limits = Limits {
+                    announced,
+                    sent,
+                    decoded,
+                };
+                read(intake, hold, &mut stream, format, limits).await
+            }
+            Err(refused) => Err(refused.into()),
+        },
+        _ => Err(BodyError::TooLarge(sent)),
     };
     if let Err(BodyError::TooLarge(_) | BodyError::Busy | BodyError::Corrupt) = result {
         drain(&mut stream, sent).await;
@@ -364,14 +379,30 @@ pub async fn receive(
     result
 }
 
+/// Reads the body of a request that is refused for another reason, for the same
+/// purpose as [`DRAIN`].
+pub async fn discard(body: Body, sent: usize) {
+    drain(&mut body.into_data_stream(), sent).await;
+}
+
+struct Limits {
+    announced: usize,
+    sent: usize,
+    decoded: usize,
+}
+
 async fn read(
     intake: &Intake,
     hold: Hold,
     stream: &mut BodyDataStream,
     format: Format,
-    sent: usize,
-    decoded: usize,
+    limits: Limits,
 ) -> Result<Received, BodyError> {
+    let Limits {
+        announced,
+        sent,
+        decoded,
+    } = limits;
     let start = |head: &[u8], hold: Hold| {
         let encoding = match format {
             Format::Is(encoding) => encoding,
@@ -386,21 +417,34 @@ async fn read(
         ))
     };
 
-    let deadline = Instant::now() + intake.settings.body_timeout;
+    let started = Instant::now();
+    let deadline = started + intake.settings.body_timeout;
+    let mut last = started;
+    let mut place = None;
     let mut total = 0;
     let mut head = Vec::new();
     let mut waiting = Some(hold);
     let mut decoder = None;
     loop {
-        let until = deadline.min(Instant::now() + intake.settings.idle_timeout);
-        let next = timeout_at(until, stream.next()).await;
-        let chunk = match next.map_err(|_| BodyError::Stalled(total))? {
-            Some(chunk) => chunk.map_err(|_| BodyError::Closed)?,
-            None => break,
+        let mut until = deadline.min(last + intake.settings.idle_timeout);
+        if place.is_some() {
+            until = until.min(started + PLACE_TIME);
+        }
+        let chunk = match timeout_at(until, stream.next()).await {
+            Ok(Some(chunk)) => chunk.map_err(|_| BodyError::Closed)?,
+            Ok(None) => break,
+            // Only the place has timed out.
+            Err(_) if place.take().is_some() => continue,
+            Err(_) => return Err(BodyError::Stalled(total)),
         };
+        last = Instant::now();
+        let before = total;
         total += chunk.len();
         if total > sent {
             return Err(BodyError::TooLarge(sent));
+        }
+        if before <= INLINE_BYTES && total > INLINE_BYTES && started.elapsed() < PLACE_TIME {
+            place = Some(intake.budget.place(announced.max(total))?);
         }
         match (&mut decoder, waiting.take()) {
             (Some((decoder, _)), _) => Decoder::push(decoder, &chunk)?,
@@ -429,7 +473,11 @@ async fn read(
         (None, None) => return Err(BodyError::Closed),
     };
     let buffer = decoder.finish()?;
-    Ok(Received { buffer, gunzipped })
+    Ok(Received {
+        buffer,
+        gunzipped,
+        place,
+    })
 }
 
 async fn drain(stream: &mut BodyDataStream, mut bytes: usize) {
@@ -529,7 +577,8 @@ mod tests {
     fn a_large_window_is_counted() {
         // A frame header that asks for a window of 128 MiB, and nothing else.
         let head = [0x28, 0xb5, 0x2f, 0xfd, 0x00, 17 << 3];
-        assert_eq!(decode(Encoding::Zstd, &head, 6, 99), Err(BodyError::Busy));
+        let result = decode(Encoding::Zstd, &head, 6, 99);
+        assert_eq!(result, Err(BodyError::TooLarge(48 << 20)));
         let head = [0x28, 0xb5, 0x2f, 0xfd, 0x00, 0xff];
         assert_eq!(
             decode(Encoding::Zstd, &head, 6, 99),

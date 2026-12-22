@@ -81,6 +81,19 @@ pub fn clean_id(id: &str) -> String {
         .collect()
 }
 
+/// Largest message that PostHog's producer takes (`message.max.bytes`).
+const MAX_MESSAGE: usize = 1_000_000;
+/// Everything in a message that does not depend on the event, about.
+const MESSAGE_BYTES: usize = 650;
+
+/// Whether PostHog refuses this event for its size. `parts` are the sizes of its
+/// properties from [`json::wire_size`]. Names are there several times: in the message,
+/// in the event inside of it, and in the key and the headers.
+pub fn is_too_big(token: &str, name: &str, id: &str, parts: usize) -> bool {
+    let names = 4 * token.len() + 3 * name.len() + 4 * id.len();
+    parts + names + MESSAGE_BYTES > MAX_MESSAGE
+}
+
 /// A random uuid with the time in it.
 pub fn new_uuid(time: chrono::DateTime<chrono::Utc>) -> Uuid {
     let millis = u64::try_from(time.timestamp_millis()).unwrap_or(0);

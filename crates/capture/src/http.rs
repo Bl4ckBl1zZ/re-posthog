@@ -12,6 +12,7 @@ use axum::response::{IntoResponse, Response};
 use tower_http::cors::{AllowHeaders, AllowOrigin, CorsLayer};
 
 use crate::body::BodyError;
+use crate::intake::Refused;
 
 /// Seconds that clients wait before they try again when we are overloaded. SDKs count
 /// it up to 30, and give up after 3 more attempts.
@@ -57,11 +58,22 @@ fn forwarded_for(headers: &HeaderMap, proxies: usize) -> Option<IpAddr> {
         .flat_map(|line| line.to_str().unwrap_or("?").split(','))
         .map(str::trim)
         .collect();
-    let entry = entries.get(entries.len().saturating_sub(proxies))?;
+    // Fewer entries than proxies: the request did not come through all of them, and
+    // the client can have written every entry.
+    let entry = entries.get(entries.len().checked_sub(proxies)?)?;
     let with_port = || entry.parse::<SocketAddr>().ok().map(|a| a.ip());
     let bare = entry.trim_start_matches('[').trim_end_matches(']');
     bare.parse().ok().or_else(with_port)
 }
+
+/// Why a request with this header is refused. A mirror sends events on to a second
+/// installation, and two that mirror each other would do that for ever. The status
+/// makes the sender give up.
+pub fn is_mirrored(headers: &HeaderMap) -> bool {
+    headers.contains_key("x-mirrored-by")
+}
+pub const MIRRORED: &str = "this event was already sent on by a mirror, and is not taken again \
+    (X-Mirrored-By)";
 
 pub fn user_agent(headers: &HeaderMap) -> Option<&str> {
     headers.get(header::USER_AGENT)?.to_str().ok()
@@ -120,6 +132,12 @@ impl From<BodyError> for Reject {
             BodyError::Closed => Self::decode("the body ended early"),
             BodyError::Corrupt => Self::decode("invalid GZIP data"),
         }
+    }
+}
+
+impl From<Refused> for Reject {
+    fn from(refused: Refused) -> Self {
+        BodyError::from(refused).into()
     }
 }
 
@@ -205,7 +223,7 @@ mod tests {
             ip("203.0.113.7"),
             "not what the client claims"
         );
-        assert_eq!(of(&["203.0.113.7"], 5), ip("203.0.113.7"));
+        assert_eq!(of(&["203.0.113.7"], 2), None, "one proxy was left out");
         assert_eq!(of(&["203.0.113.7:81"], 1), ip("203.0.113.7"));
         assert_eq!(of(&["[2001:db8::7]:81"], 1), ip("2001:db8::7"));
         assert_eq!(of(&["[2001:db8::7]"], 1), ip("2001:db8::7"));
@@ -214,5 +232,23 @@ mod tests {
         }
         assert_eq!(of(&["203.0.113.7, unknown"], 1), None, "not another entry");
         assert_eq!(of(&[], 1), None);
+    }
+
+    #[tokio::test]
+    async fn mapped_addresses_are_written_as_ipv4() {
+        let mut context = app_core::testing::context();
+        let ip = |context: &app_core::context::Context, chain: &str| {
+            let peer: SocketAddr = "[::ffff:192.0.2.1]:80".parse().unwrap();
+            let request = axum::http::Request::builder()
+                .header("x-forwarded-for", chain)
+                .extension(ConnectInfo(peer));
+            let (parts, ()) = request.body(()).unwrap().into_parts();
+            client_ip(&context.config, &parts).unwrap().to_string()
+        };
+        assert_eq!(ip(&context, "203.0.113.7"), "192.0.2.1");
+        let mut config = (*context.config).clone();
+        config.trusted_proxies = 1;
+        context.config = std::sync::Arc::new(config);
+        assert_eq!(ip(&context, "::ffff:203.0.113.7"), "203.0.113.7");
     }
 }

@@ -27,6 +27,17 @@ mod v1;
 pub use intake::Settings;
 
 /// All HTTP endpoints of this module.
+///
+/// What the server that serves them must set, as nothing here can:
+///
+/// - `into_make_service_with_connect_info::<SocketAddr>()`, or events have no address
+///   if there is no proxy.
+/// - `half_close(true)` for HTTP/1. Without it, hyper drops a request as soon as it
+///   sees that the client has closed its side, often before the handler has read a body
+///   that is complete. Browsers do that when a page is left. `axum::serve` cannot set
+///   it; `hyper_util::server::conn::auto::Builder` can.
+/// - `header_read_timeout` with a timer for HTTP/1, for clients that open a connection
+///   and send no request. Bodies have their own limits, in [`Settings`].
 pub fn routes() -> OpenApiRouter<Context> {
     routes_with(Settings::default())
 }

@@ -15,7 +15,11 @@ use axum::extract::ConnectInfo;
 use axum::http::{Request, Response, StatusCode};
 use axum::{Router, http};
 use http_body_util::BodyExt as _;
+use serde_json::{Value, json};
+use tokio::io::AsyncWriteExt as _;
+use tokio::net::TcpStream;
 use tower::ServiceExt as _;
+use uuid::Uuid;
 
 pub use log::TestLog;
 
@@ -85,4 +89,47 @@ pub async fn events(log: &dyn DurableLog) -> Vec<CapturedEvent> {
 
 pub async fn replays(log: &dyn DurableLog) -> Vec<CapturedReplay> {
     records(log, Stream::Replay).await
+}
+
+pub fn recording(items: &str) -> String {
+    format!(
+        r#"[{{"event":"$snapshot","properties":{{"token":"{TOKEN}","distinct_id":"d","$session_id":"s","$snapshot_data":{items}}}}}]"#
+    )
+}
+
+/// The body of a request to capture v1.
+pub fn batch_v1(names: &[&str]) -> String {
+    let events: Vec<Value> = names
+        .iter()
+        .enumerate()
+        .map(|(n, name)| {
+            json!({"event": name, "uuid": Uuid::from_u128(n as u128 + 1), "distinct_id": "d",
+                   "timestamp": "2025-07-01T11:00:00Z"})
+        })
+        .collect();
+    json!({"created_at": "2025-07-01T12:00:00Z", "batch": events}).to_string()
+}
+
+/// A real server.
+pub async fn listen(router: Router) -> SocketAddr {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = listener.local_addr().unwrap();
+    let service = router.into_make_service_with_connect_info::<SocketAddr>();
+    tokio::spawn(async move { axum::serve(listener, service).await });
+    address
+}
+
+/// A connection on which a request with this many bytes was started.
+pub async fn connect(server: SocketAddr, path: &str, length: usize, start: &[u8]) -> TcpStream {
+    let mut stream = TcpStream::connect(server).await.unwrap();
+    let info = "posthog-sdk-info: posthog-node/6.13.3\r\nposthog-attempt: 1\r\n\
+        posthog-request-id: 0197c5a0-0000-7000-8000-000000000100\r\n\
+        posthog-request-timestamp: 2025-07-01T12:00:00Z\r\nuser-agent: test/1\r\n";
+    let head = format!(
+        "POST {path} HTTP/1.1\r\nhost: test\r\nauthorization: Bearer {TOKEN}\r\n\
+        content-type: application/json\r\n{info}content-length: {length}\r\n\r\n"
+    );
+    stream.write_all(head.as_bytes()).await.unwrap();
+    stream.write_all(start).await.unwrap();
+    stream
 }

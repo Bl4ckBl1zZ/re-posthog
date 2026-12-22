@@ -1,4 +1,9 @@
 //! Limits for requests that are being received.
+//!
+//! Every request counts the memory it really uses. Large requests can use three
+//! quarters of the budget, so that small ones, which are nearly all, always get in.
+//! A request that alone needs more than the large ones may have together gets
+//! [`Refused::Never`], since trying again does not help.
 
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -13,18 +18,25 @@ pub const MAX_EVENTS: usize = 100_000;
 /// Held by every request, for its headers and small buffers.
 const REQUEST_BYTES: usize = 8 * 1024;
 
+/// A request that uses more memory than this is a large one.
+const SMALL_BYTES: usize = 1024 * 1024;
+
+/// Above this size, or if the body needs decoding, the work leaves the async threads.
+/// Bodies above it need a [`Place`].
+pub const INLINE_BYTES: usize = 256 * 1024;
+
 /// How much memory a request probably needs for each byte of its body, which is often
 /// compressed.
 const EXPECTED_FACTOR: usize = 8;
-
-/// Above this size, or if the body needs decoding, the work leaves the async threads.
-pub const INLINE_BYTES: usize = 256 * 1024;
 
 #[derive(Clone)]
 pub struct Settings {
     /// Memory that all requests together may use for bodies, decoded or not, and for
     /// records that are not stored yet. Over it, requests get 503.
     pub in_flight_bytes: usize,
+    /// How many large or wrapped bodies are decoded and parsed at once. Each uses a
+    /// thread, and some memory that is not counted.
+    pub decoding: Arc<Semaphore>,
     /// Longest pause of a client that is sending its body.
     pub idle_timeout: Duration,
     /// Longest time for a whole body. posthog-js gives up after 60 s.
@@ -36,6 +48,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             in_flight_bytes: 256 * 1024 * 1024,
+            decoding: Arc::new(Semaphore::new(4)),
             idle_timeout: Duration::from_secs(30),
             body_timeout: Duration::from_secs(120),
             clock: Arc::new(Utc::now),
@@ -47,17 +60,13 @@ impl Default for Settings {
 pub struct Intake {
     pub settings: Settings,
     pub budget: Arc<Budget>,
-    /// Keeps decoding from using every thread of the blocking pool.
-    pub cpu: Semaphore,
 }
 
 impl Intake {
     pub fn new(settings: Settings) -> Self {
-        let threads = std::thread::available_parallelism().map_or(2, |n| n.get().max(2));
         Self {
             budget: Arc::new(Budget::new(settings.in_flight_bytes)),
             settings,
-            cpu: Semaphore::new(threads),
         }
     }
 
@@ -65,22 +74,24 @@ impl Intake {
         (self.settings.clock)()
     }
 
-    /// `announced` is the size of the body, if the client tells it.
-    pub fn admit(&self, announced: u64) -> Result<Hold, Busy> {
-        let mut hold = self.budget.hold(REQUEST_BYTES)?;
-        hold.place = Some(self.budget.place(announced)?);
-        Ok(hold)
+    pub fn admit(&self) -> Result<Hold, Refused> {
+        self.budget.hold(REQUEST_BYTES)
     }
 }
 
-/// Too much memory is in use by other requests.
+/// There is not enough memory for a request.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Busy;
+pub enum Refused {
+    /// Other requests use it.
+    Busy,
+    /// It needs more than this many bytes, which it never gets.
+    Never(usize),
+}
 
 #[derive(Debug)]
 pub struct Budget {
     used: AtomicUsize,
-    /// What the admitted requests will probably need.
+    /// What the requests with a [`Place`] will probably need.
     expected: AtomicUsize,
     max: usize,
 }
@@ -99,37 +110,43 @@ impl Budget {
         self.used.load(Ordering::Relaxed)
     }
 
-    pub fn hold(self: &Arc<Self>, bytes: usize) -> Result<Hold, Busy> {
+    /// For all large requests together.
+    fn large(&self) -> usize {
+        self.max / 4 * 3
+    }
+
+    /// The first hold of a request.
+    pub fn hold(self: &Arc<Self>, bytes: usize) -> Result<Hold, Refused> {
         let mut hold = Hold {
             budget: Arc::clone(self),
+            request: Arc::default(),
             bytes: 0,
-            place: None,
         };
         hold.grow(bytes)?;
         Ok(hold)
     }
 
-    /// Refuses a request before it is read if those before it will need the memory.
-    /// Without this, many large requests would all start, and all fail half-way.
-    fn place(self: &Arc<Self>, announced: u64) -> Result<Arc<Place>, Busy> {
-        let announced = usize::try_from(announced).unwrap_or(usize::MAX);
+    /// For a request of which a part has arrived, and that has this size in all.
+    /// Without it, many large requests would all start, and all fail half-way.
+    pub fn place(self: &Arc<Self>, body: usize) -> Result<Place, Refused> {
         // Even the largest request gets in when there are few others.
-        let bytes = announced.saturating_mul(EXPECTED_FACTOR).min(self.max / 4);
-        add(&self.expected, bytes, self.max)?;
+        let bytes = body.saturating_mul(EXPECTED_FACTOR).min(self.large() / 3);
+        add(&self.expected, bytes, self.large())?;
         let budget = Arc::clone(self);
-        Ok(Arc::new(Place { budget, bytes }))
+        Ok(Place { budget, bytes })
     }
 }
 
-fn add(sum: &AtomicUsize, bytes: usize, max: usize) -> Result<(), Busy> {
+fn add(sum: &AtomicUsize, bytes: usize, max: usize) -> Result<(), Refused> {
     let fits = |old: usize| old.checked_add(bytes).filter(|&new| new <= max);
     let result = sum.try_update(Ordering::Relaxed, Ordering::Relaxed, fits);
-    result.map(|_| ()).map_err(|_| Busy)
+    result.map(|_| ()).map_err(|_| Refused::Busy)
 }
 
-/// Kept until the last hold of a request is gone.
+/// An estimate, given back when dropped. Only for requests that make progress: see
+/// `body::PLACE_TIME`.
 #[derive(Debug)]
-struct Place {
+pub struct Place {
     budget: Arc<Budget>,
     bytes: usize,
 }
@@ -145,30 +162,39 @@ impl Drop for Place {
 #[derive(Debug)]
 pub struct Hold {
     budget: Arc<Budget>,
+    /// All holds of the request.
+    request: Arc<AtomicUsize>,
     bytes: usize,
-    place: Option<Arc<Place>>,
 }
 
 impl Hold {
     /// Never waits: a request that waits keeps what it already has.
-    pub fn grow(&mut self, bytes: usize) -> Result<(), Busy> {
-        add(&self.budget.used, bytes, self.budget.max)?;
-        self.bytes += bytes;
-        Ok(())
+    pub fn grow(&mut self, bytes: usize) -> Result<(), Refused> {
+        let (large, max) = (self.budget.large(), self.budget.max);
+        add(&self.request, bytes, large).map_err(|_| Refused::Never(large))?;
+        let is_small = self.request.load(Ordering::Relaxed) <= SMALL_BYTES;
+        let limit = if is_small { max } else { large };
+        let result = add(&self.budget.used, bytes, limit);
+        match result {
+            Ok(()) => self.bytes += bytes,
+            Err(_) => _ = self.request.fetch_sub(bytes, Ordering::Relaxed),
+        }
+        result
     }
 
     pub fn shrink_to(&mut self, bytes: usize) {
         let less = self.bytes.saturating_sub(bytes);
         self.budget.used.fetch_sub(less, Ordering::Relaxed);
+        self.request.fetch_sub(less, Ordering::Relaxed);
         self.bytes -= less;
     }
 
-    /// An empty hold on the same budget.
+    /// An empty hold of the same request.
     pub fn another(&self) -> Self {
         Self {
             budget: Arc::clone(&self.budget),
+            request: Arc::clone(&self.request),
             bytes: 0,
-            place: self.place.clone(),
         }
     }
 }
@@ -183,23 +209,33 @@ impl Drop for Hold {
 mod tests {
     use super::*;
 
+    const MIB: usize = 1024 * 1024;
+
     #[test]
-    fn large_requests_get_a_place_first() {
-        let settings = Settings {
-            in_flight_bytes: 1 << 20,
-            ..Settings::default()
-        };
-        let intake = Intake::new(settings);
-        let large = |_| intake.admit(u64::MAX);
-        let mut first: Vec<_> = (0..4).map(large).collect::<Result<_, _>>().unwrap();
-        assert_eq!(intake.admit(1000).unwrap_err(), Busy);
-        // The place belongs to all holds of a request.
-        let another = first[0].another();
-        first.clear();
-        assert_eq!(intake.budget.expected.load(Ordering::Relaxed), 1 << 18);
-        drop(another);
-        assert_eq!(intake.budget.expected.load(Ordering::Relaxed), 0);
-        assert_eq!(intake.budget.used(), 0);
-        intake.admit(1000).unwrap();
+    fn small_requests_have_a_share_of_their_own() {
+        let budget = Arc::new(Budget::new(16 * MIB));
+        let mut large = budget.hold(8 * MIB).unwrap();
+        let mut second = large.another();
+        assert_eq!(second.grow(5 * MIB), Err(Refused::Never(12 * MIB)));
+        second.grow(4 * MIB).unwrap();
+        assert_eq!(budget.hold(2 * MIB).unwrap_err(), Refused::Busy);
+        let small: Vec<_> = (0..4).map(|_| budget.hold(MIB).unwrap()).collect();
+        assert_eq!(budget.hold(1).unwrap_err(), Refused::Busy);
+        large.shrink_to(MIB);
+        budget.hold(2 * MIB).unwrap();
+        drop((large, second, small));
+        assert_eq!(budget.used(), 0);
+    }
+
+    #[test]
+    fn places_are_for_a_few_large_requests() {
+        let budget = Arc::new(Budget::new(16 * MIB));
+        let mut places: Vec<_> = (0..3).map(|_| budget.place(usize::MAX).unwrap()).collect();
+        assert_eq!(budget.place(MIB).unwrap_err(), Refused::Busy);
+        budget.hold(4 * MIB).expect("an estimate takes no memory");
+        places.pop();
+        budget.place(MIB / 2).unwrap();
+        drop(places);
+        assert_eq!(budget.expected.load(Ordering::Relaxed), 0);
     }
 }

@@ -4,14 +4,14 @@
 //! the text is read once, and the fields are checked for each type.
 
 use std::borrow::Cow;
-use std::cell::Cell;
+use std::cell::RefCell;
 use std::fmt;
 
 use serde::de::{DeserializeSeed, Deserializer, Error as _, MapAccess, SeqAccess, Visitor};
 use serde_json::value::RawValue;
 use uuid::Uuid;
 
-use crate::intake::MAX_EVENTS;
+use crate::intake::{Hold, MAX_EVENTS, Refused};
 use crate::json;
 
 type Raw<'a> = Option<&'a RawValue>;
@@ -46,34 +46,66 @@ pub enum Node<'a> {
     Other,
 }
 
+/// Memory for an event while it is read, besides its text.
+const NODE_BYTES: usize = 640;
+
 #[derive(Debug)]
 pub enum ParseError {
     TooManyEvents,
+    Refused(Refused),
     Json(serde_json::Error),
 }
 
-/// Reads an object, or an array of objects.
-pub fn parse(text: &str) -> Result<Node<'_>, ParseError> {
-    let left = Cell::new(Some(MAX_EVENTS));
+/// Reads an object, or an array of objects. `hold` pays for them, and must live as
+/// long.
+pub fn parse<'a>(text: &'a str, hold: &mut Hold) -> Result<Node<'a>, ParseError> {
+    let counter = RefCell::new(Counter {
+        left: MAX_EVENTS,
+        hold,
+        error: None,
+    });
     let seed = Seed {
-        left: &left,
+        counter: &counter,
         level: 0,
     };
     let node = seed.deserialize(&mut serde_json::Deserializer::from_str(text));
-    node.map_err(|error| match left.get() {
-        None => ParseError::TooManyEvents,
-        Some(_) => ParseError::Json(error),
+    node.map_err(|error| {
+        let refused = counter.borrow_mut().error.take();
+        refused.unwrap_or(ParseError::Json(error))
     })
 }
 
+struct Counter<'c> {
+    left: usize,
+    hold: &'c mut Hold,
+    error: Option<ParseError>,
+}
+
+impl Counter<'_> {
+    fn event(&mut self) -> Result<(), &'static str> {
+        self.error = match self.left.checked_sub(1) {
+            None => Some(ParseError::TooManyEvents),
+            Some(left) => {
+                self.left = left;
+                let result = self.hold.grow(NODE_BYTES);
+                result.err().map(ParseError::Refused)
+            }
+        };
+        match self.error {
+            None => Ok(()),
+            Some(_) => Err("too many events"),
+        }
+    }
+}
+
 #[derive(Clone, Copy)]
-struct Seed<'c> {
-    left: &'c Cell<Option<usize>>,
+struct Seed<'r, 'c> {
+    counter: &'r RefCell<Counter<'c>>,
     /// 0 for the root, 1 for what is inside of an array there.
     level: u8,
 }
 
-impl<'de> DeserializeSeed<'de> for Seed<'_> {
+impl<'de> DeserializeSeed<'de> for Seed<'_, '_> {
     type Value = Node<'de>;
 
     fn deserialize<D: Deserializer<'de>>(self, deserializer: D) -> Result<Node<'de>, D::Error> {
@@ -81,7 +113,7 @@ impl<'de> DeserializeSeed<'de> for Seed<'_> {
     }
 }
 
-impl<'de> Visitor<'de> for Seed<'_> {
+impl<'de> Visitor<'de> for Seed<'_, '_> {
     type Value = Node<'de>;
 
     fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -120,11 +152,8 @@ impl<'de> Visitor<'de> for Seed<'_> {
         }
         let inner = Self { level: 1, ..self };
         while let Some(node) = seq.next_element_seed(inner)? {
-            self.left
-                .set(self.left.get().and_then(|n| n.checked_sub(1)));
-            if self.left.get().is_none() {
-                return Err(A::Error::custom("too many events"));
-            }
+            let counted = self.counter.borrow_mut().event();
+            counted.map_err(A::Error::custom)?;
             nodes.push(node);
         }
         Ok(Node::Array(nodes))

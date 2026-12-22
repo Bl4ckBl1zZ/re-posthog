@@ -178,6 +178,9 @@ fn loads() -> anyhow::Result<Vec<Load>> {
     let one = gzip(event(1).to_string().as_bytes())?;
     let recordings = gzip(recording(1 << 20).as_bytes())?;
     let large = gzip(recording(15 << 20).as_bytes())?;
+    let tiny = vec![r#"{"event":"a","distinct_id":"d"}"#; 100_000].join(",");
+    let tiny = format!(r#"{{"token":"phc_test","batch":[{tiny}]}}"#);
+    let tiny = gzip(tiny.as_bytes())?;
     Ok(vec![
         load("/e, 1 event, gzip", "/e", None, one, 1, 64),
         load(
@@ -205,6 +208,10 @@ fn loads() -> anyhow::Result<Vec<Load>> {
             64,
         ),
         load("/s, 1 MiB, gzip", "/s", None, recordings, 1, 64),
+        Load {
+            may_refuse: true,
+            ..load("/batch, 100,000 tiny events", "/batch", None, tiny, 100_000, 32)
+        },
         Load {
             may_refuse: true,
             ..load("/s, 15 MiB, gzip, overload", "/s", None, large, 1, 200)

@@ -71,6 +71,53 @@ pub fn check(text: &str, max_depth: usize) -> Result<(), serde_json::Error> {
     deserializer.end()
 }
 
+/// Bytes that this text takes in the messages of PostHog, which hold an event as JSON
+/// inside of a JSON string: `"` and `\` are escaped again. `compact` is for text that
+/// PostHog writes again itself, without spaces and with as few escapes as possible.
+pub fn wire_size(text: &str, compact: bool) -> usize {
+    let escaped_twice = |byte: u8| match byte {
+        b'"' | b'\\' | b'\n' | b'\r' | b'\t' => 2,
+        _ => 1,
+    };
+    if !compact {
+        return text.bytes().map(escaped_twice).sum();
+    }
+    let mut size = 0;
+    let mut is_string = false;
+    let mut bytes = text.bytes();
+    while let Some(byte) = bytes.next() {
+        size += match byte {
+            b' ' | b'\n' | b'\r' | b'\t' if !is_string => 0,
+            b'"' => {
+                is_string = !is_string;
+                2
+            }
+            b'\\' => match bytes.next() {
+                Some(b'/') => 1,
+                Some(b'"' | b'\\') => 4,
+                Some(b'u') => {
+                    let digits = (&mut bytes).take(4);
+                    let unit = digits.fold(0, |unit, digit| {
+                        unit * 16 + char::from(digit).to_digit(16).unwrap_or(0)
+                    });
+                    match unit {
+                        0x22 | 0x5c => 4,
+                        0x08 | 0x09 | 0x0a | 0x0c | 0x0d => 3,
+                        0..=0x1f => 7,
+                        0x20..=0x7f => 1,
+                        // Two of these make a character of 4 bytes.
+                        0x80..=0x7ff | 0xd800..=0xdfff => 2,
+                        _ => 3,
+                    }
+                }
+                _ => 3,
+            },
+            _ => 1,
+        };
+    }
+    size
+}
+
 /// How deep arrays and objects are nested. Uses no stack.
 pub fn depth(text: &str) -> usize {
     let (mut depth, mut deepest) = (0_usize, 0);
@@ -113,6 +160,30 @@ pub fn is_null(raw: &RawValue) -> bool {
 
 pub fn is_object(raw: &RawValue) -> bool {
     raw.get().starts_with('{')
+}
+
+/// Number of elements of an array, and 1 for anything else.
+pub fn items(raw: &RawValue) -> usize {
+    struct Count;
+
+    impl<'de> Visitor<'de> for Count {
+        type Value = usize;
+
+        fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+            f.write_str("an array")
+        }
+
+        fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<usize, A::Error> {
+            let mut count = 0;
+            while seq.next_element::<serde::de::IgnoredAny>()?.is_some() {
+                count += 1;
+            }
+            Ok(count)
+        }
+    }
+
+    let mut deserializer = serde_json::Deserializer::from_str(raw.get());
+    (&mut deserializer).deserialize_seq(Count).unwrap_or(1)
 }
 
 /// Calls `f` with each key, as written, and value of an object.
@@ -235,6 +306,16 @@ mod tests {
         assert_eq!(both(r#"{"a":1,"b":2}"#, r#"{"b":3}"#), r#"{"a":1,"b":3}"#);
         assert_eq!(both("null", r#"{"b":3}"#), r#"{"b":3}"#);
         assert_eq!(both(r#"{"b":3}"#, "{}"), r#"{"b":3}"#);
+    }
+
+    #[test]
+    fn sizes_are_those_of_a_string_in_a_string() {
+        let text =
+            r#" { "a\u0000\n\"\\\/\u00e9\ud83d\ude00é😀" : [ 1.5 , true,"\u0009\u0041" ] } "#;
+        let twice = |text: &str| serde_json::to_string(text).unwrap().len() - 2;
+        assert_eq!(wire_size(text, false), twice(text));
+        let value: serde_json::Value = serde_json::from_str(text).unwrap();
+        assert_eq!(wire_size(text, true), twice(&value.to_string()));
     }
 
     #[test]

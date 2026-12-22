@@ -17,7 +17,9 @@ use axum::body::Body;
 use axum::http::{Request, StatusCode};
 use base64::Engine as _;
 use bytes::Bytes;
-use common::{TOKEN, TestLog, event, events, post, post_v1, replays, send, text};
+use common::{
+    TOKEN, TestLog, batch_v1, event, events, post, post_v1, recording, replays, send, text,
+};
 use flate2::Compression;
 use flate2::write::GzEncoder;
 use futures::StreamExt as _;
@@ -39,24 +41,6 @@ fn gzip(bytes: &[u8]) -> Vec<u8> {
     let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
     encoder.write_all(bytes).unwrap();
     encoder.finish().unwrap()
-}
-
-fn recording(items: &str) -> String {
-    format!(
-        r#"[{{"event":"$snapshot","properties":{{"token":"{TOKEN}","distinct_id":"d","$session_id":"s","$snapshot_data":{items}}}}}]"#
-    )
-}
-
-fn batch_v1(names: &[&str]) -> String {
-    let events: Vec<Value> = names
-        .iter()
-        .enumerate()
-        .map(|(n, name)| {
-            json!({"event": name, "uuid": Uuid::from_u128(n as u128 + 1), "distinct_id": "d",
-                   "timestamp": "2025-07-01T11:00:00Z"})
-        })
-        .collect();
-    json!({"created_at": "2025-07-01T12:00:00Z", "batch": events}).to_string()
 }
 
 /// A body whose parts arrive with a pause before each one.
@@ -315,35 +299,47 @@ async fn bodies_in_flight_are_limited() {
     let log = Arc::new(TestLog::closed());
     let settings = Settings {
         // Enough for one of them, but not for what two need together.
-        in_flight_bytes: 700_000,
+        in_flight_bytes: 1_000_000,
         ..Settings::default()
     };
     let server = server_with(&log, settings);
-    let large = |name: &str| format!("{}{}", event(name), " ".repeat(200_000));
-    // Its memory is in use until the log has it.
+    let text = |size: usize| "x".repeat(size);
+    let v0 = || {
+        let text = text(200_000);
+        let properties = format!(r#"{{"a":"{text}"}}"#);
+        let body = format!(
+            r#"{{"event":"a","distinct_id":"d","token":"{TOKEN}","properties":{properties}}}"#
+        );
+        post("/e", body)
+    };
+    let v1 = || {
+        let mut body: Value = serde_json::from_str(&batch_v1(&["a"])).unwrap();
+        body["batch"][0]["properties"] = json!({"a": text(200_000)});
+        post_v1(body.to_string())
+    };
+    let replay = || post("/s", recording(&format!(r#"["{}"]"#, text(170_000))));
+    // Its record is in memory until the log has it.
     let first = tokio::spawn({
-        let (server, request) = (server.clone(), post("/e", large("first")));
+        let (server, request) = (server.clone(), v0());
         async move { send(&server, request).await.status() }
     });
     while log.appends.load(Ordering::SeqCst) == 0 {
         sleep(Duration::from_millis(5)).await;
     }
-    for path in ["/e", "/s"] {
-        let answer = send(&server, post(path, large("second"))).await;
+    for request in [v0(), v1(), replay()] {
+        let path = request.uri().path().to_owned();
+        let answer = send(&server, request).await;
         assert_eq!(answer.status(), 503, "{path}");
         assert_eq!(answer.headers()["retry-after"], "30");
     }
-    let answer = send(&server, post_v1(large("second"))).await;
-    assert_eq!(
-        (answer.status(), &answer.headers()["retry-after"] == "30"),
-        (StatusCode::SERVICE_UNAVAILABLE, true)
-    );
 
     log.gate.add_permits(100);
     assert_eq!(first.await.unwrap(), 200);
     for _ in 0..20 {
-        let answer = send(&server, post("/e", large("later"))).await;
-        assert_eq!(answer.status(), 200, "all memory was given back");
+        for request in [v0(), v1(), replay()] {
+            let answer = send(&server, request).await;
+            assert_eq!(answer.status(), 200, "all memory was given back");
+        }
     }
 }
 
@@ -409,8 +405,12 @@ async fn bombs_are_refused() {
         &format!("\"properties\":{{\"a\":{deep}}},\"event\""),
     );
     let (_, body) = text(send(&server, post_v1(nested)).await).await;
-    assert!(body.contains("malformed_event_properties"), "{body}");
-    assert_eq!(log.appends.load(Ordering::SeqCst), 0);
+    // PostHog has no limit there, and who reads the event must cope.
+    assert!(body.contains(r#""result":"ok""#), "{body}");
+    let stored = events(&*log).await;
+    assert_eq!(stored.len(), 1, "nothing else was stored");
+    let read = app_core::event::read_properties(&stored[0].properties);
+    assert!(read["a"].is_array());
 }
 
 #[tokio::test]
