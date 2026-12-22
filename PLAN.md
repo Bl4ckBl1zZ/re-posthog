@@ -27,7 +27,7 @@ Phase 1 is running. Started 2026-12-22. The limit of 8 agents was lifted by the 
 | P1 Images, install, backup | PR 12, fixed (1892bcb), re-check running | pack:22400 | deploy, Dockerfile, docs/install.md, docs/operations.md |
 | A2 Capture endpoints | PR 18, fixing review findings | cap:22500 | crates/capture except disk_log |
 | A3 Ingestion, writer, GeoIP, mirror | PR 24, fixing review findings (4 high); then `prepare` and `ingested_event` | ingest:22600 | crates/ingest |
-| B1 Persons, groups, merges | PR 16, review running | b | crates/persons |
+| B1 Persons, groups, merges | PR 16, fixing review findings (3 high); migration 0007 | b | crates/persons |
 | D1 Flags and remote config | PR 15, last fixes after re-check, then merge | d | crates/flags |
 | R1 Recording storage and API | fixing review findings (2 critical); may use migration 0008 | replay:22700 | crates/replay |
 | G3 Copy of app data | after G1, G2 | | crates/migrate/src/copy |
@@ -68,8 +68,10 @@ trend 22 ms, with `FINAL` 263 ms.
   The log stores with a prepared batch the id it was prepared under, so a restored log
   with a new id finishes that batch with its original token. A3 and R1 adapt after the merge.
 - Migration numbers: Postgres 0006 `teams.ingested_event` (C1; set by A3, copied by G3).
-  Planned: 0007 persons (drop `personless_distinct_ids`, `person_deletions.distinct_ids`),
-  ClickHouse 0003 own columns for common properties (E1).
+  0007 persons (B1): version per team, hashes of deleted ids, `migration_state`.
+  0008 recording files (R1). ClickHouse 0003 own columns for common properties (E1).
+- `app_core::migration::{is_open, open, close}` (B1): open from the first `mirror` or
+  `copy` until cutover is finished. Person overrides are not folded meanwhile.
 - Migration reports flags stored in version 2 (PostHog pilot): they are not evaluated here.
 - fancy-regex, regex-automata and regex-syntax are pinned to PostHog's versions (flags).
 - Migration copies `is_email_verified`: null counts as confirmed, only `false` as not.
