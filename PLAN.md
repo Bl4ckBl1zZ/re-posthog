@@ -16,20 +16,20 @@ Phase 1 is running. Started 2026-12-22. The limit of 8 agents was lifted by the 
 | P0.5b Schemas, contracts, fakes | merged (PR 3) | main:21500 | |
 | A1 On-disk log | PR 21 (950a25d), review | a | crates/capture/src/disk_log |
 | C1 Accounts | PR 8, green, security re-check running | c | crates/api/src/accounts |
-| C2 Jobs | done (3ff3858), lock file and PR next, re-check running | jobs:22000 | crates/jobs |
+| C2 Jobs | PR 23, green, re-check running | jobs:22000 | crates/jobs |
 | E1 HogQL | done (3ff7282), review; then property columns | e | crates/query except insights |
 | F1 Web shell | PR 17, review | f | web except charts |
 | F2 Charts | merged (PR 7) | charts:22100 | web/src/charts |
-| G1 Migration base and check | PR 11, fixing review findings | g | crates/migrate except convert |
+| G1 Migration base and check | PR 11, fixed (9068e90), re-check running | g | crates/migrate except convert |
 | G2 Format converters | PR 14, fixed (fed2cde), re-check running | convert:22200 | crates/migrate/src/convert |
 | H1 Reference PostHog, differential tests | running | h | tests/reference, tests/differential, tools/test/reference |
 | H2 SDK, load, crash and browser tests | running | sdke2e:22300 | tests/{sdk,load,crash,e2e}, tools/test |
 | P1 Images, install, backup | PR 12, fixing review findings | pack:22400 | deploy, Dockerfile, docs/install.md, docs/operations.md |
 | A2 Capture endpoints | PR 18, review running | cap:22500 | crates/capture except disk_log |
-| A3 Ingestion, writer, GeoIP, mirror | done (6e215a6), PR next, review running; then `prepare` and `ingested_event` | ingest:22600 | crates/ingest |
+| A3 Ingestion, writer, GeoIP, mirror | PR 24, review running; then `prepare` and `ingested_event` | ingest:22600 | crates/ingest |
 | B1 Persons, groups, merges | PR 16, review running | b | crates/persons |
 | D1 Flags and remote config | PR 15, fixing review findings | d | crates/flags |
-| R1 Recording storage and API | done (db723b4), review; adapts to `prepare` later | replay:22700 | crates/replay |
+| R1 Recording storage and API | fixing review findings (2 critical); may use migration 0008 | replay:22700 | crates/replay |
 | G3 Copy of app data | after G1, G2 | | crates/migrate/src/copy |
 | Start-up wiring in `main` | orchestrator, once A, B, C, E are merged | | |
 
@@ -76,8 +76,10 @@ trend 22 ms, with `FINAL` 263 ms.
 - Wiring: the shared Postgres pool needs a time limit for sqlx's ping on release, as the
   jobs worker has. Without it, connections that go silent use up the pool for good.
 - Local checks only regenerate files (`rewrite/tmp/regen.sh`); CI runs the full suite.
-- O2 (branch t3/boat-three-vms): up to 3 overflow VMs, 40 hours. Fixing review findings.
-  Install only when no `boat-run` job runs, then one real check with 2 VMs.
+- O2 merged (PR 22): up to 3 overflow VMs, 40 hours together. Real check with several VMs open.
+- Rule: bytes of a deleted recording are wiped from shared files within 7 days.
+- The ClickHouse client sets `wait_end_of_query=1`, so ClickHouse writes every result to
+  its own disk. Give the read client a `buffer_size` (lane E, after its review).
 - Wiring from ingestion: `context.geoip = app_ingest::MaxMind::open(..)`; capture refuses
   requests with `X-Mirrored-By` (loops); config for the mirror rate (now 1,000 events/s);
   size on disk from the log. Default GeoIP file: DB-IP City Lite (CC BY 4.0, needs a link).
