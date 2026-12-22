@@ -18,7 +18,7 @@ use super::positions::{EndFile, PositionsFile, Stored};
 use super::record::{Found, HEADER, Header, Scanner, UNKNOWN};
 use super::stream::{Failure, Segment, Shared, State, now_ms, parse_segment_name};
 
-const POSITIONS: &str = "positions";
+pub(super) const POSITIONS: &str = "positions";
 const END: &str = "end";
 
 pub(super) struct Opened {
@@ -26,6 +26,8 @@ pub(super) struct Opened {
     pub positions: PositionsFile,
     pub stored: Stored,
     pub end_file: EndFile,
+    /// First offset that is in a segment.
+    pub kept: Offset,
 }
 
 /// Creates the directory of a new stream. It appears at once and complete, so one
@@ -197,6 +199,7 @@ pub(super) fn open_stream(
         positions,
         stored,
         end_file,
+        kept,
     })
 }
 

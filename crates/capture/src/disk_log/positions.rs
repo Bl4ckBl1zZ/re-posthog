@@ -135,17 +135,21 @@ impl PositionsFile {
         file.sync()
     }
 
-    /// Reads the file and makes what it found durable. The previous process may
-    /// have stopped before a sync, or after a failed one.
-    pub fn open(file: Box<dyn File>) -> io::Result<(Self, Stored)> {
+    /// Only reads, for a file that nobody is changing.
+    pub fn read(file: &dyn File) -> io::Result<Stored> {
+        Ok(Self::newest(file)?.1.stored)
+    }
+
+    /// The newest copy, and which one to overwrite first.
+    fn newest(file: &dyn File) -> io::Result<(usize, Copy)> {
         let read = |slot: usize| -> io::Result<Option<Copy>> {
             let mut bytes = vec![0; SLOT];
-            read_or_zero(&*file, &mut bytes, (slot * STRIDE) as u64)?;
+            read_or_zero(file, &mut bytes, (slot * STRIDE) as u64)?;
             Ok(Copy::decode(&bytes))
         };
         // The newest copy may not be durable, but then the other one is. So
         // overwrite the newest first, or the damaged one if there is one.
-        let (first, copy) = match (read(0)?, read(1)?) {
+        Ok(match (read(0)?, read(1)?) {
             (None, None) => {
                 let message = "both copies of the consumer positions are damaged";
                 return Err(io::Error::new(ErrorKind::InvalidData, message));
@@ -158,7 +162,13 @@ impl PositionsFile {
                 Ordering::Equal if a.second => (0, a),
                 Ordering::Equal => (1, b),
             },
-        };
+        })
+    }
+
+    /// Reads the file and makes what it found durable. The previous process may
+    /// have stopped before a sync, or after a failed one.
+    pub fn open(file: Box<dyn File>) -> io::Result<(Self, Stored)> {
+        let (first, copy) = Self::newest(&*file)?;
         let mut this = Self {
             file,
             sequence: copy.sequence,

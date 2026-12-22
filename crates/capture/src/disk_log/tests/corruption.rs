@@ -375,3 +375,49 @@ async fn a_payload_cannot_pretend_to_be_a_record() {
     assert!(matches!(&batch.entries[0], Entry::Lost { offsets, .. } if *offsets == (0..1)));
     assert!(matches!(&batch.entries[1], Entry::Record(r) if r.payload == "real"));
 }
+
+/// Going back to the previous version after an update must not lose what only the
+/// newer one knows.
+#[tokio::test]
+async fn keeps_what_another_version_added() {
+    let fs = SimFs::new();
+    let mut newer = config();
+    newer.segment_bytes = 50;
+    let log = open(&fs, &newer).unwrap();
+    log.append(Events, vec![record(0)]).await.unwrap();
+    log.append(Events, vec![record(1)]).await.unwrap();
+    log.register(Events, Consumer::Ingest, Start::Oldest).await.unwrap();
+    log.register(Events, Consumer::Mirror, Start::Oldest).await.unwrap();
+    drop(log);
+    let edit_positions = |from: &[u8], to: &[u8]| {
+        fs.edit("events/positions", |file| {
+            for slot in file.chunks_mut(4 * 4096) {
+                let at = slot.windows(from.len()).position(|w| w == from).unwrap();
+                slot[at..at + to.len()].copy_from_slice(to);
+                let crc = crc32c::crc32c(&slot[..4092]);
+                slot[4092..4096].copy_from_slice(&crc.to_le_bytes());
+            }
+        });
+    };
+    edit_positions(b"mirror", b"future");
+    let line = "disk-log-1 events replay traces";
+    let streams = format!("{} {line}\n", super::super::checksum(line));
+    fs.edit("streams", |file| *file = streams.clone().into_bytes());
+
+    let log = open(&fs, &newer).unwrap();
+    log.commit(Events, Consumer::Ingest, 2).await.unwrap();
+    log.position(Events, Consumer::Ingest).await.unwrap();
+    assert_eq!(log.bounds(Events).await.unwrap(), 0..2, "still needed");
+    drop(log);
+    assert_eq!(fs.contents("streams"), streams.as_bytes());
+    edit_positions(b"future", b"mirror");
+    let log = open(&fs, &newer).unwrap();
+    let kept = log.position(Events, Consumer::Mirror).await.unwrap();
+    assert_eq!(kept.committed, 0);
+    drop(log);
+
+    let line = "disk-log-2 events";
+    let streams = format!("{} {line}\n", super::super::checksum(line));
+    fs.edit("streams", |file| *file = streams.into_bytes());
+    assert!(refuses(&fs, &newer).contains("unknown format disk-log-2"));
+}

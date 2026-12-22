@@ -3,7 +3,8 @@
 //! # Files
 //!     lock                    held while a process has the log open
 //!     id                      the log id; leave this one out of backups
-//!     streams                 streams that exist, so a missing one is noticed
+//!     streams                 format version, and the streams that exist, so that
+//!                             a missing one is noticed
 //!     events/positions        consumer positions, twice
 //!     events/end              end of the stream
 //!     events/<offset>-<marker>.seg
@@ -11,6 +12,15 @@
 //!
 //! See `record` for the format of a segment, `positions` for the two small files,
 //! and `recovery` for what happens after a crash.
+//!
+//! Each file has a checksum. The version is the first word of `streams`. This code
+//! keeps streams, consumers and files that it does not know, so that a version can
+//! add some and the one before it can still open the log.
+//!
+//! # Backups
+//! Segments are only appended to, and the other files are small. So a copy is good
+//! if the process stood still meanwhile, or if all files are from one snapshot.
+//! Leave out `id`. A copied segment may have more records than the copied `end`.
 //!
 //! # Threads
 //! Each stream has a writer, which owns the end of the log, and a keeper, which
@@ -25,6 +35,7 @@
 //!   seconds, or 1 second after the last append), that damage looks like a write
 //!   that never finished.
 
+mod copy;
 mod fs;
 mod keeper;
 mod metrics;
@@ -52,7 +63,8 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use tokio::sync::oneshot;
 
-use fs::{Disk, Fs, read_full, write_all};
+pub use copy::{read_id, reset_to_copy};
+use fs::{Disk, File, Fs, read_full, write_all};
 use keeper::{Job, Keeper};
 pub use metrics::{ConsumerMetrics, LATENCY_BOUNDS_US, Latency, Level, Metrics, StreamMetrics};
 use record::HEADER;
@@ -94,17 +106,17 @@ pub struct Limits {
 impl Config {
     /// Events and replay each get half of `max_bytes`.
     pub fn new(dir: impl Into<PathBuf>, max_bytes: u64) -> Self {
-        let day = Duration::from_secs(24 * 60 * 60);
+        let retention = Duration::from_secs(48 * 60 * 60);
         let max_bytes = max_bytes / 2;
         let events = Limits {
             max_bytes,
             min_free_bytes: GB,
-            retention: 3 * day,
+            retention,
         };
         let replay = Limits {
             max_bytes,
             min_free_bytes: 3 * GB,
-            retention: day,
+            retention,
         };
         Self {
             dir: dir.into(),
@@ -213,6 +225,7 @@ impl StreamLog {
             positions,
             stored,
             end_file,
+            kept: _,
         } = opened;
         let (appends, append_queue) = mpsc::channel();
         let (jobs, job_queue) = mpsc::channel();
@@ -407,15 +420,7 @@ const FORMAT: &str = "disk-log-1";
 /// Creates new streams, and fails if one that existed is gone. It would otherwise
 /// start again at offset 0 with its consumers forgotten.
 fn open_streams_file(fs: &dyn Fs, root: &Path, config: &Config) -> io::Result<()> {
-    let known = read_line(fs, &root.join(STREAMS))?;
-    let mut known: Vec<String> = match &known {
-        None => vec![FORMAT.to_owned()],
-        Some(line) => line.split(' ').map(str::to_owned).collect(),
-    };
-    if known[0] != FORMAT {
-        let message = format!("the log in {root:?} has the unknown format {}", known[0]);
-        return Err(io::Error::new(ErrorKind::InvalidData, message));
-    }
+    let mut known = read_streams(read_line(fs, &root.join(STREAMS))?, root)?;
     let before = known.len();
     for (stream, _) in &config.streams {
         let name = stream.name();
@@ -437,6 +442,17 @@ fn open_streams_file(fs: &dyn Fs, root: &Path, config: &Config) -> io::Result<()
     Ok(())
 }
 
+/// The words of the streams file, after a check of the version.
+fn read_streams(line: Option<String>, root: &Path) -> io::Result<Vec<String>> {
+    let line = line.unwrap_or_else(|| FORMAT.to_owned());
+    let words: Vec<String> = line.split(' ').map(str::to_owned).collect();
+    if words[0] != FORMAT {
+        let message = format!("the log in {root:?} has the unknown format {}", words[0]);
+        return Err(io::Error::new(ErrorKind::InvalidData, message));
+    }
+    Ok(words)
+}
+
 fn open_id(fs: &dyn Fs, root: &Path) -> io::Result<String> {
     if let Some(id) = read_line(fs, &root.join(ID))? {
         return Ok(id);
@@ -448,12 +464,15 @@ fn open_id(fs: &dyn Fs, root: &Path) -> io::Result<String> {
 
 /// Reads a file written by [`write_line`].
 fn read_line(fs: &dyn Fs, path: &Path) -> io::Result<Option<String>> {
-    let file = match fs.open(path) {
-        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
-        file => file?,
-    };
+    match fs.open(path) {
+        Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
+        file => parse_line(&*file?, path).map(Some),
+    }
+}
+
+fn parse_line(file: &dyn File, path: &Path) -> io::Result<String> {
     let mut bytes = vec![0; usize::try_from(file.len()?.min(4096)).unwrap_or(4096)];
-    read_full(&*file, &mut bytes, 0)?;
+    read_full(file, &mut bytes, 0)?;
     let text = String::from_utf8(bytes).ok();
     let line = text.as_deref().and_then(|text| {
         let (crc, line) = text.strip_suffix('\n')?.split_once(' ')?;
@@ -463,7 +482,7 @@ fn read_line(fs: &dyn Fs, path: &Path) -> io::Result<Option<String>> {
         let message = format!("{path:?} is damaged");
         io::Error::new(ErrorKind::InvalidData, message)
     };
-    line.ok_or_else(damaged).map(Some)
+    line.ok_or_else(damaged)
 }
 
 /// Replaces a file durably, at once.

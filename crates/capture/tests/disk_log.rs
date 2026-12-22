@@ -8,10 +8,10 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 
-use Consumer::Ingest;
-use Stream::Events;
-use app_capture::disk_log::{Config, DiskLog, Level, Limits};
-use app_core::log::{Consumer, DurableLog, Entry, LogError, Offset, Start, Stream};
+use Consumer::{Ingest, Mirror};
+use Stream::{Events, Replay};
+use app_capture::disk_log::{Config, DiskLog, Level, Limits, read_id, reset_to_copy};
+use app_core::log::{Consumer, DurableLog, Entry, LogError, Offset, Position, Start, Stream};
 use app_core::testing::check_log_contract;
 use bytes::Bytes;
 
@@ -263,6 +263,87 @@ async fn a_restored_copy_gets_its_own_id() {
     assert_eq!(again.log_id(), new_id);
     let again = DiskLog::open(small(&first)).await.unwrap();
     assert_eq!(again.log_id(), id);
+}
+
+/// Commits everything.
+async fn drain(log: &DiskLog, stream: Stream, consumer: Consumer) {
+    let end = log.bounds(stream).await.unwrap().end;
+    log.commit(stream, consumer, end).await.unwrap();
+}
+
+fn at(committed: Offset, prepared: Option<Offset>) -> Position {
+    Position {
+        committed,
+        prepared,
+    }
+}
+
+#[tokio::test]
+async fn ingestion_can_go_back_to_a_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let (live, backup) = (dir.path().join("live"), dir.path().join("backup"));
+    let keep = |retention| {
+        let mut config = small(&live);
+        for (_, limits) in &mut config.streams {
+            limits.retention = retention;
+        }
+        config
+    };
+    let hour = Duration::from_secs(3600);
+    let log = DiskLog::open(keep(hour)).await.unwrap();
+    for stream in [Events, Replay] {
+        log.append(stream, vec![Bytes::from("before"); 5]).await.unwrap();
+    }
+    for consumer in [Ingest, Mirror] {
+        log.register(Events, consumer, Start::Oldest).await.unwrap();
+    }
+    log.commit(Events, Ingest, 2).await.unwrap();
+    log.prepare(Events, Ingest, 4).await.unwrap();
+    copy(&live, &backup);
+    std::fs::remove_file(backup.join("id")).unwrap();
+    assert_eq!(read_id(&live).unwrap().unwrap(), log.log_id());
+    assert_eq!(read_id(&backup).unwrap(), None);
+
+    log.commit(Events, Ingest, 4).await.unwrap();
+    log.append(Events, vec![Bytes::from("after")]).await.unwrap();
+    // This consumer is newer than the copy.
+    log.register(Replay, Ingest, Start::End).await.unwrap();
+    for (stream, consumer) in [(Events, Ingest), (Events, Mirror)] {
+        drain(&log, stream, consumer).await;
+    }
+    let in_use = reset_to_copy(&live, &backup).await.unwrap_err();
+    assert!(in_use.to_string().contains("stop the app"), "{in_use}");
+    assert_eq!(log.position(Events, Ingest).await.unwrap(), at(6, None));
+    drop(log);
+
+    let nothing = reset_to_copy(&live, dir.path()).await.unwrap_err();
+    assert!(nothing.to_string().contains("no log"), "{nothing}");
+    let done = reset_to_copy(&live, &backup).await.unwrap();
+    let expected = [(Events, at(2, Some(4))), (Replay, at(0, None))];
+    assert_eq!(done, expected);
+    let log = DiskLog::open(keep(hour)).await.unwrap();
+    for (stream, position) in expected {
+        assert_eq!(log.position(stream, Ingest).await.unwrap(), position);
+    }
+    assert_eq!(log.position(Events, Mirror).await.unwrap(), at(6, None));
+    let batch = log.read(Events, 2, None, 1000).await.unwrap();
+    assert_eq!((batch.entries.len(), batch.next), (4, 6));
+
+    // Once a stream has deleted what it needs, no stream changes.
+    log.commit(Events, Ingest, 4).await.unwrap();
+    drain(&log, Replay, Ingest).await;
+    drop(log);
+    let log = DiskLog::open(keep(Duration::ZERO)).await.unwrap();
+    log.append(Replay, vec![Bytes::from("later")]).await.unwrap();
+    log.position(Replay, Ingest).await.unwrap();
+    log.position(Replay, Ingest).await.unwrap();
+    assert_eq!(log.bounds(Replay).await.unwrap(), 5..6);
+    drop(log);
+    let gone = reset_to_copy(&live, &backup).await.unwrap_err();
+    assert!(matches!(gone, LogError::OutOfRange { .. }), "{gone}");
+    let log = DiskLog::open(keep(hour)).await.unwrap();
+    assert_eq!(log.position(Events, Ingest).await.unwrap(), at(4, None));
+    assert_eq!(log.position(Replay, Ingest).await.unwrap(), at(5, None));
 }
 
 /// Fills a real file system up to the last block.
