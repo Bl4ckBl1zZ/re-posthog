@@ -1,0 +1,85 @@
+import '../charts.css'
+import { useRef, useState, type ReactNode } from 'react'
+import { toCsv, type TableData } from '../core/csv'
+import { useSeen, useWidth } from '../core/hooks'
+import { download, toPng } from '../core/png'
+import type { ChartProps } from '../types'
+import { DataTable } from './DataTable'
+
+export const DEFAULT_HEIGHT = 300
+
+interface FrameProps {
+  chart: ChartProps
+  table: () => TableData
+  legend?: ReactNode
+  /** Shown below the drawing, such as what a dotted line means. */
+  notes?: (string | false | null | undefined)[]
+  empty?: boolean
+  /** The drawing already is a table, so there is nothing to switch to. */
+  isTable?: boolean
+  children: (width: number, height: number) => ReactNode
+}
+
+/** Everything around a drawing: legend, table view, export, and waiting until it is on screen. */
+export function Frame({ chart, table, legend, notes = [], empty = false, isTable = false, children }: FrameProps) {
+  const { title, height = DEFAULT_HEIGHT, loading = false, toolbar = true } = chart
+  const root = useRef<HTMLElement>(null)
+  const body = useRef<HTMLDivElement>(null)
+  const seen = useSeen(root)
+  const width = useWidth(body)
+  const [asTable, setAsTable] = useState(false)
+  const [failed, setFailed] = useState(false)
+  const texts = notes.filter((note) => typeof note === 'string')
+  const exportPng = () => {
+    if (!root.current) return
+    setFailed(false)
+    toPng(root.current, title).then(
+      (blob) => download(blob, title, 'png'),
+      () => setFailed(true),
+    )
+  }
+  return (
+    <figure className="chart" ref={root} aria-label={title} aria-busy={loading}>
+      {(toolbar || legend) && (
+        <div className="chart-head">
+          {!asTable && legend}
+          {toolbar && !empty && (
+            <div className="chart-tools" data-no-export>
+              {!isTable && (
+                <button type="button" aria-pressed={asTable} onClick={() => setAsTable(!asTable)}>
+                  Table
+                </button>
+              )}
+              <button
+                type="button"
+                aria-label="Download as CSV"
+                // The mark makes Excel read the file as UTF-8.
+                onClick={() => download(new Blob(['\ufeff', toCsv(table())], { type: 'text/csv' }), title, 'csv')}
+              >
+                CSV
+              </button>
+              <button type="button" aria-label="Download as PNG" onClick={exportPng}>
+                PNG
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+      <div className="chart-body" ref={body} style={{ height }} data-loading={loading}>
+        {empty ? (
+          <div className="chart-empty">{loading ? 'Loading…' : 'No data for this period'}</div>
+        ) : !seen || width === 0 ? null : asTable ? (
+          <DataTable data={table()} label={title} />
+        ) : (
+          children(width, height)
+        )}
+      </div>
+      {!empty && !asTable && texts.length > 0 && <p className="chart-notes">{texts.join(' · ')}</p>}
+      {failed && (
+        <p className="chart-notes" role="alert" data-no-export>
+          The image could not be made.
+        </p>
+      )}
+    </figure>
+  )
+}

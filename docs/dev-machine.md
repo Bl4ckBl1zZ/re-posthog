@@ -54,8 +54,10 @@ At most 4 jobs run at once, with low priority and 7 build jobs or test threads
 each. A job starts only if Windows keeps 10 GB free after its allowance (5 GB,
 or `--mem`, or `SLOT_MEM_GB`). For the first 3 minutes of a running job, the part
 of its allowance it does not use yet counts as taken. Otherwise the job waits;
-running jobs are never killed for memory. If Windows does not answer, the check
-uses WSL's own free memory and logs that to `/home/dev/state/slot/slot.log`.
+running jobs are never killed for memory. Memory that WSL holds but does not use
+counts as free. A job over 3 GB that does not fit lets smaller ones pass for 10
+minutes. If Windows does not answer, the check uses WSL's own free memory and logs
+that to `/home/dev/state/slot/slot.log`.
 `--mem` above what WSL has (30 GB) is refused.
 
 - A slot frees itself when its holder dies, also after `kill -9`. What the job
@@ -74,6 +76,67 @@ uses WSL's own free memory and logs that to `/home/dev/state/slot/slot.log`.
   memory (a container over its own limit only gives a warning)
 - a job has waited over 15 minutes for a slot
 - C: has under 150 GB free
+
+## Overflow on boat.dev
+When all slots are busy, a job can run on one of up to 3 rented Linux VMs (4 vCPU,
+8 GB each) instead. Only if the orchestrator allows it. It needs no slot:
+
+    wsl -d rewrite -e dev boat-run a . -- cargo nextest run --workspace
+
+Lane, path and command are as in `dev run`; the exit code comes back. A VM has
+the same Rust, sccache, nextest, Node and pnpm, the same database images and
+ports, and each lane has its own directory, target and databases. There are no
+browsers and no arm64 emulation.
+
+Each VM runs one job at a time. The script picks a free VM where the lane was
+built before, else any free one. If all are busy, the job waits in line for the
+first that is free. A VM that does not answer or is not set up is passed over.
+
+| Command | What it does |
+|---|---|
+| `boat-run <lane> <worktree> -- <cmd>` | run on a VM; fails with exit 3 if there is none |
+| `boat-run --start <lane> <worktree> -- <cmd>` | the same, but if no VM is free and there are fewer than 3, create one |
+| `boat-run --start [--vms N]` | make sure there are N VMs (1 to 3, default 1), all set up |
+| `boat-run --status` | each VM with minutes left and job, who waits, VM hours used by all |
+| `boat-run --stop` | delete the idle VMs; none while a job waits, except broken ones |
+| `boat-run --stop --all` | delete all; refused with exit 3 while a job runs or waits |
+
+Measured on master, 2026-12-22, without the wait for the VM:
+
+| Whole workspace | clippy | nextest |
+|---|---|---|
+| Nothing built on that VM yet | 219 s | 171 s |
+| New lane, crates in sccache | 76 s | 129 s |
+| After an edit in `crates/core` | 8 s | 50 s |
+| Nothing changed | 7 s | 23 s |
+
+Add about 3 s to send the source, and about 30 s for `--start`. A free local
+slot is faster. The VM pays off when the wait for a slot is longer than a minute
+or two and your lane was built on a VM before. Do not use it for release builds,
+load tests or timings.
+
+- A VM is made for 60 minutes. A job that finds under 20 minutes left sets them
+  back to 60. A job that outlasts its VM fails with exit 3. When its time is over,
+  everything on it is gone.
+- Run `--stop` as soon as nobody needs them.
+  plan. The script refuses to start or extend a VM beyond these. The time that
+  running VMs have left counts as used. If it cannot create one, the job waits for
+  a VM that is there.
+- It sends only what git tracks or does not ignore, without `.git` and without
+  nested repositories. It refuses untracked files named like credentials: `.env*`,
+  `*.pem`, `*.key`, `credentials*.json`, `id_*`. `git add` a harmless one.
+- `/home/dev/state/boat/vms-v2` lists the VMs it made and their hours. If the file is
+  missing, or a VM has our label but is not in it, the script refuses to do
+  anything; tell the orchestrator. `provision.sh` makes the file on a new machine.
+- A `pending-` line there is a creation whose VM is not known yet. It counts as a VM
+  and an hour. The next call finds the VM by its name; if none shows up, the line
+  goes away after 65 minutes.
+- Old copies of `boat-run`, for one VM, refuse to work since they look for the file
+  `vms`. Do not make it again; use `dev boat-run`.
+- Files made on the VM do not come back. Print what you need.
+- A VM accepts connections from boat only. That also blocks `boat push` and
+  `boat files`, so the script sends files through `boat exec`.
+- Never use `boat` by hand on a VM without the label `job=rewrite`.
 
 ## Shared databases
 | | Address | Login | Image |

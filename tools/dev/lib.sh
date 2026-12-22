@@ -75,6 +75,33 @@ win_free_mb() {
   echo "$mb"
 }
 
+# held_unused <held> <present> <free in WSL>, all in MB: what the WSL VM holds of
+# Windows' memory and does not use. A job in WSL takes that first. `present` includes
+# what the kernel keeps for itself, unlike MemTotal.
+held_unused() {
+  local unused=$(($1 - $2 + $3))
+  echo $((unused > 0 ? unused : 0))
+}
+
+# Prints free Windows memory and what WSL holds but does not use, in MB. A fake has
+# the free memory and, if wanted, what WSL holds.
+win_room_mb() {
+  local both free held=0 present
+  if [[ -n ${REWRITE_FAKE_FREE_MB:-} ]]; then
+    both=$(cat "$REWRITE_FAKE_FREE_MB" 2>/dev/null) || return 1
+  else
+    # shellcheck disable=SC2016  # expanded by PowerShell
+    both=$(timeout 15 "$PWSH" -NoProfile -NonInteractive -Command \
+      '$f = [int]((Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory / 1024)
+       $h = [int]((Get-Process vmmemWSL -ErrorAction SilentlyContinue).WorkingSet64 / 1MB)
+       "$f $h"' </dev/null 2>/dev/null | tr -d '\r') || return 1
+  fi
+  read -r free held <<<"$both"
+  [[ $free =~ ^[0-9]+$ && ${held:=0} =~ ^[0-9]+$ ]] || return 1
+  present=$(awk '$1 == "present" { pages += $2 } END { print int(pages / 256) }' /proc/zoneinfo)
+  echo "$free $(held_unused "$held" "$present" "$(meminfo_mb MemFree)")"
+}
+
 meminfo_mb() { awk -v key="$1:" '$1 == key { print int($2 / 1024) }' /proc/meminfo; }
 
 # Start time of a process, to tell it from a later one with the same pid.

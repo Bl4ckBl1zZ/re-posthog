@@ -14,22 +14,22 @@ Phase 1 is running. Started 2026-12-22. The limit of 8 agents was lifted by the 
 | P0.3 Migration inventory | merged (PR 5) | | |
 | P0.5a Skeleton and log contract | merged (PR 1) | | |
 | P0.5b Schemas, contracts, fakes | merged (PR 3) | main:21500 | |
-| A1 On-disk log | running | a | crates/capture/src/disk_log |
-| C1 Accounts | PR 8, security review | c | crates/api/src/accounts |
-| C2 Jobs | running | jobs:22000 | crates/jobs |
-| E1 HogQL | running | e | crates/query except insights |
-| F1 Web shell | running | f | web except charts |
-| F2 Charts | PR 7, review | charts:22100 | web/src/charts |
-| G1 Migration base and check | running | g | crates/migrate except convert |
-| G2 Format converters | running | convert:22200 | crates/migrate/src/convert |
+| A1 On-disk log | PR 21 (950a25d), review | a | crates/capture/src/disk_log |
+| C1 Accounts | PR 8, green, security re-check running | c | crates/api/src/accounts |
+| C2 Jobs | PR 23, green, re-check running | jobs:22000 | crates/jobs |
+| E1 HogQL | done (3ff7282), review; then property columns | e | crates/query except insights |
+| F1 Web shell | PR 17, review | f | web except charts |
+| F2 Charts | merged (PR 7) | charts:22100 | web/src/charts |
+| G1 Migration base and check | PR 11, fixed (9068e90), re-check running | g | crates/migrate except convert |
+| G2 Format converters | PR 14, fixed (fed2cde), re-check running | convert:22200 | crates/migrate/src/convert |
 | H1 Reference PostHog, differential tests | running | h | tests/reference, tests/differential, tools/test/reference |
 | H2 SDK, load, crash and browser tests | running | sdke2e:22300 | tests/{sdk,load,crash,e2e}, tools/test |
-| P1 Images, install, backup | running | pack:22400 | deploy, Dockerfile, docs/install.md, docs/operations.md |
-| A2 Capture endpoints | running | cap:22500 | crates/capture except disk_log |
-| A3 Ingestion, writer, GeoIP, mirror | running | ingest:22600 | crates/ingest |
-| B1 Persons, groups, merges | running | b | crates/persons |
-| D1 Flags and remote config | running | d | crates/flags |
-| R1 Recording storage and API | running | replay:22700 | crates/replay |
+| P1 Images, install, backup | PR 12, fixing review findings | pack:22400 | deploy, Dockerfile, docs/install.md, docs/operations.md |
+| A2 Capture endpoints | PR 18, review running | cap:22500 | crates/capture except disk_log |
+| A3 Ingestion, writer, GeoIP, mirror | PR 24, review running; then `prepare` and `ingested_event` | ingest:22600 | crates/ingest |
+| B1 Persons, groups, merges | PR 16, review running | b | crates/persons |
+| D1 Flags and remote config | PR 15, fixing review findings | d | crates/flags |
+| R1 Recording storage and API | fixing review findings (2 critical); may use migration 0008 | replay:22700 | crates/replay |
 | G3 Copy of app data | after G1, G2 | | crates/migrate/src/copy |
 | Start-up wiring in `main` | orchestrator, once A, B, C, E are merged | | |
 
@@ -60,12 +60,42 @@ trend 22 ms, with `FINAL` 263 ms.
 ## Follow-ups to build
 - Start-up wiring: `Accounts` as auth and teams, connect info for client addresses,
   no logging of paths with invite or reset tokens, `jobs()` and `run()` of all modules
+- Start-up, as install, update and backup need it: `analytics health` (can accept
+  events; independent of the databases), `GET /_ready` (log open, both databases
+  reachable and migrated), accepting events before the databases are up, `analytics
+  log reset --to-copy <dir>`, end within 40 s of SIGTERM, tracing of `migrate` on stderr
+- Contract change (on A1's branch): `prepare` returns the insert token, `batch_token` goes.
+  The log stores with a prepared batch the id it was prepared under, so a restored log
+  with a new id finishes that batch with its original token. A3 and R1 adapt after the merge.
+- Migration numbers: Postgres 0006 `teams.ingested_event` (C1; set by A3, copied by G3).
+  Planned: 0007 persons (drop `personless_distinct_ids`, `person_deletions.distinct_ids`),
+  ClickHouse 0003 own columns for common properties (E1).
+- Migration copies whether an e-mail address was confirmed. Otherwise users lose their
+  keys and second factor at the first password reset.
+- Allocator: glibc keeps up to 1.5 GB after many large recordings. Decide after A2's review.
+- Wiring: the shared Postgres pool needs a time limit for sqlx's ping on release, as the
+  jobs worker has. Without it, connections that go silent use up the pool for good.
+- Local checks only regenerate files (`rewrite/tmp/regen.sh`); CI runs the full suite.
+- O2 merged (PR 22): up to 3 overflow VMs, 40 hours together. Real check with several VMs open.
+- Rule: bytes of a deleted recording are wiped from shared files within 7 days.
+- The ClickHouse client sets `wait_end_of_query=1`, so ClickHouse writes every result to
+  its own disk. Give the read client a `buffer_size` (lane E, after its review).
+- Wiring from ingestion: `context.geoip = app_ingest::MaxMind::open(..)`; capture refuses
+  requests with `X-Mirrored-By` (loops); config for the mirror rate (now 1,000 events/s);
+  size on disk from the log. Default GeoIP file: DB-IP City Lite (CC BY 4.0, needs a link).
+- The mirror gives up half of its backlog when the log is 80 % full: the old instance then
+  misses events. Must be shown clearly, and blocks a rollback without a gap.
+- CI: run the browser tests through `web/e2e/run.sh`.
+- `analytics log reset` must be wired in `main` (`DiskLog::open`, `reset_to_copy`).
+- `from_legacy_groups` counts for `/flags` only; `/flags/definitions` sends the conditions.
+- `TRUSTED_PROXIES` is only a count: add an optional list of proxy addresses
+- CI: chart gallery tests, migration container tests, image and install tests
+- arm64 tests run on GitHub's own arm64 runners (real hardware)
 - Job that deletes ClickHouse data and files of a deleted environment (B or A)
 - Function in core to write activity log entries, for all modules
 - Accounts: change e-mail address, deactivate and delete users, admin reset of a
   lost second factor, passkeys, social sign-in
 - Funnel charts compared with a previous period
-- arm64 tests of all crates, on real arm64
 
 ## Rules learned from reviews
 - Person uuids are reused when a distinct id returns, so every deletion is
