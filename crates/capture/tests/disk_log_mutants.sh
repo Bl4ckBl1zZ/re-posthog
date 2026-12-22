@@ -35,7 +35,8 @@ mutant() {
     fi
 }
 
-fast='test(crash::) + test(faults::) + test(torn_tails) + test(cut_tail) + test(random_operations)'
+export DISK_LOG_CASES=${DISK_LOG_CASES:-100}
+fast='test(unsynced) + test(faults::) + test(torn_tails) + test(cut_tail) + test(random_operations)'
 
 mutant acknowledges_without_sync writer.rs "$fast" \
     'let synced = active.file.sync();' 'let synced: io::Result<()> = Ok(());'
