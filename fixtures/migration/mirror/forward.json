@@ -1,0 +1,348 @@
+{
+ "note": "Synthetic. ours: the event as our side stores it. forward: the element of batch to send. old_stores: what the old instance keeps before GeoIP and other transformations. Addresses are from documentation ranges.",
+ "server_ip": "192.0.2.1",
+ "marker": "fixture-1",
+ "cases": [
+  {
+   "name": "no $ip: the address of the client",
+   "project": {
+    "anonymize_ips": false,
+    "we_store_ip": true
+   },
+   "client_ip": "203.0.113.7",
+   "sent_at": null,
+   "ours": {
+    "uuid": "00000000-0000-7000-8000-000000000001",
+    "event": "$pageview",
+    "distinct_id": "bob",
+    "timestamp": "2026-04-02T09:00:00.123456Z",
+    "properties": {
+     "plan": "pro"
+    }
+   },
+   "forward": {
+    "uuid": "00000000-0000-7000-8000-000000000001",
+    "event": "$pageview",
+    "distinct_id": "bob",
+    "timestamp": "2026-04-02T09:00:00.123456Z",
+    "properties": {
+     "plan": "pro",
+     "$ip": "203.0.113.7",
+     "$mirrored_by": "fixture-1"
+    }
+   },
+   "old_stores": {
+    "uuid": "00000000-0000-7000-8000-000000000001",
+    "event": "$pageview",
+    "distinct_id": "bob",
+    "timestamp": "2026-04-02T09:00:00.123Z",
+    "properties": {
+     "plan": "pro",
+     "$mirrored_by": "fixture-1",
+     "$ip": "203.0.113.7"
+    }
+   }
+  },
+  {
+   "name": "$ip null: PostHog would fill in our server",
+   "project": {
+    "anonymize_ips": false,
+    "we_store_ip": true
+   },
+   "client_ip": "203.0.113.7",
+   "sent_at": null,
+   "ours": {
+    "uuid": "00000000-0000-7000-8000-000000000002",
+    "event": "$pageview",
+    "distinct_id": "bob",
+    "timestamp": "2026-04-02T09:00:00.123456Z",
+    "properties": {
+     "$ip": null
+    }
+   },
+   "forward": {
+    "uuid": "00000000-0000-7000-8000-000000000002",
+    "event": "$pageview",
+    "distinct_id": "bob",
+    "timestamp": "2026-04-02T09:00:00.123456Z",
+    "properties": {
+     "$ip": "203.0.113.7",
+     "$mirrored_by": "fixture-1"
+    }
+   },
+   "old_stores": {
+    "uuid": "00000000-0000-7000-8000-000000000002",
+    "event": "$pageview",
+    "distinct_id": "bob",
+    "timestamp": "2026-04-02T09:00:00.123Z",
+    "properties": {
+     "$mirrored_by": "fixture-1",
+     "$ip": "203.0.113.7"
+    }
+   }
+  },
+  {
+   "name": "$ip empty: the same",
+   "project": {
+    "anonymize_ips": false,
+    "we_store_ip": true
+   },
+   "client_ip": "203.0.113.7",
+   "sent_at": null,
+   "ours": {
+    "uuid": "00000000-0000-7000-8000-000000000003",
+    "event": "$pageview",
+    "distinct_id": "bob",
+    "timestamp": "2026-04-02T09:00:00.123456Z",
+    "properties": {
+     "$ip": ""
+    }
+   },
+   "forward": {
+    "uuid": "00000000-0000-7000-8000-000000000003",
+    "event": "$pageview",
+    "distinct_id": "bob",
+    "timestamp": "2026-04-02T09:00:00.123456Z",
+    "properties": {
+     "$ip": "203.0.113.7",
+     "$mirrored_by": "fixture-1"
+    }
+   },
+   "old_stores": {
+    "uuid": "00000000-0000-7000-8000-000000000003",
+    "event": "$pageview",
+    "distinct_id": "bob",
+    "timestamp": "2026-04-02T09:00:00.123Z",
+    "properties": {
+     "$mirrored_by": "fixture-1",
+     "$ip": "203.0.113.7"
+    }
+   }
+  },
+  {
+   "name": "$ip null and we store no address: a filler, and no GeoIP",
+   "project": {
+    "anonymize_ips": false,
+    "we_store_ip": false
+   },
+   "client_ip": "203.0.113.7",
+   "sent_at": null,
+   "ours": {
+    "uuid": "00000000-0000-7000-8000-000000000004",
+    "event": "$pageview",
+    "distinct_id": "bob",
+    "timestamp": "2026-04-02T09:00:00.123456Z",
+    "properties": {
+     "$ip": null
+    }
+   },
+   "forward": {
+    "uuid": "00000000-0000-7000-8000-000000000004",
+    "event": "$pageview",
+    "distinct_id": "bob",
+    "timestamp": "2026-04-02T09:00:00.123456Z",
+    "properties": {
+     "$ip": "0.0.0.0",
+     "$mirrored_by": "fixture-1",
+     "$geoip_disable": true
+    }
+   },
+   "old_stores": {
+    "uuid": "00000000-0000-7000-8000-000000000004",
+    "event": "$pageview",
+    "distinct_id": "bob",
+    "timestamp": "2026-04-02T09:00:00.123Z",
+    "properties": {
+     "$mirrored_by": "fixture-1",
+     "$ip": "0.0.0.0",
+     "$geoip_disable": true
+    }
+   }
+  },
+  {
+   "name": "own $ip of the client stays",
+   "project": {
+    "anonymize_ips": false,
+    "we_store_ip": true
+   },
+   "client_ip": "203.0.113.7",
+   "sent_at": null,
+   "ours": {
+    "uuid": "00000000-0000-7000-8000-000000000005",
+    "event": "$pageview",
+    "distinct_id": "bob",
+    "timestamp": "2026-04-02T09:00:00.123456Z",
+    "properties": {
+     "$ip": "198.51.100.4"
+    }
+   },
+   "forward": {
+    "uuid": "00000000-0000-7000-8000-000000000005",
+    "event": "$pageview",
+    "distinct_id": "bob",
+    "timestamp": "2026-04-02T09:00:00.123456Z",
+    "properties": {
+     "$ip": "198.51.100.4",
+     "$mirrored_by": "fixture-1"
+    }
+   },
+   "old_stores": {
+    "uuid": "00000000-0000-7000-8000-000000000005",
+    "event": "$pageview",
+    "distinct_id": "bob",
+    "timestamp": "2026-04-02T09:00:00.123Z",
+    "properties": {
+     "$mirrored_by": "fixture-1",
+     "$ip": "198.51.100.4"
+    }
+   }
+  },
+  {
+   "name": "anonymize_ips on both sides: the old side uses the address for GeoIP and deletes it",
+   "project": {
+    "anonymize_ips": true,
+    "we_store_ip": true
+   },
+   "client_ip": "203.0.113.7",
+   "sent_at": null,
+   "ours": {
+    "uuid": "00000000-0000-7000-8000-000000000006",
+    "event": "$pageview",
+    "distinct_id": "bob",
+    "timestamp": "2026-04-02T09:00:00.123456Z",
+    "properties": {}
+   },
+   "forward": {
+    "uuid": "00000000-0000-7000-8000-000000000006",
+    "event": "$pageview",
+    "distinct_id": "bob",
+    "timestamp": "2026-04-02T09:00:00.123456Z",
+    "properties": {
+     "$ip": "203.0.113.7",
+     "$mirrored_by": "fixture-1"
+    }
+   },
+   "old_stores": {
+    "uuid": "00000000-0000-7000-8000-000000000006",
+    "event": "$pageview",
+    "distinct_id": "bob",
+    "timestamp": "2026-04-02T09:00:00.123Z",
+    "properties": {
+     "$mirrored_by": "fixture-1"
+    }
+   }
+  },
+  {
+   "name": "name cut at 200 UTF-16 units, which is 100 of these characters",
+   "project": {
+    "anonymize_ips": false,
+    "we_store_ip": true
+   },
+   "client_ip": "203.0.113.7",
+   "sent_at": null,
+   "ours": {
+    "uuid": "00000000-0000-7000-8000-000000000007",
+    "event": "🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔",
+    "distinct_id": "bob",
+    "timestamp": "2026-04-02T09:00:00.123456Z",
+    "properties": {}
+   },
+   "forward": {
+    "uuid": "00000000-0000-7000-8000-000000000007",
+    "event": "🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔",
+    "distinct_id": "bob",
+    "timestamp": "2026-04-02T09:00:00.123456Z",
+    "properties": {
+     "$ip": "203.0.113.7",
+     "$mirrored_by": "fixture-1"
+    }
+   },
+   "old_stores": {
+    "uuid": "00000000-0000-7000-8000-000000000007",
+    "event": "🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔🦔",
+    "distinct_id": "bob",
+    "timestamp": "2026-04-02T09:00:00.123Z",
+    "properties": {
+     "$mirrored_by": "fixture-1",
+     "$ip": "203.0.113.7"
+    }
+   }
+  },
+  {
+   "name": "a marker that the client sent is replaced",
+   "project": {
+    "anonymize_ips": false,
+    "we_store_ip": true
+   },
+   "client_ip": "203.0.113.7",
+   "sent_at": null,
+   "ours": {
+    "uuid": "00000000-0000-7000-8000-000000000008",
+    "event": "$pageview",
+    "distinct_id": "bob",
+    "timestamp": "2026-04-02T09:00:00.123456Z",
+    "properties": {
+     "$mirrored_by": "someone else"
+    }
+   },
+   "forward": {
+    "uuid": "00000000-0000-7000-8000-000000000008",
+    "event": "$pageview",
+    "distinct_id": "bob",
+    "timestamp": "2026-04-02T09:00:00.123456Z",
+    "properties": {
+     "$ip": "203.0.113.7",
+     "$mirrored_by": "fixture-1"
+    }
+   },
+   "old_stores": {
+    "uuid": "00000000-0000-7000-8000-000000000008",
+    "event": "$pageview",
+    "distinct_id": "bob",
+    "timestamp": "2026-04-02T09:00:00.123Z",
+    "properties": {
+     "$mirrored_by": "fixture-1",
+     "$ip": "203.0.113.7"
+    }
+   }
+  },
+  {
+   "name": "sent_at becomes a property and never a field",
+   "project": {
+    "anonymize_ips": false,
+    "we_store_ip": true
+   },
+   "client_ip": "203.0.113.7",
+   "sent_at": "2026-04-02T09:00:01.000Z",
+   "ours": {
+    "uuid": "00000000-0000-7000-8000-000000000009",
+    "event": "$pageview",
+    "distinct_id": "bob",
+    "timestamp": "2026-04-02T09:00:00.123456Z",
+    "properties": {}
+   },
+   "forward": {
+    "uuid": "00000000-0000-7000-8000-000000000009",
+    "event": "$pageview",
+    "distinct_id": "bob",
+    "timestamp": "2026-04-02T09:00:00.123456Z",
+    "properties": {
+     "$ip": "203.0.113.7",
+     "$mirrored_by": "fixture-1",
+     "$sent_at": "2026-04-02T09:00:01.000Z"
+    }
+   },
+   "old_stores": {
+    "uuid": "00000000-0000-7000-8000-000000000009",
+    "event": "$pageview",
+    "distinct_id": "bob",
+    "timestamp": "2026-04-02T09:00:00.123Z",
+    "properties": {
+     "$mirrored_by": "fixture-1",
+     "$sent_at": "2026-04-02T09:00:01.000Z",
+     "$ip": "203.0.113.7"
+    }
+   }
+  }
+ ]
+}

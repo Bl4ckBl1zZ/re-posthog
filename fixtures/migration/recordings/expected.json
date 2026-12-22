@@ -1,0 +1,517 @@
+{
+ "note": "Synthetic. Stores are searched in this order: seaweedfs, minio.",
+ "index": [
+  {
+   "team_id": 1,
+   "session_id": "session-a",
+   "block_first_timestamps": [
+    1760000120000
+   ],
+   "block_last_timestamps": [
+    1760000120000
+   ],
+   "block_urls": [
+    "s3://posthog/session_recordings/30d/1760000129000-00000000000000cc?range=bytes=0-94"
+   ]
+  },
+  {
+   "team_id": 1,
+   "session_id": "session-a",
+   "block_first_timestamps": [
+    1760000000000
+   ],
+   "block_last_timestamps": [
+    1760000000500
+   ],
+   "block_urls": [
+    "s3://posthog/session_recordings/30d/1760000009000-00000000000000aa?range=bytes=298-786"
+   ]
+  },
+  {
+   "team_id": 1,
+   "session_id": "session-b",
+   "block_first_timestamps": [
+    1760000000005
+   ],
+   "block_last_timestamps": [
+    1760000000006
+   ],
+   "block_urls": [
+    "s3://posthog/session_recordings/30d/1760000009000-00000000000000aa?range=bytes=0-297"
+   ]
+  },
+  {
+   "team_id": 1,
+   "session_id": "session-a",
+   "block_first_timestamps": [
+    1760000060000
+   ],
+   "block_last_timestamps": [
+    1760000060200
+   ],
+   "block_urls": [
+    "s3://posthog/session_recordings/30d/1760000069000-00000000000000bb?range=bytes=0-530"
+   ]
+  },
+  {
+   "team_id": 1,
+   "session_id": "session-lost",
+   "block_first_timestamps": [
+    1760000000000
+   ],
+   "block_last_timestamps": [
+    1760000000000
+   ],
+   "block_urls": [
+    "s3://posthog/session_recordings/30d/1760000000000-00000000000000dd?range=bytes=0-99"
+   ]
+  },
+  {
+   "team_id": 1,
+   "session_id": "session-v1",
+   "block_first_timestamps": [],
+   "block_last_timestamps": [],
+   "block_urls": []
+  }
+ ],
+ "sessions": {
+  "session-a": {
+   "win-1": [
+    {
+     "type": 4,
+     "data": {
+      "href": "https://example.test/a",
+      "width": 1280,
+      "height": 720
+     },
+     "timestamp": 1760000000000
+    },
+    {
+     "type": 2,
+     "data": {
+      "node": {
+       "type": 0,
+       "childNodes": [
+        {
+         "type": 2,
+         "tagName": "p",
+         "attributes": {},
+         "id": 2,
+         "childNodes": [
+          {
+           "type": 3,
+           "textContent": "Grüße 🦔\nline two",
+           "id": 3
+          }
+         ]
+        }
+       ],
+       "id": 1
+      },
+      "initialOffset": {
+       "top": 0,
+       "left": 0
+      }
+     },
+     "timestamp": 1760000000010
+    },
+    {
+     "type": 3,
+     "data": {
+      "source": 2,
+      "type": 2,
+      "id": 2,
+      "x": 10,
+      "y": 20
+     },
+     "timestamp": 1760000000500
+    },
+    {
+     "type": 3,
+     "data": {
+      "source": 0,
+      "adds": [
+       {
+        "parentId": 2,
+        "nextId": null,
+        "node": {
+         "type": 3,
+         "textContent": "added",
+         "id": 4
+        }
+       }
+      ],
+      "removes": [],
+      "texts": [],
+      "attributes": []
+     },
+     "timestamp": 1760000060100
+    },
+    {
+     "type": 3,
+     "data": {
+      "source": 2,
+      "type": 2,
+      "id": 2,
+      "x": 10,
+      "y": 20
+     },
+     "timestamp": 1760000120000
+    }
+   ],
+   "win-2": [
+    {
+     "type": 4,
+     "data": {
+      "href": "https://example.test/b",
+      "width": 1280,
+      "height": 720
+     },
+     "timestamp": 1760000060000
+    },
+    {
+     "type": 2,
+     "data": {
+      "node": {
+       "type": 0,
+       "childNodes": [
+        {
+         "type": 2,
+         "tagName": "p",
+         "attributes": {},
+         "id": 2,
+         "childNodes": [
+          {
+           "type": 3,
+           "textContent": "Grüße 🦔\nline two",
+           "id": 3
+          }
+         ]
+        }
+       ],
+       "id": 1
+      },
+      "initialOffset": {
+       "top": 0,
+       "left": 0
+      }
+     },
+     "timestamp": 1760000060200
+    }
+   ]
+  },
+  "session-b": {
+   "win-9": [
+    {
+     "type": 4,
+     "data": {
+      "href": "https://example.test/other",
+      "width": 1280,
+      "height": 720
+     },
+     "timestamp": 1760000000005
+    },
+    {
+     "type": 2,
+     "data": {
+      "node": {
+       "type": 0,
+       "childNodes": [
+        {
+         "type": 2,
+         "tagName": "p",
+         "attributes": {},
+         "id": 2,
+         "childNodes": [
+          {
+           "type": 3,
+           "textContent": "Grüße 🦔\nline two",
+           "id": 3
+          }
+         ]
+        }
+       ],
+       "id": 1
+      },
+      "initialOffset": {
+       "top": 0,
+       "left": 0
+      }
+     },
+     "timestamp": 1760000000006
+    }
+   ]
+  },
+  "session-lost": null,
+  "session-v1": {
+   "win-1": [
+    {
+     "type": 4,
+     "data": {
+      "href": "https://example.test/a",
+      "width": 1280,
+      "height": 720
+     },
+     "timestamp": 1760000000000
+    },
+    {
+     "type": 2,
+     "data": {
+      "node": {
+       "type": 0,
+       "childNodes": [
+        {
+         "type": 2,
+         "tagName": "p",
+         "attributes": {},
+         "id": 2,
+         "childNodes": [
+          {
+           "type": 3,
+           "textContent": "Grüße 🦔\nline two",
+           "id": 3
+          }
+         ]
+        }
+       ],
+       "id": 1
+      },
+      "initialOffset": {
+       "top": 0,
+       "left": 0
+      }
+     },
+     "timestamp": 1760000000010
+    },
+    {
+     "type": 3,
+     "data": {
+      "source": 2,
+      "type": 2,
+      "id": 2,
+      "x": 10,
+      "y": 20
+     },
+     "timestamp": 1760000000500
+    },
+    {
+     "type": 3,
+     "data": {
+      "source": 0,
+      "adds": [
+       {
+        "parentId": 2,
+        "nextId": null,
+        "node": {
+         "type": 3,
+         "textContent": "added",
+         "id": 4
+        }
+       }
+      ],
+      "removes": [],
+      "texts": [],
+      "attributes": []
+     },
+     "timestamp": 1760000060100
+    }
+   ],
+   "win-2": [
+    {
+     "type": 4,
+     "data": {
+      "href": "https://example.test/b",
+      "width": 1280,
+      "height": 720
+     },
+     "timestamp": 1760000060000
+    },
+    {
+     "type": 2,
+     "data": {
+      "node": {
+       "type": 0,
+       "childNodes": [
+        {
+         "type": 2,
+         "tagName": "p",
+         "attributes": {},
+         "id": 2,
+         "childNodes": [
+          {
+           "type": 3,
+           "textContent": "Grüße 🦔\nline two",
+           "id": 3
+          }
+         ]
+        }
+       ],
+       "id": 1
+      },
+      "initialOffset": {
+       "top": 0,
+       "left": 0
+      }
+     },
+     "timestamp": 1760000060200
+    }
+   ]
+  },
+  "lts": {
+   "win-1": [
+    {
+     "type": 4,
+     "data": {
+      "href": "https://example.test/a",
+      "width": 1280,
+      "height": 720
+     },
+     "timestamp": 1760000000000
+    },
+    {
+     "type": 2,
+     "data": {
+      "node": {
+       "type": 0,
+       "childNodes": [
+        {
+         "type": 2,
+         "tagName": "p",
+         "attributes": {},
+         "id": 2,
+         "childNodes": [
+          {
+           "type": 3,
+           "textContent": "Grüße 🦔\nline two",
+           "id": 3
+          }
+         ]
+        }
+       ],
+       "id": 1
+      },
+      "initialOffset": {
+       "top": 0,
+       "left": 0
+      }
+     },
+     "timestamp": 1760000000010
+    },
+    {
+     "type": 3,
+     "data": {
+      "source": 2,
+      "type": 2,
+      "id": 2,
+      "x": 10,
+      "y": 20
+     },
+     "timestamp": 1760000000500
+    },
+    {
+     "type": 3,
+     "data": {
+      "source": 0,
+      "adds": [
+       {
+        "parentId": 2,
+        "nextId": null,
+        "node": {
+         "type": 3,
+         "textContent": "added",
+         "id": 4
+        }
+       }
+      ],
+      "removes": [],
+      "texts": [],
+      "attributes": []
+     },
+     "timestamp": 1760000060100
+    }
+   ],
+   "win-2": [
+    {
+     "type": 4,
+     "data": {
+      "href": "https://example.test/b",
+      "width": 1280,
+      "height": 720
+     },
+     "timestamp": 1760000060000
+    },
+    {
+     "type": 2,
+     "data": {
+      "node": {
+       "type": 0,
+       "childNodes": [
+        {
+         "type": 2,
+         "tagName": "p",
+         "attributes": {},
+         "id": 2,
+         "childNodes": [
+          {
+           "type": 3,
+           "textContent": "Grüße 🦔\nline two",
+           "id": 3
+          }
+         ]
+        }
+       ],
+       "id": 1
+      },
+      "initialOffset": {
+       "top": 0,
+       "left": 0
+      }
+     },
+     "timestamp": 1760000060200
+    }
+   ]
+  },
+  "session-ch": {
+   "win-9": [
+    {
+     "type": 4,
+     "data": {
+      "href": "https://example.test/other",
+      "width": 1280,
+      "height": 720
+     },
+     "timestamp": 1760000000005
+    },
+    {
+     "type": 2,
+     "data": {
+      "node": {
+       "type": 0,
+       "childNodes": [
+        {
+         "type": 2,
+         "tagName": "p",
+         "attributes": {},
+         "id": 2,
+         "childNodes": [
+          {
+           "type": 3,
+           "textContent": "Grüße 🦔\nline two",
+           "id": 3
+          }
+         ]
+        }
+       ],
+       "id": 1
+      },
+      "initialOffset": {
+       "top": 0,
+       "left": 0
+      }
+     },
+     "timestamp": 1760000000006
+    }
+   ]
+  }
+ }
+}

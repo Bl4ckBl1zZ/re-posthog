@@ -1,0 +1,5 @@
+Django==6.1.4
+cryptography==46.0.7
+argon2-cffi
+bcrypt
+cramjam
