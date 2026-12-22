@@ -11,7 +11,7 @@ Phase 0 in progress. Started 2026-12-22.
 | P0.1 Machine setup and dev tools | agent | running | - | the PC |
 | P0.2 SDK wire formats and fixtures | agent | running | - | the PC |
 | P0.3 Migration inventory | agent | running | - | the PC |
-| P0.4 Current stack measurements | - | blocked: production access not approved; using [A] values | user | - |
+| P0.4 Current stack measurements | orchestrator | partly done: RAM/CPU per container and event volume missing | user | Dokploy CLI |
 | P0.5 Architecture, skeleton, traits, schemas, CI | orchestrator | next | P0.1-P0.3 | the PC |
 | Phase 1 lanes A-H | - | waiting | P0.5 green | - |
 
@@ -28,8 +28,10 @@ Phase 0 in progress. Started 2026-12-22.
 3. "Never run the dev server" (user's global rule) applies: UI tests run
    against the built binary.
 
+   the slot tool admits heavy jobs by free Windows RAM instead.
+
 ## Waiting on the user
-   stops the running OrcaSlicer-BambuBridge distro
+1. How to get event volume and per-container RAM/CPU
 
 ## boat.dev
 `boat create`. Extra starts are off; keep them off.
