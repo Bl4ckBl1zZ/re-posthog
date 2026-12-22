@@ -13,16 +13,11 @@ async fn run_job(context: &Context, kind: &str, payload: Value) {
 }
 
 /// Only for the teams of this test: others run at the same time.
-async fn run_expiry(s: &Setup) {
+async fn run_expiry(s: &Setup, hours: i64) {
     let teams = [s.team.id, s.other.id];
-    expire(
-        &s.context,
-        &CancellationToken::new(),
-        Utc::now(),
-        Some(&teams),
-    )
-    .await
-    .unwrap();
+    let now = Utc::now() + TimeDelta::hours(hours);
+    let stop = CancellationToken::new();
+    expire(&s.context, &stop, now, Some(&teams)).await.unwrap();
 }
 
 /// A block that expires in so many seconds.
@@ -89,7 +84,7 @@ async fn only_what_is_over_expires() {
     for block in blocks {
         import(&s.context, vec![block]).await.unwrap();
     }
-    run_expiry(&s).await;
+    run_expiry(&s, 0).await;
     assert_eq!(sessions(&s).await, ["half", "later", "pinned"]);
     assert_eq!(s.rows().await.len(), 4);
     // A playlist only protects recordings of its own team.
@@ -143,7 +138,7 @@ async fn the_hourly_job_catches_failed_deletions() {
     s.store(&[upload(&s.team, "a", &json!([click(now())]))])
         .await;
     s.call(Method::DELETE, "/a", None).await;
-    run_expiry(&s).await;
+    run_expiry(&s, 0).await;
     assert!(s.rows().await.is_empty());
 }
 
@@ -157,12 +152,14 @@ async fn many_recordings_expire_with_their_logs() {
             level: "info",
             message: "m".into(),
         }],
-        ..expiring(&s.team, &format!("over-{n}"), -5)
+        ..expiring(&s.team, &format!("over-{n}"), 900)
     };
     import(&s.context, (0..1100).map(block).collect())
         .await
         .unwrap();
-    run_expiry(&s).await;
+    assert_eq!(s.log_count().await, 1100);
+    // Not over yet by the clock of ClickHouse, which would remove the logs by itself.
+    run_expiry(&s, 1).await;
     assert_eq!((s.rows().await.len(), s.log_count().await), (0, 0));
 }
 
