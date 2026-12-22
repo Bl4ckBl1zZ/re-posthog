@@ -91,7 +91,7 @@ def hogql(ns, cohort_ids):
         "events by name": f"SELECT event, count() AS c, count(DISTINCT person_id) FROM events WHERE {here} GROUP BY event ORDER BY event",
         "events by day": f"SELECT toStartOfDay(timestamp) AS day, count() FROM events WHERE {here} AND {window} GROUP BY day ORDER BY day",
         "person property": f"SELECT person.properties.plan AS plan, count() FROM events WHERE {here} GROUP BY plan ORDER BY plan",
-        "json access": f"SELECT toString(properties.nested.ключ) AS v, count(), max(toFloat(properties.price)) FROM events WHERE {here} AND event = 'item viewed' GROUP BY v ORDER BY v",
+        "json access": f"SELECT toString(properties.nested.`ключ`) AS v, count(), max(toFloat(properties.price)) FROM events WHERE {here} AND event = 'item viewed' GROUP BY v ORDER BY v",
         "text": f"SELECT toString(properties.text) AS t, count() FROM events WHERE {here} AND event = 'item viewed' GROUP BY t ORDER BY t",
         "elements": f"SELECT elements_chain, count() FROM events WHERE {here} AND event = '$autocapture' GROUP BY elements_chain ORDER BY elements_chain",
         "sessions": f"SELECT count(DISTINCT $session_id), min(timestamp), max(timestamp) FROM events WHERE {here} AND {window}",
