@@ -148,8 +148,8 @@ async fn a_team_that_cannot_be_looked_up_holds_up_nobody_else() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn parked_events_survive_crashes() {
     let mut crashes = BTreeMap::new();
-    let first = rand::random_range(1..6);
-    for point in (first..120).step_by(6) {
+    let first = rand::random_range(1..4);
+    for point in (first..70).step_by(3) {
         let (world, teams, persons) = broken_world().await;
         send(&world, 0..10).await;
         let is_done = drain_until_crash(&world.context, impatient(), point).await;

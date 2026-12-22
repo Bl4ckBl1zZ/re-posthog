@@ -60,6 +60,11 @@ pub async fn world(change: impl FnOnce(&mut Team)) -> World {
         .max_connections(2)
         .connect_lazy(&context.config.database_url.0)
         .unwrap();
+    // Connected now, because a login waits 819 times while it hashes the password.
+    // Nearly all of the points at which a test can crash the pipeline would be there.
+    let first = context.postgres.acquire().await.unwrap();
+    let second = context.postgres.acquire().await.unwrap();
+    drop((first, second));
     World {
         context,
         team,
