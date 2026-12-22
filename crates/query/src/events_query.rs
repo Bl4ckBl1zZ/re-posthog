@@ -1,0 +1,328 @@
+//! `EventsQuery`: the list of events in the web app.
+
+use chrono::{DateTime, Duration, Utc};
+use serde::Deserialize;
+use serde_json::{Map, Value, json};
+
+use crate::dates::Clock;
+use crate::filters::{Scope, properties, unplaced};
+use crate::hogql::ast::{Call, Column, CompareOp, Expr, ExprKind, Query};
+use crate::hogql::build::*;
+use crate::hogql::error::{Error, Result, Span};
+use crate::hogql::{is_aggregate, parse_expr, parse_order_by};
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct EventsQuery {
+    select: Vec<String>,
+    r#where: Option<Vec<String>>,
+    order_by: Option<Vec<String>>,
+    event: Option<String>,
+    events: Option<Vec<String>>,
+    properties: Option<Value>,
+    fixed_properties: Option<Value>,
+    filter_test_accounts: Option<bool>,
+    person_id: Option<String>,
+    action_id: Option<Value>,
+    action_steps: Option<Value>,
+    source: Option<Value>,
+    after: Option<String>,
+    before: Option<String>,
+    limit: Option<u32>,
+    offset: Option<u32>,
+}
+
+const STAR: [&str; 8] = [
+    "uuid",
+    "event",
+    "properties",
+    "timestamp",
+    "distinct_id",
+    "elements_chain",
+    "created_at",
+    "person_mode",
+];
+
+/// As in PostHog, the first of these that a person has is its name.
+const NAMES: [&str; 6] = ["email", "Email", "name", "Name", "username", "Username"];
+
+#[derive(Clone, Copy, PartialEq)]
+enum Shape {
+    Plain,
+    Star,
+    Person,
+    PersonName,
+}
+
+pub(crate) struct Plan {
+    pub query: Query,
+    pub limit: u32,
+    /// As written in `select`.
+    pub columns: Vec<String>,
+    shapes: Vec<Shape>,
+}
+
+fn wrong(field: &str, text: &str, error: &Error) -> Error {
+    Error {
+        message: format!("In `{field}`, `{text}`: {}", error.message),
+        span: Span::default(),
+        suggestion: error.suggestion.clone(),
+    }
+}
+
+/// `count() -- Total` has a title after the dashes.
+fn code(column: &str) -> &str {
+    column.split("--").next().unwrap_or_default().trim()
+}
+
+fn has_aggregate(expr: &Expr) -> bool {
+    let mut found = false;
+    let _ = expr.clone().visit_mut(&mut |expr| {
+        if let ExprKind::Call(Call {
+            name, over: None, ..
+        }) = &expr.kind
+        {
+            found |= is_aggregate(name);
+        }
+        Ok(())
+    });
+    found
+}
+
+/// A time, or `time|uuid` from the last row of the page before.
+fn boundary(text: &str, op: CompareOp, clock: &Clock) -> Result<Expr> {
+    let (time, id) = match text.split_once('|') {
+        Some((time, id)) => (time, Some(id)),
+        None => (text, None),
+    };
+    let bad = || Error::new(format!("`{text}` is not a date."), Span::default());
+    let (time, _) = clock.parse(time).ok_or_else(bad)?;
+    let timestamp = || field(["timestamp"]);
+    let Some(id) = id else {
+        return Ok(compare(op, timestamp(), time));
+    };
+    let id: uuid::Uuid = id.parse().map_err(|_| bad())?;
+    let reached = match op {
+        CompareOp::Lt => CompareOp::LtEq,
+        _ => CompareOp::GtEq,
+    };
+    Ok(and([
+        // Says the same again, in a way that the index can use.
+        compare(reached, timestamp(), time),
+        or([
+            compare(op, timestamp(), time),
+            and([eq(timestamp(), time), compare(op, field(["uuid"]), id)]),
+        ]),
+    ]))
+}
+
+impl EventsQuery {
+    pub(crate) fn plan(&self, test_accounts: &Value, clock: &Clock) -> Result<Plan> {
+        for (given, name) in [
+            (self.action_id.is_some(), "actionId"),
+            (self.action_steps.is_some(), "actionSteps"),
+            (self.source.is_some(), "source"),
+        ] {
+            if given {
+                let message = format!("`{name}` is not supported in an EventsQuery.");
+                return Err(Error::new(message, Span::default()));
+            }
+        }
+        if self.select.is_empty() {
+            return Err(Error::new("`select` has no columns.", Span::default()));
+        }
+        let person_name = || {
+            let mut names: Vec<Expr> = NAMES
+                .iter()
+                .map(|name| call("nullIf", [person_property(name), "".into()]))
+                .collect();
+            names.push(field(["distinct_id"]));
+            call("coalesce", names)
+        };
+        let mut shapes = Vec::new();
+        let mut select: Vec<Expr> = Vec::new();
+        for column in &self.select {
+            let (shape, expr) = match code(column) {
+                "*" => (Shape::Star, tuple(STAR.map(|name| field([name])))),
+                "person" => {
+                    let person = |name| field(["person", name]);
+                    let columns = [
+                        person("id"),
+                        person("properties"),
+                        person("created_at"),
+                        field(["distinct_id"]),
+                    ];
+                    (Shape::Person, tuple(columns))
+                }
+                "person_display_name" => {
+                    let columns = [person_name(), field(["person_id"]), field(["distinct_id"])];
+                    (Shape::PersonName, tuple(columns))
+                }
+                text => {
+                    let expr = parse_expr(text).map_err(|error| wrong("select", text, &error))?;
+                    (Shape::Plain, unplaced(expr)?)
+                }
+            };
+            shapes.push(shape);
+            select.push(expr);
+        }
+        let mut filters = Vec::new();
+        for text in self.r#where.iter().flatten() {
+            let filter = parse_expr(text).map_err(|error| wrong("where", text, &error))?;
+            filters.push(unplaced(filter)?);
+        }
+        for filter in [&self.properties, &self.fixed_properties]
+            .into_iter()
+            .flatten()
+        {
+            filters.push(properties(filter, Scope::Event, clock)?);
+        }
+        if self.filter_test_accounts == Some(true) {
+            filters.push(properties(test_accounts, Scope::Event, clock)?);
+        }
+        let names = self.event.iter().chain(self.events.iter().flatten());
+        let names = names
+            .filter(|name| !name.is_empty())
+            .map(|name| name.as_str().into());
+        let names: Vec<Expr> = names.collect();
+        if !names.is_empty() {
+            filters.push(is_in(field(["event"]), names));
+        }
+        if let Some(id) = &self.person_id {
+            let id: uuid::Uuid = id.parse().map_err(|_| {
+                Error::new("`personId` must be the uuid of a person.", Span::default())
+            })?;
+            filters.push(eq(field(["person_id"]), id));
+        }
+        let soon: DateTime<Utc> = clock.now + Duration::seconds(5);
+        filters.push(match self.before.as_deref() {
+            Some(before) => boundary(before, CompareOp::Lt, clock)?,
+            None => compare(CompareOp::Lt, field(["timestamp"]), soon),
+        });
+        match self.after.as_deref().unwrap_or("-24h") {
+            "all" => {}
+            after => filters.push(boundary(after, CompareOp::Gt, clock)?),
+        }
+        let aggregates: Vec<bool> = select.iter().map(has_aggregate).collect();
+        let grouped = aggregates.contains(&true);
+
+        let mut order_by = Vec::new();
+        if let Some(texts) = &self.order_by {
+            for text in texts {
+                let mut order = parse_order_by(&match text.split_once("--") {
+                    // The direction comes after the title.
+                    Some((code, title)) => {
+                        let descending = title.trim_end().to_ascii_uppercase().ends_with(" DESC");
+                        format!("{code} {}", if descending { "DESC" } else { "" })
+                    }
+                    None => text.clone(),
+                })
+                .map_err(|error| wrong("orderBy", text, &error))?;
+                if matches!(&order.expr.kind, ExprKind::Field(chain) if chain == &["person_display_name"])
+                {
+                    order.expr = person_name();
+                }
+                order_by.push((unplaced(order.expr)?, order.descending));
+            }
+        } else {
+            let first = aggregates.iter().position(|aggregate| *aggregate);
+            let codes: Vec<&str> = self.select.iter().map(|column| code(column)).collect();
+            let default = match first {
+                Some(first) => {
+                    let count = codes.iter().position(|code| *code == "count()");
+                    (select[count.unwrap_or(first)].clone(), true)
+                }
+                None if codes.contains(&"timestamp") || shapes[0] == Shape::Star => {
+                    (field(["timestamp"]), true)
+                }
+                None if shapes[0] == Shape::Plain => (select[0].clone(), false),
+                None => (field(["timestamp"]), true),
+            };
+            order_by.push(default);
+        }
+        // Events with the same time must not change places between pages.
+        let by_time = matches!(
+            order_by.first().map(|(expr, _)| &expr.kind),
+            Some(ExprKind::Field(chain)) if chain == &["timestamp"]
+        );
+        if by_time && !grouped {
+            let descending = order_by[0].1;
+            order_by.push((field(["uuid"]), descending));
+        }
+
+        let limit = self.limit.unwrap_or(100).clamp(1, 50_000);
+        let offset = self.offset.unwrap_or(0);
+        let (conditions, having): (Vec<Expr>, Vec<Expr>) = filters
+            .into_iter()
+            .partition(|filter| !has_aggregate(filter));
+        let keys = select
+            .iter()
+            .zip(&aggregates)
+            .filter(|(_, aggregate)| !**aggregate);
+        let keys: Vec<Expr> = keys.map(|(expr, _)| expr.clone()).collect();
+        let mut query =
+            crate::hogql::build::select(select.into_iter().map(Column::from)).from("events");
+        for condition in conditions {
+            query = query.filter(condition);
+        }
+        if grouped {
+            query = query.group_by(keys);
+        }
+        if !having.is_empty() {
+            query = query.having(and(having));
+        }
+        for (expr, descending) in order_by {
+            let order = if descending { Order::Desc } else { Order::Asc };
+            query = query.order_by(expr, order);
+        }
+        Ok(Plan {
+            // One more, to know if there are more.
+            query: query.limit(limit + 1).offset(offset).build(),
+            limit,
+            columns: self.select.clone(),
+            shapes,
+        })
+    }
+}
+
+fn read_json(value: Value) -> Value {
+    match value {
+        Value::String(text) => serde_json::from_str(&text).unwrap_or(Value::Object(Map::new())),
+        other => other,
+    }
+}
+
+impl Plan {
+    /// Gives `*` and persons their names back.
+    pub(crate) fn shape(&self, rows: &mut [Vec<Value>], team: i64) {
+        for row in rows {
+            for (value, shape) in row.iter_mut().zip(&self.shapes) {
+                let Value::Array(parts) = value else { continue };
+                if *shape == Shape::Plain {
+                    continue;
+                }
+                let mut parts = std::mem::take(parts).into_iter();
+                let mut next = || parts.next().unwrap_or(Value::Null);
+                *value = match shape {
+                    Shape::Star => {
+                        let mut event = Map::new();
+                        for name in STAR {
+                            let part = match name {
+                                "properties" => read_json(next()),
+                                _ => next(),
+                            };
+                            event.insert(name.to_owned(), part);
+                        }
+                        event.insert("team_id".to_owned(), team.into());
+                        Value::Object(event)
+                    }
+                    Shape::Person => json!({
+                        "uuid": next(), "properties": read_json(next()),
+                        "created_at": next(), "distinct_id": next(),
+                    }),
+                    _ => json!({"display_name": next(), "id": next(), "distinct_id": next()}),
+                };
+            }
+        }
+    }
+}

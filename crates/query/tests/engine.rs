@@ -1,0 +1,689 @@
+//! The engine and the endpoints.
+#![allow(clippy::unwrap_used)]
+
+mod common;
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use app_core::context::Context;
+use app_core::error::ApiError;
+use app_core::query::{Freshness, QueryEngine, QueryRequest};
+use app_core::teams::Team;
+use app_core::testing::{self, FakeAuth, FakeTeams};
+use app_query::engine::{Engine, Run};
+use app_query::execute::Limits;
+use app_query::hogql::parse_query;
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+use common::{event, insert, person, with};
+use http_body_util::BodyExt as _;
+use serde_json::{Value, json};
+use tower::ServiceExt as _;
+
+/// A context with the real engine and one new team, which `change` can alter.
+async fn setup(change: impl FnOnce(&mut Team)) -> (Context, Arc<Engine>, Team) {
+    let mut context = common::context().await;
+    let mut team = testing::new_team(&context).await;
+    change(&mut team);
+    let mut teams = testing::teams();
+    teams.push(team.clone());
+    let teams = FakeTeams(teams.into_iter().map(Arc::new).collect());
+    context.auth = Arc::new(FakeAuth(teams.clone()));
+    context.teams = Arc::new(teams);
+    let engine = Arc::new(Engine::new(
+        context.postgres.clone(),
+        context.clickhouse_read.clone(),
+        context.teams.clone(),
+        context.persons.clone(),
+        10_000_000,
+    ));
+    context.query = engine.clone();
+    let first = with(
+        event(
+            team.id,
+            "$pageview",
+            "u1",
+            "2024-03-01 09:00:00",
+            json!({"$browser": "Chrome", "price": 5}),
+        ),
+        json!({"uuid": person(101), "person_id": person(1)}),
+    );
+    let second = with(
+        event(
+            team.id,
+            "purchase",
+            "u2",
+            "2024-03-05 09:00:00",
+            json!({"$browser": "Safari", "price": 30}),
+        ),
+        json!({"uuid": person(102), "person_id": person(2), "elements_chain": "button:text=\"Buy\""}),
+    );
+    insert(&context.clickhouse, "events", &[first, second]).await;
+    insert(&context.clickhouse, "persons", &[json!({
+        "team_id": team.id, "id": person(1), "properties": "{\"email\":\"one@example.com\"}",
+        "is_identified": true, "created_at": "2024-01-01 00:00:00", "version": 1, "is_deleted": 0,
+    })]).await;
+    (context, engine, team)
+}
+
+fn hogql(query: &str) -> QueryRequest {
+    request(json!({"kind": "HogQLQuery", "query": query}))
+}
+
+fn request(query: Value) -> QueryRequest {
+    QueryRequest {
+        query,
+        filters_override: None,
+        variables_override: None,
+        freshness: Freshness::CacheAllowed,
+    }
+}
+
+fn detail(error: ApiError) -> String {
+    match error {
+        ApiError::Invalid { detail, .. } => detail,
+        other => panic!("{other:?}"),
+    }
+}
+
+async fn post(
+    context: &Context,
+    path: &str,
+    auth: Option<&str>,
+    body: Value,
+) -> (StatusCode, Value) {
+    let app = app_query::routes()
+        .split_for_parts()
+        .0
+        .with_state(context.clone());
+    let mut request = Request::post(path).header(header::CONTENT_TYPE, "application/json");
+    if let Some(auth) = auth {
+        request = request.header(header::AUTHORIZATION, auth);
+    }
+    let response = app
+        .oneshot(request.body(Body::from(body.to_string())).unwrap())
+        .await
+        .unwrap();
+    let status = response.status();
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+}
+
+#[tokio::test]
+async fn endpoint_runs_hogql() {
+    let (context, _, team) = setup(|_| {}).await;
+    let path = format!("/api/environments/{}/query/", team.id);
+    let auth = format!("Test {} member readonly", team.id);
+    let body = |query: &str| json!({"query": {"kind": "HogQLQuery", "query": query}});
+    let good = body("SELECT event, timestamp FROM events ORDER BY timestamp");
+    let (status, answer) = post(&context, &path, Some(&auth), good.clone()).await;
+    assert_eq!(status, StatusCode::OK, "{answer}");
+    assert_eq!(
+        answer["results"],
+        json!([
+            ["$pageview", "2024-03-01T09:00:00Z"],
+            ["purchase", "2024-03-05T09:00:00Z"]
+        ])
+    );
+    assert_eq!(answer["columns"], json!(["event", "timestamp"]));
+    assert_eq!(
+        answer["types"][0],
+        json!(["event", "LowCardinality(String)"])
+    );
+    assert_eq!(
+        (&answer["hasMore"], &answer["is_cached"]),
+        (&json!(false), &json!(false))
+    );
+    let (_, again) = post(&context, &path, Some(&auth), good.clone()).await;
+    assert_eq!(again["is_cached"], true);
+    let mut forced = good.clone();
+    forced["refresh"] = "force_blocking".into();
+    assert_eq!(
+        post(&context, &path, Some(&auth), forced).await.1["is_cached"],
+        false
+    );
+
+    let (status, answer) = post(
+        &context,
+        &path,
+        Some(&auth),
+        body("SELECT evnt\nFROM events"),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(
+        answer["detail"],
+        "There is no column `evnt`. (line 1, column 8) Did you mean `event`?"
+    );
+    assert_eq!(answer["code"], "invalid_hogql");
+    let (status, _) = post(
+        &context,
+        &path,
+        Some(&auth),
+        json!({"query": {"kind": "Nonsense"}}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    for sub in ["", "validate/", "autocomplete/"] {
+        let path = format!("{path}{sub}");
+        let body = match sub {
+            "" => good.clone(),
+            _ => json!({"query": "SELECT 1", "position": 0}),
+        };
+        let nobody = post(&context, &path, None, body.clone()).await.0;
+        assert_eq!(nobody, StatusCode::UNAUTHORIZED, "{path}");
+        let stranger = post(&context, &path, Some("Test 1"), body).await.0;
+        assert_eq!(stranger, StatusCode::NOT_FOUND, "{path}");
+    }
+}
+
+#[tokio::test]
+async fn placeholders() {
+    let (_, engine, team) = setup(|team| {
+        team.test_account_filters = json!([{"key": "email", "type": "person", "operator": "not_icontains", "value": "@example.com"}]);
+    }).await;
+    let count = async |query: &str, more: Value, over: Value| {
+        let mut node = json!({"kind": "HogQLQuery", "query": query});
+        node.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        let mut request = request(node);
+        request.filters_override = over.get("filters").cloned();
+        request.variables_override = over.get("variables").cloned();
+        engine
+            .run(team.id, request)
+            .await
+            .map(|answer| answer.results.to_string())
+            .unwrap_or_else(detail)
+    };
+    let all = "SELECT count() FROM events WHERE {filters}";
+    let dates = |from: &str, to: &str| json!({"filters": {"dateRange": {"date_from": from, "date_to": to}}});
+    let none = || json!({});
+    assert_eq!(count(all, none(), none()).await, "[[2]]");
+    assert_eq!(
+        count(all, dates("2024-03-02", "2024-03-05"), none()).await,
+        "[[1]]"
+    );
+    assert_eq!(
+        count(all, dates("2024-03-02", "2024-03-04"), none()).await,
+        "[[0]]"
+    );
+    let over = json!({"filters": {"date_from": "2024-01-01", "date_to": "2024-12-31", "properties": [{"key": "price", "operator": "gt", "value": "9"}]}});
+    assert_eq!(
+        count(all, dates("2030-01-01", "2030-01-01"), over).await,
+        "[[1]]"
+    );
+    assert_eq!(
+        count(
+            all,
+            json!({"filters": {"filterTestAccounts": true}}),
+            none()
+        )
+        .await,
+        "[[1]]"
+    );
+    // The filter is about events here, though both tables have `properties`.
+    let joined =
+        "SELECT count() FROM persons p JOIN events event ON event.person_id = p.id WHERE {filters}";
+    let chrome = json!({"filters": {"properties": [{"key": "$browser", "value": "Chrome"}, {"type": "hogql", "key": "distinct_id = 'u1'"}]}});
+    assert_eq!(count(joined, chrome, none()).await, "[[1]]");
+    let range = "SELECT count() FROM events WHERE timestamp >= {filters.dateRange.from} AND timestamp <= {filters.dateRange.to}";
+    assert_eq!(count(range, none(), none()).await, "[[2]]");
+    assert_eq!(
+        count(range, dates("2024-03-02", "2024-03-05"), none()).await,
+        "[[1]]"
+    );
+    let wrong = count(all, dates("soon", "later"), none()).await;
+    assert_eq!(wrong, "`soon` is not a date.");
+
+    let variable = |value: Value| json!({"variables": {"1": {"variableId": "1", "code_name": "x", "value": value}}});
+    let by = "SELECT count() FROM events WHERE event = {variables.x}";
+    assert_eq!(
+        count(by, variable(json!("purchase")), none()).await,
+        "[[1]]"
+    );
+    assert_eq!(
+        count(
+            by,
+            variable(json!("purchase")),
+            variable(json!("' OR 1 --"))
+        )
+        .await,
+        "[[0]]"
+    );
+    let listed = "SELECT count() FROM events WHERE event IN {variables.x}";
+    assert_eq!(
+        count(listed, variable(json!(["purchase", "$pageview"])), none()).await,
+        "[[2]]"
+    );
+    assert_eq!(
+        count(
+            "SELECT event FROM events LIMIT {variables.x}",
+            variable(json!(0)),
+            none()
+        )
+        .await,
+        "[]"
+    );
+    let missing = count("SELECT {variables.y}", variable(json!(1)), none()).await;
+    assert_eq!(
+        missing,
+        "Nothing is given for `{variables.y}`. (line 1, column 8) Did you mean `variables.x`?"
+    );
+    assert_eq!(
+        count("SELECT {y}", json!({"values": {"y": 7}}), none()).await,
+        "[[7]]"
+    );
+}
+
+#[tokio::test]
+async fn definitions_and_time_zone_of_the_team() {
+    let (context, engine, team) = setup(|team| team.timezone = "Asia/Tokyo".into()).await;
+    sqlx::query("INSERT INTO property_definitions (project_id, type, name, property_type) VALUES ($1, 1, 'price', 'Numeric')")
+        .bind(team.project_id).execute(&context.postgres).await.unwrap();
+    let cohort: i64 = sqlx::query_scalar(
+        "INSERT INTO cohorts (project_id, name) VALUES ($1, 'buyers') RETURNING id",
+    )
+    .bind(team.project_id)
+    .fetch_one(&context.postgres)
+    .await
+    .unwrap();
+    sqlx::query("INSERT INTO cohort_calculations (cohort_id, team_id, version) VALUES ($1, $2, 3)")
+        .bind(cohort)
+        .bind(team.id)
+        .execute(&context.postgres)
+        .await
+        .unwrap();
+    insert(
+        &context.clickhouse,
+        "cohort_members",
+        &[
+            json!({"team_id": team.id, "cohort_id": cohort, "version": 3, "person_id": person(2)}),
+            json!({"team_id": team.id, "cohort_id": cohort, "version": 2, "person_id": person(1)}),
+        ],
+    )
+    .await;
+    let query = "SELECT max(properties.price), max(timestamp) FROM events WHERE person_id IN COHORT 'buyers'";
+    let answer = engine.run(team.id, hogql(query)).await.unwrap();
+    assert_eq!(answer.results, json!([[30, "2024-03-05T18:00:00+09:00"]]));
+    let other = engine
+        .run(app_core::ids::TeamId(2), hogql(query))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        detail(other),
+        "There is no cohort 'buyers'. (line 1, column 84)"
+    );
+}
+
+#[tokio::test]
+async fn events_query() {
+    let (_, engine, team) = setup(|_| {}).await;
+    let run = async |more: Value| {
+        let mut node = json!({"kind": "EventsQuery", "select": ["event"], "after": "2024-01-01"});
+        node.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        engine.run(team.id, request(node)).await
+    };
+    let table = json!({"kind": "DataTableNode", "source": {"kind": "EventsQuery", "after": "all", "limit": 1,
+        "select": ["*", "person", "person_display_name -- Person ", "timestamp"], "orderBy": ["timestamp ASC"]}});
+    let answer = engine.run(team.id, request(table)).await.unwrap();
+    assert!(answer.has_more);
+    let time = "2024-03-01T09:00:00Z";
+    assert_eq!(
+        answer.results,
+        json!([[
+            {"uuid": person(101), "event": "$pageview", "properties": {"$browser": "Chrome", "price": 5}, "timestamp": time,
+                "distinct_id": "u1", "elements_chain": "", "created_at": time, "person_mode": "full", "team_id": team.id},
+            {"uuid": person(1), "properties": {"email": "one@example.com"}, "created_at": "2024-01-01T00:00:00Z", "distinct_id": "u1"},
+            {"display_name": "one@example.com", "id": person(1), "distinct_id": "u1"},
+            time,
+        ]])
+    );
+    for (more, expected) in [
+        (json!({}), json!([["$pageview"], ["purchase"]])),
+        (
+            json!({"select": ["event", "timestamp"]}),
+            json!([["purchase", "2024-03-05T09:00:00Z"], ["$pageview", time]]),
+        ),
+        (json!({"event": "purchase"}), json!([["purchase"]])),
+        (json!({"events": ["purchase", "x"]}), json!([["purchase"]])),
+        (
+            json!({"where": ["properties.price > 9"]}),
+            json!([["purchase"]]),
+        ),
+        (
+            json!({"properties": [{"key": "$browser", "value": ["Chrome"], "operator": "exact"}]}),
+            json!([["$pageview"]]),
+        ),
+        (json!({"personId": person(2)}), json!([["purchase"]])),
+        (json!({"before": "2024-03-02"}), json!([["$pageview"]])),
+        (
+            json!({"before": format!("2024-03-05T09:00:00Z|{}", person(102))}),
+            json!([["$pageview"]]),
+        ),
+        (
+            json!({"before": format!("2024-03-05T09:00:00Z|{}", person(103)), "select": ["event", "count()"], "event": "purchase"}),
+            json!([["purchase", 1]]),
+        ),
+        (
+            json!({"select": ["count()", "properties.$browser"], "orderBy": ["properties.$browser DESC"]}),
+            json!([[1, "Safari"], [1, "Chrome"]]),
+        ),
+        (
+            json!({"select": ["count()"], "where": ["count() > 5"]}),
+            json!([]),
+        ),
+        (json!({"offset": 1}), json!([["purchase"]])),
+        (json!({"after": "-24h"}), json!([])),
+    ] {
+        let answer = run(more.clone())
+            .await
+            .unwrap_or_else(|error| panic!("{more}: {error}"));
+        assert_eq!(answer.results, expected, "{more}");
+    }
+    for (more, expected) in [
+        (
+            json!({"select": ["evnt"]}),
+            "There is no column `evnt`. Did you mean `event`?",
+        ),
+        (json!({"where": ["event ="]}), "In `where`, `event =`: "),
+        (
+            json!({"actionId": 3}),
+            "`actionId` is not supported in an EventsQuery.",
+        ),
+        (
+            json!({"personId": "x"}),
+            "`personId` must be the uuid of a person.",
+        ),
+        (json!({"select": []}), "`select` has no columns."),
+        (json!({"after": "whenever"}), "`whenever` is not a date."),
+    ] {
+        let error = detail(run(more.clone()).await.unwrap_err());
+        assert!(error.starts_with(expected), "{more}: {error}");
+    }
+}
+
+/// Counts pairs of numbers, which takes minutes. `mark` makes it unlike others.
+fn slow(mark: u32) -> String {
+    format!(
+        "SELECT count() FROM (SELECT arrayJoin(range(1000000)) AS a) x CROSS JOIN \
+         (SELECT arrayJoin(range({mark})) AS b) y WHERE cityHash64(a, b) = 1"
+    )
+}
+
+async fn running(context: &Context, mark: u32) -> u64 {
+    let sql = "SELECT count() FROM system.processes WHERE query LIKE {like:String} AND query NOT LIKE '%processes%'";
+    let count = context
+        .clickhouse
+        .statement(sql)
+        .param("like", format!("%range({mark})%"))
+        .execute()
+        .await
+        .unwrap();
+    String::from_utf8_lossy(&count).trim().parse().unwrap()
+}
+
+async fn wait_for(context: &Context, mark: u32, count: u64) {
+    let start = Instant::now();
+    while running(context, mark).await != count {
+        assert!(
+            start.elapsed() < Duration::from_secs(10),
+            "not {count} after 10 s"
+        );
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test]
+async fn clickhouse_stops_when_the_caller_leaves() {
+    let (context, engine, team) = setup(|_| {}).await;
+    let mark = 1_000_003;
+    let start = |engine: &Arc<Engine>| {
+        let engine = engine.clone();
+        tokio::spawn(async move { engine.run(team.id, hogql(&slow(mark))).await })
+    };
+    let (first, second) = (start(&engine), start(&engine));
+    wait_for(&context, mark, 1).await;
+    // Both wait for the same query. It goes on for the second one.
+    first.abort();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    wait_for(&context, mark, 1).await;
+    second.abort();
+    wait_for(&context, mark, 0).await;
+}
+
+#[tokio::test]
+async fn limits_stop_queries() {
+    let (_, engine, team) = setup(|_| {}).await;
+    let target = engine.target(team.id).await.unwrap();
+    let run = async |query: &str, limits: Limits| {
+        let run = Run {
+            limits,
+            ..Run::default()
+        };
+        let error = engine
+            .query(&target, &parse_query(query).unwrap(), &run)
+            .await
+            .unwrap_err();
+        detail(error.for_author(query))
+    };
+    let normal = Limits::default();
+    let time = Limits {
+        timeout: Duration::from_secs(1),
+        ..normal
+    };
+    assert!(
+        run(&slow(1_000_007), time)
+            .await
+            .starts_with("The query took too long.")
+    );
+    let memory = Limits {
+        memory_bytes: 50_000_000,
+        ..normal
+    };
+    let large = "SELECT length(groupArray(a)) FROM (SELECT arrayJoin(range(20000000)) AS a)";
+    assert!(
+        run(large, memory)
+            .await
+            .starts_with("The query needs too much memory.")
+    );
+    let result = Limits {
+        result_bytes: 1000,
+        ..normal
+    };
+    assert!(
+        run("SELECT arrayJoin(range(5000)) AS a LIMIT 5000", result)
+            .await
+            .starts_with("The result is too large.")
+    );
+    let read = Limits {
+        read_rows: 1,
+        ..normal
+    };
+    assert!(
+        run("SELECT count() FROM events WHERE event != 'x'", read)
+            .await
+            .starts_with("The query reads too much data.")
+    );
+    // Errors that only ClickHouse finds are in the words of the query.
+    let error = run("SELECT event + [1] AS total FROM events", normal).await;
+    assert!(
+        error.starts_with("ClickHouse: Illegal types") && !error.contains("team_id"),
+        "{error}"
+    );
+    let error = run("SELECT event, count() FROM events", normal).await;
+    assert_eq!(
+        error,
+        "A column is neither in `GROUP BY` nor inside an aggregate function."
+    );
+    let long = format!("SELECT '{}'", "x".repeat(100_000));
+    assert!(
+        run(&long, normal)
+            .await
+            .starts_with("The texts in this query are too long.")
+    );
+}
+
+#[tokio::test]
+async fn queries_cannot_write() {
+    let context = common::context().await;
+    for sql in [
+        "INSERT INTO cohort_members VALUES (1, 1, 1, generateUUIDv4())",
+        "CREATE TABLE evil (a Int8) ENGINE = Memory",
+        "TRUNCATE TABLE events",
+    ] {
+        let result = context
+            .clickhouse_read
+            .statement(sql)
+            .setting("readonly", 0)
+            .execute()
+            .await;
+        assert!(
+            matches!(
+                result,
+                Err(app_core::clickhouse::Error::Rejected { code: 164, .. })
+            ),
+            "{sql}: {result:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn at_most_four_at_once_for_a_team() {
+    let (context, engine, team) = setup(|_| {}).await;
+    let marks = [
+        1_000_100, 1_000_101, 1_000_102, 1_000_103, 1_000_104, 1_000_105,
+    ];
+    let tasks: Vec<_> = marks
+        .iter()
+        .map(|&mark| {
+            let engine = engine.clone();
+            tokio::spawn(async move { engine.run(team.id, hogql(&slow(mark))).await })
+        })
+        .collect();
+    let count = async || {
+        let mut sum = 0;
+        for mark in marks {
+            sum += running(&context, mark).await;
+        }
+        sum
+    };
+    tokio::time::timeout(Duration::from_secs(10), async {
+        while count().await < 4 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(count().await, 4);
+    // Another team still gets its turn.
+    let other = engine
+        .run(app_core::ids::TeamId(2), hogql("SELECT 1"))
+        .await
+        .unwrap();
+    assert_eq!(other.results, json!([[1]]));
+    tasks.iter().for_each(tokio::task::JoinHandle::abort);
+    for mark in marks {
+        wait_for(&context, mark, 0).await;
+    }
+}
+
+#[tokio::test]
+async fn editor() {
+    let (context, _, team) = setup(|_| {}).await;
+    for (sql, name) in [
+        (
+            "INSERT INTO event_definitions (project_id, name) VALUES ($1, $2)",
+            "$pageview",
+        ),
+        (
+            "INSERT INTO event_definitions (project_id, name) VALUES ($1, $2)",
+            "it's",
+        ),
+        (
+            "INSERT INTO property_definitions (project_id, type, name, property_type) VALUES ($1, 1, $2, 'String')",
+            "$browser",
+        ),
+        (
+            "INSERT INTO property_definitions (project_id, type, name) VALUES ($1, 1, $2)",
+            "browser size",
+        ),
+        (
+            "INSERT INTO property_definitions (project_id, type, name) VALUES ($1, 2, $2)",
+            "email",
+        ),
+    ] {
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(team.project_id)
+            .bind(name)
+            .execute(&context.postgres)
+            .await
+            .unwrap();
+    }
+    let auth = format!("Test {}", team.id);
+    let base = format!("/api/environments/{}/query/", team.id);
+    let suggest = async |text: &str| {
+        let position = text.split('|').next().unwrap().encode_utf16().count();
+        let body = json!({"query": text.replacen('|', "", 1), "position": position});
+        let (status, answer) =
+            post(&context, &format!("{base}autocomplete/"), Some(&auth), body).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        let list = answer["suggestions"].as_array().unwrap().clone();
+        list.iter()
+            .take(3)
+            .map(|item| item["insert"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        suggest("SELECT properties.brow| FROM events").await,
+        ["$browser", "`browser size`"]
+    );
+    assert_eq!(
+        suggest("SELECT '😀', e.person.properties.| FROM events e").await,
+        ["email"]
+    );
+    assert_eq!(
+        suggest("SELECT event FROM sess|").await,
+        ["sessions", "session_replay_events"]
+    );
+    assert_eq!(suggest("SELECT tim| FROM events").await[0], "timestamp");
+    assert_eq!(suggest("SELECT countI|").await[..0], [] as [&str; 0]);
+    assert_eq!(
+        suggest("SELECT quantileEx| FROM events").await[0],
+        "quantileExact("
+    );
+    assert_eq!(
+        suggest("SELECT 1 FROM events WHERE event = 'pag|").await,
+        ["$pageview'"]
+    );
+    assert_eq!(
+        suggest("SELECT 1 FROM events WHERE event = 'it|'").await,
+        ["it\\'s"]
+    );
+    assert_eq!(suggest("SELECT p.| FROM persons p").await[0], "id");
+
+    let validate = async |body: Value| {
+        post(&context, &format!("{base}validate/"), Some(&auth), body)
+            .await
+            .1
+    };
+    let good = validate(
+        json!({"query": "SELECT event, count() AS n FROM events WHERE {filters} GROUP BY event"}),
+    )
+    .await;
+    assert_eq!(
+        good,
+        json!({"valid": true, "errors": [], "columns": ["event", "n"]})
+    );
+    let bad = validate(json!({"query": "SELECT '😀', evnt FROM events"})).await;
+    assert_eq!(
+        bad["errors"],
+        json!([{"message": "There is no column `evnt`.", "suggestion": "Did you mean `event`?", "start": 13, "end": 17}])
+    );
+    let expression = validate(json!({"query": "properties.a = 1", "expression": true})).await;
+    assert_eq!(expression["valid"], true);
+}

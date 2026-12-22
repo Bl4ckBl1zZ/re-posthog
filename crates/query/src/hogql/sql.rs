@@ -259,14 +259,19 @@ impl Sql {
 pub(crate) struct Writer<'a> {
     out: String,
     params: &'a Params,
+    /// Those that are in the text. Compiling can make some that are not needed.
+    used: Vec<usize>,
 }
 
 impl<'a> Writer<'a> {
-    pub(crate) fn write(query: &Query, params: &'a Params) -> String {
+    pub(crate) fn write(query: &Query, params: &'a Params) -> (String, Params) {
         let out = String::new();
-        let mut writer = Self { out, params };
+        let used = vec![];
+        let mut writer = Self { out, params, used };
         writer.query(query);
-        writer.out
+        let used = writer.used.iter().map(|&index| params.0[index].clone());
+        let used = Params(used.collect());
+        (writer.out, used)
     }
 
     fn put(&mut self, value: impl Display) {
@@ -301,7 +306,12 @@ impl<'a> Writer<'a> {
             }
             Sql::Param(index) => {
                 let kind = self.params.0[*index].kind;
-                self.put(format_args!("{{p{index}:{kind}}}"));
+                let known = self.used.iter().position(|other| other == index);
+                let number = known.unwrap_or_else(|| {
+                    self.used.push(*index);
+                    self.used.len() - 1
+                });
+                self.put(format_args!("{{p{number}:{kind}}}"));
             }
             Sql::Name(name) => self.put(name),
             Sql::Column(table, column) => self.put(format_args!("{table}.{column}")),

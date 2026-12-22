@@ -6,6 +6,9 @@ use std::collections::{HashMap, HashSet};
 use chrono::{DateTime, NaiveDate, NaiveDateTime, TimeZone as _, Utc};
 use uuid::Uuid;
 
+use crate::dates::Clock;
+use crate::filters::{Filters, Scope as FilterScope};
+
 use super::ast::{self, ArithmeticOp, CompareOp, Constant, Expr, ExprKind};
 use super::error::{Error, Result, Span};
 use super::functions::{self, Kind};
@@ -14,21 +17,27 @@ use super::sql::{self, *};
 use super::stack::with_room;
 use super::types::{Base, Type};
 
-/// Limits on the result, in rows.
-#[derive(Debug, Clone, Copy)]
-pub struct RowLimit {
-    /// For queries without `LIMIT`.
-    pub default: u64,
+/// How to compile a query.
+#[derive(Debug, Clone)]
+pub struct Options {
+    /// Rows of queries without `LIMIT`.
+    pub default_limit: u64,
     /// Larger limits are lowered to this.
-    pub max: u64,
+    pub max_limit: u64,
+    /// What `{filters}` stands for. Without it, the placeholder is an error.
+    pub filters: Option<Filters>,
+    /// What relative dates in the filters count from.
+    pub now: DateTime<Utc>,
 }
 
-impl Default for RowLimit {
+impl Default for Options {
     fn default() -> Self {
         // As in PostHog.
         Self {
-            default: 100,
-            max: 50_000,
+            default_limit: 100,
+            max_limit: 50_000,
+            filters: None,
+            now: Utc::now(),
         }
     }
 }
@@ -54,7 +63,7 @@ const MAX_NODES: usize = 100_000;
 /// Trees that are built in code can be a little deeper than those of the parser.
 const MAX_DEPTH: usize = 200;
 
-pub fn compile(query: &ast::Query, env: &Environment, limit: RowLimit) -> Result<Compiled> {
+pub fn compile(query: &ast::Query, env: &Environment, options: &Options) -> Result<Compiled> {
     let mut compiler = Compiler {
         shared: Shared {
             env,
@@ -68,12 +77,14 @@ pub fn compile(query: &ast::Query, env: &Environment, limit: RowLimit) -> Result
         depth: 0,
         nodes: 0,
         aggregates: Aggregates::Allowed,
+        options,
     };
-    let (compiled, columns) = compiler.root(query, limit)?;
+    let (compiled, columns) = compiler.root(query)?;
     let (statement, limit) = compiled;
     let Shared { params, labels, .. } = compiler.shared;
+    let (sql, params) = Writer::write(&statement, &params);
     Ok(Compiled {
-        sql: Writer::write(&statement, &params),
+        sql,
         params,
         columns,
         limit,
@@ -153,6 +164,7 @@ struct Compiler<'a> {
     depth: usize,
     nodes: usize,
     aggregates: Aggregates,
+    options: &'a Options,
 }
 
 type Limited = (sql::Query, Option<u64>);
@@ -160,13 +172,15 @@ type Limited = (sql::Query, Option<u64>);
 impl Compiler<'_> {
     // Queries
 
-    fn root(&mut self, query: &ast::Query, limit: RowLimit) -> Result<(Limited, Vec<String>)> {
+    fn root(&mut self, query: &ast::Query) -> Result<(Limited, Vec<String>)> {
         let (mut statement, outputs) = self.query(query, true)?;
         let own = match &query.limit {
             Some(limit) => Some(self.row_count(limit)?),
             None => None,
         };
-        let rows = own.unwrap_or(limit.default).min(limit.max);
+        let rows = own
+            .unwrap_or(self.options.default_limit)
+            .min(self.options.max_limit);
         let cut = (own != Some(rows)).then_some(rows);
         let asked = Sql::Int(i64::try_from(rows + u64::from(cut.is_some())).unwrap_or(i64::MAX));
         if matches!(statement.body, Body::Set(..)) {
@@ -1028,6 +1042,11 @@ impl Compiler<'_> {
                 span,
             )),
             ExprKind::Placeholder(path) => {
+                if let ([name], Some(filters)) = (path.as_slice(), &self.options.filters) {
+                    if name == "filters" {
+                        return self.filters(filters, span);
+                    }
+                }
                 let path = path.join(".");
                 Err(Error::new(
                     format!("Nothing is given for `{{{path}}}`."),
@@ -1035,6 +1054,59 @@ impl Compiler<'_> {
                 ))
             }
         }
+    }
+
+    /// `{filters}`: the date range and property filters for the table of this query.
+    fn filters(&mut self, filters: &Filters, span: Span) -> Result<Typed> {
+        let bindings = &self.scope().bindings;
+        let tables = bindings.iter().filter_map(|binding| match binding {
+            Binding::Table(Some(alias), table) => {
+                let (scope, time) = match table.view {
+                    View::Events => (FilterScope::Event, "timestamp"),
+                    View::Persons => (FilterScope::Person, "created_at"),
+                    View::Groups(_) => (FilterScope::Group, "created_at"),
+                    View::Sessions => (FilterScope::Session, "$start_timestamp"),
+                    View::Replays => (FilterScope::Session, "start_time"),
+                    View::CohortPeople => return None,
+                };
+                Some((alias.clone(), table.view, scope, time))
+            }
+            _ => None,
+        });
+        // Events first, since most filters are about them.
+        let table = tables.min_by_key(|(_, view, ..)| *view != View::Events);
+        let Some((alias, view, scope, time)) = table else {
+            return Err(Error::new("`{filters}` needs a table to filter.", span)
+                .suggest("Use it in the query that has `FROM events`."));
+        };
+        let env = self.shared.env;
+        let clock = Clock {
+            now: self.options.now,
+            timezone: env.timezone,
+            week_starts_monday: env.week_starts_monday,
+        };
+        let mut condition = filters
+            .condition(scope, time, &clock)
+            .map_err(|mut error| {
+                error.span = span;
+                error
+            })?;
+        // With the name of the table, columns of other tables and aliases are not
+        // in the way.
+        let table = TableUse::new(view, Name::Fixed("f"));
+        condition.visit_mut(&mut |expr| {
+            expr.span = span;
+            if let ExprKind::Field(chain) = &mut expr.kind {
+                if chain
+                    .first()
+                    .is_some_and(|name| *name != alias && table.has(name, env))
+                {
+                    chain.insert(0, alias.clone());
+                }
+            }
+            Ok(())
+        })?;
+        self.raw(&condition)
     }
 
     fn subquery(&mut self, query: &ast::Query) -> Result<(Sql, Vec<Output>)> {
@@ -1775,6 +1847,7 @@ impl Compiler<'_> {
                 let value = self.raw(value)?;
                 return Ok(Typed::new(func(name, [value.sql]), Type::new(Base::Bool)));
             }
+            ("dateAdd" | "dateSub", _) => return self.date_add(name == "dateAdd", args, span),
             ("toDate" | "toDateTime" | "toDateTime64" | "toUUID", [value, rest @ ..]) => {
                 if let Some(constant) = self.known_value(name, value, rest)? {
                     return Ok(constant);
@@ -2005,6 +2078,34 @@ impl Compiler<'_> {
                 span,
             )),
         }
+    }
+
+    /// `dateAdd(time, INTERVAL 1 DAY)` or `dateAdd('day', 1, time)`.
+    fn date_add(&mut self, add: bool, args: &[Expr], span: Span) -> Result<Typed> {
+        let (time, by) = match args {
+            [unit, count, time] => {
+                let unit = match text(unit) {
+                    Some(Constant::String(unit)) => ast::IntervalUnit::parse(&unit),
+                    _ => None,
+                };
+                let unit = unit.ok_or_else(|| {
+                    Error::new("The first argument must be a unit of time.", span)
+                        .suggest("Such as `dateAdd('day', 1, timestamp)`.")
+                })?;
+                let value = Box::new(count.clone());
+                let kind = ExprKind::Interval { value, unit };
+                (time.clone(), Expr { kind, span })
+            }
+            [time, by] => (time.clone(), by.clone()),
+            _ => return Err(Error::new("A time and an interval are needed.", span)),
+        };
+        let op = match add {
+            true => ArithmeticOp::Add,
+            false => ArithmeticOp::Sub,
+        };
+        let (left, right) = (Box::new(time), Box::new(by));
+        let kind = ExprKind::Arithmetic { op, left, right };
+        self.raw(&Expr { kind, span })
     }
 
     /// `toDateTime('2024-01-01')` is worked out here, so that ClickHouse sees a

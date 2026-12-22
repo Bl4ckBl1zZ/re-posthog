@@ -835,7 +835,7 @@ pub(crate) fn cohort_members(env: &Environment, cohort: &Cohort) -> Query {
 }
 
 /// `group_0` or the name of a group type, such as `company`.
-fn group_index(name: &str, env: &Environment) -> Option<u8> {
+pub(crate) fn group_index(name: &str, env: &Environment) -> Option<u8> {
     let number = name.strip_prefix("group_").and_then(|n| n.parse().ok());
     let number = number.filter(|index| *index < 5);
     let named = || env.group_types.iter().find(|(other, _)| other == name);

@@ -1,0 +1,285 @@
+//! Dates as filters write them: `2024-01-31`, `-7d`, `mStart`.
+
+use chrono::{
+    DateTime, Datelike, Days, Duration, Months, NaiveDate, NaiveDateTime, NaiveTime, Utc,
+};
+use chrono_tz::Tz;
+
+use crate::hogql::{local_time, parse_time};
+
+/// The moment and the calendar that relative dates count from.
+#[derive(Debug, Clone, Copy)]
+pub struct Clock {
+    pub now: DateTime<Utc>,
+    pub timezone: Tz,
+    pub week_starts_monday: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Precision {
+    /// A time that was written out.
+    Exact,
+    /// Hours, minutes or seconds ago.
+    Rolling,
+    /// A day: `2024-01-31`, `-7d`, `mStart`.
+    Day,
+}
+
+/// Limits of a date range. `None` is no limit.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct DateRange {
+    pub from: Option<DateTime<Utc>>,
+    pub to: Option<DateTime<Utc>>,
+    /// `to` is the last moment of a day, and belongs to the range.
+    pub to_inclusive: bool,
+}
+
+impl Clock {
+    fn local(&self, time: DateTime<Utc>) -> NaiveDateTime {
+        time.with_timezone(&self.timezone).naive_local()
+    }
+
+    /// Reads one date. As in PostHog, relative dates keep the current time of day.
+    pub fn parse(&self, text: &str) -> Option<(DateTime<Utc>, Precision)> {
+        let text = text.trim();
+        if let Some(date) = day(text) {
+            let start = local_time(date.and_time(NaiveTime::MIN), self.timezone)?;
+            return Some((start, Precision::Day));
+        }
+        if let Some(time) = parse_time(text, self.timezone) {
+            return Some((time, Precision::Exact));
+        }
+        let rest = text.strip_prefix('-').unwrap_or(text);
+        let digits = rest.bytes().take_while(u8::is_ascii_digit).count();
+        let (number, rest) = rest.split_at(digits);
+        let number: u32 = match number {
+            "" => 0,
+            number => number.parse().ok()?,
+        };
+        let mut letters = rest.chars();
+        let unit = match letters.next()? {
+            // Months are `m`, minutes are `M`.
+            'M' => 'M',
+            other => other.to_ascii_lowercase(),
+        };
+        let position = letters.as_str();
+        if !["", "Start", "End"].contains(&position) || (digits == 0 && position.is_empty()) {
+            return None;
+        }
+        let ago = |unit: fn(i64) -> Option<Duration>| {
+            self.now.checked_sub_signed(unit(i64::from(number))?)
+        };
+        let exact = match unit {
+            'h' => ago(Duration::try_hours)?,
+            'M' => ago(Duration::try_minutes)?,
+            's' => ago(Duration::try_seconds)?,
+            _ => {
+                let now = self.local(self.now);
+                let date = self.days_ago(now.date(), unit, number, position)?;
+                let time = local_time(date.and_time(now.time()), self.timezone)?;
+                return Some((time, Precision::Day));
+            }
+        };
+        Some((exact, Precision::Rolling))
+    }
+
+    fn days_ago(&self, today: NaiveDate, unit: char, number: u32, at: &str) -> Option<NaiveDate> {
+        let months = |count: u32| today.checked_sub_months(Months::new(count));
+        let last =
+            |first: NaiveDate, months| first.checked_add_months(Months::new(months))?.pred_opt();
+        match unit {
+            'd' => today.checked_sub_days(Days::new(number.into())),
+            'w' => {
+                let day = today.checked_sub_days(Days::new(u64::from(number) * 7))?;
+                let index = match self.week_starts_monday {
+                    true => today.weekday().num_days_from_monday(),
+                    false => today.weekday().num_days_from_sunday(),
+                };
+                match at {
+                    "Start" => day.checked_sub_days(Days::new(index.into())),
+                    "End" => day.checked_add_days(Days::new((6 - index).into())),
+                    _ => Some(day),
+                }
+            }
+            'm' | 'q' | 'y' => {
+                let (count, first): (u32, fn(NaiveDate) -> Option<NaiveDate>) = match unit {
+                    'm' => (1, |date| date.with_day(1)),
+                    'q' => (3, |date| {
+                        date.with_day(1)?.with_month0(date.month0() / 3 * 3)
+                    }),
+                    _ => (12, |date| date.with_day(1)?.with_month(1)),
+                };
+                let day = months(number.checked_mul(count)?)?;
+                match at {
+                    "Start" => first(day),
+                    "End" => last(first(day)?, count),
+                    _ => Some(day),
+                }
+            }
+            _ => None,
+        }
+    }
+
+    pub fn start_of_day(&self, time: DateTime<Utc>) -> Option<DateTime<Utc>> {
+        local_time(
+            self.local(time).date().and_time(NaiveTime::MIN),
+            self.timezone,
+        )
+    }
+
+    pub fn end_of_day(&self, time: DateTime<Utc>) -> Option<DateTime<Utc>> {
+        let next = self.local(time).date().succ_opt()?;
+        let next = local_time(next.and_time(NaiveTime::MIN), self.timezone)?;
+        next.checked_sub_signed(Duration::microseconds(1))
+    }
+
+    /// The range of `date_from` and `date_to`. Days are whole days. Without an end,
+    /// it is today, so that events from the future stay out; unless there is no
+    /// start either, or it is hours ago. The error is the text that is not a date.
+    pub fn range(
+        &self,
+        from: Option<&str>,
+        to: Option<&str>,
+        explicit: bool,
+    ) -> Result<DateRange, String> {
+        let parse = |text: &str| self.parse(text).ok_or_else(|| text.to_owned());
+        let from = match from.filter(|text| *text != "all") {
+            None => None,
+            Some(text) => Some(match parse(text)? {
+                (time, Precision::Day) => (self.start_of_day(time), Precision::Day),
+                (time, exact) => (Some(time), exact),
+            }),
+        };
+        let to = match to {
+            Some(text) => Some(parse(text)?),
+            None => match from {
+                Some((_, Precision::Rolling)) => None,
+                Some(_) => Some((self.now, Precision::Day)),
+                None => None,
+            },
+        };
+        let mut range = DateRange {
+            from: from.and_then(|(time, _)| time),
+            ..DateRange::default()
+        };
+        match to {
+            None => {}
+            Some((time, Precision::Day)) if !explicit => {
+                range.to = self.end_of_day(time);
+                range.to_inclusive = true;
+            }
+            Some((time, _)) => range.to = Some(time),
+        }
+        Ok(range)
+    }
+}
+
+/// `2024-01-31`, also without the zeros.
+fn day(text: &str) -> Option<NaiveDate> {
+    let short = text.len() <= 10 && text.bytes().all(|c| c.is_ascii_digit() || c == b'-');
+    let long = text.get(4..5) == Some("-");
+    (short && long).then(|| NaiveDate::parse_from_str(text, "%Y-%m-%d").ok())?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn clock(timezone: Tz) -> Clock {
+        Clock {
+            // A Wednesday.
+            now: DateTime::UNIX_EPOCH + Duration::seconds(1_715_772_600),
+            timezone,
+            week_starts_monday: true,
+        }
+    }
+
+    #[test]
+    fn dates() {
+        let clock = clock(Tz::UTC);
+        assert_eq!(clock.now.to_string(), "2024-05-15 11:30:00 UTC");
+        for (text, expected) in [
+            ("2024-01-31", "2024-01-31 00:00:00"),
+            ("2024-1-3", "2024-01-03 00:00:00"),
+            ("2024-01-31T10:00", "2024-01-31 10:00:00"),
+            ("2024-01-31T10:00:00+02:00", "2024-01-31 08:00:00"),
+            ("-7d", "2024-05-08 11:30:00"),
+            ("-0d", "2024-05-15 11:30:00"),
+            ("-3m", "2024-02-15 11:30:00"),
+            ("-1q", "2024-02-15 11:30:00"),
+            ("-1y", "2023-05-15 11:30:00"),
+            ("-2h", "2024-05-15 09:30:00"),
+            ("-10M", "2024-05-15 11:20:00"),
+            ("dStart", "2024-05-15 11:30:00"),
+            ("wStart", "2024-05-13 11:30:00"),
+            ("-1wEnd", "2024-05-12 11:30:00"),
+            ("mStart", "2024-05-01 11:30:00"),
+            ("-1mStart", "2024-04-01 11:30:00"),
+            ("-1mEnd", "2024-04-30 11:30:00"),
+            ("qStart", "2024-04-01 11:30:00"),
+            ("yStart", "2024-01-01 11:30:00"),
+            ("-1yEnd", "2023-12-31 11:30:00"),
+        ] {
+            let found = clock.parse(text).map(|(time, _)| time.to_string());
+            assert_eq!(found, Some(format!("{expected} UTC")), "{text}");
+        }
+        for text in [
+            "",
+            "d",
+            "yesterday",
+            "-7x",
+            "7days",
+            "2024-13-01",
+            "-99999999999d",
+            "-4294967295y",
+        ] {
+            assert_eq!(clock.parse(text), None, "{text}");
+        }
+    }
+
+    #[test]
+    fn ranges() {
+        let berlin = clock(Tz::Europe__Berlin);
+        let range = |from, to, explicit| {
+            let range = berlin
+                .range(from, to, explicit)
+                .map_err(|text| panic!("{text}"));
+            let DateRange {
+                from,
+                to,
+                to_inclusive,
+            } = range.unwrap_or_default();
+            let text =
+                |time: Option<DateTime<Utc>>| time.map(|t| t.format("%m-%d %H:%M:%S").to_string());
+            (text(from), text(to), to_inclusive)
+        };
+        let some = |text: &str| Some(text.to_owned());
+        let today = some("05-15 21:59:59");
+        assert_eq!(
+            range(Some("-7d"), None, false),
+            (some("05-07 22:00:00"), today.clone(), true)
+        );
+        assert_eq!(
+            range(Some("mStart"), Some("-1d"), false),
+            (some("04-30 22:00:00"), some("05-14 21:59:59"), true)
+        );
+        assert_eq!(range(Some("all"), None, false), (None, None, false));
+        assert_eq!(
+            range(Some("-3h"), None, false),
+            (some("05-15 08:30:00"), None, false)
+        );
+        assert_eq!(
+            range(None, Some("2024-05-01"), true),
+            (None, some("04-30 22:00:00"), false)
+        );
+        assert_eq!(
+            range(None, Some("2024-05-01T08:00:00"), false),
+            (None, some("05-01 06:00:00"), false)
+        );
+        assert_eq!(
+            range(Some("2024-05-01T08:00:00"), None, false),
+            (some("05-01 06:00:00"), today, true)
+        );
+        assert_eq!(berlin.range(Some("soon"), None, false), Err("soon".into()));
+    }
+}

@@ -421,8 +421,14 @@ impl Parser {
         after.is_some_and(|at| word(at, "SELECT") || word(at, "WITH"))
     }
 
-    /// `SELECT ...` or `( query )`.
+    /// `SELECT ...` or `( query )`. After `UNION`, it can have a `WITH` of its own.
     fn set_operand(&mut self) -> Result<Query> {
+        if self.word("WITH") {
+            let with = self.ctes()?;
+            let mut query = self.nested(Self::set_operand)?;
+            query.with.splice(0..0, with);
+            return Ok(query);
+        }
         if self.symbol("(") {
             let query = self.query()?;
             self.expect(")")?;

@@ -44,14 +44,6 @@ impl Type {
         Self { base, nullable }
     }
 
-    pub(crate) fn is_number(self) -> bool {
-        matches!(self.base, Base::Int | Base::Float)
-    }
-
-    pub(crate) fn is_time(self) -> bool {
-        matches!(self.base, Base::UtcTime | Base::Time)
-    }
-
     /// For people.
     pub(crate) fn name(self) -> &'static str {
         match self.base {

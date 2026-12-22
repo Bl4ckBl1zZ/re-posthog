@@ -80,7 +80,7 @@ const SCALAR: &[(Returns, &str)] = &[
         bitAnd:2 bitOr:2 bitXor:2 bitNot:1 bitShiftLeft:2 bitShiftRight:2 bitCount:1 bitTest:2
         JSONLength:1- JSONExtractInt:1- JSONExtractUInt:1- JSONArrayLength:1 sign:1 gcd:2 lcm:2
         IPv4StringToNum:1 roundAge:1 roundDuration:1 roundToExp2:1 rand:0 rand64:0 rowNumberInAllBlocks:0
-        geoToH3:3 h3GetResolution:1 factorial:1 widthBucket:4 UUIDToNum:1 mapSize:1
+        geoToH3:3 h3GetResolution:1 factorial:1 widthBucket:4 UUIDToNum:1
     "),
     (is(Base::Float), "
         exp:1 log:1 ln:1 exp2:1 log2:1 exp10:1 log10:1 log1p:1 sqrt:1 cbrt:1 erf:1 erfc:1 lgamma:1
@@ -114,13 +114,13 @@ const SCALAR: &[(Returns, &str)] = &[
         JSONExtractKeys:1- JSONExtractArrayRaw:1- JSONExtractKeysAndValuesRaw:1- mapKeys:1 mapValues:1
         bitmapToArray:1 h3kRing:2 emptyArrayString:0 emptyArrayInt64:0 emptyArrayFloat64:0
     "),
-    (is(Base::Tuple), "tuple:0- untuple:1 geohashDecode:1 h3ToGeo:1"),
+    (is(Base::Tuple), "tuple:0- geohashDecode:1 h3ToGeo:1"),
     (First, "
         abs:1 negate:1 round:1-2 floor:1-2 ceil:1-2 trunc:1-2 roundBankers:1-2 roundDown:2 plus:2 minus:2
         multiply:2 modulo:2 moduloOrZero:2 positiveModulo:2 reverse:1 materialize:1 identity:1
         greatest:1- least:1- addYears:2 addQuarters:2 addMonths:2 addWeeks:2 addDays:2 addHours:2 addMinutes:2
         addSeconds:2 subtractYears:2 subtractQuarters:2 subtractMonths:2 subtractWeeks:2 subtractDays:2
-        subtractHours:2 subtractMinutes:2 subtractSeconds:2 dateAdd:2-3 dateSub:2-3 toLastDayOfMonth:1
+        subtractHours:2 subtractMinutes:2 subtractSeconds:2 toLastDayOfMonth:1
         indexHint:1
     "),
     (is(Base::Date), "
@@ -175,7 +175,8 @@ const SPECIAL: &[(Returns, &str)] = &[
     (
         Unknown,
         "if:3 multiIf:3- ifNull:2 nullIf:2 coalesce:1- assumeNotNull:1 toNullable:1 JSONExtract:2-
-        arrayReduce:2- accurateCast:2 accurateCastOrNull:2 sortableSemver:1 array:0-",
+        arrayReduce:2- accurateCast:2 accurateCastOrNull:2 sortableSemver:1 array:0-
+        dateAdd:2-3 dateSub:2-3",
     ),
 ];
 
@@ -186,7 +187,7 @@ const AGGREGATE: &[(Returns, &str)] = &[
     (Never(Base::Array), "groupArray:1 groupArrayLast:1 groupUniqArray:1 groupArraySample:1 topK:1
         topKWeighted:2 groupArraySorted:1 retention:1- quantiles:1 quantilesExact:1 quantilesTDigest:1
         quantilesTiming:1 histogram:1 groupArrayInsertAt:2 groupArrayMovingAvg:1 groupArrayMovingSum:1
-        groupConcat:1 sequenceMatchEvents:2- groupArrayIntersect:1 sumForEach:1 minForEach:1 maxForEach:1"),
+        groupConcat:1 sequenceMatchEvents:2- groupArrayIntersect:1"),
     (is(Base::Float), "avg:1 avgWeighted:2 median:1 medianExact:1 medianTDigest:1 quantile:1 quantileExact:1
         quantileExactLow:1 quantileExactHigh:1 quantileExactInclusive:1 quantileExactExclusive:1
         quantileTDigest:1 quantileTiming:1 quantileExactWeighted:2 quantileTDigestWeighted:2
@@ -194,7 +195,7 @@ const AGGREGATE: &[(Returns, &str)] = &[
         kurtPop:1 kurtSamp:1 entropy:1- simpleLinearRegression:2 rankCorr:2 exponentialMovingAverage:2"),
     (First, "min:1 max:1 sum:1 sumWithOverflow:1 any:1 anyLast:1 anyHeavy:1 argMin:2 argMax:2 deltaSum:1
         first_value:1 last_value:1 singleValueOrNull:1"),
-    (Unknown, "deltaSumTimestamp:2 sumMap:1-2 minMap:1-2 maxMap:1-2 avgMap:1 uniqMap:1 groupBitAnd:1 groupBitOr:1
+    (Unknown, "deltaSumTimestamp:2 sumMappedArrays:2 minMappedArrays:2 maxMappedArrays:2 groupBitAnd:1 groupBitOr:1
         groupBitXor:1 boundingRatio:2 maxIntersections:2 maxIntersectionsPosition:2 mannWhitneyUTest:2
         studentTTest:2 welchTTest:2"),
 ];
@@ -352,6 +353,17 @@ pub(crate) fn names() -> impl Iterator<Item = &'static str> {
     FUNCTIONS.keys().copied()
 }
 
+/// `sum`, `countIf`, but not `lower`.
+pub(crate) fn is_aggregate(name: &str) -> bool {
+    find(name).is_some_and(|(function, _)| function.kind == Kind::Aggregate)
+}
+
+/// Functions that ClickHouse must have, since they are called by their name.
+pub fn native_functions() -> impl Iterator<Item = &'static str> {
+    let native = FUNCTIONS.values().filter(|f| f.kind != Kind::Special);
+    native.map(|function| function.name)
+}
+
 pub(crate) fn get(name: &str) -> Option<Function> {
     FUNCTIONS.get(name).copied()
 }
@@ -407,7 +419,7 @@ pub(crate) fn is_allowed_type(text: &str) -> bool {
             _ => return false,
         }
     }
-    depth == -1 && names < 100 && text.len() < 1000
+    !text.trim().is_empty() && depth == -1 && names < 100 && text.len() < 1000
 }
 
 #[cfg(test)]

@@ -1,0 +1,36 @@
+SELECT 1
+
+SELECT count() FROM events
+
+SELECT event, count() AS total FROM events WHERE timestamp >= '2024-01-01' GROUP BY event ORDER BY total DESC LIMIT 10
+
+-- Berlin
+SELECT toStartOfDay(timestamp) AS day, uniq(person_id) FROM events WHERE timestamp >= '2024-01-01' GROUP BY day
+
+-- Berlin
+SELECT person.properties.email, toStartOfWeek(timestamp) FROM events
+
+SELECT person.properties.email, company.properties.size FROM events WHERE properties.price > 5 AND properties.plan != 'free'
+
+SELECT id FROM persons WHERE properties.age > 30 AND id IN COHORT 'fans'
+
+SELECT person_id FROM cohort_people WHERE cohort_id = 3
+
+SELECT session_id, $session_duration FROM sessions WHERE $start_timestamp > '2024-01-01'
+
+SELECT session.$entry_pathname, count() FROM events WHERE timestamp > '2024-01-01' AND timestamp <= '2024-01-08' GROUP BY 1
+
+SELECT session_id, click_count FROM session_replay_events ORDER BY start_time DESC
+
+WITH buyers AS (SELECT person_id FROM events WHERE event = 'purchase')
+SELECT e.event, count() FROM events AS e LEFT JOIN persons p ON e.person_id = p.id WHERE e.person_id IN buyers GROUP BY 1
+
+SELECT properties.a = 1, properties.a > 1, properties.a = properties.b, properties.a = NULL, properties.a IN ('x', 'y') FROM events
+
+SELECT event FROM events UNION ALL SELECT properties.plan FROM persons LIMIT 5
+
+SELECT count() FROM events WHERE evnt = 1
+
+SELECT sum(count()) FROM events
+
+SELECT toDate('2024-13-01x') = timestamp, timestamp > 'tomorrow' FROM events
