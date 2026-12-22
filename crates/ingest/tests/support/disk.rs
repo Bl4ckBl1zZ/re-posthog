@@ -17,7 +17,7 @@ use app_core::persons::{
     GroupChange, ImportReport, ImportedPerson, Merge, MergeKind, Person, PersonChange,
     PersonResult, PersonStore, Properties,
 };
-use app_core::testing::MemoryPersons;
+use app_core::testing::{MemoryLog, MemoryPersons};
 use async_trait::async_trait;
 use bytes::Bytes;
 use serde_json::{Value, json};
@@ -183,6 +183,76 @@ impl DurableLog for OpenLog {
                 prepared: None,
             },
         )
+    }
+}
+
+/// The log of the fakes, whose ids start again in each process. Tests run in many
+/// processes with one ClickHouse, which would take their batches for repeats.
+#[derive(Clone)]
+pub struct NamedLog {
+    pub log: MemoryLog,
+    id: std::sync::Arc<str>,
+}
+
+impl Default for NamedLog {
+    fn default() -> Self {
+        Self {
+            log: MemoryLog::default(),
+            id: uuid::Uuid::new_v4().to_string().into(),
+        }
+    }
+}
+
+#[async_trait]
+impl DurableLog for NamedLog {
+    fn log_id(&self) -> &str {
+        &self.id
+    }
+
+    async fn append(&self, s: Stream, records: Vec<Bytes>) -> Result<Offset, LogError> {
+        self.log.append(s, records).await
+    }
+
+    async fn read(
+        &self,
+        s: Stream,
+        from: Offset,
+        until: Option<Offset>,
+        max_bytes: usize,
+    ) -> Result<Batch, LogError> {
+        self.log.read(s, from, until, max_bytes).await
+    }
+
+    async fn wait_for(&self, s: Stream, offset: Offset) -> Result<(), LogError> {
+        self.log.wait_for(s, offset).await
+    }
+
+    async fn bounds(&self, s: Stream) -> Result<Range<Offset>, LogError> {
+        self.log.bounds(s).await
+    }
+
+    async fn register(&self, s: Stream, c: Consumer, start: Start) -> Result<Position, LogError> {
+        self.log.register(s, c, start).await
+    }
+
+    async fn unregister(&self, s: Stream, c: Consumer) -> Result<(), LogError> {
+        self.log.unregister(s, c).await
+    }
+
+    async fn reset(&self, s: Stream, c: Consumer, start: Start) -> Result<Position, LogError> {
+        self.log.reset(s, c, start).await
+    }
+
+    async fn position(&self, s: Stream, c: Consumer) -> Result<Position, LogError> {
+        self.log.position(s, c).await
+    }
+
+    async fn prepare(&self, s: Stream, c: Consumer, end: Offset) -> Result<(), LogError> {
+        self.log.prepare(s, c, end).await
+    }
+
+    async fn commit(&self, s: Stream, c: Consumer, next: Offset) -> Result<(), LogError> {
+        self.log.commit(s, c, next).await
     }
 }
 

@@ -8,12 +8,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use app_core::log::{DurableLog, Stream};
-use app_core::testing::MemoryLog;
 use app_ingest::Options;
 use futures::StreamExt;
 use rand::seq::SliceRandom;
 use serde_json::{Value, json};
-use support::disk::{DiskLog, DiskPersons, OpenLog};
+use support::disk::{DiskLog, DiskPersons, NamedLog, OpenLog};
 use support::faults::{Fault, Faults};
 use support::{
     Stored, World, append, drain, drain_until_crash, event, fast, stored, warnings,
@@ -97,6 +96,8 @@ fn mixed(world: &World) -> Vec<app_core::event::CapturedEvent> {
     let mut unknown = event(team, "unknown", "user", 12, &json!({}));
     unknown.token = "phc_nobody".into();
     events.push(unknown);
+    // Merges only have to be refused if both persons exist.
+    events.insert(0, event(team, "first", "another", 13, &json!({})));
     events
 }
 
@@ -115,10 +116,11 @@ async fn check_mixed(world: &World, persons: &DiskPersons) {
         "after",
         "$groupidentify",
         "last",
+        "first",
     ];
     assert_eq!(names, expected, "each event once");
     assert_eq!(stored(&world.context, &world.other).await.len(), 1);
-    assert_eq!(persons.changes(), 11);
+    assert_eq!(persons.changes(), 12);
 
     let row = |name: &str, id: &str| {
         let found = rows
@@ -173,7 +175,7 @@ async fn check_mixed(world: &World, persons: &DiskPersons) {
             .fetch_all(&world.context.postgres)
             .await
             .unwrap();
-    assert_eq!(definitions.len(), 8, "{definitions:?}");
+    assert_eq!(definitions.len(), 9, "{definitions:?}");
 }
 
 async fn mixed_world() -> (World, Arc<DiskPersons>) {
@@ -318,7 +320,7 @@ async fn an_interrupted_batch_keeps_its_decisions() {
 async fn nothing_is_lost_or_doubled() {
     let round = async |round: u32| {
         let mut world = world(|_| {}).await;
-        let log = MemoryLog::default();
+        let log = NamedLog::default();
         world.context.log = Arc::new(log.clone());
         let persons = DiskPersons::open(&world.directory.path().join("persons")).await;
         world.context.persons = Arc::new(persons);
@@ -357,7 +359,7 @@ async fn nothing_is_lost_or_doubled() {
                     .iter()
                     .position(|e| e.uuid.as_u128() as u32 == 1299)
                     .unwrap();
-                log.lose(Stream::Events, first + at as u64);
+                log.log.lose(Stream::Events, first + at as u64);
                 lost.insert(1299);
             }
             let options = Options {
@@ -529,7 +531,10 @@ fn fixtures() -> Vec<Value> {
     paths.sort();
     let mut events = vec![];
     for path in paths {
-        let fixture: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
+        let text = std::fs::read_to_string(path).unwrap();
+        // One has half of a pair, which this parser refuses. See `strange_text`.
+        let text = text.replace("\"\\ud83d\"", "\"\\ufffd\"");
+        let fixture: Value = serde_json::from_str(&text).unwrap();
         for expected in fixture["expected_events"].as_array().into_iter().flatten() {
             let name = &expected["event"]["event"];
             if expected["event"]["data"].is_object() && name != "$snapshot_items" {
@@ -716,16 +721,24 @@ async fn late_repeats_collapse_in_the_table() {
     let mut events: Vec<_> = (0..2500)
         .map(|n| event(&world.team, "e", "d", n, &json!({"n": n})))
         .collect();
-    let mut again = events[0].clone();
-    again.received_at += chrono::Duration::hours(1);
-    events.push(again);
+    let mut again = events.swap_remove(0);
+    append(&*world.context.log, &[again.clone()]).await;
     append(&*world.context.log, &events).await;
-    drain(&world.context, fast()).await;
-    assert_eq!(stored(&world.context, &world.team).await.len(), 2501);
+    again.received_at += chrono::Duration::hours(1);
+    let received = again.received_at.timestamp_micros();
+    append(&*world.context.log, &[again]).await;
+    // ClickHouse already drops repeats inside one insert.
+    let options = Options {
+        batch_events: 2500,
+        ..fast()
+    };
+    drain(&world.context, options).await;
     let exact = world
         .context
         .clickhouse_read
-        .statement("SELECT count() FROM events FINAL WHERE team_id = {team:Int64}")
+        .statement("SELECT count(), max(version) FROM events FINAL WHERE team_id = {team:Int64}")
         .param("team", world.team.id);
-    assert_eq!(exact.execute().await.unwrap(), "2500\n");
+    let exact = exact.execute().await.unwrap();
+    // The second one was let through, and took the place of the first.
+    assert_eq!(exact, format!("2500\t{received}\n"));
 }

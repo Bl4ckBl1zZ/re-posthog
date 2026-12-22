@@ -54,6 +54,7 @@ pub async fn world(change: impl FnOnce(&mut Team)) -> World {
     let mut config = (*context.config).clone();
     config.data_dir = directory.path().to_owned();
     context.config = Arc::new(config);
+    context.log = Arc::new(disk::NamedLog::default());
     // Each test process opens many contexts.
     context.postgres = sqlx::postgres::PgPoolOptions::new()
         .max_connections(2)

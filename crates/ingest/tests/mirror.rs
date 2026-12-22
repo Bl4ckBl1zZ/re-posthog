@@ -11,9 +11,9 @@ use app_core::config::Mirror;
 use app_core::context::Context;
 use app_core::event::{CapturedReplay, LogRecord};
 use app_core::log::{Consumer, DurableLog, LogError, Start, Stream};
-use app_core::testing::MemoryLog;
 use app_ingest::{MirrorOptions, run_mirror};
 use serde_json::{Value, json};
+use support::disk::NamedLog;
 use support::{World, append, drain, event, fast, world};
 use uuid::Uuid;
 use wiremock::matchers::{method, path};
@@ -29,7 +29,7 @@ fn options() -> MirrorOptions {
     }
 }
 
-async fn mirrored(url: &str) -> (World, MemoryLog) {
+async fn mirrored(url: &str) -> (World, NamedLog) {
     let mut world = world(|_| {}).await;
     let mut config = (*world.context.config).clone();
     config.mirror = Some(Mirror {
@@ -37,7 +37,7 @@ async fn mirrored(url: &str) -> (World, MemoryLog) {
         marker: "m-1".into(),
     });
     world.context.config = Arc::new(config);
-    let log = MemoryLog::default();
+    let log = NamedLog::default();
     world.context.log = Arc::new(log.clone());
     (world, log)
 }
@@ -224,6 +224,7 @@ async fn an_old_instance_that_is_away_gets_everything_later() {
     accepts(&server).await;
     append(&log, &numbered(&world, 20..30)).await;
     forward(&world.context, Stream::Events).await;
+    drain(&world.context, fast()).await;
     let taken = taken(&server).await;
     assert_eq!(taken[taken.len() - 30..], (0..30).collect::<Vec<_>>());
     assert_eq!(
@@ -261,13 +262,12 @@ async fn it_waits_as_long_as_the_old_side_asks() {
         .mount(&server)
         .await;
     accepts(&server).await;
-    let (mut world, log) = mirrored(&server.uri()).await;
+    let (world, log) = mirrored(&server.uri()).await;
     append(&log, &numbered(&world, 0..1)).await;
     // The longest wait is 5 times the longest backoff, so 300 ms here.
     let started = Instant::now();
     forward(&world.context, Stream::Events).await;
     assert!(started.elapsed() >= Duration::from_millis(300));
-    world.context.log = Arc::new(MemoryLog::default());
 }
 
 #[tokio::test]
@@ -436,7 +436,7 @@ async fn a_crash_while_sending_recordings() {
 /// Otherwise capture would have to refuse new events.
 #[tokio::test]
 async fn the_mirror_gives_way_when_the_log_fills_up() {
-    let (mut world, log) = mirrored("http://127.0.0.1:9").await;
+    let (world, log) = mirrored("http://127.0.0.1:9").await;
     let mut config = (*world.context.config).clone();
     config.log_max_bytes = 10_000;
     world.context.config = Arc::new(config);

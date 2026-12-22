@@ -319,6 +319,11 @@ pub fn build<'a>(
         }
         set.remove("$raw_user_agent");
         set_once.remove("$initial_raw_user_agent");
+        for (key, object) in [("$set", &set), ("$set_once", &set_once)] {
+            if properties.contains(key) {
+                properties.set_raw(key, object.to_json());
+            }
+        }
         ip = None;
     }
     if event.event == "survey shown" && !set.contains("$survey_last_seen_date") {

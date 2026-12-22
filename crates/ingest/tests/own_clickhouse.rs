@@ -16,7 +16,6 @@ use app_core::log::{
     Batch, Consumer, DurableLog, Entry, LogError, Offset, Position, RECORD_OVERHEAD, Record, Start,
     Stream,
 };
-use app_core::testing::MemoryLog;
 use app_ingest::Options;
 use async_trait::async_trait;
 use bytes::Bytes;
@@ -442,8 +441,7 @@ async fn measure_fsync() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "a measurement"]
 async fn measure_idle() {
-    let mut world = world(|_| {}).await;
-    world.context.log = Arc::new(MemoryLog::default());
+    let world = world(|_| {}).await;
     let run = app_ingest::run(
         world.context.clone(),
         tokio_util::sync::CancellationToken::new(),

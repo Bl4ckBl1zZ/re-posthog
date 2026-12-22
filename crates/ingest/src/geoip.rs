@@ -8,7 +8,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 use app_core::geoip::GeoIp;
 use app_core::persons::Properties;
-use maxminddb::{MaxMindDbError, Reader, geoip2};
+use maxminddb::{MaxMindDbError, Reader};
+use serde::Deserialize;
 use serde_json::Value;
 
 type Version = (SystemTime, u64);
@@ -118,12 +119,46 @@ impl GeoIp for MaxMind {
     }
 }
 
+/// The parts of an entry that are used. The databases of other makers store numbers in
+/// other types than MaxMind, so all types are taken.
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Place {
+    city: Named,
+    continent: Named,
+    country: Named,
+    location: Location,
+    postal: Named,
+    subdivisions: Vec<Named>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Named {
+    code: Option<Value>,
+    iso_code: Option<Value>,
+    names: Names,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Names {
+    en: Option<Value>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+struct Location {
+    accuracy_radius: Option<Value>,
+    latitude: Option<Value>,
+    longitude: Option<Value>,
+    time_zone: Option<Value>,
+}
+
 fn find(reader: &Reader<Vec<u8>>, ip: IpAddr) -> Result<Properties, MaxMindDbError> {
     // An IPv4 address that came in over an IPv6 socket.
-    let found = reader
-        .lookup(ip.to_canonical())?
-        .decode::<geoip2::City<'_>>()?;
-    let Some(found) = found else {
+    let place = reader.lookup(ip.to_canonical())?.decode::<Place>()?;
+    let Some(place) = place else {
         return Ok(Properties::new());
     };
     let mut properties = Properties::new();
@@ -132,29 +167,19 @@ fn find(reader: &Reader<Vec<u8>>, ip: IpAddr) -> Result<Properties, MaxMindDbErr
             properties.insert(format!("$geoip_{name}"), value);
         }
     };
-    let text = |text: Option<&str>| text.map(Value::from);
-    add("city_name", text(found.city.names.english));
-    add("country_name", text(found.country.names.english));
-    add("country_code", text(found.country.iso_code));
-    add("continent_name", text(found.continent.names.english));
-    add("continent_code", text(found.continent.code));
-    add("postal_code", text(found.postal.code));
-    add("latitude", found.location.latitude.map(Value::from));
-    add("longitude", found.location.longitude.map(Value::from));
-    add(
-        "accuracy_radius",
-        found.location.accuracy_radius.map(Value::from),
-    );
-    add("time_zone", text(found.location.time_zone));
-    for (n, subdivision) in found.subdivisions.iter().enumerate() {
-        add(
-            &format!("subdivision_{}_code", n + 1),
-            text(subdivision.iso_code),
-        );
-        add(
-            &format!("subdivision_{}_name", n + 1),
-            text(subdivision.names.english),
-        );
+    add("city_name", place.city.names.en);
+    add("country_name", place.country.names.en);
+    add("country_code", place.country.iso_code);
+    add("continent_name", place.continent.names.en);
+    add("continent_code", place.continent.code);
+    add("postal_code", place.postal.code);
+    add("latitude", place.location.latitude);
+    add("longitude", place.location.longitude);
+    add("accuracy_radius", place.location.accuracy_radius);
+    add("time_zone", place.location.time_zone);
+    for (n, subdivision) in (1..).zip(place.subdivisions) {
+        add(&format!("subdivision_{n}_code"), subdivision.iso_code);
+        add(&format!("subdivision_{n}_name"), subdivision.names.en);
     }
     Ok(properties)
 }
@@ -187,10 +212,6 @@ mod tests {
                 control(3, 8);
                 out.extend(number.as_f64().unwrap().to_be_bytes());
             }
-            Value::Number(number) => {
-                control(6, 4);
-                out.extend((number.as_u64().unwrap() as u32).to_be_bytes());
-            }
             Value::Array(items) => {
                 control(11, items.len());
                 items.iter().for_each(|item| encode(item, out));
@@ -199,7 +220,23 @@ mod tests {
                 control(7, items.len());
                 for (key, value) in items {
                     encode(&json!(key), out);
-                    encode(value, out);
+                    // The reader is strict about the types of the metadata.
+                    let (kind, size) = match key.as_str() {
+                        "node_count" => (6, 4),
+                        "build_epoch" => (9, 8),
+                        _ => (5, 2),
+                    };
+                    match value.as_u64() {
+                        Some(number) => {
+                            if kind > 7 {
+                                out.extend([size as u8, kind - 7]);
+                            } else {
+                                out.push(kind << 5 | size as u8);
+                            }
+                            out.extend(&number.to_be_bytes()[8 - size..]);
+                        }
+                        None => encode(value, out),
+                    }
                 }
             }
             _ => panic!("not in the format"),
