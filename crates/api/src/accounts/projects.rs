@@ -25,7 +25,7 @@ const TOKEN_PREFIX: &str = "phc_";
 /// Of one JSON field, as text.
 const MAX_JSON: usize = 256 * 1024;
 /// Settings of PostHog that have a field of their own here.
-const OWN_FIELDS: [&str; 15] = [
+const OWN_FIELDS: [&str; 16] = [
     "id",
     "uuid",
     "name",
@@ -41,6 +41,7 @@ const OWN_FIELDS: [&str; 15] = [
     "test_account_filters",
     "path_cleaning_filters",
     "app_urls",
+    "ingested_event",
 ];
 
 #[derive(Clone, Serialize, ToSchema, sqlx::FromRow)]
@@ -626,6 +627,8 @@ pub struct Environment {
     #[schema(value_type = Vec<Object>)]
     path_cleaning_filters: Value,
     app_urls: Vec<String>,
+    /// It has received an event at some time. Cannot be changed here.
+    ingested_event: bool,
     /// All other settings, with PostHog's names and values.
     #[schema(value_type = Object)]
     settings: Value,
@@ -651,8 +654,8 @@ async fn environment(
                  THEN extract(epoch FROM drop_events_older_than)::bigint
              END AS drop_events_older_than_seconds,
              replay_enabled, replay_retention_days, test_account_filters,
-             path_cleaning_filters, array_remove(app_urls, NULL) AS app_urls, settings,
-             created_at
+             path_cleaning_filters, array_remove(app_urls, NULL) AS app_urls, ingested_event,
+             settings, created_at
          FROM teams WHERE id = $1 AND project_id = $2",
     );
     let environment = environment.bind(id).bind(reach.project_id);

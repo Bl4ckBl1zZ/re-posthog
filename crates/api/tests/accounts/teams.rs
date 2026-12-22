@@ -93,3 +93,34 @@ async fn requests_at_the_same_time_share_one_query() {
     }
     assert!(start.elapsed() < std::time::Duration::from_secs(2));
 }
+
+/// Only ingestion sets it.
+#[tokio::test]
+async fn whether_an_environment_has_events() {
+    let server = Server::new(false).await;
+    let organization = server.organization().await;
+    let owner = server.member(organization, 15).await;
+    let (_, teams) = server.project(organization, false, 2).await;
+    let path = |team: i64| format!("/api/environments/{team}/");
+    let patch = |body| server.call(&owner.cookie, "PATCH", &path(teams[0]), body);
+
+    let nested = json!({ "settings": { "ingested_event": true } });
+    let refused = patch(nested).await.expect(400);
+    assert_eq!(refused.body["attr"], "settings");
+    let ignored = json!({ "name": "x", "ingested_event": true });
+    let unchanged = patch(ignored).await.expect(200);
+    assert_eq!(unchanged.body["ingested_event"], false);
+
+    sqlx::query("UPDATE teams SET ingested_event = true WHERE id = $1")
+        .bind(teams[0])
+        .execute(&server.pool)
+        .await
+        .unwrap();
+    for (team, expected) in [(teams[0], true), (teams[1], false)] {
+        let reply = server.get(&owner.cookie, &path(team)).await.expect(200);
+        assert_eq!(reply.body["ingested_event"], expected);
+    }
+    // A change of something else keeps it.
+    let kept = patch(json!({ "name": "y" })).await.expect(200);
+    assert_eq!(kept.body["ingested_event"], true);
+}
