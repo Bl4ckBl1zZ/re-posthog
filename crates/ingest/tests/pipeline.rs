@@ -5,6 +5,7 @@ mod support;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::time::Duration;
 
 use app_core::log::{DurableLog, Stream};
@@ -204,40 +205,76 @@ async fn every_kind_of_event_arrives() {
     check_mixed(&world, &persons).await;
 }
 
-/// The pipeline dies at every point where it waits for something, starts again, dies at
-/// another point, and starts again.
-#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_crash_at_any_point_changes_nothing() {
-    let one = async |point: usize| {
-        let (world, persons) = mixed_world().await;
-        // Small batches, so that the crash also falls between and after others.
-        let options = Options {
-            batch_events: if point.is_multiple_of(2) { 100 } else { 5 },
-            ..fast()
-        };
-        let finished = drain_until_crash(&world.context, options.clone(), point).await;
-        if !finished {
-            let next = rand::random_range(1..60);
-            drain_until_crash(&world.context, options.clone(), next).await;
-            drain(&world.context, options).await;
-        }
-        check_mixed(&world, &persons).await;
-        finished
+/// The pipeline dies at a point where it waits for something, starts again, dies at
+/// another point, and starts again. True if it got to the end before the first point.
+async fn crash_at(point: usize, batch_events: usize) -> bool {
+    let (world, persons) = mixed_world().await;
+    let options = Options {
+        batch_events,
+        ..fast()
     };
-    let mut points = futures::stream::iter(1..).map(one).buffered(8);
-    let mut crashes = 0;
-    let mut finished_in_a_row = 0;
-    // Runs differ in length, so one that finishes is not the end yet.
-    while finished_in_a_row < 4 {
-        if points.next().await.unwrap() {
-            finished_in_a_row += 1;
-        } else {
-            finished_in_a_row = 0;
-            crashes += 1;
-        }
+    let finished = drain_until_crash(&world.context, options.clone(), point).await;
+    if !finished {
+        let next = rand::random_range(1..60);
+        drain_until_crash(&world.context, options.clone(), next).await;
+        drain(&world.context, options).await;
     }
-    println!("{crashes} points");
-    assert!(crashes > 25, "only {crashes} points");
+    check_mixed(&world, &persons).await;
+    finished
+}
+
+/// Tries every `step`th point of a run, on threads of their own.
+fn crash_at_points(step: usize) {
+    let runtime = || {
+        let mut builder = tokio::runtime::Builder::new_current_thread();
+        builder.enable_all().build().unwrap()
+    };
+    // One batch, and small ones, so that the crash also falls between and after others.
+    for batch_events in [100, 5] {
+        let points = runtime().block_on(async {
+            let (world, persons) = mixed_world().await;
+            let options = Options {
+                batch_events,
+                ..fast()
+            };
+            let points = support::points(&world.context, options).await;
+            check_mixed(&world, &persons).await;
+            points
+        });
+        // Runs differ a little in length.
+        let end = points + points / 10;
+        let next = AtomicUsize::new(rand::random_range(1..=step));
+        let crashes = AtomicUsize::new(0);
+        std::thread::scope(|scope| {
+            for _ in 0..6 {
+                scope.spawn(|| {
+                    loop {
+                        let point = next.fetch_add(step, Relaxed);
+                        if point > end {
+                            return;
+                        }
+                        if !runtime().block_on(crash_at(point, batch_events)) {
+                            crashes.fetch_add(1, Relaxed);
+                        }
+                    }
+                });
+            }
+        });
+        let crashes = crashes.into_inner();
+        println!("batches of {batch_events}: {points} points, {crashes} crashes");
+        assert!(crashes > points * 7 / 10 / step, "too few crashes");
+    }
+}
+
+#[test]
+fn a_crash_at_any_point_changes_nothing() {
+    crash_at_points(10);
+}
+
+#[test]
+#[ignore = "takes minutes"]
+fn a_crash_at_every_point_changes_nothing() {
+    crash_at_points(1);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

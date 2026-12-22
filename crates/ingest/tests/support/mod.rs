@@ -164,6 +164,16 @@ pub async fn drain_until_crash(context: &Context, options: Options, point: usize
     .is_some()
 }
 
+/// How often a run has to wait.
+pub async fn points(context: &Context, options: Options) -> usize {
+    let mut run = CrashAt {
+        future: Box::pin(drain(context, options)),
+        left: usize::MAX,
+    };
+    (&mut run).await;
+    usize::MAX - run.left
+}
+
 #[derive(Debug, Clone, PartialEq, Deserialize)]
 pub struct Stored {
     pub uuid: Uuid,
