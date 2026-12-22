@@ -84,6 +84,11 @@ check 'a batch with the same token is stored once'
 answer=$(query "${read[@]}" 'readonly=2&max_execution_time=5' "SELECT getSetting('max_execution_time'), sum(number) FROM numbers(3)") ||
   fail 'the read user cannot set limits'
 [[ $answer == $'5\t3' ]] || fail "limits per query: $answer"
+# All that the query engine sends with a query, at the values it uses.
+engine='readonly=2&max_threads=2&max_memory_usage=1073741824&max_execution_time=60&max_bytes_before_external_group_by=402653184'
+engine+='&max_bytes_before_external_sort=402653184&max_result_rows=100000&max_result_bytes=100000000&buffer_size=1048576&wait_end_of_query=1'
+answer=$(query "${read[@]}" "$engine" 'SELECT 1') || fail "the read user cannot use the settings of the query engine: $answer"
+[[ $answer == 1 ]] || fail "settings of the query engine: $answer"
 denied() { # sql
   local answer
   if answer=$(docker exec "$(service clickhouse)" clickhouse-client -u "${read[0]}" --password "${read[1]}" -d analytics -q "$1" 2>&1); then

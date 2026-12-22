@@ -22,7 +22,7 @@ log received since. Do it within the time the log keeps events.
 
 A backup has the disk log and `ingest/` (events that wait for a retry), Postgres,
 ClickHouse and the recordings in `DATA_DIR`.
-The app is paused for a moment, under half a second in tests, while the first
+The app is paused for a moment, up to a second in tests, while the first
 two are copied; requests wait. It does not have:
 
 - `.env`. Keep a copy elsewhere. **Without `SECRET_KEY`, second factors and
