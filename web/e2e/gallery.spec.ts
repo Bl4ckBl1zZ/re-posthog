@@ -7,7 +7,7 @@ test('all components', async ({ page, checkPage }) => {
   await expect(page.getByRole('row', { name: /^event 0 / })).toBeVisible()
   // The whole page in one picture.
   const width = page.viewportSize()?.width ?? 1440
-  await page.setViewportSize({ width, height: width > 1000 ? 3000 : 4600 })
+  await page.setViewportSize({ width, height: width > 1000 ? 3600 : 4600 })
   await checkPage('components')
 })
 

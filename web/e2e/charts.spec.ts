@@ -18,8 +18,10 @@ test('the app has every colour that charts use', async ({ page }) => {
 
 test('charts redraw in the colours of a new theme', async ({ page }) => {
   await page.goto('/gallery/')
-  const canvas = page.locator('canvas').first()
-  await canvas.scrollIntoViewIfNeeded()
+  // Charts draw once they are on screen.
+  const chart = page.getByRole('figure', { name: 'Orders' })
+  await chart.scrollIntoViewIfNeeded()
+  const canvas = chart.locator('canvas')
   /** How many pixels have exactly the first series colour of each theme. */
   const count = () =>
     canvas.evaluate((element: HTMLCanvasElement) => {

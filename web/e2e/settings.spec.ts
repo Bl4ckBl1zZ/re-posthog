@@ -19,7 +19,7 @@ test('project settings', async ({ page, checkPage }) => {
   await page.getByRole('button', { name: 'Rename project' }).click()
   await expect(page.getByText('Project name saved')).toBeVisible()
   await page.getByRole('combobox', { name: 'Time zone' }).click()
-  await expect(page.getByRole('combobox', { name: 'Search time zones' })).toBeFocused()
+  await expect(page.getByPlaceholder('Search time zones')).toBeFocused()
   await page.keyboard.type('new york')
   await page.getByRole('option', { name: 'America/New York' }).click()
   await page.getByLabel('Web addresses of your app').fill('shop.example.com')
