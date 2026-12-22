@@ -227,8 +227,16 @@ async fn killed_again_and_again() {
     for round in 0..25_u64 {
         let mut child = start_child(directory.path(), &s.team, "nothing");
         wait_for_line(&mut child, "started".into()).await;
+        // After some progress, so that a busy machine does not make this empty.
+        let path = directory.path().join("position");
+        let position = || std::fs::read_to_string(&path).unwrap_or_default();
+        let committed = || position().split(' ').next().map(str::to_owned);
+        let (before, begin) = (committed(), std::time::Instant::now());
+        while committed() == before && begin.elapsed() < Duration::from_secs(5) {
+            tokio::time::sleep(Duration::from_millis(1)).await;
+        }
         // Different in each round, and spread evenly.
-        tokio::time::sleep(Duration::from_micros(30_000 + round * 79_190 % 300_000)).await;
+        tokio::time::sleep(Duration::from_micros(round * 7919 % 60_000)).await;
         child.kill().unwrap();
         child.wait().unwrap();
         kills += 1;

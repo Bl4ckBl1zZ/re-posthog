@@ -1,7 +1,7 @@
 //! Measurements, one process each:
 //! `cargo nextest run --release -p app-replay --run-ignored only --no-capture sizes`
 
-use std::io::Write;
+use std::io::{Read, Write};
 use std::time::Instant;
 
 use app_core::blob::BlobStore;
@@ -170,9 +170,7 @@ async fn storing_hours() {
         let count = records.len();
         drop(uploads);
         s.context.log.append(Stream::Replay, records).await.unwrap();
-        // From here on, the highest memory use is that of storing.
-        std::fs::write("/proc/self/clear_refs", "5").unwrap();
-        let (before, begin) = (status("VmRSS"), Instant::now());
+        let begin = Instant::now();
         drain(
             &s.context,
             Settings {
@@ -188,12 +186,11 @@ async fn storing_hours() {
         let files: std::collections::HashSet<_> = rows.iter().map(|row| &row.location).collect();
         println!(
             "SDK compression {packed}: {hours} hours, {count} uploads, {} MB in the log, \
-            {} files, {:.2} MB stored per hour, {:.0} ms per hour, memory {before} MB and at most {} MB more",
+            {} files, {:.2} MB stored per hour, {:.0} ms per hour",
             raw / 1_000_000,
             files.len(),
             stored as f64 / 1e6 / hours as f64,
-            elapsed * 1000.0 / hours as f64,
-            status("VmHWM").saturating_sub(before)
+            elapsed * 1000.0 / hours as f64
         );
 
         std::fs::write("/proc/self/clear_refs", "5").unwrap();
@@ -234,6 +231,70 @@ async fn storing_hours() {
             );
         }
     }
+}
+
+/// Memory of a process that does nothing else. Another one makes the uploads, and they
+/// are read from disk one batch at a time.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "measurement"]
+async fn storing_memory() {
+    if let Ok(path) = std::env::var("REPLAY_TEST_MAKE") {
+        let team = testing::team(std::env::var("REPLAY_TEST_TEAM").unwrap().parse().unwrap());
+        let mut file = std::fs::File::create(path).unwrap();
+        for n in 0..24 {
+            for upload in hour(&team, &format!("s{n}"), n, now() - 3 * 3_600_000, false) {
+                let record = upload.encode().unwrap();
+                file.write_all(&(record.len() as u32).to_le_bytes())
+                    .unwrap();
+                file.write_all(&record).unwrap();
+            }
+        }
+        return;
+    }
+    let directory = tempfile::tempdir().unwrap();
+    let mut s = setup().await;
+    s.context.blobs = Arc::new(DiskBlobs::open(directory.path().join("blobs")).unwrap());
+    let path = directory.path().join("uploads");
+    let made = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "tests::sizes::storing_memory", "--ignored"])
+        .env("REPLAY_TEST_MAKE", &path)
+        .env("REPLAY_TEST_TEAM", s.team.id.to_string())
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let mut file = std::io::BufReader::new(std::fs::File::open(path).unwrap());
+    let before = status("VmRSS");
+    let (mut count, mut done) = (0, false);
+    while !done {
+        let (mut records, mut size) = (vec![], 0);
+        while size < 17 << 20 {
+            let mut length = [0; 4];
+            if file.read_exact(&mut length).is_err() {
+                done = true;
+                break;
+            }
+            let mut record = vec![0; u32::from_le_bytes(length) as usize];
+            file.read_exact(&mut record).unwrap();
+            size += record.len();
+            records.push(Bytes::from(record));
+        }
+        count += records.len();
+        s.context.log.append(Stream::Replay, records).await.unwrap();
+        drain(
+            &s.context,
+            Settings {
+                wait: Duration::ZERO,
+                ..Settings::default()
+            },
+        )
+        .await;
+    }
+    assert_eq!(s.rows().await.len(), count);
+    println!(
+        "{count} uploads in full batches of 16 MB: the process had {before} MB, and at most {} MB, \
+        with 17 MB of the log in memory",
+        status("VmHWM")
+    );
 }
 
 /// The largest record that the log takes.

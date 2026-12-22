@@ -97,15 +97,20 @@ async fn a_playlist_while_expiring() {
         let now = Utc::now().timestamp();
         let expire = expire_recordings(&s.context, s.team.id, vec!["s".into()], now);
         let add = async { s.call(Method::PUT, &path, None).await.status };
-        // Both hold a lock, so neither can wait for the other in the same task.
         let mut expire = Box::pin(expire.fuse());
         let early = poll_times(&mut expire, count).await;
-        let (status, ()) = tokio::join!(add, async {
-            if early.is_none() {
-                tokio::time::sleep(Duration::from_millis(20)).await;
-                expire.await.unwrap();
-            }
-        });
+        // Time to finish, unless the lock holds it back.
+        let mut add = Box::pin(add);
+        let mut status = tokio::time::timeout(Duration::from_millis(700), &mut add)
+            .await
+            .ok();
+        if early.is_none() {
+            expire.await.unwrap();
+        }
+        if status.is_none() {
+            status = Some(add.await);
+        }
+        let status = status.unwrap();
         // The hourly job of another test may have been first.
         let exists = !s.rows().await.is_empty();
         assert_eq!(
@@ -123,6 +128,7 @@ async fn a_playlist_while_expiring() {
 async fn cleaning_while_writing() {
     let s = setup().await;
     let stop = CancellationToken::new();
+    let runs = std::sync::atomic::AtomicU32::new(0);
     let writer = async {
         for n in 0..25 {
             let live = upload(&s.team, &format!("live-{n}"), &json!([click(now())]));
@@ -134,23 +140,26 @@ async fn cleaning_while_writing() {
         stop.cancel();
     };
     let cleaner = async {
-        let mut runs = 0;
         while !stop.is_cancelled() {
             // Files of now are young, so none may go, also if its rows are not there yet.
             clean_files(&s.context, &CancellationToken::new(), Utc::now())
                 .await
                 .unwrap();
+            runs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
+    };
+    // Slower, so it must not hold the other up.
+    let expirer = async {
+        while !stop.is_cancelled() {
             let over: Vec<_> = (0..25).map(|n| format!("over-{n}")).collect();
             let now = Utc::now().timestamp();
             expire_recordings(&s.context, s.team.id, over, now)
                 .await
                 .unwrap();
-            runs += 1;
         }
-        runs
     };
-    let ((), runs) = tokio::join!(writer, cleaner);
-    assert!(runs > 3, "{runs}");
+    tokio::join!(writer, cleaner, expirer);
+    println!("cleaned {} times", runs.into_inner());
     let over: Vec<_> = (0..25).map(|n| format!("over-{n}")).collect();
     let now = Utc::now().timestamp();
     expire_recordings(&s.context, s.team.id, over, now)

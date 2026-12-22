@@ -15,6 +15,7 @@ mod storing;
 use std::sync::Arc;
 use std::time::Duration;
 
+use app_core::blob::{BlobError, BlobStore};
 use app_core::context::Context;
 use app_core::event::{CapturedReplay, LogRecord};
 use app_core::log::{Consumer, Stream};
@@ -64,7 +65,7 @@ pub async fn setup_with(change: impl FnOnce(&mut Team)) -> Setup {
     context.teams = Arc::new(teams);
     let (log, blobs, jobs) = <(MemoryLog, MemoryBlobs, RecordedJobs)>::default();
     context.log = Arc::new(file_log::TestLog::in_memory(log.clone()));
-    context.blobs = Arc::new(blobs.clone());
+    context.blobs = Arc::new(PausingBlobs(blobs.clone()));
     context.jobs = Arc::new(jobs.clone());
     Setup {
         context,
@@ -163,6 +164,40 @@ pub struct Row {
     pub location: String,
     pub offset: u64,
     pub length: u64,
+}
+
+/// Waits before and after each call, as a disk does. Otherwise nothing could stop
+/// between writing a file and what comes next.
+struct PausingBlobs(MemoryBlobs);
+
+#[async_trait::async_trait]
+impl BlobStore for PausingBlobs {
+    async fn put(&self, key: &str, data: Bytes) -> Result<(), BlobError> {
+        tokio::task::yield_now().await;
+        self.0.put(key, data).await?;
+        tokio::task::yield_now().await;
+        Ok(())
+    }
+
+    async fn get(&self, key: &str, range: std::ops::Range<u64>) -> Result<Bytes, BlobError> {
+        tokio::task::yield_now().await;
+        self.0.get(key, range).await
+    }
+
+    async fn delete(&self, key: &str) -> Result<(), BlobError> {
+        tokio::task::yield_now().await;
+        self.0.delete(key).await
+    }
+
+    async fn list(
+        &self,
+        prefix: &str,
+        after: &str,
+        limit: usize,
+    ) -> Result<Vec<String>, BlobError> {
+        tokio::task::yield_now().await;
+        self.0.list(prefix, after, limit).await
+    }
 }
 
 impl Setup {
@@ -295,8 +330,7 @@ pub async fn drain(context: &Context, settings: Settings) {
 
 pub async fn rows(context: &Context, team: &Team) -> Vec<Row> {
     let rows = context.clickhouse.statement(
-        "SELECT session_id, block_id, location, offset, length, event_count, \
-         toInt64(toUnixTimestamp(expires_at)) AS expires \
+        "SELECT session_id, block_id, location, offset, length \
          FROM replay_blocks FINAL WHERE team_id = {team:Int64} ORDER BY session_id, block_id",
     );
     rows.param("team", team.id).rows().await.unwrap()
