@@ -37,7 +37,8 @@ describes the reference itself.
 runs once clean, then through `faulty_proxy.py` with each fault: dropped events,
 events sent twice under a new uuid, a time moved by an hour, two merges in the
 wrong order, a changed property, a wrong flag. Each must give differences, and
-the proxy without a fault must give none.
+the proxy without a fault must give none. The runner checks that the differences
+are at exactly the events that the proxy broke.
 
 ## Files
 
@@ -63,3 +64,15 @@ the proxy without a fault must give none.
   rest by sums per 10,000 events and event name.
 - Two copies of a row with the same key are not a difference: PostHog shows a
   retried event twice until ClickHouse merges it. The number is printed.
+
+## What PostHog itself does not do the same twice
+
+Found by comparing it with itself. The traffic avoids the first three.
+
+- Several `$groupidentify` for one group in one batch: a random one wins.
+- Two distinct ids of one person that change it at the same time: a random one wins.
+- A flag that uses a new cohort: `errorsWhileComputingFlags` for up to 5 minutes,
+  while the flag service still has its old list of cohorts.
+- `$current_url`, `$pathname`, `$browser` and similar on a person: a change of only
+  these is not stored. See `accepted.toml`.
+- An event sent twice can be seen twice until ClickHouse merges its parts.

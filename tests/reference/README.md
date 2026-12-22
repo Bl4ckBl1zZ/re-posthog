@@ -17,7 +17,13 @@ migration rehearsals. It runs in the distro `rewrite` from PostHog's own
 
 Prefer `run`: it cannot be forgotten. One reference runs at a time; it holds a
 7 GB slot, and stops by itself when Windows has less than 8 GB free. Do not wrap
-it in `dev run` or `dev slot`.
+it in `dev run` or `dev slot`. Do your thinking with it stopped: write a script
+that records everything in one go.
+
+Starting takes about 1 min 45 s, `prepare` about 35 min. All services together use
+4.7 GB when idle and 6.4 GB under the differential runs; web 2 GB, worker 1.5 GB
+and ClickHouse 0.7 GB are the largest. Container limits are peaks per service, so
+their sum (about 11 GB) is above the 7 GB that the slot reserves.
 
 `prepare` migrates the databases, signs up, and keeps that empty installation. If
 it is interrupted, the next one goes on from there. `--fresh` starts from a copy
@@ -50,3 +56,17 @@ answered in `source.expected.json`.
 - `capture`, `flags` and the other Rust and Node images carry no version tag. They
   are pinned to builds of 2026-12-09, some hours older than the main image.
 - The images report to nobody (`OPT_OUT_CAPTURE`).
+
+## Licences
+Everything is downloaded, nothing is copied into this repository or shipped.
+
+| Image | Licence |
+|---|---|
+| `posthog/posthog` and its Node and Rust services | MIT, except the `ee/` folder inside the main image, which has PostHog's own licence. We have no licence key, so those features stay off |
+| ClickHouse (PostHog's build), ZooKeeper, etcd, SeaweedFS, Caddy | Apache 2.0 |
+| Postgres / Redis 7.2 | PostgreSQL / BSD 3-clause |
+| Redpanda | Business Source License 1.1: free to use, but not to offer as a Kafka service. **Not open source**; PostHog's compose file uses it |
+| GeoLite2 City (a file) | MaxMind's GeoLite terms, from the address PostHog's installer uses |
+
+Images on Docker Hub come from Google's public mirror, because Docker Hub limits
+anonymous downloads. The digests are Docker Hub's.
