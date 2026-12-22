@@ -26,7 +26,7 @@ Phase 1 is running. Started 2026-12-22. The limit of 8 agents was lifted by the 
 | H2 SDK, load, crash and browser tests | running | sdke2e:22300 | tests/{sdk,load,crash,e2e}, tools/test |
 | P1 Images, install, backup | PR 12, fixing review findings | pack:22400 | deploy, Dockerfile, docs/install.md, docs/operations.md |
 | A2 Capture endpoints | PR 18, review running | cap:22500 | crates/capture except disk_log |
-| A3 Ingestion, writer, GeoIP, mirror | running | ingest:22600 | crates/ingest |
+| A3 Ingestion, writer, GeoIP, mirror | done (6e215a6), PR next, review running; then `prepare` and `ingested_event` | ingest:22600 | crates/ingest |
 | B1 Persons, groups, merges | PR 16, review running | b | crates/persons |
 | D1 Flags and remote config | PR 15, fixing review findings | d | crates/flags |
 | R1 Recording storage and API | done (db723b4), review; adapts to `prepare` later | replay:22700 | crates/replay |
@@ -78,6 +78,11 @@ trend 22 ms, with `FINAL` 263 ms.
 - Local checks only regenerate files (`rewrite/tmp/regen.sh`); CI runs the full suite.
 - O2 (branch t3/boat-three-vms): up to 3 overflow VMs, 40 hours. Fixing review findings.
   Install only when no `boat-run` job runs, then one real check with 2 VMs.
+- Wiring from ingestion: `context.geoip = app_ingest::MaxMind::open(..)`; capture refuses
+  requests with `X-Mirrored-By` (loops); config for the mirror rate (now 1,000 events/s);
+  size on disk from the log. Default GeoIP file: DB-IP City Lite (CC BY 4.0, needs a link).
+- The mirror gives up half of its backlog when the log is 80 % full: the old instance then
+  misses events. Must be shown clearly, and blocks a rollback without a gap.
 - CI: run the browser tests through `web/e2e/run.sh`.
 - `analytics log reset` must be wired in `main` (`DiskLog::open`, `reset_to_copy`).
 - `from_legacy_groups` counts for `/flags` only; `/flags/definitions` sends the conditions.
