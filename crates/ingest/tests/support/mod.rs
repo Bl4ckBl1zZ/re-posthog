@@ -53,6 +53,9 @@ pub async fn world(change: impl FnOnce(&mut Team)) -> World {
     let mut context = context_with(vec![team.clone(), other.clone()]);
     let mut config = (*context.config).clone();
     config.data_dir = directory.path().to_owned();
+    // The window must reach back to the events of this test past those that all other
+    // tests, also earlier runs, stored in the same database.
+    config.cache_bytes = 1 << 30;
     context.config = Arc::new(config);
     context.log = Arc::new(disk::NamedLog::default());
     // Each test process opens many contexts.
