@@ -3,7 +3,8 @@
 # Run from the repository root. It changes the sources and puts them back, so on
 # the build machine run it in the lane's copy:
 #   dev run a . -- bash crates/capture/tests/disk_log_mutants.sh [name...]
-# DISK_LOG_PART=2/8 runs the second of eight parts.
+# DISK_LOG_PART=2/8 runs the second of eight parts. Only the first part checks that
+# the tests pass without a change.
 set -u
 src=crates/capture/src/disk_log
 backup=$(mktemp -d)
@@ -32,8 +33,13 @@ mutant() {
         missed=1
         return
     fi
-    if timeout 120 cargo nextest run -p app-capture --no-fail-fast -E "$3" >"$backup/out" 2>&1; then
+    timeout 180 cargo nextest run -p app-capture --no-fail-fast -E "$3" >"$backup/out" 2>&1
+    local result=$?
+    if [[ $result == 0 ]]; then
         echo "MISSED   $1"
+        missed=1
+    elif ! grep -qE '^ +(FAIL|TIMEOUT|SIG)' "$backup/out"; then
+        echo "UNKNOWN  $1: no test failed, but the run ended with $result"
         missed=1
     else
         echo "noticed  $1: $(grep -E '^ +(FAIL|TIMEOUT|SIG)' "$backup/out" | awk '{print $NF}' | sort -u | tr '\n' ' ')"
@@ -43,7 +49,7 @@ mutant() {
 export DISK_LOG_CASES=${DISK_LOG_CASES:-100}
 fast='test(unsynced) + test(faults::) + test(torn_tails) + test(cut_tail) + test(random_operations)'
 
-if ! cargo nextest run -p app-capture --no-fail-fast >"$backup/out" 2>&1; then
+if [[ ${part%/*} == 1 ]] && ! cargo nextest run -p app-capture --no-fail-fast >"$backup/out" 2>&1; then
     echo "The tests fail without a change, so this would prove nothing."
     grep -E 'FAIL|panicked' -A4 "$backup/out"
     exit 1
@@ -168,7 +174,7 @@ mutant deletes_out_of_order stream.rs 'test(space::)' \
 mutant deleted_while_reading_is_lost stream.rs 'test(space::)' \
     'if file.is_err() && self.state().first > batch.next {' 'if false {'
 # Recovery.
-mutant end_file_before_the_sync writer.rs "$fast + test(crash::)" \
+mutant end_file_before_the_sync writer.rs "$fast + test(a_restart_and)" \
     'let synced = active.file.sync();' \
     'let _ = self.end_file.write(End { offset: first + u64::from(count), running });
         let synced = active.file.sync();'
@@ -176,20 +182,20 @@ mutant hides_damage_without_an_end recovery.rs 'test(corruption::)' \
     'if maybe_more && damaged {' 'if false && maybe_more && damaged {'
 mutant accepts_foreign_offsets record.rs 'test(corruption::)' \
     ' && header.offset < self.end' ''
-mutant overwrites_the_newest_positions_last positions.rs "$fast" \
+mutant overwrites_the_newest_positions_last positions.rs "$fast + test(a_restart_and)" \
     'Ordering::Equal if a.second => (0, a)' 'Ordering::Equal if a.second => (1, a)'
-mutant rewrites_only_the_last_record recovery.rs "$fast + test(crash::)" \
+mutant rewrites_only_the_last_record recovery.rs "$fast + test(a_restart_and)" \
     'if last.is_none_or(|last| last.group() != header.group()) {' \
     'if last.is_none_or(|last| last != header) {'
 mutant new_stream_without_root_sync recovery.rs "$fast" \
     'root.rename(&temporary, name)?;
     root.sync()' 'root.rename(&temporary, name)'
-mutant new_directory_without_sync mod.rs "$fast + test(crash::)" \
+mutant new_directory_without_sync mod.rs "$fast + test(a_restart_and)" \
     'fs.open_dir(parent)?.sync()?;' 'let _ = parent;'
-mutant id_without_directory_sync mod.rs "$fast + test(crash::)" \
+mutant id_without_directory_sync mod.rs "$fast + test(a_restart_and)" \
     'dir.rename(&temporary, name)?;
     dir.sync()' 'dir.rename(&temporary, name)'
-mutant names_are_not_synced_at_open mod.rs "$fast + test(crash::)" \
+mutant names_are_not_synced_at_open mod.rs "$fast + test(a_restart_and)" \
     'fs.open_dir(root)?.sync()?;
         let failure' 'let failure'
 mutant unlocks_too_early mod.rs 'test(faults::)' \
