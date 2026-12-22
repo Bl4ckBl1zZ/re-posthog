@@ -14,7 +14,7 @@ Phase 1 is running. Started 2026-12-22. The limit of 8 agents was lifted by the 
 | P0.3 Migration inventory | merged (PR 5) | | |
 | P0.5a Skeleton and log contract | merged (PR 1) | | |
 | P0.5b Schemas, contracts, fakes | merged (PR 3) | main:21500 | |
-| A1 On-disk log | PR 21 (950a25d), review | a | crates/capture/src/disk_log |
+| A1 On-disk log | PR 21, fixing review findings (3 high) | a | crates/capture/src/disk_log |
 | C1 Accounts | PR 8, second round of security fixes (3 high) | c | crates/api/src/accounts |
 | C2 Jobs | PR 23, last fixes after re-check, then merge | jobs:22000 | crates/jobs |
 | E1 HogQL | fixing review findings (2 critical); then ClickHouse migration 0003 (own columns) | e | crates/query except insights |
