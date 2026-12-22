@@ -38,7 +38,8 @@ gone() { ! kill -0 "$1" 2>/dev/null; }
 # Private slot state with this much faked Windows RAM.
 fake() { export REWRITE_STATE=$tmp/$1 REWRITE_FAKE_FREE_MB=$tmp/$1/free; mkdir -p "$tmp/$1"; echo "$2" >"$REWRITE_FAKE_FREE_MB"; }
 slot() { "$here/slot" "$@" 2>>"$REWRITE_STATE/err"; }
-status_has() { "$here/slot" --status | grep -Eq -- "$1"; }
+# Not a pipe: grep -q ends early, and the broken pipe would count as a failure.
+status_has() { grep -Eq -- "$1" <<<"$("$here/slot" --status)"; }
 held() { "$here/slot" --status | grep -c '  held ' || true; }
 held_is() { [[ $(held) == "$1" ]]; }
 
@@ -139,6 +140,8 @@ t_memory() {
   check "memory: the fallback is logged" grep -q 'fallback: Windows memory query failed' "$REWRITE_STATE/slot/slot.log"
   unset REWRITE_FAKE_FREE_MB
   check "memory: the real Windows query works" win_free_mb
+  check "memory: and the one with the memory of WSL" win_room_mb
+  equal "memory: unused memory of WSL" "$(held_unused 13000 31500 21500) $(held_unused 9000 31500 21500)" "3000 0"
 }
 
 t_sync() {
@@ -599,6 +602,23 @@ t_yield() {
   check "yield: the big one still waits" status_has '^waiting'
   echo 900000 >"$REWRITE_FAKE_FREE_MB"
   check "yield: it runs when there is room" until_true 15 gone "$big"
+  # 5 GB is not small either: one such job must not stop four that fit.
+  fake yieldfive 14336
+  slot --mem 5 true & big=$!
+  until_true 10 status_has 'reason: memory' || fail "yield: setup 3"
+  check "yield: a job of 5 GB lets others pass" timeout 20 "$here/slot" --mem 1 true
+  echo 900000 >"$REWRITE_FAKE_FREE_MB"
+  until_true 15 gone "$big" || fail "yield: setup 4"
+  # What WSL holds and does not use is room for a job. This VM uses less than 1 TB.
+  fake held 0
+  echo "9000 1000000" >"$REWRITE_FAKE_FREE_MB"
+  check "memory: unused memory of WSL counts" timeout 10 "$here/slot" --mem 5 true
+  refused "memory: and not through the fallback" grep -q fallback: "$REWRITE_STATE/slot/slot.log"
+  echo "9000 1" >"$REWRITE_FAKE_FREE_MB"; rm -f "$REWRITE_STATE/slot/room.cache"
+  refused "memory: used memory of WSL does not" timeout 4 "$here/slot" --mem 1 true
+  # A reading from before the reservations must not let a job in.
+  echo "900000 0 fake" >"$REWRITE_STATE/slot/room.cache"
+  refused "memory: read again before a job starts" timeout 4 "$here/slot" --mem 1 true
   fake yieldnot 14336
   SLOT_YIELD_FOR=0 slot --mem 8 true & big=$!
   until_true 10 status_has 'reason: memory' || fail "yield: setup 2"
