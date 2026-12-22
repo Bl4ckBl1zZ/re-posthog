@@ -217,6 +217,10 @@ export class Stack {
     return (await run("docker", ["inspect", "-f", "{{.State.Running}}", name(service)])).trim() === "true";
   }
 
+  /** Makes the set-up durable. The Postgres image writes pg_hba.conf without fsync, so
+   * a power cut seconds after its first start would leave it unusable. */
+  settle = () => run("sync", ["-f", mount]);
+
   /** Everything that was not fsynced is gone, as when the power fails: the file
    * system stops at once without writing its cache, then all processes are killed. */
   async cutPower() {

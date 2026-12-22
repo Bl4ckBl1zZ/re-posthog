@@ -130,6 +130,7 @@ try {
   const accounts = await seedAccounts(stack, ["crash"]);
   const [team] = accounts.teams;
   await seedFlags(stack, team, LOAD_FLAGS);
+  await stack.settle();
   begin = Date.now();
   // Longer than SDKs try, so that the run shows what the server does with everything.
   const options = { attempts: 100_000, "max-delay-ms": 2000, grace: 90, resend: 0.02 };
