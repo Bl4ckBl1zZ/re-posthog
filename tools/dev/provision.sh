@@ -55,7 +55,7 @@ install -d -o dev -g dev /home/dev/lanes /home/dev/state /home/dev/.cache /home/
 # lost later, someone has to look up what was used.
 if [[ ! -e /home/dev/state/boat ]]; then
   install -d -o dev -g dev /home/dev/state/boat
-  install -o dev -g dev -m 644 /dev/null /home/dev/state/boat/vms
+  install -o dev -g dev -m 644 /dev/null /home/dev/state/boat/vms-v2
 fi
 
 # All WSL distros share one network. Another distro's Docker owns docker0 and
