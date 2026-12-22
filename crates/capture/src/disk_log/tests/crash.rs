@@ -1,6 +1,7 @@
 //! Power loss at every single call that changes the disk.
 
 use std::panic::AssertUnwindSafe;
+use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 
 use app_core::log::{DurableLog, LogError, Start, Stream};
 use futures::FutureExt;
@@ -84,20 +85,39 @@ async fn nothing_unsynced_survives() {
     assert!(calls > 120, "the workload does too little: {calls}");
 }
 
-#[tokio::test]
-async fn any_part_of_the_unsynced_survives() {
-    for round in 0..20 {
-        every_call(|_| None, |at| Some(round * 1000 + at)).await;
-    }
+/// Runs the rounds on several threads.
+fn rounds(count: u64, round: impl AsyncFn(u64) + Sync) {
+    let next = AtomicU64::new(0);
+    std::thread::scope(|scope| {
+        for _ in 0..8 {
+            scope.spawn(|| {
+                let mut runtime = tokio::runtime::Builder::new_current_thread();
+                let runtime = runtime.enable_all().build().unwrap();
+                loop {
+                    let n = next.fetch_add(1, Relaxed);
+                    if n >= count {
+                        return;
+                    }
+                    runtime.block_on(round(n));
+                }
+            });
+        }
+    });
 }
 
-#[tokio::test]
-async fn the_recovery_crashes_too() {
-    for round in 0..30 {
-        let again = |_| Some(round);
-        every_call(again, |_| None).await;
-        every_call(again, |at| Some(round * 1000 + at)).await;
-    }
+#[test]
+fn any_part_of_the_unsynced_survives() {
+    rounds(20, async |round| {
+        every_call(|_| None, |at| Some(round * 1000 + at)).await;
+    });
+}
+
+#[test]
+fn the_recovery_crashes_too() {
+    rounds(30, async |round| {
+        every_call(|_| Some(round), |_| None).await;
+        every_call(|_| Some(round), |at| Some(round * 1000 + at)).await;
+    });
 }
 
 /// These tests would notice a log that forgets to sync.

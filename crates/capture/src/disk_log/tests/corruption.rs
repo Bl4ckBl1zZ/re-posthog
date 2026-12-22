@@ -228,7 +228,7 @@ async fn small_files_survive_damage_to_one_copy() {
     for file in ["events/positions", "events/end"] {
         let len = original.contents(file).len();
         // Every byte that means something, and some of the padding.
-        let used = |at: &usize| at % 4096 < 90 || at % 4096 > 4090 || at % 97 == 0;
+        let used = |at: &usize| at % 4096 < 90 || at % 4096 > 4090 || at.is_multiple_of(97);
         for at in (0..len).filter(used) {
             let fs = original.copy();
             fs.edit(file, |file| file[at] ^= 0x04);

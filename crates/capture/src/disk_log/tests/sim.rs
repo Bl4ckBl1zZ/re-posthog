@@ -151,11 +151,9 @@ struct Sim {
     files: BTreeMap<usize, Node>,
     dirs: BTreeMap<usize, Dir>,
     nodes: usize,
-    calls: u64,
     faults: Vec<(u64, Option<Op>, Fault)>,
     off: bool,
     full_once: bool,
-    history: Vec<(Op, String)>,
     capacity: Option<u64>,
     locks: HashSet<PathBuf>,
     bad: BTreeSet<(PathBuf, u64)>,
@@ -232,11 +230,6 @@ impl SimFs {
         });
     }
 
-    /// Number of calls that changed something, or tried to.
-    pub fn calls(&self) -> u64 {
-        self.with(|sim| sim.calls)
-    }
-
     /// The call after `skip` more ones fails, counting only `op` if it is given.
     pub fn fail(&self, skip: u64, op: Option<Op>, fault: Fault) {
         self.with(|sim| sim.faults.push((skip, op, fault)));
@@ -278,10 +271,6 @@ impl SimFs {
         while sim.waiting == 0 {
             sim = self.0.1.wait(sim).unwrap();
         }
-    }
-
-    pub fn take_history(&self) -> Vec<(Op, String)> {
-        self.with(|sim| std::mem::take(&mut sim.history))
     }
 
     pub fn names(&self, dir: &str) -> Vec<String> {
@@ -366,13 +355,10 @@ impl Sim {
     }
 
     /// Counts a call and returns what should go wrong with it.
-    fn call(&mut self, op: Op, path: &Path) -> io::Result<Option<Fault>> {
+    fn call(&mut self, op: Op) -> io::Result<Option<Fault>> {
         if self.off {
             return Err(no_power());
         }
-        self.calls += 1;
-        let name = path.strip_prefix(ROOT).unwrap().to_str().unwrap();
-        self.history.push((op, name.to_owned()));
         let mut hit = None;
         self.faults.retain_mut(|(skip, only, fault)| {
             if only.is_some_and(|only| only != op) {
@@ -392,8 +378,8 @@ impl Sim {
     }
 
     /// For calls that happen completely or not at all.
-    fn simple(&mut self, op: Op, path: &Path) -> io::Result<()> {
-        match self.call(op, path)? {
+    fn simple(&mut self, op: Op) -> io::Result<()> {
+        match self.call(op)? {
             None => Ok(()),
             Some(Fault::ShortThenFull) => Err(ErrorKind::StorageFull.into()),
             Some(_) => Err(eio()),
@@ -422,7 +408,7 @@ impl Fs for SimFs {
 
     fn create_dir(&self, path: &Path) -> io::Result<()> {
         self.with(|sim| {
-            sim.simple(Op::CreateDir, path)?;
+            sim.simple(Op::CreateDir)?;
             let (dir, name) = sim.parent(path)?;
             let id = sim.nodes;
             sim.nodes += 1;
@@ -442,7 +428,7 @@ impl Fs for SimFs {
 
     fn create(&self, path: &Path) -> io::Result<Box<dyn File>> {
         self.with(|sim| {
-            sim.simple(Op::Create, path)?;
+            sim.simple(Op::Create)?;
             if sim.lookup(path).is_ok() {
                 return Err(ErrorKind::AlreadyExists.into());
             }
@@ -466,7 +452,7 @@ impl Fs for SimFs {
 
     fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
         self.with(|sim| {
-            sim.simple(Op::Rename, to)?;
+            sim.simple(Op::Rename)?;
             let id = sim.lookup(from)?;
             let ((dir, from), (other, to)) = (sim.parent(from)?, sim.parent(to)?);
             assert_eq!(dir, other);
@@ -478,7 +464,7 @@ impl Fs for SimFs {
     fn remove(&self, path: &Path) -> io::Result<()> {
         self.with(|sim| {
             sim.file(path)?;
-            sim.simple(Op::Remove, path)?;
+            sim.simple(Op::Remove)?;
             let (dir, name) = sim.parent(path)?;
             sim.change(dir, Change::Remove(name));
             Ok(())
@@ -554,7 +540,7 @@ impl File for Handle {
 
     fn write_at(&self, buf: &[u8], pos: u64) -> io::Result<usize> {
         self.fs.with(|sim| {
-            let fault = sim.call(Op::Write, &self.path)?;
+            let fault = sim.call(Op::Write)?;
             if std::mem::take(&mut sim.full_once) {
                 return Err(ErrorKind::StorageFull.into());
             }
@@ -597,7 +583,7 @@ impl File for Handle {
 
     fn set_len(&self, len: u64) -> io::Result<()> {
         self.fs.with(|sim| {
-            sim.simple(Op::SetLen, &self.path)?;
+            sim.simple(Op::SetLen)?;
             let node = sim.files.get_mut(&self.id).unwrap();
             node.now.resize(usize::try_from(len).unwrap(), 0);
             node.len_dirty = true;
@@ -617,7 +603,7 @@ impl File for Handle {
         }
         let is_dir = sim.dirs.contains_key(&self.id);
         let op = if is_dir { Op::SyncDir } else { Op::Sync };
-        let fault = sim.call(op, &self.path)?;
+        let fault = sim.call(op)?;
         let mut rng = sim.rng.clone();
         if let Some(fault) = fault {
             if fault != Fault::PowerOff {

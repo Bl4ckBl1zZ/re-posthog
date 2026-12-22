@@ -71,7 +71,7 @@ async fn child() {
         let log = Arc::clone(&log);
         tokio::spawn(async move {
             let run = std::process::id();
-            for n in 0.. {
+            for n in 0..usize::MAX {
                 let ids: Vec<_> = (0..1 + n % 3)
                     .map(|part| format!("{run}-{caller}-{n}-{part}"))
                     .collect();

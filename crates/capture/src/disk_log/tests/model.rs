@@ -63,10 +63,6 @@ impl Model {
         self.streams.entry(stream).or_default()
     }
 
-    pub fn end(&mut self, stream: Stream) -> Offset {
-        self.of(stream).known.last_key_value().map_or(0, |r| r.0 + 1)
-    }
-
     /// Runs appends at the same time, each with records of the given sizes.
     pub async fn append(
         &mut self,
