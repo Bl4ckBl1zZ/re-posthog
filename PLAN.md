@@ -8,10 +8,10 @@ Phase 0 in progress. Started 2026-12-22.
 
 | Task | Owner | Status | Depends on | Runs on |
 |---|---|---|---|---|
-| P0.1 Machine setup and dev tools | agent | running | - | the PC |
-| P0.2 SDK wire formats and fixtures | agent | running | - | the PC |
-| P0.3 Migration inventory | agent | running | - | the PC |
-| P0.4 Current stack measurements | orchestrator | partly done: RAM/CPU per container and event volume missing | user | Dokploy CLI |
+| P0.1 Machine setup and dev tools | agent | running (resumed after a stop) | - | the PC |
+| P0.2 SDK wire formats and fixtures | agent | running (resumed after a stop) | - | the PC |
+| P0.3 Migration inventory | agent | running (resumed after a stop) | - | the PC |
+| P0.4 Current stack measurements | orchestrator | volume done; RAM/CPU per container missing | user | Dokploy CLI |
 | P0.5 Architecture, skeleton, traits, schemas, CI | orchestrator | next | P0.1-P0.3 | the PC |
 | Phase 1 lanes A-H | - | waiting | P0.5 green | - |
 
@@ -30,8 +30,13 @@ Phase 0 in progress. Started 2026-12-22.
 
    the slot tool admits heavy jobs by free Windows RAM instead.
 
+## Release and cutover
+- The user relies on logs, traces and AI features (v3). Production cutover waits
+  until v3 covers them. v1 and v2 can still be released and run in mirror mode.
+- v3 is planned but not started; ask before starting it.
+- Production is arm64: test on real arm64 before cutover, not only emulation.
+
 ## Waiting on the user
-1. How to get event volume and per-container RAM/CPU
 
 ## boat.dev
 `boat create`. Extra starts are off; keep them off.
