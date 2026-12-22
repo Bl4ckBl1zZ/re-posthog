@@ -415,6 +415,7 @@ dependencies = [
  "utoipa",
  "utoipa-axum",
  "uuid",
+ "zstd",
 ]
 
 [[package]]
