@@ -1,7 +1,10 @@
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
 use std::time::Duration;
 
 use app_core::log::{Offset, Position, Stream};
+
+use super::stream::lock;
 
 /// How close a stream is to refusing records. Consumed records that are only kept
 /// for [`Limits::retention`](super::Limits::retention) do not count, since they
@@ -13,7 +16,8 @@ pub enum Level {
     Warning,
     /// 80% of the space is used.
     Critical,
-    /// A record of 64 KB does not fit.
+    /// A record of 64 KB does not fit, or an append was refused in the last minute
+    /// and nothing was stored or deleted since.
     Full,
 }
 
@@ -54,6 +58,13 @@ pub struct StreamMetrics {
     pub torn_bytes: u64,
     /// Consumed segments that were deleted before their retention ended.
     pub deleted_early: u64,
+    /// `append` calls that failed for another reason than a full log.
+    pub failed_appends: u64,
+    /// Attempts to delete a segment.
+    pub failed_deletes: u64,
+    /// What fails at the moment, such as creating or deleting files. Somebody has to
+    /// look at the disk or its permissions.
+    pub problems: Vec<String>,
     /// Bytes waiting for the writer.
     pub queued_bytes: u64,
 }
@@ -81,8 +92,30 @@ pub struct Latency {
     pub buckets: [u64; LATENCY_BOUNDS_US.len() + 1],
 }
 
+/// Something that fails until it works again.
+#[derive(Default)]
+pub(super) struct Problem(Mutex<Option<String>>);
+
+impl Problem {
+    pub fn set(&self, what: String) {
+        let mut problem = lock(&self.0);
+        if problem.as_ref() != Some(&what) {
+            tracing::error!("disk log: {what}");
+        }
+        *problem = Some(what);
+    }
+
+    pub fn clear(&self) {
+        *lock(&self.0) = None;
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Counters {
+    pub failed_appends: AtomicU64,
+    pub failed_deletes: AtomicU64,
+    pub write_problem: Problem,
+    pub delete_problem: Problem,
     pub appended_records: AtomicU64,
     pub appended_bytes: AtomicU64,
     pub rejected_appends: AtomicU64,
@@ -96,6 +129,12 @@ pub(super) struct Counters {
 }
 
 impl Counters {
+    pub fn problems(&self) -> Vec<String> {
+        let problems = [&self.write_problem, &self.delete_problem];
+        let problems = problems.into_iter();
+        problems.filter_map(|p| lock(&p.0).clone()).collect()
+    }
+
     pub fn synced(&self, took: Duration) {
         let us = u64::try_from(took.as_micros()).unwrap_or(u64::MAX);
         self.fsync_us.fetch_add(us, Relaxed);

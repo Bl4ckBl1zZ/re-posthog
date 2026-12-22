@@ -12,7 +12,7 @@ use bytes::Bytes;
 use tokio::sync::oneshot;
 
 use super::fs::{File, is_out_of_space, write_all};
-use super::positions::EndFile;
+use super::positions::{End, EndFile};
 use super::record::{HEADER, Header};
 use super::stream::{Segment, Shared, now_ms, segment_name};
 
@@ -21,6 +21,8 @@ const GROUP_BYTES: u64 = 8 * 1024 * 1024;
 const BUFFER: usize = 256 * 1024;
 /// The end file is synced after this time without appends.
 const IDLE: Duration = Duration::from_secs(1);
+/// Without appends, the running time is stored this often.
+const TICK: Duration = Duration::from_secs(10 * 60);
 
 pub(super) struct Append {
     pub records: Vec<Bytes>,
@@ -72,12 +74,8 @@ impl Writer {
     pub fn run(mut self, appends: &Receiver<Append>) {
         let mut end_synced = true;
         loop {
-            let first = if end_synced {
-                appends.recv().map_err(|_| RecvTimeoutError::Disconnected)
-            } else {
-                appends.recv_timeout(IDLE)
-            };
-            match first {
+            let wait = if end_synced { TICK } else { IDLE };
+            match appends.recv_timeout(wait) {
                 Ok(first) => {
                     let mut bytes = first.bytes;
                     let mut group = vec![first];
@@ -92,11 +90,7 @@ impl Writer {
                     end_synced = false;
                 }
                 Err(stop) => {
-                    if !end_synced && let Err(error) = self.end_file.sync() {
-                        self.shared
-                            .failure
-                            .set("sync of the end file failed", &error);
-                    }
+                    self.store_end();
                     end_synced = true;
                     if stop == RecvTimeoutError::Disconnected {
                         return;
@@ -106,16 +100,32 @@ impl Writer {
         }
     }
 
+    /// Also stores the running time, which goes on without appends.
+    fn store_end(&mut self) {
+        let end = End {
+            offset: self.shared.state().end,
+            running: self.shared.running.ms(),
+        };
+        let stored = self.end_file.write(end);
+        if let Err(error) = stored.and_then(|()| self.end_file.sync()) {
+            let what = "sync of the end file failed";
+            self.shared.failure.set(what, &error);
+        }
+    }
+
     fn refuse(append: Append, failed: &Failed, shared: &Shared) {
         let error = match failed {
             Failed::Full => {
                 shared.counters.rejected_appends.fetch_add(1, Relaxed);
+                shared.set_refused(true);
                 LogError::Full
             }
             Failed::Io(error) => {
+                shared.counters.failed_appends.fetch_add(1, Relaxed);
                 io::Error::new(error.kind(), format!("write failed: {error}")).into()
             }
             Failed::ForGood => {
+                shared.counters.failed_appends.fetch_add(1, Relaxed);
                 let why = shared.failure.get().unwrap_or("a sync failed");
                 LogError::Unavailable(why.to_owned())
             }
@@ -204,11 +214,20 @@ impl Writer {
         };
 
         let start = active.len;
-        let time = now_ms();
+        let (time, running) = (now_ms(), self.shared.running.ms());
+        let group_header = Header {
+            offset: first,
+            time,
+            running,
+            index: 0,
+            count,
+            len: 0,
+            crc: 0,
+        };
         if let Err(error) = write_group(
             &*active.file,
             (active.marker, start),
-            (first, count, time),
+            group_header,
             group,
             &mut self.buffer,
         ) {
@@ -221,7 +240,8 @@ impl Writer {
             if is_out_of_space(&error) {
                 return Err(Failed::Full);
             }
-            tracing::error!(%error, "disk log write failed");
+            let what = format!("cannot write to the log: {error}");
+            self.shared.counters.write_problem.set(what);
             return Err(Failed::Io(error));
         }
         let begin = Instant::now();
@@ -229,6 +249,16 @@ impl Writer {
         self.shared.counters.synced(begin.elapsed());
         if let Err(error) = synced {
             self.shared.failure.set("sync of a segment failed", &error);
+            return Err(Failed::ForGood);
+        }
+        // The next process has to find the file by its name.
+        let found = active.file.links().and_then(|links| {
+            let found = links > 0 && self.shared.is_in_place()?;
+            found.then_some(()).ok_or(io::ErrorKind::NotFound.into())
+        });
+        if let Err(error) = found {
+            let what = "the log directory was moved or deleted";
+            self.shared.failure.set(what, &error);
             return Err(Failed::ForGood);
         }
         active.len += bytes;
@@ -241,16 +271,21 @@ impl Writer {
                 segment.len = active.len;
                 segment.end = end;
                 segment.first_time.get_or_insert(time);
-                segment.last_time = time;
+                segment.last_running = running;
                 segment.hint(first, start, time);
             }
         }
         let counters = &self.shared.counters;
         counters.appended_records.fetch_add(count.into(), Relaxed);
         counters.appended_bytes.fetch_add(bytes, Relaxed);
+        counters.write_problem.clear();
+        self.shared.set_refused(false);
         self.shared.end.send_replace(end);
         // These records are durable, so they are acknowledged in any case.
-        if let Err(error) = self.end_file.write(end) {
+        if let Err(error) = self.end_file.write(End {
+            offset: end,
+            running,
+        }) {
             self.shared
                 .failure
                 .set("write of the end file failed", &error);
@@ -260,12 +295,12 @@ impl Writer {
 
     fn create(&self, base: Offset) -> Result<Active, Failed> {
         let marker = rand::random::<u64>();
-        let path = self.shared.dir.join(segment_name(base, marker));
-        let file = match self.shared.fs.create(&path) {
+        let file = match self.shared.dir.create(&segment_name(base, marker)) {
             Ok(file) => file,
             Err(error) if is_out_of_space(&error) => return Err(Failed::Full),
             Err(error) => {
-                tracing::error!(%error, "cannot create a log segment");
+                let what = format!("cannot create a log segment: {error}");
+                self.shared.counters.write_problem.set(what);
                 return Err(Failed::Io(error));
             }
         };
@@ -279,7 +314,7 @@ impl Writer {
             marker,
             len: 0,
             first_time: None,
-            last_time: now_ms(),
+            last_running: self.shared.running.ms(),
             hints: Vec::new(),
         });
         Ok(Active {
@@ -303,20 +338,19 @@ fn reply(append: Append, result: Result<Offset, LogError>) {
 fn write_group(
     file: &dyn File,
     (marker, mut pos): (u64, u64),
-    (first, count, time): (Offset, u32, u64),
+    group_header: Header,
     group: &[Append],
     buffer: &mut Vec<u8>,
 ) -> io::Result<()> {
     buffer.clear();
     let records = group.iter().flat_map(|append| &append.records);
-    for (index, payload) in (0..count).zip(records) {
+    for (index, payload) in (0..group_header.count).zip(records) {
         let header = Header {
-            offset: first + u64::from(index),
-            time,
+            offset: group_header.offset + u64::from(index),
             index,
-            count,
             len: u32::try_from(payload.len()).map_err(io::Error::other)?,
             crc: crc32c::crc32c(payload),
+            ..group_header
         };
         if buffer.len() + HEADER + payload.len() > BUFFER {
             write_all(file, buffer, pos)?;

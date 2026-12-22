@@ -176,7 +176,9 @@ pub trait DurableLog: Send + Sync {
     async fn append(&self, stream: Stream, records: Vec<Bytes>) -> Result<Offset, LogError>;
 
     /// Reads from `from` up to `until`, or to the end. Stops before exceeding
-    /// `max_bytes`, but returns at least one entry if there is any.
+    /// `max_bytes`, but returns at least one entry if there is any. `Io` means that
+    /// the storage has a problem now, and the records may still be there: wait a
+    /// little and try again. Only `Entry::Lost` means that they are gone.
     async fn read(
         &self,
         stream: Stream,
@@ -216,8 +218,9 @@ pub trait DurableLog: Send + Sync {
     async fn position(&self, stream: Stream, consumer: Consumer) -> Result<Position, LogError>;
 
     /// Durably fixes the next batch as `committed..end` and returns its
-    /// deduplication token, `{id}:{stream}:{committed}-{end}`, with the id that the
-    /// log has now. Repeating it returns the same token, also if the log was opened
+    /// deduplication token, `{id}:{stream}:{consumer}:{committed}-{end}`, with the id
+    /// that the log has now. It has the consumer, so that two of them can insert
+    /// into the same table. Repeating it returns the same token, also if the log was opened
     /// again or got a new id since. Another end is an error until the batch is
     /// committed.
     async fn prepare(

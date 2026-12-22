@@ -12,7 +12,7 @@ use super::fs::{Disk, Fs};
 use super::positions::{PositionsFile, Saved};
 use super::recovery::{POSITIONS, open_stream};
 use super::stream::Failure;
-use super::{COPY_OF, ID, Limits, STREAMS, blocking, parse_line, read_streams};
+use super::{COPY_OF, Config, ID, Limits, STREAMS, blocking, parse_line, read_streams};
 
 /// All streams that this version knows.
 const KNOWN: [Stream; 2] = [Stream::Events, Stream::Replay];
@@ -69,8 +69,7 @@ fn streams(log: &Path) -> Result<Vec<String>, LogError> {
 fn reset(log: &Path, copy: &Path) -> Result<Vec<(Stream, Position)>, LogError> {
     let names = streams(log)?;
     let copied = streams(copy)?;
-    let disk: Arc<dyn Fs> = Arc::new(Disk);
-    let _lock = disk.lock(&log.join("lock")).map_err(|error| {
+    let _lock = Disk.lock(&log.join("lock")).map_err(|error| {
         let message = format!("cannot lock the log in {log:?}, stop the app first: {error}");
         io::Error::new(error.kind(), message)
     })?;
@@ -82,6 +81,7 @@ fn reset(log: &Path, copy: &Path) -> Result<Vec<(Stream, Position)>, LogError> {
         return Err(invalid(message));
     }
     // Nothing is written or deleted here, so the limits have no effect.
+    let config = Config::new(log, 0);
     let limits = Limits {
         max_bytes: u64::MAX,
         min_free_bytes: 0,
@@ -98,7 +98,7 @@ fn reset(log: &Path, copy: &Path) -> Result<Vec<(Stream, Position)>, LogError> {
             continue;
         }
         let failure = Arc::new(Failure::default());
-        let opened = open_stream(Arc::clone(&disk), log, stream, limits, failure)?;
+        let opened = open_stream(&Disk, log, stream, &config, limits, failure)?;
         let before = if exists(&copied) {
             let path = copy.join(stream.name()).join(POSITIONS);
             let stored = PositionsFile::read(&std::fs::File::open(path)?)?;

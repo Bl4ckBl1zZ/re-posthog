@@ -9,7 +9,8 @@ use tokio::time::timeout;
 
 use super::super::DiskLog;
 use super::model::{Model, open, small};
-use super::sim::{Fault, Op, SimFs};
+use super::super::record::HEADER;
+use super::sim::{Fault, Held, Op, SimFs};
 use Consumer::Ingest;
 use Stream::{Events, Replay};
 
@@ -80,7 +81,7 @@ async fn a_failed_sync_stops_writes_until_a_restart() {
 
 #[tokio::test]
 async fn a_failed_write_leaves_nothing_behind() {
-    for fault in [Fault::Eio, Fault::ShortThenFull] {
+    for fault in [Fault::Eio, Fault::ShortThenFull, Fault::Partial] {
         for op in [Op::Write, Op::Create] {
             let fs = SimFs::new();
             let log = open(&fs, &small()).unwrap();
@@ -91,8 +92,8 @@ async fn a_failed_write_leaves_nothing_behind() {
             fs.fail(0, Some(op), fault);
             let result = append(&log, "fails").await;
             match fault {
-                Fault::Eio => assert!(matches!(result, Err(LogError::Io(_)))),
-                _ => assert!(matches!(result, Err(LogError::Full))),
+                Fault::ShortThenFull => assert!(matches!(result, Err(LogError::Full))),
+                _ => assert!(matches!(result, Err(LogError::Io(_)))),
             }
             assert_eq!(log.bounds(Events).await.unwrap(), 0..first);
             assert_eq!(append(&log, "after").await.unwrap(), first);
@@ -202,20 +203,20 @@ async fn positions_shown_after_a_restart_are_durable() {
 async fn callers_share_syncs_and_may_give_up() {
     let fs = SimFs::new();
     let log = Arc::new(open(&fs, &small()).unwrap());
-    fs.hold_syncs(Some(".seg"));
+    fs.hold(Held::Sync, ".seg");
     let spawn = |text: &'static str| {
         let log = Arc::clone(&log);
         tokio::spawn(async move { append(&log, text).await })
     };
     let first = spawn("first");
-    fs.wait_for_held_sync();
+    fs.wait_for_held();
     // Not durable yet, so nobody can see it.
     assert_eq!(log.bounds(Events).await.unwrap(), 0..0);
     let early = timeout(Duration::from_millis(20), log.wait_for(Events, 0)).await;
     assert!(early.is_err());
     // The other stream does not wait for this one.
     let events_only = fs.clone();
-    events_only.hold_syncs(Some("events/0"));
+    events_only.hold(Held::Sync, "events/0");
     timeout(
         Duration::from_secs(9),
         log.append(Replay, vec![Bytes::from("r")]),
@@ -228,7 +229,7 @@ async fn callers_share_syncs_and_may_give_up() {
     for _ in 0..50 {
         waiting.push(spawn("many"));
     }
-    wait_for_queue(&log, 51 * 48).await;
+    wait_for_queue(&log, 51 * (HEADER as u64 + 4)).await;
     // The one being written, and some that are waiting.
     first.abort();
     for waiting in waiting.iter().step_by(5) {
@@ -237,7 +238,7 @@ async fn callers_share_syncs_and_may_give_up() {
     for waiting in waiting.iter_mut().step_by(5) {
         assert!(waiting.await.unwrap_err().is_cancelled());
     }
-    fs.hold_syncs(None);
+    fs.release();
     let mut offsets = Vec::new();
     for (n, waiting) in waiting.into_iter().enumerate() {
         if n % 5 != 0 {
@@ -264,15 +265,15 @@ async fn the_queue_is_bounded() {
     // A large record is fine if nothing waits.
     let large = vec![Bytes::from(vec![1; 5000])];
     log.append(Events, large.clone()).await.unwrap();
-    fs.hold_syncs(Some(".seg"));
+    fs.hold(Held::Sync, ".seg");
     let first = tokio::spawn({
         let (log, large) = (Arc::clone(&log), large.clone());
         async move { log.append(Events, large).await }
     });
-    fs.wait_for_held_sync();
+    fs.wait_for_held();
     let refused = append(&log, "no room to wait").await;
     assert!(matches!(refused, Err(LogError::Full)));
-    fs.hold_syncs(None);
+    fs.release();
     first.await.unwrap().unwrap();
     append(&log, "later").await.unwrap();
     assert_eq!(log.metrics().streams[0].rejected_appends, 1);
@@ -285,7 +286,7 @@ async fn abandoned_changes_keep_their_order() {
     let log = Arc::new(open(&fs, &small()).unwrap());
     log.append(Events, vec![Bytes::new(); 9]).await.unwrap();
     log.register(Events, Ingest, Start::Oldest).await.unwrap();
-    fs.hold_syncs(Some("positions"));
+    fs.hold(Held::Sync, "positions");
     for end in [3, 6] {
         let late = log.commit(Events, Ingest, end);
         timeout(Duration::from_millis(5), late).await.unwrap_err();
@@ -296,8 +297,33 @@ async fn abandoned_changes_keep_their_order() {
     });
     tokio::time::sleep(Duration::from_millis(20)).await;
     assert!(!position.is_finished());
-    fs.hold_syncs(None);
+    fs.release();
     assert_eq!(position.await.unwrap().unwrap().committed, 6);
+}
+
+#[tokio::test]
+async fn the_sync_of_the_end_file_counts_too() {
+    let fs = SimFs::new();
+    let log = open(&fs, &small()).unwrap();
+    append(&log, "a").await.unwrap();
+    // It is synced after a second without appends.
+    fs.fail(0, Some(Op::Sync), Fault::Eio);
+    tokio::time::sleep(Duration::from_millis(1300)).await;
+    let result = append(&log, "b").await;
+    assert!(matches!(result, Err(LogError::Unavailable(_))));
+}
+
+#[test]
+fn stays_locked_until_the_last_write() {
+    let fs = SimFs::new();
+    let log = open(&fs, &small()).unwrap();
+    fs.hold(Held::Sync, "events/end");
+    let closing = std::thread::spawn(move || drop(log));
+    fs.wait_for_held();
+    assert!(open(&fs, &small()).is_err());
+    fs.release();
+    closing.join().unwrap();
+    open(&fs, &small()).unwrap();
 }
 
 #[tokio::test]

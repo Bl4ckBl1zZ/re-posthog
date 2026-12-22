@@ -10,7 +10,7 @@ use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
-use super::super::fs::{File, Fs};
+use super::super::fs::{Dir as OpenDir, File, Fs};
 
 const SECTOR: usize = 512;
 
@@ -51,10 +51,23 @@ pub enum Op {
 pub enum Fault {
     /// This call and all later ones fail. A write may be done in part.
     PowerOff,
+    /// This call and all later ones fail, but the machine goes on: `restart` keeps
+    /// everything that was written.
+    Kill,
     /// Fails without an effect. A sync loses what it should have stored.
     Eio,
     /// A write stores a part, then the disk is full once.
     ShortThenFull,
+    /// A write stores a part and fails.
+    Partial,
+}
+
+/// Calls that can be made to wait.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Held {
+    Open,
+    Sync,
+    Remove,
 }
 
 #[derive(Default)]
@@ -157,8 +170,8 @@ struct Sim {
     capacity: Option<u64>,
     locks: HashSet<PathBuf>,
     bad: BTreeSet<(PathBuf, u64)>,
-    /// Syncs and removals of files whose path contains this wait.
-    hold: Option<String>,
+    /// Calls of this kind wait if their path contains the text.
+    hold: Option<(Held, String)>,
     waiting: usize,
     lie_about_files: bool,
     lie_about_dirs: bool,
@@ -166,6 +179,7 @@ struct Sim {
 }
 
 pub const ROOT: &str = "/log";
+const TOP: &str = "/";
 
 #[derive(Clone)]
 pub struct SimFs(Arc<(Mutex<Sim>, Condvar)>);
@@ -230,6 +244,15 @@ impl SimFs {
         });
     }
 
+    /// After a kill: the kernel still has everything.
+    pub fn restart(&self) {
+        self.with(|sim| {
+            sim.off = false;
+            sim.full_once = false;
+            sim.faults.clear();
+        });
+    }
+
     /// The call after `skip` more ones fails, counting only `op` if it is given.
     pub fn fail(&self, skip: u64, op: Option<Op>, fault: Fault) {
         self.with(|sim| sim.faults.push((skip, op, fault)));
@@ -260,12 +283,14 @@ impl SimFs {
         self.with(|sim| (sim.lie_about_files, sim.lie_about_dirs) = (files, dirs));
     }
 
-    /// Waits while `hold_syncs` holds this path.
-    fn enter(&self, path: &Path) -> MutexGuard<'_, Sim> {
+    /// Waits while this call is held.
+    fn enter(&self, call: Held, path: &Path) -> MutexGuard<'_, Sim> {
         let (mutex, changed) = &*self.0;
         let mut sim = mutex.lock().unwrap();
         let path = path.to_str().unwrap();
-        while sim.hold.as_ref().is_some_and(|held| path.contains(held)) {
+        while sim.hold.as_ref().is_some_and(|(held, part)| {
+            *held == call && path.contains(part)
+        }) {
             sim.waiting += 1;
             changed.notify_all();
             sim = changed.wait(sim).unwrap();
@@ -274,13 +299,18 @@ impl SimFs {
         sim
     }
 
-    pub fn hold_syncs(&self, path: Option<&str>) {
-        self.with(|sim| sim.hold = path.map(str::to_owned));
+    pub fn hold(&self, call: Held, path: &str) {
+        self.with(|sim| sim.hold = Some((call, path.to_owned())));
         self.0.1.notify_all();
     }
 
-    /// Waits until a sync hangs because of `hold_syncs`.
-    pub fn wait_for_held_sync(&self) {
+    pub fn release(&self) {
+        self.with(|sim| sim.hold = None);
+        self.0.1.notify_all();
+    }
+
+    /// Waits until a call hangs because of `hold`.
+    pub fn wait_for_held(&self) {
         let mut sim = self.0.0.lock().unwrap();
         while sim.waiting == 0 {
             sim = self.0.1.wait(sim).unwrap();
@@ -321,6 +351,41 @@ impl SimFs {
         });
     }
 
+    /// Gives a file another name, durably.
+    pub fn link(&self, from: &str, to: &str) {
+        let (from, to) = (Path::new(ROOT).join(from), Path::new(ROOT).join(to));
+        self.with(|sim| {
+            let id = sim.file(&from).unwrap();
+            let (dir, name) = sim.parent(&to).unwrap();
+            let dir = sim.dirs.get_mut(&dir).unwrap();
+            dir.now.insert(name.clone(), id);
+            dir.disk.insert(name, id);
+        });
+    }
+
+    /// Moves something behind the back of the log, durably. Paths are absolute.
+    pub fn relocate(&self, from: &str, to: &str) {
+        self.with(|sim| {
+            let id = sim.lookup(Path::new(from)).unwrap();
+            for (path, add) in [(from, false), (to, true)] {
+                let (dir, name) = sim.parent(Path::new(path)).unwrap();
+                let dir = sim.dirs.get_mut(&dir).unwrap();
+                for names in [&mut dir.now, &mut dir.disk] {
+                    if add {
+                        names.insert(name.clone(), id);
+                    } else {
+                        names.remove(&name);
+                    }
+                }
+            }
+        });
+    }
+
+    /// Broken blocks can be read again.
+    pub fn heal(&self) {
+        self.with(|sim| sim.bad.clear());
+    }
+
     /// Reads of the block at `pos` fail.
     pub fn break_block(&self, path: &str, pos: u64) {
         let path = Path::new(ROOT).join(path);
@@ -350,7 +415,7 @@ impl Sim {
 
     fn lookup(&self, path: &Path) -> io::Result<usize> {
         let mut id = 0;
-        for part in path.strip_prefix(ROOT).unwrap().components() {
+        for part in path.strip_prefix(TOP).unwrap().components() {
             let name = part.as_os_str().to_str().unwrap();
             let dir = self.dirs.get(&id).ok_or_else(missing)?;
             id = *dir.now.get(name).ok_or_else(missing)?;
@@ -388,7 +453,7 @@ impl Sim {
             hit = Some(*fault);
             false
         });
-        if hit == Some(Fault::PowerOff) {
+        if matches!(hit, Some(Fault::PowerOff | Fault::Kill)) {
             self.off = true;
         }
         Ok(hit)
@@ -435,60 +500,12 @@ impl Fs for SimFs {
         })
     }
 
-    fn open_dir(&self, path: &Path) -> io::Result<Box<dyn File>> {
+    fn open_dir(&self, path: &Path) -> io::Result<Box<dyn OpenDir>> {
         self.with(|sim| {
             let id = sim.lookup(path)?;
             assert!(sim.dirs.contains_key(&id));
-            Ok(self.handle(id, path))
+            Ok(Box::new(self.handle(id, path)) as Box<_>)
         })
-    }
-
-    fn create(&self, path: &Path) -> io::Result<Box<dyn File>> {
-        self.with(|sim| {
-            sim.simple(Op::Create)?;
-            if sim.lookup(path).is_ok() {
-                return Err(ErrorKind::AlreadyExists.into());
-            }
-            let (dir, name) = sim.parent(path)?;
-            let id = sim.nodes;
-            sim.nodes += 1;
-            sim.files.insert(id, Node::default());
-            sim.change(dir, Change::Add(name, id));
-            Ok(self.handle(id, path))
-        })
-    }
-
-    fn open(&self, path: &Path) -> io::Result<Box<dyn File>> {
-        self.with(|sim| {
-            if sim.off {
-                return Err(no_power());
-            }
-            Ok(self.handle(sim.file(path)?, path))
-        })
-    }
-
-    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
-        self.with(|sim| {
-            sim.simple(Op::Rename)?;
-            let id = sim.lookup(from)?;
-            let ((dir, from), (other, to)) = (sim.parent(from)?, sim.parent(to)?);
-            assert_eq!(dir, other);
-            sim.change(dir, Change::Rename(from, to, id));
-            Ok(())
-        })
-    }
-
-    fn remove(&self, path: &Path) -> io::Result<()> {
-        let mut sim = self.enter(path);
-        sim.file(path)?;
-        sim.simple(Op::Remove)?;
-        let (dir, name) = sim.parent(path)?;
-        sim.change(dir, Change::Remove(name));
-        Ok(())
-    }
-
-    fn free(&self, _dir: &Path) -> io::Result<u64> {
-        self.with(|sim| Ok(sim.capacity.unwrap_or(1 << 40).saturating_sub(sim.used())))
     }
 
     fn lock(&self, path: &Path) -> io::Result<Box<dyn Send + Sync>> {
@@ -519,11 +536,84 @@ struct Handle {
 }
 
 impl SimFs {
-    fn handle(&self, id: usize, path: &Path) -> Box<dyn File> {
-        Box::new(Handle {
+    fn handle(&self, id: usize, path: &Path) -> Handle {
+        Handle {
             fs: self.clone(),
             id,
             path: path.to_owned(),
+        }
+    }
+}
+
+impl Handle {
+    /// Node of a file in this directory.
+    fn entry(&self, sim: &Sim, name: &str) -> io::Result<usize> {
+        let id = sim.dirs[&self.id].now.get(name).copied();
+        id.ok_or_else(missing)
+    }
+
+    fn file(&self, id: usize, name: &str) -> Box<dyn File> {
+        Box::new(self.fs.handle(id, &self.path.join(name)))
+    }
+}
+
+impl OpenDir for Handle {
+    fn open(&self, name: &str) -> io::Result<Box<dyn File>> {
+        let sim = self.fs.enter(Held::Open, &self.path.join(name));
+        if sim.off {
+            return Err(no_power());
+        }
+        let id = self.entry(&sim, name)?;
+        Ok(self.file(id, name))
+    }
+
+    fn create(&self, name: &str) -> io::Result<Box<dyn File>> {
+        self.fs.with(|sim| {
+            sim.simple(Op::Create)?;
+            if self.entry(sim, name).is_ok() {
+                return Err(ErrorKind::AlreadyExists.into());
+            }
+            let id = sim.nodes;
+            sim.nodes += 1;
+            sim.files.insert(id, Node::default());
+            sim.change(self.id, Change::Add(name.to_owned(), id));
+            Ok(self.file(id, name))
+        })
+    }
+
+    fn rename(&self, from: &str, to: &str) -> io::Result<()> {
+        self.fs.with(|sim| {
+            sim.simple(Op::Rename)?;
+            let id = self.entry(sim, from)?;
+            let change = Change::Rename(from.to_owned(), to.to_owned(), id);
+            sim.change(self.id, change);
+            Ok(())
+        })
+    }
+
+    fn remove(&self, name: &str) -> io::Result<()> {
+        let mut sim = self.fs.enter(Held::Remove, &self.path.join(name));
+        self.entry(&sim, name)?;
+        sim.simple(Op::Remove)?;
+        sim.change(self.id, Change::Remove(name.to_owned()));
+        Ok(())
+    }
+
+    fn sync(&self) -> io::Result<()> {
+        File::sync(self)
+    }
+
+    fn free(&self) -> io::Result<u64> {
+        self.fs
+            .with(|sim| Ok(sim.capacity.unwrap_or(1 << 40).saturating_sub(sim.used())))
+    }
+
+    fn is_at(&self, path: &Path) -> io::Result<bool> {
+        self.fs.with(|sim| {
+            if sim.off {
+                return Err(no_power());
+            }
+            Ok(sim.lookup(path).is_ok_and(|id| id == self.id))
         })
     }
 }
@@ -531,6 +621,13 @@ impl SimFs {
 impl File for Handle {
     fn len(&self) -> io::Result<u64> {
         self.fs.with(|sim| Ok(sim.files[&self.id].now.len() as u64))
+    }
+
+    fn links(&self) -> io::Result<u64> {
+        self.fs.with(|sim| {
+            let names = sim.dirs.values().flat_map(|dir| dir.now.values());
+            Ok(names.filter(|&&id| id == self.id).count() as u64)
+        })
     }
 
     fn read_at(&self, buf: &mut [u8], pos: u64) -> io::Result<usize> {
@@ -559,7 +656,10 @@ impl File for Handle {
                 return Err(ErrorKind::StorageFull.into());
             }
             let pos = usize::try_from(pos).unwrap();
+            // The kernel and the disk handle a sector as a whole.
+            let one_sector = pos / SECTOR == (pos + buf.len() - 1) / SECTOR;
             let part = match &mut sim.rng {
+                _ if one_sector => 0,
                 Some(rng) => usize::try_from(rng.below(buf.len() as u64)).unwrap(),
                 None => buf.len() / 2,
             };
@@ -568,12 +668,15 @@ impl File for Handle {
             let free = sim.capacity.map(|all| all.saturating_sub(sim.used()));
             let node = sim.files.get_mut(&self.id).unwrap();
             match fault {
-                Some(Fault::PowerOff) => {
+                Some(Fault::PowerOff | Fault::Kill | Fault::Partial) => {
                     node.write(&buf[..part], pos);
                     return Err(eio());
                 }
                 Some(Fault::Eio) => return Err(eio()),
                 Some(Fault::ShortThenFull) => {
+                    if one_sector {
+                        return Err(ErrorKind::StorageFull.into());
+                    }
                     let part = part.max(1);
                     node.write(&buf[..part], pos);
                     sim.full_once = true;
@@ -606,13 +709,13 @@ impl File for Handle {
     }
 
     fn sync(&self) -> io::Result<()> {
-        let mut sim = self.fs.enter(&self.path);
+        let mut sim = self.fs.enter(Held::Sync, &self.path);
         let is_dir = sim.dirs.contains_key(&self.id);
         let op = if is_dir { Op::SyncDir } else { Op::Sync };
         let fault = sim.call(op)?;
         let mut rng = sim.rng.clone();
         if let Some(fault) = fault {
-            if fault != Fault::PowerOff {
+            if !matches!(fault, Fault::PowerOff | Fault::Kill) {
                 // The kernel forgets what it could not store.
                 if let Some(dir) = sim.dirs.get_mut(&self.id) {
                     dir.pending.clear();

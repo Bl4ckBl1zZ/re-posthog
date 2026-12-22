@@ -23,7 +23,11 @@
 //! # Backups
 //! Segments are only appended to, and the other files are small. So a copy is good
 //! if the process stood still meanwhile, or if all files are from one snapshot.
-//! A copied segment may have more records than the copied `end`.
+//! A copied segment may have more records than the copied `end`. Hard links are
+//! fine for segments: a log that is opened makes its own copy of a file before it
+//! writes to it, which needs up to one segment of disk space. The files that change
+//! (`positions`, `end`, the newest segment) should be real copies, because a log
+//! that is already running goes on writing to them.
 //!
 //! In the copy, rename `id` to `copy-of`. A copy that is opened as a log then gets a
 //! new id. It must, since it gives its next offsets to other records, and ClickHouse
@@ -36,8 +40,13 @@
 //! Tokio's blocking threads.
 //!
 //! # Limits
-//! - Commits overwrite blocks that exist, so they work on a full ext4, XFS or
-//!   tmpfs. Btrfs and ZFS write to new blocks and can fail when they are full.
+//! - Commits overwrite blocks that exist, so they and opening work on a full ext4,
+//!   XFS or tmpfs. But a block that another file shares needs a new one: after a
+//!   copy with `cp --reflink` (the default of `cp` on XFS and Btrfs), or a snapshot
+//!   of the file system. Btrfs and ZFS always write to new blocks. There, commits
+//!   and opening can fail on a full disk.
+//! - Retention counts the time that a process has the log open, not the clock. So
+//!   records are kept longer if the app was stopped.
 //! - If the power fails and the last group commit is damaged by something else at
 //!   the same time, and the end file did not reach the disk (at most about 30
 //!   seconds, or 1 second after the last append), that damage looks like a write
@@ -47,6 +56,7 @@ mod copy;
 mod fs;
 mod keeper;
 mod metrics;
+mod patience;
 mod positions;
 mod record;
 mod recovery;
@@ -72,7 +82,7 @@ use bytes::Bytes;
 use tokio::sync::oneshot;
 
 pub use copy::{read_id, reset_to_copy};
-use fs::{Disk, File, Fs, read_full, write_all};
+use fs::{Dir, Disk, File, Fs, read_full, write_all};
 use keeper::{Job, Keeper};
 pub use metrics::{ConsumerMetrics, LATENCY_BOUNDS_US, Latency, Level, Metrics, StreamMetrics};
 use record::HEADER;
@@ -95,6 +105,9 @@ pub struct Config {
     /// Appends that wait for the disk may use this much memory per stream. More
     /// fail with `Full`. A single append may be larger if nothing else waits.
     pub queue_bytes: u64,
+    /// While a file is missing or the disk fails to read it, reads fail with `Io` for
+    /// this long. After that, the records count as lost.
+    pub read_patience: Duration,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -133,6 +146,7 @@ impl Config {
             segment_bytes: (max_bytes / 8).min(64 * 1024 * 1024),
             segment_age: Duration::from_secs(60 * 60),
             queue_bytes: 64 * 1024 * 1024,
+            read_patience: Duration::from_secs(5 * 60),
         }
     }
 }
@@ -169,15 +183,12 @@ pub struct DiskLog {
 impl DiskLog {
     /// Opens or creates a log. Reads the last segment of each stream.
     pub async fn open(config: Config) -> Result<Self, LogError> {
-        blocking(move || {
-            create_root(&config.dir)?;
-            Self::open_on(Arc::new(Disk), &config)
-        })
-        .await
+        blocking(move || Self::open_on(&Disk, &config)).await
     }
 
-    fn open_on(fs: Arc<dyn Fs>, config: &Config) -> Result<Self, LogError> {
-        let root = &config.dir;
+    fn open_on(fs: &dyn Fs, config: &Config) -> Result<Self, LogError> {
+        let root = &std::path::absolute(&config.dir)?;
+        create_root(fs, root)?;
         let lock = fs.lock(&root.join("lock")).map_err(|error| {
             let message = match error.kind() {
                 ErrorKind::WouldBlock => format!("another process uses the log in {root:?}"),
@@ -185,13 +196,15 @@ impl DiskLog {
             };
             io::Error::new(error.kind(), message)
         })?;
-        open_streams_file(&*fs, root, config)?;
-        let id = open_id(&*fs, root)?;
+        open_streams_file(fs, root, config)?;
+        let id = open_id(fs, root)?;
+        // The last process may have stopped just before it synced these names.
+        fs.open_dir(root)?.sync()?;
         let failure = Arc::new(Failure::default());
         let mut streams = Vec::new();
         for &(stream, limits) in &config.streams {
             let failure = Arc::clone(&failure);
-            let opened = recovery::open_stream(Arc::clone(&fs), root, stream, limits, failure)?;
+            let opened = recovery::open_stream(fs, root, stream, config, limits, failure)?;
             streams.push(StreamLog::start(opened, config, &id)?);
         }
         Ok(Self {
@@ -406,16 +419,21 @@ async fn blocking<T: Send + 'static>(
 }
 
 /// Creates the directory durably, with its parents.
-fn create_root(dir: &Path) -> io::Result<()> {
-    let dir = std::path::absolute(dir)?;
-    let missing: Vec<_> = dir.ancestors().take_while(|dir| !dir.exists()).collect();
+fn create_root(fs: &dyn Fs, dir: &Path) -> io::Result<()> {
+    let mut missing = Vec::new();
+    for dir in dir.ancestors() {
+        if fs.list(dir)?.is_some() {
+            break;
+        }
+        missing.push(dir);
+    }
     for dir in missing.into_iter().rev() {
-        match std::fs::create_dir(dir) {
+        match fs.create_dir(dir) {
             Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
             result => result?,
         }
         if let Some(parent) = dir.parent() {
-            std::fs::File::open(parent)?.sync_all()?;
+            fs.open_dir(parent)?.sync()?;
         }
     }
     Ok(())
@@ -430,7 +448,7 @@ const FORMAT: &str = "disk-log-1";
 /// Creates new streams, and fails if one that existed is gone. It would otherwise
 /// start again at offset 0 with its consumers forgotten.
 fn open_streams_file(fs: &dyn Fs, root: &Path, config: &Config) -> io::Result<()> {
-    let mut known = read_streams(read_line(fs, &root.join(STREAMS))?, root)?;
+    let mut known = read_streams(read_line(&*fs.open_dir(root)?, STREAMS)?, root)?;
     let before = known.len();
     for (stream, _) in &config.streams {
         let name = stream.name();
@@ -464,7 +482,7 @@ fn read_streams(line: Option<String>, root: &Path) -> io::Result<Vec<String>> {
 }
 
 fn open_id(fs: &dyn Fs, root: &Path) -> io::Result<String> {
-    if let Some(id) = read_line(fs, &root.join(ID))? {
+    if let Some(id) = read_line(&*fs.open_dir(root)?, ID)? {
         return Ok(id);
     }
     let id = uuid::Uuid::new_v4().simple().to_string();
@@ -473,10 +491,10 @@ fn open_id(fs: &dyn Fs, root: &Path) -> io::Result<String> {
 }
 
 /// Reads a file written by [`write_line`].
-fn read_line(fs: &dyn Fs, path: &Path) -> io::Result<Option<String>> {
-    match fs.open(path) {
+fn read_line(dir: &dyn Dir, name: &str) -> io::Result<Option<String>> {
+    match dir.open(name) {
         Err(error) if error.kind() == ErrorKind::NotFound => Ok(None),
-        file => parse_line(&*file?, path).map(Some),
+        file => parse_line(&*file?, Path::new(name)).map(Some),
     }
 }
 
@@ -497,16 +515,17 @@ fn parse_line(file: &dyn File, path: &Path) -> io::Result<String> {
 
 /// Replaces a file durably, at once.
 fn write_line(fs: &dyn Fs, root: &Path, name: &str, line: &str) -> io::Result<()> {
-    let temporary = root.join(format!("{name}.new"));
-    match fs.remove(&temporary) {
+    let dir = fs.open_dir(root)?;
+    let temporary = format!("{name}.new");
+    match dir.remove(&temporary) {
         Err(error) if error.kind() != ErrorKind::NotFound => return Err(error),
         _ => {}
     }
-    let file = fs.create(&temporary)?;
+    let file = dir.create(&temporary)?;
     write_all(&*file, format!("{} {line}\n", checksum(line)).as_bytes(), 0)?;
     file.sync()?;
-    fs.rename(&temporary, &root.join(name))?;
-    fs.open_dir(root)?.sync()
+    dir.rename(&temporary, name)?;
+    dir.sync()
 }
 
 fn checksum(line: &str) -> String {

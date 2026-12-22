@@ -13,8 +13,9 @@ use app_core::log::{Batch, Entry, LogError, Offset, RECORD_OVERHEAD, Record, Str
 use tokio::sync::watch;
 
 use super::Limits;
-use super::fs::{File, Fs};
+use super::fs::Dir;
 use super::metrics::{ConsumerMetrics, Counters, Level, StreamMetrics};
+use super::patience::Patience;
 use super::positions::Consumers;
 use super::record::{Found, Scanner};
 
@@ -26,6 +27,8 @@ const CURSORS: usize = 8;
 /// Only for counting each loss once.
 const MAX_LOST_RANGES: usize = 4096;
 const LEVEL_EVERY: Duration = Duration::from_secs(1);
+/// How long a refused append counts as a full log, if nothing changes.
+const REFUSED_FOR: Duration = Duration::from_secs(60);
 
 pub(super) fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
@@ -36,6 +39,26 @@ pub(super) fn now_ms() -> u64 {
     since.map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
+/// Time that processes have had the log open, all together. Unlike the clock it
+/// never jumps, and it never runs faster than real time.
+pub(super) struct Running {
+    before: u64,
+    since: Instant,
+}
+
+impl Running {
+    pub fn new(before: u64) -> Self {
+        let since = Instant::now();
+        Self { before, since }
+    }
+
+    pub fn ms(&self) -> u64 {
+        let now = u64::try_from(self.since.elapsed().as_millis());
+        self.before.saturating_add(now.unwrap_or(u64::MAX))
+    }
+}
+
+/// For metrics only, since the clock can be wrong.
 fn age(time: u64) -> Duration {
     Duration::from_millis(now_ms().saturating_sub(time))
 }
@@ -82,8 +105,8 @@ pub(super) struct Segment {
     /// Durable bytes.
     pub len: u64,
     pub first_time: Option<u64>,
-    /// Not before the time of the last record.
-    pub last_time: u64,
+    /// Running time of the log, not before the last record.
+    pub last_running: u64,
     /// Offset, place and time of some records.
     pub hints: Vec<(Offset, u64, u64)>,
 }
@@ -103,8 +126,12 @@ pub(super) struct State {
     pub segments: VecDeque<Segment>,
     /// The writer still adds to the last segment.
     pub writing: bool,
-    /// Bytes in files that could not be deleted.
-    pub stuck_bytes: u64,
+    /// Every consumer has read everything before this, and it was deleted.
+    pub deleted: Offset,
+    /// Name and size of the segment that is being deleted. Stays here if that fails.
+    pub deleting: Option<(String, u64)>,
+    /// When an append was refused, until something is stored or deleted.
+    refused: Option<Instant>,
     /// Durable positions.
     pub positions: Consumers,
     /// The lowest position that may be on disk, for every consumer that may be on
@@ -118,7 +145,11 @@ pub(super) struct State {
 }
 
 impl State {
-    pub fn new(first: Offset, end: Offset, segments: VecDeque<Segment>, on: Consumers) -> Self {
+    pub fn new(
+        (first, end, deleted): (Offset, Offset, Offset),
+        segments: VecDeque<Segment>,
+        on: Consumers,
+    ) -> Self {
         let floors = on
             .iter()
             .map(|(name, s)| (name.clone(), s.position.committed));
@@ -127,7 +158,9 @@ impl State {
             end,
             segments,
             writing: false,
-            stuck_bytes: 0,
+            deleted,
+            deleting: None,
+            refused: None,
             floors: floors.collect(),
             positions: on,
             cursors: VecDeque::new(),
@@ -138,7 +171,8 @@ impl State {
     }
 
     pub fn size(&self) -> u64 {
-        self.stuck_bytes + self.segments.iter().map(|s| s.len).sum::<u64>()
+        let deleting = self.deleting.as_ref().map_or(0, |file| file.1);
+        deleting + self.segments.iter().map(|s| s.len).sum::<u64>()
     }
 
     /// Every consumer has durably passed everything before this.
@@ -173,12 +207,13 @@ impl State {
 
 pub(super) struct Shared {
     pub stream: Stream,
-    pub dir: PathBuf,
-    pub fs: Arc<dyn Fs>,
+    pub path: PathBuf,
     /// Open all the time: each handle reports a failed write-back once, so a
     /// handle opened later could miss it.
-    pub dir_handle: Box<dyn File>,
+    pub dir: Box<dyn Dir>,
     pub limits: Limits,
+    pub patience: Patience,
+    pub running: Running,
     pub state: Mutex<State>,
     pub end: watch::Sender<Offset>,
     pub failure: Arc<Failure>,
@@ -189,7 +224,6 @@ pub(super) struct Shared {
 
 /// Where a read continues.
 struct Place {
-    path: PathBuf,
     marker: u64,
     base: Offset,
     end: Offset,
@@ -203,11 +237,16 @@ impl Shared {
     }
 
     pub fn sync_dir(&self) -> io::Result<()> {
-        let result = self.dir_handle.sync();
+        let result = self.dir.sync();
         if let Err(error) = &result {
             self.failure.set("sync of a log directory failed", error);
         }
         result
+    }
+
+    /// Whether the next process will find this directory where it is now.
+    pub fn is_in_place(&self) -> io::Result<bool> {
+        self.dir.is_at(&self.path)
     }
 
     pub fn report_lost(&self, range: Range<Offset>, reason: &str) {
@@ -261,7 +300,11 @@ impl Shared {
             };
             let done = match place {
                 Ok((place, stop)) => {
-                    self.read_segment(&place, stop, max_bytes, &mut size, &mut batch)?
+                    match self.read_segment(&place, stop, max_bytes, &mut size, &mut batch) {
+                        // The next read starts with the failure.
+                        Err(_) if !batch.entries.is_empty() => true,
+                        result => result?,
+                    }
                 }
                 Err(end) => {
                     let lost = batch.next..end;
@@ -286,7 +329,6 @@ impl Shared {
         let hints = segment.hints.iter().map(|h| (h.0, h.1));
         let near = known.chain(hints).filter(|place| place.0 <= offset).max();
         Place {
-            path: self.dir.join(segment_name(segment.base, segment.marker)),
             marker: segment.marker,
             base: segment.base,
             end: segment.end,
@@ -304,11 +346,14 @@ impl Shared {
         size: &mut usize,
         batch: &mut Batch,
     ) -> Result<bool, LogError> {
-        let file = match self.fs.open(&place.path) {
-            Err(e) if e.kind() == ErrorKind::NotFound => {
-                if self.state().first > batch.next {
-                    return Ok(false);
-                }
+        let file = self.dir.open(&segment_name(place.base, place.marker));
+        if file.is_err() && self.state().first > batch.next {
+            // Deleted since, because nobody needs it.
+            return Ok(false);
+        }
+        let file = match self.patience.open(place.base, file)? {
+            Some(file) => file,
+            None => {
                 let lost = batch.next..place.end.min(stop);
                 return Ok(self.push_lost(
                     lost,
@@ -318,15 +363,14 @@ impl Shared {
                     batch,
                 ));
             }
-            file => file?,
         };
         let stop = stop.min(place.end);
-        let mut scanner = Scanner::new(&*file, place.marker, place.from, place.end, place.len);
+        let mut scanner = Scanner::new(&*file, place.marker, place.from, place.end, place.len)
+            .patient(&self.patience, place.base);
         let mut hints = Vec::new();
         let mut cursor = place.from;
         let mut full = false;
         while batch.next < stop && !full {
-            cursor = (scanner.next, scanner.pos);
             match scanner.find()? {
                 Found::End => break,
                 Found::Lost(range, reason) => {
@@ -362,9 +406,8 @@ impl Shared {
                     }
                 }
             }
-            if scanner.next <= batch.next {
-                cursor = (scanner.next, scanner.pos);
-            }
+            // Never used for an offset before it.
+            cursor = (scanner.next, scanner.pos);
         }
         let mut state = self.state();
         if let Some(segment) = state.segments.iter_mut().find(|s| s.base == place.base) {
@@ -415,41 +458,66 @@ impl Shared {
         if self.failure.get().is_some() {
             return false;
         }
-        let (segment, expired) = {
+        let name = {
             let mut state = self.state();
-            let passed = state.passed().unwrap_or(0);
-            let deletable = state.segments.len() - usize::from(state.writing);
-            let Some(oldest) = state.segments.front() else {
-                return false;
-            };
-            let expired = age(oldest.last_time) >= self.limits.retention;
-            if deletable == 0 || oldest.end > passed || (only_expired && !expired) {
+            if state.deleting.is_none() && !self.choose_oldest(&mut state, only_expired) {
                 return false;
             }
-            let Some(segment) = state.segments.pop_front() else {
+            let Some((name, _)) = &state.deleting else {
                 return false;
             };
-            state.first = state.first.max(segment.end);
-            state.cursors.retain(|c| c.0 != segment.base);
-            let first = state.first;
-            state.lost.retain(|_, end| *end > first);
-            // Counted until the file is really gone.
-            state.stuck_bytes += segment.len;
-            (segment, expired)
+            name.clone()
         };
-        let path = self.dir.join(segment_name(segment.base, segment.marker));
-        match self.fs.remove(&path) {
+        match self.dir.remove(&name) {
             Err(error) if error.kind() != ErrorKind::NotFound => {
-                tracing::warn!(?path, %error, "cannot delete a log segment before a restart");
-                return true;
+                // Tried again before the next one, so that no gap appears.
+                self.counters.failed_deletes.fetch_add(1, Relaxed);
+                let what = format!("cannot delete the log segment {name}: {error}");
+                self.counters.delete_problem.set(what);
+                return false;
             }
-            _ => self.state().stuck_bytes -= segment.len,
+            _ => self.counters.delete_problem.clear(),
         }
-        if !expired {
-            self.counters.deleted_early.fetch_add(1, Relaxed);
+        {
+            let mut state = self.state();
+            state.deleting = None;
+            state.refused = None;
         }
         // One at a time, so that a crash cannot leave a gap between segments.
         self.sync_dir().is_ok()
+    }
+
+    /// Takes the oldest segment out of the list, if it may be deleted.
+    fn choose_oldest(&self, state: &mut State, only_expired: bool) -> bool {
+        let passed = state.passed().unwrap_or(0);
+        let deletable = state.segments.len() - usize::from(state.writing);
+        let Some(oldest) = state.segments.front() else {
+            return false;
+        };
+        let kept = self.running.ms().saturating_sub(oldest.last_running);
+        let expired = u128::from(kept) >= self.limits.retention.as_millis();
+        if deletable == 0 || oldest.end > passed || (only_expired && !expired) {
+            return false;
+        }
+        let Some(segment) = state.segments.pop_front() else {
+            return false;
+        };
+        state.first = state.first.max(segment.end);
+        state.deleted = segment.end;
+        state.cursors.retain(|c| c.0 != segment.base);
+        let first = state.first;
+        state.lost.retain(|_, end| *end > first);
+        // Counted until the file is really gone.
+        state.deleting = Some((segment_name(segment.base, segment.marker), segment.len));
+        if !expired {
+            self.counters.deleted_early.fetch_add(1, Relaxed);
+        }
+        true
+    }
+
+    /// An append did not fit, or something was stored.
+    pub fn set_refused(&self, refused: bool) {
+        self.state().refused = refused.then(Instant::now);
     }
 
     /// Bytes that can be written now, after deleting what is needed for `wanted`.
@@ -467,7 +535,7 @@ impl Shared {
     }
 
     fn room(&self, used: u64) -> u64 {
-        let free = match self.fs.free(&self.dir) {
+        let free = match self.dir.free() {
             Ok(free) => free.saturating_sub(self.limits.min_free_bytes),
             Err(error) => {
                 tracing::warn!(%error, "cannot get the free disk space");
@@ -478,13 +546,16 @@ impl Shared {
     }
 
     /// Level and room, as if everything consumed was deleted.
-    fn level(&self, size: u64, consumed: u64) -> (Level, u64) {
+    fn level(&self, size: u64, consumed: u64, refused: Option<Instant>) -> (Level, u64) {
         let max = self.limits.max_bytes;
         let by_size = max.saturating_sub(size - consumed);
-        let free = self.fs.free(&self.dir).unwrap_or(u64::MAX);
+        let free = self.dir.free().unwrap_or(u64::MAX);
         let free = free.saturating_add(consumed);
         let room = by_size.min(free.saturating_sub(self.limits.min_free_bytes));
+        // The file system can be full although it reports free space.
+        let refused = refused.is_some_and(|at| at.elapsed() < REFUSED_FOR);
         let level = match room {
+            _ if refused => Level::Full,
             room if room < 64 * 1024 => Level::Full,
             room if room < max / 5 => Level::Critical,
             room if room < max / 2 => Level::Warning,
@@ -495,15 +566,15 @@ impl Shared {
 
     /// Logs when the log gets full, or has room again.
     pub fn watch_level(&self) {
-        let (size, consumed) = {
+        let (size, consumed, refused) = {
             let mut state = self.state();
             if state.level_checked.elapsed() < LEVEL_EVERY {
                 return;
             }
             state.level_checked = Instant::now();
-            (state.size(), state.consumed_bytes())
+            (state.size(), state.consumed_bytes(), state.refused)
         };
-        let (level, room) = self.level(size, consumed);
+        let (level, room) = self.level(size, consumed, refused);
         let before = std::mem::replace(&mut self.state().level, level);
         let stream = self.stream.name();
         if level > before {
@@ -535,8 +606,9 @@ impl Shared {
         let consumers = consumers.collect();
         let oldest = state.segments.iter().find_map(|s| s.first_time);
         let (first, end, segments) = (state.first, state.end, state.segments.len());
+        let refused = state.refused;
         drop(state);
-        let (level, room_bytes) = self.level(size_bytes, consumed_bytes);
+        let (level, room_bytes) = self.level(size_bytes, consumed_bytes, refused);
         let get = |counter: &AtomicU64| counter.load(Relaxed);
         StreamMetrics {
             stream: self.stream,
@@ -556,6 +628,9 @@ impl Shared {
             lost_records: get(&self.counters.lost_records),
             torn_bytes: get(&self.counters.torn_bytes),
             deleted_early: get(&self.counters.deleted_early),
+            failed_appends: get(&self.counters.failed_appends),
+            failed_deletes: get(&self.counters.failed_deletes),
+            problems: self.counters.problems(),
             queued_bytes: get(&self.counters.queued_bytes),
         }
     }

@@ -47,13 +47,13 @@ impl Keeper {
     }
 
     fn save(&mut self, consumers: Consumers) -> io::Result<()> {
-        let (first, end) = {
+        let (deleted, end) = {
             let state = self.shared.state();
-            (state.first, state.end)
+            (state.deleted, state.end)
         };
         let stored = Stored {
             end,
-            first,
+            deleted,
             consumers,
         };
         self.uncertain = true;
@@ -63,6 +63,11 @@ impl Keeper {
                 self.shared.failure.set(what, error);
             }
             return Err(error.into());
+        }
+        // Otherwise the next process would not see this.
+        if !(self.file.exists()? && self.shared.is_in_place()?) {
+            let message = "the log directory was moved or deleted";
+            return Err(io::Error::new(io::ErrorKind::NotFound, message));
         }
         self.uncertain = false;
         self.consumers = stored.consumers;
@@ -157,7 +162,7 @@ impl Keeper {
             // The id may have been replaced since.
             let saved = self.consumers.get(consumer.name());
             let id = saved.map_or("", |saved| saved.prepared_under.as_str());
-            return Ok(self.token(id, position.committed, requested));
+            return Ok(self.token(consumer, id, position.committed, requested));
         }
         let end = self.shared.state().end;
         if position.prepared.is_some() || requested <= position.committed || requested > end {
@@ -176,11 +181,12 @@ impl Keeper {
             prepared_under: self.id.clone(),
         };
         self.change(consumer, Some(to))?;
-        Ok(self.token(&self.id, position.committed, requested))
+        Ok(self.token(consumer, &self.id, position.committed, requested))
     }
 
-    fn token(&self, id: &str, start: Offset, end: Offset) -> String {
-        format!("{id}:{}:{start}-{end}", self.shared.stream.name())
+    fn token(&self, consumer: Consumer, id: &str, start: Offset, end: Offset) -> String {
+        let stream = self.shared.stream.name();
+        format!("{id}:{stream}:{}:{start}-{end}", consumer.name())
     }
 
     pub fn commit(&mut self, consumer: Consumer, requested: Offset) -> Result<(), LogError> {

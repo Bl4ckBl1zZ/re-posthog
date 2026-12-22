@@ -8,7 +8,7 @@ use futures::FutureExt;
 
 use super::super::DiskLog;
 use super::model::{CONSUMERS, Model, open, small};
-use super::sim::{Fault, Rng, SimFs};
+use super::sim::{Fault, Op, Rng, SimFs};
 use Stream::{Events, Replay};
 
 /// Uses everything: several segments, group commits, all position changes and
@@ -128,6 +128,59 @@ fn the_recovery_crashes_too() {
     rounds(30, async |round| {
         every_call(|_| Some(round), |_| None).await;
         every_call(|_| Some(round), |at| Some(round * 1000 + at)).await;
+    });
+}
+
+/// The process stops at some call, or a sync fails and it is restarted. The kernel
+/// still shows everything. Then the power goes off during the recovery, so whatever
+/// the recovery relied on must have been made durable first.
+async fn restart_then_crash(first: (u64, Option<Op>, Fault), again: u64, seed: u64) -> bool {
+    let config = small();
+    let fs = SimFs::new();
+    fs.set_rng(Rng::new(seed));
+    let (skip, op, fault) = first;
+    fs.fail(skip, op, fault);
+    let mut model = Model::default();
+    let mut failed = true;
+    if let Ok(log) = open(&fs, &config) {
+        model.id = Some(log.log_id().to_owned());
+        failed = workload(&log, &mut model).await.is_err();
+        failed |= log.metrics().refuses_writes.is_some();
+    } else {
+        // Nobody has seen the id.
+        model.id = None;
+    }
+    fs.restart();
+    if fault != Fault::Kill && model.id.is_none() {
+        return true;
+    }
+    fs.fail(again, None, Fault::PowerOff);
+    if let Ok(log) = open(&fs, &config) {
+        // What it shows must stay, also if the power goes off now.
+        let _ = model.check(&log).await;
+    }
+    fs.crash(Some(Rng::new(seed ^ 0x55aa)));
+    let log = open(&fs, &config).unwrap();
+    model.check(&log).await.unwrap();
+    model.append(&log, Events, &[vec![9], vec![2000]]).await.unwrap();
+    model.check(&log).await.unwrap();
+    failed
+}
+
+#[test]
+fn a_restart_and_then_a_power_loss() {
+    rounds(28, async |again| {
+        for (op, fault) in [
+            (None, Fault::Kill),
+            (Some(Op::Sync), Fault::Eio),
+            (Some(Op::SyncDir), Fault::Eio),
+        ] {
+            let mut skip = 0;
+            while restart_then_crash((skip, op, fault), again, skip * 100 + again).await {
+                skip += 1;
+            }
+            assert!(skip > 10, "{op:?} {fault:?}: {skip}");
+        }
     });
 }
 

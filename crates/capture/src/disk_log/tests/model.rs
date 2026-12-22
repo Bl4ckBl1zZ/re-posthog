@@ -2,7 +2,6 @@
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
-use std::sync::Arc;
 use std::time::Duration;
 
 use app_core::log::{Consumer, DurableLog, Entry, LogError, Offset, Position, Start, Stream};
@@ -25,12 +24,13 @@ pub fn small() -> Config {
     Config {
         streams: STREAMS.map(|stream| (stream, limits)).to_vec(),
         segment_bytes: 3000,
+        read_patience: Duration::ZERO,
         ..Config::new(Path::new(ROOT), 0)
     }
 }
 
 pub fn open(fs: &SimFs, config: &Config) -> Result<DiskLog, LogError> {
-    DiskLog::open_on(Arc::new(fs.clone()), config)
+    DiskLog::open_on(fs, config)
 }
 
 #[derive(Default)]
@@ -292,6 +292,10 @@ enum Step {
     Reopen,
     /// Seed for what survives, or nothing does.
     Crash(Option<u64>),
+    /// The next restart loses power after this many calls, and starts again.
+    CrashRecovery(u64),
+    /// One block of a segment cannot be read for a while.
+    Unreadable(usize, usize, u64),
     /// After this many calls.
     Fault(u64, Option<Op>, Fault),
     Check,
@@ -315,6 +319,7 @@ fn steps() -> impl Strategy<Value = Vec<Step>> {
         3 => Just(Fault::PowerOff),
         1 => Just(Fault::Eio),
         1 => Just(Fault::ShortThenFull),
+        1 => Just(Fault::Partial),
     ];
     let step = prop_oneof![
         8 => (stream.clone(), calls).prop_map(|(s, c)| Step::Append(s, c)),
@@ -326,6 +331,9 @@ fn steps() -> impl Strategy<Value = Vec<Step>> {
         2 => Just(Step::Reopen),
         2 => any::<Option<u64>>().prop_map(Step::Crash),
         3 => (0..12_u64, op, fault).prop_map(|(n, op, f)| Step::Fault(n, op, f)),
+        2 => (0..25_u64).prop_map(Step::CrashRecovery),
+        1 => (0..2_usize, any::<usize>(), 0..3_u64)
+            .prop_map(|(s, segment, block)| Step::Unreadable(s, segment, block)),
         2 => Just(Step::Check),
     ];
     prop::collection::vec(step, 1..40)
@@ -334,10 +342,12 @@ fn steps() -> impl Strategy<Value = Vec<Step>> {
 async fn run(steps: Vec<Step>, seed: u64) {
     let fs = SimFs::new();
     fs.set_rng(Rng::new(seed));
-    let config = small();
+    let mut config = small();
+    config.read_patience = Duration::from_secs(3600);
     let mut model = Model::default();
     let mut open_log = Some(open(&fs, &config).unwrap());
     let mut faults = false;
+    let mut crash_recovery = None;
     for step in steps {
         // Whatever failed, a process can always be started again.
         let Some(log) = &open_log else {
@@ -378,6 +388,22 @@ async fn run(steps: Vec<Step>, seed: u64) {
                 Ok(())
             }
             Step::Check => model.check(log).await,
+            Step::CrashRecovery(calls) => {
+                crash_recovery = Some(calls);
+                Ok(())
+            }
+            Step::Unreadable(s, segment, block) => {
+                let names = fs.names(STREAMS[s].name()).into_iter();
+                let names: Vec<_> = names.filter(|n| n.ends_with(".seg")).collect();
+                if let Some(name) = names.get(segment % names.len().max(1)) {
+                    let path = format!("{}/{name}", STREAMS[s].name());
+                    fs.break_block(&path, block * 4096);
+                    // Finds everything or fails, but reports no loss.
+                    let _ = model.check(log).await;
+                    fs.heal();
+                }
+                Ok(())
+            }
             Step::Reopen | Step::Crash(_) => Ok(()),
         };
         if let Err(error) = &result {
@@ -405,6 +431,11 @@ async fn run(steps: Vec<Step>, seed: u64) {
                 None => fs.clear_faults(),
             }
             faults = false;
+            if let Some(calls) = crash_recovery.take() {
+                fs.fail(calls, None, Fault::PowerOff);
+                drop(open(&fs, &config));
+                fs.crash(Some(Rng::new(seed ^ calls)));
+            }
             let log = open(&fs, &config).unwrap();
             model.check(&log).await.unwrap();
             open_log = Some(log);

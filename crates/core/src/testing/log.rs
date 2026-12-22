@@ -290,7 +290,7 @@ impl DurableLog for MemoryLog {
                 return Ok(s.tokens[&consumer].clone());
             }
             let range = format!("{}-{requested}", position.committed);
-            let token = format!("{}:{}:{range}", self.id, stream.name());
+            let token = format!("{}:{}:{}:{range}", self.id, stream.name(), consumer.name());
             s.tokens.insert(consumer, token.clone());
             let prepared = Some(requested);
             s.consumers.insert(
@@ -376,13 +376,13 @@ mod tests {
         log.append(stream, vec![Bytes::new(); 3]).await.unwrap();
         log.register(stream, consumer, Start::Oldest).await.unwrap();
         let old = log.prepare(stream, consumer, 2).await.unwrap();
-        assert_eq!(old, format!("{}:events:0-2", log.log_id()));
+        assert_eq!(old, format!("{}:events:ingest:0-2", log.log_id()));
         let restored = log.with_new_id();
         assert_ne!(restored.log_id(), log.log_id());
         assert_eq!(restored.prepare(stream, consumer, 2).await.unwrap(), old);
         restored.commit(stream, consumer, 2).await.unwrap();
         let new = restored.prepare(stream, consumer, 3).await.unwrap();
-        assert_eq!(new, format!("{}:events:2-3", restored.log_id()));
+        assert_eq!(new, format!("{}:events:ingest:2-3", restored.log_id()));
     }
 
     /// Runs the check on a log that `damage` breaks each time it is opened.

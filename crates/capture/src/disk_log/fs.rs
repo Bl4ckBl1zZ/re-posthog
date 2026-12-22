@@ -1,28 +1,40 @@
 //! The few file-system calls the log makes, so that tests can make them fail.
 
 use std::io::{self, ErrorKind};
-use std::os::unix::fs::FileExt;
+use std::os::unix::fs::{FileExt, MetadataExt};
 use std::path::Path;
+
+use rustix::fs::{AtFlags, Mode, OFlags};
 
 pub(super) trait Fs: Send + Sync + 'static {
     /// Names in a directory, or `None` if it does not exist.
     fn list(&self, dir: &Path) -> io::Result<Option<Vec<String>>>;
     fn create_dir(&self, path: &Path) -> io::Result<()>;
-    /// Opens a directory, only to sync it.
-    fn open_dir(&self, path: &Path) -> io::Result<Box<dyn File>>;
-    /// Creates a file that must not exist yet.
-    fn create(&self, path: &Path) -> io::Result<Box<dyn File>>;
-    fn open(&self, path: &Path) -> io::Result<Box<dyn File>>;
-    fn rename(&self, from: &Path, to: &Path) -> io::Result<()>;
-    fn remove(&self, path: &Path) -> io::Result<()>;
-    /// Bytes that this process may still write to the disk of `dir`.
-    fn free(&self, dir: &Path) -> io::Result<u64>;
+    fn open_dir(&self, path: &Path) -> io::Result<Box<dyn Dir>>;
     /// Takes an exclusive lock that ends when the result is dropped.
     fn lock(&self, path: &Path) -> io::Result<Box<dyn Send + Sync>>;
 }
 
+/// An open directory. It stays the same one if its path leads elsewhere later, so a
+/// file is not missing only because the directory was moved.
+pub(super) trait Dir: Send + Sync {
+    fn open(&self, name: &str) -> io::Result<Box<dyn File>>;
+    /// Creates a file that must not exist yet.
+    fn create(&self, name: &str) -> io::Result<Box<dyn File>>;
+    fn rename(&self, from: &str, to: &str) -> io::Result<()>;
+    /// Removes a file.
+    fn remove(&self, name: &str) -> io::Result<()>;
+    fn sync(&self) -> io::Result<()>;
+    /// Bytes that this process may still write to its disk.
+    fn free(&self) -> io::Result<u64>;
+    /// Whether `path` leads to this directory.
+    fn is_at(&self, path: &Path) -> io::Result<bool>;
+}
+
 pub(super) trait File: Send + Sync {
     fn len(&self) -> io::Result<u64>;
+    /// Number of names. 0 after it was deleted.
+    fn links(&self) -> io::Result<u64>;
     /// May read less than asked for.
     fn read_at(&self, buf: &mut [u8], pos: u64) -> io::Result<usize>;
     /// May write less than asked for.
@@ -62,38 +74,52 @@ pub(super) fn until_next_block(pos: u64) -> usize {
 }
 
 const EIO: i32 = 5;
-const BLOCK: usize = 4096;
+pub(super) const BLOCK: usize = 4096;
+/// Pauses for bad blocks in one call of [`read_or_zero`].
+const PAUSES: usize = 20;
 
-/// Fills `buf`. What the disk cannot read becomes zeros, so that a checksum fails
-/// and the reader goes on, instead of failing on the same bad sector forever.
-pub(super) fn read_or_zero(file: &dyn File, buf: &mut [u8], pos: u64) -> io::Result<()> {
-    match read_full(file, buf, pos) {
-        Err(e) if e.raw_os_error() == Some(EIO) => {}
-        result => return result,
+/// Fills `buf`, with zeros for what the disk cannot read, so that a checksum fails.
+/// Returns whether there was such a block. It may be readable again later, so its
+/// contents must not be given up because of this alone.
+pub(super) fn read_or_zero(file: &dyn File, buf: &mut [u8], pos: u64) -> io::Result<bool> {
+    let mut pauses = 0;
+    read_blocks(file, buf, pos, |block, at| {
+        let mut result = read_full(file, block, at);
+        while matches!(&result, Err(e) if e.raw_os_error() == Some(EIO)) && pauses < PAUSES {
+            pauses += 1;
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            result = read_full(file, block, at);
+        }
+        match result {
+            Err(e) if e.raw_os_error() == Some(EIO) => Ok(false),
+            result => result.map(|()| true),
+        }
+    })
+}
+
+/// Fills `buf` in one go, or if that fails, block by block. `read` says whether it
+/// could read a block; if not, that becomes zeros. Returns whether any failed.
+pub(super) fn read_blocks(
+    file: &dyn File,
+    buf: &mut [u8],
+    pos: u64,
+    mut read: impl FnMut(&mut [u8], u64) -> io::Result<bool>,
+) -> io::Result<bool> {
+    if read_full(file, buf, pos).is_ok() {
+        return Ok(false);
     }
-    let mut done = 0;
+    let (mut done, mut failed) = (0, false);
     while done < buf.len() {
         let at = pos + done as u64;
         let end = (done + until_next_block(at)).min(buf.len());
         let block = &mut buf[done..end];
-        done = end;
-        let mut tries = 0;
-        loop {
-            match read_full(file, block, at) {
-                Err(e) if e.raw_os_error() == Some(EIO) && tries < 2 => {
-                    tries += 1;
-                    std::thread::sleep(std::time::Duration::from_millis(5));
-                }
-                Err(e) if e.raw_os_error() == Some(EIO) => {
-                    block.fill(0);
-                    break;
-                }
-                Err(e) => return Err(e),
-                Ok(()) => break,
-            }
+        if !read(block, at)? {
+            block.fill(0);
+            failed = true;
         }
+        done = end;
     }
-    Ok(())
+    Ok(failed)
 }
 
 /// Bytes after the end of the file become zeros.
@@ -132,32 +158,8 @@ impl Fs for Disk {
         std::fs::create_dir(path)
     }
 
-    fn open_dir(&self, path: &Path) -> io::Result<Box<dyn File>> {
-        Ok(Box::new(std::fs::File::open(path)?))
-    }
-
-    fn create(&self, path: &Path) -> io::Result<Box<dyn File>> {
-        let mut options = std::fs::File::options();
-        options.read(true).write(true).create_new(true);
-        Ok(Box::new(options.open(path)?))
-    }
-
-    fn open(&self, path: &Path) -> io::Result<Box<dyn File>> {
-        let file = std::fs::File::options().read(true).write(true).open(path)?;
-        Ok(Box::new(file))
-    }
-
-    fn rename(&self, from: &Path, to: &Path) -> io::Result<()> {
-        std::fs::rename(from, to)
-    }
-
-    fn remove(&self, path: &Path) -> io::Result<()> {
-        std::fs::remove_file(path)
-    }
-
-    fn free(&self, dir: &Path) -> io::Result<u64> {
-        let stats = rustix::fs::statvfs(dir)?;
-        Ok(stats.f_bavail.saturating_mul(stats.f_frsize))
+    fn open_dir(&self, path: &Path) -> io::Result<Box<dyn Dir>> {
+        Ok(Box::new(OpenDir(std::fs::File::open(path)?)))
     }
 
     fn lock(&self, path: &Path) -> io::Result<Box<dyn Send + Sync>> {
@@ -172,9 +174,59 @@ impl Fs for Disk {
     }
 }
 
+struct OpenDir(std::fs::File);
+
+impl OpenDir {
+    fn file(&self, name: &str, flags: OFlags) -> io::Result<Box<dyn File>> {
+        let flags = flags | OFlags::RDWR | OFlags::CLOEXEC;
+        let file = rustix::fs::openat(&self.0, name, flags, Mode::from_raw_mode(0o666))?;
+        Ok(Box::new(std::fs::File::from(file)))
+    }
+}
+
+impl Dir for OpenDir {
+    fn open(&self, name: &str) -> io::Result<Box<dyn File>> {
+        self.file(name, OFlags::empty())
+    }
+
+    fn create(&self, name: &str) -> io::Result<Box<dyn File>> {
+        self.file(name, OFlags::CREATE | OFlags::EXCL)
+    }
+
+    fn rename(&self, from: &str, to: &str) -> io::Result<()> {
+        Ok(rustix::fs::renameat(&self.0, from, &self.0, to)?)
+    }
+
+    fn remove(&self, name: &str) -> io::Result<()> {
+        Ok(rustix::fs::unlinkat(&self.0, name, AtFlags::empty())?)
+    }
+
+    fn sync(&self) -> io::Result<()> {
+        self.0.sync_all()
+    }
+
+    fn free(&self) -> io::Result<u64> {
+        let stats = rustix::fs::fstatvfs(&self.0)?;
+        Ok(stats.f_bavail.saturating_mul(stats.f_frsize))
+    }
+
+    fn is_at(&self, path: &Path) -> io::Result<bool> {
+        let there = match std::fs::metadata(path) {
+            Err(e) if e.kind() == ErrorKind::NotFound => return Ok(false),
+            there => there?,
+        };
+        let here = self.0.metadata()?;
+        Ok((there.dev(), there.ino()) == (here.dev(), here.ino()))
+    }
+}
+
 impl File for std::fs::File {
     fn len(&self) -> io::Result<u64> {
         Ok(self.metadata()?.len())
+    }
+
+    fn links(&self) -> io::Result<u64> {
+        Ok(self.metadata()?.nlink())
     }
 
     fn read_at(&self, buf: &mut [u8], pos: u64) -> io::Result<usize> {

@@ -363,7 +363,7 @@ async fn a_batch_keeps_its_token_when_the_log_gets_a_new_id() {
     log.register(Events, Ingest, Start::Oldest).await.unwrap();
     log.register(Events, Mirror, Start::Oldest).await.unwrap();
     let old = log.prepare(Events, Ingest, 3).await.unwrap();
-    assert_eq!(old, format!("{old_id}:events:0-3"));
+    assert_eq!(old, format!("{old_id}:events:ingest:0-3"));
     drop(log);
     // As in a copy.
     std::fs::rename(dir.path().join("id"), dir.path().join("copy-of")).unwrap();
@@ -375,11 +375,11 @@ async fn a_batch_keeps_its_token_when_the_log_gets_a_new_id() {
     let log = DiskLog::open(small(dir.path())).await.unwrap();
     // Changes to another consumer do not touch it.
     let mirror = log.prepare(Events, Mirror, 5).await.unwrap();
-    assert_eq!(mirror, format!("{}:events:0-5", log.log_id()));
+    assert_eq!(mirror, format!("{}:events:mirror:0-5", log.log_id()));
     assert_eq!(log.prepare(Events, Ingest, 3).await.unwrap(), old);
     log.commit(Events, Ingest, 3).await.unwrap();
     let new = log.prepare(Events, Ingest, 5).await.unwrap();
-    assert_eq!(new, format!("{}:events:3-5", log.log_id()));
+    assert_eq!(new, format!("{}:events:ingest:3-5", log.log_id()));
 }
 
 #[tokio::test]
@@ -414,10 +414,53 @@ async fn a_copy_of_another_log_is_refused() {
         .await
         .unwrap();
 
+    // The other way round: the copy does not have what the log prepared since.
+    let log = DiskLog::open(small(&path("log"))).await.unwrap();
+    log.append(Events, vec![Bytes::new(); 5]).await.unwrap();
+    log.prepare(Events, Ingest, 9).await.unwrap();
+    drop(log);
+    let missing = reset_to_copy(path("backup"), path("log")).await.unwrap_err();
+    assert!(matches!(missing, LogError::OutOfRange { .. }), "{missing}");
+    let log = DiskLog::open(small(&path("log"))).await.unwrap();
+    log.reset(Events, Ingest, Start::At(3)).await.unwrap();
+    drop(log);
+
     std::fs::remove_file(path("backup").join("copy-of")).unwrap();
     refused("log", "backup").await;
     let log = DiskLog::open(small(&path("log"))).await.unwrap();
     assert_eq!(log.position(Events, Ingest).await.unwrap(), at(3, None));
+}
+
+/// The same as with the simulated disk, but with real directories.
+#[tokio::test]
+async fn notices_when_its_directory_moves() {
+    let dir = tempfile::tempdir().unwrap();
+    let (place, away) = (dir.path().join("log"), dir.path().join("away"));
+    let log = DiskLog::open(small(&place)).await.unwrap();
+    log.register(Events, Ingest, Start::Oldest).await.unwrap();
+    for n in 0..20 {
+        let record = Bytes::from(vec![n; 9000]);
+        log.append(Events, vec![record]).await.unwrap();
+    }
+    std::fs::rename(&place, &away).unwrap();
+    let batch = log.read(Events, 0, None, 1 << 20).await.unwrap();
+    assert!(batch.entries.iter().all(|e| matches!(e, Entry::Record(_))));
+    assert_eq!(batch.entries.len(), 20);
+    let commit = log.commit(Events, Ingest, 20).await;
+    assert!(matches!(commit, Err(LogError::Io(_))));
+    let append = log.append(Events, vec![Bytes::new()]).await;
+    assert!(matches!(append, Err(LogError::Unavailable(_))));
+    std::fs::rename(&away, &place).unwrap();
+    // Like after any failed commit, asking makes sure that it did not happen.
+    assert_eq!(log.position(Events, Ingest).await.unwrap(), at(0, None));
+    drop(log);
+    let log = DiskLog::open(small(&place)).await.unwrap();
+    assert_eq!(log.position(Events, Ingest).await.unwrap(), at(0, None));
+
+    std::fs::remove_dir_all(&place).unwrap();
+    // It has no segment yet, and cannot create one.
+    let append = log.append(Events, vec![Bytes::new()]).await;
+    assert!(matches!(append, Err(LogError::Io(_))));
 }
 
 /// Fills a real file system up to the last block.

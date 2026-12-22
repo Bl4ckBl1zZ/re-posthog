@@ -7,7 +7,9 @@
 //!
 //! `end` has the end of the stream, written after each group commit. It tells
 //! recovery whether a damaged tail was ever acknowledged. It is written without
-//! waiting for a sync, so it may lag behind, but it is never ahead.
+//! waiting for a sync, so it may lag behind, but it is never ahead. It also has the
+//! running time of the log: how long processes have had it open, all together.
+//! Retention uses that instead of the clock, which can be wrong or jump.
 
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
@@ -49,9 +51,9 @@ impl Saved {
 pub(super) struct Stored {
     /// End of the stream when this was written.
     pub end: Offset,
-    /// Everything before this was deleted. A file can come back if the sync after
-    /// its deletion failed.
-    pub first: Offset,
+    /// Everything before this was read by all consumers and deleted. A file can come
+    /// back if the sync after its deletion failed.
+    pub deleted: Offset,
     pub consumers: Consumers,
 }
 
@@ -68,7 +70,7 @@ impl Copy {
         out.extend(self.sequence.to_le_bytes());
         out.push(self.second.into());
         out.extend(self.stored.end.to_le_bytes());
-        out.extend(self.stored.first.to_le_bytes());
+        out.extend(self.stored.deleted.to_le_bytes());
         out.push(self.stored.consumers.len().try_into().map_err(too_many)?);
         for (name, saved) in &self.stored.consumers {
             let position = saved.position;
@@ -117,7 +119,7 @@ impl Copy {
             second: body[16] == 1,
             stored: Stored {
                 end: u64_at(body, 17),
-                first: u64_at(body, 25),
+                deleted: u64_at(body, 25),
                 consumers,
             },
         })
@@ -208,6 +210,11 @@ impl PositionsFile {
         Ok((this, copy.stored))
     }
 
+    /// Whether the file still has a name.
+    pub fn exists(&self) -> io::Result<bool> {
+        Ok(self.file.links()? > 0)
+    }
+
     /// After an error either state can be on disk. Save again before trusting it.
     pub fn save(&mut self, stored: &Stored) -> Result<(), SaveError> {
         self.sequence += 1;
@@ -229,9 +236,17 @@ impl PositionsFile {
 
 const END_MAGIC: &[u8; 8] = b"logend01";
 /// Within one sector, which a disk writes completely or not at all.
-const END_SLOT: usize = 20;
+const END_SLOT: usize = 28;
 const END_STRIDE: usize = 4096;
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub(super) struct End {
+    pub offset: Offset,
+    /// In milliseconds.
+    pub running: u64,
+}
+
+/// Has two slots that are written in turn.
 pub(super) struct EndFile {
     file: Box<dyn File>,
     slot: usize,
@@ -239,7 +254,7 @@ pub(super) struct EndFile {
 
 impl EndFile {
     /// Fills and syncs a new file.
-    pub fn init(file: Box<dyn File>, end: Offset) -> io::Result<Self> {
+    pub fn init(file: Box<dyn File>, end: End) -> io::Result<Self> {
         write_all(&*file, &vec![0; 2 * END_STRIDE], 0)?;
         let mut this = Self { file, slot: 0 };
         this.write(end)?;
@@ -248,24 +263,28 @@ impl EndFile {
         Ok(this)
     }
 
-    /// `None` if it is damaged.
-    pub fn open(file: Box<dyn File>) -> io::Result<(Self, Option<Offset>)> {
+    /// The slots. A damaged or unreadable one is `None`, and can have been the newer.
+    pub fn open(file: Box<dyn File>) -> io::Result<(Self, [Option<End>; 2])> {
         let mut ends = [None; 2];
         for (slot, end) in ends.iter_mut().enumerate() {
             let mut bytes = [0; END_SLOT];
             read_or_zero(&*file, &mut bytes, (slot * END_STRIDE) as u64)?;
-            let valid =
-                bytes.starts_with(END_MAGIC) && u32_at(&bytes, 16) == crc32c::crc32c(&bytes[..16]);
-            *end = valid.then(|| u64_at(&bytes, 8));
+            let valid = bytes.starts_with(END_MAGIC)
+                && u32_at(&bytes, 24) == crc32c::crc32c(&bytes[..24]);
+            *end = valid.then(|| End {
+                offset: u64_at(&bytes, 8),
+                running: u64_at(&bytes, 16),
+            });
         }
         // Overwrite the older one first.
         let slot = usize::from(ends[1] < ends[0]);
-        Ok((Self { file, slot }, ends[0].max(ends[1])))
+        Ok((Self { file, slot }, ends))
     }
 
-    pub fn write(&mut self, end: Offset) -> io::Result<()> {
+    pub fn write(&mut self, end: End) -> io::Result<()> {
         let mut bytes = END_MAGIC.to_vec();
-        bytes.extend(end.to_le_bytes());
+        bytes.extend(end.offset.to_le_bytes());
+        bytes.extend(end.running.to_le_bytes());
         bytes.extend(crc32c::crc32c(&bytes).to_le_bytes());
         write_all(&*self.file, &bytes, (self.slot * END_STRIDE) as u64)?;
         self.slot = 1 - self.slot;

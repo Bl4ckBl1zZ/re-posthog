@@ -120,7 +120,7 @@ async fn positions(log: &dyn DurableLog) {
             "{bad}"
         );
     }
-    let token = format!("{}:events:1-2", log.log_id());
+    let token = format!("{}:events:ingest:1-2", log.log_id());
     for _ in 0..2 {
         let prepared = log.prepare(Events, Ingest, 2).await.unwrap();
         assert_eq!(prepared, token, "the same token each time");
@@ -158,7 +158,7 @@ async fn after_reopening(log: &dyn DurableLog) {
     let batch = log.read(Events, 1, Some(2), 1000).await.unwrap();
     assert_eq!(payloads(&batch), [(1, &b""[..])]);
     let token = log.prepare(Events, Ingest, 2).await.unwrap();
-    let expected = format!("{}:events:1-2", log.log_id());
+    let expected = format!("{}:events:ingest:1-2", log.log_id());
     assert_eq!(token, expected, "the token survives");
     log.commit(Events, Ingest, 2).await.unwrap();
     let rest = log.read(Events, 2, None, 1000).await.unwrap();

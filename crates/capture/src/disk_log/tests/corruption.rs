@@ -4,7 +4,7 @@
 use app_core::log::{Consumer, DurableLog, Entry, LogError, Offset, Start, Stream};
 use bytes::Bytes;
 
-use super::super::record::HEADER;
+use super::super::record::{HEADER, Header};
 use super::super::{Config, DiskLog};
 use super::model::{open, small};
 use super::sim::SimFs;
@@ -158,16 +158,12 @@ async fn missing_and_overwritten_parts_are_reported() {
 #[tokio::test]
 async fn torn_tails_are_cut_silently() {
     let fs = SimFs::new();
-    fill(&fs, &[(0, 2), (2, 3)]).await;
-    let end_before = fs.contents("events/end");
-    // Reopening would start a new segment, so do both in one run.
-    let fs = SimFs::new();
     let log = open(&fs, &config()).unwrap();
     log.append(Events, vec![record(0), record(1)])
         .await
         .unwrap();
     log.append(Events, vec![record(2)]).await.unwrap();
-    assert_eq!(fs.contents("events/end"), end_before);
+    let end_before = fs.contents("events/end");
     let all = (3..7).map(record).collect();
     log.append(Events, all).await.unwrap();
     drop(log);
@@ -201,6 +197,50 @@ async fn torn_tails_are_cut_silently() {
         seen.edit(&segment, |file| file[at] ^= 0x10);
         check_damaged(&seen, 7, &[hit], &format!("seen, byte {at}")).await;
     }
+}
+
+/// A part of the last group is there, so somebody can have seen the rest.
+#[tokio::test]
+async fn without_the_end_file_a_short_group_counts_as_whole() {
+    let original = SimFs::new();
+    fill(&original, &[(0, 3), (3, 7)]).await;
+    let segment = segments(&original).remove(0);
+    let places = places(7);
+    for keep in [places[4], places[4] + 1, places[5]] {
+        let fs = original.copy();
+        fs.erase("events/end");
+        fs.edit(&segment, |file| file.truncate(keep));
+        let log = open(&fs, &config()).unwrap();
+        let next = log.append(Events, vec![Bytes::new()]).await.unwrap();
+        assert!(next >= 7, "{keep}: {next}");
+    }
+}
+
+/// For example from a copy that was made while the log went on.
+#[tokio::test]
+async fn records_beyond_the_end_of_a_segment_are_ignored() {
+    let fs = SimFs::new();
+    fill(&fs, &[(0, 3)]).await;
+    fill(&fs, &[(3, 5)]).await;
+    let first = segments(&fs).remove(0);
+    let name = first.strip_prefix("events/").unwrap();
+    let (_, marker) = super::super::stream::parse_segment_name(name).unwrap();
+    let extra = Header {
+        offset: 9,
+        time: 0,
+        running: 0,
+        index: 0,
+        count: 1,
+        len: 0,
+        crc: 0,
+    };
+    let last = places(3)[2];
+    fs.edit(&first, |file| {
+        file[last] ^= 1;
+        file.extend(extra.encode(marker));
+    });
+    let log = open(&fs, &config()).unwrap();
+    assert_eq!(lost(&log).await, [2]);
 }
 
 /// The rest of a torn group must not come back under offsets that were given to

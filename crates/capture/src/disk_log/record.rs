@@ -5,11 +5,12 @@
 //! | 8 | marker: random per segment, also in the file name |
 //! | 8 | offset |
 //! | 8 | time of the write, in ms since 1970 |
+//! | 8 | running time of the log, in ms, see `EndFile` |
 //! | 4 | index in its group commit |
 //! | 4 | number of records in that group commit |
 //! | 4 | payload length |
 //! | 4 | crc32c of the payload |
-//! | 4 | crc32c of the 40 bytes above |
+//! | 4 | crc32c of the 48 bytes above |
 //!
 //! All numbers are little-endian. After a damaged header the reader searches for
 //! the next one, which says how many records are missing. A payload that contains
@@ -25,14 +26,16 @@ use app_core::log::{MAX_RECORD_BYTES, Offset};
 use bytes::Bytes;
 
 use super::fs::{File, read_or_zero};
+use super::patience::Patience;
 
-pub(super) const HEADER: usize = 44;
+pub(super) const HEADER: usize = 52;
 const CHUNK: usize = 256 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Header {
     pub offset: Offset,
     pub time: u64,
+    pub running: u64,
     pub index: u32,
     pub count: u32,
     pub len: u32,
@@ -45,12 +48,13 @@ impl Header {
         out[..8].copy_from_slice(&marker.to_le_bytes());
         out[8..16].copy_from_slice(&self.offset.to_le_bytes());
         out[16..24].copy_from_slice(&self.time.to_le_bytes());
-        out[24..28].copy_from_slice(&self.index.to_le_bytes());
-        out[28..32].copy_from_slice(&self.count.to_le_bytes());
-        out[32..36].copy_from_slice(&self.len.to_le_bytes());
-        out[36..40].copy_from_slice(&self.crc.to_le_bytes());
-        let crc = crc32c::crc32c(&out[..40]);
-        out[40..].copy_from_slice(&crc.to_le_bytes());
+        out[24..32].copy_from_slice(&self.running.to_le_bytes());
+        out[32..36].copy_from_slice(&self.index.to_le_bytes());
+        out[36..40].copy_from_slice(&self.count.to_le_bytes());
+        out[40..44].copy_from_slice(&self.len.to_le_bytes());
+        out[44..48].copy_from_slice(&self.crc.to_le_bytes());
+        let crc = crc32c::crc32c(&out[..48]);
+        out[48..].copy_from_slice(&crc.to_le_bytes());
         out
     }
 
@@ -58,13 +62,14 @@ impl Header {
         let header = Self {
             offset: u64_at(bytes, 8),
             time: u64_at(bytes, 16),
-            index: u32_at(bytes, 24),
-            count: u32_at(bytes, 28),
-            len: u32_at(bytes, 32),
-            crc: u32_at(bytes, 36),
+            running: u64_at(bytes, 24),
+            index: u32_at(bytes, 32),
+            count: u32_at(bytes, 36),
+            len: u32_at(bytes, 40),
+            crc: u32_at(bytes, 44),
         };
         let valid = u64_at(bytes, 0) == marker
-            && u32_at(bytes, 40) == crc32c::crc32c(&bytes[..40])
+            && u32_at(bytes, 48) == crc32c::crc32c(&bytes[..48])
             && header.len as usize <= MAX_RECORD_BYTES
             && header.index < header.count
             && header.offset >= u64::from(header.index);
@@ -119,6 +124,10 @@ pub(super) struct Scanner<'a> {
     len: u64,
     buf: Vec<u8>,
     buf_pos: u64,
+    /// Without it, what cannot be read counts as damaged at once.
+    patience: Option<(&'a Patience, Offset)>,
+    /// Some of the file could not be read.
+    pub unreadable: bool,
 }
 
 impl<'a> Scanner<'a> {
@@ -138,7 +147,23 @@ impl<'a> Scanner<'a> {
             len,
             buf: Vec::new(),
             buf_pos: 0,
+            patience: None,
+            unreadable: false,
         }
+    }
+
+    /// Makes reads fail for a while where the disk fails. `base` is the segment.
+    pub fn patient(mut self, patience: &'a Patience, base: Offset) -> Self {
+        self.patience = Some((patience, base));
+        self
+    }
+
+    fn fill(&mut self, buf: &mut [u8], pos: u64) -> io::Result<()> {
+        self.unreadable |= match self.patience {
+            Some((patience, base)) => patience.read(self.file, base, buf, pos)?,
+            None => read_or_zero(self.file, buf, pos)?,
+        };
+        Ok(())
     }
 
     /// Up to `want` bytes at `pos`, fewer only at the end of the file.
@@ -150,10 +175,11 @@ impl<'a> Scanner<'a> {
             let size = CHUNK
                 .max(want)
                 .min(usize::try_from(left).unwrap_or(usize::MAX));
-            self.buf.clear();
-            self.buf.resize(size, 0);
-            self.buf_pos = pos;
-            read_or_zero(self.file, &mut self.buf, pos)?;
+            let mut buf = std::mem::take(&mut self.buf);
+            buf.clear();
+            buf.resize(size, 0);
+            self.fill(&mut buf, pos)?;
+            (self.buf, self.buf_pos) = (buf, pos);
         }
         let at = usize::try_from(pos - self.buf_pos).unwrap_or(usize::MAX);
         Ok(&self.buf[at..at + want])
@@ -257,7 +283,7 @@ impl<'a> Scanner<'a> {
             Bytes::copy_from_slice(self.bytes(pos, len)?)
         } else {
             let mut payload = vec![0; len];
-            read_or_zero(self.file, &mut payload, pos)?;
+            self.fill(&mut payload, pos)?;
             payload.into()
         };
         self.skip(header);
