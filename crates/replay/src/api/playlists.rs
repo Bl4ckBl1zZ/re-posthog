@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 use super::recordings::{Recording, check_exists, recordings_by_id};
 use super::{READ, READ_PLAYLIST, WRITE_PLAYLIST, check_id, record};
-use crate::jobs::hold_expiry;
+use crate::jobs::{hold_expiry, lock_playlists};
 
 /// Of entries in the activity log.
 const SCOPE: &str = "SessionRecordingPlaylist";
@@ -322,6 +322,7 @@ pub async fn add(
     check_id(&session_id)?;
     let mut transaction = context.postgres.begin().await?;
     hold_expiry(&mut transaction, team).await?;
+    lock_playlists(&mut transaction, team, false).await?;
     // Locked, so that two requests cannot both take the last place.
     let playlist: i64 = sqlx::query_scalar(
         "SELECT id FROM recording_playlists \
@@ -331,7 +332,7 @@ pub async fn add(
     .bind(&short_id)
     .fetch_one(&mut *transaction)
     .await?;
-    // After the lock: from here on, the expiry job cannot remove it.
+    // After the locks: from here on, neither expiry nor a deletion can remove it.
     check_exists(&context, team, &session_id).await?;
     let count: i64 = sqlx::query_scalar(
         "SELECT count(*) FROM recording_playlist_items WHERE playlist_id = $1 AND session_id <> $2",

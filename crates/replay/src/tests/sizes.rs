@@ -4,7 +4,6 @@
 use std::io::{Read, Write};
 use std::time::Instant;
 
-use app_core::blob::BlobStore;
 use app_core::log::{DurableLog, Stream};
 use flate2::Compression;
 use flate2::write::GzEncoder;
@@ -12,7 +11,7 @@ use tokio_util::sync::CancellationToken;
 
 use super::*;
 use crate::blob::DiskBlobs;
-use crate::jobs::clean_files;
+use crate::store::remove_rows;
 
 /// Different for each number, and the same in each run.
 fn mix(n: u64) -> u64 {
@@ -370,14 +369,19 @@ async fn a_million_blocks() {
         println!("{:4.0} ms (most {:4.0})  {query}", times[3], times[6]);
     }
     let begin = Instant::now();
-    clean_files(&s.context, &CancellationToken::new(), Utc::now())
+    let session = "00000005-0000-7000-8000-000000000000".to_owned();
+    remove_rows(&s.context, s.team.id, &[session], None)
         .await
         .unwrap();
-    println!("nothing to clean: {:?}", begin.elapsed());
-    s.blobs
-        .put(&format!("replay/2000-01-01/{}", Uuid::nil()), Bytes::new())
-        .await
-        .unwrap();
+    println!("deleting one recording: {:?}", begin.elapsed());
+    let noted = sqlx::query_scalar(
+        "SELECT location FROM recording_files ORDER BY changed_at DESC, location LIMIT 200",
+    );
+    let noted: Vec<String> = noted.fetch_all(&s.context.postgres).await.unwrap();
+    let count = noted.len();
+    let begin = Instant::now();
+    crate::store::used_ranges(&s.context, noted).await.unwrap();
+    println!("ranges in use of {count} files: {:?}", begin.elapsed());
     let clean = s
         .context
         .clickhouse

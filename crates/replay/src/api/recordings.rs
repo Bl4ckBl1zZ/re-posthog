@@ -14,7 +14,7 @@ use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
 use super::{READ, WRITE, check_not_deleted, query_failed, record};
-use crate::jobs::Delete;
+use crate::jobs::{Delete, lock_playlists};
 use crate::store::{self, IDS_PER_QUERY, Sessions};
 
 const MAX_PAGE: u32 = 100;
@@ -561,9 +561,9 @@ pub async fn get(
 }
 
 /// Deletes recordings for good: later uploads and copies do not bring them back, also
-/// for ids that have no data yet. They disappear at once. Their rows follow within
-/// seconds, and each file once all recordings in it are gone. For the migration too,
-/// so it adds nothing to the activity log.
+/// for ids that have no data yet. They disappear at once, their rows within seconds, and
+/// their data in the files after a day, at the latest after 7. For the migration too, so
+/// it adds nothing to the activity log.
 pub async fn delete_recordings(
     context: &Context,
     team: TeamId,
@@ -581,6 +581,7 @@ async fn delete_for(
 ) -> Result<(), ApiError> {
     for ids in session_ids.chunks(IDS_PER_QUERY) {
         let mut transaction = context.postgres.begin().await?;
+        lock_playlists(&mut transaction, team, true).await?;
         // The time is that of the last request, so that the hourly job looks again.
         sqlx::query(
             "INSERT INTO recording_deletions (team_id, session_id) \
@@ -614,6 +615,9 @@ async fn delete_for(
 }
 
 /// Deletes a recording for good.
+///
+/// Nobody can open it any more, at once. Its data is erased from storage within 7 days.
+/// Backups keep it until they expire.
 #[utoipa::path(delete, path = "/api/projects/{team_id}/session_recordings/{session_id}",
     operation_id = "deleteRecording", tag = "session_recordings",
     params(("team_id" = TeamId, Path), ("session_id" = String, Path)),
@@ -682,6 +686,9 @@ pub struct BulkDeleted {
 }
 
 /// Deletes several recordings for good.
+///
+/// Nobody can open them any more, at once. Their data is erased from storage within 7 days.
+/// Backups keep them until they expire.
 #[utoipa::path(post, path = "/api/projects/{team_id}/session_recordings/bulk_delete",
     operation_id = "deleteRecordings", tag = "session_recordings",
     params(("team_id" = TeamId, Path)), request_body = BulkDelete,

@@ -1,11 +1,6 @@
-use app_core::blob::BlobStore;
-use app_core::clickhouse::ClickHouse;
-use chrono::TimeDelta;
-use tokio_util::sync::CancellationToken;
-
 use super::*;
-use crate::import::{Figures, OldBlock, import};
-use crate::jobs::clean_files;
+use crate::import::{ConsoleLog, Figures, OldBlock, import};
+use crate::jobs::{expire, expire_recordings};
 
 async fn run_job(context: &Context, kind: &str, payload: Value) {
     let job = crate::jobs()
@@ -15,6 +10,19 @@ async fn run_job(context: &Context, kind: &str, payload: Value) {
     job.run(context, payload, CancellationToken::new())
         .await
         .unwrap();
+}
+
+/// Only for the teams of this test: others run at the same time.
+async fn run_expiry(s: &Setup) {
+    let teams = [s.team.id, s.other.id];
+    expire(
+        &s.context,
+        &CancellationToken::new(),
+        Utc::now(),
+        Some(&teams),
+    )
+    .await
+    .unwrap();
 }
 
 /// A block that expires in so many seconds.
@@ -81,20 +89,17 @@ async fn only_what_is_over_expires() {
     for block in blocks {
         import(&s.context, vec![block]).await.unwrap();
     }
-    run_job(&s.context, "replay.expire", json!({})).await;
+    run_expiry(&s).await;
     assert_eq!(sessions(&s).await, ["half", "later", "pinned"]);
     assert_eq!(s.rows().await.len(), 4);
     // A playlist only protects recordings of its own team.
     assert!(rows(&s.context, &s.other).await.is_empty());
 
     // The files follow a day later.
-    let stop = CancellationToken::new();
-    clean_files(&s.context, &stop, Utc::now()).await.unwrap();
-    assert_eq!(s.blobs.0.lock().unwrap().len(), 8);
-    clean_files(&s.context, &stop, Utc::now() + TimeDelta::hours(25))
-        .await
-        .unwrap();
-    assert_eq!(s.blobs.0.lock().unwrap().len(), 4);
+    s.erase(23).await;
+    assert_eq!(s.files().await.len(), 8);
+    s.erase(25).await;
+    assert_eq!(s.files().await.len(), 4);
     s.check_files().await;
 }
 
@@ -126,12 +131,9 @@ async fn deletion_removes_rows_and_then_files() {
     let payload = json!({"team_id": s.team.id, "session_ids": ["b"]});
     run_job(&s.context, "replay.delete", payload).await;
     assert_eq!(sessions(&s).await, ["b"]);
-    let later = Utc::now() + TimeDelta::hours(25);
-    clean_files(&s.context, &CancellationToken::new(), later)
-        .await
-        .unwrap();
+    s.erase(25).await;
     // The file that both share stays.
-    assert_eq!(s.blobs.0.lock().unwrap().len(), 1);
+    assert_eq!(s.files().await.len(), 1);
     s.check_files().await;
 }
 
@@ -141,62 +143,65 @@ async fn the_hourly_job_catches_failed_deletions() {
     s.store(&[upload(&s.team, "a", &json!([click(now())]))])
         .await;
     s.call(Method::DELETE, "/a", None).await;
-    run_job(&s.context, "replay.expire", json!({})).await;
+    run_expiry(&s).await;
     assert!(s.rows().await.is_empty());
 }
 
+/// More than the job reads at once.
 #[tokio::test]
-async fn unknown_files_stay() {
+async fn many_recordings_expire_with_their_logs() {
     let s = setup().await;
-    s.store(&[upload(&s.team, "a", &json!([click(now())]))])
-        .await;
-    let old = |age: i64| {
-        let seconds = u64::try_from((Utc::now() - TimeDelta::hours(age)).timestamp()).unwrap();
-        Uuid::new_v7(uuid::Timestamp::from_unix(uuid::NoContext, seconds, 0))
+    let block = |n: usize| OldBlock {
+        console_logs: vec![ConsoleLog {
+            timestamp: 1_600_000_000_000,
+            level: "info",
+            message: "m".into(),
+        }],
+        ..expiring(&s.team, &format!("over-{n}"), -5)
     };
-    let keys = [
-        format!("replay/x/{}", old(23)),
-        "replay/x/notes.txt".into(),
-        format!("replay/x/{}", Uuid::new_v4()),
-        format!("other/{}", old(100)),
-    ];
-    let orphan = format!("replay/x/{}", old(25));
-    for key in keys.iter().chain([&orphan]) {
-        s.blobs.put(key, Bytes::from("x")).await.unwrap();
-    }
-    let stop = CancellationToken::new();
-    clean_files(&s.context, &stop, Utc::now()).await.unwrap();
-    let left = s.blobs.0.lock().unwrap().clone();
-    assert!(!left.contains_key(&orphan) && keys.iter().all(|key| left.contains_key(key)));
-    stop.cancel();
-    assert!(clean_files(&s.context, &stop, Utc::now()).await.is_err());
-}
-
-/// If the database is lost, the files are what is left.
-#[tokio::test]
-async fn an_empty_database_does_not_delete_everything() {
-    let mut s = setup().await;
-    let mut config = s.context.config.clickhouse.clone();
-    let name = format!("{}_empty_{}", config.database, Uuid::new_v4().simple());
-    let run = async |sql: String| s.context.clickhouse.statement(sql).execute().await.unwrap();
-    run(format!("CREATE DATABASE {name}")).await;
-    config.database.clone_from(&name);
-    let empty = ClickHouse::new(config).unwrap();
-    app_core::schema::migrate_clickhouse(&empty).await.unwrap();
-    s.store(&[upload(&s.team, "a", &json!([click(now())]))])
-        .await;
-    let full = std::mem::replace(&mut s.context.clickhouse, empty);
-    let stop = CancellationToken::new();
-    let mut left = vec![];
-    for days in [2, 29, 31] {
-        clean_files(&s.context, &stop, Utc::now() + TimeDelta::days(days))
-            .await
-            .unwrap();
-        left.push(s.blobs.0.lock().unwrap().len());
-    }
-    full.statement(format!("DROP DATABASE {name}"))
-        .execute()
+    import(&s.context, (0..1100).map(block).collect())
         .await
         .unwrap();
-    assert_eq!(left, [1, 1, 0]);
+    run_expiry(&s).await;
+    assert_eq!((s.rows().await.len(), s.log_count().await), (0, 0));
+}
+
+/// The job looked at the recording just before another upload of it arrived.
+#[tokio::test]
+async fn blocks_that_are_not_over_stay() {
+    let s = setup().await;
+    let (over, later) = (expiring(&s.team, "s", -5), expiring(&s.team, "s", 900));
+    let id = later.block_id;
+    import(&s.context, vec![over, later]).await.unwrap();
+    let now = Utc::now().timestamp();
+    expire_recordings(&s.context, s.team.id, vec!["s".into()], now)
+        .await
+        .unwrap();
+    let left: Vec<_> = s.rows().await.iter().map(|row| row.block_id).collect();
+    assert_eq!(left, [id]);
+}
+
+/// For all teams, with a ClickHouse database of its own.
+#[tokio::test]
+async fn the_hourly_job_does_not_trust_a_jump_of_the_clock() {
+    let mut s = setup().await;
+    let empty = EmptyDatabase::create(&s.context).await;
+    s.context.clickhouse = empty.clickhouse.clone();
+    let blocks = vec![
+        expiring(&s.team, "over", -3600),
+        expiring(&s.other, "over", -3600),
+        expiring(&s.team, "later", 900),
+    ];
+    import(&s.context, blocks).await.unwrap();
+    let mut left = vec![];
+    for age in ["30 days", "1 hour"] {
+        let set = "UPDATE recording_storage SET expiry_clock = now() - $1::text::interval";
+        let set = sqlx::query(set).bind(age);
+        set.execute(&s.context.postgres).await.unwrap();
+        run_job(&s.context, "replay.expire", json!({})).await;
+        let other = rows(&s.context, &s.other).await.len();
+        left.push((sessions(&s).await.join(" "), other));
+    }
+    empty.drop().await;
+    assert_eq!(left, [("later over".into(), 1), ("later".into(), 0)]);
 }

@@ -2,13 +2,15 @@
 //!
 //! Capture writes each upload to the log. [`run`] stores them: the events in files,
 //! and one row per upload in ClickHouse. The API reads both, and jobs remove what has
-//! expired or was deleted. `store.rs` explains why no crash loses or repeats data.
+//! expired or was deleted. `store.rs` explains why no crash loses or repeats data, and
+//! `files.rs` how data leaves the files, which matters for backups too.
 //!
 //! The tests need the lane's databases and an S3 store: `crates/replay/tools/s3.sh`.
 
 mod api;
 pub mod blob;
 mod consumer;
+mod files;
 pub mod import;
 mod jobs;
 mod json;
@@ -33,12 +35,17 @@ pub fn jobs() -> Vec<Arc<dyn JobHandler>> {
     vec![
         Arc::new(jobs::Delete),
         Arc::new(jobs::Expire),
-        Arc::new(jobs::CleanFiles),
+        Arc::new(files::Erase),
+        Arc::new(files::Clean),
     ]
 }
 
 /// Background work, until `stop`. It can stop anywhere, as in a crash.
 pub async fn run(context: Context, stop: CancellationToken) -> anyhow::Result<()> {
+    // Early, so that a second installation finds out before it can do harm.
+    if let Err(error) = files::check_installation(&context).await {
+        tracing::error!(%error, "cannot tell who owns the files of recordings");
+    }
     tokio::select! {
         () = stop.cancelled() => {}
         () = consumer::run(&context, consumer::Settings::default()) => {}

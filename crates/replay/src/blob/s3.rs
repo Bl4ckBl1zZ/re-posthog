@@ -1,4 +1,5 @@
 use std::ops::Range;
+use std::time::Duration;
 
 use app_core::blob::{BlobError, BlobStore, validate_key};
 use app_core::config::S3;
@@ -7,7 +8,11 @@ use bytes::Bytes;
 use futures::TryStreamExt;
 use object_store::aws::{AmazonS3, AmazonS3Builder};
 use object_store::path::Path;
-use object_store::{Error, ObjectStore, ObjectStoreExt};
+use object_store::{ClientOptions, Error, ObjectStore, ObjectStoreExt, RetryConfig};
+
+/// For a whole request with its data. The largest file has over 60 MB, which takes 9
+/// minutes at 1 Mbit/s.
+const TIMEOUT: Duration = Duration::from_secs(15 * 60);
 
 /// S3, or a store that speaks its protocol.
 pub struct S3Blobs {
@@ -16,17 +21,26 @@ pub struct S3Blobs {
 
 impl S3Blobs {
     pub fn new(config: &S3) -> anyhow::Result<Self> {
+        let endpoint = config.endpoint.as_deref();
+        let is_plain = endpoint.is_some_and(|endpoint| endpoint.starts_with("http://"));
+        let options = ClientOptions::new()
+            .with_timeout(TIMEOUT)
+            .with_allow_http(is_plain);
         let mut builder = AmazonS3Builder::new()
             .with_bucket_name(&config.bucket)
             .with_region(&config.region)
             .with_access_key_id(&config.access_key_id.0)
             .with_secret_access_key(&config.secret_access_key.0)
+            .with_client_options(options)
+            .with_retry(RetryConfig {
+                retry_timeout: TIMEOUT,
+                ..RetryConfig::default()
+            })
             // Not every store has the call that deletes many at once.
             .with_disable_bulk_delete(true);
-        if let Some(endpoint) = &config.endpoint {
+        if let Some(endpoint) = endpoint {
             builder = builder
                 .with_endpoint(endpoint)
-                .with_allow_http(endpoint.starts_with("http://"))
                 .with_virtual_hosted_style_request(false);
         }
         let store = builder.build()?;
@@ -114,18 +128,46 @@ impl BlobStore for S3Blobs {
 mod tests {
     use super::*;
     use app_core::config::Hidden;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    fn store(endpoint: String) -> S3Blobs {
+        S3Blobs::new(&S3 {
+            bucket: "replay-test".into(),
+            region: "us-east-1".into(),
+            endpoint: Some(endpoint),
+            access_key_id: Hidden("any".into()),
+            secret_access_key: Hidden("any".into()),
+        })
+        .unwrap()
+    }
+
+    /// As over a slow line. The clock of the test jumps ahead when everyone waits.
+    #[tokio::test(start_paused = true)]
+    async fn a_request_can_take_minutes() {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let store = store(format!("http://{}", listener.local_addr().unwrap()));
+        let server = async {
+            loop {
+                let (mut stream, _) = listener.accept().await.unwrap();
+                let mut request = vec![];
+                while !request.ends_with(b"\r\n\r\nbody") {
+                    assert!(stream.read_buf(&mut request).await.unwrap() > 0);
+                }
+                tokio::time::sleep(Duration::from_secs(8 * 60)).await;
+                let answer = b"HTTP/1.1 200 OK\r\netag: \"x\"\r\ncontent-length: 0\r\n\r\n";
+                let _ = stream.write_all(answer).await;
+            }
+        };
+        tokio::select! {
+            result = store.put("replay/x", Bytes::from("body")) => result.unwrap(),
+            () = server => {}
+        }
+    }
 
     /// Needs `tools/s3.sh`, which starts a store. It has only this bucket.
     #[tokio::test]
     async fn meets_the_contract() {
-        let store = S3Blobs::new(&S3 {
-            bucket: "replay-test".into(),
-            region: "us-east-1".into(),
-            endpoint: Some("http://127.0.0.1:22710".into()),
-            access_key_id: Hidden("any".into()),
-            secret_access_key: Hidden("any".into()),
-        })
-        .unwrap();
+        let store = store("http://127.0.0.1:22710".into());
         // What an earlier run left.
         for key in store.list("", "", 1000).await.unwrap() {
             store.delete(&key).await.unwrap();

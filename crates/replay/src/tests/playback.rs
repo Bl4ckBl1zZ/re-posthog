@@ -38,6 +38,10 @@ async fn compressed_or_not() {
     let packed = snapshots(&s, "s/snapshots", "gzip, zstd").await;
     assert_eq!(packed.headers[header::CONTENT_ENCODING], "zstd");
     assert_eq!(packed.headers[header::VARY], "accept-encoding");
+    // Not even the browser keeps them, as they can be deleted.
+    for answer in [&plain, &packed] {
+        assert_eq!(answer.headers[header::CACHE_CONTROL], "private, no-store");
+    }
     assert!(packed.body.len() * 10 < plain.body.len());
     assert!(zstd::decode_all(&packed.body[..]).unwrap() == expected.as_bytes());
 }
@@ -46,15 +50,19 @@ async fn compressed_or_not() {
 async fn in_pieces() {
     let s = setup().await;
     let start = now();
-    let uploads: Vec<_> = (0..10)
+    let uploads: Vec<_> = (0..10_u8)
         .map(|n| {
+            let ms = i64::from(n / 2) * 100;
             // Two blocks at each time.
             let mut upload = upload(
                 &s.team,
                 "s",
-                &json!([click(start + n / 2 * 100), click(start + 1000)]),
+                &json!([click(start + ms), click(start + 1000)]),
             );
             upload.window_id = format!("w{}", n % 2);
+            // ClickHouse sorts ids by their second half. By `now_v7` it is random as
+            // soon as a millisecond has passed.
+            upload.uuid = Uuid::from_u64_pair(u64::from(20 - n), n.into());
             upload
         })
         .collect();
@@ -69,16 +77,8 @@ async fn in_pieces() {
         };
         after = format!("&after={next}");
     }
-    let mut ids: Vec<_> = found
-        .iter()
-        .map(|block| block["id"].as_str().unwrap())
-        .collect();
-    let mut expected: Vec<_> = uploads
-        .iter()
-        .map(|upload| upload.uuid.to_string())
-        .collect();
-    ids.sort_unstable();
-    expected.sort_unstable();
+    let ids: Vec<_> = found.iter().map(|block| block["id"].clone()).collect();
+    let expected: Vec<_> = uploads.iter().map(|upload| json!(upload.uuid)).collect();
     assert_eq!(ids, expected);
     assert_eq!(
         (&found[0]["event_count"], &found[0]["window_id"]),
@@ -113,16 +113,51 @@ async fn in_pieces() {
     }
 }
 
-#[tokio::test]
-async fn a_missing_file_is_an_error_and_not_an_end() {
+async fn three_files() -> (Setup, Vec<CapturedReplay>, Vec<String>) {
     let s = setup().await;
-    for n in 0..2 {
-        s.store(&[upload(&s.team, "s", &json!([click(now() + n)]))])
-            .await;
+    let uploads: Vec<_> = (0..3)
+        .map(|n| upload(&s.team, "s", &json!([click(now() + n)])))
+        .collect();
+    for upload in &uploads {
+        s.store(std::slice::from_ref(upload)).await;
     }
-    let files = s.blobs.list("replay/", "", 10).await.unwrap();
-    // The second file: the answer has begun, so it breaks off.
+    let files = s.rows().await;
+    let file = |upload: &CapturedReplay| {
+        let row = files.iter().find(|row| row.block_id == upload.uuid);
+        row.unwrap().location.clone()
+    };
+    let files = uploads.iter().map(file).collect();
+    (s, uploads, files)
+}
+
+#[tokio::test]
+async fn a_missing_file_is_a_gap() {
+    let (s, uploads, files) = three_files().await;
     s.blobs.delete(&files[1]).await.unwrap();
+    for encoding in ["zstd", "gzip"] {
+        let part = snapshots(&s, "s/snapshots", encoding).await;
+        assert_eq!(part.status, StatusCode::OK);
+        let text = match encoding {
+            "zstd" => zstd::decode_all(&part.body[..]).unwrap(),
+            _ => part.body.to_vec(),
+        };
+        let mut expected = [lines(&uploads[0]), lines(&uploads[2])].concat();
+        expected.sort_unstable();
+        assert_eq!(sorted_lines(&text), expected);
+    }
+    let blocks = s.get("/s/blocks").await;
+    let missing: Vec<_> = (0..3)
+        .map(|n| &blocks["results"][n]["is_missing"])
+        .collect();
+    assert_eq!(missing, [false, true, false]);
+}
+
+#[tokio::test]
+async fn a_damaged_file_is_an_error_and_not_an_end() {
+    let (s, _, files) = three_files().await;
+    let damage = async |file: &str| s.blobs.put(file, Bytes::from("x")).await.unwrap();
+    // The second file: the answer has begun, so it breaks off.
+    damage(&files[1]).await;
     let team = s.team.id;
     let request = || {
         Request::builder()
@@ -141,7 +176,7 @@ async fn a_missing_file_is_an_error_and_not_an_end() {
     assert_eq!(response.status(), StatusCode::OK);
     assert!(response.into_body().collect().await.is_err());
     // The first one.
-    s.blobs.delete(&files[0]).await.unwrap();
+    damage(&files[0]).await;
     let response = router.oneshot(request()).await.unwrap();
     assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
 }

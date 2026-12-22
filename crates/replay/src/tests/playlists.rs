@@ -155,3 +155,29 @@ async fn changes_are_in_the_activity_log() {
     ];
     assert_eq!(found, expected);
 }
+
+/// Recordings of two teams can have the same id.
+#[tokio::test]
+async fn a_deletion_leaves_playlists_of_other_teams() {
+    let s = setup().await;
+    let (mine, theirs) = (s.team.id.0, s.other.id.0);
+    let mut paths = vec![];
+    for (team, id) in [(&s.team, mine), (&s.other, theirs)] {
+        s.store(&[upload(team, "s", &json!([click(now())]))]).await;
+        let auth = format!("Test {id}");
+        let make = s.call_as(&auth, id, Method::POST, "/playlists", Some(json!({})));
+        let made = make.await.json();
+        let path = format!("/playlists/{}", made["short_id"].as_str().unwrap());
+        let add = format!("{path}/recordings/s");
+        let added = s.call_as(&auth, id, Method::PUT, &add, None).await;
+        assert_eq!(added.status, StatusCode::NO_CONTENT);
+        paths.push((auth, id, path));
+    }
+    s.call(Method::DELETE, "/s", None).await;
+    let mut counts = vec![];
+    for (auth, id, path) in &paths {
+        let playlist = s.call_as(auth, *id, Method::GET, path, None).await;
+        counts.push(playlist.json()["recording_count"].clone());
+    }
+    assert_eq!(counts, [0, 1]);
+}

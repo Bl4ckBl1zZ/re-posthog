@@ -3,6 +3,7 @@
 mod access;
 mod crashes;
 mod file_log;
+mod files;
 mod import;
 mod jobs;
 mod lists;
@@ -16,19 +17,22 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use app_core::blob::{BlobError, BlobStore};
+use app_core::clickhouse::ClickHouse;
 use app_core::context::Context;
 use app_core::event::{CapturedReplay, LogRecord};
+use app_core::jobs::JobError;
 use app_core::log::{Consumer, Stream};
 use app_core::teams::Team;
 use app_core::testing::{self, FakeAuth, FakeTeams, MemoryBlobs, MemoryLog, RecordedJobs};
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode, header};
 use bytes::Bytes;
-use chrono::{DateTime, Utc};
+use chrono::{DateTime, TimeDelta, Utc};
 use http_body_util::BodyExt;
 use serde::Deserialize;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
 use tower::ServiceExt;
 use uuid::Uuid;
 
@@ -58,6 +62,7 @@ pub async fn setup_with(change: impl FnOnce(&mut Team)) -> Setup {
     let mut context = testing::context();
     testing::seed(&context).await;
     let mut team = testing::new_team(&context).await;
+    team.settings = with_console_logs();
     change(&mut team);
     let other = testing::new_team(&context).await;
     let teams = FakeTeams(vec![Arc::new(team.clone()), Arc::new(other.clone())]);
@@ -75,6 +80,42 @@ pub async fn setup_with(change: impl FnOnce(&mut Team)) -> Setup {
         blobs,
         jobs,
     }
+}
+
+/// A new ClickHouse database.
+pub struct EmptyDatabase {
+    pub clickhouse: ClickHouse,
+    main: ClickHouse,
+    name: String,
+}
+
+impl EmptyDatabase {
+    pub async fn create(context: &Context) -> Self {
+        let mut config = context.config.clickhouse.clone();
+        let name = format!("{}_empty_{}", config.database, Uuid::new_v4().simple());
+        let main = context.clickhouse.clone();
+        let create = main.statement(format!("CREATE DATABASE {name}"));
+        create.execute().await.unwrap();
+        config.database.clone_from(&name);
+        let clickhouse = ClickHouse::new(config).unwrap();
+        app_core::schema::migrate_clickhouse(&clickhouse)
+            .await
+            .unwrap();
+        Self {
+            clickhouse,
+            main,
+            name,
+        }
+    }
+
+    pub async fn drop(self) {
+        let drop = self.main.statement(format!("DROP DATABASE {}", self.name));
+        drop.execute().await.unwrap();
+    }
+}
+
+pub fn with_console_logs() -> Value {
+    json!({"capture_console_log_opt_in": true})
 }
 
 /// An upload of `items` from now on by the clock of the server.
@@ -288,6 +329,34 @@ impl Setup {
         );
         let count: Vec<Value> = count.param("team", self.team.id).rows().await.unwrap();
         count[0]["event_count"].as_u64().unwrap()
+    }
+
+    /// The files with recordings.
+    pub async fn files(&self) -> Vec<String> {
+        self.blobs.list("replay/", "", 10_000).await.unwrap()
+    }
+
+    /// The hourly job in so many hours, for the files of this test.
+    pub async fn erase(&self, hours: i64) {
+        self.try_erase(hours, usize::MAX).await.unwrap();
+    }
+
+    pub async fn try_erase(&self, hours: i64, bytes: usize) -> Result<(), JobError> {
+        let work = crate::files::Work {
+            files_per_query: 2,
+            bytes,
+            only: Some(self.files().await),
+        };
+        let now = Utc::now() + TimeDelta::hours(hours);
+        crate::files::erase(&self.context, &CancellationToken::new(), now, work).await
+    }
+
+    /// The other job, in so many days. Returns how many files are suspicious.
+    pub async fn clean(&self, days: i64) -> usize {
+        let now = Utc::now() + TimeDelta::days(days);
+        crate::files::clean(&self.context, &CancellationToken::new(), now, 3)
+            .await
+            .unwrap()
     }
 
     /// Every row points to data that is there.

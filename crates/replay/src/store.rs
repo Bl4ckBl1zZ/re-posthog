@@ -1,15 +1,17 @@
 //! Files with recordings, and the rows in ClickHouse that point into them.
 //!
-//! The rows are the truth. A file is written before its rows and deleted after
-//! them, so a row never points to nothing. Every attempt writes a file with a new
-//! name, and [`clean_files`](crate::jobs) deletes files that no row refers to once
-//! they are a day old. A row can only appear within [`FILE_USABLE`] of its file, so
-//! that never hits a file that is still being written or indexed.
+//! A file is written before its rows and changed only after they are gone, so a row
+//! never points to nothing. Every attempt writes a file with a new name, and rows
+//! only appear within [`FILE_USABLE`] of it.
+//!
+//! Whoever removes rows notes the files first, in `recording_files`. A day later
+//! [`files`](crate::files) erases what those rows pointed to. A file without rows and
+//! without a note is suspicious: see there.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use app_core::clickhouse::{self, ClickHouse};
+use app_core::clickhouse;
 use app_core::context::Context;
 use app_core::ids::TeamId;
 use bytes::Bytes;
@@ -18,6 +20,7 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use zstd::zstd_safe::CParameter;
 
+use crate::files::Used;
 use crate::metrics::{COUNTERS, add};
 use crate::rrweb::{ConsoleLog, Figures};
 use crate::steps;
@@ -29,6 +32,13 @@ const FILE_USABLE: Duration = Duration::from_secs(3600);
 
 /// Session ids have up to 70 characters, and parameters have to fit in a URL.
 pub const IDS_PER_QUERY: usize = 500;
+
+/// PostHog's rule for ids of recordings. Longer ones could make parameters too large,
+/// and then nothing would go on.
+pub fn is_session_id(id: &str) -> bool {
+    let allowed = |byte: u8| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_');
+    (1..=70).contains(&id.len()) && id.bytes().all(allowed)
+}
 
 /// See the measurement `levels` in `tests/sizes.rs`.
 const COMPRESSION_LEVEL: i32 = 9;
@@ -105,7 +115,6 @@ struct BlockRow<'a> {
     snapshot_source: &'a str,
     expires_at: i64,
     version: u64,
-    is_deleted: u8,
 }
 
 #[derive(Serialize)]
@@ -131,7 +140,8 @@ pub struct Write {
     offsets: Vec<u64>,
     body: Bytes,
     token: Option<String>,
-    file: Option<(String, DateTime<Utc>)>,
+    /// The file of an earlier attempt, and when it was begun.
+    pub file: Option<(String, DateTime<Utc>)>,
 }
 
 impl Write {
@@ -140,7 +150,12 @@ impl Write {
     pub fn new(mut blocks: Vec<Block>, token: Option<String>) -> Self {
         // Then what a player reads together is one piece of the file.
         blocks.sort_by(|a, b| {
-            let key = |block: &Block| (block.team_id, block.first_timestamp, block.block_id);
+            // In the order in which ClickHouse sorts UUIDs: by the second half.
+            let id = |block: &Block| {
+                let (first, second) = block.block_id.as_u64_pair();
+                (second, first)
+            };
+            let key = |block: &Block| (block.first_timestamp, id(block));
             (a.team_id, &a.session_id, key(a)).cmp(&(b.team_id, &b.session_id, key(b)))
         });
         let size = blocks.iter().map(|block| block.data.len()).sum();
@@ -183,12 +198,13 @@ impl Write {
             key
         };
         steps::reached("after the file").await;
-        self.insert(context, "replay_blocks", self.block_rows(&key)?)
-            .await?;
-        steps::reached("after the blocks").await;
+        // First the logs: where the blocks are stored, nothing is added again.
         self.insert(context, "replay_console_logs", self.log_rows()?)
             .await?;
         steps::reached("after the console logs").await;
+        self.insert(context, "replay_blocks", self.block_rows(&key)?)
+            .await?;
+        steps::reached("after the blocks").await;
         Ok(())
     }
 
@@ -234,7 +250,6 @@ impl Write {
                 snapshot_source: &block.snapshot_source,
                 expires_at: block.expires_at.timestamp(),
                 version: block.version,
-                is_deleted: 0,
             };
             serde_json::to_writer(&mut rows, &row)?;
             rows.push(b'\n');
@@ -291,24 +306,184 @@ pub async fn deleted(context: &Context, sessions: &Sessions) -> sqlx::Result<Ses
 pub async fn remove_deleted(context: &Context, sessions: &Sessions) -> anyhow::Result<()> {
     for (team, ids) in deleted(context, sessions).await? {
         let ids: Vec<String> = ids.into_iter().collect();
-        remove_rows(&context.clickhouse, team, &ids, None).await?;
+        remove_rows(context, team, &ids, None).await?;
     }
     Ok(())
 }
 
-#[derive(Deserialize)]
-struct Count {
-    rows: u64,
+/// A block in ClickHouse.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Hash)]
+pub struct BlockId {
+    pub team_id: TeamId,
+    pub session_id: String,
+    pub block_id: Uuid,
 }
 
-/// Removes all rows of recordings, or only those that have expired at a time. The
-/// files stay until nothing refers to them.
+/// Which of the blocks are stored, where, and if they came from an import.
+pub async fn stored_blocks(
+    context: &Context,
+    blocks: impl IntoIterator<Item = BlockId>,
+) -> Result<BTreeMap<BlockId, Vec<Stored>>, clickhouse::Error> {
+    #[derive(Deserialize)]
+    struct Row {
+        session_id: String,
+        block_id: Uuid,
+        location: String,
+        version: u64,
+    }
+    let mut teams: BTreeMap<TeamId, Vec<BlockId>> = BTreeMap::new();
+    for block in blocks {
+        teams.entry(block.team_id).or_default().push(block);
+    }
+    let mut found: BTreeMap<BlockId, Vec<Stored>> = BTreeMap::new();
+    for (team_id, blocks) in teams {
+        // Two lists have to fit in one request.
+        for blocks in blocks.chunks(IDS_PER_QUERY / 2) {
+            let sessions: BTreeSet<_> = blocks.iter().map(|block| &block.session_id).collect();
+            let ids = blocks.iter().map(|block| block.block_id.to_string());
+            let rows = context.clickhouse.statement(
+                "SELECT DISTINCT session_id, block_id, location, version FROM replay_blocks \
+                 WHERE team_id = {team:Int64} AND session_id IN {sessions:Array(String)} \
+                 AND block_id IN {ids:Array(UUID)}",
+            );
+            let rows = rows
+                .param("team", team_id)
+                .param_array("sessions", sessions);
+            let rows = rows.setting("output_format_json_quote_64bit_integers", 0);
+            let rows: Vec<Row> = rows.param_array("ids", ids).rows().await?;
+            for row in rows {
+                let id = BlockId {
+                    team_id,
+                    session_id: row.session_id,
+                    block_id: row.block_id,
+                };
+                found.entry(id).or_default().push(Stored {
+                    location: row.location,
+                    is_import: row.version == 0,
+                });
+            }
+        }
+    }
+    Ok(found)
+}
+
+pub struct Stored {
+    pub location: String,
+    pub is_import: bool,
+}
+
+/// Selects rows of some files, without those that a later copy replaced.
+fn rows_in_files(columns: &str, locations: &str) -> String {
+    // The recordings keep `FINAL` from reading the whole table.
+    format!(
+        "SELECT {columns} FROM replay_blocks FINAL WHERE location IN {locations} \
+         AND (team_id, session_id) IN \
+         (SELECT team_id, session_id FROM replay_blocks WHERE location IN {locations})"
+    )
+}
+
+/// The parts of the files that rows point to.
+pub async fn used_ranges(context: &Context, locations: Vec<String>) -> anyhow::Result<Used> {
+    #[derive(Deserialize)]
+    struct Row {
+        location: String,
+        offset: usize,
+        length: usize,
+    }
+    let mut used = Used::new();
+    if locations.is_empty() {
+        return Ok(used);
+    }
+    let sql = rows_in_files("location, offset, length", "{locations:Array(String)}");
+    let rows = context.clickhouse.statement(sql);
+    let rows = rows
+        .param_array("locations", locations)
+        .setting("output_format_json_quote_64bit_integers", 0)
+        .timeout(Duration::from_secs(600));
+    for row in rows.rows::<Row>().await? {
+        let range = row.offset..row.offset + row.length;
+        used.entry(row.location).or_default().push(range);
+    }
+    Ok(used)
+}
+
+#[derive(Deserialize)]
+struct FileRow {
+    location: String,
+    rows_left: i64,
+}
+
+/// Remembers that something in these files is no longer needed.
+async fn note(context: &Context, files: Vec<FileRow>) -> sqlx::Result<()> {
+    let locations: Vec<&str> = files.iter().map(|file| file.location.as_str()).collect();
+    let rows_left: Vec<i64> = files.iter().map(|file| file.rows_left).collect();
+    // A file with missing rows stays one. In order, against deadlocks.
+    sqlx::query(
+        "INSERT INTO recording_files (location, reason, rows_left) \
+         SELECT location, 'removed', rows_left \
+         FROM unnest($1::text[], $2::bigint[]) AS new (location, rows_left) ORDER BY location \
+         ON CONFLICT (location) DO UPDATE SET changed_at = now(), rows_left = excluded.rows_left",
+    )
+    .bind(locations)
+    .bind(rows_left)
+    .execute(&context.postgres)
+    .await?;
+    Ok(())
+}
+
+/// Notes files in which blocks are replaced by a copy in another file, or will be: the
+/// number is that of the blocks to come.
+pub async fn note_replaced(
+    context: &Context,
+    files: BTreeMap<String, usize>,
+) -> anyhow::Result<()> {
+    if files.is_empty() {
+        return Ok(());
+    }
+    let _alone = lock_removal(context).await?;
+    let files: Vec<(String, usize)> = files.into_iter().collect();
+    for files in files.chunks(IDS_PER_QUERY / 2) {
+        let locations = files.iter().map(|(location, _)| location.clone()).collect();
+        let used = used_ranges(context, locations).await?;
+        let rows = files.iter().map(|(location, replaced)| FileRow {
+            location: location.clone(),
+            rows_left: used
+                .get(location)
+                .map_or(0, |used| used.len().saturating_sub(*replaced) as i64),
+        });
+        note(context, rows.collect()).await?;
+    }
+    Ok(())
+}
+
+/// Until the transaction ends, nobody else removes rows. Otherwise two at the same time
+/// would each count the rows of the other as left.
+pub async fn lock_removal(
+    context: &Context,
+) -> sqlx::Result<sqlx::Transaction<'static, sqlx::Postgres>> {
+    let mut transaction = context.postgres.begin().await?;
+    // Tests do not share files, so each process has its own lock. With one for all they
+    // take minutes.
+    let owner = if cfg!(test) { std::process::id() } else { 0 };
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('replay removal', $1))")
+        .bind(i64::from(owner))
+        .execute(&mut *transaction)
+        .await?;
+    Ok(transaction)
+}
+
+/// Removes all rows of recordings, or only those that have expired at a time. Can be
+/// repeated after it failed or was dropped.
 pub async fn remove_rows(
-    clickhouse: &ClickHouse,
+    context: &Context,
     team: TeamId,
     sessions: &[String],
     expired_at: Option<i64>,
-) -> Result<(), clickhouse::Error> {
+) -> anyhow::Result<()> {
+    #[derive(Deserialize)]
+    struct Count {
+        rows: u64,
+    }
     let expired = match expired_at {
         Some(_) => " AND expires_at <= toDateTime({now:Int64}, 'UTC')",
         None => "",
@@ -316,25 +491,50 @@ pub async fn remove_rows(
     let condition =
         format!("team_id = {{team:Int64}} AND session_id IN {{sessions:Array(String)}}{expired}");
     for ids in sessions.chunks(IDS_PER_QUERY) {
+        let statement = |sql: String| {
+            let statement = context.clickhouse.statement(sql);
+            let statement = statement
+                .param("team", team)
+                .param_array("sessions", ids)
+                .setting("output_format_json_quote_64bit_integers", 0);
+            match expired_at {
+                Some(now) => statement.param("now", now),
+                None => statement,
+            }
+        };
+        // Without a lock first, as there is mostly nothing to do. A delete rewrites
+        // parts also then.
+        let mut tables = vec![];
         for table in ["replay_console_logs", "replay_blocks"] {
-            let statement = |sql: String| {
-                let statement = clickhouse.statement(sql);
-                let statement = statement.param("team", team).param_array("sessions", ids);
-                match expired_at {
-                    Some(now) => statement.param("now", now),
-                    None => statement,
-                }
-            };
-            // A delete rewrites parts, also if there is nothing to delete.
             let count = format!("SELECT count() AS rows FROM {table} WHERE {condition}");
             let count: Vec<Count> = statement(count).rows().await?;
-            if count.iter().all(|count| count.rows == 0) {
-                continue;
+            if count.iter().any(|count| count.rows > 0) {
+                tables.push(table);
             }
+        }
+        if tables.is_empty() {
+            continue;
+        }
+        let alone = lock_removal(context).await?;
+        if tables.contains(&"replay_blocks") {
+            // Also files with a copy that another one replaced: it is not read any
+            // more, but the data is still there.
+            let locations = format!("(SELECT location FROM replay_blocks WHERE {condition})");
+            let left = rows_in_files(&format!("location, NOT ({condition}) AS stays"), &locations);
+            let files = statement(format!(
+                "SELECT location, toInt64(sum(stays)) AS rows_left FROM ({left} UNION ALL \
+                 SELECT location, 0 AS stays FROM replay_blocks WHERE {condition}) GROUP BY location"
+            ));
+            let files = files.timeout(Duration::from_secs(600)).rows().await?;
+            note(context, files).await?;
+        }
+        steps::reached("after the note").await;
+        for table in tables {
             let delete = statement(format!("DELETE FROM {table} WHERE {condition}"));
             let delete = delete.setting("lightweight_deletes_sync", 1);
             delete.timeout(Duration::from_secs(600)).execute().await?;
         }
+        alone.commit().await?;
     }
     Ok(())
 }

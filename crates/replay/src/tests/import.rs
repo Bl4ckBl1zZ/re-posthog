@@ -124,7 +124,7 @@ async fn invalid_blocks_write_nothing() {
     let mut backwards = good;
     backwards.last_timestamp = time(5);
     assert!(import(&s.context, vec![backwards]).await.is_err());
-    assert!(s.rows().await.is_empty() && s.blobs.0.lock().unwrap().is_empty());
+    assert!(s.rows().await.is_empty() && s.files().await.is_empty());
 }
 
 /// The stores in `fixtures/migration/recordings`, read as the migration will do it.

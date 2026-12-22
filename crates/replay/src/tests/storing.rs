@@ -51,16 +51,14 @@ async fn an_upload_becomes_a_recording() {
     all.sort_unstable();
     assert_eq!(s.played(&session).await, all);
     // Both uploads share a file, and the log row is there.
-    assert_eq!(
-        (s.log_count().await, s.blobs.0.lock().unwrap().len()),
-        (1, 1)
-    );
+    assert_eq!((s.log_count().await, s.files().await.len()), (1, 1));
     assert_eq!(metrics(&s.context).await.unwrap().lag_records, 0);
 }
 
 #[tokio::test]
 async fn what_is_not_stored() {
-    let s = setup_with(|team| team.settings = json!({"capture_console_log_opt_in": false})).await;
+    // The setting is empty until someone changes it.
+    let s = setup_with(|team| team.settings = json!({"capture_console_log_opt_in": null})).await;
     let mut disabled = testing::new_team(&s.context).await;
     disabled.replay_enabled = false;
     let mut context = s.context.clone();
@@ -365,4 +363,90 @@ proptest! {
             }
         });
     }
+}
+
+/// Any of these would stop everything after it, or fill the memory.
+#[tokio::test]
+async fn harmful_ids_are_dropped() {
+    let s = setup().await;
+    let good = upload(&s.team, "good", &json!([click(now())]));
+    let with = |change: fn(&mut CapturedReplay)| {
+        let mut upload = upload(&s.team, "bad", &json!([click(now())]));
+        change(&mut upload);
+        upload
+    };
+    let uploads = [
+        with(|upload| upload.session_id = "a\0".into()),
+        with(|upload| upload.session_id = String::new()),
+        with(|upload| upload.session_id = "a".repeat(71)),
+        with(|upload| upload.window_id = "w".repeat(1025)),
+        with(|upload| upload.token.push('\0')),
+        with(|upload| {
+            upload.session_id = "a".repeat(70);
+            upload.window_id = "w".repeat(1024);
+        }),
+        good,
+    ];
+    s.store(&uploads).await;
+    let stored: Vec<_> = s
+        .rows()
+        .await
+        .into_iter()
+        .map(|row| row.session_id)
+        .collect();
+    assert_eq!(stored, ["a".repeat(70), "good".into()]);
+    let metrics = metrics(&s.context).await.unwrap();
+    assert_eq!(
+        (metrics.dropped_wrong_id, metrics.dropped_unknown_token),
+        (4, 1)
+    );
+}
+
+/// Uploads share files, however steadily they arrive.
+#[tokio::test]
+async fn steady_traffic_makes_few_files() {
+    let s = setup().await;
+    let settings = Settings {
+        wait: Duration::from_millis(400),
+        ..FAST
+    };
+    let begin = std::time::Instant::now();
+    let mut sent = 0;
+    let send = async {
+        while begin.elapsed() < Duration::from_secs(2) {
+            s.append(&[upload(&s.team, "s", &json!([click(now())]))])
+                .await;
+            sent += 1;
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::select! {
+        () = send => {}
+        () = consumer::run(&s.context, settings) => {}
+    }
+    drain(&s.context, settings).await;
+    let (files, rows) = (s.files().await.len(), s.rows().await.len());
+    println!("{rows} uploads in {files} files");
+    assert_eq!(rows, sent);
+    // One each 400 ms, and one that was interrupted and written again.
+    assert!((1..=7).contains(&files), "{files}");
+}
+
+/// What did not fit into a batch does not wait again.
+#[tokio::test]
+async fn a_backlog_does_not_wait() {
+    let s = setup().await;
+    let uploads: Vec<_> = (0..10)
+        .map(|n| upload(&s.team, "s", &json!([click(now() + n)])))
+        .collect();
+    s.append(&uploads).await;
+    let settings = Settings {
+        batch_bytes: 1000,
+        wait: Duration::from_secs(1),
+        ..FAST
+    };
+    let begin = std::time::Instant::now();
+    drain(&s.context, settings).await;
+    assert!(s.files().await.len() >= 4);
+    assert!(begin.elapsed() < Duration::from_secs(3));
 }

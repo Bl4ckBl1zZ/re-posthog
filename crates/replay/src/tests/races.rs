@@ -1,17 +1,24 @@
 //! Things that happen at the same time. One side is stopped at every point where it
 //! waits, while the other runs from beginning to end.
 
-use app_core::blob::BlobStore;
 use futures::{FutureExt, StreamExt};
 use std::future::Future;
-use tokio_util::sync::CancellationToken;
 
 use super::crashes::poll_times;
 use super::jobs::expiring;
 use super::*;
 use crate::import::import;
-use crate::jobs::{clean_files, expire_recordings};
+use crate::jobs::expire_recordings;
 use crate::store::{Sessions, remove_deleted};
+
+/// With open connections. While one is opened, sqlx waits hundreds of times for itself,
+/// and each would be another point to stop at.
+async fn warm_setup() -> Setup {
+    let s = setup().await;
+    let open = (0..5).map(|_| s.context.postgres.acquire());
+    futures::future::try_join_all(open).await.unwrap();
+    s
+}
 
 /// Runs `work`, and `other` in the middle, after `count` stops. Returns if there was a
 /// middle.
@@ -27,6 +34,33 @@ async fn in_the_middle<T>(
     }
     other.await;
     (work.await, true)
+}
+
+/// The same, but `work` goes on if `other` waits for it, as it would in the server.
+async fn overlap<T, U>(
+    work: impl Future<Output = T>,
+    count: usize,
+    other: impl Future<Output = U>,
+) -> (T, U, bool) {
+    let mut work = Box::pin(work.fuse());
+    if let Some(value) = poll_times(&mut work, count).await {
+        return (value, other.await, false);
+    }
+    // `other` has time to finish first, unless a lock holds it back.
+    // Not long, since everyone else waits for some of the locks too.
+    let (done, wait) = tokio::sync::oneshot::channel::<()>();
+    let (other, value) = tokio::join!(
+        async {
+            let value = other.await;
+            drop(done);
+            value
+        },
+        async {
+            let _ = tokio::time::timeout(Duration::from_millis(150), wait).await;
+            work.await
+        }
+    );
+    (value, other, true)
 }
 
 /// Calls `one` with 0, 1, 2 … until it returns false.
@@ -46,7 +80,7 @@ async fn at_every_point(one: impl AsyncFn(usize) -> bool) {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_deletion_while_storing() {
     at_every_point(async |count| {
-        let s = setup().await;
+        let s = warm_setup().await;
         s.store(&[upload(&s.team, "s", &json!([click(now())]))])
             .await;
         s.append(&[
@@ -82,7 +116,7 @@ async fn a_deletion_while_storing() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_playlist_while_expiring() {
     at_every_point(async |count| {
-        let s = setup().await;
+        let s = warm_setup().await;
         import(&s.context, vec![expiring(&s.team, "s", -5)])
             .await
             .unwrap();
@@ -97,32 +131,15 @@ async fn a_playlist_while_expiring() {
         let now = Utc::now().timestamp();
         let expire = expire_recordings(&s.context, s.team.id, vec!["s".into()], now);
         let add = async { s.call(Method::PUT, &path, None).await.status };
-        let mut expire = Box::pin(expire.fuse());
-        let early = poll_times(&mut expire, count).await;
-        // The request has time to finish first, unless the lock holds it back. It goes on
-        // while the job ends, as it would in the server.
-        let (done, wait) = tokio::sync::oneshot::channel::<()>();
-        let (status, ()) = tokio::join!(
-            async {
-                let status = add.await;
-                drop(done);
-                status
-            },
-            async {
-                if early.is_none() {
-                    let _ = tokio::time::timeout(Duration::from_millis(700), wait).await;
-                    expire.await.unwrap();
-                }
-            }
-        );
-        // The hourly job of another test may have been first.
+        let (expired, status, middle) = overlap(expire, count, add).await;
+        expired.unwrap();
         let exists = !s.rows().await.is_empty();
         assert_eq!(
             status == StatusCode::NO_CONTENT,
             exists,
             "{count}: {status}"
         );
-        early.is_none()
+        middle
     })
     .await;
 }
@@ -130,7 +147,7 @@ async fn a_playlist_while_expiring() {
 /// Uploads, copies, expiry and cleaning together. Everything that should stay is whole.
 #[tokio::test(flavor = "multi_thread")]
 async fn cleaning_while_writing() {
-    let s = setup().await;
+    let s = warm_setup().await;
     let stop = CancellationToken::new();
     let runs = std::sync::atomic::AtomicU32::new(0);
     let writer = async {
@@ -145,10 +162,9 @@ async fn cleaning_while_writing() {
     };
     let cleaner = async {
         while !stop.is_cancelled() {
-            // Files of now are young, so none may go, also if its rows are not there yet.
-            clean_files(&s.context, &CancellationToken::new(), Utc::now())
-                .await
-                .unwrap();
+            // Nothing is old enough, also if its rows are not there yet.
+            s.erase(0).await;
+            s.clean(0).await;
             runs.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         }
     };
@@ -172,10 +188,123 @@ async fn cleaning_while_writing() {
     assert_eq!(s.rows().await.len(), 50);
     s.check_files().await;
     // A day later, exactly the files in use are left.
-    let later = Utc::now() + chrono::TimeDelta::hours(25);
-    clean_files(&s.context, &CancellationToken::new(), later)
+    s.erase(25).await;
+    s.check_files().await;
+    assert_eq!((s.files().await.len(), s.clean(2).await), (50, 0));
+}
+
+/// A deletion while the recording is imported.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deletion_while_importing() {
+    at_every_point(async |count| {
+        let s = warm_setup().await;
+        let blocks = vec![expiring(&s.team, "s", 900), expiring(&s.team, "kept", 900)];
+        let delete = delete(&s, "s");
+        let (imported, middle) = in_the_middle(import(&s.context, blocks), count, delete).await;
+        imported.unwrap();
+        let stored = s.rows().await;
+        let stored: Vec<_> = stored.iter().map(|row| row.session_id.as_str()).collect();
+        assert_eq!(stored, ["kept"], "{count}");
+        middle
+    })
+    .await;
+}
+
+async fn delete(s: &Setup, session: &str) {
+    crate::delete_recordings(&s.context, s.team.id, vec![session.into()])
         .await
         .unwrap();
-    s.check_files().await;
-    assert_eq!(s.blobs.list("replay/", "", 1000).await.unwrap().len(), 50);
+    let sessions = Sessions::from([(s.team.id, [session.to_owned()].into())]);
+    remove_deleted(&s.context, &sessions).await.unwrap();
+}
+
+/// A deleted recording is in no playlist, whichever request is first.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_playlist_while_deleting() {
+    for add_first in [true, false] {
+        at_every_point(async |count| {
+            let s = warm_setup().await;
+            import(&s.context, vec![expiring(&s.team, "s", 900)])
+                .await
+                .unwrap();
+            let made = s.call(Method::POST, "/playlists", Some(json!({}))).await;
+            let made = made.json();
+            let id = made["short_id"].as_str().unwrap();
+            let path = format!("/playlists/{id}/recordings/s");
+            let add = async { s.call(Method::PUT, &path, None).await.status };
+            let delete = async { s.call(Method::DELETE, "/s", None).await.status };
+            let (added, deleted, middle) = if add_first {
+                overlap(add, count, delete).await
+            } else {
+                let (deleted, added, middle) = overlap(delete, count, add).await;
+                (added, deleted, middle)
+            };
+            assert_eq!(deleted, StatusCode::NO_CONTENT, "{count}");
+            let expected = [StatusCode::NO_CONTENT, StatusCode::NOT_FOUND];
+            assert!(expected.contains(&added), "{count}: {added}");
+            let items: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM recording_playlist_items item \
+                 JOIN recording_playlists playlist ON playlist.id = item.playlist_id \
+                 WHERE playlist.team_id = $1",
+            )
+            .bind(s.team.id)
+            .fetch_one(&s.context.postgres)
+            .await
+            .unwrap();
+            assert_eq!(items, 0, "{count}");
+            middle
+        })
+        .await;
+    }
+}
+
+/// While a file is erased, another recording in it is deleted and a third one played.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_deletion_while_erasing() {
+    at_every_point(async |count| {
+        let s = warm_setup().await;
+        let uploads = ["a", "b", "c"].map(|id| upload(&s.team, id, &json!([click(now())])));
+        s.store(&uploads).await;
+        delete(&s, "a").await;
+        let other = async {
+            assert_eq!(s.played("c").await, lines(&uploads[2]));
+            delete(&s, "b").await;
+        };
+        let ((), (), middle) = overlap(s.erase(25), count, other).await;
+        assert_eq!(s.played("c").await, lines(&uploads[2]));
+        s.erase(25).await;
+        let files = s.blobs.0.lock().unwrap().clone();
+        let row = &s.rows().await[0];
+        let (from, to) = (row.offset as usize, (row.offset + row.length) as usize);
+        let file = &files[&row.location];
+        assert!(file[..from].iter().all(|byte| *byte == 0), "{count}");
+        assert_eq!(file.len(), to);
+        assert_eq!(s.played("c").await, lines(&uploads[2]));
+        middle
+    })
+    .await;
+}
+
+/// A deletion that ends anywhere, then the job, then the deletion again.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_interrupted_deletion_is_erased_too() {
+    at_every_point(async |count| {
+        let s = warm_setup().await;
+        let uploads = ["a", "b", "c"].map(|id| upload(&s.team, id, &json!([click(now())])));
+        s.store(&uploads).await;
+        delete(&s, "a").await;
+        let is_done = poll_times(delete(&s, "b"), count).await.is_some();
+        s.erase(25).await;
+        delete(&s, "b").await;
+        s.erase(25).await;
+        let row = &s.rows().await[0];
+        let file = s.blobs.0.lock().unwrap()[&row.location].clone();
+        assert!(
+            file[..row.offset as usize].iter().all(|byte| *byte == 0),
+            "{count}"
+        );
+        s.check_files().await;
+        !is_done
+    })
+    .await;
 }

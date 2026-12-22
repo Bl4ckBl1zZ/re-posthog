@@ -1,9 +1,10 @@
 //! The events of a recording, for the player.
 
+use std::collections::HashSet;
 use std::io::{Cursor, Read};
 use std::sync::Arc;
 
-use app_core::blob::BlobStore;
+use app_core::blob::{BlobError, BlobStore};
 use app_core::context::Context;
 use app_core::error::{ApiError, ErrorBody};
 use app_core::ids::TeamId;
@@ -20,6 +21,7 @@ use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
 use super::{READ, check_not_deleted, query_failed};
+use crate::metrics::{COUNTERS, add};
 
 const MAX_BLOCKS: u32 = 10_000;
 /// Blocks next to each other in a file are read together, up to this size.
@@ -27,6 +29,8 @@ const MAX_READ: u64 = 1024 * 1024;
 /// Reads that wait in memory for one request.
 const READS_AHEAD: usize = 3;
 const PIECE: usize = 128 * 1024;
+/// Requests to the store, to see which files are there.
+const CHECKS_AT_ONCE: usize = 32;
 
 #[derive(Debug, Deserialize)]
 struct Row {
@@ -105,6 +109,8 @@ pub struct BlockInfo {
     event_count: u32,
     /// Compressed size in bytes.
     size: u64,
+    /// The file with these events is lost. `/snapshots` leaves them out.
+    is_missing: bool,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -165,7 +171,9 @@ pub async fn blocks(
     let last = rows.last().filter(|_| has_more);
     let next = last.map(|row| format!("{}:{}", row.first_ms, row.block_id));
     let time = |milliseconds| DateTime::from_timestamp_millis(milliseconds).unwrap_or_default();
+    let missing = missing_files(&context, &rows).await?;
     let results = rows.into_iter().map(|row| BlockInfo {
+        is_missing: missing.contains(&row.location),
         id: row.block_id,
         window_id: row.window_id,
         first_timestamp: time(row.first_ms),
@@ -175,6 +183,25 @@ pub async fn blocks(
     });
     let results = results.collect();
     Ok(Json(BlockList { results, next }))
+}
+
+async fn missing_files(context: &Context, rows: &[Row]) -> Result<HashSet<String>, ApiError> {
+    let locations: HashSet<&str> = rows.iter().map(|row| row.location.as_str()).collect();
+    let locations: Vec<String> = locations.into_iter().map(str::to_owned).collect();
+    let check = |location: String| async move {
+        match context.blobs.get(&location, 0..0).await {
+            Ok(_) => Ok(None),
+            Err(BlobError::NotFound) => Ok(Some(location)),
+            Err(error) => Err(ApiError::internal(error)),
+        }
+    };
+    let checks = stream::iter(locations)
+        .map(check)
+        .buffer_unordered(CHECKS_AT_ONCE);
+    checks
+        .try_filter_map(async |missing| Ok(missing))
+        .try_collect()
+        .await
 }
 
 #[derive(Deserialize, IntoParams)]
@@ -191,7 +218,7 @@ pub struct Times {
 /// One line for each event: `["<window id>", <rrweb event>]`. Sort them by `timestamp`:
 /// blocks can overlap. Some events hold parts that the SDK compressed (`cv`). To load a
 /// recording in pieces, use ranges that share their borders: each block is in one of
-/// them.
+/// them. Blocks whose file is lost are left out; the list of blocks names them.
 #[utoipa::path(get, path = "/api/projects/{team_id}/session_recordings/{session_id}/snapshots",
     operation_id = "getRecordingSnapshots", tag = "session_recordings",
     params(("team_id" = TeamId, Path), ("session_id" = String, Path), Times),
@@ -284,13 +311,23 @@ fn read_chunks(blobs: Arc<dyn BlobStore>, pieces: Vec<Piece>) -> Chunks {
         let blobs = blobs.clone();
         async move {
             let data = blobs.get(&piece.location, piece.start..piece.end).await;
-            data.map_err(|error| {
-                tracing::error!(file = piece.location, %error, "cannot read a recording");
-                error.into()
-            })
+            match data {
+                // The rest can still be watched. A piece is never in two files.
+                Err(BlobError::NotFound) => {
+                    tracing::error!(file = piece.location, "a file of a recording is missing");
+                    add(&COUNTERS.files_missing, 1);
+                    Ok(None)
+                }
+                Err(error) => {
+                    tracing::error!(file = piece.location, %error, "cannot read a recording");
+                    Err(error.into())
+                }
+                Ok(data) => Ok(Some(data)),
+            }
         }
     };
-    stream::iter(pieces).map(read).buffered(READS_AHEAD).boxed()
+    let chunks = stream::iter(pieces).map(read).buffered(READS_AHEAD);
+    chunks.try_filter_map(async |data| Ok(data)).boxed()
 }
 
 /// In small pieces, since the text can be 100 times larger.

@@ -1,8 +1,5 @@
 //! Reads the items of one upload: what is stored of them, and what is counted.
 
-use app_core::event::read_properties;
-use serde_json::value::RawValue;
-
 use crate::json::{cut, fields, items, number, string};
 
 const SKEW_STEP_MS: f64 = 5.0 * 60.0 * 1000.0;
@@ -10,6 +7,11 @@ const SKEW_STEP_MS: f64 = 5.0 * 60.0 * 1000.0;
 const MAX_TIME: f64 = 8.64e15;
 const MAX_URL_UNITS: usize = 4096;
 const MAX_LOG_UNITS: usize = 2999;
+/// Different ones in an upload. Each is a row of its own.
+const MAX_LOGS: usize = 10_000;
+/// Twice the largest record. The window is repeated for each event, so a small upload
+/// could become a huge one.
+const MAX_LINES: usize = 128 << 20;
 
 const INCREMENTAL: f64 = 3.0;
 const CUSTOM: f64 = 5.0;
@@ -70,9 +72,15 @@ pub fn clock_skew(sent_at: Option<i64>, received_at: i64) -> i64 {
     ((steps + 0.5).floor() * SKEW_STEP_MS) as i64
 }
 
-/// `None` if no item can be stored.
-pub fn read(json: &str, window_id: &str, skew: i64, with_logs: bool) -> Option<Upload> {
-    let window = serde_json::to_string(window_id).ok()?;
+#[derive(Debug, PartialEq, Eq)]
+pub enum Unusable {
+    /// No item has a time.
+    Empty,
+    TooLarge,
+}
+
+pub fn read(json: &str, window_id: &str, skew: i64, with_logs: bool) -> Result<Upload, Unusable> {
+    let window = serde_json::Value::from(window_id).to_string();
     let mut upload = Upload {
         first_timestamp: i64::MAX,
         last_timestamp: i64::MIN,
@@ -91,6 +99,10 @@ pub fn read(json: &str, window_id: &str, skew: i64, with_logs: bool) -> Option<U
         upload.first_timestamp = upload.first_timestamp.min(timestamp);
         upload.last_timestamp = upload.last_timestamp.max(timestamp);
 
+        // Room for the brackets and a corrected time.
+        if upload.lines.len() + window.len() + event.len() + 64 > MAX_LINES {
+            return Err(Unusable::TooLarge);
+        }
         let lines = &mut upload.lines;
         lines.push(b'[');
         lines.extend(window.as_bytes());
@@ -111,7 +123,10 @@ pub fn read(json: &str, window_id: &str, skew: i64, with_logs: bool) -> Option<U
         lines.extend(b"]\n");
         upload.count(kind.and_then(number), data, timestamp, with_logs);
     }
-    (upload.figures.event_count > 0).then_some(upload)
+    if upload.figures.event_count == 0 {
+        return Err(Unusable::Empty);
+    }
+    Ok(upload)
 }
 
 /// JSON text only has line feeds between values, never in strings.
@@ -169,24 +184,26 @@ impl Upload {
     }
 
     fn console(&mut self, payload: &str, timestamp: i64) {
-        let payload = RawValue::from_string(payload.to_owned());
-        let payload = payload.map(|json| read_properties(&json));
-        let payload = payload.unwrap_or_default();
-        let level = payload.get("level").and_then(|level| level.as_str());
-        let (level, count) = match level {
+        // Not as a `Value`, which can be 20 times larger than its text.
+        let [level, parts] = fields(payload, ["level", "payload"]);
+        let level = level.and_then(string);
+        let (level, count) = match level.as_deref() {
             Some("warn" | "countReset") => ("warn", &mut self.figures.console_warn_count),
             Some("error" | "assert") => ("error", &mut self.figures.console_error_count),
             _ => ("info", &mut self.figures.console_log_count),
         };
         *count += 1;
-        let parts = payload.get("payload").and_then(|parts| parts.as_array());
-        let parts = parts.into_iter().flatten().filter_map(|part| part.as_str());
-        let parts = parts.filter(|part| !part.is_empty()).map(|part| {
-            let mut part = part.to_owned();
+        let mut message = String::new();
+        for part in items(parts.unwrap_or_default()) {
+            let Some(mut part) = string(part).filter(|part| !part.is_empty()) else {
+                continue;
+            };
             cut(&mut part, MAX_LOG_UNITS);
-            part
-        });
-        let message = parts.collect::<Vec<_>>().join(" ");
+            if !message.is_empty() {
+                message.push(' ');
+            }
+            message.push_str(&part);
+        }
         self.console_logs.push(ConsoleLog {
             timestamp,
             level,
@@ -194,11 +211,15 @@ impl Upload {
         });
     }
 
-    /// Only for searching, so the same text is stored once per upload.
-    pub fn deduplicate_logs(&mut self) {
+    /// Only for searching, so the same text is stored once per upload. Returns how many
+    /// others are left out.
+    pub fn limit_logs(&mut self) -> usize {
         let mut seen = std::collections::HashSet::new();
         let mut first = |log: &ConsoleLog| seen.insert((log.level, log.message.clone()));
         self.console_logs.retain(|log| first(log));
+        let count = self.console_logs.len();
+        self.console_logs.truncate(MAX_LOGS);
+        count - self.console_logs.len()
     }
 }
 
@@ -321,7 +342,7 @@ mod tests {
             figures.console_error_count,
         );
         assert_eq!(counts, (3, 1, 1));
-        upload.deduplicate_logs();
+        assert_eq!(upload.limit_logs(), 0);
         let logs: Vec<_> = upload
             .console_logs
             .iter()
@@ -363,8 +384,26 @@ mod tests {
         assert_eq!(String::from_utf8(upload.lines).unwrap(), expected);
         assert_eq!((upload.skipped, upload.figures.event_count), (4, 2));
         assert_eq!((upload.first_timestamp, upload.last_timestamp), (1, 7));
-        assert_eq!(read("[]", "w", 0, true), None);
-        assert_eq!(read("[{\"timestamp\":-1}]", "w", 0, true), None);
+        assert_eq!(read("[]", "w", 0, true), Err(Unusable::Empty));
+        let without_time = read("[{\"timestamp\":-1}]", "w", 0, true);
+        assert_eq!(without_time, Err(Unusable::Empty));
+    }
+
+    /// 40,000 events and a window of 1,024 characters that JSON writes as 6 each.
+    #[test]
+    fn what_is_repeated_has_a_limit() {
+        let items = format!("[{}{{}}]", "{\"timestamp\":1},".repeat(40_000));
+        let window = "\0".repeat(1024);
+        assert_eq!(read(&items, &window, 0, true), Err(Unusable::TooLarge));
+        assert!(read(&items, "w", 0, true).unwrap().lines.len() < 2 * items.len());
+        let log = |n: usize| {
+            json!({"type": 6, "timestamp": 1, "data": {"plugin": "rrweb/console@1",
+                "payload": {"payload": [n.to_string()]}}})
+        };
+        let logs: Vec<_> = (0..MAX_LOGS + 5).map(log).collect();
+        let mut upload = read_value(&json!(logs));
+        assert_eq!(upload.limit_logs(), 5);
+        assert_eq!(upload.console_logs.len(), MAX_LOGS);
     }
 
     #[test]

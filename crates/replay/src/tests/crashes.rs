@@ -12,6 +12,7 @@ use futures::StreamExt;
 use super::file_log::TestLog;
 use super::*;
 use crate::blob::DiskBlobs;
+use crate::import::{ConsoleLog, import};
 
 /// Polls `work` until it has stopped `count` times. `None`: it was not done yet.
 pub async fn poll_times<T>(work: impl Future<Output = T>, mut count: usize) -> Option<T> {
@@ -135,7 +136,9 @@ async fn child() {
         return;
     };
     let team = std::env::var("REPLAY_TEST_TEAM").unwrap().parse().unwrap();
-    let context = on_disk(Path::new(&directory), testing::team(team)).await;
+    let mut team = testing::team(team);
+    team.settings = with_console_logs();
+    let context = on_disk(Path::new(&directory), team).await;
     println!("\nstarted");
     consumer::run(
         &context,
@@ -267,4 +270,35 @@ async fn killed_again_and_again() {
     )
     .await;
     check(&s, &uploads, "many kills").await;
+}
+
+/// An import that ends anywhere and is repeated writes everything, once.
+#[tokio::test(flavor = "multi_thread")]
+async fn an_import_dropped_at_every_await() {
+    let one = async |count: usize| {
+        let s = setup().await;
+        let mut block = super::jobs::expiring(&s.team, "s", 900);
+        block.console_logs = vec![ConsoleLog {
+            timestamp: 1_600_000_000_000,
+            level: "info",
+            message: "m".into(),
+        }];
+        let first = import(&s.context, vec![block.clone()]);
+        let is_done = poll_times(first, count).await.is_some();
+        import(&s.context, vec![block]).await.unwrap();
+        assert_eq!(
+            (s.rows().await.len(), s.log_count().await),
+            (1, 1),
+            "{count}"
+        );
+        s.check_files().await;
+        !is_done
+    };
+    let mut results = futures::stream::iter(0..200).map(one).buffered(6);
+    let mut stopped = 0;
+    while results.next().await == Some(true) {
+        stopped += 1;
+    }
+    println!("stopped at {stopped} points");
+    assert!((8..200).contains(&stopped), "{stopped}");
 }

@@ -54,11 +54,18 @@ metrics! {
     dropped_empty,
     /// More than 7 days away from the time of the upload.
     dropped_wrong_time,
-    /// The same upload twice in a batch.
+    /// The same upload again.
     dropped_repeated,
+    /// The id of the recording or the window is not one that an SDK makes.
+    dropped_wrong_id,
+    /// More than 128 MB of events.
+    dropped_too_large,
+    /// Texts of the console that cannot be searched, as an upload had too many.
+    skipped_logs,
     /// Items without a time in uploads that were stored.
     skipped_items,
-    /// Records that nothing can read. They are kept under `replay-unreadable/`.
+    /// Records that nothing can read. They are kept under `replay-unreadable/`
+    /// for 30 days.
     unreadable_records,
     /// Records that the log lost.
     lost_records,
@@ -66,6 +73,13 @@ metrics! {
     errors,
     recordings_expired,
     files_deleted,
+    /// Written again without the recordings that are gone.
+    files_erased,
+    /// Files that no row points to, when the job last looked. After a crash there can be
+    /// one. Many mean that ClickHouse lost data: they are deleted after 30 days.
+    files_without_rows,
+    /// Files that a player asked for and that are gone.
+    files_missing,
 }
 
 pub(crate) fn add(counter: &AtomicU64, value: usize) {

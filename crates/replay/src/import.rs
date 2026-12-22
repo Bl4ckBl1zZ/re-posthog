@@ -1,18 +1,20 @@
 //! Writing recordings that were made elsewhere, for the migration.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::HashSet;
 
 use app_core::context::Context;
 use app_core::ids::TeamId;
 use bytes::Bytes;
 use chrono::{DateTime, Utc};
-use serde::Deserialize;
 use serde_json::value::RawValue;
 use tokio::task::spawn_blocking;
 use uuid::Uuid;
 
 pub use crate::rrweb::{ConsoleLog, Figures};
-use crate::store::{self, Block, Compressor, Sessions, Write};
+use crate::steps;
+use crate::store::{
+    self, Block, BlockId, Compressor, Sessions, Write, is_session_id, stored_blocks,
+};
 
 /// A part of an old recording: some events of one window.
 #[derive(Debug, Clone)]
@@ -70,12 +72,19 @@ pub enum ImportError {
 pub async fn import(context: &Context, blocks: Vec<OldBlock>) -> Result<ImportReport, ImportError> {
     let mut sessions = Sessions::new();
     for block in &blocks {
+        if !is_session_id(&block.session_id) {
+            let (block_id, reason) = (block.block_id, "its recording has an impossible id");
+            return Err(ImportError::Invalid { block_id, reason });
+        }
         let ids = sessions.entry(block.team_id).or_default();
         ids.insert(block.session_id.clone());
     }
     let deleted = store::deleted(context, &sessions).await;
     let deleted = deleted.map_err(anyhow::Error::from)?;
-    let mut existing = existing(context, &blocks).await?;
+    let ids: Vec<BlockId> = blocks.iter().map(OldBlock::id).collect();
+    let stored = stored_blocks(context, ids.iter().cloned()).await;
+    let stored = stored.map_err(anyhow::Error::from)?;
+    let mut existing: HashSet<BlockId> = stored.into_keys().collect();
     let mut report = ImportReport::default();
     let mut wanted = blocks;
     wanted.retain(|block| {
@@ -84,8 +93,7 @@ pub async fn import(context: &Context, blocks: Vec<OldBlock>) -> Result<ImportRe
             report.deleted += 1;
             return false;
         }
-        let id = (block.team_id, block.session_id.clone(), block.block_id);
-        let is_new = existing.insert(id);
+        let is_new = existing.insert(block.id());
         report.existing += usize::from(!is_new);
         is_new
     });
@@ -93,42 +101,28 @@ pub async fn import(context: &Context, blocks: Vec<OldBlock>) -> Result<ImportRe
     let blocks = spawn_blocking(|| compress(wanted)).await;
     let blocks = blocks.map_err(anyhow::Error::from)??;
     Write::new(blocks, None).run(context).await?;
+    steps::reached("after the import").await;
+    note_replaced_copies(context, ids).await?;
     store::remove_deleted(context, &sessions).await?;
     Ok(report)
 }
 
-type Id = (TeamId, String, Uuid);
+/// Where another import or an upload added the same block at the same time.
+async fn note_replaced_copies(context: &Context, ids: Vec<BlockId>) -> anyhow::Result<()> {
+    let stored = stored_blocks(context, ids).await?.into_values();
+    let copies = stored.filter(|copies| copies.len() > 1).flatten();
+    let replaced = copies.filter(|copy| copy.is_import);
+    store::note_replaced(context, replaced.map(|copy| (copy.location, 0)).collect()).await
+}
 
-async fn existing(context: &Context, blocks: &[OldBlock]) -> anyhow::Result<HashSet<Id>> {
-    #[derive(Deserialize)]
-    struct Row {
-        session_id: String,
-        block_id: Uuid,
-    }
-    let mut teams: BTreeMap<TeamId, Vec<&OldBlock>> = BTreeMap::new();
-    for block in blocks {
-        teams.entry(block.team_id).or_default().push(block);
-    }
-    let mut found = HashSet::new();
-    for (team, blocks) in teams {
-        // Two lists have to fit in one request.
-        for blocks in blocks.chunks(store::IDS_PER_QUERY / 2) {
-            let sessions: BTreeSet<_> = blocks.iter().map(|block| &block.session_id).collect();
-            let ids = blocks.iter().map(|block| block.block_id.to_string());
-            let rows = context.clickhouse.statement(
-                "SELECT DISTINCT session_id, block_id FROM replay_blocks \
-                 WHERE team_id = {team:Int64} AND session_id IN {sessions:Array(String)} \
-                 AND block_id IN {ids:Array(UUID)}",
-            );
-            let rows = rows.param("team", team).param_array("sessions", sessions);
-            let rows: Vec<Row> = rows.param_array("ids", ids).rows().await?;
-            found.extend(
-                rows.into_iter()
-                    .map(|row| (team, row.session_id, row.block_id)),
-            );
+impl OldBlock {
+    fn id(&self) -> BlockId {
+        BlockId {
+            team_id: self.team_id,
+            session_id: self.session_id.clone(),
+            block_id: self.block_id,
         }
     }
-    Ok(found)
 }
 
 fn compress(blocks: Vec<OldBlock>) -> Result<Vec<Block>, ImportError> {

@@ -3,25 +3,25 @@
 //! One batch of the log becomes one file, with one block for each upload. See
 //! [`store`](crate::store) for what a crash can leave.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 
-use app_core::blob::BlobError;
 use app_core::context::Context;
-use app_core::event::{CapturedReplay, LogRecord};
+use app_core::event::{CapturedReplay, LogRecord, RecordError};
 use app_core::ids::TeamId;
 use app_core::log::{Batch, Consumer, Entry, Offset, Record, Start, Stream, batch_token};
 use app_core::teams::Team;
 use tokio::task::spawn_blocking;
 use tokio::time::sleep;
 
+use crate::files::UNREADABLE_PREFIX;
 use crate::metrics::{COUNTERS, add};
-use crate::rrweb::{self, Activity};
+use crate::rrweb::{self, Activity, Unusable};
 use crate::steps;
-use crate::store::{self, Block, Compressor, Sessions, Write};
+use crate::store::{self, Block, BlockId, Compressor, Sessions, Write};
 
 const STREAM: Stream = Stream::Replay;
 const CONSUMER: Consumer = Consumer::Ingest;
@@ -29,6 +29,9 @@ const DAY_MS: i64 = 24 * 3600 * 1000;
 
 /// Uploads with times further away than this from their arrival are not stored.
 const MAX_DISTANCE_MS: i64 = 7 * DAY_MS;
+
+/// PostHog's limit, in bytes. The window is stored with every event.
+const MAX_WINDOW_ID: usize = 1024;
 
 #[derive(Debug, Clone, Copy)]
 pub struct Settings {
@@ -88,7 +91,7 @@ impl Pauses {
     }
 }
 
-/// Returns if there may be more to do at once.
+/// Returns if records were left that did not fit.
 async fn next_batch(context: &Context, settings: Settings, hurry: bool) -> anyhow::Result<bool> {
     let log = &context.log;
     let position = log.position(STREAM, CONSUMER).await?;
@@ -100,6 +103,9 @@ async fn next_batch(context: &Context, settings: Settings, hurry: bool) -> anyho
             sleep(settings.wait).await;
         }
     }
+    // Those that arrive during the work wait again. Otherwise steady traffic would give
+    // a file for every few of them.
+    let known_end = log.bounds(STREAM).await?.end;
     let max_bytes = settings.batch_bytes;
     let batch = log
         .read(STREAM, start, position.prepared, max_bytes)
@@ -113,7 +119,7 @@ async fn next_batch(context: &Context, settings: Settings, hurry: bool) -> anyho
     let token = batch_token(log.as_ref(), STREAM, start..end);
     steps::reached("after prepare").await;
     process(context, settings, start..end, token, batch).await?;
-    Ok(log.bounds(STREAM).await?.end > end)
+    Ok(position.prepared.is_none() && end < known_end)
 }
 
 async fn process(
@@ -137,6 +143,7 @@ async fn process(
         anyhow::ensure!(batch.next > from, "the log ends before the batch");
     }
     let sessions = std::mem::take(&mut pending.sessions);
+    store::note_replaced(context, std::mem::take(&mut pending.replaced)).await?;
     let blocks = pending.finish();
     let count = blocks.len();
     let mut write = Write::new(blocks, Some(token));
@@ -159,7 +166,9 @@ async fn process(
 #[derive(Default)]
 struct Pending {
     blocks: Vec<Block>,
-    known: HashSet<(TeamId, String, uuid::Uuid)>,
+    known: HashSet<BlockId>,
+    /// Files with imported blocks that this batch replaces, and how many of them.
+    replaced: BTreeMap<String, usize>,
     /// By recording, with the index of the block.
     activity: HashMap<(TeamId, String), Vec<(Activity, usize)>>,
     sessions: Sessions,
@@ -174,7 +183,13 @@ fn decode(entries: Vec<Entry>) -> Decoded {
             Entry::Record(record) => match CapturedReplay::decode(&record.payload) {
                 Ok(upload) => uploads.push(upload),
                 Err(error) => {
-                    tracing::error!(offset = record.offset, %error, "unreadable recording");
+                    // The text of the error can hold data of customers.
+                    let reason = match error {
+                        RecordError::Empty => "empty",
+                        RecordError::UnknownVersion(_) => "unknown version",
+                        RecordError::Json(_) => "wrong content",
+                    };
+                    tracing::error!(offset = record.offset, reason, "unreadable recording");
                     unreadable.push(record);
                 }
             },
@@ -200,7 +215,8 @@ impl Pending {
         }
         let mut teams: HashMap<String, Option<Arc<Team>>> = HashMap::new();
         for upload in &uploads {
-            if !teams.contains_key(&upload.token) {
+            // Postgres fails on NUL, and then nothing would go on.
+            if !teams.contains_key(&upload.token) && !upload.token.contains('\0') {
                 let team = context.teams.by_token(&upload.token).await?;
                 teams.insert(upload.token.clone(), team);
             }
@@ -212,6 +228,11 @@ impl Pending {
                 add(&COUNTERS.dropped_unknown_token, 1);
                 continue;
             };
+            let is_window = upload.window_id.len() <= MAX_WINDOW_ID;
+            if !is_window || !store::is_session_id(&upload.session_id) {
+                add(&COUNTERS.dropped_wrong_id, 1);
+                continue;
+            }
             let session = upload.session_id.clone();
             sessions.entry(team.id).or_default().insert(session);
             if team.replay_enabled {
@@ -227,8 +248,7 @@ impl Pending {
         wanted.retain(|(team, upload)| {
             let ids = deleted.get(&team.id);
             let is_deleted = ids.is_some_and(|ids| ids.contains(&upload.session_id));
-            let id = (team.id, upload.session_id.clone(), upload.uuid);
-            let is_new = !is_deleted && self.known.insert(id);
+            let is_new = !is_deleted && self.known.insert(block_id(team, upload));
             add(&COUNTERS.dropped_deleted, usize::from(is_deleted));
             add(
                 &COUNTERS.dropped_repeated,
@@ -236,6 +256,7 @@ impl Pending {
             );
             is_new
         });
+        self.leave_out_stored(context, &mut wanted).await?;
         for (block, activity) in spawn_blocking(|| build_blocks(wanted)).await?? {
             let id = (block.team_id, block.session_id.clone());
             let index = self.blocks.len();
@@ -243,6 +264,27 @@ impl Pending {
             self.activity.entry(id).or_default().extend(activity);
             self.blocks.push(block);
         }
+        Ok(())
+    }
+
+    /// Leaves out what an earlier batch stored, or this one before a crash. A copy would
+    /// replace the old block, and leave its data behind in the old file.
+    async fn leave_out_stored(
+        &mut self,
+        context: &Context,
+        wanted: &mut Vec<(Arc<Team>, CapturedReplay)>,
+    ) -> anyhow::Result<()> {
+        let ids = wanted.iter().map(|(team, upload)| block_id(team, upload));
+        let stored = store::stored_blocks(context, ids).await?;
+        wanted.retain(|(team, upload)| {
+            let copies = stored.get(&block_id(team, upload));
+            let is_live = copies.is_some_and(|copies| copies.iter().any(|copy| !copy.is_import));
+            add(&COUNTERS.dropped_repeated, usize::from(is_live));
+            for copy in copies.into_iter().flatten().filter(|_| !is_live) {
+                *self.replaced.entry(copy.location.clone()).or_default() += 1;
+            }
+            !is_live
+        });
         Ok(())
     }
 
@@ -257,15 +299,24 @@ impl Pending {
     }
 }
 
+fn block_id(team: &Team, upload: &CapturedReplay) -> BlockId {
+    BlockId {
+        team_id: team.id,
+        session_id: upload.session_id.clone(),
+        block_id: upload.uuid,
+    }
+}
+
 /// Only a mistake in the program makes such records. They are not thrown away.
-async fn keep_unreadable(context: &Context, record: Record) -> anyhow::Result<()> {
+pub async fn keep_unreadable(context: &Context, record: Record) -> anyhow::Result<()> {
     let mut id = context.log.log_id().to_owned();
     id.retain(|character| character.is_ascii_alphanumeric());
-    let key = format!("replay-unreadable/{id}-{}", record.offset);
-    // Backups rely on files that never change, so a repeated batch leaves it alone.
-    match context.blobs.get(&key, 0..0).await {
-        Err(BlobError::NotFound) => context.blobs.put(&key, record.payload).await?,
-        result => drop(result?),
+    // Ends with the time, for the job that deletes it.
+    let prefix = format!("{UNREADABLE_PREFIX}{id}-{}-", record.offset);
+    // A repeated batch leaves the first one alone.
+    if context.blobs.list(&prefix, &prefix, 1).await?.is_empty() {
+        let key = format!("{prefix}{}", uuid::Uuid::now_v7());
+        context.blobs.put(&key, record.payload).await?;
     }
     add(&COUNTERS.unreadable_records, 1);
     Ok(())
@@ -290,12 +341,18 @@ fn build_block(
     let received = upload.received_at.timestamp_millis();
     let sent = upload.sent_at.map(|sent| sent.timestamp_millis());
     let skew = rrweb::clock_skew(sent, received);
-    // As in PostHog, but on unless the team turned it off.
-    let with_logs = team.settings["capture_console_log_opt_in"] != false;
+    let with_logs = team.settings["capture_console_log_opt_in"] == true;
     let items = upload.items.get();
-    let Some(mut read) = rrweb::read(items, &upload.window_id, skew, with_logs) else {
-        add(&COUNTERS.dropped_empty, 1);
-        return Ok(None);
+    let mut read = match rrweb::read(items, &upload.window_id, skew, with_logs) {
+        Ok(read) => read,
+        Err(reason) => {
+            let counter = match reason {
+                Unusable::Empty => &COUNTERS.dropped_empty,
+                Unusable::TooLarge => &COUNTERS.dropped_too_large,
+            };
+            add(counter, 1);
+            return Ok(None);
+        }
     };
     // Compared with the arrival and not with now, so that waiting loses nothing.
     let distance = |time: i64| time.abs_diff(received) >= MAX_DISTANCE_MS.unsigned_abs();
@@ -305,7 +362,7 @@ fn build_block(
     }
     add(&COUNTERS.skipped_items, read.skipped);
     add(&COUNTERS.raw_bytes, read.lines.len());
-    read.deduplicate_logs();
+    add(&COUNTERS.skipped_logs, read.limit_logs());
     let retention = i64::from(team.replay_retention_days) * DAY_MS;
     let block = Block {
         team_id: team.id,
@@ -324,4 +381,61 @@ fn build_block(
         console_logs: read.console_logs,
     };
     Ok(Some((block, read.activity)))
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fmt::Write;
+    use std::sync::Mutex;
+
+    use tracing::field::{Field, Visit};
+    use tracing::span;
+
+    use super::*;
+
+    /// Collects everything that is logged.
+    #[derive(Clone, Default)]
+    struct Logged(Arc<Mutex<String>>);
+
+    struct Text<'a>(&'a mut String);
+
+    impl Visit for Text<'_> {
+        fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
+            write!(self.0, "{field}={value:?} ").unwrap();
+        }
+    }
+
+    impl tracing::Subscriber for Logged {
+        fn enabled(&self, _: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+        fn new_span(&self, _: &span::Attributes<'_>) -> span::Id {
+            span::Id::from_u64(1)
+        }
+        fn record(&self, _: &span::Id, _: &span::Record<'_>) {}
+        fn record_follows_from(&self, _: &span::Id, _: &span::Id) {}
+        fn event(&self, event: &tracing::Event<'_>) {
+            event.record(&mut Text(&mut self.0.lock().unwrap()));
+        }
+        fn enter(&self, _: &span::Id) {}
+        fn exit(&self, _: &span::Id) {}
+    }
+
+    #[test]
+    fn unreadable_records_are_not_logged() {
+        let record = Record {
+            offset: 7,
+            payload: "\u{1}\"secret@example.com\"".into(),
+        };
+        let logged = Logged::default();
+        tracing::subscriber::with_default(logged.clone(), || {
+            assert_eq!(decode(vec![Entry::Record(record)]).1.len(), 1);
+        });
+        let text = logged.0.lock().unwrap().clone();
+        assert!(
+            text.contains("offset=7") && text.contains("wrong content"),
+            "{text}"
+        );
+        assert!(!text.contains("secret"), "{text}");
+    }
 }
