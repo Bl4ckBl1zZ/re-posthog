@@ -15,6 +15,7 @@ missed=0
 wanted=" $* "
 part=${DISK_LOG_PART:-1/1}
 number=0
+caught=0
 
 # name, file, tests, code to replace, new code
 mutant() {
@@ -35,13 +36,15 @@ mutant() {
     fi
     timeout 180 cargo nextest run -p app-capture --no-fail-fast -E "$3" >"$backup/out" 2>&1
     local result=$?
-    if [[ $result == 0 ]]; then
+    # Without a summary of the tests nothing ran, whatever the exit code says.
+    if ! grep -q 'Summary .* passed' "$backup/out"; then
+        echo "UNKNOWN  $1: the tests did not run to the end, exit $result"
+        missed=1
+    elif [[ $result == 0 ]]; then
         echo "MISSED   $1"
         missed=1
-    elif ! grep -qE '^ +(FAIL|TIMEOUT|SIG)' "$backup/out"; then
-        echo "UNKNOWN  $1: no test failed, but the run ended with $result"
-        missed=1
     else
+        caught=$((caught + 1))
         echo "noticed  $1: $(grep -E '^ +(FAIL|TIMEOUT|SIG)' "$backup/out" | awk '{print $NF}' | sort -u | tr '\n' ' ')"
     fi
 }
@@ -220,4 +223,5 @@ mutant reset_ignores_the_batch copy.rs 'binary(disk_log)' \
 mutant consumers_share_a_token keeper.rs 'binary(disk_log)' \
     'format!("{id}:{stream}:{}:{start}-{end}", consumer.name())' \
     '{ let _ = consumer; format!("{id}:{stream}:ingest:{start}-{end}") }'
+echo "part $part done, $caught noticed, missed=$missed"
 exit $missed
