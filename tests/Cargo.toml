@@ -39,8 +39,7 @@ proptest.workspace = true
 rand.workspace = true
 reqwest.workspace = true
 serde.workspace = true
-# Without the feature, 97.82000000000001 is read as 97.82.
-serde_json = { workspace = true, features = ["float_roundtrip"] }
+serde_json.workspace = true
 sha1.workspace = true
 sha2.workspace = true
 sqlx.workspace = true
