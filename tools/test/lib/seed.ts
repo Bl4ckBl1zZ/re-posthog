@@ -75,6 +75,9 @@ let passwordHash: string | undefined;
 
 /** A new organisation with one owner and a project for each name. */
 export async function seedAccounts(stack: Sql, names: string[]): Promise<Accounts> {
+  if (!(await stack.sql("SELECT to_regclass('teams');")).trim()) {
+    throw new Error("the server is healthy but has not applied its schema, see docs/testing.md, What the product must offer");
+  }
   const ids = await stack.sql(`SELECT nextval('test_ids') FROM generate_series(0, ${names.length});`);
   const [userId, ...teamIds] = ids.trim().split("\n").map(Number);
   const organization = randomUUID();

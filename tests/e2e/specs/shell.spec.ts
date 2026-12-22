@@ -1,7 +1,4 @@
-import { expect, test } from "../fixtures.ts";
-
-// Needs no API, so it already works on the empty product.
-test.use({ signedIn: false });
+import { bare as test, expect } from "../fixtures.ts";
 
 test("the built web app starts without errors", async ({ page, shot }) => {
   const errors: string[] = [];

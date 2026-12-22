@@ -90,30 +90,19 @@ export class Data {
   sql = sql;
 }
 
-interface Fixtures {
-  /** `test.use({ signedIn: false })` for pages that visitors see. */
-  signedIn: boolean;
-  data: Data;
+interface Pictures {
   /** Saves pictures for review, at the width of a desktop and of a phone. */
   shot: (name: string, options?: { page?: Page; phone?: boolean }) => Promise<void>;
 }
 
-export const test = base.extend<Fixtures>({
-  signedIn: [true, { option: true }],
+interface Fixtures {
+  /** `test.use({ signedIn: false })` for pages that visitors see. */
+  signedIn: boolean;
+  data: Data;
+}
 
-  data: async ({ baseURL }, use) => {
-    await use(new Data(baseURL ?? "", await seedAccounts({ sql }, ["Shop"])));
-  },
-
-  // Signs in without the form, which has a test of its own.
-  context: async ({ context, signedIn, data, baseURL }, use) => {
-    if (signedIn) {
-      const value = await seedSession({ sql }, data.accounts.userId);
-      await context.addCookies([{ name: COOKIE, value, url: baseURL ?? "", httpOnly: true, sameSite: "Lax" }]);
-    }
-    await use(context);
-  },
-
+/** Without a user and without data, for pages that need no API. */
+export const bare = base.extend<Pictures>({
   shot: async ({ page: own }, use, info) => {
     const directory = join(process.env.E2E_RESULTS ?? info.outputDir, "screenshots");
     mkdirSync(directory, { recursive: true });
@@ -129,6 +118,23 @@ export const test = base.extend<Fixtures>({
       }
       if (before) await page.setViewportSize(before);
     });
+  },
+});
+
+export const test = bare.extend<Fixtures>({
+  signedIn: [true, { option: true }],
+
+  data: async ({ baseURL }, use) => {
+    await use(new Data(baseURL ?? "", await seedAccounts({ sql }, ["Shop"])));
+  },
+
+  // Signs in without the form, which has a test of its own.
+  context: async ({ context, signedIn, data, baseURL }, use) => {
+    if (signedIn) {
+      const value = await seedSession({ sql }, data.accounts.userId);
+      await context.addCookies([{ name: COOKIE, value, url: baseURL ?? "", httpOnly: true, sameSite: "Lax" }]);
+    }
+    await use(context);
   },
 });
 
