@@ -14,6 +14,7 @@ use utoipa::ToSchema;
 
 use crate::record::{Record, columns, log_change};
 use crate::sdk::REDACTED;
+use crate::store::{Deadline, store};
 use crate::{PAYLOAD_PURPOSE, filters, model};
 
 /// As in PostHog.
@@ -474,6 +475,7 @@ impl<'a> Edit<'a> {
             }
             self.check_dependencies(&next)?;
         }
+        self.check_patterns(&next).await?;
         self.check_state(&next, has_new_filters)?;
         self.check_runtime(&next)?;
         // A restored or enabled flag must not refer to a cohort that is gone.
@@ -484,6 +486,41 @@ impl<'a> Edit<'a> {
         }
         self.store_payloads(&mut next)?;
         Ok(next)
+    }
+
+    /// The patterns of all enabled flags must fit into memory, or some would fail. The
+    /// API refuses that when somebody adds patterns or enables a flag that has them.
+    async fn check_patterns(&self, next: &Record) -> Result<(), ApiError> {
+        let evaluated = |flag: &Record| match flag {
+            Record {
+                active: true,
+                deleted: false,
+                has_encrypted_payloads: false,
+                ..
+            } => flag.filters.clone(),
+            _ => json!({}),
+        };
+        let (before, after) = (evaluated(&self.current), evaluated(next));
+        if filters::patterns(&after).is_subset(&filters::patterns(&before)) {
+            return Ok(());
+        }
+        let sizes = move || (model::pattern_bytes(&before), model::pattern_bytes(&after));
+        let sizes = tokio::task::spawn_blocking(sizes).await;
+        let (before, after) = sizes.map_err(ApiError::internal)?;
+        let definitions = store()
+            .definitions(self.context, self.team, Deadline::default())
+            .await?;
+        let others = definitions
+            .pattern_bytes
+            .saturating_sub(before.unwrap_or_default());
+        match after {
+            Some(after) if others + after <= model::MAX_TEAM_PATTERNS => Ok(()),
+            _ => {
+                let detail = "The regex patterns of this project's enabled flags need too much \
+                              memory. Use shorter patterns, or disable flags that nobody needs.";
+                Err(ApiError::invalid("filters", detail))
+            }
+        }
     }
 
     /// The flags it depends on exist, are enabled, and do not depend on it.

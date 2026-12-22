@@ -73,6 +73,7 @@ pub fn definitions(input: &Value) -> app_flags::model::Definitions {
         evaluation_contexts: serde_json::from_value(contexts(&flag)).unwrap_or_default(),
         has_encrypted_payloads: false,
         filters: flag["filters"].clone(),
+        undecodable: None,
     });
     let cohorts = list("cohorts")
         .into_iter()
@@ -81,6 +82,7 @@ pub fn definitions(input: &Value) -> app_flags::model::Definitions {
         id: cohort["id"].as_i64().unwrap(),
         is_static: cohort["is_static"] == true,
         filters: cohort["filters"].clone(),
+        undecodable: false,
     });
     let group_types = input["group_type_mapping"]
         .as_object()

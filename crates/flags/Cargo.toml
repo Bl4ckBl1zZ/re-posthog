@@ -26,6 +26,9 @@ fancy-regex.workspace = true
 flate2.workspace = true
 futures.workspace = true
 moka.workspace = true
+# Not used directly: only to hold their versions, see the workspace.
+regex-automata.workspace = true
+regex-syntax.workspace = true
 reqwest.workspace = true
 semver.workspace = true
 serde.workspace = true

@@ -22,6 +22,8 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 
 const NO_DEFINITIONS: &str = "phs_fixture_no_definitions";
+/// Takes longer to check than SDKs wait.
+const SLOW: &str = "phs_fixture_slow_key";
 
 /// Knows the keys of the fixtures.
 struct FixtureAuth {
@@ -60,8 +62,11 @@ impl Authorizer for FixtureAuth {
         let key = key
             .and_then(|key| key.strip_prefix("Bearer "))
             .unwrap_or_default();
+        if key == SLOW {
+            tokio::time::sleep(std::time::Duration::from_secs(8)).await;
+        }
         let (team, user_id) = match (key, token) {
-            ("phs_fixture_secret_key", None) => (&self.project, None),
+            ("phs_fixture_secret_key" | SLOW, None) => (&self.project, None),
             (NO_DEFINITIONS, None) => (&self.other, None),
             ("phx_fixture_personal_key", Some(token)) if token == self.project.api_token => {
                 (&self.project, Some(UserId(1)))
@@ -559,4 +564,21 @@ async fn decompression_is_limited() {
         text.contains("exceeded 4194304 bytes (got 4194305)"),
         "{text}"
     );
+}
+
+#[tokio::test]
+async fn a_slow_check_of_the_key_ends_in_time() {
+    let server = Server::start().await;
+    let paths = [
+        "/flags/definitions",
+        "/api/projects/@current/feature_flags/1/remote_config",
+    ];
+    let ask = async |path: &str| {
+        let request = json!({"method": "GET", "path": path, "query": [],
+                             "headers": {"authorization": format!("Bearer {SLOW}")}});
+        let start = std::time::Instant::now();
+        assert_eq!(server.send(&request).await.0, 503, "{path}");
+        assert!(start.elapsed().as_millis() < 2500, "{:?}", start.elapsed());
+    };
+    futures::future::join_all(paths.map(ask)).await;
 }

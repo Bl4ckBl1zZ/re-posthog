@@ -240,7 +240,7 @@ async fn evaluate_flags(
         &stored,
         settings,
     );
-    let config = config(definitions.flags.iter().any(|flag| flag.active));
+    let config = config(definitions.has_enabled);
     Ok(answer(config.as_ref(), Some((&*definitions, &evaluation))))
 }
 
@@ -257,7 +257,7 @@ pub fn settings(team: &Team) -> Settings {
 /// `false` makes posthog-js skip flags, so in doubt a team has some.
 async fn has_flags(context: &Context, team: &Team, deadline: Deadline) -> bool {
     match store().definitions(context, team, deadline).await {
-        Ok(definitions) => definitions.flags.iter().any(|flag| flag.active),
+        Ok(definitions) => definitions.has_enabled,
         Err(_) => true,
     }
 }
@@ -280,14 +280,14 @@ async fn authorize(
     context: &Context,
     headers: &HeaderMap,
     token: Option<&str>,
+    deadline: Deadline,
 ) -> Result<TeamAccess, SdkError> {
     let secret = is_secret_key(headers);
     let token = token.filter(|_| !secret);
     let access = context
         .auth
-        .sdk(headers, token, Scope::read("feature_flag"))
-        .await;
-    access.map_err(|error| match error {
+        .sdk(headers, token, Scope::read("feature_flag"));
+    deadline.wait(access).await.map_err(|error| match error {
         ApiError::NotAuthenticated | ApiError::NotFound if secret => SdkError::UnknownSecretKey,
         ApiError::NotAuthenticated | ApiError::NotFound => SdkError::UnknownPersonalKey,
         ApiError::Forbidden => SdkError::NoScope,
@@ -343,7 +343,7 @@ async fn definitions(
         }
     };
     let token = named.as_ref().map(|team| team.api_token.as_str());
-    let access = authorize(&context, &headers, token).await?;
+    let access = authorize(&context, &headers, token, deadline).await?;
     if named.is_some_and(|named| named.id != access.team.id) {
         return Err(SdkError::UnknownSecretKey);
     }
@@ -383,7 +383,7 @@ async fn remote_config(
     let status = |status: StatusCode| Ok(status.into_response());
     // The key first, so that nobody without one learns which projects there are.
     let own = match secret {
-        true => Some(authorize(&context, &headers, None).await?),
+        true => Some(authorize(&context, &headers, None, deadline).await?),
         false => None,
     };
     let find = async |id: TeamId| {
@@ -413,7 +413,7 @@ async fn remote_config(
         // A personal key has no team of its own.
         (None, None) => return status(StatusCode::NOT_FOUND),
         (None, Some(team)) => {
-            let access = authorize(&context, &headers, Some(&team.api_token)).await?;
+            let access = authorize(&context, &headers, Some(&team.api_token), deadline).await?;
             if team.id != access.team.id {
                 return status(StatusCode::FORBIDDEN);
             }

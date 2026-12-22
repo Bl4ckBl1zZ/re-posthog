@@ -531,7 +531,8 @@ fn pattern(property: &Value) -> Option<&str> {
     matches!(operator, "regex" | "not_regex").then(|| property["value"].as_str())?
 }
 
-fn patterns(filters: &Value) -> HashSet<&str> {
+/// The texts of all regex filters.
+pub fn patterns(filters: &Value) -> HashSet<&str> {
     properties(filters).filter_map(pattern).collect()
 }
 

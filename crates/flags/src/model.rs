@@ -4,6 +4,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 
 use serde::de::IgnoredAny;
 use serde::{Deserialize, Deserializer};
+use serde_json::value::RawValue;
 use serde_json::{Map, Value};
 
 use crate::matching::{FilterKind, Operator, Patterns, PropertyFilter};
@@ -17,7 +18,7 @@ const MAX_COHORT_DEPTH: usize = 64;
 /// value.
 const MAX_FLAG_PATTERNS: usize = 64 << 20;
 /// The same for all flags and cohorts of a team. Older flags go first.
-const MAX_TEAM_PATTERNS: usize = 128 << 20;
+pub const MAX_TEAM_PATTERNS: usize = 128 << 20;
 
 /// In a cohort that was made from PostHog's old `groups` column. PostHog's flags server
 /// does not read that column, so nobody is in the cohort until somebody saves it anew.
@@ -91,6 +92,72 @@ impl Condition {
     }
 }
 
+/// Which version of the format a document of a flag says it has.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Format {
+    One,
+    Two,
+    /// Another version, or no object.
+    Other,
+}
+
+impl Format {
+    fn of_version(version: Option<f64>) -> Self {
+        match version {
+            Some(1.0) => Self::One,
+            Some(2.0) => Self::Two,
+            _ => Self::Other,
+        }
+    }
+
+    pub fn of(filters: &Value) -> Self {
+        match filters {
+            Value::Object(filters) => match filters.get("version") {
+                None => Self::One,
+                Some(version) => Self::of_version(version.as_f64()),
+            },
+            _ => Self::Other,
+        }
+    }
+
+    /// Of JSON that serde cannot hold as a [`Value`]: a number is out of range, or it is
+    /// nested too deeply. PostHog reads the version of such a document in the same way.
+    pub fn of_text(json: &str) -> Self {
+        // Reads the values one by one, so that none of them has to be held.
+        struct Version(Format);
+        impl<'de> Deserialize<'de> for Version {
+            fn deserialize<D: Deserializer<'de>>(from: D) -> Result<Self, D::Error> {
+                struct Visitor;
+                impl<'de> serde::de::Visitor<'de> for Visitor {
+                    type Value = Format;
+
+                    fn expecting(&self, to: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                        to.write_str("an object")
+                    }
+
+                    fn visit_map<A: serde::de::MapAccess<'de>>(
+                        self,
+                        mut map: A,
+                    ) -> Result<Format, A::Error> {
+                        let mut format = Format::One;
+                        while let Some(key) = map.next_key::<String>()? {
+                            if key == "version" {
+                                let version: &RawValue = map.next_value()?;
+                                format = Format::of_version(version.get().parse().ok());
+                            } else {
+                                map.next_value::<IgnoredAny>()?;
+                            }
+                        }
+                        Ok(format)
+                    }
+                }
+                from.deserialize_map(Visitor).map(Self)
+            }
+        }
+        serde_json::from_str::<Version>(json).map_or(Self::Other, |version| version.0)
+    }
+}
+
 /// A row of `feature_flags`.
 #[derive(Debug, Clone)]
 pub struct FlagRow {
@@ -105,6 +172,8 @@ pub struct FlagRow {
     pub evaluation_contexts: Vec<String>,
     pub has_encrypted_payloads: bool,
     pub filters: Value,
+    /// If serde cannot hold the stored document. Then `filters` is null.
+    pub undecodable: Option<Format>,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -293,6 +362,8 @@ pub struct CohortRow {
     pub id: i64,
     pub is_static: bool,
     pub filters: Value,
+    /// Serde cannot hold the stored document. Then `filters` is null.
+    pub undecodable: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -500,6 +571,8 @@ pub struct Definitions {
     /// Some enabled flags cannot be read. They are not in `flags`, and every answer
     /// says so, because SDKs then keep the last value.
     pub unreadable: bool,
+    /// Some flag is enabled, also one that is not in `flags`.
+    pub has_enabled: bool,
     /// About the memory that the compiled patterns take.
     pub pattern_bytes: usize,
 }
@@ -527,6 +600,7 @@ impl Definitions {
         cohorts: Vec<CohortRow>,
         group_types: Vec<(String, i32)>,
     ) -> Self {
+        let has_enabled = rows.iter().any(|row| row.active);
         let mut unreadable = false;
         let mut omitted = Vec::new();
         let mut patterns = Patterns::new(MAX_TEAM_PATTERNS);
@@ -534,14 +608,22 @@ impl Definitions {
         // Encrypted payloads are for `remote_config` only, and nothing can depend on them.
         for row in rows.into_iter().filter(|row| !row.has_encrypted_payloads) {
             let filters = read_filters(&row.filters);
-            if filters.is_none() {
-                if !is_version_1(&row.filters) || (row.active && !has_conditions(&row.filters)) {
-                    omitted.push(row.id);
-                } else if row.active {
+            let undecodable = row.undecodable.is_some();
+            match row.undecodable.unwrap_or(Format::of(&row.filters)) {
+                Format::One if filters.is_some() || !row.active => {}
+                Format::One if undecodable || has_conditions(&row.filters) => {
                     tracing::warn!(flag = row.id, "the filters of a flag cannot be read");
                     unreadable = true;
                     continue;
                 }
+                // PostHog evaluates these. What depends on one is left out too, since any
+                // answer could be wrong, and SDKs keep the last value of all.
+                Format::Two if row.active => {
+                    tracing::warn!(flag = row.id, "filters of version 2 are not supported");
+                    unreadable = true;
+                    omitted.push(row.id);
+                }
+                _ => omitted.push(row.id),
             }
             let mut flag = Flag {
                 id: row.id,
@@ -626,6 +708,7 @@ impl Definitions {
             group_types: group_types.into_iter().collect(),
             flags: sorted,
             unreadable,
+            has_enabled,
             pattern_bytes: MAX_TEAM_PATTERNS - patterns.left(),
         }
     }
@@ -684,11 +767,7 @@ impl Definitions {
 }
 
 pub fn is_version_1(filters: &Value) -> bool {
-    let Value::Object(filters) = filters else {
-        return false;
-    };
-    let version = filters.get("version");
-    version.is_none_or(|version| version.as_f64() == Some(1.0))
+    Format::of(filters) == Format::One
 }
 
 /// Whether PostHog's cache builder finds the conditions of a version 1 document
@@ -720,6 +799,15 @@ fn prepare<'a>(
         filter.prepare(patterns, MAX_FLAG_PATTERNS.saturating_sub(used))?;
     }
     Some(())
+}
+
+/// About the memory that the patterns of stored filters take. None if it is more than a
+/// flag may have.
+pub fn pattern_bytes(filters: &Value) -> Option<usize> {
+    let flag = Flag::with_filters(read_filters(filters).unwrap_or_default());
+    let mut patterns = Patterns::new(MAX_FLAG_PATTERNS);
+    prepare(flag.properties(), &mut patterns)?;
+    Some(MAX_FLAG_PATTERNS - patterns.left())
 }
 
 /// The stored filters of a flag as PostHog's flags server reads them, or None if it
@@ -762,7 +850,7 @@ fn read_cohorts(
                     CohortFailure::TooLarge
                 })
             }),
-            None if empty || row.is_static => Ok(()),
+            None if row.is_static || (empty && !row.undecodable) => Ok(()),
             None => Err(CohortFailure::Malformed),
         };
         pending.extend(&found);

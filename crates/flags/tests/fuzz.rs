@@ -162,6 +162,7 @@ fn flag(id: i64, filters: Value) -> FlagRow {
         evaluation_contexts: vec![],
         has_encrypted_payloads: false,
         filters,
+        undecodable: None,
     }
 }
 
@@ -188,6 +189,7 @@ proptest! {
             id,
             is_static: id == 0,
             filters: json!({"properties": {"type": "OR", "values": cohort}}),
+            undecodable: false,
         };
         let cohorts = (0..3).map(cohort).collect();
         let definitions = Definitions::new(flags.collect(), cohorts, vec![("org".into(), 0)]);

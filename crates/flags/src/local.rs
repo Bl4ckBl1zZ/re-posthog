@@ -218,7 +218,7 @@ fn cohorts_of(filters: &Value, cohorts: &HashMap<i64, CohortDefinition>) -> Hash
 
 /// None for a cohort that SDKs could not read.
 fn definition(row: &CohortRow) -> Option<CohortDefinition> {
-    if !model::depth_within(&row.filters, MAX_JSON_DEPTH) {
+    if row.undecodable || !model::depth_within(&row.filters, MAX_JSON_DEPTH) {
         return None;
     }
     let properties = match row.filters.get("properties") {

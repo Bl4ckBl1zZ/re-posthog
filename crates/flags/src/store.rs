@@ -11,7 +11,9 @@ use app_core::ids::TeamId;
 use app_core::teams::Team;
 use chrono::{DateTime, Utc};
 use moka::future::Cache;
+use moka::ops::compute::Op;
 use moka::policy::EvictionPolicy;
+use serde_json::value::RawValue;
 use serde_json::{Map, Value};
 use sqlx::types::Json;
 use sqlx::{PgPool, Row};
@@ -20,7 +22,7 @@ use tokio::sync::watch;
 use crate::evaluate::{Needs, Stored, Subject};
 use crate::local::{self, LocalDefinitions};
 use crate::matching;
-use crate::model::{CohortRow, Definitions, FlagRow};
+use crate::model::{CohortRow, Definitions, FlagRow, Format};
 use crate::request::COOKIELESS;
 
 /// A change made elsewhere, such as to a cohort, is seen after this time. A
@@ -32,6 +34,9 @@ const REQUEST_TIME: Duration = Duration::from_secs(2);
 const PATIENCE: Duration = Duration::from_millis(250);
 /// A read of definitions continues for other requests when one gives up.
 const LOAD_TIME: Duration = Duration::from_secs(20);
+/// Known definitions that are older than this are reported.
+const OLD: Duration = Duration::from_secs(10);
+const REPORT_EVERY: Duration = Duration::from_secs(60);
 /// The share of `cache_bytes` for flags: a quarter, for both caches together.
 const CACHE_SHARE: u64 = 8;
 
@@ -66,7 +71,10 @@ impl Deadline {
 struct Entry<T> {
     /// Changes when a row does.
     fingerprint: String,
+    /// The start of the last read, or the end of one that failed.
     checked: Instant,
+    /// The start of the last read that succeeded: what was stored then is known.
+    confirmed: Instant,
     /// How many changes of the team this process had made when it was read.
     generation: u64,
     size: u32,
@@ -74,13 +82,12 @@ struct Entry<T> {
 }
 
 impl<T> Entry<T> {
-    fn checked_now(&self, generation: u64) -> Self {
+    /// The same value.
+    fn again(&self) -> Self {
         Self {
             fingerprint: self.fingerprint.clone(),
-            checked: Instant::now(),
-            generation,
-            size: self.size,
             value: Arc::clone(&self.value),
+            ..*self
         }
     }
 }
@@ -104,6 +111,9 @@ impl<T> Clone for Flight<T> {
 struct Cached<T> {
     entries: OnceLock<Cache<i64, Arc<Entry<T>>>>,
     flights: Mutex<HashMap<i64, Flight<T>>>,
+    /// Teams that got old definitions: when these were read, and last used.
+    old: Mutex<HashMap<i64, (Instant, Instant)>>,
+    reported: Mutex<Option<Instant>>,
 }
 
 impl<T> Default for Cached<T> {
@@ -111,6 +121,8 @@ impl<T> Default for Cached<T> {
         Self {
             entries: OnceLock::new(),
             flights: Mutex::default(),
+            old: Mutex::default(),
+            reported: Mutex::default(),
         }
     }
 }
@@ -122,6 +134,13 @@ pub struct Store {
     local: Cached<LocalDefinitions>,
     /// Changes by this process, by team.
     generations: Mutex<HashMap<i64, u64>>,
+}
+
+/// How old the definitions are that are served because the database does not answer.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct OldDefinitions {
+    pub teams: usize,
+    pub oldest: Duration,
 }
 
 /// The one store of this process, so that a write is seen by the next request.
@@ -168,6 +187,18 @@ impl Store {
         cached.get(context, team, deadline, generation, build).await
     }
 
+    /// For monitoring: zero while the database answers.
+    pub fn old_definitions(&self) -> OldDefinitions {
+        let (a, b) = (
+            self.evaluated.old_definitions(),
+            self.local.old_definitions(),
+        );
+        OldDefinitions {
+            teams: a.teams.max(b.teams),
+            oldest: a.oldest.max(b.oldest),
+        }
+    }
+
     fn generation(&self, team: &Team) -> u64 {
         let generations = lock(&self.generations);
         generations.get(&team.id.0).copied().unwrap_or_default()
@@ -208,8 +239,9 @@ impl<T: Send + Sync + 'static> Cached<T> {
         build: Build<T>,
     ) -> Result<Arc<T>, ApiError> {
         let known = self.entries(context).get(&team.id.0).await;
-        let is_current = |entry: &Arc<Entry<T>>| entry.generation == generation;
-        let current = known.as_ref().filter(|entry| is_current(entry));
+        // Not what is known to be outdated: a flag that was switched off must not stay on.
+        // Without an answer, SDKs keep their last values, and ask again.
+        let current = known.as_ref().filter(|it| it.generation >= generation);
         if let Some(entry) = current
             && entry.checked.elapsed() < FRESH
         {
@@ -226,9 +258,36 @@ impl<T: Send + Sync + 'static> Cached<T> {
         {
             return Ok(Arc::clone(value));
         }
+        let Some(entry) = current else {
+            return Err(ApiError::Unavailable("The flags cannot be read.".into()));
+        };
         // Old flags are better than none.
-        let known = known.map(|entry| Arc::clone(&entry.value));
-        known.ok_or_else(|| ApiError::Unavailable("The flags cannot be read.".into()))
+        self.report(team.id, entry.confirmed);
+        Ok(Arc::clone(&entry.value))
+    }
+
+    fn report(&self, team: TeamId, confirmed: Instant) {
+        if confirmed.elapsed() < OLD {
+            return;
+        }
+        lock(&self.old).insert(team.0, (confirmed, Instant::now()));
+        let mut reported = lock(&self.reported);
+        if reported.is_none_or(|reported| reported.elapsed() >= REPORT_EVERY) {
+            *reported = Some(Instant::now());
+            let OldDefinitions { teams, oldest } = self.old_definitions();
+            let seconds = oldest.as_secs();
+            tracing::warn!(teams, seconds, "flags are served from old definitions");
+        }
+    }
+
+    fn old_definitions(&self) -> OldDefinitions {
+        let mut old = lock(&self.old);
+        old.retain(|_, (_, used)| used.elapsed() < 2 * REPORT_EVERY);
+        let ages = old.values().map(|(confirmed, _)| confirmed.elapsed());
+        OldDefinitions {
+            teams: old.len(),
+            oldest: ages.max().unwrap_or_default(),
+        }
     }
 
     /// The running read of the team, or a new one. Not one from before a change.
@@ -280,12 +339,18 @@ impl<T: Send + Sync + 'static> Cached<T> {
         build: Build<T>,
     ) -> Result<Arc<T>, ApiError> {
         let id = team.id.0;
+        let started = Instant::now();
         let entries = self.entries(context);
         let known = entries.get(&id).await;
         let fingerprint = known.as_ref().map(|entry| entry.fingerprint.as_str());
         let read = Deadline::after(LOAD_TIME).wait(read(context, team, fingerprint));
         let entry = match (read.await, known) {
-            (Ok((_, None)), Some(known)) => known.checked_now(generation),
+            (Ok((_, None)), Some(known)) => Entry {
+                checked: started,
+                confirmed: started,
+                generation,
+                ..known.again()
+            },
             (Ok((fingerprint, rows)), _) => {
                 let team = team.clone();
                 let build = move || build(&team, rows.unwrap_or_default());
@@ -293,23 +358,38 @@ impl<T: Send + Sync + 'static> Cached<T> {
                 let (value, size) = built.map_err(ApiError::internal)?;
                 Entry {
                     fingerprint,
-                    checked: Instant::now(),
+                    checked: started,
+                    confirmed: started,
                     generation,
                     size: u32::try_from(size.saturating_add(1024)).unwrap_or(u32::MAX),
                     value: Arc::new(value),
                 }
             }
-            (Err(error), known) => {
-                // Not every request asks a database that does not answer.
-                if let Some(known) = known {
-                    let known = known.checked_now(known.generation);
-                    entries.insert(id, Arc::new(known)).await;
-                }
+            (Err(error), _) => {
+                // Not every request asks a database that does not answer. What is known
+                // is as old as before.
+                let checked = Instant::now();
+                let compute = entries.entry(id).and_compute_with(async |known| {
+                    known.map_or(Op::Nop, |known| {
+                        let known = known.into_value().again();
+                        Op::Put(Arc::new(Entry { checked, ..known }))
+                    })
+                });
+                compute.await;
                 return Err(error);
             }
         };
         let value = Arc::clone(&entry.value);
-        entries.insert(id, Arc::new(entry)).await;
+        // A slow read must not replace what a later one found.
+        let compute = entries.entry(id).and_compute_with(async |known| {
+            let order = |entry: &Entry<T>| (entry.generation, entry.confirmed);
+            match known.map(|known| known.into_value()) {
+                Some(known) if order(&known) > order(&entry) => Op::Nop,
+                _ => Op::Put(Arc::new(entry)),
+            }
+        });
+        compute.await;
+        lock(&self.old).remove(&id);
         Ok(value)
     }
 }
@@ -391,11 +471,15 @@ async fn read(
         let kind: i32 = row.try_get("kind")?;
         let raw: sqlx::postgres::PgValueRef<'_> = row.try_get_raw("filters")?;
         rows.size += raw.as_bytes().map_or(0, <[u8]>::len);
-        // A document that cannot be read is one that no flag server could use.
-        let filters = || match row.try_get::<Json<Value>, _>("filters") {
-            Ok(Json(filters)) => filters,
-            Err(_) => Value::Null,
+        // Null is something else than a document that serde cannot hold.
+        let document = || -> Result<(Value, Option<Format>), sqlx::Error> {
+            if let Ok(filters) = row.try_get::<Option<Json<Value>>, _>("filters") {
+                return Ok((filters.map_or(Value::Null, |Json(filters)| filters), None));
+            }
+            let Json(raw): Json<Box<RawValue>> = row.try_get("filters")?;
+            Ok((Value::Null, Some(Format::of_text(raw.get()))))
         };
+        let (filters, undecodable) = document()?;
         match kind {
             0 => fingerprint = row.try_get("key")?,
             1 => rows.flags.push(FlagRow {
@@ -409,12 +493,14 @@ async fn read(
                 bucketing_identifier: row.try_get("bucketing_identifier")?,
                 evaluation_contexts: row.try_get("evaluation_contexts")?,
                 has_encrypted_payloads: row.try_get("has_encrypted_payloads")?,
-                filters: filters(),
+                filters,
+                undecodable,
             }),
             2 => rows.cohorts.push(CohortRow {
                 id: row.try_get("id")?,
                 is_static: row.try_get("active")?,
-                filters: filters(),
+                filters,
+                undecodable: undecodable.is_some(),
             }),
             _ => {
                 let index: i64 = row.try_get("id")?;
@@ -623,4 +709,30 @@ pub fn weak_etag(body: &[u8]) -> String {
         .map(|byte| format!("{byte:02x}"))
         .collect();
     format!("W/\"{hex}\"")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn old_definitions_are_reported() {
+        let store = Store::default();
+        let ago = |seconds| Instant::now().checked_sub(Duration::from_secs(seconds));
+        store.evaluated.report(TeamId(1), ago(5).unwrap());
+        assert_eq!(store.old_definitions(), OldDefinitions::default());
+        assert!(lock(&store.evaluated.reported).is_none());
+
+        store.evaluated.report(TeamId(1), ago(70).unwrap());
+        store.evaluated.report(TeamId(2), ago(20).unwrap());
+        let old = store.old_definitions();
+        assert_eq!((old.teams, old.oldest.as_secs()), (2, 70));
+        // Once a minute, and not for every request.
+        let first = lock(&store.evaluated.reported).unwrap();
+        store.evaluated.report(TeamId(2), ago(20).unwrap());
+        assert_eq!(*lock(&store.evaluated.reported), Some(first));
+        *lock(&store.evaluated.reported) = ago(61);
+        store.evaluated.report(TeamId(2), ago(20).unwrap());
+        assert!(lock(&store.evaluated.reported).unwrap() > first);
+    }
 }

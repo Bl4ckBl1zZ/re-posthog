@@ -1322,6 +1322,23 @@ async fn scheduled_payloads_are_secret() {
     );
     assert_eq!(read().await, json!({"a": "1", "b": "2"}));
 
+    // A new payload of a change that has secrets is secret too.
+    let third = json!({
+        "key": "third", "is_remote_configuration": true, "has_encrypted_payloads": true});
+    let flag = api.create(third).await;
+    let (_, change) = api
+        .schedule("POST", "", plan(&flag, value("\"salmon\"", "2")))
+        .await;
+    api.patch(&flag["id"], json!({"has_encrypted_payloads": false}))
+        .await;
+    let one = format!("/{}", change["id"]);
+    let edit = json!({"payload": {"operation": "update_variants",
+                                  "value": value("\"herring\"", hidden)}});
+    let (status, edited) = api.schedule("PATCH", &one, edit).await;
+    assert_eq!((status, &edited["payload"]["value"]), (200, &shown));
+    let read = api.schedule("GET", &one, Value::Null).await.1;
+    assert_eq!(read["payload"]["value"], shown);
+
     // Payloads that are not secret are shown, until the flag's are.
     let plain = api
         .create(json!({"key": "plain", "is_remote_configuration": true}))
@@ -1449,4 +1466,54 @@ async fn copying_needs_the_right_to_write_in_the_target() {
         .await;
     assert_eq!(result["success"], json!([]));
     assert_eq!(result["failed"][0]["error_message"], "Project not found.");
+}
+
+/// The patterns of a team have to fit into memory together.
+#[tokio::test]
+async fn patterns_that_no_longer_fit_are_refused() {
+    let api = Api::start().await;
+    // Look-behinds of varying length are cheap to compile for their size.
+    let property = |key: &str, count: usize| {
+        json!({"key": "a", "type": "person", "operator": "regex",
+               "value": format!("(?<=x{{0,{count}}}){key}")})
+    };
+    let pattern = |key: &str, count: usize| when(property(key, count));
+    for index in 0..2 {
+        // Of two filters with the same text, only one would count.
+        let properties = ["a", "b", "c"].map(|key| property(&format!("{key}{index}"), 20_000));
+        let large = json!({"groups": [{"properties": properties}]});
+        sqlx::query("INSERT INTO feature_flags (team_id, key, filters) VALUES ($1, $2, $3)")
+            .bind(api.team.id)
+            .bind(format!("large-{index}"))
+            .bind(large)
+            .execute(&api.context.postgres)
+            .await
+            .unwrap();
+    }
+    let flag = |key: &str, count: usize, active: bool| json!({"key": key, "filters": pattern(key, count), "active": active});
+    let reason = "need too much memory";
+    let refused = api.refused("POST", "", flag("new", 25_000, true)).await;
+    assert!(refused.contains(reason), "{refused}");
+    // A disabled flag takes no memory, until somebody enables it.
+    let disabled = api.create(flag("later", 25_000, false)).await;
+    let path = format!("/{}", disabled["id"]);
+    api.patch(&disabled["id"], json!({"name": "still disabled"}))
+        .await;
+    let refused = api.refused("PATCH", &path, json!({"active": true})).await;
+    assert!(refused.contains(reason), "{refused}");
+    let small = api.create(flag("small", 100, true)).await;
+    // All that was accepted has an answer.
+    api.evaluate(&api.team, "user").await;
+    let grown = json!({"filters": pattern("small", 25_000)});
+    let path = format!("/{}", small["id"]);
+    let refused = api.refused("PATCH", &path, grown.clone()).await;
+    assert!(refused.contains(reason), "{refused}");
+
+    sqlx::query("UPDATE feature_flags SET active = false WHERE team_id = $1 AND key = 'large-0'")
+        .bind(api.team.id)
+        .execute(&api.context.postgres)
+        .await
+        .unwrap();
+    app_flags::store::store().changed(api.team.id);
+    api.patch(&small["id"], grown).await;
 }

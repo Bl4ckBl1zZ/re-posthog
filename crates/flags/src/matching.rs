@@ -19,6 +19,8 @@ const BACKTRACK_LIMIT: usize = 10_000;
 /// PostHog. There, 10,000 steps are too few for most patterns on them anyway.
 const FULL_LIMIT_LENGTH: usize = 16 * 1024;
 const LENGTH_FACTOR: usize = 16;
+/// The pattern itself and its copies with fewer steps, see [`Pattern`].
+const COPIES: usize = 3;
 /// Of one compiled part of a pattern. PostHog has the same limit, the default of the
 /// library, and a pattern above it, such as `\w{250}`, matches nothing, like an invalid one.
 const MAX_PATTERN_SIZE: usize = 10 * 1024 * 1024;
@@ -34,8 +36,6 @@ const PATTERN_SIZES: [usize; 6] = [
 ];
 /// To find out that a pattern is above the limit takes about a tenth of a second.
 const COST_OF_TOO_LARGE: usize = 1024 * 1024;
-/// Instructions of a pattern with look-around or back-references.
-const MAX_PROGRAM: usize = 100_000;
 const PERSON_METADATA: &str = "__posthog_person_metadata__";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -149,8 +149,10 @@ pub(crate) fn text_or_number<'de, D: Deserializer<'de>>(from: D) -> Result<Strin
 #[derive(Debug, Clone)]
 struct Pattern {
     regex: fancy_regex::Regex,
-    /// With lower limits, for texts that are up to 16 times as long, and for longer ones.
-    for_long: [OnceLock<Option<fancy_regex::Regex>>; 2],
+    /// Only of a pattern that backtracks: with fewer steps, for texts that are up to 16
+    /// times as long, and for longer ones. Made with the pattern, so that no request has
+    /// to wait for them and their memory is counted.
+    for_long: Option<[fancy_regex::Regex; COPIES - 1]>,
 }
 
 /// Why there is no compiled pattern.
@@ -207,49 +209,155 @@ impl Patterns {
     }
 }
 
+/// What is known of a pattern before it is compiled.
+#[derive(Debug, Default)]
+struct Estimate {
+    /// About the most memory that all compiled parts take together.
+    memory: usize,
+    /// The most parts that are compiled on their own. The size limit is for each.
+    parts: usize,
+    /// It runs step by step and not in linear time.
+    backtracks: bool,
+    /// A look-behind of varying length, which the library compiles without a limit.
+    unlimited: bool,
+}
+
+impl Estimate {
+    fn new(pattern: &str) -> Result<Self, PatternError> {
+        let tree = fancy_regex::Expr::parse_tree(pattern).map_err(|_| PatternError::Invalid)?;
+        let mut estimate = Self::default();
+        estimate.memory = estimate.add(&tree.expr);
+        if !estimate.backtracks {
+            estimate.parts = 1;
+        }
+        Ok(estimate)
+    }
+
+    /// Counts the expression, and returns about how much memory it takes. The library
+    /// limits how deep expressions are nested.
+    fn add(&mut self, expression: &fancy_regex::Expr) -> usize {
+        use fancy_regex::{Assertion, Expr, LookAround};
+        const NODE: usize = 256;
+        let children = match expression {
+            Expr::Concat(children) | Expr::Alt(children) => {
+                let children = children.iter().map(|child| self.add(child));
+                children.fold(0, usize::saturating_add)
+            }
+            Expr::Group(child) => self.add(child),
+            Expr::Repeat { child, lo, hi, .. } => {
+                let most = match *hi {
+                    usize::MAX => lo.saturating_add(1),
+                    hi => hi.max(*lo),
+                };
+                self.add(child).saturating_mul(most.max(1))
+            }
+            Expr::LookAround(child, direction) => {
+                self.backtracks = true;
+                let behind = matches!(
+                    direction,
+                    LookAround::LookBehind | LookAround::LookBehindNeg
+                );
+                self.unlimited |= behind && !matches!(**child, Expr::Literal { .. });
+                self.add(child)
+            }
+            Expr::AtomicGroup(child) => {
+                self.backtracks = true;
+                self.add(child)
+            }
+            Expr::Conditional {
+                condition,
+                true_branch,
+                false_branch,
+            } => {
+                self.backtracks = true;
+                let children = [condition, true_branch, false_branch];
+                let children = children.map(|child| self.add(child));
+                children.into_iter().fold(0, usize::saturating_add)
+            }
+            leaf => {
+                self.parts += 1;
+                match leaf {
+                    Expr::Literal { val, casei } => val.len() * if *casei { 512 } else { 64 },
+                    // Letters and digits of all languages are long lists of ranges.
+                    Expr::Delegate { inner, .. } => {
+                        let large = ["\\w", "\\W", "\\p", "\\P", "[:"];
+                        let has = |classes: &[&str]| classes.iter().any(|it| inner.contains(it));
+                        match inner.matches(['\\', '[']).count().clamp(1, 4) {
+                            count if has(&large) => 64 * 1024 * count,
+                            // All characters but some.
+                            count if has(&["\\D", "\\S", "[^"]) => 16 * 1024 * count,
+                            _ => 8 * 1024 + 256 * inner.len(),
+                        }
+                    }
+                    Expr::Any { .. } => 4 * 1024,
+                    Expr::Empty => 0,
+                    Expr::Assertion(assertion) => {
+                        self.backtracks |= !matches!(
+                            assertion,
+                            Assertion::StartText
+                                | Assertion::EndText
+                                | Assertion::StartLine { .. }
+                                | Assertion::EndLine { .. }
+                        );
+                        0
+                    }
+                    // References to groups, calls of them, `\K` and `\G`.
+                    _ => {
+                        self.backtracks = true;
+                        0
+                    }
+                }
+            }
+        };
+        children.saturating_add(NODE)
+    }
+
+    /// About the memory of the pattern when each part passes this limit.
+    fn within(&self, limit: usize) -> usize {
+        let most = match self.unlimited {
+            true => self.memory,
+            false => self.memory.min(limit.saturating_mul(self.parts)),
+        };
+        let copies = if self.backtracks { COPIES } else { 1 };
+        most.max(PATTERN_SIZES[0]).saturating_mul(copies)
+    }
+}
+
 impl Pattern {
     /// The pattern and about how much memory it takes, at most `allowed`.
     fn new(pattern: &str, allowed: usize) -> Result<(Self, usize), PatternError> {
-        // Each of these starts a part that is compiled on its own.
-        let starts = ["(?=", "(?!", "(?<=", "(?<!", "(?>", "(?(", "\\K", "\\G"];
-        let parts: usize = starts
-            .iter()
-            .map(|start| pattern.matches(start).count())
-            .sum();
-        for (index, size) in PATTERN_SIZES.into_iter().enumerate() {
-            let total = size.saturating_mul(2 * parts + 1);
-            // The first attempt tells whether the pattern is valid.
-            if index > 0 && total > allowed {
+        let estimate = Estimate::new(pattern)?;
+        for limit in PATTERN_SIZES {
+            let size = estimate.within(limit);
+            // Before it is compiled, so that this cannot fill the memory either.
+            if size > allowed {
                 return Err(PatternError::NotAllowed);
             }
-            match compile(pattern, BACKTRACK_LIMIT, size) {
-                Ok(_) if total > allowed => return Err(PatternError::NotAllowed),
-                Ok(regex) => {
-                    let for_long = Default::default();
-                    return Ok((Self { regex, for_long }, total));
-                }
-                Err(PatternError::Invalid) => return Err(PatternError::Invalid),
-                Err(PatternError::TooLarge | PatternError::NotAllowed) => {}
-            }
+            let regex = match compile(pattern, BACKTRACK_LIMIT, limit) {
+                Err(PatternError::TooLarge) => continue,
+                other => other?,
+            };
+            let fewer = |steps| compile(pattern, steps, limit);
+            let for_long = match estimate.backtracks {
+                true => Some([
+                    fewer(BACKTRACK_LIMIT / LENGTH_FACTOR)?,
+                    fewer(BACKTRACK_LIMIT / LENGTH_FACTOR / LENGTH_FACTOR)?,
+                ]),
+                false => None,
+            };
+            return Ok((Self { regex, for_long }, size));
         }
         Err(PatternError::TooLarge)
     }
 
     /// None if it takes too long.
     fn is_match(&self, text: &str) -> Option<bool> {
-        let (mut length, mut limit) = (FULL_LIMIT_LENGTH, BACKTRACK_LIMIT);
-        let mut regex = Some(&self.regex);
-        for longer in &self.for_long {
-            if text.len() <= length {
-                break;
-            }
-            length *= LENGTH_FACTOR;
-            limit /= LENGTH_FACTOR;
-            regex = longer
-                .get_or_init(|| compile(self.regex.as_str(), limit, MAX_PATTERN_SIZE).ok())
-                .as_ref();
-        }
-        regex?.is_match(text).ok()
+        let regex = match &self.for_long {
+            Some([_, longest]) if text.len() > FULL_LIMIT_LENGTH * LENGTH_FACTOR => longest,
+            Some([longer, _]) if text.len() > FULL_LIMIT_LENGTH => longer,
+            _ => &self.regex,
+        };
+        regex.is_match(text).ok()
     }
 }
 
@@ -258,7 +366,6 @@ fn compile(pattern: &str, steps: usize, size: usize) -> Result<fancy_regex::Rege
     let regex = fancy_regex::RegexBuilder::new(pattern)
         .backtrack_limit(steps)
         .delegate_size_limit(size)
-        .max_prog_size(MAX_PROGRAM)
         .build();
     regex.map_err(|error| match error {
         Error::CompileError(error) => match *error {
@@ -557,4 +664,61 @@ pub fn is_valid_version(value: &str, operator: Operator) -> bool {
     let core = without_prefix(value);
     let core = core.split(['-', '+']).next().unwrap_or_default();
     core.split('.').all(|part| part.parse::<u64>().is_ok())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Too low an estimate would let patterns take more memory than allowed.
+    #[test]
+    fn estimates() {
+        for pattern in [
+            "\\w{20}",
+            "\\W{20}",
+            "[\\w.-]{1,64}@[\\w-]+\\.com",
+            "[\\W\\d]{20}",
+            "\\p{L}{10}",
+            "[^\\p{L}\\p{N}]{10}",
+            "[[:alpha:]]{50}",
+            "(?i)k{100}",
+            "(?i)[a-zäöü]{100}",
+            "\\d{50}",
+            "\\D{50}",
+            "\\S{100}",
+            "[^a]{100}",
+            "[\\s\\S]{100}",
+            ".{1,200}",
+            "(?s).{1,200}",
+            "(abc|def){100}",
+            "\\w+@d0\\.com|\\w+@d1\\.com|\\w+@d2\\.com",
+        ] {
+            let estimate = Estimate::new(pattern).unwrap();
+            assert!(!estimate.backtracks, "{pattern}");
+            // The smallest limit that it passes.
+            let (mut low, mut high) = (0, MAX_PATTERN_SIZE);
+            while high - low > 1024 {
+                let middle = (low + high) / 2;
+                match compile(pattern, 1, middle) {
+                    Ok(_) => high = middle,
+                    Err(_) => low = middle,
+                }
+            }
+            println!("{pattern}: needs {high}, estimated {}", estimate.memory);
+            assert!(estimate.memory.max(1024) >= high, "{pattern}: {high}");
+        }
+        for pattern in [
+            "a(?=b)",
+            "(?<!a)b",
+            "(a)\\1",
+            "(?>a)b",
+            "\\Ka",
+            "\\Ga",
+            "\\ba",
+            "(a)?(?(1)b|c)",
+        ] {
+            assert!(Estimate::new(pattern).unwrap().backtracks, "{pattern}");
+            assert!(Pattern::new(pattern, usize::MAX).is_ok(), "{pattern}");
+        }
+    }
 }

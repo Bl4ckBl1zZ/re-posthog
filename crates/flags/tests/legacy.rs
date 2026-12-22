@@ -21,6 +21,7 @@ fn flag(id: i64, key: &str, filters: Value) -> FlagRow {
         evaluation_contexts: vec![],
         has_encrypted_payloads: false,
         filters,
+        undecodable: None,
     }
 }
 
@@ -31,6 +32,7 @@ fn respond(flags: Vec<FlagRow>, cohorts: Vec<CohortRow>) -> Value {
         id: 5,
         is_static: true,
         filters: Value::Null,
+        undecodable: false,
     };
     let cohorts = cohorts.into_iter().chain([list]).collect();
     let definitions = Definitions::new(flags, cohorts, vec![]);
@@ -162,7 +164,8 @@ fn answers_of_every_form() {
         (json!({"groups": everyone.to_string()}), Omitted),
         (group(json!({"properties": {"plan": "pro"}})), Omitted),
         (json!({"groups": [null]}), Omitted),
-        (with("version", json!(2)), Omitted),
+        (with("version", json!(2)), LeftOut),
+        (with("version", json!(3)), Omitted),
         (with("version", json!(null)), Omitted),
         (with("version", json!(1)), On),
         // Numbers and booleans as text.
@@ -312,10 +315,23 @@ fn dependents_of_flags_without_an_answer() {
     let flags = omitted["flags"].as_object().unwrap();
     assert_eq!(Vec::from_iter(flags.keys()), ["other"]);
 
-    // Nobody reads the filters of a disabled flag.
-    let disabled = respond(json!({"groups": null}), false);
+    // PostHog evaluates version 2. `false` could be wrong for what depends on it.
+    let second = json!({"version": 2, "groups": [{}]});
+    let newer = respond(second.clone(), true);
+    assert_eq!(newer["errorsWhileComputingFlags"], true);
+    let flags = newer["flags"].as_object().unwrap();
+    assert_eq!(Vec::from_iter(flags.keys()), ["other"]);
+    let disabled = respond(second, false);
     assert_eq!(disabled["errorsWhileComputingFlags"], false);
-    assert_eq!(disabled["flags"]["direct"]["enabled"], true);
+    assert_eq!(disabled["flags"].as_object().unwrap().len(), 1);
+
+    // Nobody reads the filters of a disabled flag.
+    for filters in [json!({"groups": null}), json!({"groups": [null]})] {
+        let disabled = respond(filters, false);
+        assert_eq!(disabled["errorsWhileComputingFlags"], false);
+        assert_eq!(disabled["flags"]["first"]["enabled"], false);
+        assert_eq!(disabled["flags"]["direct"]["enabled"], true);
+    }
 }
 
 /// PostHog has no limit. A flag above ours says so, and the others still answer.
@@ -332,7 +348,7 @@ fn patterns_that_need_much_memory() {
     let start = std::time::Instant::now();
     let flags = vec![
         flag(1, "large", filters("\\w{20}", 3)),
-        flag(2, "too-large", filters(&"(?=x)".repeat(1000), 5)),
+        flag(2, "too-large", filters(&"(\\w)\\1".repeat(100), 8)),
         flag(3, "small", filters("x", 5)),
         // Above the limit that PostHog has too: neither `regex` nor `not_regex` matches.
         flag(4, "as-invalid", filters("\\w{250}", 3)),
@@ -378,6 +394,7 @@ fn cohorts_from_legacy_groups_have_no_members() {
         id,
         is_static,
         filters,
+        undecodable: false,
     };
     let answers = |marker: Value| {
         let mut filters = Map::from_iter([("properties".into(), everyone.clone())]);
@@ -518,6 +535,7 @@ fn cohort_forms() {
             id: 20,
             is_static: false,
             filters: json!({"properties": properties}),
+            undecodable: false,
         };
         let used = json!({"key": "id", "type": "cohort", "value": 20, "operator": "in"});
         let filters = json!({"groups": [{"properties": [used]}]});
@@ -529,5 +547,27 @@ fn cohort_forms() {
             (_, false) => Off,
         };
         assert_eq!(actual, expected, "{properties}");
+    }
+}
+
+/// Of documents that serde cannot hold.
+#[test]
+fn formats_of_texts() {
+    use app_flags::model::Format::{One, Other, Two};
+    let number = "9".repeat(401);
+    let deep = format!("{}{}", "[".repeat(140), "]".repeat(140));
+    for large in [number, deep] {
+        for (text, expected) in [
+            (format!(r#"{{"groups": [], "x": {large}}}"#), One),
+            (format!(r#"{{"x": {large}, "version": 1.0}}"#), One),
+            (format!(r#"{{"version": 2, "x": {large}}}"#), Two),
+            (format!(r#"{{"version": 3, "x": {large}}}"#), Other),
+            (format!(r#"{{"version": "1", "x": {large}}}"#), Other),
+            (format!(r#"{{"version": null, "x": {large}}}"#), Other),
+            (format!(r#"[{large}]"#), Other),
+        ] {
+            assert!(serde_json::from_str::<Value>(&text).is_err());
+            assert_eq!(app_flags::model::Format::of_text(&text), expected, "{text}");
+        }
     }
 }

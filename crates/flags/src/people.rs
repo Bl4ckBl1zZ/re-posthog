@@ -131,6 +131,7 @@ async fn count(
         evaluation_contexts: vec![],
         has_encrypted_payloads: false,
         filters,
+        undecodable: None,
     };
     let rows = store::load(context, team).await?;
     let build = move || Definitions::new(vec![flag], rows.cohorts, rows.group_types);

@@ -752,3 +752,195 @@ async fn properties_that_are_no_object() {
         "{answer}"
     );
 }
+
+impl Project {
+    /// The same team, with the database behind a gate.
+    fn behind(&self, gate: &Gate) -> Self {
+        let router = app_flags::routes().split_for_parts().0;
+        Self {
+            context: gate.context.clone(),
+            router: router.with_state(gate.context.clone()),
+            team: self.team.clone(),
+        }
+    }
+
+    async fn status(&self) -> u16 {
+        let body = json!({"token": self.team.api_token, "distinct_id": "user"});
+        let request = Request::post("/flags/?v=2").header("content-type", "application/json");
+        let request = request.body(Body::from(body.to_string())).unwrap();
+        let response = self.router.clone().oneshot(request).await.unwrap();
+        response.status().as_u16()
+    }
+
+    /// Without a word to the server, as another process does it.
+    async fn execute(&self, statement: &'static str) {
+        let query = sqlx::query(statement).bind(self.team.id);
+        query.execute(&self.context.postgres).await.unwrap();
+    }
+}
+
+/// A flag that was switched off must not stay on. With an error, SDKs keep their last
+/// values and ask again.
+#[tokio::test]
+async fn a_known_change_that_cannot_be_read_is_an_error() {
+    let project = Project::start().await;
+    let gate = Gate::new(&project).await;
+    let slow = project.behind(&gate);
+    assert_eq!(slow.status().await, 200);
+    project
+        .execute("UPDATE feature_flags SET active = false WHERE team_id = $1")
+        .await;
+    store::store().changed(project.team.id);
+    gate.open.send_replace(false);
+    let start = Instant::now();
+    assert_eq!(slow.status().await, 503);
+    assert!(start.elapsed() < Duration::from_millis(2500));
+
+    // The same if the read fails: what is known does not count as current after that.
+    let broken = testing::context_with(vec![project.team.clone()]);
+    broken.postgres.close().await;
+    store::store().changed(project.team.id);
+    for _ in 0..3 {
+        let deadline = Deadline::default();
+        let definitions = store::store().definitions(&broken, &project.team, deadline);
+        assert!(definitions.await.is_err());
+    }
+    gate.open.send_replace(true);
+    let definitions = gate.definitions(&project.team).await;
+    assert!(definitions.flags.iter().all(|flag| !flag.active));
+}
+
+/// What a read returns is as old as its start.
+#[tokio::test]
+async fn a_slow_read_is_old_when_it_ends() {
+    let project = Project::start().await;
+    let gate = Arc::new(Gate::new(&project).await);
+    sqlx::query("SELECT 1")
+        .execute(&gate.context.postgres)
+        .await
+        .unwrap();
+    gate.close_on_statement.store(true, Ordering::SeqCst);
+    let (early, team) = (Arc::clone(&gate), project.team.clone());
+    let early = tokio::spawn(async move {
+        let deadline = Deadline::after(Duration::from_secs(10));
+        let definitions = store::store().definitions(&early.context, &team, deadline);
+        definitions.await.unwrap().flags.len()
+    });
+    grow_old().await;
+    flag(&project.context, &project.team, "new", half()).await;
+    gate.open.send_replace(true);
+    assert_eq!(early.await.unwrap(), 2);
+    assert_eq!(gate.definitions(&project.team).await.flags.len(), 3);
+}
+
+#[tokio::test]
+async fn a_slow_read_does_not_replace_newer_definitions() {
+    let project = Project::start().await;
+    let gate = Arc::new(Gate::new(&project).await);
+    sqlx::query("SELECT 1")
+        .execute(&gate.context.postgres)
+        .await
+        .unwrap();
+    gate.close_on_statement.store(true, Ordering::SeqCst);
+    let (early, team) = (Arc::clone(&gate), project.team.clone());
+    let early = tokio::spawn(async move { early.definitions(&team).await.flags.len() });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    flag(&project.context, &project.team, "new", half()).await;
+    store::store().changed(project.team.id);
+    let load = async || {
+        let deadline = Deadline::default();
+        let definitions = store::store().definitions(&project.context, &project.team, deadline);
+        definitions.await.unwrap()
+    };
+    let newer = load().await;
+    assert_eq!(newer.flags.len(), 3);
+    gate.open.send_replace(true);
+    assert_eq!(early.await.unwrap(), 2);
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    assert!(Arc::ptr_eq(&newer, &load().await));
+}
+
+/// Postgres can store JSON that serde cannot hold. It is not the same as null.
+#[tokio::test]
+async fn documents_that_serde_cannot_hold() {
+    let project = Project::start().await;
+    let deep = format!("{}{}", "[".repeat(140), "]".repeat(140));
+    for (key, value) in [("number", "9".repeat(401)), ("deep", deep)] {
+        let filters = format!(r#"{{"groups": [{{}}], "x": {value}}}"#);
+        sqlx::query("INSERT INTO feature_flags (team_id, key, filters) VALUES ($1, $2, $3::jsonb)")
+            .bind(project.team.id)
+            .bind(key)
+            .bind(filters)
+            .execute(&project.context.postgres)
+            .await
+            .unwrap();
+        store::store().changed(project.team.id);
+        let answer = project.ask("user", None).await;
+        assert_eq!(answer["errorsWhileComputingFlags"], true, "{key}");
+        let flags = answer["flags"].as_object().unwrap();
+        assert_eq!(Vec::from_iter(flags.keys()), ["one", "two"]);
+        project
+            .execute("DELETE FROM feature_flags WHERE team_id = $1 AND key IN ('number', 'deep')")
+            .await;
+
+        // A cohort without filters has no members. Of this one nobody knows.
+        let filters = format!(r#"{{"properties": {{"type": "OR", "values": []}}, "x": {value}}}"#);
+        let cohort: i64 = sqlx::query_scalar(
+            "INSERT INTO cohorts (project_id, name, filters) VALUES ($1, 'large', $2::jsonb) \
+             RETURNING id",
+        )
+        .bind(project.team.project_id)
+        .bind(filters)
+        .fetch_one(&project.context.postgres)
+        .await
+        .unwrap();
+        let member = json!({"key": "id", "type": "cohort", "value": cohort, "operator": "in"});
+        let filters = json!({"groups": [{"properties": [member]}]});
+        flag(&project.context, &project.team, key, filters).await;
+        store::store().changed(project.team.id);
+        let answer = project.ask("user", None).await;
+        assert_eq!(answer["flags"][key]["failed"], true, "{answer}");
+        assert_eq!(answer["errorsWhileComputingFlags"], true);
+        // SDKs that evaluate themselves are not given a cohort without conditions.
+        let deadline = Deadline::default();
+        let local = store::store().local(&project.context, &project.team, deadline);
+        let local: Value = serde_json::from_slice(&local.await.unwrap().body).unwrap();
+        assert_eq!(local["cohorts"], json!({}));
+        assert_eq!(local["flags"].as_array().unwrap().len(), 2, "{local}");
+        project
+            .execute("DELETE FROM feature_flags WHERE team_id = $1 AND key IN ('number', 'deep')")
+            .await;
+    }
+}
+
+/// With `false`, SDKs clear their stored flags.
+#[tokio::test]
+async fn enabled_flags_count_even_if_they_cannot_be_read() {
+    let project = Project::start().await;
+    let has_flags = async || {
+        store::store().changed(project.team.id);
+        let mut found = Vec::new();
+        for disabled in [false, true] {
+            let body = json!({"token": project.team.api_token, "distinct_id": "user",
+                              "disable_flags": disabled});
+            let request =
+                Request::post("/flags/?v=2&config=true").header("content-type", "application/json");
+            let request = request.body(Body::from(body.to_string())).unwrap();
+            let response = project.router.clone().oneshot(request).await.unwrap();
+            let body = response.into_body().collect().await.unwrap().to_bytes();
+            let answer: Value = serde_json::from_slice(&body).unwrap();
+            found.push(answer["hasFeatureFlags"].as_bool().unwrap());
+        }
+        found
+    };
+    assert_eq!(has_flags().await, [true, true]);
+    project
+        .execute(r#"UPDATE feature_flags SET filters = '{"groups": null}' WHERE team_id = $1"#)
+        .await;
+    assert_eq!(has_flags().await, [true, true]);
+    project
+        .execute("UPDATE feature_flags SET active = false WHERE team_id = $1")
+        .await;
+    assert_eq!(has_flags().await, [false, false]);
+}
