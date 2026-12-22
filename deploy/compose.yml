@@ -22,16 +22,33 @@ services:
     environment:
       LISTEN: 0.0.0.0:8000
       DATA_DIR: /data
-      SITE_URL: ${SITE_URL:-http://localhost:8000}
+      PUBLIC_URL: ${PUBLIC_URL:?run ./analytics install}
       SECRET_KEY: ${SECRET_KEY:?run ./analytics install}
-      TRUSTED_PROXIES: ${TRUSTED_PROXIES-10.213.77.1/32}
+      # Correct for one proxy and a port that only this host can reach.
+      TRUSTED_PROXIES: ${TRUSTED_PROXIES:-1}
       DATABASE_URL: postgres://analytics:${POSTGRES_PASSWORD}@postgres:5432/analytics
       CLICKHOUSE_URL: http://clickhouse:8123
       CLICKHOUSE_DATABASE: analytics
       CLICKHOUSE_USER: analytics
       CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD}
-      CLICKHOUSE_READER_USER: analytics_reader
-      CLICKHOUSE_READER_PASSWORD: ${CLICKHOUSE_READER_PASSWORD}
+      CLICKHOUSE_READ_USER: analytics_read
+      CLICKHOUSE_READ_PASSWORD: ${CLICKHOUSE_READ_PASSWORD}
+      # Optional; an empty value counts as not set. See docs/configuration.md.
+      GEOIP_DATABASE: ${GEOIP_DATABASE:-}
+      CACHE_BYTES: ${CACHE_BYTES:-}
+      LOG_MAX_BYTES: ${LOG_MAX_BYTES:-}
+      SIGNUP_ENABLED: ${SIGNUP_ENABLED:-}
+      ALLOW_PRIVATE_NETWORK: ${ALLOW_PRIVATE_NETWORK:-}
+      MIRROR_URL: ${MIRROR_URL:-}
+      MIRROR_MARKER: ${MIRROR_MARKER:-}
+      SMTP_URL: ${SMTP_URL:-}
+      EMAIL_FROM: ${EMAIL_FROM:-}
+      S3_BUCKET: ${S3_BUCKET:-}
+      S3_REGION: ${S3_REGION:-}
+      S3_ENDPOINT: ${S3_ENDPOINT:-}
+      S3_ACCESS_KEY_ID: ${S3_ACCESS_KEY_ID:-}
+      S3_SECRET_ACCESS_KEY: ${S3_SECRET_ACCESS_KEY:-}
+      RUST_LOG: ${RUST_LOG:-info}
     ports: ["${HTTP_BIND:-127.0.0.1:8000}:8000"]
     networks: [web, data]
     volumes: ["app-data:/data"]
@@ -93,7 +110,7 @@ services:
       CLICKHOUSE_DB: analytics
       CLICKHOUSE_USER: analytics
       CLICKHOUSE_PASSWORD: ${CLICKHOUSE_PASSWORD:?run ./analytics install}
-      CLICKHOUSE_READER_PASSWORD: ${CLICKHOUSE_READER_PASSWORD:?run ./analytics install}
+      CLICKHOUSE_READ_PASSWORD: ${CLICKHOUSE_READ_PASSWORD:?run ./analytics install}
       # The users are in the config below.
       CLICKHOUSE_SKIP_USER_SETUP: "1"
     configs:
@@ -113,10 +130,7 @@ services:
       start_interval: 1s
 
 networks:
-  # Fixed, so that the address the reverse proxy on this host appears with is known.
   web:
-    ipam:
-      config: [{ subnet: "${WEB_SUBNET:-10.213.77.0/28}" }]
   # No way out and no way in, except through the app.
   data:
     internal: true
@@ -130,13 +144,9 @@ configs:
   clickhouse-server:
     content: |
       <clickhouse>
-        <!-- Correctness: an answered insert is on disk. The app deletes events from
-             its own log after that. Do not remove. -->
+        <!-- Must fit the small pool below, or the server does not start. The tables
+             set fsync and the deduplication window themselves. -->
         <merge_tree>
-          <fsync_after_insert>1</fsync_after_insert>
-          <fsync_part_directory>1</fsync_part_directory>
-          <min_compressed_bytes_to_fsync_after_merge>1</min_compressed_bytes_to_fsync_after_merge>
-          <!-- Must fit the small pool below, or the server does not start. -->
           <number_of_free_entries_in_pool_to_execute_mutation>2</number_of_free_entries_in_pool_to_execute_mutation>
           <number_of_free_entries_in_pool_to_execute_optimize_entire_partition>2</number_of_free_entries_in_pool_to_execute_optimize_entire_partition>
           <number_of_free_entries_in_pool_to_lower_max_size_of_merge>2</number_of_free_entries_in_pool_to_lower_max_size_of_merge>
@@ -225,11 +235,11 @@ configs:
             <max_bytes_before_external_group_by>402653184</max_bytes_before_external_group_by>
             <max_bytes_before_external_sort>402653184</max_bytes_before_external_sort>
           </default>
-          <reader>
+          <read>
             <!-- 2 allows limits per query, such as max_execution_time. -->
             <readonly>2</readonly>
             <max_execution_time>60</max_execution_time>
-          </reader>
+          </read>
         </profiles>
         <users>
           <default remove="1"/>
@@ -239,12 +249,14 @@ configs:
             <profile>default</profile>
             <quota>default</quota>
           </analytics>
-          <analytics_reader>
-            <password from_env="CLICKHOUSE_READER_PASSWORD"/>
+          <!-- For queries that users shape. The grant also denies url(), file(),
+               remote() and other ways out. -->
+          <analytics_read>
+            <password from_env="CLICKHOUSE_READ_PASSWORD"/>
             <networks><ip>::/0</ip></networks>
-            <profile>reader</profile>
+            <profile>read</profile>
             <quota>default</quota>
             <grants><query>GRANT SELECT ON analytics.*</query></grants>
-          </analytics_reader>
+          </analytics_read>
         </users>
       </clickhouse>

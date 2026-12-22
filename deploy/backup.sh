@@ -2,13 +2,15 @@
 # Backup and restore, while the app runs.
 #
 # The order of the parts matters:
-#   1. The log, with the positions of its consumers. Everything it calls done is
-#      already in the databases, which are copied later. The rest is processed
-#      again after a restore; the event key makes repeats invisible.
-#   2. Postgres, before ClickHouse: rows that wait in Postgres for ClickHouse
-#      (person_outbox, event_deletions) are sent again, never lost.
-#   3. ClickHouse.
-#   4. Recordings, after the index of them in ClickHouse, so no row in the index
+#   1. The log, with the positions of its consumers, and Postgres, both as they
+#      are at one moment, while the app is paused. A restore processes what the log
+#      has after the positions. Merges of persons must not run twice, so Postgres
+#      must not be newer than the log.
+#   2. ClickHouse, later than both. So it has everything that the log calls done,
+#      and rows that wait in Postgres for ClickHouse (person_outbox,
+#      event_deletions) are sent again, never lost. Events that are processed again
+#      have the same key and stay invisible.
+#   3. Recordings, after the index of them in ClickHouse, so no row in the index
 #      lacks its file.
 #
 # The id of the log is left out. A restored log uses offsets again that the lost
@@ -20,7 +22,7 @@
 #   <id>/           log.tar.zst postgres.dump clickhouse.tar recordings.sha256
 #                   manifest SHA256SUMS
 
-RCLONE=rclone/rclone:1.76.1@sha256:62dae32d3bf7a5d665b6bdb184ae8a154f94a4ef3481de0172d9f25768166134
+RCLONE=ghcr.io/rclone/rclone:1.76.1@sha256:62dae32d3bf7a5d665b6bdb184ae8a154f94a4ef3481de0172d9f25768166134
 HELPER='' SNAPSHOT_GUARD='' BACKUP_ID=''
 # More options for the helper containers. The tests set labels with it.
 read -ra HELPER_OPTIONS <<< "${HELPER_OPTIONS:-}"
@@ -85,8 +87,9 @@ END
   backup_log
   say "Postgres"
   # shellcheck disable=SC2016
-  pg pg_dump -Fc --compress=zstd:3 analytics |
+  pg pg_dump -Fc --compress=zstd:3 --snapshot="$PG_SNAPSHOT" analytics |
     docker exec -i "$HELPER" sh -c 'umask 077; cat > "$1"' _ "/backups/.partial-$BACKUP_ID/postgres.dump"
+  echo '\q' >&"${PG_SESSION[1]}"
   say "ClickHouse"
   ch "BACKUP DATABASE analytics TO File('/backups/$BACKUP_ID.tar')" > /dev/null
   say "recordings"
@@ -117,12 +120,15 @@ END
   cleanup
 }
 
-# Copies the log as it is at one moment. The app is paused for that, usually for
+# Copies the log and opens a Postgres snapshot, both of one moment. The app is paused for that, usually for
 # less than half a second; requests wait. Files that can still change (small ones,
 # and the newest in each folder) are copied, the others get a second name.
 backup_log() {
   local paused=''
   say "log"
+  # Holds the snapshot open until the dump is done.
+  coproc PG_SESSION { pg psql -d analytics -qAtX 2>&1; }
+  echo "BEGIN ISOLATION LEVEL REPEATABLE READ;" >&"${PG_SESSION[1]}"
   helper <<'END'
 if [[ -d /data/log && ! -s /data/log/id ]]; then
   echo "error: /data/log has no file 'id', so it cannot be left out" >&2
@@ -131,6 +137,7 @@ fi
 END
   if [[ $(inspect "$APP" '{{.State.Running}}') == true ]]; then
     # If this script is killed, the app still continues.
+    # shellcheck disable=SC2016
     setsid bash -c 'sleep "$1"; docker unpause "$2"' _ "$(setting PAUSE_LIMIT 30)" "$APP" > /dev/null 2>&1 9>&- &
     SNAPSHOT_GUARD=$!
     docker pause "$APP" > /dev/null
@@ -148,6 +155,9 @@ if [[ -d /data/log ]]; then
     done; } | sort -u | xargs -rd '\n' cp --parents --remove-destination -pt "$to/log" --
 fi
 END
+  echo "SELECT pg_export_snapshot();" >&"${PG_SESSION[1]}"
+  read -r -t 20 PG_SNAPSHOT <&"${PG_SESSION[0]}" || die "Postgres did not give a snapshot"
+  [[ $PG_SNAPSHOT =~ ^[0-9A-F-]+$ ]] || die "Postgres: $PG_SNAPSHOT"
   if [[ -n $paused ]]; then
     [[ $(inspect "$APP" '{{.State.Paused}}') == true ]] || die "copying the log took too long. Raise PAUSE_LIMIT (seconds)."
     thaw

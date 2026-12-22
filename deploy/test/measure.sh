@@ -8,7 +8,7 @@ variant=$1 events=${2:-3000000}
 here=$(cd "$(dirname "$0")" && pwd) root=$(cd "$(dirname "$0")/../.." && pwd)
 work=$(mktemp -d)
 export COMPOSE_PROJECT_NAME=pack-measure-$variant BACKUP_DIR=$work ANALYTICS_IMAGE=none SECRET_KEY=x \
-  POSTGRES_PASSWORD=x CLICKHOUSE_PASSWORD=x CLICKHOUSE_READER_PASSWORD=x
+  POSTGRES_PASSWORD=x CLICKHOUSE_PASSWORD=x CLICKHOUSE_READ_PASSWORD=x PUBLIC_URL=http://x
 files=(-f "$root/deploy/compose.yml" -f "$here/compose.labels.yml")
 if [[ $variant == default ]]; then
   cat > "$work/default.yml" <<'END'

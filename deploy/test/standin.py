@@ -193,6 +193,12 @@ def serve():
             log.append(json.loads(self.rfile.read(int(self.headers["Content-Length"]))))
             self.answer(200, {})
 
+        def handle(self):
+            try:
+                super().handle()
+            except ConnectionError:
+                pass
+
         def log_message(self, *_):
             pass
 
