@@ -2,7 +2,7 @@ import { queryOptions } from '@tanstack/react-query'
 
 import { request } from '@/api/request'
 
-// Shapes of the accounts lane, by hand until they are in the OpenAPI document. See web/README.md.
+// Shapes of the accounts lane, by hand until its generated types are merged. See web/README.md.
 
 /** Levels as in PostHog. */
 export const LEVELS = { member: 1, admin: 8, owner: 15 } as const
@@ -52,10 +52,10 @@ export interface Me {
    * The one used last. Null without one, and also if it asks for a second factor that this
    * person does not have yet.
    */
-  organization: Organization | null
+  organization?: Organization | null
   organizations: OrganizationSummary[]
   /** The environment used last. */
-  team: TeamSummary | null
+  team?: TeamSummary | null
 }
 
 export interface Preflight {

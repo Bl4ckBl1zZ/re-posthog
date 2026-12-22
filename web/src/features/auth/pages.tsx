@@ -363,7 +363,7 @@ export function NewProjectPage() {
       await navigate({ to: '/project/$teamId/settings/install', params: { teamId: project.environments[0]?.id ?? project.id } })
     },
   })
-  const allowed = organization !== null && organization.membership_level >= LEVELS.admin
+  const allowed = (organization?.membership_level ?? 0) >= LEVELS.admin
   const back = me.team && (
     <Link to="/" className={TEXT_LINK}>
       Cancel

@@ -80,7 +80,7 @@ function Members() {
     mutationFn: (member: Member) => resetMemberPassword(organization.id, member.user.uuid),
     gcTime: 0,
     onSuccess: ({ link }, member) => {
-      if (link !== null) return
+      if (link != null) return
       setResetting(null)
       toast.success('Link sent', `${member.user.email} gets an e-mail to choose a new password.`)
     },
@@ -347,7 +347,7 @@ function InviteDialog({ onClose }: { onClose: () => void }) {
   })
   const onOpenChange = (open: boolean) => !open && onClose()
   if (invite.data) {
-    const { invite_link: link, target_email, emailing_attempt_made: sent } = invite.data
+    const { invite_link: link = null, target_email, emailing_attempt_made: sent } = invite.data
     return (
       <Dialog
         open

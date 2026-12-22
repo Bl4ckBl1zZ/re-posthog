@@ -3,7 +3,7 @@ import { queryOptions } from '@tanstack/react-query'
 import { environmentPath, type Page, request } from '@/api/request'
 import type { Level, Me, Organization, ProjectSummary } from '@/features/auth/api'
 
-// Shapes of the accounts lane, by hand until they are in the OpenAPI document. See web/README.md.
+// Shapes of the accounts lane, by hand until its generated types are merged. See web/README.md.
 
 // --- Project -------------------------------------------------------------------------
 
@@ -52,7 +52,7 @@ export interface ApiKey {
   /** `*` is everything. */
   scopes: string[]
   created_at: string
-  last_used_at: string | null
+  last_used_at?: string | null
   /** Only in the answer that creates the key. It is never shown again. */
   value?: string | null
 }
@@ -103,7 +103,7 @@ export interface NewInvite extends PendingInvite {
   /** A mail server has accepted the e-mail. */
   emailing_attempt_made: boolean
   /** Only if no e-mail was meant to go out, and only in this answer. */
-  invite_link: string | null
+  invite_link?: string | null
 }
 
 const PEOPLE = { limit: 500 }
@@ -126,7 +126,7 @@ export const removeMember = (organizationId: string, userUuid: string) =>
 
 /** For someone who cannot sign in. `link` is null if it was sent by e-mail. */
 export const resetMemberPassword = (organizationId: string, userUuid: string) =>
-  request<{ link: string | null }>('POST', `/api/organizations/${organizationId}/members/${userUuid}/password_reset/`)
+  request<{ link?: string | null }>('POST', `/api/organizations/${organizationId}/members/${userUuid}/password_reset/`)
 
 export const invitesQuery = (organizationId: string) =>
   queryOptions({

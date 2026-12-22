@@ -178,9 +178,10 @@ and dark, at 1440 and 390 px. Look at the screenshots.
 Installed for features, not used yet: `react-grid-layout` (dashboards), `@rrweb/replay` (replay).
 
 ## API shapes
-Accounts, projects and keys follow the accounts lane (branch `t3/accounts-and-access` at cef73c6), which is
-not merged yet. The types are written by hand in `features/auth/api.ts` and `features/settings/api.ts`. When
-the endpoints are in the OpenAPI document, replace the bodies of those functions with the generated client.
+Accounts, projects and keys follow the accounts lane (branch `t3/accounts-and-access`), which merges first.
+The types in `features/auth/api.ts` and `features/settings/api.ts` are written by hand and were checked against
+its generated `schema.d.ts` at 648c0a1: every path, request and answer fits. After the merge, replace the bodies
+of those functions with the generated client. Only `ingested_event` below is not in it.
 Errors are `ErrorBody` from `core::error`; `attr` names the field.
 
 No server exists yet for the following, which are assumptions. `:id` is the id in the page address, that of the

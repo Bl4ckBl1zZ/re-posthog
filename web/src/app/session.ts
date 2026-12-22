@@ -29,7 +29,7 @@ export function useCurrentProject(): CurrentProject {
   const teamId = useTeamId()
   const me = useMe()
   const loaded = useRouteContext({ strict: false }).organization
-  const has = (item: Organization | null) => item?.teams.some(({ id }) => id === teamId)
+  const has = (item: Organization | null | undefined) => item?.teams.some(({ id }) => id === teamId)
   // While someone goes to another organisation, this page still shows the old one.
   const organization = has(me.organization) ? me.organization : loaded
   const team = organization?.teams.find(({ id }) => id === teamId)
