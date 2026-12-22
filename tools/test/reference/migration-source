@@ -12,6 +12,7 @@
 # source.expected.json next to it has what the source answers.
 # Start from a copy of the data each time: `create` once, rehearse, and
 # `create` again only if the rehearsal wrote to the source.
+{ # bash reads all of this before it runs it, so an edit cannot break a running job
 set -euo pipefail
 here=$(dirname "$(readlink -f "$0")")
 reference() { bash "$here/reference" "$@"; }
@@ -25,3 +26,5 @@ case $command in
   remove) reference wipe --set source ;;
   *) sed -n '2,15s/^# \{0,1\}//p' "$0"; exit 2 ;;
 esac
+exit 0
+}
