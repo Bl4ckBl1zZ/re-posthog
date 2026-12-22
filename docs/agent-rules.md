@@ -59,7 +59,9 @@ Read this before starting. Your brief wins where it is more specific.
   need a memory limit.
 - Never stop, delete or prune anything this job did not create. No
   `docker system prune`, no `wsl --shutdown`, no changes to other distros.
-- Do not use boat.dev; the orchestrator decides on overflow.
+- Never start, extend or delete a VM on boat.dev. While the orchestrator has one
+  running and all slots are busy, use `tools/dev/boat-run`, see
+  [dev-machine.md](dev-machine.md).
 
 ## Ports
 | Use | Ports |
