@@ -7,12 +7,14 @@ const manager = Base.createToastManager()
 export const toast = {
   success: (title: string, description?: string) =>
     manager.add({ title, type: 'success', ...(description !== undefined && { description }) }),
-  /** Stays longer and is read out at once. */
+  /**
+   * Stays longer. Not `priority: 'high'`: that hides the toast from screen readers, while its button can
+   * still get focus.
+   */
   error: (title: string, description?: string) =>
     manager.add({
       title,
       type: 'error',
-      priority: 'high',
       timeout: 10_000,
       ...(description !== undefined && { description }),
     }),
