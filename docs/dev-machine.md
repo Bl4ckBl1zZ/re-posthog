@@ -54,8 +54,10 @@ At most 4 jobs run at once, with low priority and 7 build jobs or test threads
 each. A job starts only if Windows keeps 10 GB free after its allowance (5 GB,
 or `--mem`, or `SLOT_MEM_GB`). For the first 3 minutes of a running job, the part
 of its allowance it does not use yet counts as taken. Otherwise the job waits;
-running jobs are never killed for memory. If Windows does not answer, the check
-uses WSL's own free memory and logs that to `/home/dev/state/slot/slot.log`.
+running jobs are never killed for memory. Memory that WSL holds but does not use
+counts as free. A job over 3 GB that does not fit lets smaller ones pass for 10
+minutes. If Windows does not answer, the check uses WSL's own free memory and logs
+that to `/home/dev/state/slot/slot.log`.
 `--mem` above what WSL has (30 GB) is refused.
 
 - A slot frees itself when its holder dies, also after `kill -9`. What the job

@@ -3,13 +3,14 @@
 #   slot [--mem GB] [--lane NAME] [--] <cmd...>
 #   slot --status
 # Starts only if Windows keeps 10 GB free after this job's allowance (--mem or
-# SLOT_MEM_GB, default 5) and the unused allowance of jobs admitted recently.
+# SLOT_MEM_GB, default 5) and the unused allowance of jobs admitted recently. Memory
+# that WSL holds but does not use counts as free.
 source "$(dirname "$(readlink -f "$0")")/lib.sh"
 
 SLOTS=4
 KEEP_FREE_MB=10240
 RECENT=180        # seconds during which a job's unused allowance is reserved
-SMALL_MB=5120     # larger jobs that do not fit let others pass ...
+SMALL_MB=3072     # larger jobs that do not fit let others pass ...
 YIELD_FOR=${SLOT_YIELD_FOR:-600}   # ... for this many seconds, then they hold the queue
 FREE_CACHE=5      # seconds a Windows memory reading is reused
 DIR=$STATE/slot
@@ -29,33 +30,40 @@ job_rss_mb() {
   { ps -o rss= -p "${pids:-0}" 2>/dev/null || true; } | awk '{ sum += $1 } END { print int(sum / 1024) }'
 }
 
+# Prints free Windows memory, unused memory of WSL, and the source.
 free_mb() {
   local mb age
-  if [[ -f $DIR/free.cache ]]; then
-    age=$(($(date +%s) - $(stat -c %Y "$DIR/free.cache")))
-    if ((age < FREE_CACHE)); then cat "$DIR/free.cache"; return; fi
+  if [[ -f $DIR/room.cache ]]; then
+    age=$(($(date +%s) - $(stat -c %Y "$DIR/room.cache")))
+    if ((age < FREE_CACHE)); then cat "$DIR/room.cache"; return; fi
   fi
-  if mb=$(win_free_mb); then
-    echo "$mb windows" >"$DIR/free.cache"
+  if mb=$(win_room_mb); then
+    echo "$mb windows" >"$DIR/room.cache"
   else
     mb=$(meminfo_mb MemAvailable)
     log "fallback: Windows memory query failed, using WSL MemAvailable ${mb} MB"
-    echo "$mb wsl-fallback" >"$DIR/free.cache"
+    echo "$mb 0 wsl-fallback" >"$DIR/room.cache"
   fi
-  cat "$DIR/free.cache"
+  cat "$DIR/room.cache"
 }
 
-# Memory promised to recently started jobs that they do not use yet.
+# Memory promised to jobs that they do not use yet: of recently started jobs, and
+# of older ones, which can grow again.
 pending_mb() {
-  local file pid start epoch mem token rss total=0
+  local file pid start epoch mem token rss recent=0 older=0
   for file in "$DIR"/*.holder; do
     [[ -f $file ]] || continue
     read -r pid start epoch _ mem token _ <"$file" || continue
-    if ! alive "$pid" "$start" || (($(date +%s) - epoch >= RECENT)); then continue; fi
+    alive "$pid" "$start" || continue
     rss=$(job_rss_mb "$token")
-    if ((rss < mem)); then total=$((total + mem - rss)); fi
+    ((rss < mem)) || continue
+    if (($(date +%s) - epoch < RECENT)); then
+      recent=$((recent + mem - rss))
+    else
+      older=$((older + mem - rss))
+    fi
   done
-  echo "$total"
+  echo "$recent $older"
 }
 
 # Kill every process of a job, also those with their own group or session.
@@ -175,9 +183,30 @@ set_reason "queued behind another waiter"
 flock 8
 
 slot_no=
+slot_is_free() {
+  local i
+  for ((i = 1; i <= SLOTS; i++)); do
+    if (flock -n 9) 9>"$DIR/$i.lock"; then return 0; fi
+  done
+  return 1
+}
+read_room() {
+  local unused older
+  # Reservations first: a job that takes its memory in between then counts twice,
+  # never not at all. The reading may take seconds, so this is not under fd 6.
+  read -r pending older < <(pending_mb)
+  read -r free unused source < <(free_mb 7>&- 8>&-)
+  # An older job that grows again takes the unused memory of WSL back.
+  free=$((free + (unused > older ? unused - older : 0)))
+}
 try_slot() {
   local i free source pending
-  read -r free source < <(free_mb 7>&- 8>&-)   # may take seconds, so before the lock
+  if ! slot_is_free; then reason="all $SLOTS slots are busy"; return 1; fi
+  read_room
+  if ((free - pending - mem >= KEEP_FREE_MB)); then
+    rm -f "$DIR/room.cache"   # it can be older than the reservations
+    read_room
+  fi
   exec 6>"$DIR/admit.lock"
   flock 6
   reap_dead
@@ -187,7 +216,6 @@ try_slot() {
     if flock -n 9; then slot_no=$i; break; fi
   done
   if [[ -n $slot_no ]]; then
-    pending=$(pending_mb)
     if ((free - pending - mem >= KEEP_FREE_MB)); then return 0; fi
     reason="memory: ${free} MB free ($source) - ${pending} MB reserved - ${mem} MB for this job is under ${KEEP_FREE_MB} MB"
   fi
