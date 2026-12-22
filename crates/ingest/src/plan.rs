@@ -43,6 +43,10 @@ pub struct Plan {
     /// row of each further insert, added before the insert that ends there.
     #[serde(default)]
     pub splits: Vec<usize>,
+    /// The last insert may have been sent, so it must not be split any more. Kept only
+    /// for batches that come near the limit.
+    #[serde(default)]
+    pub is_closed: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -82,6 +86,19 @@ impl PlanFile {
             file.sync_all()?;
             if is_new && cfg!(unix) {
                 std::fs::File::open(directory)?.sync_all()?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    /// Forgets the last plan, when its batch is finished and before the next is prepared.
+    /// After a restore the log can prepare the same range once more, and that batch must
+    /// not find decisions from before.
+    pub async fn clear(&self) -> std::io::Result<()> {
+        self.blocking(|path| {
+            if path.exists() {
+                std::fs::File::create(path)?;
             }
             Ok(())
         })
@@ -149,6 +166,7 @@ mod tests {
         file.save("a", &plan).await.unwrap();
         assert_eq!(file.load("a").await.unwrap(), Some(plan));
         assert_eq!(file.load("b").await.unwrap(), None);
+        assert!(file.last().await.unwrap().is_some_and(|(of, _)| of == "a"));
         let whole = std::fs::read(&file.path).unwrap();
         for length in 0..whole.len() {
             std::fs::write(&file.path, &whole[..length]).unwrap();

@@ -4,18 +4,21 @@
 mod support;
 
 use std::collections::{BTreeMap, HashSet};
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use app_core::context::Context;
 use app_core::error::ApiError;
 use app_core::ids::TeamId;
+use app_core::log::{Consumer as Name, DurableLog, Start, Stream};
 use app_core::teams::{Team, TeamDirectory};
 use app_ingest::{Consumer, Options};
 use async_trait::async_trait;
 use chrono::Utc;
 use serde_json::json;
-use support::disk::DiskPersons;
+use support::disk::{DiskPersons, NamedLog};
+use support::server::Server;
 use support::{World, append, drain, drain_until_crash, event, fast, is_drained, stored, world};
 use tokio::time::Instant;
 
@@ -61,8 +64,8 @@ fn impatient() -> Options {
     }
 }
 
-fn parked_files(world: &World) -> usize {
-    let directory = world.directory.path().join("ingest/parked");
+fn parked_files(context: &Context) -> usize {
+    let directory = context.config.data_dir.join("ingest/parked");
     std::fs::read_dir(directory).map_or(0, Iterator::count)
 }
 
@@ -70,7 +73,7 @@ fn parked_files(world: &World) -> usize {
 async fn settle(world: &World) {
     let work = async {
         let mut consumer = Consumer::open(world.context.clone(), impatient()).await;
-        while !is_drained(&*world.context.log).await || parked_files(world) > 0 {
+        while !is_drained(&*world.context.log).await || parked_files(&world.context) > 0 {
             consumer.step().await;
         }
     };
@@ -123,7 +126,7 @@ async fn a_team_that_cannot_be_looked_up_holds_up_nobody_else() {
     let all: Vec<_> = (0..20).collect();
     assert_eq!(numbers(&world.context, &world.other).await, all);
     assert!(stored(&world.context, &world.team).await.is_empty());
-    assert_eq!(parked_files(&world), 2);
+    assert_eq!(parked_files(&world.context), 2);
     let metrics = app_ingest::metrics(&*world.context.log).await;
     assert_eq!(metrics.events_parked, 25);
     assert!(metrics.errors["teams"] > 0);
@@ -152,7 +155,7 @@ async fn parked_events_survive_crashes() {
         let is_done = drain_until_crash(&world.context, impatient(), point).await;
         *crashes.entry(is_done).or_insert(0) += 1;
         drain(&world.context, impatient()).await;
-        assert_eq!(parked_files(&world), 1);
+        assert_eq!(parked_files(&world.context), 1);
         teams.broken.lock().unwrap().clear();
         for _ in 0..2 {
             let options = Options {
@@ -223,6 +226,108 @@ async fn nothing_is_parked_while_postgres_is_away() {
         .unwrap();
     let run = tokio::time::timeout(Duration::from_secs(2), drain(&context, impatient()));
     assert!(run.await.is_err());
-    assert_eq!(parked_files(&world), 0);
+    assert_eq!(parked_files(&world.context), 0);
     assert!(!is_drained(&*context.log).await);
+}
+
+fn copy(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for entry in std::fs::read_dir(from).unwrap() {
+        let path = entry.unwrap().path();
+        let to = to.join(path.file_name().unwrap());
+        if path.is_dir() {
+            copy(&path, &to);
+        } else {
+            std::fs::copy(&path, &to).unwrap();
+        }
+    }
+}
+
+/// Events were set aside before the backup, after it, and until the end.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "needs Docker"]
+async fn parked_events_survive_a_restore() {
+    let server = Server::start(22614, "2g", "2").await;
+    let (mut world, teams, _) = broken_world().await;
+    let set_broken = |is_broken: bool| {
+        let mut broken = teams.broken.lock().unwrap();
+        broken.clear();
+        if is_broken {
+            broken.insert(world.team.api_token.clone());
+        }
+    };
+    let log = NamedLog::default();
+    // Keeps the records that ingestion has passed.
+    log.register(Stream::Events, Name::Mirror, Start::Oldest)
+        .await
+        .unwrap();
+    let live = server.database("live").await;
+    world.context.log = Arc::new(log.clone());
+    world.context.clickhouse = live.clone();
+    world.context.clickhouse_read = live;
+    let data = world.directory.path().to_owned();
+    send(&world, 0..5).await;
+    drain(&world.context, impatient()).await;
+
+    // The backup.
+    let backup = tempfile::tempdir().unwrap();
+    copy(&data.join("ingest/parked"), &backup.path().join("ingest/parked"));
+    std::fs::copy(data.join("persons"), backup.path().join("persons")).unwrap();
+    let position = log.position(Stream::Events, Name::Ingest).await.unwrap();
+    let mut restored = vec![];
+    for name in ["all_restored", "log_kept"] {
+        let database = server.database(name).await;
+        let fill = "INSERT INTO events SELECT * FROM live.events";
+        database.statement(fill).execute().await.unwrap();
+        restored.push(database);
+    }
+
+    // Later: some are worked off, some are new.
+    send(&world, 5..10).await;
+    drain(&world.context, impatient()).await;
+    assert_eq!(parked_files(&world.context), 2);
+    set_broken(false);
+    settle(&world).await;
+    set_broken(true);
+    send(&world, 10..15).await;
+    drain(&world.context, impatient()).await;
+    assert_eq!(parked_files(&world.context), 1);
+    set_broken(false);
+
+    // The databases come back from the backup. The log and the files stay, together
+    // with the files of the backup, and the log is moved back.
+    let clickhouse = restored.pop().unwrap();
+    copy(&backup.path().join("ingest"), &data.join("ingest"));
+    assert_eq!(parked_files(&world.context), 2);
+    std::fs::copy(backup.path().join("persons"), data.join("persons")).unwrap();
+    let persons = Arc::new(DiskPersons::open(&data.join("persons")).await);
+    world.context.persons = persons.clone();
+    world.context.clickhouse = clickhouse.clone();
+    world.context.clickhouse_read = clickhouse;
+    log.reset(Stream::Events, Name::Ingest, Start::At(position.committed))
+        .await
+        .unwrap();
+    settle(&world).await;
+    let all: Vec<_> = (0..15).collect();
+    assert_eq!(numbers(&world.context, &world.team).await, all);
+    assert_eq!(numbers(&world.context, &world.other).await, all);
+    assert_eq!(persons.changes(), 30, "each event once");
+
+    // Everything comes back from the backup, to a new directory. The log has a new id,
+    // and other records at the offsets of the parked ones.
+    let clickhouse = restored.pop().unwrap();
+    let mut config = (*world.context.config).clone();
+    config.data_dir = backup.path().to_owned();
+    world.context.config = Arc::new(config);
+    let persons = Arc::new(DiskPersons::open(&backup.path().join("persons")).await);
+    world.context.persons = persons.clone();
+    world.context.clickhouse = clickhouse.clone();
+    world.context.clickhouse_read = clickhouse;
+    world.context.log = Arc::new(NamedLog::default());
+    send(&world, 20..25).await;
+    settle(&world).await;
+    let all: Vec<_> = (0..5).chain(20..25).collect();
+    assert_eq!(numbers(&world.context, &world.team).await, all);
+    assert_eq!(numbers(&world.context, &world.other).await, all);
+    assert_eq!(persons.changes(), 20, "each event once");
 }

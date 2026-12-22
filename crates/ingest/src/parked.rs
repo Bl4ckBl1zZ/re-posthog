@@ -92,6 +92,12 @@ impl Parked {
         self.files.get(token)?.first()
     }
 
+    /// Files whose records begin at this offset of the log or later.
+    pub fn since(&self, offset: Offset) -> Vec<File> {
+        let files = self.files.values().flatten();
+        files.filter(|file| file.first >= offset).cloned().collect()
+    }
+
     pub fn named(&self, batch: &str) -> Option<&File> {
         self.files
             .values()

@@ -192,6 +192,8 @@ impl DurableLog for OpenLog {
 pub struct NamedLog {
     pub log: MemoryLog,
     id: std::sync::Arc<str>,
+    /// Commits never end while it is set.
+    pub holds_commits: std::sync::Arc<std::sync::atomic::AtomicBool>,
 }
 
 impl Default for NamedLog {
@@ -199,6 +201,7 @@ impl Default for NamedLog {
         Self {
             log: MemoryLog::default(),
             id: uuid::Uuid::new_v4().to_string().into(),
+            holds_commits: std::sync::Arc::default(),
         }
     }
 }
@@ -252,6 +255,9 @@ impl DurableLog for NamedLog {
     }
 
     async fn commit(&self, s: Stream, c: Consumer, next: Offset) -> Result<(), LogError> {
+        if self.holds_commits.load(std::sync::atomic::Ordering::SeqCst) {
+            std::future::pending::<()>().await;
+        }
         self.log.commit(s, c, next).await
     }
 }

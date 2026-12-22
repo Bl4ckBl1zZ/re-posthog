@@ -5,10 +5,13 @@ mod support;
 
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
+use std::sync::atomic::{
+    AtomicUsize,
+    Ordering::{Relaxed, SeqCst},
+};
 use std::time::Duration;
 
-use app_core::log::{DurableLog, Stream};
+use app_core::log::{DurableLog, Start, Stream};
 use app_ingest::Options;
 use futures::StreamExt;
 use rand::seq::SliceRandom;
@@ -328,6 +331,11 @@ async fn a_batch_can_need_several_inserts() {
         if let Some(point) = point {
             drain_until_crash(&world.context, options.clone(), point).await;
         }
+        // With other limits, as if the rows had another size by now.
+        let options = Options {
+            insert_bytes: rand::random_range(150_000..1_000_000),
+            ..options
+        };
         drain(&world.context, options).await;
         assert_eq!(stored(&world.context, &world.team).await.len(), 60);
     };
@@ -336,6 +344,61 @@ async fn a_batch_can_need_several_inserts() {
     points
         .for_each_concurrent(6, |point| one(Some(point)))
         .await;
+}
+
+/// Everything is done twice, because the process always dies before the commit.
+#[tokio::test]
+async fn only_the_commit_is_missing() {
+    let (mut world, persons) = mixed_world().await;
+    let log = NamedLog::default();
+    world.context.log = Arc::new(log.clone());
+    append(&log, &mixed(&world)).await;
+    log.holds_commits.store(true, SeqCst);
+    for _ in 0..3 {
+        let run = tokio::time::timeout(Duration::from_secs(1), drain(&world.context, fast()));
+        assert!(run.await.is_err());
+        assert_eq!(stored(&world.context, &world.other).await.len(), 1);
+    }
+    log.holds_commits.store(false, SeqCst);
+    drain(&world.context, fast()).await;
+    check_mixed(&world, &persons).await;
+}
+
+/// The log can be moved back after a restore and then prepare the same range again.
+/// What was decided about it before does not count.
+#[tokio::test]
+async fn an_old_plan_is_not_used_again() {
+    let world = world(|_| {}).await;
+    let log = &world.context.log;
+    let mirror = app_core::log::Consumer::Mirror;
+    // Keeps the records.
+    log.register(Stream::Events, mirror, Start::Oldest)
+        .await
+        .unwrap();
+    append(
+        &**log,
+        &[event(&world.team, "e", "d", 0, &json!({"$set": {"a": 1}}))],
+    )
+    .await;
+    drain(&world.context, fast()).await;
+    let path = world.directory.path().join("ingest/batch");
+    let old = std::fs::read(&path).unwrap();
+    assert!(!old.is_empty());
+    let ingest = app_core::log::Consumer::Ingest;
+    let mut prepared = 0;
+    for point in 1..60 {
+        log.reset(Stream::Events, ingest, Start::Oldest)
+            .await
+            .unwrap();
+        std::fs::write(&path, &old).unwrap();
+        drain_until_crash(&world.context, fast(), point).await;
+        let position = log.position(Stream::Events, ingest).await.unwrap();
+        if position.prepared.is_some() {
+            prepared += 1;
+            assert_ne!(std::fs::read(&path).unwrap(), old, "point {point}");
+        }
+    }
+    assert!(prepared > 3, "{prepared}");
 }
 
 /// Settings can change while a batch waits to be done again.

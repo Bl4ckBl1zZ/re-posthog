@@ -15,7 +15,9 @@ use app_core::context::Context;
 use app_core::event::{CapturedEvent, LogRecord};
 use app_core::ids::{ProjectId, TeamId};
 use app_core::live::LiveEvent;
-use app_core::log::{Consumer as Name, Entry, LogError, Offset, Start, Stream, batch_token};
+use app_core::log::{
+    Consumer as Name, DurableLog, Entry, LogError, Offset, Start, Stream, batch_token,
+};
 use app_core::persons::{
     GroupChange, MergeRefusal, PersonChange, PersonMode, PersonResult, Properties, person_uuid,
 };
@@ -156,16 +158,16 @@ impl Consumer {
     /// Waits until the log and ClickHouse answer.
     pub async fn open(context: Context, options: Options) -> Self {
         let retry = options.retry;
-        // The replay consumer comes later. Until then its records must stay.
-        for stream in [Stream::Events, Stream::Replay] {
+        let register = async |stream| {
             until_done("register", retry, async |_| {
-                context
-                    .log
-                    .register(stream, Name::Ingest, Start::Oldest)
-                    .await
+                let log = &context.log;
+                log.register(stream, Name::Ingest, Start::Oldest).await
             })
-            .await;
-        }
+            .await
+        };
+        let position = register(Stream::Events).await;
+        // The replay consumer comes later. Until then its records must stay.
+        register(Stream::Replay).await;
         let mut window = Window::new(context.config.cache_bytes / 4);
         until_done("window", retry, async |_| {
             window.load(&context.clickhouse).await
@@ -175,8 +177,15 @@ impl Consumer {
         let plan_file = PlanFile::new(&directory);
         let parked = until_done("parked", retry, async |_| {
             Parked::open(directory.join("parked"))
-        })
-        .await;
+        });
+        let mut parked = parked.await;
+        // The log still has these: the process ended before the commit, or the position
+        // was moved back after a restore. They come again from there, in order.
+        for file in parked.since(position.committed) {
+            if until_done("parked", retry, async |_| is_in_log(&*context.log, &file).await).await {
+                until_done("parked", retry, async |_| parked.remove(&file)).await;
+            }
+        }
         let plan = until_done("plan", retry, async |_| plan_file.last().await).await;
         let unfinished = plan.and_then(|(batch, _)| parked.named(&batch).cloned());
         tracing::info!(events = window.len(), "ingestion starts");
@@ -211,8 +220,12 @@ impl Consumer {
         })
         .await;
         let start = position.committed;
-        let (range, entries) = match position.prepared {
-            Some(end) => (start..end, self.read(start..end).await),
+        let (range, token, entries) = match position.prepared {
+            Some(end) => {
+                let prepare = async |_| self.prepare(start, end).await;
+                let token = until_done("prepare", retry, prepare).await;
+                (start..end, token, self.read(start..end).await)
+            }
             None => {
                 // One batch is finished before the next begins, since there is one plan.
                 if let Some(file) = self.unfinished.take() {
@@ -244,7 +257,7 @@ impl Consumer {
             tracing::info!(?range, "finishing a batch from before the restart");
         }
         let batch = Batch {
-            token: batch_token(&*log, Stream::Events, range.clone()),
+            token,
             entries,
             is_repeat,
             origin: Origin::Log,
@@ -300,10 +313,21 @@ impl Consumer {
         self.process(batch).await;
         // As the commit: from here on it is done.
         until_done("parked", retry, async |_| self.parked.remove(&file)).await;
+        until_done("plan", retry, async |_| self.plan_file.clear().await).await;
+    }
+
+    /// Fixes the batch. Returns its token, which is the same after a restart.
+    async fn prepare(&self, start: Offset, end: Offset) -> Result<String, LogError> {
+        let log = &self.context.log;
+        log.prepare(Stream::Events, Name::Ingest, end).await?;
+        Ok(batch_token(&**log, Stream::Events, start..end))
     }
 
     /// Waits for records and prepares a batch of them.
-    async fn next(&mut self, start: Offset) -> Result<(Range<Offset>, Vec<Entry>), LogError> {
+    async fn next(
+        &mut self,
+        start: Offset,
+    ) -> Result<(Range<Offset>, String, Vec<Entry>), LogError> {
         let log = &self.context.log;
         log.wait_for(Stream::Events, start).await?;
         let waiting = log.bounds(Stream::Events).await?.end - start;
@@ -331,9 +355,9 @@ impl Consumer {
             batch.entries.truncate(fits);
             self.last = None;
         }
-        log.prepare(Stream::Events, Name::Ingest, batch.next)
-            .await?;
-        Ok((start..batch.next, batch.entries))
+        self.plan_file.clear().await?;
+        let token = self.prepare(start, batch.next).await?;
+        Ok((start..batch.next, token, batch.entries))
     }
 
     async fn read(&self, range: Range<Offset>) -> Vec<Entry> {
@@ -785,6 +809,7 @@ impl Consumer {
         warnings: &mut Warnings,
     ) -> u64 {
         let count = pending.len();
+        let limit = self.options.insert_bytes;
         let is_split = !plan.splits.is_empty();
         let mut rows = Rows::default();
         let mut insert = 0;
@@ -807,7 +832,7 @@ impl Consumer {
             // before it is sent, and later attempts follow that.
             let ends_here = match plan.splits.get(insert) {
                 Some(split) => *split == n,
-                None => rows.count > 0 && rows.len() > self.options.insert_bytes,
+                None => !plan.is_closed && rows.count > 0 && rows.len() > limit,
             };
             if ends_here {
                 if plan.splits.len() == insert {
@@ -873,6 +898,12 @@ impl Consumer {
                 });
             }
         }
+        // A later attempt can have rows of another size, from another GeoIP database.
+        if !plan.is_closed && (insert > 0 || rows.len() > limit / 2) {
+            plan.is_closed = true;
+            let save = async |_| self.plan_file.save(token, plan).await;
+            until_done("plan", self.options.retry, save).await;
+        }
         let is_split = is_split || insert > 0;
         let last = if is_split {
             format!("{token}/{insert}")
@@ -899,6 +930,29 @@ impl Consumer {
         })
         .await;
     }
+}
+
+/// Whether the log has all of these records, and will hand them out again.
+async fn is_in_log(log: &dyn DurableLog, file: &parked::File) -> Result<bool, LogError> {
+    for record in Parked::records(file)? {
+        let offset = record.offset;
+        // Another log can have other records there.
+        if !log.bounds(Stream::Events).await?.contains(&offset) {
+            return Ok(false);
+        }
+        let batch = log.read(Stream::Events, offset, Some(offset + 1), 1).await?;
+        let same = batch.entries.first().is_some_and(|entry| {
+            let Entry::Record(found) = entry else {
+                return false;
+            };
+            let found = CapturedEvent::decode(&found.payload).and_then(|event| event.encode());
+            found.is_ok_and(|found| found == record.payload)
+        });
+        if !same {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 fn planned(team: &Team) -> PlannedTeam {
