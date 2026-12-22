@@ -13,7 +13,7 @@ async function signIn(page: Page, password = TEST_PASSWORD) {
   await page.getByRole('button', { name: 'Sign in' }).click()
 }
 
-test('first set-up, up to the first project', async ({ page, world, checkPage }) => {
+test('first set-up', async ({ page, world, checkPage }) => {
   Object.assign(world, { signedIn: false, organizations: [], organizationId: null, teamId: null })
   world.preflight.initiated = false
   await page.goto('/')
@@ -23,19 +23,28 @@ test('first set-up, up to the first project', async ({ page, world, checkPage })
   await page.getByLabel('E-mail').fill('robin@example.com')
   await page.getByLabel('Password', { exact: true }).fill('password')
   await page.getByLabel('Organisation').fill('Northwind')
+  await page.getByLabel('First project').fill('Web shop')
   await page.getByRole('button', { name: 'Create account' }).click()
   await expect(page.getByText('This password is too easy to guess.')).toBeVisible()
   await checkPage('setup-error')
   await page.getByLabel('Password', { exact: true }).fill(TEST_PASSWORD)
   await page.getByRole('button', { name: 'Create account' }).click()
 
-  await expect(heading(page, 'New project')).toBeVisible()
-  await checkPage('new-project')
-  await page.getByLabel('Name').fill('Web shop')
-  await page.getByRole('button', { name: 'Create project' }).click()
   await expect(heading(page, 'Install and token')).toBeVisible()
   await expect(page.getByText('Waiting for the first event')).toBeVisible()
   await expect(page.getByText(/phc_project/).first()).toBeVisible()
+})
+
+test('another project', async ({ page, checkPage }) => {
+  await page.goto('/project/1/dashboard')
+  await page.getByRole('button', { name: /Change project/ }).click()
+  await page.getByRole('menuitem', { name: 'New project' }).click()
+  await expect(heading(page, 'New project')).toBeVisible()
+  await checkPage('new-project')
+  await page.getByLabel('Name').fill('Docs')
+  await page.getByRole('button', { name: 'Create project' }).click()
+  await expect(heading(page, 'Install and token')).toBeVisible()
+  await expect(page.getByRole('button', { name: /Change project/ })).toContainText('Docs')
 })
 
 test('sign in goes back to the page that was asked for', async ({ page, world, checkPage }) => {
@@ -83,6 +92,8 @@ test('second factor that the organisation asks for', async ({ page, world, check
   if (organization) organization.enforce_2fa = true
   await page.goto('/project/1/persons')
   await expect(heading(page, 'Protect your account')).toBeVisible()
+  await page.getByLabel('Your password').fill(TEST_PASSWORD)
+  await page.getByRole('button', { name: 'Continue' }).click()
   await expect(page.getByRole('img', { name: /QR code/ })).toBeVisible()
   await checkPage('two-factor-required')
   await page.getByLabel('Code from the app').fill(TEST_CODE)
@@ -104,7 +115,7 @@ test('ask for a reset link and use it', async ({ page, world, checkPage }) => {
   await expect(heading(page, 'Check your e-mail')).toBeVisible()
   await checkPage('reset-sent')
 
-  await page.goto(`/reset/${world.user.uuid}/${RESET_TOKEN}`)
+  await page.goto(`/reset/${RESET_TOKEN}`)
   await page.getByLabel('New password').fill('another good one')
   await checkPage('reset')
   await page.getByRole('button', { name: 'Change password' }).click()
@@ -116,7 +127,9 @@ test('ask for a reset link and use it', async ({ page, world, checkPage }) => {
 
 test('old links say what to do', async ({ page, world, checkPage }) => {
   world.signedIn = false
-  await page.goto('/reset/someone/old')
+  await page.goto('/reset/old')
+  await page.getByLabel('New password').fill('another good one')
+  await page.getByRole('button', { name: 'Change password' }).click()
   await expect(heading(page, 'This link does not work')).toBeVisible()
   await checkPage('reset-expired')
   await page.goto('/signup/old')
@@ -138,6 +151,16 @@ test('accept an invite with a new account', async ({ page, world, checkPage }) =
   await page.getByLabel('Password', { exact: true }).fill(TEST_PASSWORD)
   await page.getByRole('button', { name: 'Create account and join' }).click()
   await expect(heading(page, 'Dashboards')).toBeVisible()
+})
+
+test('an invited person with an account signs in first', async ({ page, world, checkPage }) => {
+  Object.assign(world, { signedIn: false, invitedHasAccount: true })
+  await page.goto(`/signup/${INVITE_TOKEN}`)
+  await expect(page.getByText('sam@example.com has an account here.')).toBeVisible()
+  await checkPage('invite-has-account')
+  await page.getByRole('link', { name: 'Sign in' }).click()
+  await signIn(page)
+  await expect(page.getByRole('button', { name: 'Join' })).toBeVisible()
 })
 
 test('accept an invite with an account that is signed in', async ({ page, checkPage }) => {

@@ -10,6 +10,7 @@ import { Button, LinkButton } from '@/components/button'
 import { Field, TextField } from '@/components/field'
 import { Form } from '@/components/form'
 import { PasswordInput } from '@/components/password-input'
+import { Select } from '@/components/select'
 import { Skeleton } from '@/components/states'
 import { createProject } from '@/features/settings/api'
 import { TwoFactorSetup } from '@/features/settings/two-factor-setup'
@@ -24,7 +25,7 @@ import {
   meQuery,
   preflightQuery,
   requestReset,
-  resetTokenQuery,
+  setCurrentOrganization,
   signIn,
   signUp,
   verifySecondFactor,
@@ -107,7 +108,7 @@ export function LoginPage() {
 export function SetupPage() {
   const enter = useEnter()
   const preflight = useQuery(preflightQuery)
-  const create = useMutation({ mutationFn: signUp, onSuccess: () => enter() })
+  const create = useMutation({ mutationFn: signUp, onSuccess: () => enter('/settings/install') })
   if (preflight.data?.initiated) {
     return (
       <AuthLayout title="Already set up" description="This server has an account. Ask its owner for an invite.">
@@ -123,7 +124,7 @@ export function SetupPage() {
       description="Make the first account. It owns the organisation and can invite others."
     >
       <Form<Parameters<typeof signUp>[0]> onSubmit={create.mutate} error={create.error}>
-        <TextField label="Your name" name="first_name" required autoFocus autoComplete="name" />
+        <TextField label="Your name" name="name" required autoFocus autoComplete="name" />
         <TextField label="E-mail" name="email" type="email" required autoComplete="username" />
         <NewPasswordField />
         <TextField
@@ -132,7 +133,15 @@ export function SetupPage() {
           required
           maxLength={64}
           autoComplete="organization"
-          hint="Your company or team. You can change it later."
+          hint="Your company or team"
+        />
+        <TextField
+          label="First project"
+          name="project_name"
+          required
+          maxLength={64}
+          autoComplete="off"
+          hint="Usually one app or website. You can change both names later."
         />
         <Button type="submit" variant="primary" loading={create.isPending}>
           Create account
@@ -175,12 +184,12 @@ export function RequestResetPage() {
 }
 
 export function ResetPage() {
-  const { user, token } = getRouteApi('/reset/$user/$token').useParams()
-  const check = useQuery(resetTokenQuery(user, token))
+  const { token } = getRouteApi('/reset/$token').useParams()
   const complete = useMutation({
-    mutationFn: ({ password }: { password: string }) => completeReset(user, { token, password }),
+    mutationFn: ({ password }: { password: string }) => completeReset({ token, password }),
   })
-  if (isInvalidLink(check.error)) {
+  // The link itself is only checked together with the new password.
+  if (complete.error instanceof ApiError && complete.error.attr === 'token') {
     return (
       <AuthLayout
         title="This link does not work"
@@ -204,9 +213,9 @@ export function ResetPage() {
   }
   return (
     <AuthLayout title="Choose a new password">
-      <Form<{ password: string }> onSubmit={complete.mutate} error={complete.error ?? check.error}>
+      <Form<{ password: string }> onSubmit={complete.mutate} error={complete.error}>
         <NewPasswordField label="New password" />
-        <Button type="submit" variant="primary" loading={complete.isPending} disabled={!check.isSuccess}>
+        <Button type="submit" variant="primary" loading={complete.isPending}>
           Change password
         </Button>
       </Form>
@@ -221,7 +230,7 @@ export function InvitePage() {
   if (isInvalidLink(invite.error)) {
     return (
       <AuthLayout title="This invite does not work" footer={backToLogin}>
-        <p className="text-muted">{invite.error?.message} Ask the person who invited you for a new one.</p>
+        <p className="text-muted">It has expired or was used before. Ask the person who invited you for a new one.</p>
       </AuthLayout>
     )
   }
@@ -239,17 +248,28 @@ export function InvitePage() {
       </AuthLayout>
     )
   }
-  return me.data ? (
-    <JoinSignedIn token={token} invite={invite.data} name={displayName(me.data)} email={me.data.email} />
-  ) : (
-    <JoinNew token={token} invite={invite.data} />
-  )
+  if (me.data) {
+    return <JoinSignedIn token={token} invite={invite.data} name={displayName(me.data)} email={me.data.email} />
+  }
+  if (invite.data.has_account) {
+    return (
+      <AuthLayout
+        title={`Join ${invite.data.organization_name}`}
+        description={`${invite.data.target_email} has an account here. Sign in with it to join.`}
+      >
+        <LinkButton to="/login" search={{ next: `/signup/${token}` }} variant="primary">
+          Sign in
+        </LinkButton>
+      </AuthLayout>
+    )
+  }
+  return <JoinNew token={token} invite={invite.data} />
 }
 
 function JoinNew({ token, invite }: { token: string; invite: Invite }) {
   const enter = useEnter()
   const accept = useMutation({
-    mutationFn: (body: { first_name: string; password: string }) => acceptInvite(token, body),
+    mutationFn: (body: { name: string; password: string }) => acceptInvite(token, body),
     onSuccess: () => enter(),
   })
   return (
@@ -264,9 +284,9 @@ function JoinNew({ token, invite }: { token: string; invite: Invite }) {
         </>
       }
     >
-      <Form<{ first_name: string; password: string }> onSubmit={accept.mutate} error={accept.error}>
+      <Form<{ name: string; password: string }> onSubmit={accept.mutate} error={accept.error}>
         <TextField label="E-mail" type="email" value={invite.target_email} readOnly autoComplete="username" />
-        <TextField label="Your name" name="first_name" required autoFocus autoComplete="name" />
+        <TextField label="Your name" name="name" required autoFocus autoComplete="name" />
         <NewPasswordField />
         <Button type="submit" variant="primary" loading={accept.isPending}>
           Create account and join
@@ -304,10 +324,11 @@ export function RequiredTwoFactorPage() {
   const me = useMe()
   const enter = useEnter()
   const leave = useSignOut()
+  const change = useMutation({ mutationFn: setCurrentOrganization, onSuccess: () => enter() })
   return (
     <AuthLayout
       title="Protect your account"
-      description={`${me.organization?.name ?? 'Your organisation'} asks everyone to use a second factor.`}
+      description="Your organisation asks everyone to use a second factor."
       footer={
         <button type="button" className={TEXT_LINK} onClick={() => leave.mutate()}>
           Sign out
@@ -315,6 +336,17 @@ export function RequiredTwoFactorPage() {
       }
     >
       <TwoFactorSetup onDone={() => enter()} />
+      {me.organizations.length > 1 && (
+        <div className="mt-6 border-t border-line pt-4">
+          <Field label="Or use another organisation">
+            <Select
+              options={me.organizations.map(({ id, name }) => ({ value: id, label: name }))}
+              placeholder="Choose"
+              onChange={change.mutate}
+            />
+          </Field>
+        </div>
+      )}
     </AuthLayout>
   )
 }
@@ -328,10 +360,10 @@ export function NewProjectPage() {
     mutationFn: ({ name }: { name: string }) => createProject(organization?.id ?? '', name),
     onSuccess: async (project) => {
       await queryClient.fetchQuery({ ...meQuery, staleTime: 0 })
-      await navigate({ to: '/project/$teamId', params: { teamId: project.id } })
+      await navigate({ to: '/project/$teamId/settings/install', params: { teamId: project.environments[0]?.id ?? project.id } })
     },
   })
-  const allowed = (organization?.membership_level ?? 0) >= LEVELS.admin
+  const allowed = organization !== null && organization.membership_level >= LEVELS.admin
   const back = me.team && (
     <Link to="/" className={TEXT_LINK}>
       Cancel

@@ -1,5 +1,5 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { Plus, Trash2, UserMinus } from 'lucide-react'
+import { KeyRound, Plus, Trash2, UserMinus } from 'lucide-react'
 import { useState } from 'react'
 
 import { useCurrentProject, useMe } from '@/app/session'
@@ -13,10 +13,12 @@ import { Form } from '@/components/form'
 import { PageHeader, Panel } from '@/components/page'
 import { Select } from '@/components/select'
 import { EmptyState } from '@/components/states'
+import { Checkbox } from '@/components/switch'
 import { type Column, DataTable } from '@/components/table'
 import { TimeAgo } from '@/components/time'
 import { toast } from '@/components/toast'
-import { displayName, type Level, LEVELS } from '@/features/auth/api'
+import { displayName, type Level, LEVELS, preflightQuery } from '@/features/auth/api'
+import { formatRelative } from '@/lib/format'
 
 import {
   createInvite,
@@ -26,6 +28,7 @@ import {
   membersQuery,
   type PendingInvite,
   removeMember,
+  resetMemberPassword,
   updateMember,
 } from './api'
 
@@ -72,6 +75,16 @@ function Members() {
   const query = membersQuery(organization.id)
   const members = useQuery(query)
   const [removing, setRemoving] = useState<Member | null>(null)
+  const [resetting, setResetting] = useState<Member | null>(null)
+  const reset = useMutation({
+    mutationFn: (member: Member) => resetMemberPassword(organization.id, member.user.uuid),
+    gcTime: 0,
+    onSuccess: ({ link }, member) => {
+      if (link !== null) return
+      setResetting(null)
+      toast.success('Link sent', `${member.user.email} gets an e-mail to choose a new password.`)
+    },
+  })
   const change = useMutation({
     mutationFn: ({ member, level }: { member: Member; level: Level }) =>
       updateMember(organization.id, member.user.uuid, level),
@@ -136,38 +149,46 @@ function Members() {
       cell: (member) => (member.is_2fa_enabled ? <Badge tone="success">On</Badge> : <Badge>Off</Badge>),
     },
     {
-      id: 'login',
-      header: 'Last sign-in',
-      sortValue: (member) => member.last_login,
-      cell: (member) => <TimeAgo value={member.last_login} />,
-    },
-    {
       id: 'joined',
       header: 'Joined',
       sortValue: (member) => member.joined_at,
       cell: (member) => <TimeAgo value={member.joined_at} />,
     },
     {
-      id: 'remove',
-      header: 'Remove',
+      id: 'actions',
+      header: 'Actions',
       hideHeader: true,
       align: 'right',
-      cell: (member) =>
-        (isSelf(member) || canManage(member)) &&
-        !isLastOwner(member) && (
-          <IconButton
-            label={isSelf(member) ? `Leave ${organization.name}` : `Remove ${displayName(member.user)}`}
-            size="sm"
-            icon={<UserMinus size={14} aria-hidden />}
-            onClick={() => {
-              remove.reset()
-              setRemoving(member)
-            }}
-          />
-        ),
+      cell: (member) => (
+        <span className="inline-flex">
+          {!isSelf(member) && canManage(member) && (
+            <IconButton
+              label={`New password for ${displayName(member.user)}`}
+              size="sm"
+              icon={<KeyRound size={14} aria-hidden />}
+              onClick={() => {
+                reset.reset()
+                setResetting(member)
+              }}
+            />
+          )}
+          {(isSelf(member) || canManage(member)) && !isLastOwner(member) && (
+            <IconButton
+              label={isSelf(member) ? `Leave ${organization.name}` : `Remove ${displayName(member.user)}`}
+              size="sm"
+              icon={<UserMinus size={14} aria-hidden />}
+              onClick={() => {
+                remove.reset()
+                setRemoving(member)
+              }}
+            />
+          )}
+        </span>
+      ),
     },
   ]
   const leaving = removing !== null && isSelf(removing)
+  const resetLink = reset.data?.link
   return (
     <Panel title="Members" flush>
       <DataTable
@@ -191,6 +212,40 @@ function Members() {
         {leaving ? 'You lose' : 'They lose'} access to all projects at once, also with API keys. What{' '}
         {leaving ? 'you' : 'they'} made stays. A new invite brings {leaving ? 'you' : 'them'} back.
       </ConfirmDialog>
+      <Dialog
+        open={resetting !== null}
+        onOpenChange={(open) => !open && setResetting(null)}
+        title={`New password for ${resetting ? displayName(resetting.user) : 'member'}`}
+        description={
+          resetLink
+            ? 'Pass this link on in a safe way. Whoever opens it first controls the account.'
+            : 'Makes a link to choose a new password. It works once.'
+        }
+        sticky={Boolean(resetLink)}
+      >
+        <div className="flex flex-col gap-4">
+          {resetLink && <CopyField value={resetLink} label="reset link" />}
+          {reset.error && <Banner tone="danger">{reset.error.message}</Banner>}
+          <DialogActions>
+            {resetLink ? (
+              <Button variant="primary" onClick={() => setResetting(null)}>
+                Done
+              </Button>
+            ) : (
+              <>
+                <Button onClick={() => setResetting(null)}>Cancel</Button>
+                <Button
+                  variant="primary"
+                  loading={reset.isPending}
+                  onClick={() => resetting && reset.mutate(resetting)}
+                >
+                  Make link
+                </Button>
+              </>
+            )}
+          </DialogActions>
+        </div>
+      </Dialog>
     </Panel>
   )
 }
@@ -220,7 +275,12 @@ function Invites() {
     {
       id: 'state',
       header: 'State',
-      cell: (invite) => (invite.is_expired ? <Badge tone="warning">Expired</Badge> : <Badge>Waiting</Badge>),
+      cell: (invite) => 
+        invite.is_expired ? (
+          <Badge tone="warning">Expired</Badge>
+        ) : (
+          <span className="whitespace-nowrap">Expires {formatRelative(invite.expires_at)}</span>
+        ),
     },
     {
       id: 'created',
@@ -277,33 +337,35 @@ function InviteDialog({ onClose }: { onClose: () => void }) {
   const { organization, isOwner } = useCurrentProject()
   const queryClient = useQueryClient()
   const [level, setLevel] = useState<LevelValue>('1')
+  const [asLink, setAsLink] = useState(false)
+  const canMail = useQuery(preflightQuery).data?.email_service_available ?? true
   const invite = useMutation({
     mutationFn: ({ target_email }: { target_email: string }) =>
-      createInvite(organization.id, { target_email, level: toLevel(level) }),
+      createInvite(organization.id, { target_email, level: toLevel(level), send_email: canMail && !asLink }),
     onSuccess: () => queryClient.invalidateQueries({ queryKey: invitesQuery(organization.id).queryKey }),
     gcTime: 0,
   })
   const onOpenChange = (open: boolean) => !open && onClose()
   if (invite.data) {
-    const { token, target_email, emailing_attempt_made: sent } = invite.data
+    const { invite_link: link, target_email, emailing_attempt_made: sent } = invite.data
     return (
       <Dialog
         open
-        sticky
+        sticky={link !== null}
         onOpenChange={onOpenChange}
-        title={sent ? 'Invite sent' : 'Pass on this link'}
-        description={
-          sent
-            ? `${target_email} gets an e-mail with a link. You can also pass it on yourself.`
-            : `This server cannot send e-mail. Send this link to ${target_email} yourself.`
-        }
+        title={link !== null ? 'Pass on this link' : sent ? 'Invite sent' : 'The e-mail could not be sent'}
+        {...(link !== null && { description: `Send it to ${target_email} yourself.` })}
       >
         <div className="flex flex-col gap-4">
-          {token !== undefined && (
+          {link !== null ? (
             <>
-              <CopyField value={`${window.location.origin}/signup/${token}`} label="invite link" />
+              <CopyField value={link} label="invite link" />
               <Banner tone="warning">This is the only time you can see the link.</Banner>
             </>
+          ) : sent ? (
+            <p>{target_email} gets an e-mail with a link to join.</p>
+          ) : (
+            <Banner tone="danger">Invite {target_email} again, and choose to get a link instead.</Banner>
           )}
           <DialogActions>
             <Button variant="primary" onClick={onClose}>
@@ -325,6 +387,11 @@ function InviteDialog({ onClose }: { onClose: () => void }) {
             onChange={setLevel}
           />
         </Field>
+        {canMail ? (
+          <Checkbox label="Give me a link instead of sending an e-mail" checked={asLink} onChange={setAsLink} />
+        ) : (
+          <p className="text-muted">This server cannot send e-mail. You get a link to pass on.</p>
+        )}
         <DialogActions>
           <Button onClick={onClose}>Cancel</Button>
           <Button type="submit" variant="primary" loading={invite.isPending}>

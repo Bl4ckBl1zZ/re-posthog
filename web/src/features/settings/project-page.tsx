@@ -15,7 +15,7 @@ import { Switch } from '@/components/switch'
 import { toast } from '@/components/toast'
 import { meQuery } from '@/features/auth/api'
 
-import { deleteProject, projectQuery, type ProjectSettings, updateProject } from './api'
+import { deleteProject, environmentQuery, type EnvironmentSettings, updateEnvironment, updateProject } from './api'
 
 const ZONES = [...new Set(['UTC', ...Intl.supportedValuesOf('timeZone')])].map((zone) => ({
   value: zone,
@@ -23,8 +23,8 @@ const ZONES = [...new Set(['UTC', ...Intl.supportedValuesOf('timeZone')])].map((
 }))
 
 export function ProjectPage() {
-  const { team, project, isAdmin } = useCurrentProject()
-  const settings = useQuery(projectQuery(team.id))
+  const { team, project, isAdmin, isProjectAdmin } = useCurrentProject()
+  const settings = useQuery(environmentQuery(team.id))
   return (
     <>
       <PageHeader title="Project settings" description={`These apply to everyone who works on ${project.name}.`} />
@@ -32,43 +32,71 @@ export function ProjectPage() {
       {settings.isError && <ErrorState error={settings.error} onRetry={() => void settings.refetch()} />}
       {settings.data && (
         <div className="flex flex-col gap-5">
-          {!isAdmin && <Banner>Only administrators can change these settings.</Banner>}
-          <General key={team.id} settings={settings.data} disabled={!isAdmin} />
-          {isAdmin && <DeletePanel settings={settings.data} />}
+          {!isProjectAdmin && <Banner>Only administrators can change these settings.</Banner>}
+          <NamePanel key={project.id} disabled={!isProjectAdmin} />
+          <DataPanel key={`data-${team.id}`} settings={settings.data} disabled={!isProjectAdmin} />
+          {isAdmin && <DeletePanel />}
         </div>
       )}
     </>
   )
 }
 
-function General({ settings, disabled }: { settings: ProjectSettings; disabled: boolean }) {
-  const { team } = useCurrentProject()
+function NamePanel({ disabled }: { disabled: boolean }) {
+  const { project } = useCurrentProject()
+  const queryClient = useQueryClient()
+  const save = useMutation({
+    mutationFn: (values: { name: string }) => updateProject(project.id, values),
+    onSuccess: async () => {
+      await queryClient.invalidateQueries({ queryKey: meQuery.queryKey })
+      toast.success('Project name saved')
+    },
+  })
+  return (
+    <Panel title="Name">
+      <div className="max-w-lg">
+        <Form<{ name: string }> onSubmit={save.mutate} error={save.error}>
+          <TextField label="Name" name="name" required maxLength={64} defaultValue={project.name} disabled={disabled} />
+          {!disabled && (
+            <div>
+              <Button type="submit" loading={save.isPending}>
+                Rename project
+              </Button>
+            </div>
+          )}
+        </Form>
+      </div>
+    </Panel>
+  )
+}
+
+function DataPanel({ settings, disabled }: { settings: EnvironmentSettings; disabled: boolean }) {
+  const { team, organization } = useCurrentProject()
+  const hasMore = organization.teams.filter(({ project_id }) => project_id === team.project_id).length > 1
   const queryClient = useQueryClient()
   const [timezone, setTimezone] = useState(settings.timezone)
   const [weekStart, setWeekStart] = useState<'0' | '1'>(settings.week_start_day === 1 ? '1' : '0')
   const [anonymize, setAnonymize] = useState(settings.anonymize_ips)
   const save = useMutation({
-    mutationFn: (values: { name: string; app_urls: string }) =>
-      updateProject(team.id, {
-        name: values.name,
+    mutationFn: (values: { app_urls: string }) =>
+      updateEnvironment(team.id, {
         timezone,
         week_start_day: weekStart === '1' ? 1 : 0,
         anonymize_ips: anonymize,
         app_urls: values.app_urls.split('\n').map((line) => line.trim()).filter(Boolean),
       }),
     onSuccess: (next) => {
-      queryClient.setQueryData(projectQuery(team.id).queryKey, next)
+      queryClient.setQueryData(environmentQuery(team.id).queryKey, next)
       void queryClient.invalidateQueries({ queryKey: meQuery.queryKey })
       toast.success('Project settings saved')
     },
   })
   return (
-    <Panel title="General">
+    <Panel title={hasMore ? `Data in ${team.name}` : 'Data'}>
       <div className="max-w-lg">
-        <Form<{ name: string; app_urls: string }> onSubmit={save.mutate} error={save.error}>
+        <Form<{ app_urls: string }> onSubmit={save.mutate} error={save.error}>
           <fieldset disabled={disabled} className="flex flex-col gap-4">
-            <legend className="sr-only">General</legend>
-            <TextField label="Name" name="name" required maxLength={64} defaultValue={settings.name} disabled={disabled} />
+            <legend className="sr-only">Data</legend>
             <Field
               label="Time zone"
               name="timezone"
@@ -118,11 +146,11 @@ function General({ settings, disabled }: { settings: ProjectSettings; disabled: 
   )
 }
 
-function DeletePanel({ settings }: { settings: ProjectSettings }) {
-  const { team, project } = useCurrentProject()
+function DeletePanel() {
+  const { project } = useCurrentProject()
   const [open, setOpen] = useState(false)
   const remove = useMutation({
-    mutationFn: () => deleteProject(team.id),
+    mutationFn: () => deleteProject(project.id),
     // A fresh start: nothing on screen or in memory may point to the project any more.
     onSuccess: () => window.location.assign('/'),
   })
@@ -137,9 +165,9 @@ function DeletePanel({ settings }: { settings: ProjectSettings }) {
       <ConfirmDialog
         open={open}
         onOpenChange={setOpen}
-        title={`Delete ${settings.name}?`}
+        title={`Delete ${project.name}?`}
         confirmLabel="Delete project"
-        typeToConfirm={settings.name}
+        typeToConfirm={project.name}
         onConfirm={() => remove.mutate()}
         pending={remove.isPending}
         error={remove.error}

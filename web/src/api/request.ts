@@ -86,5 +86,8 @@ export async function request<T>(method: string, path: string, options?: Request
   return (body === '' ? undefined : JSON.parse(body)) as T
 }
 
+/** Settings, token and keys of one environment. */
+export const environmentPath = (teamId: number, rest = '') => `/api/environments/${teamId}/${rest}`
+
 /** All data of a project hangs below this path. `teamId` is the id in the page address. */
 export const projectPath = (teamId: number, rest = '') => `/api/projects/${teamId}/${rest}`

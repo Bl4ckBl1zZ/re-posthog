@@ -1,43 +1,47 @@
 import { queryOptions } from '@tanstack/react-query'
 
-import { type Page, projectPath, request } from '@/api/request'
+import { environmentPath, type Page, request } from '@/api/request'
 import type { Level, Me, Organization, ProjectSummary } from '@/features/auth/api'
 
-// Shapes assumed from PostHog's API. See "Assumed API" in web/README.md.
+// Shapes of the accounts lane, by hand until they are in the OpenAPI document. See web/README.md.
 
 // --- Project -------------------------------------------------------------------------
 
-/** Settings of the environment whose id is in the address, under the name of its project. */
-export interface ProjectSettings {
+/** The environment whose id is in the address. It has the token and all data settings. */
+export interface EnvironmentSettings {
   id: number
   name: string
   api_token: string
   timezone: string
   /** 0 is Sunday, 1 is Monday. */
-  week_start_day: 0 | 1
+  week_start_day: number
   anonymize_ips: boolean
   /** Addresses where the toolbar and similar tools may run. */
   app_urls: string[]
 }
 
-export const projectQuery = (teamId: number) =>
+export const environmentQuery = (teamId: number) =>
   queryOptions({
-    queryKey: ['project', teamId],
-    queryFn: ({ signal }) => request<ProjectSettings>('GET', projectPath(teamId), { signal }),
+    queryKey: ['environment', teamId],
+    queryFn: ({ signal }) => request<EnvironmentSettings>('GET', environmentPath(teamId), { signal }),
   })
 
-export const updateProject = (teamId: number, body: Partial<Omit<ProjectSettings, 'id' | 'api_token'>>) =>
-  request<ProjectSettings>('PATCH', projectPath(teamId), { body })
-
-/** The new project has one environment with the same id. */
-export const createProject = (organizationId: string, name: string) =>
-  request<ProjectSummary>('POST', `/api/organizations/${organizationId}/projects/`, { body: { name } })
-
-export const deleteProject = (teamId: number) => request<undefined>('DELETE', projectPath(teamId))
+export const updateEnvironment = (teamId: number, body: Partial<Omit<EnvironmentSettings, 'id' | 'api_token'>>) =>
+  request<EnvironmentSettings>('PATCH', environmentPath(teamId), { body })
 
 /** The old token stops working at once. */
 export const resetToken = (teamId: number) =>
-  request<ProjectSettings>('PATCH', projectPath(teamId, 'reset_token/'), { body: {} })
+  request<EnvironmentSettings>('PATCH', environmentPath(teamId, 'reset_token/'))
+
+/** The new project has one environment. */
+export const createProject = (organizationId: string, name: string) =>
+  request<ProjectSummary>('POST', `/api/organizations/${organizationId}/projects/`, { body: { name } })
+
+/** Takes the id of the project, which can differ from that of the environment. */
+export const updateProject = (projectId: number, body: { name: string }) =>
+  request<ProjectSummary>('PATCH', `/api/projects/${projectId}/`, { body })
+
+export const deleteProject = (projectId: number) => request<undefined>('DELETE', `/api/projects/${projectId}/`)
 
 // --- Keys ----------------------------------------------------------------------------
 
@@ -50,7 +54,7 @@ export interface ApiKey {
   created_at: string
   last_used_at: string | null
   /** Only in the answer that creates the key. It is never shown again. */
-  value?: string
+  value?: string | null
 }
 
 export const listPersonalKeys = (signal: AbortSignal) =>
@@ -63,15 +67,13 @@ export const deletePersonalKey = (id: string) => request<undefined>('DELETE', `/
 
 /** Keys of the project for server SDKs. Admins only. */
 export const listServerKeys = (teamId: number, signal: AbortSignal) =>
-  request<Page<ApiKey>>('GET', projectPath(teamId, 'project_secret_api_keys/'), { signal }).then(
-    (page) => page.results,
-  )
+  request<ApiKey[]>('GET', environmentPath(teamId, 'project_secret_api_keys/'), { signal })
 
 export const createServerKey = (teamId: number, body: { label: string; scopes: string[] }) =>
-  request<ApiKey>('POST', projectPath(teamId, 'project_secret_api_keys/'), { body })
+  request<ApiKey>('POST', environmentPath(teamId, 'project_secret_api_keys/'), { body })
 
 export const deleteServerKey = (teamId: number, id: string) =>
-  request<undefined>('DELETE', projectPath(teamId, `project_secret_api_keys/${id}/`))
+  request<undefined>('DELETE', environmentPath(teamId, `project_secret_api_keys/${id}/`))
 
 // --- Organisation --------------------------------------------------------------------
 
@@ -85,8 +87,7 @@ export interface Member {
   level: Level
   joined_at: string
   is_2fa_enabled: boolean
-  last_login: string | null
-  user: { uuid: string; first_name: string; last_name: string; email: string }
+  user: { uuid: string; name: string; email: string }
 }
 
 export interface PendingInvite {
@@ -94,14 +95,15 @@ export interface PendingInvite {
   target_email: string
   level: Level
   created_at: string
+  expires_at: string
   is_expired: boolean
-  /**
-   * The secret part of the link, only in the answer that creates the invite. The server
-   * keeps a hash. This differs from PostHog, where the id is the secret.
-   */
-  token?: string
-  /** True if the server has sent the link by e-mail. */
+}
+
+export interface NewInvite extends PendingInvite {
+  /** A mail server has accepted the e-mail. */
   emailing_attempt_made: boolean
+  /** Only if no e-mail was meant to go out, and only in this answer. */
+  invite_link: string | null
 }
 
 const PEOPLE = { limit: 500 }
@@ -122,6 +124,10 @@ export const updateMember = (organizationId: string, userUuid: string, level: Le
 export const removeMember = (organizationId: string, userUuid: string) =>
   request<undefined>('DELETE', `/api/organizations/${organizationId}/members/${userUuid}/`)
 
+/** For someone who cannot sign in. `link` is null if it was sent by e-mail. */
+export const resetMemberPassword = (organizationId: string, userUuid: string) =>
+  request<{ link: string | null }>('POST', `/api/organizations/${organizationId}/members/${userUuid}/password_reset/`)
+
 export const invitesQuery = (organizationId: string) =>
   queryOptions({
     queryKey: ['invites', organizationId],
@@ -132,8 +138,8 @@ export const invitesQuery = (organizationId: string) =>
       }).then((page) => page.results),
   })
 
-export const createInvite = (organizationId: string, body: { target_email: string; level: Level }) =>
-  request<PendingInvite>('POST', `/api/organizations/${organizationId}/invites/`, { body })
+export const createInvite = (organizationId: string, body: { target_email: string; level: Level; send_email: boolean }) =>
+  request<NewInvite>('POST', `/api/organizations/${organizationId}/invites/`, { body })
 
 export const deleteInvite = (organizationId: string, id: string) =>
   request<undefined>('DELETE', `/api/organizations/${organizationId}/invites/${id}/`)
@@ -141,8 +147,7 @@ export const deleteInvite = (organizationId: string, id: string) =>
 // --- Account -------------------------------------------------------------------------
 
 export const updateMe = (body: {
-  first_name?: string
-  last_name?: string
+  name?: string
   current_password?: string
   password?: string
 }) => request<Me>('PATCH', '/api/users/@me/', { body })
@@ -150,9 +155,8 @@ export const updateMe = (body: {
 export interface LoginSession {
   id: string
   created_at: string
-  last_activity: string
-  /** Such as `Chrome 135 on macOS`. */
-  device: string
+  last_seen_at: string
+  user_agent: string
   is_current: boolean
 }
 
@@ -174,11 +178,17 @@ export const twoFactorQuery = queryOptions({
   queryFn: ({ signal }) => request<TwoFactorStatus>('GET', '/api/users/@me/two_factor_status/', { signal }),
 })
 
+/** These ask for the password again, so an open browser is not enough to take over an account. */
+type Confirmed = { current_password: string }
+
 /** Makes a new secret. It counts only after `confirmTwoFactor`. */
-export const startTwoFactor = () => request<{ secret: string }>('GET', '/api/users/@me/two_factor_start_setup/')
+export const startTwoFactor = (body: Confirmed) =>
+  request<{ secret: string; otpauth_url: string }>('POST', '/api/users/@me/two_factor_start_setup/', { body })
+/** Turns it on, and ends all other sessions. */
 export const confirmTwoFactor = (token: string) =>
-  request<unknown>('POST', '/api/users/@me/two_factor_validate/', { body: { token } })
-export const disableTwoFactor = () => request<unknown>('POST', '/api/users/@me/two_factor_disable/')
+  request<{ backup_codes: string[] }>('POST', '/api/users/@me/two_factor_validate/', { body: { token } })
+export const disableTwoFactor = (body: Confirmed) =>
+  request<unknown>('POST', '/api/users/@me/two_factor_disable/', { body })
 /** Old codes stop working. */
-export const createBackupCodes = () =>
-  request<{ backup_codes: string[] }>('POST', '/api/users/@me/two_factor_backup_codes/')
+export const createBackupCodes = (body: Confirmed) =>
+  request<{ backup_codes: string[] }>('POST', '/api/users/@me/two_factor_backup_codes/', { body })

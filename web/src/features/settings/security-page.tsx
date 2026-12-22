@@ -4,7 +4,7 @@ import { useState } from 'react'
 import { useCurrentProject } from '@/app/session'
 import { Badge } from '@/components/badge'
 import { Button } from '@/components/button'
-import { ConfirmDialog, Dialog } from '@/components/dialog'
+import { Dialog } from '@/components/dialog'
 import { PageHeader, Panel } from '@/components/page'
 import { ErrorState, Skeleton } from '@/components/states'
 import { type Column, DataTable } from '@/components/table'
@@ -22,7 +22,8 @@ import {
   sessionsQuery,
   twoFactorQuery,
 } from './api'
-import { BackupCodes, TwoFactorSetup } from './two-factor-setup'
+import { describeDevice } from './device'
+import { BackupCodes, ConfirmPassword, TwoFactorSetup } from './two-factor-setup'
 
 export function SecurityPage() {
   return (
@@ -40,7 +41,7 @@ function TwoFactorPanel() {
   const { organization } = useCurrentProject()
   const queryClient = useQueryClient()
   const status = useQuery(twoFactorQuery)
-  const [open, setOpen] = useState<'setup' | 'disable' | null>(null)
+  const [open, setOpen] = useState<'setup' | 'disable' | 'codes' | null>(null)
   const refresh = async () => {
     await Promise.all([
       queryClient.invalidateQueries({ queryKey: twoFactorQuery.queryKey }),
@@ -59,7 +60,6 @@ function TwoFactorPanel() {
     mutationFn: createBackupCodes,
     gcTime: 0,
     onSuccess: () => queryClient.invalidateQueries({ queryKey: twoFactorQuery.queryKey }),
-    onError: (error) => toast.error('Could not make new codes', error.message),
   })
   return (
     <Panel
@@ -82,7 +82,12 @@ function TwoFactorPanel() {
         <div className="flex flex-col gap-3">
           <p>{plural(status.data.backup_codes_remaining, 'backup code')} left.</p>
           <div className="flex flex-wrap gap-2">
-            <Button onClick={() => renew.mutate()} loading={renew.isPending}>
+            <Button
+              onClick={() => {
+                renew.reset()
+                setOpen('codes')
+              }}
+            >
               Make new backup codes
             </Button>
             {!organization.enforce_2fa && (
@@ -112,20 +117,37 @@ function TwoFactorPanel() {
       >
         <TwoFactorSetup onDone={() => void refresh()} />
       </Dialog>
-      <Dialog open={renew.isSuccess} onOpenChange={() => renew.reset()} title="New backup codes" sticky>
-        <BackupCodes codes={renew.data?.backup_codes ?? []} onDone={() => renew.reset()} />
+      <Dialog
+        open={open === 'codes'}
+        onOpenChange={(next) => !next && setOpen(null)}
+        title="New backup codes"
+        {...(!renew.data && { description: 'Your old codes stop working.' })}
+        sticky
+      >
+        {renew.data ? (
+          <BackupCodes codes={renew.data.backup_codes} onDone={() => setOpen(null)} />
+        ) : (
+          <ConfirmPassword
+            label="Make new codes"
+            onConfirm={renew.mutate}
+            pending={renew.isPending}
+            error={renew.error}
+          />
+        )}
       </Dialog>
-      <ConfirmDialog
+      <Dialog
         open={open === 'disable'}
         onOpenChange={(next) => !next && setOpen(null)}
         title="Turn off the second factor?"
-        confirmLabel="Turn off"
-        onConfirm={() => disable.mutate()}
-        pending={disable.isPending}
-        error={disable.error}
+        description="Your password alone is then enough to sign in. Your backup codes stop working."
       >
-        Your password alone is then enough to sign in. Your backup codes stop working.
-      </ConfirmDialog>
+        <ConfirmPassword
+          label="Turn off second factor"
+          onConfirm={disable.mutate}
+          pending={disable.isPending}
+          error={disable.error}
+        />
+      </Dialog>
     </Panel>
   )
 }
@@ -155,10 +177,10 @@ function SessionsPanel() {
     {
       id: 'device',
       header: 'Device',
-      sortValue: (session) => session.device,
+      sortValue: (session) => describeDevice(session.user_agent),
       cell: (session) => (
         <span className="inline-flex items-center gap-1.5 font-medium whitespace-nowrap">
-          {session.device || 'Unknown device'}
+          {describeDevice(session.user_agent)}
           {session.is_current && <Badge tone="success">This one</Badge>}
         </span>
       ),
@@ -166,8 +188,8 @@ function SessionsPanel() {
     {
       id: 'activity',
       header: 'Last active',
-      sortValue: (session) => session.last_activity,
-      cell: (session) => <TimeAgo value={session.last_activity} />,
+      sortValue: (session) => session.last_seen_at,
+      cell: (session) => <TimeAgo value={session.last_seen_at} />,
     },
     {
       id: 'created',
@@ -184,7 +206,7 @@ function SessionsPanel() {
         !session.is_current && (
           <Button
             size="sm"
-            aria-label={`Sign out ${session.device}`}
+            aria-label={`Sign out ${describeDevice(session.user_agent)}`}
             loading={end.isPending && end.variables === session.id}
             onClick={() => end.mutate(session.id)}
           >

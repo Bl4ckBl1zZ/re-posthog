@@ -1,16 +1,15 @@
-import { useMutation, useQuery } from '@tanstack/react-query'
-import { useMemo, useState } from 'react'
+import { useMutation } from '@tanstack/react-query'
+import { useMemo } from 'react'
 import { encode } from 'uqr'
 
-import { useMe } from '@/app/session'
 import { Banner } from '@/components/banner'
 import { Button } from '@/components/button'
 import { CodeBlock, CopyField } from '@/components/code-block'
-import { TextField } from '@/components/field'
+import { Field, TextField } from '@/components/field'
 import { Form } from '@/components/form'
-import { ErrorState, Skeleton } from '@/components/states'
+import { PasswordInput } from '@/components/password-input'
 
-import { confirmTwoFactor, createBackupCodes, startTwoFactor } from './api'
+import { confirmTwoFactor, startTwoFactor } from './api'
 
 function QrCode({ text }: { text: string }) {
   const { size, path } = useMemo(() => {
@@ -32,46 +31,55 @@ function QrCode({ text }: { text: string }) {
   )
 }
 
+/** Asks for the password before something that protects the account changes. */
+export function ConfirmPassword({
+  label,
+  onConfirm,
+  pending,
+  error,
+}: {
+  /** The action as a verb. */
+  label: string
+  onConfirm: (body: { current_password: string }) => void
+  pending: boolean
+  error: Error | null
+}) {
+  return (
+    <Form<{ current_password: string }> onSubmit={onConfirm} error={error}>
+      <Field label="Your password" name="current_password">
+        <PasswordInput required autoComplete="current-password" />
+      </Field>
+      <div>
+        <Button type="submit" variant="primary" loading={pending}>
+          {label}
+        </Button>
+      </div>
+    </Form>
+  )
+}
+
 /** Links an authenticator app, checks one code, then shows backup codes. */
 export function TwoFactorSetup({ onDone }: { onDone: () => void }) {
-  const me = useMe()
-  const [codes, setCodes] = useState<string[] | null>(null)
-  // Each call makes a new secret, so it must run once, and not again on focus.
-  const setup = useQuery({
-    queryKey: ['two-factor-setup'],
-    queryFn: startTwoFactor,
-    staleTime: Infinity,
-    gcTime: 0,
-    refetchOnWindowFocus: false,
-    refetchOnReconnect: false,
-  })
+  const start = useMutation({ mutationFn: startTwoFactor, gcTime: 0 })
   const confirm = useMutation({
-    mutationFn: async ({ token }: { token: string }) => {
-      await confirmTwoFactor(token.replaceAll(/\s/g, ''))
-      // The second factor is on by now. If only the codes fail, they can be made later.
-      return createBackupCodes().then(
-        (answer) => answer.backup_codes,
-        () => null,
-      )
-    },
-    onSuccess: (next) => (next ? setCodes(next) : onDone()),
+    mutationFn: ({ token }: { token: string }) => confirmTwoFactor(token.replaceAll(/\s/g, '')),
+    gcTime: 0,
   })
 
-  if (codes) return <BackupCodes codes={codes} onDone={onDone} />
-  if (setup.error) return <ErrorState error={setup.error} onRetry={() => void setup.refetch()} />
-  if (!setup.data) return <Skeleton className="h-72 w-full" />
-  const { secret } = setup.data
-  const issuer = encodeURIComponent('Analytics')
-  const uri = `otpauth://totp/${issuer}:${encodeURIComponent(me.email)}?secret=${secret}&issuer=${issuer}`
+  if (confirm.data) return <BackupCodes codes={confirm.data.backup_codes} onDone={onDone} />
+  if (!start.data) {
+    return <ConfirmPassword label="Continue" onConfirm={start.mutate} pending={start.isPending} error={start.error} />
+  }
+  const { secret, otpauth_url } = start.data
   return (
     <div className="flex flex-col gap-4">
       <p>Scan this with an authenticator app, such as your password manager.</p>
-      <QrCode text={uri} />
+      <QrCode text={otpauth_url} />
       <div>
         <p className="mb-1 text-muted">Or type this key into the app:</p>
         <CopyField value={secret} label="key" />
       </div>
-      <Form<{ token: string }> onSubmit={confirm.mutate} error={confirm.error}>
+      <Form<{ token: string }> key="code" onSubmit={confirm.mutate} error={confirm.error}>
         <TextField
           label="Code from the app"
           name="token"

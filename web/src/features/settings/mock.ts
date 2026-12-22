@@ -1,32 +1,30 @@
 import { LEVELS, type Level } from '@/features/auth/api'
-import { INVITE_TOKEN } from '@/features/auth/mock'
+import { INVITE_TOKEN, RESET_TOKEN } from '@/features/auth/mock'
 import { fail, type MockFeature, page } from '@/testing/mock'
 import { TEST_CODE } from '@/testing/world'
 
-import type { ApiKey, LoginSession, Member, PendingInvite, ProjectSettings } from './api'
+import type { ApiKey, LoginSession, Member, PendingInvite, EnvironmentSettings } from './api'
 
 const HOUR = 3_600_000
 const ago = (hours: number) => new Date(Date.now() - hours * HOUR).toISOString()
 
 export const mock: MockFeature = (world) => {
   let nextId = 100
-  const settings = new Map<number, Partial<ProjectSettings>>()
+  const settings = new Map<number, Partial<EnvironmentSettings>>()
   const others: Member[] = [
     {
       id: 'm2',
       level: LEVELS.admin,
       joined_at: ago(24 * 90),
       is_2fa_enabled: true,
-      last_login: ago(3),
-      user: { uuid: 'u2', first_name: 'Kim', last_name: 'Sample', email: 'kim@example.com' },
+      user: { uuid: 'u2', name: 'Kim Sample', email: 'kim@example.com' },
     },
     {
       id: 'm3',
       level: LEVELS.member,
       joined_at: ago(24 * 12),
       is_2fa_enabled: false,
-      last_login: null,
-      user: { uuid: 'u3', first_name: 'Alex', last_name: 'Placeholder', email: 'alex@example.com' },
+      user: { uuid: 'u3', name: 'Alex Placeholder', email: 'alex@example.com' },
     },
   ]
   let invites: PendingInvite[] = [
@@ -35,8 +33,8 @@ export const mock: MockFeature = (world) => {
       target_email: 'old@example.com',
       level: LEVELS.member,
       created_at: ago(24 * 9),
+      expires_at: ago(24 * 6),
       is_expired: true,
-      emailing_attempt_made: true,
     },
   ]
   let personalKeys: ApiKey[] = [
@@ -51,11 +49,16 @@ export const mock: MockFeature = (world) => {
   ]
   let serverKeys: ApiKey[] = []
   let sessions: LoginSession[] = [
-    { id: 's1', created_at: ago(30), last_activity: ago(0), device: 'Chrome 143 on Windows', is_current: true },
-    { id: 's2', created_at: ago(24 * 6), last_activity: ago(20), device: 'Safari 26 on iOS', is_current: false },
-    { id: 's3', created_at: ago(24 * 20), last_activity: ago(24 * 8), device: 'Firefox 146 on Linux', is_current: false },
+    { id: 's1', created_at: ago(30), last_seen_at: ago(0), user_agent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36', is_current: true },
+    { id: 's2', created_at: ago(24 * 6), last_seen_at: ago(20), user_agent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 26_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.1 Mobile/15E148 Safari/604.1', is_current: false },
+    { id: 's3', created_at: ago(24 * 20), last_seen_at: ago(24 * 8), user_agent: 'Mozilla/5.0 (X11; Linux x86_64; rv:146.0) Gecko/20100101 Firefox/146.0', is_current: false },
   ]
   let backupCodes = 0
+  const newCodes = () => {
+    const codes = Array.from({ length: 10 }, (_, index) => `test-code-${String(index + 1).padStart(2, '0')}`)
+    backupCodes = codes.length
+    return { backup_codes: codes }
+  }
 
   const organization = (id: string | undefined) => {
     const found = world.organizations.find((item) => item.id === id)
@@ -70,18 +73,23 @@ export const mock: MockFeature = (world) => {
     }
     throw fail(404, 'not_found', 'Not found.')
   }
+  const requirePassword = (password: unknown) => {
+    if (password !== world.user.password) {
+      throw fail(400, 'invalid_password', 'This is not your current password.', 'current_password')
+    }
+  }
   const requireAdmin = (level: Level) => {
     if (level < LEVELS.admin) throw fail(403, 'permission_denied', 'You do not have permission to do this.')
   }
-  const toSettings = (teamId: string | undefined): ProjectSettings => {
-    const { team, project } = place(teamId)
+  const toSettings = (teamId: string | undefined): EnvironmentSettings => {
+    const { team } = place(teamId)
     return {
       week_start_day: 0,
       anonymize_ips: false,
       app_urls: ['https://shop.example.com'],
       ...settings.get(team.id),
       id: team.id,
-      name: project.name,
+      name: team.name,
       api_token: team.api_token,
       timezone: team.timezone,
     }
@@ -102,37 +110,44 @@ export const mock: MockFeature = (world) => {
   const stored = ({ value: _value, ...key }: ApiKey): ApiKey => key
 
   return {
-    'GET /api/projects/:team/': ({ params }) => toSettings(params.team),
-    'PATCH /api/projects/:team/': ({ params, body }) => {
-      const { organization: owner, team, project } = place(params.team)
-      requireAdmin(owner.membership_level)
-      const { name, timezone, ...rest } = body as Partial<ProjectSettings>
+    'PATCH /api/projects/:project/': ({ params, body }) => {
+      for (const { projects } of world.organizations) {
+        const project = projects.find(({ id }) => id === Number(params.project))
+        if (project) return Object.assign(project, { name: body.name })
+      }
+      throw fail(404, 'not_found', 'Not found.')
+    },
+    'DELETE /api/projects/:project/': ({ params }) => {
+      const id = Number(params.project)
+      for (const owner of world.organizations) {
+        owner.projects = owner.projects.filter((project) => project.id !== id)
+        owner.teams = owner.teams.filter(({ project_id }) => project_id !== id)
+      }
+      world.teamId = null
+    },
+    'GET /api/environments/:team/': ({ params }) => toSettings(params.team),
+    'PATCH /api/environments/:team/': ({ params, body }) => {
+      const { project, team } = place(params.team)
+      requireAdmin(project.effective_membership_level)
+      const { timezone, ...rest } = body as Partial<EnvironmentSettings>
       if (rest.app_urls?.some((url) => !/^https?:\/\//.test(url))) {
         throw fail(400, 'invalid_input', 'Each address must start with http:// or https://.', 'app_urls')
       }
-      if (name !== undefined) project.name = name
       if (timezone !== undefined) team.timezone = timezone
       settings.set(team.id, { ...settings.get(team.id), ...rest })
       return toSettings(params.team)
     },
-    'DELETE /api/projects/:team/': ({ params }) => {
-      const { organization: owner, project } = place(params.team)
-      requireAdmin(owner.membership_level)
-      owner.projects = owner.projects.filter(({ id }) => id !== project.id)
-      owner.teams = owner.teams.filter(({ project_id }) => project_id !== project.id)
-      world.teamId = null
-    },
-    'PATCH /api/projects/:team/reset_token/': ({ params }) => {
+    'PATCH /api/environments/:team/reset_token/': ({ params }) => {
       place(params.team).team.api_token = `phc_new${nextId++}abcdefghijklmnopqrstuvwxyzABCDEFGHIJ`
       return toSettings(params.team)
     },
-    'GET /api/projects/:team/project_secret_api_keys/': () => page(serverKeys),
-    'POST /api/projects/:team/project_secret_api_keys/': ({ body }) => {
+    'GET /api/environments/:team/project_secret_api_keys/': () => serverKeys,
+    'POST /api/environments/:team/project_secret_api_keys/': ({ body }) => {
       const key = createKey(body, 'phs')
       serverKeys = [...serverKeys, stored(key)]
       return key
     },
-    'DELETE /api/projects/:team/project_secret_api_keys/:id/': ({ params }) => {
+    'DELETE /api/environments/:team/project_secret_api_keys/:id/': ({ params }) => {
       serverKeys = serverKeys.filter(({ id }) => id !== params.id)
     },
     'GET /api/personal_api_keys/': () => personalKeys,
@@ -147,6 +162,9 @@ export const mock: MockFeature = (world) => {
     'PATCH /api/organizations/:id/': ({ params, body }) => {
       const found = organization(params.id)
       requireAdmin(found.membership_level)
+      if (body.enforce_2fa === true && !world.totp) {
+        throw fail(400, 'invalid_input', 'Set up your own second factor first.', 'enforce_2fa')
+      }
       return Object.assign(found, body)
     },
     'DELETE /api/organizations/:id/': ({ params }) => {
@@ -158,16 +176,23 @@ export const mock: MockFeature = (world) => {
     'POST /api/organizations/:id/projects/': ({ params, body }) => {
       const owner = organization(params.id)
       requireAdmin(owner.membership_level)
-      const project = { id: nextId++, name: String(body.name) }
-      owner.projects.push(project)
-      owner.teams.push({
-        id: project.id,
-        project_id: project.id,
+      const id = nextId++
+      const team = {
+        id,
+        project_id: id,
         name: 'Default',
-        api_token: `phc_project${project.id}abcdefghijklmnopqrstuvwxyzABCDEF`,
+        api_token: `phc_project${id}abcdefghijklmnopqrstuvwxyzABCDEF`,
         timezone: 'UTC',
         ingested_event: false,
-      })
+      }
+      const project = {
+        id,
+        name: String(body.name),
+        effective_membership_level: owner.membership_level,
+        environments: [team],
+      }
+      owner.projects.push(project)
+      owner.teams.push(team)
       return project
     },
     'GET /api/organizations/:id/members/': ({ params }) => {
@@ -177,7 +202,6 @@ export const mock: MockFeature = (world) => {
         level: organization(params.id).membership_level,
         joined_at: ago(24 * 300),
         is_2fa_enabled: world.totp,
-        last_login: ago(30),
         user,
       }
       return page([self, ...others])
@@ -188,6 +212,9 @@ export const mock: MockFeature = (world) => {
       member.level = body.level as Level
       return member
     },
+    'POST /api/organizations/:id/members/:user/password_reset/': () => ({
+      link: world.preflight.email_service_available ? null : `https://analytics.example/reset/${RESET_TOKEN}`,
+    }),
     'DELETE /api/organizations/:id/members/:user/': ({ params }) => {
       const index = others.findIndex(({ user }) => user.uuid === params.user)
       if (index >= 0) others.splice(index, 1)
@@ -203,10 +230,15 @@ export const mock: MockFeature = (world) => {
         level: body.level as Level,
         created_at: new Date().toISOString(),
         is_expired: false,
-        emailing_attempt_made: world.preflight.email_service_available,
+        expires_at: ago(-72),
       }
       invites = [...invites, invite]
-      return { ...invite, token: INVITE_TOKEN }
+      const sent = world.preflight.email_service_available && body.send_email !== false
+      return {
+        ...invite,
+        emailing_attempt_made: sent,
+        invite_link: sent ? null : `https://analytics.example/signup/${INVITE_TOKEN}`,
+      }
     },
     'DELETE /api/organizations/:id/invites/:invite/': ({ params }) => {
       invites = invites.filter(({ id }) => id !== params.invite)
@@ -223,18 +255,22 @@ export const mock: MockFeature = (world) => {
       is_enabled: world.totp,
       backup_codes_remaining: world.totp ? backupCodes : 0,
     }),
-    'GET /api/users/@me/two_factor_start_setup/': () => ({ success: true, secret: 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP' }),
+    'POST /api/users/@me/two_factor_start_setup/': ({ body }) => {
+      requirePassword(body.current_password)
+      const secret = 'JBSWY3DPEHPK3PXPJBSWY3DPEHPK3PXP'
+      return { secret, otpauth_url: `otpauth://totp/Analytics:robin%40example.com?secret=${secret}&issuer=Analytics` }
+    },
     'POST /api/users/@me/two_factor_validate/': ({ body }) => {
       if (body.token !== TEST_CODE) throw fail(400, 'token_invalid', 'This code is not valid.', 'token')
       world.totp = true
-      return { success: true }
+      return newCodes()
     },
-    'POST /api/users/@me/two_factor_backup_codes/': () => {
-      const codes = Array.from({ length: 10 }, (_, index) => `test-code-${String(index + 1).padStart(2, '0')}`)
-      backupCodes = codes.length
-      return { backup_codes: codes }
+    'POST /api/users/@me/two_factor_backup_codes/': ({ body }) => {
+      requirePassword(body.current_password)
+      return newCodes()
     },
-    'POST /api/users/@me/two_factor_disable/': () => {
+    'POST /api/users/@me/two_factor_disable/': ({ body }) => {
+      requirePassword(body.current_password)
       world.totp = false
       return { success: true }
     },

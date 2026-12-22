@@ -1,4 +1,4 @@
-import type { Level, Organization, Preflight } from '@/features/auth/api'
+import { type Level, LEVELS, type Organization, type Preflight, type TeamSummary } from '@/features/auth/api'
 
 /**
  * What the fake server knows. Tests change it before or during a test:
@@ -9,11 +9,20 @@ export interface World {
   /** The password was right, and the second factor is still missing. */
   waitingForCode: boolean
   preflight: Preflight
-  user: { id: number; uuid: string; email: string; first_name: string; last_name: string; password: string }
+  user: { id: number; uuid: string; email: string; name: string; password: string }
   totp: boolean
-  organizations: (Organization & { membership_level: Level })[]
+  invitedHasAccount: boolean
+  organizations: Organization[]
   organizationId: string | null
   teamId: number | null
+}
+
+/** Gives the signed-in person another role in the first organisation. */
+export function setLevel(world: World, level: Level) {
+  const [organization] = world.organizations
+  if (!organization) return
+  organization.membership_level = level
+  for (const project of organization.projects) project.effective_membership_level = level
 }
 
 /** The only code that the fake accepts as a second factor. */
@@ -29,6 +38,15 @@ export function createWorld(): World {
     timezone: 'Europe/Berlin',
     ingested_event,
   })
+  const content = (projects: { id: number; name: string; teams: TeamSummary[] }[], level: Level = LEVELS.owner) => ({
+    projects: projects.map(({ id, name, teams }) => ({
+      id,
+      name,
+      effective_membership_level: level,
+      environments: teams,
+    })),
+    teams: projects.flatMap(({ teams }) => teams),
+  })
   return {
     signedIn: true,
     waitingForCode: false,
@@ -37,11 +55,11 @@ export function createWorld(): World {
       id: 1,
       uuid: '0195aaaa-0000-7000-8000-000000000001',
       email: 'robin@example.com',
-      first_name: 'Robin',
-      last_name: 'Example',
+      name: 'Robin Example',
       password: TEST_PASSWORD,
     },
     totp: false,
+    invitedHasAccount: false,
     organizations: [
       {
         id: '0195bbbb-0000-7000-8000-000000000001',
@@ -49,11 +67,10 @@ export function createWorld(): World {
         membership_level: 15,
         enforce_2fa: false,
         created_at: '2026-02-03T09:00:00Z',
-        projects: [
-          { id: 1, name: 'Web shop' },
-          { id: 2, name: 'Mobile app' },
-        ],
-        teams: [team(1, 1, 'Production'), team(3, 1, 'Staging'), team(2, 2, 'Default', false)],
+        ...content([
+          { id: 1, name: 'Web shop', teams: [team(1, 1, 'Production'), team(3, 1, 'Staging')] },
+          { id: 2, name: 'Mobile app', teams: [team(2, 2, 'Default', false)] },
+        ]),
       },
       {
         id: '0195bbbb-0000-7000-8000-000000000002',
@@ -61,8 +78,7 @@ export function createWorld(): World {
         membership_level: 1,
         enforce_2fa: false,
         created_at: '2026-05-10T09:00:00Z',
-        projects: [{ id: 7, name: 'Weather bot' }],
-        teams: [team(7, 7, 'Default')],
+        ...content([{ id: 7, name: 'Weather bot', teams: [team(7, 7, 'Default')] }], LEVELS.member),
       },
     ],
     organizationId: '0195bbbb-0000-7000-8000-000000000001',

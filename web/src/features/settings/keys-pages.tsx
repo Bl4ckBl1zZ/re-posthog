@@ -57,14 +57,14 @@ export function ApiKeysPage() {
 const SERVER_SCOPES = ['feature_flag:read']
 
 export function ServerKeysPage() {
-  const { team, isAdmin } = useCurrentProject()
+  const { team, isProjectAdmin } = useCurrentProject()
   return (
     <>
       <PageHeader
         title="Server keys"
         description="Let your servers load feature flag rules and evaluate flags themselves. A server key belongs to the project, not to a person."
       />
-      {isAdmin ? (
+      {isProjectAdmin ? (
         <KeyList
           key={team.id}
           title="Keys of this project"

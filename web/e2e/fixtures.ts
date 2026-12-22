@@ -80,7 +80,7 @@ export const test = base.extend<Fixtures, WorkerFixtures>({
       const origin = `http://127.0.0.1:${port}`
       const http = createServer((request, response) => {
         const url = new URL(request.url ?? '/', origin)
-        if (/^\/(api|_preflight|logout)(\/|$)/.test(url.pathname)) {
+        if (/^\/(api|_preflight)(\/|$)/.test(url.pathname)) {
           sendMock(mock, request, response, url).catch((error: unknown) => {
             console.error(error)
             response.destroy()

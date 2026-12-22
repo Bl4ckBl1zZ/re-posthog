@@ -1,4 +1,5 @@
 import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
 import { useState } from 'react'
 
 import { useCurrentProject, useMe } from '@/app/session'
@@ -16,9 +17,9 @@ import { deleteOrganization, updateOrganization } from './api'
 
 export function OrganizationPage() {
   const me = useMe()
-  const { organization, isAdmin, isOwner } = useCurrentProject()
+  const { organization, team, isAdmin, isOwner } = useCurrentProject()
   const queryClient = useQueryClient()
-  const [enforce, setEnforce] = useState(organization.enforce_2fa ?? false)
+  const [enforce, setEnforce] = useState(organization.enforce_2fa)
   const save = useMutation({
     mutationFn: ({ name }: { name: string }) => updateOrganization(organization.id, { name, enforce_2fa: enforce }),
     onSuccess: async () => {
@@ -50,10 +51,20 @@ export function OrganizationPage() {
                 hint="Members without one must set it up before they can go on."
                 checked={enforce}
                 onChange={setEnforce}
-                disabled={!isAdmin}
+                disabled={!isAdmin || (!me.is_2fa_enabled && !enforce)}
               />
-              {enforce && !organization.enforce_2fa && !me.is_2fa_enabled && (
-                <Banner tone="warning">You have no second factor yet. You will be asked to set it up after saving.</Banner>
+              {isAdmin && !me.is_2fa_enabled && (
+                <p className="text-muted">
+                  To ask it of others,{' '}
+                  <Link
+                    to="/project/$teamId/settings/security"
+                    params={{ teamId: team.id }}
+                    className="font-medium text-accent underline underline-offset-2"
+                  >
+                    set up your own second factor
+                  </Link>{' '}
+                  first.
+                </p>
               )}
               {isAdmin && (
                 <div>

@@ -75,7 +75,7 @@ export function createMockServer(world: World, features: MockFeature[]): MockSer
       if (!match) continue
       const text = await request.text()
       const params = Object.fromEntries(names.map((name, index) => [name, decodeURIComponent(match[index + 1] ?? '')]))
-      const isPublic = /^\/(api\/(login|signup|reset)|_preflight|logout)\b/.test(url.pathname)
+      const isPublic = /^\/(api\/(login|logout|signup|reset)|_preflight)\b/.test(url.pathname)
       if (!isPublic && !world.signedIn) {
         return fail(401, 'not_authenticated', 'Authentication credentials were not provided.')
       }

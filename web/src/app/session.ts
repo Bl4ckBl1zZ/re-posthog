@@ -19,6 +19,8 @@ export interface CurrentProject {
   team: TeamSummary
   /** May change settings of the organisation and all its projects. */
   isAdmin: boolean
+  /** May change this project and its environments. */
+  isProjectAdmin: boolean
   isOwner: boolean
 }
 
@@ -34,6 +36,13 @@ export function useCurrentProject(): CurrentProject {
   const project = organization?.projects.find(({ id }) => id === team?.project_id)
   // The route has loaded this project before any page below it renders.
   if (!organization || !team || !project) throw new Error('This project is not available.')
-  const level = organization.membership_level ?? 0
-  return { organization, project, team, isAdmin: level >= LEVELS.admin, isOwner: level >= LEVELS.owner }
+  const level = organization.membership_level
+  return {
+    organization,
+    project,
+    team,
+    isAdmin: level >= LEVELS.admin,
+    isProjectAdmin: project.effective_membership_level >= LEVELS.admin,
+    isOwner: level >= LEVELS.owner,
+  }
 }

@@ -32,17 +32,8 @@ export function AccountPage() {
       <div className="flex flex-col gap-5">
         <Panel title="Profile">
           <div className="max-w-lg">
-            <Form<{ first_name: string; last_name: string }> onSubmit={save.mutate} error={save.error}>
-              <div className="grid gap-4 sm:grid-cols-2">
-                <TextField
-                  label="First name"
-                  name="first_name"
-                  required
-                  defaultValue={me.first_name}
-                  autoComplete="given-name"
-                />
-                <TextField label="Last name" name="last_name" defaultValue={me.last_name} autoComplete="family-name" />
-              </div>
+            <Form<{ name: string }> onSubmit={save.mutate} error={save.error}>
+              <TextField label="Name" name="name" required defaultValue={me.name} autoComplete="name" />
               <TextField label="E-mail" type="email" value={me.email} readOnly autoComplete="email" />
               <div>
                 <Button type="submit" variant="primary" loading={save.isPending}>

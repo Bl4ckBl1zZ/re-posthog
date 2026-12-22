@@ -11,14 +11,14 @@ import { Tabs } from '@/components/tabs'
 import { toast } from '@/components/toast'
 import { meQuery } from '@/features/auth/api'
 
-import { projectQuery, resetToken } from './api'
+import { environmentQuery, resetToken } from './api'
 import { snippets } from './snippets'
 
 export function InstallPage() {
-  const { team, isAdmin } = useCurrentProject()
+  const { team, isProjectAdmin } = useCurrentProject()
   const [sdk, setSdk] = useState('html')
   // Looks for the first event while this page is open.
-  const { data: me } = useQuery({ ...meQuery, refetchInterval: team.ingested_event ? false : 5000 })
+  const { data: me } = useQuery({ ...meQuery, refetchInterval: team.ingested_event === false ? 5000 : false })
   const receiving = me?.organization?.teams.find(({ id }) => id === team.id)?.ingested_event ?? team.ingested_event
   const host = window.location.origin
   return (
@@ -28,9 +28,11 @@ export function InstallPage() {
         description="Send events from your app to this server with any PostHog SDK."
         actions={
           <>
-            <span role="status">
-              {receiving ? <Badge tone="success">Receiving events</Badge> : <Badge>Waiting for the first event</Badge>}
-            </span>
+            {receiving !== undefined && (
+              <span role="status">
+                {receiving ? <Badge tone="success">Receiving events</Badge> : <Badge>Waiting for the first event</Badge>}
+              </span>
+            )}
             <LinkButton to="/project/$teamId/activity/live" params={{ teamId: team.id }}>
               See live events
             </LinkButton>
@@ -70,7 +72,7 @@ export function InstallPage() {
               <CopyField value={team.api_token} label="token" />
             </dd>
           </dl>
-          {isAdmin && <ReplaceToken />}
+          {isProjectAdmin && <ReplaceToken />}
         </Panel>
       </div>
     </>
@@ -84,7 +86,7 @@ function ReplaceToken() {
   const replace = useMutation({
     mutationFn: () => resetToken(team.id),
     onSuccess: async (next) => {
-      queryClient.setQueryData(projectQuery(team.id).queryKey, next)
+      queryClient.setQueryData(environmentQuery(team.id).queryKey, next)
       await queryClient.invalidateQueries({ queryKey: meQuery.queryKey })
       setOpen(false)
       toast.success('The project has a new token')

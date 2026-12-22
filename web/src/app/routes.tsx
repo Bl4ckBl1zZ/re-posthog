@@ -20,7 +20,7 @@ export const signedInRoute = createRoute({
   beforeLoad: async ({ context: { queryClient }, location }) => {
     try {
       const me = await queryClient.ensureQueryData(meQuery)
-      const mustSetUp = me.organization?.enforce_2fa && !me.is_2fa_enabled
+      const mustSetUp = !me.organization && me.organizations.length > 0 && !me.is_2fa_enabled
       if (mustSetUp && location.pathname !== '/two-factor') throw redirect({ to: '/two-factor' })
       return { me }
     } catch (error) {
@@ -81,10 +81,10 @@ export const projectStartRoute = createRoute({
   path: '/',
   beforeLoad: ({ context: { queryClient }, params }) => {
     const me = queryClient.getQueryData(meQuery.queryKey)
-    const hasEvents = me && findTeam(me, params.teamId)?.ingested_event
-    throw hasEvents
-      ? redirect({ to: '/project/$teamId/dashboard', params })
-      : redirect({ to: '/project/$teamId/settings/install', params })
+    const isNew = me && findTeam(me, params.teamId)?.ingested_event === false
+    throw isNew
+      ? redirect({ to: '/project/$teamId/settings/install', params })
+      : redirect({ to: '/project/$teamId/dashboard', params })
   },
 })
 

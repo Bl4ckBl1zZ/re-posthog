@@ -1,14 +1,15 @@
 import { fail, type MockFeature } from '@/testing/mock'
 import { TEST_CODE, type World } from '@/testing/world'
 
-import type { Me } from './api'
+import { LEVELS, type Me } from './api'
 
 export const INVITE_TOKEN = 'invite-token'
 export const RESET_TOKEN = 'reset-token'
 export const BACKUP_CODE = 'backup-01'
 
 export function toMe(world: World): Me {
-  const organization = world.organizations.find(({ id }) => id === world.organizationId) ?? null
+  const current = world.organizations.find(({ id }) => id === world.organizationId)
+  const organization = current && (world.totp || !current.enforce_2fa) ? current : null
   const { password: _password, ...user } = world.user
   return {
     ...user,
@@ -35,7 +36,7 @@ const checkPassword = (password: unknown): string => {
 }
 
 const checkInvite = (token: string | undefined) => {
-  if (token !== INVITE_TOKEN) throw fail(400, 'invalid_input', 'This invite has expired.')
+  if (token !== INVITE_TOKEN) throw fail(404, 'not_found', 'Not found.')
 }
 
 const checkReset = (token: unknown) => {
@@ -52,8 +53,7 @@ export const mock: MockFeature = (world) => ({
       }
       world.user.password = checkPassword(body.password)
     }
-    if (typeof body.first_name === 'string') world.user.first_name = body.first_name
-    if (typeof body.last_name === 'string') world.user.last_name = body.last_name
+    if (typeof body.name === 'string') world.user.name = body.name
     if (typeof body.set_current_team === 'number') enterTeam(world, body.set_current_team)
     if (typeof body.set_current_organization === 'string') {
       const organization = world.organizations.find(({ id }) => id === body.set_current_organization)
@@ -83,7 +83,7 @@ export const mock: MockFeature = (world) => ({
     world.waitingForCode = false
     return { success: true }
   },
-  'POST /logout/': () => {
+  'POST /api/logout/': () => {
     world.signedIn = false
   },
   'POST /api/signup/': ({ body }) => {
@@ -92,12 +92,19 @@ export const mock: MockFeature = (world) => ({
     world.signedIn = true
     world.user = {
       ...world.user,
-      first_name: String(body.first_name),
-      last_name: '',
+      name: String(body.name),
       email: String(body.email),
       password: String(body.password),
     }
     const id = '0195bbbb-0000-7000-8000-000000000009'
+    const team = {
+      id: 1,
+      project_id: 1,
+      name: 'Default',
+      api_token: 'phc_project1abcdefghijklmnopqrstuvwxyzABCDEFGHIJ',
+      timezone: 'UTC',
+      ingested_event: false,
+    }
     world.organizations = [
       {
         id,
@@ -105,32 +112,35 @@ export const mock: MockFeature = (world) => ({
         membership_level: 15,
         enforce_2fa: false,
         created_at: new Date().toISOString(),
-        projects: [],
-        teams: [],
+        projects: [
+          { id: 1, name: String(body.project_name), effective_membership_level: LEVELS.owner, environments: [team] },
+        ],
+        teams: [team],
       },
     ]
     world.organizationId = id
-    world.teamId = null
+    world.teamId = team.id
     return { success: true }
   },
   'GET /api/signup/:token/': ({ params }) => {
     checkInvite(params.token)
-    return { target_email: 'sam@example.com', organization_name: 'Northwind' }
+    return {
+      target_email: 'sam@example.com',
+      organization_name: 'Northwind',
+      has_account: world.invitedHasAccount,
+    }
   },
   'POST /api/signup/:token/': ({ params, body }) => {
     checkInvite(params.token)
     if (!world.signedIn) {
       checkPassword(body.password)
-      Object.assign(world.user, { first_name: body.first_name, last_name: '', email: 'sam@example.com' })
+      Object.assign(world.user, { name: body.name, email: 'sam@example.com' })
       world.signedIn = true
     }
     return { success: true }
   },
   'POST /api/reset/': () => ({ success: true }),
-  'GET /api/reset/:user/': ({ query }) => {
-    checkReset(query.get('token'))
-  },
-  'POST /api/reset/:user/': ({ body }) => {
+  'POST /api/reset/complete/': ({ body }) => {
     checkReset(body.token)
     checkPassword(body.password)
     world.user.password = String(body.password)

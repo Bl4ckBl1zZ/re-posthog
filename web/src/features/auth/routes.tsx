@@ -37,10 +37,10 @@ const requestReset = createRoute({
   component: lazyRouteComponent(pages, 'RequestResetPage'),
 })
 
-// The addresses of both links are those of PostHog, so links that were sent before stay valid.
+// The server puts these two addresses into its e-mails.
 const reset = createRoute({
   getParentRoute: () => rootRoute,
-  path: '/reset/$user/$token',
+  path: '/reset/$token',
   component: lazyRouteComponent(pages, 'ResetPage'),
 })
 

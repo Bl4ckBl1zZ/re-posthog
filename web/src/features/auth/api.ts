@@ -2,7 +2,7 @@ import { queryOptions } from '@tanstack/react-query'
 
 import { request } from '@/api/request'
 
-// Shapes assumed from PostHog's API. See "Assumed API" in web/README.md.
+// Shapes of the accounts lane, by hand until they are in the OpenAPI document. See web/README.md.
 
 /** Levels as in PostHog. */
 export const LEVELS = { member: 1, admin: 8, owner: 15 } as const
@@ -15,23 +15,26 @@ export interface TeamSummary {
   name: string
   api_token: string
   timezone: string
-  /** False until the first event arrived. */
-  ingested_event: boolean
+  /** False until the first event arrived. Asked for: the server does not send it yet. */
+  ingested_event?: boolean
 }
 
 export interface ProjectSummary {
   id: number
   name: string
+  /** Admin for project admins as well, who may be plain members of the organisation. */
+  effective_membership_level: Level
+  environments: TeamSummary[]
 }
 
 export interface OrganizationSummary {
   id: string
   name: string
-  membership_level: Level | null
+  membership_level: Level
 }
 
 export interface Organization extends OrganizationSummary {
-  enforce_2fa: boolean | null
+  enforce_2fa: boolean
   created_at: string
   /** Only what this user may see. */
   projects: ProjectSummary[]
@@ -42,11 +45,13 @@ export interface Me {
   id: number
   uuid: string
   email: string
-  first_name: string
-  last_name: string
+  name: string
   has_password: boolean
   is_2fa_enabled: boolean
-  /** The current one. Null for someone who has left every organisation. */
+  /**
+   * The one used last. Null without one, and also if it asks for a second factor that this
+   * person does not have yet.
+   */
   organization: Organization | null
   organizations: OrganizationSummary[]
   /** The environment used last. */
@@ -79,15 +84,23 @@ export const signIn = (body: { email: string; password: string }) => request<unk
 export const verifySecondFactor = (token: string) =>
   request<unknown>('POST', '/api/login/token/', { body: { token } })
 
-export const signOut = () => request<unknown>('POST', '/logout/')
+export const signOut = () => request<unknown>('POST', '/api/logout/')
 
-/** Makes the first account, or an account on a server that is open for sign-up. */
-export const signUp = (body: { first_name: string; email: string; password: string; organization_name: string }) =>
+/** Makes the first account, with an organisation and a project. */
+export const signUp = (body: {
+  name: string
+  email: string
+  password: string
+  organization_name: string
+  project_name: string
+}) =>
   request<unknown>('POST', '/api/signup/', { body })
 
 export interface Invite {
   target_email: string
   organization_name: string
+  /** The invited person has to sign in first. */
+  has_account: boolean
 }
 
 export const inviteQuery = (token: string) =>
@@ -97,21 +110,14 @@ export const inviteQuery = (token: string) =>
   })
 
 /** Without a body for someone who is signed in and joins with that account. */
-export const acceptInvite = (token: string, body: { first_name?: string; password?: string } = {}) =>
+export const acceptInvite = (token: string, body: { name?: string; password?: string } = {}) =>
   request<unknown>('POST', `/api/signup/${encodeURIComponent(token)}/`, { body })
 
 /** Answers the same whether or not the address has an account. */
 export const requestReset = (email: string) => request<unknown>('POST', '/api/reset/', { body: { email } })
 
-export const resetTokenQuery = (user: string, token: string) =>
-  queryOptions({
-    queryKey: ['reset', user, token],
-    queryFn: ({ signal }) =>
-      request<unknown>('GET', `/api/reset/${encodeURIComponent(user)}/`, { query: { token }, signal }).then(() => true),
-  })
-
-export const completeReset = (user: string, body: { token: string; password: string }) =>
-  request<unknown>('POST', `/api/reset/${encodeURIComponent(user)}/`, { body })
+export const completeReset = (body: { token: string; password: string }) =>
+  request<unknown>('POST', '/api/reset/complete/', { body })
 
 /** The server remembers the last place, for the next sign-in and for plain links. */
 export const setCurrentTeam = (id: number) =>
@@ -120,6 +126,4 @@ export const setCurrentTeam = (id: number) =>
 export const setCurrentOrganization = (id: string) =>
   request<Me>('PATCH', '/api/users/@me/', { body: { set_current_organization: id } })
 
-export function displayName(user: { first_name: string; last_name?: string; email: string }): string {
-  return `${user.first_name} ${user.last_name ?? ''}`.trim() || user.email
-}
+export const displayName = (user: { name: string; email: string }) => user.name || user.email
