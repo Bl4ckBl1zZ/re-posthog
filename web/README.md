@@ -10,7 +10,7 @@ React app that is built into the server binary. Never run `vite dev`: build it a
 | `src/features/<name>/` | one folder per feature |
 | `src/api/` | `request.ts` for endpoints without types yet, `client.ts` for generated ones, `event-stream.ts` |
 | `src/lib/` | date ranges, formatting, clipboard |
-| `src/charts/` | charts; owned by another lane |
+| `src/charts/` | charts, exported by `index.ts`; import from `@/charts` only in lazy pages |
 | `src/testing/` | fake server and render helpers, never in the built app |
 | `e2e/` | Playwright against the built app |
 

@@ -5,6 +5,7 @@ import { Copy, Inbox, Pencil, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 import { createRoot } from 'react-dom/client'
 
+import { TimeSeriesChart } from '@/charts'
 import { Badge } from '@/components/badge'
 import { Banner } from '@/components/banner'
 import { Button, IconButton } from '@/components/button'
@@ -37,6 +38,9 @@ const COLUMNS: Column<Row>[] = [
   { id: 'count', header: 'Count', width: '8rem', cell: (row) => row.count, sortValue: (row) => row.count, align: 'right' },
 ]
 const BROWSERS = ['Chrome', 'Edge', 'Firefox', 'Safari'].map((value) => ({ value, label: value }))
+
+const CHART = [12, 19, 8, 15, 22, 17, 25]
+const DAYS = CHART.map((_, day) => `2026-12-0${day + 1}`)
 
 const FILTERS: PropertyFilter[] = [
   { type: 'event', key: '$browser', operator: 'exact', value: ['Chrome', 'Firefox'] },
@@ -164,6 +168,16 @@ function Gallery() {
           <LoadingState />
         </Panel>
       </div>
+      <Panel title="Chart">
+        <TimeSeriesChart
+          title="Orders"
+          results={[{ label: 'order placed', data: CHART, days: DAYS, count: 0, aggregated_value: 0, order: 0 }]}
+          interval="day"
+          display="bar"
+          timezone="Europe/Berlin"
+          weekStart={1}
+        />
+      </Panel>
       <Dialog open={dialog === 'form'} onOpenChange={() => setDialog(null)} title="New report" description="Give it a name.">
         <TextField label="Report name" />
         <DialogActions>
