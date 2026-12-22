@@ -61,3 +61,57 @@ fn hashes() {
             .ok_or(format!("got {actual}, expected {expected}"))
     });
 }
+
+/// PostHog gives a pattern 10,000 steps, whatever the length of the text.
+#[test]
+fn patterns_on_long_texts() {
+    let run = |operator: &str, pattern: &str, text: String| {
+        let filter = serde_json::json!({
+            "key": "url", "type": "person", "operator": operator, "value": pattern});
+        let filter = PropertyFilter::deserialize(&filter).unwrap();
+        let settings = Settings {
+            timezone: chrono_tz::UTC,
+            now: chrono::Utc::now(),
+            explicit_exact: false,
+            null_counts_as_not_set: false,
+        };
+        let start = std::time::Instant::now();
+        let result = filter.matches(&Map::from_iter([("url".into(), text.into())]), &settings);
+        println!("{operator} {pattern}: {result:?} in {:?}", start.elapsed());
+        result.ok()
+    };
+    let url = |length: usize, end: &str| {
+        let start = "https://app.example.org/path?query=";
+        format!(
+            "{start}{}{end}",
+            "ab-".repeat(length)[..length - start.len() - end.len()].to_owned()
+        )
+    };
+    for length in [600, 1_317, 5_000] {
+        for (pattern, end, found) in [
+            ("foo(?!bar)", "", false),
+            ("foo(?!bar)", "foobaz", true),
+            ("(?<!internal)\\.example", "", true),
+            ("(\\w)\\1\\1\\1", "", false),
+            ("(\\w)\\1\\1\\1", "zzzz", true),
+            ("(?<=id=)admin", "&id=admin", true),
+            ("(?<=id=)admin", "&id=user", false),
+        ] {
+            let text = url(length, end);
+            assert_eq!(text.len(), length);
+            assert_eq!(
+                run("regex", pattern, text.clone()),
+                Some(found),
+                "{pattern} {length}"
+            );
+            assert_eq!(
+                run("not_regex", pattern, text),
+                Some(!found),
+                "{pattern} {length}"
+            );
+        }
+    }
+    // Up to 16 KB the number of steps is the same, so what is found early is found.
+    let late = url(16 * 1024, "");
+    assert_eq!(run("regex", "(?<=app\\.)example", late), Some(true));
+}

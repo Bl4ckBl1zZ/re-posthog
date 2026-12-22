@@ -2,7 +2,7 @@
 //! about one person, in one statement.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, Instant};
 
 use app_core::context::Context;
@@ -11,59 +11,117 @@ use app_core::ids::TeamId;
 use app_core::teams::Team;
 use chrono::{DateTime, Utc};
 use moka::future::Cache;
-use moka::ops::compute::Op;
+use moka::policy::EvictionPolicy;
 use serde_json::{Map, Value};
 use sqlx::types::Json;
 use sqlx::{PgPool, Row};
+use tokio::sync::watch;
 
 use crate::evaluate::{Needs, Stored, Subject};
 use crate::local::{self, LocalDefinitions};
 use crate::matching;
 use crate::model::{CohortRow, Definitions, FlagRow};
+use crate::request::COOKIELESS;
 
 /// A change made elsewhere, such as to a cohort, is seen after this time. A
 /// change to a flag is seen at once.
 const FRESH: Duration = Duration::from_secs(2);
-/// SDKs wait for the answer, so a slow database counts as one that is down.
-const TIMEOUT: Duration = Duration::from_secs(3);
+/// For a whole request of an SDK. They give up after about 3 seconds.
+const REQUEST_TIME: Duration = Duration::from_secs(2);
+/// While there are known flags, a request waits this long for newer ones.
+const PATIENCE: Duration = Duration::from_millis(250);
+/// A read of definitions continues for other requests when one gives up.
+const LOAD_TIME: Duration = Duration::from_secs(20);
 /// The share of `cache_bytes` for flags: a quarter, for both caches together.
 const CACHE_SHARE: u64 = 8;
+
+/// When an answer must be there.
+#[derive(Debug, Clone, Copy)]
+pub struct Deadline(tokio::time::Instant);
+
+impl Default for Deadline {
+    fn default() -> Self {
+        Self::after(REQUEST_TIME)
+    }
+}
+
+impl Deadline {
+    pub fn after(time: Duration) -> Self {
+        Self(tokio::time::Instant::now() + time)
+    }
+
+    /// Runs a read, but not for longer than an SDK waits.
+    pub async fn wait<T, E: Into<ApiError>>(
+        self,
+        read: impl Future<Output = Result<T, E>>,
+    ) -> Result<T, ApiError> {
+        match tokio::time::timeout_at(self.0, read).await {
+            Ok(result) => result.map_err(Into::into),
+            Err(_) => Err(ApiError::Unavailable("The database is too slow.".into())),
+        }
+    }
+}
 
 /// A cached value and the state of the tables it was made from.
 struct Entry<T> {
     /// Changes when a row does.
     fingerprint: String,
     checked: Instant,
+    /// How many changes of the team this process had made when it was read.
+    generation: u64,
     size: u32,
     value: Arc<T>,
 }
 
-impl<T> Clone for Entry<T> {
-    fn clone(&self) -> Self {
+impl<T> Entry<T> {
+    fn checked_now(&self, generation: u64) -> Self {
         Self {
             fingerprint: self.fingerprint.clone(),
-            checked: self.checked,
+            checked: Instant::now(),
+            generation,
             size: self.size,
             value: Arc::clone(&self.value),
         }
     }
 }
 
-type Entries<T> = Cache<i64, Arc<Entry<T>>>;
+/// A read that is running. Its sender is gone without a value if it failed.
+struct Flight<T> {
+    generation: u64,
+    started: tokio::time::Instant,
+    result: watch::Receiver<Option<Arc<T>>>,
+}
+
+impl<T> Clone for Flight<T> {
+    fn clone(&self) -> Self {
+        Self {
+            result: self.result.clone(),
+            ..*self
+        }
+    }
+}
+
+struct Cached<T> {
+    entries: OnceLock<Cache<i64, Arc<Entry<T>>>>,
+    flights: Mutex<HashMap<i64, Flight<T>>>,
+}
+
+impl<T> Default for Cached<T> {
+    fn default() -> Self {
+        Self {
+            entries: OnceLock::new(),
+            flights: Mutex::default(),
+        }
+    }
+}
 
 /// The definitions of teams in memory.
 #[derive(Default)]
 pub struct Store {
-    evaluated: OnceLock<Entries<Definitions>>,
-    local: OnceLock<Entries<LocalDefinitions>>,
-}
-
-fn new_cache<T: Send + Sync + 'static>(context: &Context) -> Entries<T> {
-    Cache::builder()
-        .max_capacity(context.config.cache_bytes / CACHE_SHARE)
-        .weigher(|_, entry: &Arc<Entry<T>>| entry.size)
-        .time_to_idle(Duration::from_secs(3600))
-        .build()
+    evaluated: Cached<Definitions>,
+    local: Cached<LocalDefinitions>,
+    /// Changes by this process, by team.
+    generations: Mutex<HashMap<i64, u64>>,
 }
 
 /// The one store of this process, so that a write is seen by the next request.
@@ -72,140 +130,209 @@ pub fn store() -> &'static Store {
     STORE.get_or_init(Store::default)
 }
 
+/// Makes the value from rows, and says about how much memory it takes. Runs where it may
+/// take long, since patterns are compiled.
+type Build<T> = fn(&Team, Rows) -> (T, usize);
+
 impl Store {
     pub async fn definitions(
-        &self,
+        &'static self,
         context: &Context,
         team: &Team,
+        deadline: Deadline,
     ) -> Result<Arc<Definitions>, ApiError> {
-        let cache = self.evaluated.get_or_init(|| new_cache(context));
-        let build = |rows: Rows| {
+        let build = |_: &Team, rows: Rows| {
             let size = rows.size.saturating_mul(4);
-            (
-                Definitions::new(rows.flags, rows.cohorts, rows.group_types),
-                size,
-            )
+            let definitions = Definitions::new(rows.flags, rows.cohorts, rows.group_types);
+            let size = size.saturating_add(definitions.pattern_bytes);
+            (definitions, size)
         };
-        get(cache, context, team, build).await
+        let generation = self.generation(team);
+        let cached = &self.evaluated;
+        cached.get(context, team, deadline, generation, build).await
     }
 
     pub async fn local(
-        &self,
+        &'static self,
         context: &Context,
         team: &Team,
+        deadline: Deadline,
     ) -> Result<Arc<LocalDefinitions>, ApiError> {
-        let cache = self.local.get_or_init(|| new_cache(context));
-        let build = |rows: Rows| {
+        let build = |team: &Team, rows: Rows| {
             let definitions = local::build(team, rows);
             let size = definitions.body.len();
             (definitions, size)
         };
-        get(cache, context, team, build).await
+        let generation = self.generation(team);
+        let cached = &self.local;
+        cached.get(context, team, deadline, generation, build).await
     }
 
-    /// Forgets a team after a change.
-    pub async fn changed(&self, team: TeamId) {
-        if let Some(cache) = self.evaluated.get() {
-            cache.invalidate(&team.0).await;
-        }
-        if let Some(cache) = self.local.get() {
-            cache.invalidate(&team.0).await;
-        }
+    fn generation(&self, team: &Team) -> u64 {
+        let generations = lock(&self.generations);
+        generations.get(&team.id.0).copied().unwrap_or_default()
+    }
+
+    /// The next request reads the flags of the team again. Call it after the commit.
+    pub fn changed(&self, team: TeamId) {
+        *lock(&self.generations).entry(team.0).or_default() += 1;
     }
 }
 
-async fn get<T: Send + Sync + 'static>(
-    cache: &Entries<T>,
-    context: &Context,
-    team: &Team,
-    build: impl FnOnce(Rows) -> (T, usize),
-) -> Result<Arc<T>, ApiError> {
-    let id = team.id.0;
-    let known = cache.get(&id).await;
-    if let Some(entry) = &known
-        && entry.checked.elapsed() < FRESH
-    {
-        return Ok(Arc::clone(&entry.value));
+fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl<T: Send + Sync + 'static> Cached<T> {
+    fn entries(&self, context: &Context) -> &Cache<i64, Arc<Entry<T>>> {
+        self.entries.get_or_init(|| {
+            let capacity = context.config.cache_bytes / CACHE_SHARE;
+            // What is larger than the cache would be read again for every request.
+            let most = u32::try_from(capacity).unwrap_or(u32::MAX);
+            Cache::builder()
+                .max_capacity(capacity)
+                .weigher(move |_, entry: &Arc<Entry<T>>| entry.size.min(most))
+                // The default refuses a large entry while small ones are used more.
+                .eviction_policy(EvictionPolicy::lru())
+                .time_to_idle(Duration::from_secs(3600))
+                .build()
+        })
     }
-    // One request per team asks the database, the others wait for it.
-    let reload = cache.entry(id).and_try_compute_with(async |entry| {
-        let known = entry.map(|entry| entry.into_value());
-        if let Some(known) = &known
-            && known.checked.elapsed() < FRESH
+
+    async fn get(
+        &'static self,
+        context: &Context,
+        team: &Team,
+        deadline: Deadline,
+        generation: u64,
+        build: Build<T>,
+    ) -> Result<Arc<T>, ApiError> {
+        let known = self.entries(context).get(&team.id.0).await;
+        let is_current = |entry: &Arc<Entry<T>>| entry.generation == generation;
+        let current = known.as_ref().filter(|entry| is_current(entry));
+        if let Some(entry) = current
+            && entry.checked.elapsed() < FRESH
         {
-            return Ok(Op::Nop);
+            return Ok(Arc::clone(&entry.value));
         }
-        let entry = match (reload(context, team, known.as_deref(), build).await, known) {
-            (Ok(entry), _) => entry,
-            (Err(error), Some(known)) => {
-                tracing::warn!(team = id, %error, "using the last known flags");
+        let mut flight = self.join(context, team, generation, build);
+        let until = match current {
+            Some(_) => deadline.0.min(flight.started + PATIENCE),
+            None => deadline.0,
+        };
+        let loaded = flight.result.wait_for(Option::is_some);
+        if let Ok(Ok(value)) = tokio::time::timeout_at(until, loaded).await
+            && let Some(value) = &*value
+        {
+            return Ok(Arc::clone(value));
+        }
+        // Old flags are better than none.
+        let known = known.map(|entry| Arc::clone(&entry.value));
+        known.ok_or_else(|| ApiError::Unavailable("The flags cannot be read.".into()))
+    }
+
+    /// The running read of the team, or a new one. Not one from before a change.
+    fn join(
+        &'static self,
+        context: &Context,
+        team: &Team,
+        generation: u64,
+        build: Build<T>,
+    ) -> Flight<T> {
+        let mut flights = lock(&self.flights);
+        if let Some(flight) = flights.get(&team.id.0)
+            && flight.generation >= generation
+        {
+            return flight.clone();
+        }
+        let (sender, result) = watch::channel(None);
+        let flight = Flight {
+            generation,
+            started: tokio::time::Instant::now(),
+            result,
+        };
+        flights.insert(team.id.0, flight.clone());
+        let landing = Landing {
+            flights: &self.flights,
+            team: team.id.0,
+            generation,
+        };
+        let (context, team) = (context.clone(), team.clone());
+        tokio::spawn(async move {
+            // Dropped before the sender, so that nobody joins a read that is over.
+            let result = {
+                let _landing = landing;
+                self.reload(&context, &team, generation, build).await
+            };
+            match result {
+                Ok(value) => drop(sender.send(Some(value))),
+                Err(error) => tracing::warn!(team = %team.id, %error, "flags cannot be read"),
+            }
+        });
+        flight
+    }
+
+    async fn reload(
+        &self,
+        context: &Context,
+        team: &Team,
+        generation: u64,
+        build: Build<T>,
+    ) -> Result<Arc<T>, ApiError> {
+        let id = team.id.0;
+        let entries = self.entries(context);
+        let known = entries.get(&id).await;
+        let fingerprint = known.as_ref().map(|entry| entry.fingerprint.as_str());
+        let read = Deadline::after(LOAD_TIME).wait(read(context, team, fingerprint));
+        let entry = match (read.await, known) {
+            (Ok((_, None)), Some(known)) => known.checked_now(generation),
+            (Ok((fingerprint, rows)), _) => {
+                let team = team.clone();
+                let build = move || build(&team, rows.unwrap_or_default());
+                let built = tokio::task::spawn_blocking(build).await;
+                let (value, size) = built.map_err(ApiError::internal)?;
                 Entry {
+                    fingerprint,
                     checked: Instant::now(),
-                    ..Entry::clone(&known)
+                    generation,
+                    size: u32::try_from(size.saturating_add(1024)).unwrap_or(u32::MAX),
+                    value: Arc::new(value),
                 }
             }
-            (Err(error), None) => return Err(error),
+            (Err(error), known) => {
+                // Not every request asks a database that does not answer.
+                if let Some(known) = known {
+                    let known = known.checked_now(known.generation);
+                    entries.insert(id, Arc::new(known)).await;
+                }
+                return Err(error);
+            }
         };
-        Ok(Op::Put(Arc::new(entry)))
-    });
-    let result = tokio::time::timeout(2 * TIMEOUT, reload).await;
-    let result = result.map_err(|_| ApiError::Unavailable("The database is too slow.".into()))?;
-    let entry = result?.into_entry();
-    let entry = entry.ok_or_else(|| ApiError::Unavailable("The flags are not loaded.".into()))?;
-    Ok(Arc::clone(&entry.value().value))
-}
-
-async fn reload<T>(
-    context: &Context,
-    team: &Team,
-    known: Option<&Entry<T>>,
-    build: impl FnOnce(Rows) -> (T, usize),
-) -> Result<Entry<T>, ApiError> {
-    let fingerprint = fingerprint(context, team).await?;
-    let checked = Instant::now();
-    if let Some(known) = known.filter(|known| known.fingerprint == fingerprint) {
-        return Ok(Entry {
-            checked,
-            ..Entry::clone(known)
-        });
-    }
-    let (value, size) = build(load(context, team).await?);
-    Ok(Entry {
-        fingerprint,
-        checked,
-        size: u32::try_from(size + 1024).unwrap_or(u32::MAX),
-        value: Arc::new(value),
-    })
-}
-
-/// Runs a read, but not for longer than an SDK waits.
-async fn in_time<T>(read: impl Future<Output = Result<T, sqlx::Error>>) -> Result<T, ApiError> {
-    match tokio::time::timeout(TIMEOUT, read).await {
-        Ok(result) => result.map_err(ApiError::from),
-        Err(_) => Err(ApiError::Unavailable("The database is too slow.".into())),
+        let value = Arc::clone(&entry.value);
+        entries.insert(id, Arc::new(entry)).await;
+        Ok(value)
     }
 }
 
-/// `xmin` is the transaction that wrote a row last, so no writer has to keep a
-/// version up to date.
-async fn fingerprint(context: &Context, team: &Team) -> Result<String, ApiError> {
-    let query = sqlx::query_scalar(
-        "SELECT concat_ws('/', \
-         (SELECT sum(hashtextextended(concat(id, ':', xmin), 0)) \
-          FROM feature_flags WHERE team_id = $1), \
-         (SELECT sum(hashtextextended(concat(id, ':', xmin), 0)) \
-          FROM cohorts WHERE project_id = $2), \
-         (SELECT sum(hashtextextended(concat(type_index, ':', xmin), 0)) \
-          FROM group_types WHERE project_id = $2), $3::text)",
-    );
-    let query = query
-        .bind(team.id)
-        .bind(team.project_id)
-        .bind(&team.timezone);
-    in_time(query.fetch_one(&context.postgres)).await
+/// Removes a flight when it is over, also after a panic.
+struct Landing<T: 'static> {
+    flights: &'static Mutex<HashMap<i64, Flight<T>>>,
+    team: i64,
+    generation: u64,
+}
+
+impl<T> Drop for Landing<T> {
+    fn drop(&mut self) {
+        let mut flights = lock(self.flights);
+        let own = |flight: &Flight<T>| flight.generation == self.generation;
+        if flights.get(&self.team).is_some_and(own) {
+            flights.remove(&self.team);
+        }
+    }
 }
 
 /// Everything that definitions are made from.
+#[derive(Default)]
 pub struct Rows {
     pub flags: Vec<FlagRow>,
     pub cohorts: Vec<CohortRow>,
@@ -213,42 +340,65 @@ pub struct Rows {
     size: usize,
 }
 
-pub async fn load(context: &Context, team: &Team) -> Result<Rows, ApiError> {
-    let flags = sqlx::query(
-        "SELECT id, key, name, active, ensure_experience_continuity, version, evaluation_runtime, \
-         bucketing_identifier, evaluation_contexts, has_encrypted_payloads, filters \
-         FROM feature_flags WHERE team_id = $1 AND deleted_at IS NULL ORDER BY key",
-    );
-    let cohorts = sqlx::query(
-        "SELECT id, is_static, filters FROM cohorts WHERE project_id = $1 AND deleted_at IS NULL",
-    );
-    let group_types =
-        sqlx::query("SELECT group_type, type_index FROM group_types WHERE project_id = $1");
-    let postgres = &context.postgres;
-    in_time(async {
-        let (flags, cohorts, group_types) = futures::try_join!(
-            flags.bind(team.id).fetch_all(postgres),
-            cohorts.bind(team.project_id).fetch_all(postgres),
-            group_types.bind(team.project_id).fetch_all(postgres),
-        )?;
-        let mut size = 0;
-        let mut document = |row: &sqlx::postgres::PgRow| {
-            let raw: sqlx::postgres::PgValueRef<'_> = row.try_get_raw("filters")?;
-            size += raw.as_bytes().map_or(0, <[u8]>::len);
-            // A document that cannot be read is one that no flag server could use.
-            Ok::<_, sqlx::Error>(match row.try_get::<Json<Value>, _>("filters") {
-                Ok(Json(filters)) => filters,
-                Err(_) => Value::Null,
-            })
+pub async fn load(context: &Context, team: &Team) -> Result<Rows, sqlx::Error> {
+    let (_, rows) = read(context, team, None).await?;
+    Ok(rows.unwrap_or_default())
+}
+
+/// The state of the tables, and all rows if it is not the known one. One statement, so
+/// that they belong together and cost one round trip. `xmin` is the transaction that
+/// wrote a row last, so no writer has to keep a version up to date.
+const READ: &str = "\
+    WITH state AS MATERIALIZED (SELECT concat_ws('/', \
+      (SELECT sum(hashtextextended(concat(id, ':', xmin), 0)) \
+       FROM feature_flags WHERE team_id = $1), \
+      (SELECT sum(hashtextextended(concat(id, ':', xmin), 0)) \
+       FROM cohorts WHERE project_id = $2), \
+      (SELECT sum(hashtextextended(concat(type_index, ':', xmin), 0)) \
+       FROM group_types WHERE project_id = $2), $3::text) AS fingerprint) \
+    SELECT 0 AS kind, 0::bigint AS id, fingerprint AS key, '' AS name, false AS active, \
+      false AS ensure_experience_continuity, 0 AS version, '' AS evaluation_runtime, \
+      '' AS bucketing_identifier, '{}'::text[] AS evaluation_contexts, \
+      false AS has_encrypted_payloads, NULL::jsonb AS filters FROM state \
+    UNION ALL SELECT 1, id, key, name, active, ensure_experience_continuity, version, \
+      evaluation_runtime, bucketing_identifier, evaluation_contexts, has_encrypted_payloads, \
+      filters FROM feature_flags \
+      WHERE team_id = $1 AND deleted_at IS NULL \
+      AND (SELECT fingerprint FROM state) IS DISTINCT FROM $4 \
+    UNION ALL SELECT 2, id, '', '', is_static, false, 0, '', '', '{}', false, filters \
+      FROM cohorts WHERE project_id = $2 AND deleted_at IS NULL \
+      AND (SELECT fingerprint FROM state) IS DISTINCT FROM $4 \
+    UNION ALL SELECT 3, type_index, group_type, '', false, false, 0, '', '', '{}', false, NULL \
+      FROM group_types WHERE project_id = $2 \
+      AND (SELECT fingerprint FROM state) IS DISTINCT FROM $4 \
+    ORDER BY kind, key";
+
+async fn read(
+    context: &Context,
+    team: &Team,
+    known: Option<&str>,
+) -> Result<(String, Option<Rows>), sqlx::Error> {
+    let found = sqlx::query(READ)
+        .bind(team.id)
+        .bind(team.project_id)
+        .bind(&team.timezone)
+        .bind(known)
+        .fetch_all(&context.postgres)
+        .await?;
+    let mut fingerprint = String::new();
+    let mut rows = Rows::default();
+    for row in found {
+        let kind: i32 = row.try_get("kind")?;
+        let raw: sqlx::postgres::PgValueRef<'_> = row.try_get_raw("filters")?;
+        rows.size += raw.as_bytes().map_or(0, <[u8]>::len);
+        // A document that cannot be read is one that no flag server could use.
+        let filters = || match row.try_get::<Json<Value>, _>("filters") {
+            Ok(Json(filters)) => filters,
+            Err(_) => Value::Null,
         };
-        let mut rows = Rows {
-            flags: Vec::with_capacity(flags.len()),
-            cohorts: Vec::with_capacity(cohorts.len()),
-            group_types: Vec::new(),
-            size: 0,
-        };
-        for row in flags {
-            rows.flags.push(FlagRow {
+        match kind {
+            0 => fingerprint = row.try_get("key")?,
+            1 => rows.flags.push(FlagRow {
                 id: row.try_get("id")?,
                 key: row.try_get("key")?,
                 name: row.try_get("name")?,
@@ -259,25 +409,21 @@ pub async fn load(context: &Context, team: &Team) -> Result<Rows, ApiError> {
                 bucketing_identifier: row.try_get("bucketing_identifier")?,
                 evaluation_contexts: row.try_get("evaluation_contexts")?,
                 has_encrypted_payloads: row.try_get("has_encrypted_payloads")?,
-                filters: document(&row)?,
-            });
-        }
-        for row in cohorts {
-            rows.cohorts.push(CohortRow {
+                filters: filters(),
+            }),
+            2 => rows.cohorts.push(CohortRow {
                 id: row.try_get("id")?,
-                is_static: row.try_get("is_static")?,
-                filters: document(&row)?,
-            });
+                is_static: row.try_get("active")?,
+                filters: filters(),
+            }),
+            _ => {
+                let index: i64 = row.try_get("id")?;
+                rows.group_types.push((row.try_get("key")?, index as i32));
+            }
         }
-        for row in group_types {
-            let index: i16 = row.try_get("type_index")?;
-            rows.group_types
-                .push((row.try_get("group_type")?, index.into()));
-        }
-        rows.size = size;
-        Ok(rows)
-    })
-    .await
+    }
+    let is_known = known == Some(fingerprint.as_str());
+    Ok((fingerprint, (!is_known).then_some(rows)))
 }
 
 /// Reads what the flags need. What fails is marked in the result, so that only
@@ -288,6 +434,7 @@ pub async fn read_stored(
     definitions: &Definitions,
     subject: &Subject,
     needs: &Needs,
+    deadline: Deadline,
 ) -> Stored {
     if !needs.properties && !needs.stored_ids {
         return Stored::default();
@@ -299,7 +446,7 @@ pub async fn read_stored(
         subject,
         needs,
     };
-    match in_time(read.run()).await {
+    match deadline.wait(read.run()).await {
         Ok(stored) => stored,
         Err(error) => {
             tracing::warn!(%team, %error, "a person's data for flags cannot be read");
@@ -321,7 +468,8 @@ struct Read<'a> {
 }
 
 /// `$1` team, `$2` distinct id, `$3` with properties, `$4` static cohorts, `$5`
-/// and `$6` groups, `$7` the id before login or null, `$8` flags with continuity.
+/// and `$6` groups, `$7` the id before login or null, `$8` flags with continuity, `$9`
+/// what stands for visitors without cookies: stored, it is nobody's id.
 const PERSON: &str = "\
     WITH owners AS MATERIALIZED ( \
       SELECT d.person_id, bool_or(d.distinct_id = $2) AS main \
@@ -333,7 +481,7 @@ const PERSON: &str = "\
       WHERE p.team_id = $1 AND owners.main AND $3 \
     ), existing AS MATERIALIZED ( \
       SELECT o.person_id, o.flag_key, o.hash_key FROM flag_hash_key_overrides o \
-      WHERE o.team_id = $1 AND o.flag_key = ANY($8) \
+      WHERE o.team_id = $1 AND o.flag_key = ANY($8) AND o.hash_key <> $9 \
       AND o.person_id IN (SELECT person_id FROM owners) \
     )";
 
@@ -346,7 +494,9 @@ const REMEMBER: &str = ", missing AS MATERIALIZED ( \
       SELECT $1, owners.person_id, key, $7 FROM owners CROSS JOIN unnest($8) AS key \
       WHERE (SELECT missing.any FROM missing) \
       ORDER BY owners.person_id, key \
-      ON CONFLICT DO NOTHING RETURNING person_id, flag_key, hash_key \
+      ON CONFLICT (team_id, person_id, flag_key) DO UPDATE SET hash_key = excluded.hash_key \
+        WHERE flag_hash_key_overrides.hash_key = $9 \
+      RETURNING person_id, flag_key, hash_key \
     )";
 
 const RESULT: &str = "\
@@ -362,15 +512,22 @@ const RESULT: &str = "\
        FROM ids JOIN owners USING (person_id)) AS ids, \
       (SELECT count(*) FROM owners) AS owners";
 
+const MAX_CONFLICTS: usize = 3;
+
 impl Read<'_> {
     async fn run(&self) -> Result<Stored, sqlx::Error> {
-        let remember = self.needs.stored_ids && self.subject.anonymous_id.is_some();
-        match self.once(remember).await {
-            // A parallel request was first, or a merge moved the person. The
-            // second statement sees what they did.
-            Ok((_, false)) => Ok(self.once(false).await?.0),
-            Err(error) if remember && is_conflict(&error) => Ok(self.once(true).await?.0),
-            result => Ok(result?.0),
+        let mut remember = self.needs.stored_ids && self.subject.anonymous_id.is_some();
+        let mut conflicts = 0;
+        loop {
+            match self.once(remember).await {
+                // A parallel request was first, or a merge moved the person. The next
+                // statement sees what they did.
+                Ok((_, false)) if remember => remember = false,
+                Err(error) if remember && is_conflict(&error) && conflicts < MAX_CONFLICTS => {
+                    conflicts += 1;
+                }
+                result => return Ok(result?.0),
+            }
         }
     }
 
@@ -386,7 +543,8 @@ impl Read<'_> {
         };
         let (Subject { distinct_id, .. }, needs) = (self.subject, self.needs);
         let flags = self.definitions.flags.iter();
-        let continuity = flags.filter(|flag| needs.stored_ids && flag.has_continuity());
+        let continuity =
+            flags.filter(|flag| needs.stored_ids && flag.active && flag.has_continuity());
         let continuity: Vec<&str> = continuity.map(|flag| flag.key.as_str()).collect();
         let (indexes, keys): (Vec<i16>, Vec<&str>) = needs
             .groups
@@ -403,14 +561,13 @@ impl Read<'_> {
             .bind(keys)
             .bind(anonymous_id.filter(|_| needs.stored_ids))
             .bind(&continuity)
+            .bind(COOKIELESS)
             .fetch_one(self.postgres)
             .await?;
 
-        let properties: Option<Json<Map<String, Value>>> = row.try_get("properties")?;
+        let properties: Option<Json<Value>> = row.try_get("properties")?;
         let mut stored = Stored {
-            person_properties: properties
-                .map(|Json(properties)| properties)
-                .unwrap_or_default(),
+            person_properties: properties.map(|Json(it)| object(it)).unwrap_or_default(),
             static_cohorts: row.try_get::<Vec<i64>, _>("cohorts")?.into_iter().collect(),
             ..Stored::default()
         };
@@ -420,8 +577,10 @@ impl Read<'_> {
                 .person_properties
                 .insert(key, created_at.to_rfc3339().into());
         }
-        let groups: Option<Json<HashMap<i32, Map<String, Value>>>> = row.try_get("groups")?;
-        stored.group_properties = groups.map(|Json(groups)| groups).unwrap_or_default();
+        let groups: Option<Json<HashMap<i32, Value>>> = row.try_get("groups")?;
+        let groups = groups.map(|Json(groups)| groups).unwrap_or_default();
+        let groups = groups.into_iter().map(|(index, it)| (index, object(it)));
+        stored.group_properties = groups.collect();
         // The person of the distinct id goes before the one of the earlier id.
         let ids: Option<Json<Vec<(bool, String, String)>>> = row.try_get("ids")?;
         let ids = ids.map(|Json(ids)| ids).unwrap_or_default();
@@ -435,6 +594,14 @@ impl Read<'_> {
         let expected = owners as usize * continuity.iter().collect::<HashSet<_>>().len();
         let complete = !row.try_get::<bool, _>("tried")? || found >= expected;
         Ok((stored, complete))
+    }
+}
+
+/// Properties of another type are none, as in PostHog.
+pub fn object(value: Value) -> Map<String, Value> {
+    match value {
+        Value::Object(value) => value,
+        _ => Map::new(),
     }
 }
 

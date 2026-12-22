@@ -21,7 +21,7 @@ const MAX_DECOMPRESSED: usize = 4 * 1024 * 1024;
 const MAX_DISTINCT_ID: usize = 200;
 const MAX_ABSENT_KEYS: usize = 1000;
 /// Stands for a visitor without cookies, so it is never an id before login.
-const COOKIELESS: &str = "$posthog_cookieless";
+pub const COOKIELESS: &str = "$posthog_cookieless";
 /// Nesting beyond this cannot be useful, and is refused before it is read.
 const MAX_DEPTH: usize = 100;
 

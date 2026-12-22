@@ -1,13 +1,16 @@
 //! The management API, against the lane's database.
 #![allow(clippy::unwrap_used)]
 
+use app_core::auth::{Authorizer, ProjectAccess, Scope, TeamAccess};
 use app_core::context::Context;
-use app_core::jobs::JobHandler;
+use app_core::error::ApiError;
+use app_core::ids::{ProjectId, TeamId, UserId};
 use app_core::teams::Team;
 use app_core::testing;
+use async_trait::async_trait;
 use axum::Router;
 use axum::body::Body;
-use axum::http::Request;
+use axum::http::{HeaderMap, Request};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use tokio_util::sync::CancellationToken;
@@ -138,6 +141,43 @@ impl Api {
         .fetch_one(&self.context.postgres)
         .await
         .unwrap()
+    }
+}
+
+impl Api {
+    /// Runs the job until no change of this team is due. A job of another test that shares
+    /// the database can look at one of ours and hold it for a moment.
+    async fn apply_due(&self) {
+        let start = std::time::Instant::now();
+        loop {
+            let stop = CancellationToken::new();
+            let jobs = app_flags::jobs();
+            let result = jobs[0].run(&self.context, Value::Null, stop).await;
+            result.unwrap();
+            let left: i64 = sqlx::query_scalar(
+                "SELECT count(*) FROM scheduled_flag_changes s JOIN feature_flags f \
+                 ON f.id = s.flag_id WHERE f.team_id = $1 AND s.executed_at IS NULL \
+                 AND s.run_at <= now()",
+            )
+            .bind(self.team.id)
+            .fetch_one(&self.context.postgres)
+            .await
+            .unwrap();
+            if left == 0 {
+                return;
+            }
+            assert!(
+                start.elapsed().as_secs() < 20,
+                "{left} changes are still due"
+            );
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    }
+
+    async fn schedule(&self, method: &str, rest: &str, body: Value) -> (u16, Value) {
+        let path = format!("/api/projects/{}/scheduled_changes{rest}", self.team.id);
+        self.send(Some(&self.auth()), method, &path, &body.to_string())
+            .await
     }
 }
 
@@ -1015,21 +1055,14 @@ async fn scheduled_changes() {
         assert_eq!(call("POST", "", invalid.clone()).await.0, 400, "{invalid}");
     }
 
-    // Every job runs the due changes of all teams. Two together apply them once.
-    let jobs = app_flags::jobs();
-    let run = async |job: &dyn JobHandler| {
-        job.run(&api.context, Value::Null, CancellationToken::new())
-            .await
-            .unwrap();
-    };
-    tokio::join!(run(&*jobs[0]), run(&*jobs[0]));
-    // Changes of teams that other tests made are not known to this context.
+    // Two jobs together apply each change once.
+    tokio::join!(api.apply_due(), api.apply_due());
     let flag = api.get(&format!("/{id}")).await;
     assert_eq!(flag["active"], false);
     assert_eq!(flag["filters"]["groups"].as_array().unwrap().len(), 2);
     assert_eq!(flag["filters"]["multivariate"]["variants"][0]["key"], "v");
     assert_eq!(flag["version"], 4);
-    run(&*jobs[0]).await;
+    api.apply_due().await;
     assert_eq!(api.get(&format!("/{id}")).await["version"], 4);
 
     let (_, page) = call("GET", &format!("?record_id={id}"), Value::Null).await;
@@ -1056,7 +1089,7 @@ async fn scheduled_changes() {
     )
     .await;
     assert_eq!((status, &changed["scheduled_at"]), (200, &json!(past)));
-    run(&*jobs[0]).await;
+    api.apply_due().await;
     let (_, failed) = call("GET", &waiting, Value::Null).await;
     let reason = "groups[2].variant: Variant override 'gone' does not match any variant key.";
     assert_eq!(failed["failure_reason"], reason);
@@ -1106,9 +1139,12 @@ async fn unreadable_filters() {
     }
     assert_eq!(api.get("").await["count"], forms.len() + 1);
 
-    let flags = api.evaluate(&api.team, "person").await;
-    let keys: Vec<_> = flags.as_object().unwrap().keys().collect();
+    let body = json!({"token": api.team.api_token, "distinct_id": "person"}).to_string();
+    let (_, answer) = api.send(None, "POST", "/flags/?v=2", &body).await;
+    let keys: Vec<_> = answer["flags"].as_object().unwrap().keys().collect();
     assert_eq!(keys, ["good"]);
+    // So that SDKs keep the last value of the others.
+    assert_eq!(answer["errorsWhileComputingFlags"], true);
 }
 
 /// Our server sees nobody in such a cohort, as PostHog's. SDKs that evaluate flags
@@ -1133,4 +1169,284 @@ async fn cohorts_from_legacy_groups() {
     let local: Value = serde_json::from_slice(&local.body).unwrap();
     assert_eq!(local["cohorts"], json!({id.to_string(): properties}));
     assert_eq!(local["flags"][0]["key"], "a");
+}
+
+const PAST: &str = "2020-01-01T00:00:00Z";
+const FUTURE: &str = "2100-01-01T00:00:00Z";
+
+fn plan(flag: &Value, time: &str, operation: &str, value: Value) -> Value {
+    json!({"record_id": flag["id"].to_string(), "model_name": "FeatureFlag",
+           "scheduled_at": time, "payload": {"operation": operation, "value": value}})
+}
+
+/// A change that cannot be applied now does not hold up those of other flags and teams.
+#[tokio::test]
+async fn a_failing_scheduled_change_does_not_stop_others() {
+    let api = Api::start().await;
+    // Nobody finds this team, so its change fails until somebody does. It is due first.
+    let unknown = testing::new_team(&api.context).await;
+    let waiting: i64 = sqlx::query_scalar(
+        "WITH f AS (INSERT INTO feature_flags (team_id, key) VALUES ($1, 'x') RETURNING id) \
+         INSERT INTO scheduled_flag_changes (flag_id, change, run_at) \
+         SELECT id, '{\"operation\": \"update_status\", \"value\": false}', '1999-01-01' FROM f \
+         RETURNING id",
+    )
+    .bind(unknown.id)
+    .fetch_one(&api.context.postgres)
+    .await
+    .unwrap();
+    let flag = api
+        .create(json!({"key": "a", "filters": everybody()}))
+        .await;
+    let change = plan(&flag, PAST, "update_status", json!(false));
+    assert_eq!(api.schedule("POST", "", change).await.0, 201);
+    api.apply_due().await;
+    let flag = api.get(&format!("/{}", flag["id"])).await;
+    assert_eq!(flag["active"], false);
+    let state = "SELECT executed_at IS NULL AND last_error IS NULL \
+                 FROM scheduled_flag_changes WHERE id = $1";
+    let still_due: bool = sqlx::query_scalar(state)
+        .bind(waiting)
+        .fetch_one(&api.context.postgres)
+        .await
+        .unwrap();
+    assert!(still_due, "it is tried again");
+}
+
+#[tokio::test]
+async fn a_scheduled_change_of_a_deleted_flag() {
+    let api = Api::start().await;
+    let flag = api
+        .create(json!({"key": "a", "filters": everybody()}))
+        .await;
+    let change = plan(&flag, PAST, "update_status", json!(false));
+    let (_, change) = api.schedule("POST", "", change).await;
+    api.patch(&flag["id"], json!({"deleted": true})).await;
+    api.apply_due().await;
+    let (_, change) = api
+        .schedule("GET", &format!("/{}", change["id"]), Value::Null)
+        .await;
+    assert_eq!(change["failure_reason"], "Feature flag not found.");
+    let flag = api.get(&format!("/{}", flag["id"])).await;
+    assert_eq!(
+        (&flag["active"], &flag["version"]),
+        (&json!(true), &json!(2))
+    );
+}
+
+#[tokio::test]
+async fn scheduled_payloads_are_secret() {
+    let api = Api::start().await;
+    let hidden = "\"********* (encrypted)\"";
+    let flag = api
+        .create(json!({
+            "key": "config", "is_remote_configuration": true, "has_encrypted_payloads": true,
+            "filters": {"payloads": {"true": "1"}},
+        }))
+        .await;
+    let value = |first: &str, second: &str| {
+        json!({"variants": [{"key": "a", "rollout_percentage": 50},
+                            {"key": "b", "rollout_percentage": 50}],
+               "payloads": {"a": first, "b": second}})
+    };
+    let plan = |flag: &Value, value: Value| plan(flag, FUTURE, "update_variants", value);
+    let secret = value("\"swordfish\"", "\"mackerel\"");
+    let (status, change) = api.schedule("POST", "", plan(&flag, secret.clone())).await;
+    assert_eq!(status, 201, "{change}");
+    let shown = value(hidden, hidden);
+    assert_eq!(change["payload"]["value"], shown);
+    let one = format!("/{}", change["id"]);
+    assert_eq!(
+        api.schedule("GET", &one, Value::Null).await.1["payload"]["value"],
+        shown
+    );
+    let list = api.schedule("GET", "", Value::Null).await.1;
+    assert_eq!(list["results"][0]["payload"]["value"], shown);
+    let stored = async || -> String {
+        sqlx::query_scalar("SELECT change::text FROM scheduled_flag_changes WHERE id = $1")
+            .bind(change["id"].as_i64())
+            .fetch_one(&api.context.postgres)
+            .await
+            .unwrap()
+    };
+    let text = stored().await;
+    assert!(
+        !text.contains("swordfish") && !text.contains("mackerel"),
+        "{text}"
+    );
+
+    // What is sent back as it was shown stays.
+    let edit = json!({"payload": {"operation": "update_variants",
+                                  "value": value(hidden, "\"trout\"")}, "scheduled_at": PAST});
+    let (status, changed) = api.schedule("PATCH", &one, edit).await;
+    assert_eq!((status, &changed["payload"]["value"]), (200, &shown));
+    assert!(!stored().await.contains("trout"));
+    api.apply_due().await;
+    let read = async || -> Value {
+        sqlx::query_scalar("SELECT filters -> 'payloads' FROM feature_flags WHERE id = $1")
+            .bind(flag["id"].as_i64())
+            .fetch_one(&api.context.postgres)
+            .await
+            .unwrap()
+    };
+    let payloads = read().await;
+    let open = |key: &str| {
+        let sealed = payloads[key].as_str().unwrap();
+        api.context
+            .secrets
+            .open_text("flag_payload", sealed)
+            .unwrap()
+    };
+    assert_eq!(
+        (open("a"), open("b")),
+        ("\"swordfish\"".into(), "\"trout\"".into())
+    );
+
+    // Secrets do not get into a flag whose payloads everybody sees by then.
+    let (_, late) = api.schedule("POST", "", plan(&flag, secret)).await;
+    let late = format!("/{}", late["id"]);
+    let open = json!({"has_encrypted_payloads": false,
+                      "filters": {"payloads": {"a": "1", "b": "2"}}});
+    api.patch(&flag["id"], open).await;
+    assert_eq!(
+        api.schedule("GET", &late, Value::Null).await.1["payload"]["value"],
+        shown
+    );
+    api.schedule("PATCH", &late, json!({"scheduled_at": PAST}))
+        .await;
+    api.apply_due().await;
+    let (_, late) = api.schedule("GET", &late, Value::Null).await;
+    assert!(
+        late["failure_reason"].as_str().unwrap().contains("secret"),
+        "{late}"
+    );
+    assert_eq!(read().await, json!({"a": "1", "b": "2"}));
+
+    // Payloads that are not secret are shown, until the flag's are.
+    let plain = api
+        .create(json!({"key": "plain", "is_remote_configuration": true}))
+        .await;
+    let visible = value("1", "2");
+    let (_, change) = api
+        .schedule("POST", "", plan(&plain, visible.clone()))
+        .await;
+    assert_eq!(change["payload"]["value"], visible);
+    api.patch(&plain["id"], json!({"has_encrypted_payloads": true}))
+        .await;
+    let one = format!("/{}", change["id"]);
+    assert_eq!(
+        api.schedule("GET", &one, Value::Null).await.1["payload"]["value"],
+        shown
+    );
+}
+
+#[tokio::test]
+async fn reserved_variant_names() {
+    let api = Api::start().await;
+    let named = |key: &str| {
+        json!({"groups": [{}], "multivariate": {"variants": [
+            {"key": key, "rollout_percentage": 100}]}})
+    };
+    let expected = "The variant key \"false\" is reserved. Choose another key.";
+    let new = json!({"key": "a", "filters": named("false")});
+    assert_eq!(api.refused("POST", "", new).await, expected);
+    let flag = api.create(json!({"key": "a", "filters": named("x")})).await;
+    let path = format!("/{}", flag["id"]);
+    let change = json!({"filters": named("false")});
+    assert_eq!(api.refused("PATCH", &path, change.clone()).await, expected);
+    let later = named("false")["multivariate"].clone();
+    let later = plan(&flag, FUTURE, "update_variants", later);
+    let (status, body) = api.schedule("POST", "", later).await;
+    assert_eq!((status, &body["detail"]), (400, &json!(expected)));
+
+    // An imported flag that has the name can be saved with it, but not `$false`.
+    for (stored, status) in [("false", 200), ("", 200), ("$false", 400)] {
+        sqlx::query("UPDATE feature_flags SET filters = $2 WHERE id = $1")
+            .bind(flag["id"].as_i64())
+            .bind(named(stored))
+            .execute(&api.context.postgres)
+            .await
+            .unwrap();
+        let change = json!({"filters": named(stored)});
+        assert_eq!(
+            api.call("PATCH", &path, change).await.0,
+            status,
+            "{stored:?}"
+        );
+        let conditions = json!({"filters": {"groups": [{"rollout_percentage": 1}]}});
+        api.patch(&flag["id"], conditions).await;
+    }
+}
+
+/// Lets the caller only read one of the teams.
+struct ReadOnly {
+    inner: std::sync::Arc<dyn Authorizer>,
+    team: TeamId,
+}
+
+#[async_trait]
+impl Authorizer for ReadOnly {
+    async fn team(
+        &self,
+        headers: &HeaderMap,
+        team: TeamId,
+        scope: Scope,
+    ) -> Result<TeamAccess, ApiError> {
+        match team == self.team && scope.write {
+            true => Err(ApiError::Forbidden),
+            false => self.inner.team(headers, team, scope).await,
+        }
+    }
+
+    async fn project(
+        &self,
+        headers: &HeaderMap,
+        project: ProjectId,
+        scope: Scope,
+    ) -> Result<ProjectAccess, ApiError> {
+        self.inner.project(headers, project, scope).await
+    }
+
+    async fn instance_admin(&self, headers: &HeaderMap, write: bool) -> Result<UserId, ApiError> {
+        self.inner.instance_admin(headers, write).await
+    }
+
+    async fn sdk(
+        &self,
+        headers: &HeaderMap,
+        token: Option<&str>,
+        scope: Scope,
+    ) -> Result<TeamAccess, ApiError> {
+        self.inner.sdk(headers, token, scope).await
+    }
+}
+
+#[tokio::test]
+async fn copying_needs_the_right_to_write_in_the_target() {
+    let api = Api::start().await;
+    let flag = api
+        .create(json!({"key": "a", "filters": everybody()}))
+        .await;
+    let auth = ReadOnly {
+        inner: std::sync::Arc::clone(&api.context.auth),
+        team: api.second.id,
+    };
+    let context = Context {
+        auth: std::sync::Arc::new(auth),
+        ..api.context.clone()
+    };
+    let router = app_flags::routes().split_for_parts().0;
+    let api = Api {
+        router: router.with_state(context),
+        ..api
+    };
+    let there = format!("/api/projects/{}/feature_flags", api.second.id);
+    let (status, _) = api.send(Some(&api.auth()), "GET", &there, "").await;
+    assert_eq!(status, 200);
+    let target = json!({"target_project_ids": [api.second.id]});
+    let (_, result) = api
+        .call("POST", &format!("/{}/copy", flag["id"]), target)
+        .await;
+    assert_eq!(result["success"], json!([]));
+    assert_eq!(result["failed"][0]["error_message"], "Project not found.");
 }

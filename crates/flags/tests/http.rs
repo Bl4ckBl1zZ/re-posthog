@@ -79,6 +79,7 @@ impl Authorizer for FixtureAuth {
 /// The project of `project.json`. Its ids are unique in the database, and
 /// [`Server::with_fixture_ids`] turns them back.
 struct Server {
+    context: Context,
     router: Router,
     team: i64,
 }
@@ -105,8 +106,12 @@ impl Server {
             auth: Arc::new(auth),
             ..testing::context_with(vec![team, other])
         };
-        let router = app_flags::routes().split_for_parts().0.with_state(context);
-        Self { router, team: id }
+        let router = app_flags::routes().split_for_parts().0;
+        Self {
+            router: router.with_state(context.clone()),
+            context,
+            team: id,
+        }
     }
 
     async fn send(&self, request: &Value) -> (u16, HeaderMap, Vec<u8>) {
@@ -474,4 +479,84 @@ async fn requests_at_the_start() {
             }
         }
     }
+}
+
+/// Without a key nobody learns which projects exist, and with one only its own.
+#[tokio::test]
+async fn remote_config_checks_the_key_first() {
+    let server = Server::start().await;
+    let ask = async |project: String, key: Option<&str>| {
+        let path = format!("/api/projects/{project}/feature_flags/beta/remote_config");
+        let headers = match key {
+            Some(key) => json!({"authorization": format!("Bearer {key}")}),
+            None => json!({}),
+        };
+        let request = json!({"method": "GET", "path": path, "headers": headers});
+        let (status, _, body) = server.send(&request).await;
+        (status, server.body(&body))
+    };
+    let own = server.team.to_string();
+    for key in [None, Some("phs_wrong"), Some("phx_wrong")] {
+        let known = ask(own.clone(), key).await;
+        assert_eq!(known.0, 401, "{key:?}");
+        assert_eq!(ask("999999999".into(), key).await, known, "{key:?}");
+    }
+    let secret = Some("phs_fixture_secret_key");
+    assert_eq!(ask(own, secret).await.0, 200);
+    assert_eq!(ask("999999999".into(), secret).await.0, 404);
+}
+
+/// A secret key can be in many hands, so it does not open encrypted payloads.
+#[tokio::test]
+async fn a_secret_key_sees_no_encrypted_payload() {
+    let server = Server::start().await;
+    let sealed = server
+        .context
+        .secrets
+        .seal_text("flag_payload", "\"hidden\"");
+    sqlx::query(
+        "INSERT INTO feature_flags (team_id, key, filters, is_remote_configuration, \
+         has_encrypted_payloads) VALUES ($1, 'sealed', $2, true, true)",
+    )
+    .bind(server.team)
+    .bind(json!({"groups": [{}], "payloads": {"true": sealed}}))
+    .execute(&server.context.postgres)
+    .await
+    .unwrap();
+    let ask = async |key: &str| {
+        let request = json!({
+            "method": "GET", "path": "/api/projects/@current/feature_flags/sealed/remote_config",
+            "query": [["token", "phc_fixture_project_token"]],
+            "headers": {"authorization": format!("Bearer {key}")},
+        });
+        let (status, _, body) = server.send(&request).await;
+        assert_eq!(status, 200);
+        server.body(&body)
+    };
+    let hidden = "\"********* (encrypted)\"";
+    assert_eq!(ask("phs_fixture_secret_key").await, hidden);
+    assert_eq!(ask("phx_fixture_personal_key").await, "\"hidden\"");
+}
+
+/// A small body must not fill the memory.
+#[tokio::test]
+async fn decompression_is_limited() {
+    use std::io::Write;
+    let server = Server::start().await;
+    let mut packed = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+    packed.write_all(&vec![b' '; 50 << 20]).unwrap();
+    let packed = packed.finish().unwrap();
+    let body = base64::engine::general_purpose::STANDARD.encode(packed);
+    let request = json!({
+        "method": "POST", "path": "/flags/", "query": [["v", "2"]],
+        "headers": {"content-type": "application/json"}, "body": body, "body_encoding": "base64",
+    });
+    let (status, _, body) = server.send(&request).await;
+    assert_eq!(status, 413);
+    let text = String::from_utf8(body).unwrap();
+    // It stops one byte above the limit.
+    assert!(
+        text.contains("exceeded 4194304 bytes (got 4194305)"),
+        "{text}"
+    );
 }

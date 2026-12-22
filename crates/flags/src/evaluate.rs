@@ -187,6 +187,10 @@ impl Outcome {
                 "dependency_cycle_cohort",
                 "Cohort dependency cycle detected",
             ),
+            // PostHog's text for a flag that it cannot use.
+            Failure::TooLarge | Failure::Cohort(CohortFailure::TooLarge) => {
+                ("flag_data_parsing_error", "Failed to parse flag data")
+            }
             Failure::Cohort(CohortFailure::Malformed) => (
                 "cohort_filters_parsing_error",
                 "Failed to parse cohort filters",
@@ -212,6 +216,7 @@ enum Failure {
     Database,
     StoredIds,
     Dependency,
+    TooLarge,
     Cohort(CohortFailure),
 }
 
@@ -353,7 +358,9 @@ type Provisional = Option<Option<String>>;
 impl<'a> Evaluator<'a> {
     fn run(mut self, selection: &Selection) -> Evaluation {
         let mut evaluation = Evaluation {
-            errors: self.stored.properties_failed || self.stored.ids_failed,
+            errors: self.definitions.unreadable
+                || self.stored.properties_failed
+                || self.stored.ids_failed,
             ..Evaluation::default()
         };
         self.groups = self.group_properties();
@@ -373,6 +380,8 @@ impl<'a> Evaluator<'a> {
                 Err(Failure::Database)
             } else if self.stored.ids_failed && flag.continuity {
                 Err(Failure::StoredIds)
+            } else if flag.too_large {
+                Err(Failure::TooLarge)
             } else if flag.missing_dependency {
                 Ok(Outcome::missing_dependency())
             } else {

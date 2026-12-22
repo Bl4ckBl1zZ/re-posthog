@@ -234,8 +234,26 @@ An array such as `[true, "pro"]` is compared as text again. `property_matching_v
 ### Missing properties and unknown operators
 
 A **missing** property does not match, except for the `not_` operators, `is_not` and `is_not_set`, which do. `semver_neq` does
-not. An operator the server does not know makes the flag unreadable, and it is left out of the response; it is not treated as
-`exact`.
+not. An operator the server does not know makes the flag unreadable; it is not treated as `exact`.
+
+### Flags that cannot be read
+
+| Stored `filters` of an enabled flag | Response | Flags that depend on it |
+|---|---|---|
+| Version 1 (or none) with a wrong type, a missing field or an unknown operator, also `groups: null` | Left out, and **`errorsWhileComputingFlags` is true**, so SDKs keep their last value | false, `missing_dependency` |
+| No object, another version, or conditions that are no lists of objects (`groups: "x"`, `groups: [null]`, `properties: {…}`) | Left out, without an error | Left out too, without an error |
+
+Source: `flags/feature_flag_list.rs:159`, `handler/flags.rs:475`, `python_reads_conditions` in `flags/config_format.rs`, and
+`_omit_unsupported_flags` in `flags_cache.py`.
+
+### Differences of this server
+
+- A pattern gets 10,000 backtracking steps, as in PostHog, on texts up to 16 KB, and fewer on longer ones.
+- The compiled patterns of one flag may take about 64 MB, those of a team 128 MB. A flag above that has `"failed": true` with
+  `flag_data_parsing_error`. The API accepts 32 MB for all new ones of a flag. A single pattern above 10 MB, such as
+  `\w{250}`, matches nothing, also in PostHog.
+- The API refuses a list as the value of `regex`, `not_regex`, `icontains` and the like. Stored flags that have one are
+  evaluated as in PostHog: the list is one text.
 
 `negation: true` counts **only inside a cohort definition**. On a filter of the flag itself, person or cohort, it is ignored.
 

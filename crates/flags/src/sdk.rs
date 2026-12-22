@@ -30,7 +30,7 @@ use crate::matching::Settings;
 use crate::model::Definitions;
 use crate::request::{self, FlagsRequest};
 use crate::response::{FlagsResponse, Shape};
-use crate::store::{self, store, weak_etag};
+use crate::store::{self, Deadline, store, weak_etag};
 use crate::{PAYLOAD_PURPOSE, config};
 
 type Parameters = Query<HashMap<String, String>>;
@@ -120,8 +120,12 @@ fn empty_json() -> Response {
 }
 
 /// The team of a public token. The database being down is not a wrong token.
-async fn team_of(context: &Context, token: &str) -> Result<Arc<Team>, SdkError> {
-    let team = context.teams.by_token(token).await;
+async fn team_of(
+    context: &Context,
+    token: &str,
+    deadline: Deadline,
+) -> Result<Arc<Team>, SdkError> {
+    let team = deadline.wait(context.teams.by_token(token)).await;
     team.map_err(SdkError::unavailable)?
         .ok_or(SdkError::UnknownToken)
 }
@@ -159,6 +163,7 @@ async fn evaluate_flags(
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, SdkError> {
+    let deadline = Deadline::default();
     let parameter = |name: &str| query.get(name).map(String::as_str);
     let decide = uri.path().starts_with("/decide");
     let (shape, with_config) = Shape::choose(decide, parameter("v"), parameter("config"));
@@ -196,11 +201,11 @@ async fn evaluate_flags(
     }
 
     let request = FlagsRequest::decode(&headers, parameter("compression"), &body)?;
-    let team = team_of(&context, request.token()?).await?;
+    let team = team_of(&context, request.token()?, deadline).await?;
     let config = |has_flags| with_config.then(|| config::build(&team, has_flags, &headers));
     if request.flags_disabled() {
         let has_flags = match with_config {
-            true => has_flags(&context, &team).await,
+            true => has_flags(&context, &team, deadline).await,
             false => true,
         };
         return Ok(answer(config(has_flags).as_ref(), None));
@@ -217,14 +222,15 @@ async fn evaluate_flags(
             }
         }
     }
-    let definitions = store().definitions(&context, &team).await;
+    let definitions = store().definitions(&context, &team, deadline).await;
     let definitions = definitions.map_err(SdkError::unavailable)?;
     let only_surveys = parameter("only_evaluate_survey_feature_flags");
     let only_surveys = only_surveys.is_some_and(|only| only == "true" || only == "1");
     let selection = request.select(&definitions, &headers, only_surveys);
     let needs = evaluate::needs(&definitions, &selection, &subject);
+    let postgres = &context.postgres;
     let stored =
-        store::read_stored(&context.postgres, team.id, &definitions, &subject, &needs).await;
+        store::read_stored(postgres, team.id, &definitions, &subject, &needs, deadline).await;
     let settings = settings(&team);
     let evaluation = evaluate::evaluate(
         &definitions,
@@ -249,8 +255,8 @@ pub fn settings(team: &Team) -> Settings {
 }
 
 /// `false` makes posthog-js skip flags, so in doubt a team has some.
-async fn has_flags(context: &Context, team: &Team) -> bool {
-    match store().definitions(context, team).await {
+async fn has_flags(context: &Context, team: &Team, deadline: Deadline) -> bool {
+    match store().definitions(context, team, deadline).await {
         Ok(definitions) => definitions.flags.iter().any(|flag| flag.active),
         Err(_) => true,
     }
@@ -326,8 +332,9 @@ async fn definitions(
     if !headers.contains_key(header::AUTHORIZATION) {
         return Err(SdkError::NoCredentials);
     }
+    let deadline = Deadline::default();
     let named = match token_of(&query) {
-        Some(token) => Some(team_of(&context, token).await?),
+        Some(token) => Some(team_of(&context, token, deadline).await?),
         None if is_secret_key(&headers) => None,
         None => {
             let message = "The 'token' query parameter is required unless authenticating \
@@ -340,7 +347,7 @@ async fn definitions(
     if named.is_some_and(|named| named.id != access.team.id) {
         return Err(SdkError::UnknownSecretKey);
     }
-    let definitions = store().local(&context, &access.team).await;
+    let definitions = store().local(&context, &access.team, deadline).await;
     let definitions = definitions.map_err(|error| {
         tracing::warn!(%error, "flag definitions cannot be read");
         SdkError::NotReady
@@ -368,40 +375,51 @@ async fn remote_config(
         Method::HEAD => return Ok(empty_json()),
         _ => return Ok(not_allowed(READ_ONLY)),
     }
-    let secret = is_secret_key(&headers);
-    let status = |status: StatusCode| Ok(status.into_response());
-    let team = match (token_of(&query), project.as_str()) {
-        (Some(token), _) => match context.teams.by_token(token).await {
-            Ok(Some(team)) => Some(team),
-            Ok(None) => return status(StatusCode::UNAUTHORIZED),
-            Err(error) => return Err(SdkError::unavailable(error)),
-        },
-        (None, "@current") => None,
-        (None, id) => match id.parse().map(TeamId) {
-            Ok(id) => match context
-                .teams
-                .by_id(id)
-                .await
-                .map_err(SdkError::unavailable)?
-            {
-                Some(team) => Some(team),
-                None => return status(StatusCode::NOT_FOUND),
-            },
-            Err(_) => return status(StatusCode::NOT_FOUND),
-        },
-    };
     if !headers.contains_key(header::AUTHORIZATION) {
         return Err(SdkError::NoCredentials);
     }
-    if team.is_none() && !secret {
+    let deadline = Deadline::default();
+    let secret = is_secret_key(&headers);
+    let status = |status: StatusCode| Ok(status.into_response());
+    // The key first, so that nobody without one learns which projects there are.
+    let own = match secret {
+        true => Some(authorize(&context, &headers, None).await?),
+        false => None,
+    };
+    let find = async |id: TeamId| {
+        let team = deadline.wait(context.teams.by_id(id)).await;
+        team.map_err(SdkError::unavailable)
+    };
+    let team = match (token_of(&query), project.as_str()) {
+        (Some(token), _) => {
+            let team = deadline.wait(context.teams.by_token(token)).await;
+            match team.map_err(SdkError::unavailable)? {
+                Some(team) => Some(team),
+                None => return status(StatusCode::UNAUTHORIZED),
+            }
+        }
+        (None, "@current") => None,
+        (None, id) => match (id.parse().map(TeamId), secret) {
+            (Err(_), _) => return status(StatusCode::NOT_FOUND),
+            (Ok(id), true) => find(id).await?,
+            // The same as for a project that the key cannot read.
+            (Ok(id), false) => Some(find(id).await?.ok_or(SdkError::UnknownPersonalKey)?),
+        },
+    };
+    let access = match (own, team) {
+        (Some(own), Some(team)) if team.id != own.team.id => return status(StatusCode::FORBIDDEN),
+        (Some(_), None) if project != "@current" => return status(StatusCode::NOT_FOUND),
+        (Some(own), _) => own,
         // A personal key has no team of its own.
-        return status(StatusCode::NOT_FOUND);
-    }
-    let token = team.as_ref().map(|team| team.api_token.as_str());
-    let access = authorize(&context, &headers, token).await?;
-    if team.is_some_and(|team| team.id != access.team.id) {
-        return status(StatusCode::FORBIDDEN);
-    }
+        (None, None) => return status(StatusCode::NOT_FOUND),
+        (None, Some(team)) => {
+            let access = authorize(&context, &headers, Some(&team.api_token)).await?;
+            if team.id != access.team.id {
+                return status(StatusCode::FORBIDDEN);
+            }
+            access
+        }
+    };
 
     // Digits are an id, even if a flag has such a key.
     let digits = !key.is_empty() && key.bytes().all(|byte| byte.is_ascii_digit());
@@ -415,8 +433,8 @@ async fn remote_config(
          AND is_remote_configuration AND CASE WHEN $2 THEN id = $3 ELSE key = $4 END",
     );
     let flag = flag.bind(access.team.id).bind(digits).bind(id).bind(&key);
-    let flag = flag
-        .fetch_optional(&context.postgres)
+    let flag = deadline
+        .wait(flag.fetch_optional(&context.postgres))
         .await
         .map_err(|error| {
             tracing::warn!(%error, "a flag payload cannot be read");
@@ -507,11 +525,12 @@ async fn array_config(
     if let Some(problem) = check_token(&token) {
         return Ok(problem);
     }
-    let team = match team_of(&context, &token).await {
+    let deadline = Deadline::default();
+    let team = match team_of(&context, &token, deadline).await {
         Err(SdkError::UnknownToken) => return Ok(StatusCode::NOT_FOUND.into_response()),
         team => team?,
     };
-    let mut config = config::build(&team, has_flags(&context, &team).await, &headers);
+    let mut config = config::build(&team, has_flags(&context, &team, deadline).await, &headers);
     if !script {
         return Ok((cached, Value::Object(config).to_string()).into_response());
     }
@@ -573,7 +592,7 @@ async fn nothing_yet(
     let Some(token) = token_of(&query) else {
         return problem("missing_api_key", "not provided");
     };
-    match team_of(&context, token).await {
+    match team_of(&context, token, Deadline::default()).await {
         Err(SdkError::UnknownToken) => return problem("invalid_api_key", "invalid"),
         team => drop(team?),
     }

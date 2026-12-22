@@ -461,9 +461,10 @@ impl<'a> Edit<'a> {
         let has_new_filters = filters.is_some();
         if let Some(filters) = filters {
             let stored = next.filters.clone();
+            filters::check_reserved(&filters, &stored)?;
             let mut merged = stored.as_object().cloned().unwrap_or_default();
             merged.extend(filters);
-            next.filters = filters::check(&merged, Some(&stored))?;
+            next.filters = filters::check_apart(merged, Some(stored)).await?;
             if self.is_new && next.is_remote_configuration {
                 serve_to_everybody(&mut next.filters);
             }

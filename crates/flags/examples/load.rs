@@ -139,6 +139,10 @@ fn memory(name: &str) -> String {
 }
 
 fn main() {
+    patterns();
+    if std::env::args().any(|argument| argument == "patterns") {
+        return;
+    }
     let server = runtime(2);
     let clients = runtime(2);
     let (context, team) = server.block_on(prepare());
@@ -168,5 +172,58 @@ fn main() {
             memory("VmRSS"),
             memory("VmHWM"),
         );
+    }
+}
+
+/// What the worst patterns cost: to compile, and to run on a text of 16 KB.
+fn patterns() {
+    use app_flags::matching::{Patterns, PropertyFilter, Settings, pattern_size};
+    use serde::Deserialize;
+    let settings = Settings {
+        timezone: chrono_tz::UTC,
+        now: chrono::Utc::now(),
+        explicit_exact: false,
+        null_counts_as_not_set: false,
+    };
+    for pattern in [
+        "^x$",
+        ".com",
+        "^[a-z0-9.]+@example\\.(com|org)$",
+        "^\\w+@example\\.com$",
+        "(?i)firefox|chrome|safari",
+        "^[\\w.-]{1,64}@[\\w-]+\\.com$",
+        "\\w{20}",
+        "\\w{50}",
+        "\\w{250}",
+    ] {
+        let start = Instant::now();
+        let size = pattern_size(pattern, usize::MAX);
+        println!("{pattern}: {size:?} bytes in {:?}", start.elapsed());
+    }
+    let before = memory("VmRSS");
+    let start = Instant::now();
+    let mut patterns = Patterns::new(usize::MAX);
+    let filters: Vec<_> = (0..20)
+        .map(|index| {
+            let value = format!("\\w{{20}}{index}");
+            let filter = json!({"key": "a", "type": "person", "operator": "regex", "value": value});
+            let filter = PropertyFilter::deserialize(&filter).unwrap();
+            filter.prepare(&mut patterns, usize::MAX).unwrap();
+            filter
+        })
+        .collect();
+    let (time, after) = (start.elapsed(), memory("VmRSS"));
+    println!(
+        "{} large patterns: {time:?}, {before} to {after}",
+        filters.len()
+    );
+    let text = "a".repeat(16 * 1024 - 1) + "!";
+    for pattern in ["(?=(a+)+$)a", "(?<!b)(a+)+$", "(a*)*\\1$", "(?<=(a|aa)+)b"] {
+        let filter = json!({"key": "a", "type": "person", "operator": "regex", "value": pattern});
+        let filter = PropertyFilter::deserialize(&filter).unwrap();
+        let properties = [("a".to_owned(), Value::from(text.clone()))];
+        let start = Instant::now();
+        let result = filter.matches(&properties.into_iter().collect(), &settings);
+        println!("{pattern}: {result:?} in {:?}", start.elapsed());
     }
 }

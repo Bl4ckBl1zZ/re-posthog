@@ -103,3 +103,21 @@ pub fn is_valid_filter(value: &Value) -> bool {
         _ => false,
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// As in PostHog, the hour that a clock change repeats is the first one, and the one
+    /// that it skips is no date.
+    #[test]
+    fn clock_changes() {
+        let read = |text: &str| {
+            let date = from_text(text, Tz::Europe__Berlin, Utc::now());
+            date.map(|date| date.to_rfc3339())
+        };
+        let first = "2025-10-26T00:30:00+00:00";
+        assert_eq!(read("2025-10-26 02:30:00").as_deref(), Some(first));
+        assert_eq!(read("2025-03-30 02:30:00"), None);
+    }
+}

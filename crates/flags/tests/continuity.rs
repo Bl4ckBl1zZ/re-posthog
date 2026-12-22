@@ -2,17 +2,24 @@
 #![allow(clippy::unwrap_used)]
 
 use std::collections::HashMap;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::time::{Duration, Instant};
 
 use app_core::context::Context;
 use app_core::teams::Team;
 use app_core::testing;
 use app_flags::evaluate::{self, Selection, Subject};
-use app_flags::store;
+use app_flags::model::Definitions;
+use app_flags::store::{self, Deadline};
 use axum::Router;
 use axum::body::Body;
 use axum::http::Request;
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::watch;
 use tower::ServiceExt;
 
 struct Project {
@@ -250,7 +257,7 @@ async fn a_broken_database_gives_no_wrong_value() {
         {"key": "plan", "type": "person", "value": "pro", "operator": "is_not"}]}]});
     flag(&project.context, &project.team, "by-plan", by_plan).await;
     let definitions = store::store()
-        .definitions(&project.context, &project.team)
+        .definitions(&project.context, &project.team, Deadline::default())
         .await
         .unwrap();
 
@@ -263,7 +270,8 @@ async fn a_broken_database_gives_no_wrong_value() {
     subject.complete();
     let selection = Selection::default();
     let needs = evaluate::needs(&definitions, &selection, &subject);
-    let stored = store::read_stored(&closed, project.team.id, &definitions, &subject, &needs).await;
+    let (team, deadline) = (project.team.id, Deadline::default());
+    let stored = store::read_stored(&closed, team, &definitions, &subject, &needs, deadline).await;
     assert!(stored.properties_failed && stored.ids_failed);
     let settings = app_flags::matching::Settings {
         timezone: chrono_tz::UTC,
@@ -308,4 +316,439 @@ async fn a_broken_database_gives_no_wrong_value() {
     let body = json!({"token": team.api_token, "distinct_id": "x"}).to_string();
     let request = Request::post("/flags/?v=2").body(Body::from(body)).unwrap();
     assert_eq!(router.oneshot(request).await.unwrap().status(), 503);
+}
+
+/// Between the server and its database. It can hold back answers, and counts statements.
+struct Gate {
+    context: Context,
+    open: Arc<watch::Sender<bool>>,
+    /// Closes with the next statement, which reaches the database.
+    close_on_statement: Arc<AtomicBool>,
+    statements: Arc<AtomicUsize>,
+}
+
+impl Gate {
+    async fn new(project: &Project) -> Self {
+        let options = project.context.postgres.connect_options();
+        let target = (options.get_host().to_owned(), options.get_port());
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let (open, is_open) = watch::channel(true);
+        let open = Arc::new(open);
+        let close_on_statement = Arc::new(AtomicBool::new(false));
+        let close = (Arc::clone(&open), Arc::clone(&close_on_statement));
+        let statements = Arc::new(AtomicUsize::new(0));
+        let counter = Arc::clone(&statements);
+        tokio::spawn(async move {
+            while let Ok((client, _)) = listener.accept().await {
+                let server = TcpStream::connect(target.clone()).await.unwrap();
+                let (mut from_client, mut to_client) = client.into_split();
+                let (mut from_server, mut to_server) = server.into_split();
+                let (mut is_open, counter) = (is_open.clone(), Arc::clone(&counter));
+                let (open, close_on_statement) = close.clone();
+                tokio::spawn(async move {
+                    let (mut buffer, mut pending) = (vec![0; 64 * 1024], Vec::new());
+                    let mut started = false;
+                    while let Ok(read @ 1..) = from_client.read(&mut buffer).await {
+                        pending.extend_from_slice(&buffer[..read]);
+                        let before = counter.load(Ordering::SeqCst);
+                        count(&mut pending, &mut started, &counter);
+                        if counter.load(Ordering::SeqCst) > before
+                            && close_on_statement.swap(false, Ordering::SeqCst)
+                        {
+                            open.send_replace(false);
+                        }
+                        if to_server.write_all(&buffer[..read]).await.is_err() {
+                            break;
+                        }
+                    }
+                });
+                tokio::spawn(async move {
+                    let mut buffer = vec![0; 64 * 1024];
+                    while let Ok(read @ 1..) = from_server.read(&mut buffer).await {
+                        if is_open.wait_for(|open| *open).await.is_err()
+                            || to_client.write_all(&buffer[..read]).await.is_err()
+                        {
+                            break;
+                        }
+                    }
+                });
+            }
+        });
+        let options = options.as_ref().clone().host("127.0.0.1").port(port);
+        Self {
+            context: Context {
+                postgres: sqlx::PgPool::connect_lazy_with(options),
+                ..project.context.clone()
+            },
+            open,
+            close_on_statement,
+            statements,
+        }
+    }
+
+    async fn definitions(&self, team: &Team) -> Arc<Definitions> {
+        let deadline = Deadline::default();
+        let definitions = store::store().definitions(&self.context, team, deadline);
+        definitions.await.unwrap()
+    }
+}
+
+/// Counts the `Execute` messages, and leaves an incomplete message in `pending`.
+fn count(pending: &mut Vec<u8>, started: &mut bool, counter: &AtomicUsize) {
+    loop {
+        // The first messages have no type: a request for TLS, and the start.
+        let head = usize::from(*started);
+        let Some(length) = pending.get(head..head + 4) else {
+            return;
+        };
+        let length = u32::from_be_bytes(length.try_into().unwrap()) as usize;
+        if pending.len() < head + length {
+            return;
+        }
+        let message: Vec<u8> = pending.drain(..head + length).collect();
+        match *started {
+            true if message[0] == b'E' => drop(counter.fetch_add(1, Ordering::SeqCst)),
+            true => {}
+            false => *started = length != 8,
+        }
+    }
+}
+
+/// Longer than definitions are used without a look at the database.
+async fn grow_old() {
+    tokio::time::sleep(Duration::from_millis(2100)).await;
+}
+
+fn keys(definitions: &Definitions) -> Vec<&str> {
+    let keys = definitions.flags.iter().map(|flag| flag.key.as_str());
+    let mut keys: Vec<_> = keys.collect();
+    keys.sort_unstable();
+    keys
+}
+
+/// SDKs give up after 3 seconds, and then have no flags at all.
+#[tokio::test]
+async fn a_slow_database_does_not_hold_up_the_answer() {
+    let project = Project::start().await;
+    let everybody = json!({"groups": [{}]});
+    flag(&project.context, &project.team, "plain", everybody.clone()).await;
+    sqlx::query("UPDATE feature_flags SET ensure_experience_continuity = false WHERE team_id = $1 AND key = 'plain'")
+        .bind(project.team.id)
+        .execute(&project.context.postgres)
+        .await
+        .unwrap();
+    let gate = Gate::new(&project).await;
+    let slow = Project {
+        router: app_flags::routes()
+            .split_for_parts()
+            .0
+            .with_state(gate.context.clone()),
+        context: gate.context.clone(),
+        team: project.team.clone(),
+    };
+    let known = gate.definitions(&project.team).await;
+    gate.open.send_replace(false);
+    grow_old().await;
+
+    let start = Instant::now();
+    let same = gate.definitions(&project.team).await;
+    assert!(Arc::ptr_eq(&known, &same));
+    assert!(
+        start.elapsed() < Duration::from_millis(600),
+        "{:?}",
+        start.elapsed()
+    );
+    // The read goes on, and nobody waits for it again.
+    let start = Instant::now();
+    gate.definitions(&project.team).await;
+    assert!(
+        start.elapsed() < Duration::from_millis(100),
+        "{:?}",
+        start.elapsed()
+    );
+
+    // A flag that needs the database fails in time, and the others have their answer.
+    let start = Instant::now();
+    let answer = slow.ask("user", Some("earlier")).await;
+    assert!(
+        start.elapsed() < Duration::from_millis(2500),
+        "{:?}",
+        start.elapsed()
+    );
+    assert_eq!(answer["errorsWhileComputingFlags"], true);
+    assert_eq!(answer["flags"]["plain"]["enabled"], true);
+    assert_eq!(answer["flags"]["one"]["failed"], true);
+
+    // Without known flags there is an error, also in time.
+    let other = testing::new_team(&project.context).await;
+    let start = Instant::now();
+    let nothing = store::store().definitions(&gate.context, &other, Deadline::default());
+    assert!(nothing.await.is_err());
+    assert!(
+        start.elapsed() < Duration::from_millis(2500),
+        "{:?}",
+        start.elapsed()
+    );
+
+    flag(&project.context, &project.team, "new", everybody).await;
+    gate.open.send_replace(true);
+    grow_old().await;
+    let now = gate.definitions(&project.team).await;
+    assert_eq!(keys(&now), ["new", "one", "plain", "two"]);
+}
+
+#[tokio::test]
+async fn known_flags_are_kept() {
+    let project = Project::start().await;
+    let load = async |context: &Context| {
+        let deadline = Deadline::default();
+        let definitions = store::store().definitions(context, &project.team, deadline);
+        definitions.await.unwrap()
+    };
+    let known = load(&project.context).await;
+    grow_old().await;
+    let same = load(&project.context).await;
+    assert!(
+        Arc::ptr_eq(&known, &same),
+        "nothing changed, so nothing is read again"
+    );
+
+    let broken = testing::context_with(vec![project.team.clone()]);
+    broken.postgres.close().await;
+    grow_old().await;
+    assert!(
+        Arc::ptr_eq(&known, &load(&broken).await),
+        "better than an error"
+    );
+
+    flag(&project.context, &project.team, "new", half()).await;
+    grow_old().await;
+    assert_eq!(keys(&*load(&project.context).await), ["new", "one", "two"]);
+}
+
+/// The answer to a read that started before a change arrives after it.
+#[tokio::test]
+async fn a_change_during_a_read_is_seen() {
+    let project = Project::start().await;
+    let gate = Arc::new(Gate::new(&project).await);
+    sqlx::query("SELECT 1")
+        .execute(&gate.context.postgres)
+        .await
+        .unwrap();
+    gate.close_on_statement.store(true, Ordering::SeqCst);
+    let (early, team) = (Arc::clone(&gate), project.team.clone());
+    let early = tokio::spawn(async move { keys(&*early.definitions(&team).await).len() });
+    tokio::time::sleep(Duration::from_millis(300)).await;
+
+    flag(&project.context, &project.team, "new", half()).await;
+    store::store().changed(project.team.id);
+    let (late, team) = (Arc::clone(&gate), project.team.clone());
+    let late = tokio::spawn(async move { keys(&*late.definitions(&team).await).len() });
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    gate.open.send_replace(true);
+    early.await.unwrap();
+    assert_eq!(late.await.unwrap(), 3);
+    for _ in 0..5 {
+        assert_eq!(gate.definitions(&project.team).await.flags.len(), 3);
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+#[tokio::test]
+async fn two_statements_for_the_first_request() {
+    let project = Project::start().await;
+    project.person(&["user"]).await;
+    let gate = Gate::new(&project).await;
+    sqlx::query("SELECT 1")
+        .execute(&gate.context.postgres)
+        .await
+        .unwrap();
+    let router = app_flags::routes().split_for_parts().0;
+    let project = Project {
+        router: router.with_state(gate.context.clone()),
+        ..project
+    };
+    let run = async || {
+        let before = gate.statements.load(Ordering::SeqCst);
+        project.ask("user", None).await;
+        gate.statements.load(Ordering::SeqCst) - before
+    };
+    assert_eq!(run().await, 2, "definitions, and the person");
+    assert_eq!(run().await, 1);
+    flag(&project.context, &project.team, "new", half()).await;
+    store::store().changed(project.team.id);
+    assert_eq!(run().await, 2, "after a change too");
+}
+
+/// PostHog keeps ids for enabled flags only.
+#[tokio::test]
+async fn disabled_flags_keep_no_ids() {
+    let project = Project::start().await;
+    sqlx::query("UPDATE feature_flags SET active = false WHERE team_id = $1 AND key = 'two'")
+        .bind(project.team.id)
+        .execute(&project.context.postgres)
+        .await
+        .unwrap();
+    let person = project.person(&["user"]).await;
+    project.ask("user", Some("earlier")).await;
+    let stored = project.overrides(person).await;
+    assert_eq!(stored, [("one".into(), "earlier".into())]);
+}
+
+async fn remember(project: &Project, person: i64, key: &str, id: &str) {
+    sqlx::query("INSERT INTO flag_hash_key_overrides VALUES ($1, $2, $3, $4)")
+        .bind(project.team.id)
+        .bind(person)
+        .bind(key)
+        .bind(id)
+        .execute(&project.context.postgres)
+        .await
+        .unwrap();
+}
+
+/// All visitors without cookies share this id, so stored it is nobody's.
+#[tokio::test]
+async fn the_id_of_cookieless_visitors_is_not_used() {
+    const COOKIELESS: &str = "$posthog_cookieless";
+    let project = Project::start().await;
+    let mut users = (0..).map(|number| format!("user-{number}"));
+    let user = users.find(|user| expected("one", user) != expected("one", COOKIELESS));
+    let user = user.unwrap();
+    let person = project.person(&[&user]).await;
+    remember(&project, person, "one", COOKIELESS).await;
+    remember(&project, person, "two", "kept").await;
+    let answer = project.ask(&user, None).await;
+    assert_eq!(is_on(&answer, "one"), expected("one", &user));
+    assert_eq!(is_on(&answer, "two"), expected("two", "kept"));
+
+    let earlier = unlike("one", COOKIELESS);
+    let answer = project.ask(&user, Some(&earlier)).await;
+    assert_eq!(is_on(&answer, "one"), expected("one", &earlier));
+    let stored = project.overrides(person).await;
+    assert_eq!(
+        stored,
+        [("one".into(), earlier), ("two".into(), "kept".into())]
+    );
+}
+
+/// Both ids belong to persons with a stored id. The one who is logged in counts.
+#[tokio::test]
+async fn the_person_of_the_distinct_id_goes_first() {
+    let project = Project::start().await;
+    let other = unlike("one", "mine");
+    // In both orders of the persons in the database.
+    for (user, anonymous, user_first) in [("u1", "a1", true), ("u2", "a2", false)] {
+        let (first, second) = match user_first {
+            true => (user, anonymous),
+            false => (anonymous, user),
+        };
+        for distinct_id in [first, second] {
+            let person = project.person(&[distinct_id]).await;
+            let id = if distinct_id == user { "mine" } else { &other };
+            for key in ["one", "two"] {
+                remember(&project, person, key, id).await;
+            }
+        }
+        let answer = project.ask(user, Some(anonymous)).await;
+        assert_eq!(is_on(&answer, "one"), expected("one", "mine"), "{user}");
+    }
+}
+
+/// The person of the earlier id is deleted while a request stores ids for both, and
+/// another request stores its own before the first tries again.
+#[tokio::test]
+async fn a_parallel_write_during_the_second_attempt() {
+    let project = Project::start().await;
+    let postgres = &project.context.postgres;
+    let team = project.team.id;
+    let other = unlike("one", "earlier");
+    let gone = project.person(&["earlier"]).await;
+    let user = project.person(&["user"]).await;
+    let pause = || tokio::time::sleep(Duration::from_millis(200));
+
+    let mut merge = postgres.begin().await.unwrap();
+    for statement in [
+        "DELETE FROM person_distinct_ids WHERE team_id = $1 AND person_id = $2",
+        "DELETE FROM persons WHERE team_id = $1 AND id = $2",
+    ] {
+        let statement = sqlx::query(statement).bind(team).bind(gone);
+        statement.execute(&mut *merge).await.unwrap();
+    }
+    let answer = async { project.ask("user", Some("earlier")).await };
+    let events = async {
+        // The request waits for the deletion, and this insert for the request.
+        pause().await;
+        let insert = async {
+            let mut transaction = postgres.begin().await.unwrap();
+            for key in ["one", "two"] {
+                sqlx::query("INSERT INTO flag_hash_key_overrides VALUES ($1, $2, $3, $4)")
+                    .bind(team)
+                    .bind(user)
+                    .bind(key)
+                    .bind(&other)
+                    .execute(&mut *transaction)
+                    .await
+                    .unwrap();
+            }
+            pause().await;
+            transaction.commit().await.unwrap();
+        };
+        let end = async {
+            pause().await;
+            merge.commit().await.unwrap();
+        };
+        tokio::join!(insert, end);
+    };
+    let (answer, ()) = tokio::join!(answer, events);
+    let stored = project.overrides(user).await;
+    assert_eq!(stored[0].1, other, "the other request was first");
+    assert_eq!(is_on(&answer, "one"), expected("one", &other), "{answer}");
+}
+
+/// A document of another type is as good as none.
+#[tokio::test]
+async fn properties_that_are_no_object() {
+    let project = Project::start().await;
+    let by_plan = json!({"groups": [{"properties": [
+        {"key": "plan", "type": "person", "value": "pro", "operator": "is_not"}]}]});
+    flag(&project.context, &project.team, "by-plan", by_plan).await;
+    let by_size = json!({"aggregation_group_type_index": 0, "groups": [{"properties": [
+        {"key": "size", "type": "group", "group_type_index": 0, "value": 1, "operator": "is_not"}]}]});
+    flag(&project.context, &project.team, "by-size", by_size).await;
+    let person = project.person(&["user"]).await;
+    let postgres = &project.context.postgres;
+    for (statement, id) in [
+        (
+            "UPDATE persons SET properties = '[1]' WHERE team_id = $1 AND id = $2",
+            person,
+        ),
+        (
+            "INSERT INTO group_types (project_id, type_index, group_type) SELECT $2, 0, 'company' WHERE $1 > 0",
+            project.team.project_id.0,
+        ),
+        (
+            "INSERT INTO groups (team_id, type_index, group_key, properties, created_at) SELECT $1, 0, 'x', '\"text\"', now() WHERE $2 > 0",
+            1,
+        ),
+    ] {
+        sqlx::query(statement)
+            .bind(project.team.id)
+            .bind(id)
+            .execute(postgres)
+            .await
+            .unwrap();
+    }
+    let body =
+        json!({"token": project.team.api_token, "distinct_id": "user", "groups": {"company": "x"}});
+    let request = Request::post("/flags/?v=2")
+        .body(Body::from(body.to_string()))
+        .unwrap();
+    let response = project.router.clone().oneshot(request).await.unwrap();
+    let body = response.into_body().collect().await.unwrap().to_bytes();
+    let answer: Value = serde_json::from_slice(&body).unwrap();
+    assert!(
+        is_on(&answer, "by-plan") && is_on(&answer, "by-size"),
+        "{answer}"
+    );
 }

@@ -19,10 +19,12 @@ use sqlx::{Connection, PgConnection, Row};
 use tokio_util::sync::CancellationToken;
 use utoipa::{IntoParams, ToSchema};
 
+use crate::PAYLOAD_PURPOSE;
 use crate::api::{Input, Page, PageQuery, Params, QueryOf};
 use crate::edit::{self, FlagChange};
 use crate::filters;
 use crate::record::{Record, SCOPE, user_json};
+use crate::sdk::REDACTED;
 use crate::store::store;
 
 const TAG: &str = "feature_flags";
@@ -86,17 +88,33 @@ pub struct ScheduleQuery {
 
 const COLUMNS: &str = concat!(
     "s.id, f.team_id, s.flag_id, s.change, s.run_at, s.executed_at, s.last_error, ",
+    "f.has_encrypted_payloads, ",
     user_json!("s.created_by"),
     " AS created_by"
 );
 
-fn show(row: &sqlx::postgres::PgRow) -> Result<ScheduledChange, sqlx::Error> {
+fn show(context: &Context, row: &sqlx::postgres::PgRow) -> Result<ScheduledChange, ApiError> {
+    let mut stored: Value = row.try_get("change")?;
+    let (mut payload, secret) = open(context, stored.clone()).unwrap_or_else(|error| {
+        tracing::error!(%error, "the payloads of a scheduled change cannot be opened");
+        if let Value::Object(stored) = &mut stored {
+            stored.retain(|name, _| name != SEALED && name != SECRET);
+        }
+        (stored, true)
+    });
+    if (secret || row.try_get("has_encrypted_payloads")?)
+        && let Some(payloads) = payloads_of(&mut payload)
+    {
+        payloads
+            .values_mut()
+            .for_each(|payload| *payload = REDACTED.into());
+    }
     Ok(ScheduledChange {
         id: row.try_get("id")?,
         team_id: row.try_get("team_id")?,
         record_id: row.try_get::<i64, _>("flag_id")?.to_string(),
         model_name: SCOPE,
-        payload: row.try_get("change")?,
+        payload,
         scheduled_at: row.try_get("run_at")?,
         executed_at: row.try_get("executed_at")?,
         failure_reason: row.try_get("last_error")?,
@@ -105,17 +123,69 @@ fn show(row: &sqlx::postgres::PgRow) -> Result<ScheduledChange, sqlx::Error> {
     })
 }
 
+/// Where the payloads of a flag are stored in a scheduled change: always sealed, since
+/// the flag can become one with encrypted payloads later.
+const SEALED: &str = "sealed_payloads";
+/// The payloads were secret when the change was made.
+const SECRET: &str = "secret_payloads";
+
+/// What is stored for a payload of the API.
+fn seal(context: &Context, mut payload: Value, secret: bool) -> Value {
+    let Value::Object(document) = &mut payload else {
+        return payload;
+    };
+    // Nobody else may set our keys.
+    document.retain(|name, _| matches!(name.as_str(), "operation" | "value"));
+    let payloads = match document.get_mut("value") {
+        Some(Value::Object(value)) => value.remove("payloads"),
+        _ => None,
+    };
+    if let Some(payloads) = payloads {
+        let sealed = context
+            .secrets
+            .seal_text(PAYLOAD_PURPOSE, &payloads.to_string());
+        document.insert(SEALED.into(), sealed.into());
+        document.insert(SECRET.into(), secret.into());
+    }
+    payload
+}
+
+/// The payload as somebody sent it, and whether its payloads are secret.
+fn open(context: &Context, mut stored: Value) -> Result<(Value, bool), ApiError> {
+    let Value::Object(document) = &mut stored else {
+        return Ok((stored, false));
+    };
+    let secret = document.remove(SECRET) == Some(Value::Bool(true));
+    if let Some(sealed) = document.remove(SEALED) {
+        let sealed = sealed.as_str().unwrap_or_default();
+        let plain = context.secrets.open_text(PAYLOAD_PURPOSE, sealed);
+        let plain = plain.map_err(ApiError::internal)?;
+        let payloads: Value = serde_json::from_str(&plain).map_err(ApiError::internal)?;
+        if let Some(Value::Object(value)) = document.get_mut("value") {
+            value.insert("payloads".into(), payloads);
+        }
+    }
+    Ok((stored, secret))
+}
+
+fn payloads_of(payload: &mut Value) -> Option<&mut Map<String, Value>> {
+    payload
+        .get_mut("value")?
+        .get_mut("payloads")?
+        .as_object_mut()
+}
+
 /// Checks what does not depend on the flag. The rest shows when it is applied,
 /// because other changes can come first.
-fn check_payload(payload: &Value) -> Result<(), ApiError> {
+async fn check_payload(payload: &Value) -> Result<(), ApiError> {
     let fail = |detail: &str| Err(ApiError::invalid("payload", detail));
     let Some(value) = payload.get("value") else {
         return fail("The payload needs an operation and a value.");
     };
     let part = |name: &str| value.get(name).cloned();
-    let check = |filters: Value| {
+    let check = async |filters: Value| {
         let filters = filters.as_object().cloned().unwrap_or_default();
-        filters::check(&filters, None).map(|_| ())
+        filters::check_apart(filters, None).await.map(|_| ())
     };
     match payload["operation"].as_str() {
         Some("update_status") if value.is_boolean() => Ok(()),
@@ -126,7 +196,7 @@ fn check_payload(payload: &Value) -> Result<(), ApiError> {
                 for group in groups.iter_mut().filter_map(Value::as_object_mut) {
                     group.remove("variant");
                 }
-                check(json!({"groups": groups}))
+                check(json!({"groups": groups})).await
             }
             _ => fail("The value of add_release_condition needs a list of groups."),
         },
@@ -134,7 +204,7 @@ fn check_payload(payload: &Value) -> Result<(), ApiError> {
             let Some(Value::Array(variants)) = part("variants") else {
                 return fail("The value of update_variants needs a list of variants.");
             };
-            check(variants_change(variants, part("payloads")).into())
+            check(variants_change(variants, part("payloads")).into()).await
         }
         _ => fail("The operation must be update_status, add_release_condition or update_variants."),
     }
@@ -155,8 +225,8 @@ fn variants_change(variants: Vec<Value>, payloads: Option<Value>) -> Map<String,
 }
 
 /// What the payload changes in the flag as it is now.
-fn change_of(payload: &Value, flag: &Record) -> Result<FlagChange, ApiError> {
-    check_payload(payload)?;
+async fn change_of(payload: &Value, flag: &Record) -> Result<FlagChange, ApiError> {
+    check_payload(payload).await?;
     let value = &payload["value"];
     let filters = match payload["operation"].as_str() {
         Some("update_status") => {
@@ -219,7 +289,8 @@ pub async fn list(
         .bind(page.offset);
     let rows = rows.fetch_all(&context.postgres).await?;
     let total = rows.first().map_or(Ok(0), |row| row.try_get("total"))?;
-    let results = rows.iter().map(show).collect::<Result<_, _>>()?;
+    let results = rows.iter().map(|row| show(&context, row));
+    let results = results.collect::<Result<_, _>>()?;
     Ok(Json(page.answer(&context, &uri, total, results)))
 }
 
@@ -251,7 +322,7 @@ pub async fn create(
             "Repeated changes are not supported.",
         ));
     }
-    check_payload(&new.payload)?;
+    check_payload(&new.payload).await?;
     let flag = match &new.record_id {
         Value::String(text) => text.trim().parse().ok(),
         other => other.as_i64(),
@@ -265,6 +336,8 @@ pub async fn create(
     if flag.deleted {
         return Err(missing());
     }
+    check_variants(&new.payload, &flag)?;
+    let change = seal(&context, new.payload, flag.has_encrypted_payloads);
     let added = sqlx::query(sqlx::AssertSqlSafe(format!(
         "WITH s AS (INSERT INTO scheduled_flag_changes (flag_id, change, run_at, created_by) \
          VALUES ($1, $2, $3, $4) RETURNING *) \
@@ -272,11 +345,20 @@ pub async fn create(
     )));
     let added = added
         .bind(flag.id)
-        .bind(&new.payload)
+        .bind(change)
         .bind(new.scheduled_at)
         .bind(access.user_id);
     let added = added.fetch_one(&context.postgres).await?;
-    Ok((StatusCode::CREATED, Json(show(&added)?)))
+    Ok((StatusCode::CREATED, Json(show(&context, &added)?)))
+}
+
+/// Refuses reserved names now. It is checked again when the change is applied.
+fn check_variants(payload: &Value, flag: &Record) -> Result<(), ApiError> {
+    let filters = json!({"multivariate": {"variants": payload["value"]["variants"]}});
+    match filters.as_object() {
+        Some(filters) => filters::check_reserved(filters, &flag.filters),
+        None => Ok(()),
+    }
 }
 
 /// The row, locked, if it can still be changed.
@@ -309,7 +391,7 @@ pub async fn get(
         .await?;
     let mut connection = context.postgres.acquire().await?;
     let row = waiting(&mut connection, access.team.id, id).await?;
-    Ok(Json(show(&row)?))
+    Ok(Json(show(&context, &row)?))
 }
 
 /// Changes a scheduled change that is not applied yet.
@@ -328,7 +410,7 @@ pub async fn update(
         .team(&headers, TeamId(team), Scope::write(TAG_SCOPE))
         .await?;
     if let Some(payload) = &edit.payload {
-        check_payload(payload)?;
+        check_payload(payload).await?;
     }
     let mut transaction = context.postgres.begin().await?;
     let row = waiting(&mut transaction, access.team.id, id).await?;
@@ -339,16 +421,36 @@ pub async fn update(
         let detail = "Cannot modify a scheduled change that has already executed.";
         return Err(ApiError::invalid("executed_at", detail));
     }
+    let change = match edit.payload {
+        None => None,
+        Some(mut payload) => {
+            let team = access.team.id;
+            let flag = Record::find(&context.postgres, team, row.try_get("flag_id")?).await?;
+            check_variants(&payload, &flag)?;
+            let (mut earlier, secret) = open(&context, row.try_get("change")?)?;
+            let secret = secret || flag.has_encrypted_payloads;
+            // What stands for a payload keeps the one of this change.
+            if let (true, Some(new)) = (secret, payloads_of(&mut payload)) {
+                let earlier = payloads_of(&mut earlier);
+                for (key, new) in new.iter_mut().filter(|(_, new)| **new == REDACTED) {
+                    if let Some(earlier) = earlier.as_ref().and_then(|earlier| earlier.get(key)) {
+                        *new = earlier.clone();
+                    }
+                }
+            }
+            Some(seal(&context, payload, secret))
+        }
+    };
     let changed = "UPDATE scheduled_flag_changes \
                    SET change = coalesce($2, change), run_at = coalesce($3, run_at) WHERE id = $1";
     let changed = sqlx::query(changed)
         .bind(id)
-        .bind(edit.payload)
+        .bind(change)
         .bind(edit.scheduled_at);
     changed.execute(&mut *transaction).await?;
     let row = waiting(&mut transaction, access.team.id, id).await?;
     transaction.commit().await?;
-    Ok(Json(show(&row)?))
+    Ok(Json(show(&context, &row)?))
 }
 
 /// Cancels a scheduled change.
@@ -402,8 +504,11 @@ impl JobHandler for ApplyScheduledChanges {
         _payload: Value,
         stop: CancellationToken,
     ) -> Result<(), JobError> {
+        // Changes that fail for a reason that may pass. Later ones of the same flag wait
+        // for them, all others do not. The next run tries them again.
+        let mut failed = Vec::new();
         while !stop.is_cancelled() {
-            match apply_next(context).await {
+            match apply_next(context, &mut failed).await {
                 Ok(true) => {}
                 Ok(false) => return Ok(()),
                 Err(error) => return Err(JobError::Retry(error.to_string())),
@@ -413,19 +518,21 @@ impl JobHandler for ApplyScheduledChanges {
     }
 }
 
-/// Applies one change, if one is due. Those of one flag keep their order. The change and the note that it is done are
-/// one transaction, so it is applied once.
-async fn apply_next(context: &Context) -> Result<bool, ApiError> {
+/// Applies one change, if one is due. Those of one flag keep their order. The change and
+/// the note that it is done are one transaction, so it is applied once. `failed` has the
+/// flags whose changes wait.
+async fn apply_next(context: &Context, failed: &mut Vec<i64>) -> Result<bool, ApiError> {
     let mut transaction = context.postgres.begin().await?;
     let due = sqlx::query(
         "SELECT s.id, s.flag_id, s.change, s.created_by, f.team_id FROM scheduled_flag_changes s \
          JOIN feature_flags f ON f.id = s.flag_id \
-         WHERE s.executed_at IS NULL AND s.run_at <= now() \
+         WHERE s.executed_at IS NULL AND s.run_at <= now() AND s.flag_id <> ALL($1) \
          AND NOT EXISTS (SELECT FROM scheduled_flag_changes earlier \
            WHERE earlier.flag_id = s.flag_id AND earlier.executed_at IS NULL \
            AND (earlier.run_at, earlier.id) < (s.run_at, s.id)) \
          ORDER BY s.run_at, s.id LIMIT 1 FOR UPDATE OF s SKIP LOCKED",
     );
+    let due = due.bind(&*failed);
     let Some(row) = due.fetch_optional(&mut *transaction).await? else {
         return Ok(false);
     };
@@ -436,7 +543,12 @@ async fn apply_next(context: &Context) -> Result<bool, ApiError> {
         Err(ApiError::NotFound) => Some("Feature flag not found.".to_owned()),
         Err(error @ (ApiError::Invalid { .. } | ApiError::Conflict(_))) => Some(error.to_string()),
         // Our fault or a temporary one: it stays due.
-        Err(_) => return result.map(|()| true),
+        Err(error) => {
+            let change: i64 = row.try_get("id")?;
+            tracing::warn!(change, %error, "a scheduled change of a flag is tried again");
+            failed.push(row.try_get("flag_id")?);
+            return Ok(true);
+        }
     };
     sqlx::query(
         "UPDATE scheduled_flag_changes SET executed_at = now(), last_error = $2 WHERE id = $1",
@@ -446,7 +558,7 @@ async fn apply_next(context: &Context) -> Result<bool, ApiError> {
     .execute(&mut *transaction)
     .await?;
     transaction.commit().await?;
-    store().changed(team).await;
+    store().changed(team);
     Ok(true)
 }
 
@@ -456,15 +568,21 @@ async fn apply(
     team: TeamId,
     row: &sqlx::postgres::PgRow,
 ) -> Result<(), ApiError> {
-    let team = context.teams.by_id(team).await?.ok_or(ApiError::NotFound)?;
-    let payload: Value = row.try_get("change")?;
+    // The flag exists, so its team does too, and is found later.
+    let team = context.teams.by_id(team).await?;
+    let team = team.ok_or_else(|| ApiError::Unavailable("The team is not known yet.".into()))?;
+    let (payload, secret) = open(context, row.try_get("change")?)?;
     let user = row.try_get::<Option<i64>, _>("created_by")?.map(UserId);
     let mut savepoint = connection.begin().await?;
     let flag = edit::lock_flag(&mut savepoint, &team, row.try_get("flag_id")?).await?;
     if flag.deleted {
         return Err(ApiError::NotFound);
     }
-    let change = change_of(&payload, &flag)?;
+    if secret && !flag.has_encrypted_payloads {
+        let detail = "The payloads of this change are secret, but those of the flag no longer are.";
+        return Err(ApiError::invalid("payload", detail));
+    }
+    let change = change_of(&payload, &flag).await?;
     edit::update(&mut savepoint, context, &team, user, flag.id, change).await?;
     savepoint.commit().await?;
     Ok(())

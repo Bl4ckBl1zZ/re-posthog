@@ -427,7 +427,7 @@ async fn create(
     let team = &access.team;
     let flag = edit::create(&mut transaction, &context, team, access.user_id, change).await?;
     transaction.commit().await?;
-    store().changed(team.id).await;
+    store().changed(team.id);
     Ok((StatusCode::CREATED, Json(flag.show(true))))
 }
 
@@ -462,7 +462,7 @@ async fn update(
     let team = &access.team;
     let flag = edit::update(&mut transaction, &context, team, access.user_id, id, change).await?;
     transaction.commit().await?;
-    store().changed(team.id).await;
+    store().changed(team.id);
     Ok(Json(flag.show(true)))
 }
 
@@ -737,7 +737,7 @@ async fn copy_to(
         .await?;
     }
     transaction.commit().await?;
-    store().changed(team.id).await;
+    store().changed(team.id);
     Ok(Copied {
         id: copy.id,
         key: copy.key,

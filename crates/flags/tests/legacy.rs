@@ -79,17 +79,21 @@ enum Answer {
     Variant(&'static str),
     /// In the response with `failed`.
     Fails,
-    /// Not in the response, so that nobody takes it for `false`.
+    /// Not in the response, which reports an error, so that nobody takes it for `false`.
     LeftOut,
+    /// Not in the response, and no error: PostHog's cache does not have such flags.
+    Omitted,
 }
-use Answer::{Fails, LeftOut, Off, On, Variant};
+use Answer::{Fails, LeftOut, Off, Omitted, On, Variant};
 
 fn answer(filters: &Value) -> Answer {
     let base = flag(17, "base", json!({"groups": [{}]}));
     let response = respond(vec![base, flag(1, "k", filters.clone())], vec![]);
     let Some(flag) = response["flags"].get("k") else {
-        assert_eq!(response["errorsWhileComputingFlags"], false, "{filters}");
-        return LeftOut;
+        return match response["errorsWhileComputingFlags"] == true {
+            true => LeftOut,
+            false => Omitted,
+        };
     };
     let failed = flag["failed"] == true;
     assert_eq!(response["errorsWhileComputingFlags"], failed, "{filters}");
@@ -151,15 +155,15 @@ fn answers_of_every_form() {
         ),
         (json!({"groups": [], "feature_enrollment": true}), On),
         // Documents and lists that the server cannot read.
-        (json!(null), LeftOut),
-        (json!([]), LeftOut),
-        (json!(json!({"groups": everyone}).to_string()), LeftOut),
+        (json!(null), Omitted),
+        (json!([]), Omitted),
+        (json!(json!({"groups": everyone}).to_string()), Omitted),
         (json!({"groups": null}), LeftOut),
-        (json!({"groups": everyone.to_string()}), LeftOut),
-        (group(json!({"properties": {"plan": "pro"}})), LeftOut),
-        (json!({"groups": [null]}), LeftOut),
-        (with("version", json!(2)), LeftOut),
-        (with("version", json!(null)), LeftOut),
+        (json!({"groups": everyone.to_string()}), Omitted),
+        (group(json!({"properties": {"plan": "pro"}})), Omitted),
+        (json!({"groups": [null]}), Omitted),
+        (with("version", json!(2)), Omitted),
+        (with("version", json!(null)), Omitted),
         (with("version", json!(1)), On),
         // Numbers and booleans as text.
         (group(json!({"rollout_percentage": "100"})), LeftOut),
@@ -241,8 +245,8 @@ fn answers_of_every_form() {
     ];
     let more = [
         (with("version", json!(1.0)), On),
-        (with("version", json!("1")), LeftOut),
-        (with("version", json!(true)), LeftOut),
+        (with("version", json!("1")), Omitted),
+        (with("version", json!(true)), Omitted),
         (
             with(
                 "multivariate",
@@ -251,7 +255,7 @@ fn answers_of_every_form() {
             LeftOut,
         ),
         // Lists in the place of objects, in the order of the fields.
-        (json!({"groups": [[[], 100, null, null]]}), LeftOut),
+        (json!({"groups": [[[], 100, null, null]]}), Omitted),
         (with("multivariate", json!([[]])), LeftOut),
         (
             with("multivariate", json!({"variants": [["first", null, 100]]})),
@@ -260,7 +264,7 @@ fn answers_of_every_form() {
         (with("holdout", json!([1, 100])), LeftOut),
         (
             json!({"groups": [{"properties": [["plan", "pro", "exact", "person", null, null]]}]}),
-            LeftOut,
+            Omitted,
         ),
     ];
     for (stored, expected) in table.into_iter().chain(more) {
@@ -270,22 +274,82 @@ fn answers_of_every_form() {
 
 /// A flag that asks for `false` of one that cannot be read must not get it.
 #[test]
-fn unreadable_flags_take_their_dependents_along() {
+fn dependents_of_flags_without_an_answer() {
     let on_other = |id: i64| {
         json!({"groups": [{"properties": [
             {"key": id.to_string(), "type": "flag", "value": false, "operator": "flag_evaluates_to"},
-        ]}]})
+        ]}, {}]})
     };
+    let respond = |filters: Value, active: bool| {
+        let first = FlagRow {
+            active,
+            ..flag(1, "first", filters)
+        };
+        let flags = vec![
+            first,
+            flag(2, "direct", on_other(1)),
+            flag(3, "indirect", on_other(2)),
+            flag(4, "other", json!({"groups": [{}]})),
+        ];
+        respond(flags, vec![])
+    };
+    let unreadable = respond(json!({"groups": null}), true);
+    assert_eq!(unreadable["errorsWhileComputingFlags"], true);
+    let flags = unreadable["flags"].as_object().unwrap();
+    assert_eq!(
+        Vec::from_iter(flags.keys()),
+        ["direct", "indirect", "other"]
+    );
+    for key in ["direct", "indirect"] {
+        assert_eq!(flags[key]["enabled"], false);
+        assert_eq!(flags[key]["reason"]["code"], "missing_dependency");
+        assert_ne!(flags[key]["failed"], true);
+    }
+    assert_eq!(flags["other"]["enabled"], true);
+
+    let omitted = respond(json!({"groups": [null]}), true);
+    assert_eq!(omitted["errorsWhileComputingFlags"], false);
+    let flags = omitted["flags"].as_object().unwrap();
+    assert_eq!(Vec::from_iter(flags.keys()), ["other"]);
+
+    // Nobody reads the filters of a disabled flag.
+    let disabled = respond(json!({"groups": null}), false);
+    assert_eq!(disabled["errorsWhileComputingFlags"], false);
+    assert_eq!(disabled["flags"]["direct"]["enabled"], true);
+}
+
+/// PostHog has no limit. A flag above ours says so, and the others still answer.
+#[test]
+fn patterns_that_need_much_memory() {
+    let filters = |pattern: &str, count: usize| {
+        let property = |index| {
+            let value = format!("^{pattern}{index}");
+            json!({"key": "plan", "type": "person", "value": value, "operator": "not_regex"})
+        };
+        let properties: Vec<Value> = (0..count).map(property).collect();
+        json!({"groups": [{"properties": properties}]})
+    };
+    let start = std::time::Instant::now();
     let flags = vec![
-        flag(1, "unreadable", json!({"groups": null})),
-        flag(2, "direct", on_other(1)),
-        flag(3, "indirect", on_other(2)),
-        flag(4, "other", json!({"groups": [{}]})),
+        flag(1, "large", filters("\\w{20}", 3)),
+        flag(2, "too-large", filters(&"(?=x)".repeat(1000), 5)),
+        flag(3, "small", filters("x", 5)),
+        // Above the limit that PostHog has too: neither `regex` nor `not_regex` matches.
+        flag(4, "as-invalid", filters("\\w{250}", 3)),
     ];
     let response = respond(flags, vec![]);
-    let keys: Vec<_> = response["flags"].as_object().unwrap().keys().collect();
-    assert_eq!(keys, ["other"]);
-    assert_eq!(response["errorsWhileComputingFlags"], false);
+    println!("compiled and answered in {:?}", start.elapsed());
+    assert_eq!(response["errorsWhileComputingFlags"], true);
+    let flags = &response["flags"];
+    assert_eq!(flags["large"]["enabled"], true, "{}", flags["large"]);
+    assert_eq!(flags["small"]["enabled"], true);
+    assert_eq!(flags["as-invalid"]["enabled"], false);
+    assert_ne!(flags["as-invalid"]["failed"], true);
+    assert_eq!(flags["too-large"]["failed"], true);
+    assert_eq!(
+        flags["too-large"]["reason"]["code"],
+        "flag_data_parsing_error"
+    );
 }
 
 /// What was stored as an object is sent as one, and a text as a text.

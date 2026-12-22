@@ -7,13 +7,20 @@ use app_core::error::ApiError;
 use serde::de::IgnoredAny;
 use serde_json::{Map, Value, json};
 
-use crate::matching::{self, Operator};
+use crate::matching::{self, Operator, PatternError};
 use crate::{dates, model};
 
 /// As in PostHog.
 const MAX_BYTES: usize = 512 * 1024;
 /// `serde_json` reads no deeper documents.
 const MAX_DEPTH: usize = 100;
+/// About the memory for the compiled patterns that somebody saves in one flag: three of
+/// the largest that PostHog accepts. Imported flags may have more, see `model`.
+const MAX_PATTERNS: usize = 32 << 20;
+/// Would read as another answer than a variant. A flag that has one keeps it.
+const RESERVED_VARIANTS: [&str; 4] = ["null", "", "true", "false"];
+/// What PostHog stores for the variants `true` and `false`.
+const VARIANT_SENTINELS: [&str; 2] = ["$true", "$false"];
 
 const OPERATORS: &[&str] = &[
     "exact",
@@ -154,7 +161,8 @@ const VARIANT: &[Field] = &[
         Required,
         Kind::Text {
             max: 400,
-            blank: false,
+            // Only of a flag that has it, see `check_reserved`.
+            blank: true,
         },
     ),
     ("name", Nullable, TEXT),
@@ -204,6 +212,17 @@ pub fn check(filters: &Map<String, Value>, stored: Option<&Value>) -> Result<Val
     check_conditions(&filters, &known)?;
     check_size(&filters)?;
     Ok(Value::Object(filters))
+}
+
+/// [`check`] on a thread where it may take long, since it compiles patterns.
+pub async fn check_apart(
+    filters: Map<String, Value>,
+    stored: Option<Value>,
+) -> Result<Value, ApiError> {
+    let check = move || check(&filters, stored.as_ref());
+    tokio::task::spawn_blocking(check)
+        .await
+        .map_err(ApiError::internal)?
 }
 
 fn check_size(filters: &Map<String, Value>) -> Result<(), ApiError> {
@@ -410,6 +429,31 @@ fn share_aggregation(filters: &mut Map<String, Value>) {
     }
 }
 
+fn variant_keys(filters: &Value) -> impl Iterator<Item = &str> {
+    let variants = filters["multivariate"]["variants"].as_array();
+    let keys = variants.into_iter().flatten();
+    keys.filter_map(|variant| variant["key"].as_str())
+}
+
+/// Refuses names of variants that would read as another answer, in what somebody sends.
+/// `stored` is what the flag has now.
+pub fn check_reserved(filters: &Map<String, Value>, stored: &Value) -> Result<(), ApiError> {
+    let stored: HashSet<&str> = variant_keys(stored).collect();
+    let multivariate = json!({"multivariate": filters.get("multivariate")});
+    let reserved = |key: &&str| {
+        VARIANT_SENTINELS.contains(key)
+            || (RESERVED_VARIANTS.contains(key) && !stored.contains(key))
+    };
+    let Some(key) = variant_keys(&multivariate).find(reserved) else {
+        return Ok(());
+    };
+    let message = match key {
+        "" => "Variant keys can't be empty. Enter a key for each variant.".to_owned(),
+        _ => format!("The variant key \"{key}\" is reserved. Choose another key."),
+    };
+    Err(problem("reserved_variant_key", "", message))
+}
+
 fn check_variants(filters: &Map<String, Value>) -> Result<(), ApiError> {
     const PATH: &str = "multivariate.variants";
     let multivariate = filters.get("multivariate").and_then(Value::as_object);
@@ -536,13 +580,22 @@ fn check_conditions(filters: &Map<String, Value>, known: &HashSet<&str>) -> Resu
     for (path, _, property) in &located {
         check_operator(path, property)?;
     }
+    let mut left = MAX_PATTERNS;
     for (path, _, property) in &located {
-        if let Some(pattern) = pattern(property)
-            && !known.contains(pattern)
-            && !matching::is_valid_pattern(pattern)
-        {
-            let path = format!("{path}.value");
-            return Err(problem("invalid_input", &path, "invalid regex pattern"));
+        let Some(pattern) = pattern(property).filter(|pattern| !known.contains(pattern)) else {
+            continue;
+        };
+        let path = format!("{path}.value");
+        match matching::pattern_size(pattern, left) {
+            Ok(size) => left -= size,
+            Err(PatternError::Invalid | PatternError::TooLarge) => {
+                return Err(problem("invalid_input", &path, "invalid regex pattern"));
+            }
+            Err(PatternError::NotAllowed) => {
+                let message = "The regex patterns need too much memory. Use a shorter pattern or \
+                               a smaller number of repetitions.";
+                return Err(problem("invalid_input", &path, message));
+            }
         }
     }
     Ok(())
@@ -736,10 +789,6 @@ mod tests {
                 "multivariate.variants: This list may not be empty.",
             ),
             (
-                variants(json!([{"key": "", "rollout_percentage": 100}])),
-                "multivariate.variants[0].key: This field may not be blank.",
-            ),
-            (
                 variants(json!([{"key": "a", "rollout_percentage": 99.05}])),
                 "multivariate.variants: Variant rollout percentages must sum to 100, got 99.05.",
             ),
@@ -829,6 +878,54 @@ mod tests {
             let filters = with_property(property.clone())
                 .unwrap_or_else(|error| panic!("{property}: {error}"));
             assert!(model::read_filters(&filters).is_some(), "{property}");
+        }
+    }
+
+    #[test]
+    fn reserved_variant_names() {
+        let with = |key: &str| json!({"multivariate": {"variants": [{"key": key}]}});
+        let refused = |key: &str, stored: Value| {
+            let result = check_reserved(with(key).as_object().unwrap(), &stored);
+            result.err().map(|error| error.to_string())
+        };
+        for key in ["true", "false", "null", "$true", "$false"] {
+            let expected = format!("The variant key \"{key}\" is reserved. Choose another key.");
+            assert_eq!(refused(key, json!({})), Some(expected.clone()));
+            let kept = !key.starts_with('$');
+            assert_eq!(refused(key, with(key)).is_none(), kept, "{key}");
+            assert_eq!(refused(key, with("other")), Some(expected));
+        }
+        let empty = "Variant keys can't be empty. Enter a key for each variant.";
+        assert_eq!(refused("", Value::Null).as_deref(), Some(empty));
+        assert_eq!(refused("", with("")), None);
+        for key in ["True", "NULL", "on", "0"] {
+            assert_eq!(refused(key, json!({})), None);
+        }
+    }
+
+    /// Together they would take seconds and much memory to compile.
+    #[test]
+    fn large_patterns() {
+        let filters = |pattern: &str, count: usize| {
+            let property = |index| {
+                let value = format!("{pattern}{index}");
+                json!({"key": "a", "type": "person", "value": value, "operator": "regex"})
+            };
+            let properties: Vec<Value> = (0..count).map(property).collect();
+            json!({"groups": [{"properties": properties}]})
+        };
+        assert!(run(filters("^[a-z0-9.]+@example\\.(com|org)$", 200)).is_ok());
+        // A usual pattern for addresses, with letters of all languages.
+        assert!(run(filters("^[\\w.-]{1,64}@[\\w-]+\\.com$", 2)).is_ok());
+        for (large, reason) in [
+            (filters("\\w{20}", 50), "too much memory"),
+            // As in PostHog.
+            (filters("\\w{250}", 1), "invalid regex pattern"),
+        ] {
+            let error = run(large.clone()).unwrap_err();
+            assert!(error.contains(reason), "{error}");
+            // A flag that has them can still be changed otherwise.
+            assert!(check(large.as_object().unwrap(), Some(&large)).is_ok());
         }
     }
 

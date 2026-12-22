@@ -6,10 +6,18 @@ use serde::de::IgnoredAny;
 use serde::{Deserialize, Deserializer};
 use serde_json::{Map, Value};
 
-use crate::matching::{FilterKind, Operator, PropertyFilter};
+use crate::matching::{FilterKind, Operator, Patterns, PropertyFilter};
 
 /// Deeper cohort trees fail, as in PostHog.
 const MAX_COHORT_DEPTH: usize = 64;
+
+/// Memory for the compiled patterns of one flag. PostHog has no such limit, so it is far
+/// above what a flag needs: 1,000 patterns like `^\w+@example\.com$`, or six of the
+/// largest ones that PostHog accepts. A flag above it fails, so that SDKs keep their last
+/// value.
+const MAX_FLAG_PATTERNS: usize = 64 << 20;
+/// The same for all flags and cohorts of a team. Older flags go first.
+const MAX_TEAM_PATTERNS: usize = 128 << 20;
 
 /// In a cohort that was made from PostHog's old `groups` column. PostHog's flags server
 /// does not read that column, so nobody is in the cohort until somebody saves it anew.
@@ -131,6 +139,8 @@ pub struct Flag {
     pub missing_dependency: bool,
     /// Is in a dependency cycle, or depends on a flag in one.
     pub in_cycle: bool,
+    /// Its patterns need too much memory.
+    pub too_large: bool,
 }
 
 impl Flag {
@@ -148,6 +158,7 @@ impl Flag {
             filters,
             missing_dependency: false,
             in_cycle: false,
+            too_large: false,
         }
     }
 
@@ -300,6 +311,8 @@ pub enum CohortFailure {
     NotFound,
     Cycle,
     Malformed,
+    /// Its patterns need too much memory.
+    TooLarge,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -353,6 +366,16 @@ impl From<Value> for Item {
 }
 
 impl Group {
+    fn filters<'a>(&'a self, found: &mut Vec<&'a PropertyFilter>) {
+        for item in &self.values {
+            match item {
+                Item::Filter(filter) => found.push(filter),
+                Item::Group(group) => group.filters(found),
+                Item::Malformed | Item::Unsupported => {}
+            }
+        }
+    }
+
     /// The cohorts that decide this group. Unsupported groups decide nothing.
     fn references(&self, depth: usize, found: &mut Vec<i64>) -> Result<(), CohortFailure> {
         if self.kind == GroupKind::Unsupported {
@@ -474,6 +497,11 @@ pub struct Definitions {
     pub static_cohorts: Vec<i64>,
     pub group_types: HashMap<String, i32>,
     pub group_names: HashMap<i32, String>,
+    /// Some enabled flags cannot be read. They are not in `flags`, and every answer
+    /// says so, because SDKs then keep the last value.
+    pub unreadable: bool,
+    /// About the memory that the compiled patterns take.
+    pub pattern_bytes: usize,
 }
 
 /// A flag's own key, and the keys of flags that it depends on.
@@ -499,15 +527,23 @@ impl Definitions {
         cohorts: Vec<CohortRow>,
         group_types: Vec<(String, i32)>,
     ) -> Self {
-        let mut unreadable = Vec::new();
+        let mut unreadable = false;
+        let mut omitted = Vec::new();
+        let mut patterns = Patterns::new(MAX_TEAM_PATTERNS);
         let mut flags = BTreeMap::new();
         // Encrypted payloads are for `remote_config` only, and nothing can depend on them.
         for row in rows.into_iter().filter(|row| !row.has_encrypted_payloads) {
             let filters = read_filters(&row.filters);
-            if filters.is_none() && (row.active || !is_version_1(&row.filters)) {
-                unreadable.push(row.id);
+            if filters.is_none() {
+                if !is_version_1(&row.filters) || (row.active && !has_conditions(&row.filters)) {
+                    omitted.push(row.id);
+                } else if row.active {
+                    tracing::warn!(flag = row.id, "the filters of a flag cannot be read");
+                    unreadable = true;
+                    continue;
+                }
             }
-            let flag = Flag {
+            let mut flag = Flag {
                 id: row.id,
                 key: row.key,
                 version: row.version,
@@ -519,7 +555,12 @@ impl Definitions {
                 filters: filters.filter(|_| row.active).unwrap_or_default(),
                 missing_dependency: false,
                 in_cycle: false,
+                too_large: false,
             };
+            flag.too_large = prepare(flag.properties(), &mut patterns).is_none();
+            if flag.too_large {
+                tracing::warn!(flag = row.id, "the patterns of a flag need too much memory");
+            }
             flags.insert(row.id, flag);
         }
 
@@ -529,7 +570,7 @@ impl Definitions {
                 dependents.entry(id).or_default().push(flag.id);
             }
         }
-        let left_out = transitive(unreadable, &dependents);
+        let left_out = transitive(omitted, &dependents);
         flags.retain(|id, _| !left_out.contains(id));
 
         let missing = dependents.keys().filter(|id| !flags.contains_key(id));
@@ -572,7 +613,7 @@ impl Definitions {
             .collect();
         let needed = sorted.iter().flat_map(Flag::properties);
         let needed: Vec<i64> = needed.filter_map(PropertyFilter::cohort_id).collect();
-        let cohorts = read_cohorts(cohorts, needed);
+        let cohorts = read_cohorts(cohorts, needed, &mut patterns);
         let is_static = cohorts.iter().filter(|(_, cohort)| cohort.is_static);
         Self {
             by_id,
@@ -584,6 +625,8 @@ impl Definitions {
                 .collect(),
             group_types: group_types.into_iter().collect(),
             flags: sorted,
+            unreadable,
+            pattern_bytes: MAX_TEAM_PATTERNS - patterns.left(),
         }
     }
 
@@ -648,14 +691,52 @@ pub fn is_version_1(filters: &Value) -> bool {
     version.is_none_or(|version| version.as_f64() == Some(1.0))
 }
 
-/// None for a format or an operator that this version does not know.
+/// Whether PostHog's cache builder finds the conditions of a version 1 document
+/// (`python_reads_conditions` in `config_format.rs`). It leaves out a flag where it does
+/// not, with all that depend on it and without an error.
+fn has_conditions(filters: &Value) -> bool {
+    let list = |value: Option<&Value>| match value {
+        Some(Value::Array(items)) => Some(items.clone()),
+        Some(value) if !crate::is_falsy(value) => None,
+        _ => Some(vec![]),
+    };
+    let readable = |condition: &Value| {
+        let properties = condition.as_object().map(|c| list(c.get("properties")));
+        properties
+            .flatten()
+            .is_some_and(|properties| properties.iter().all(Value::is_object))
+    };
+    list(filters.get("groups")).is_some_and(|conditions| conditions.iter().all(readable))
+}
+
+/// Compiles the patterns of a flag or a cohort. None if they take too much memory.
+fn prepare<'a>(
+    filters: impl IntoIterator<Item = &'a PropertyFilter>,
+    patterns: &mut Patterns,
+) -> Option<()> {
+    let start = patterns.left();
+    for filter in filters {
+        let used = start - patterns.left();
+        filter.prepare(patterns, MAX_FLAG_PATTERNS.saturating_sub(used))?;
+    }
+    Some(())
+}
+
+/// The stored filters of a flag as PostHog's flags server reads them, or None if it
+/// cannot: another version, a wrong type anywhere, or an unknown operator. The one place
+/// that decides this, also for imported flags. Patterns are not looked at: an invalid one
+/// matches nothing.
 pub fn read_filters(filters: &Value) -> Option<Filters> {
     let readable = is_version_1(filters) && depth_within(filters, MAX_JSON_DEPTH);
     readable.then(|| Filters::deserialize(filters).ok())?
 }
 
 /// The needed cohorts and those they refer to.
-fn read_cohorts(rows: Vec<CohortRow>, needed: Vec<i64>) -> HashMap<i64, Cohort> {
+fn read_cohorts(
+    rows: Vec<CohortRow>,
+    needed: Vec<i64>,
+    patterns: &mut Patterns,
+) -> HashMap<i64, Cohort> {
     let mut rows: HashMap<i64, CohortRow> = rows.into_iter().map(|row| (row.id, row)).collect();
     let mut references = HashMap::new();
     let mut cohorts = HashMap::new();
@@ -673,7 +754,14 @@ fn read_cohorts(rows: Vec<CohortRow>, needed: Vec<i64>) -> HashMap<i64, Cohort> 
         let root = filters.flatten().map(|filters| filters.properties);
         let mut found = Vec::new();
         let result = match &root {
-            Some(root) => root.references(0, &mut found),
+            Some(root) => root.references(0, &mut found).and_then(|()| {
+                let mut filters = Vec::new();
+                root.filters(&mut filters);
+                prepare(filters, patterns).ok_or_else(|| {
+                    tracing::warn!(cohort = id, "the patterns of a cohort need too much memory");
+                    CohortFailure::TooLarge
+                })
+            }),
             None if empty || row.is_static => Ok(()),
             None => Err(CohortFailure::Malformed),
         };

@@ -1,7 +1,8 @@
 //! One property filter against a set of properties, with PostHog's coercions.
 
 use std::borrow::Cow;
-use std::sync::OnceLock;
+use std::collections::HashMap;
+use std::sync::{Arc, OnceLock};
 
 use chrono::{DateTime, Utc};
 use chrono_tz::Tz;
@@ -14,9 +15,27 @@ use crate::dates;
 /// Bounds the time of a pattern with look-around or back-references, as in PostHog.
 /// Other patterns run in linear time.
 const BACKTRACK_LIMIT: usize = 10_000;
-/// A step can read the whole text, so longer texts get fewer steps than in PostHog.
-const FULL_LIMIT_LENGTH: usize = 512;
-const LENGTH_FACTOR: usize = 8;
+/// A step can read the whole text, so longer texts than this get fewer steps than in
+/// PostHog. There, 10,000 steps are too few for most patterns on them anyway.
+const FULL_LIMIT_LENGTH: usize = 16 * 1024;
+const LENGTH_FACTOR: usize = 16;
+/// Of one compiled part of a pattern. PostHog has the same limit, the default of the
+/// library, and a pattern above it, such as `\w{250}`, matches nothing, like an invalid one.
+const MAX_PATTERN_SIZE: usize = 10 * 1024 * 1024;
+/// The size of a pattern is not known, only which limit it passes. Each failed attempt
+/// costs as much as its limit, so all together cost little more than the last.
+const PATTERN_SIZES: [usize; 6] = [
+    16 * 1024,
+    64 * 1024,
+    256 * 1024,
+    1024 * 1024,
+    4 * 1024 * 1024,
+    MAX_PATTERN_SIZE,
+];
+/// To find out that a pattern is above the limit takes about a tenth of a second.
+const COST_OF_TOO_LARGE: usize = 1024 * 1024;
+/// Instructions of a pattern with look-around or back-references.
+const MAX_PROGRAM: usize = 100_000;
 const PERSON_METADATA: &str = "__posthog_person_metadata__";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -97,14 +116,12 @@ pub struct PropertyFilter {
     /// Honoured in cohorts only, as in PostHog.
     pub negation: bool,
     pub group_type_index: Option<i32>,
-    pattern: Option<Pattern>,
+    /// Compiled by [`PropertyFilter::prepare`], or when it is first needed.
+    pattern: OnceLock<Option<Arc<Pattern>>>,
 }
 
 impl From<RawFilter> for PropertyFilter {
     fn from(raw: RawFilter) -> Self {
-        let has_pattern = matches!(raw.operator, Some(Operator::Regex | Operator::NotRegex));
-        let pattern = raw.value.as_ref().filter(|_| has_pattern);
-        let pattern = pattern.and_then(|value| Pattern::new(&text(value)));
         let key = match raw.kind {
             FilterKind::PersonMetadata => format!("{PERSON_METADATA}{}", raw.key),
             _ => raw.key,
@@ -116,7 +133,7 @@ impl From<RawFilter> for PropertyFilter {
             kind: raw.kind,
             negation: raw.negation.unwrap_or(false),
             group_type_index: raw.group_type_index,
-            pattern,
+            pattern: OnceLock::new(),
         }
     }
 }
@@ -132,17 +149,90 @@ pub(crate) fn text_or_number<'de, D: Deserializer<'de>>(from: D) -> Result<Strin
 #[derive(Debug, Clone)]
 struct Pattern {
     regex: fancy_regex::Regex,
-    /// With lower limits, for texts that are up to 8, 64, ... times as long.
-    for_long: [OnceLock<Option<fancy_regex::Regex>>; 4],
+    /// With lower limits, for texts that are up to 16 times as long, and for longer ones.
+    for_long: [OnceLock<Option<fancy_regex::Regex>>; 2],
+}
+
+/// Why there is no compiled pattern.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PatternError {
+    Invalid,
+    /// Above PostHog's limit, so PostHog treats it as an invalid one.
+    TooLarge,
+    /// It needs more memory than the caller allows.
+    NotAllowed,
+}
+
+/// The compiled patterns of a team. Filters with the same text share one.
+#[derive(Debug)]
+pub struct Patterns {
+    compiled: HashMap<String, Option<Arc<Pattern>>>,
+    /// About how much memory more may take.
+    left: usize,
+}
+
+impl Patterns {
+    pub fn new(allowed: usize) -> Self {
+        Self {
+            compiled: HashMap::new(),
+            left: allowed,
+        }
+    }
+
+    pub fn left(&self) -> usize {
+        self.left
+    }
+
+    /// None if the pattern would take more than `allowed` or than what is left.
+    fn get(&mut self, text: &str, allowed: usize) -> Option<Option<Arc<Pattern>>> {
+        if let Some(known) = self.compiled.get(text) {
+            return Some(known.clone());
+        }
+        let (pattern, cost) = match Pattern::new(text, allowed.min(self.left)) {
+            Ok((pattern, size)) => (Some(Arc::new(pattern)), size),
+            Err(PatternError::Invalid) => (None, 0),
+            Err(PatternError::TooLarge) => (None, COST_OF_TOO_LARGE),
+            Err(PatternError::NotAllowed) => {
+                // The attempt took time too.
+                self.left -= self.left / 8;
+                return None;
+            }
+        };
+        if cost > allowed.min(self.left) {
+            return None;
+        }
+        self.left -= cost;
+        self.compiled.insert(text.to_owned(), pattern.clone());
+        Some(pattern)
+    }
 }
 
 impl Pattern {
-    /// None for an invalid pattern, which matches nothing.
-    fn new(pattern: &str) -> Option<Self> {
-        Some(Self {
-            regex: compile(pattern, BACKTRACK_LIMIT)?,
-            for_long: Default::default(),
-        })
+    /// The pattern and about how much memory it takes, at most `allowed`.
+    fn new(pattern: &str, allowed: usize) -> Result<(Self, usize), PatternError> {
+        // Each of these starts a part that is compiled on its own.
+        let starts = ["(?=", "(?!", "(?<=", "(?<!", "(?>", "(?(", "\\K", "\\G"];
+        let parts: usize = starts
+            .iter()
+            .map(|start| pattern.matches(start).count())
+            .sum();
+        for (index, size) in PATTERN_SIZES.into_iter().enumerate() {
+            let total = size.saturating_mul(2 * parts + 1);
+            // The first attempt tells whether the pattern is valid.
+            if index > 0 && total > allowed {
+                return Err(PatternError::NotAllowed);
+            }
+            match compile(pattern, BACKTRACK_LIMIT, size) {
+                Ok(_) if total > allowed => return Err(PatternError::NotAllowed),
+                Ok(regex) => {
+                    let for_long = Default::default();
+                    return Ok((Self { regex, for_long }, total));
+                }
+                Err(PatternError::Invalid) => return Err(PatternError::Invalid),
+                Err(PatternError::TooLarge | PatternError::NotAllowed) => {}
+            }
+        }
+        Err(PatternError::TooLarge)
     }
 
     /// None if it takes too long.
@@ -156,22 +246,34 @@ impl Pattern {
             length *= LENGTH_FACTOR;
             limit /= LENGTH_FACTOR;
             regex = longer
-                .get_or_init(|| compile(self.regex.as_str(), limit))
+                .get_or_init(|| compile(self.regex.as_str(), limit, MAX_PATTERN_SIZE).ok())
                 .as_ref();
         }
         regex?.is_match(text).ok()
     }
 }
 
-fn compile(pattern: &str, limit: usize) -> Option<fancy_regex::Regex> {
-    fancy_regex::RegexBuilder::new(pattern)
-        .backtrack_limit(limit)
-        .build()
-        .ok()
+fn compile(pattern: &str, steps: usize, size: usize) -> Result<fancy_regex::Regex, PatternError> {
+    use fancy_regex::{CompileError, Error};
+    let regex = fancy_regex::RegexBuilder::new(pattern)
+        .backtrack_limit(steps)
+        .delegate_size_limit(size)
+        .max_prog_size(MAX_PROGRAM)
+        .build();
+    regex.map_err(|error| match error {
+        Error::CompileError(error) => match *error {
+            CompileError::InnerError(error) if error.size_limit().is_some() => {
+                PatternError::TooLarge
+            }
+            _ => PatternError::Invalid,
+        },
+        _ => PatternError::Invalid,
+    })
 }
 
-pub fn is_valid_pattern(pattern: &str) -> bool {
-    Pattern::new(pattern).is_some()
+/// About how much memory the pattern takes, if that is at most `allowed`.
+pub fn pattern_size(pattern: &str, allowed: usize) -> Result<usize, PatternError> {
+    Pattern::new(pattern, allowed).map(|(_, size)| size)
 }
 
 /// The key under which `created_at` of the person is found by `person_metadata` filters.
@@ -195,6 +297,21 @@ pub struct Settings {
 pub struct MatchError(&'static str);
 
 impl PropertyFilter {
+    fn has_pattern(&self) -> bool {
+        matches!(self.operator, Some(Operator::Regex | Operator::NotRegex))
+    }
+
+    /// Compiles the pattern, if there is one. None if it takes more than `allowed`, or
+    /// than what is left: then the filter must not be used.
+    pub fn prepare(&self, patterns: &mut Patterns, allowed: usize) -> Option<()> {
+        if let Some(value) = self.value.as_ref().filter(|_| self.has_pattern()) {
+            let pattern = patterns.get(&text(value), allowed)?;
+            // If it is there already, it is the same.
+            let _ = self.pattern.set(pattern);
+        }
+        Some(())
+    }
+
     /// Whether the properties match. `negation` is up to the caller.
     pub fn matches(
         &self,
@@ -238,7 +355,11 @@ impl PropertyFilter {
             IcontainsMulti => Ok(contains_any(filter, property)),
             NotIcontainsMulti => Ok(!contains_any(filter, property)),
             Regex | NotRegex => {
-                let Some(pattern) = &self.pattern else {
+                let pattern = self.pattern.get_or_init(|| {
+                    let pattern = Pattern::new(&text(filter), usize::MAX);
+                    pattern.ok().map(|(pattern, _)| Arc::new(pattern))
+                });
+                let Some(pattern) = pattern else {
                     return Ok(false);
                 };
                 let found = pattern.is_match(&text(property));

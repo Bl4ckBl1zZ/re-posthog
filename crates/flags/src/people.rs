@@ -24,7 +24,7 @@ use crate::evaluate::{self, Evaluation, Outcome, Selection, Stored, Subject};
 use crate::model::{Definitions, FlagRow};
 use crate::record::Record;
 use crate::sdk::settings;
-use crate::store::{self, store};
+use crate::store::{self, Deadline, object, store};
 use crate::{filters, matching};
 
 const TAG: &str = "feature_flags";
@@ -79,7 +79,7 @@ pub async fn user_blast_radius(
             "aggregation_group_type_index": request.group_type_index,
         }]),
     )]);
-    let filters = filters::check(&condition, None)?;
+    let filters = filters::check_apart(condition, None).await?;
     let count = count(&context, &access.team, filters, request.group_type_index);
     let result = tokio::time::timeout(TIMEOUT, count).await;
     let result = result.map_err(|_| ApiError::Unavailable("The count takes too long.".into()))?;
@@ -133,7 +133,9 @@ async fn count(
         filters,
     };
     let rows = store::load(context, team).await?;
-    let definitions = Definitions::new(vec![flag], rows.cohorts, rows.group_types);
+    let build = move || Definitions::new(vec![flag], rows.cohorts, rows.group_types);
+    let definitions = tokio::task::spawn_blocking(build).await;
+    let definitions = definitions.map_err(ApiError::internal)?;
     let settings = settings(team);
     let selection = Selection::default();
     let matches = |subject: &Subject, stored: &Stored| {
@@ -211,13 +213,6 @@ async fn count(
     })
 }
 
-fn object(value: Value) -> Map<String, Value> {
-    match value {
-        Value::Object(value) => value,
-        _ => Map::new(),
-    }
-}
-
 /// Evaluates enabled flags for someone, with what is stored about them. All flags
 /// if `wanted` is `None`.
 async fn evaluate_for(
@@ -227,7 +222,8 @@ async fn evaluate_for(
     groups: Map<String, Value>,
     wanted: Option<&str>,
 ) -> Result<(std::sync::Arc<Definitions>, Evaluation), ApiError> {
-    let definitions = store().definitions(context, team).await?;
+    let deadline = Deadline::default();
+    let definitions = store().definitions(context, team, deadline).await?;
     let flags = definitions.flags.iter().enumerate();
     let disabled: HashSet<usize> = flags
         .filter(|(_, flag)| !flag.active)
@@ -244,8 +240,9 @@ async fn evaluate_for(
     };
     subject.complete();
     let needs = evaluate::needs(&definitions, &selection, &subject);
+    let postgres = &context.postgres;
     let stored =
-        store::read_stored(&context.postgres, team.id, &definitions, &subject, &needs).await;
+        store::read_stored(postgres, team.id, &definitions, &subject, &needs, deadline).await;
     if stored.properties_failed || stored.ids_failed {
         let detail = "The person cannot be read. Please try again.";
         return Err(ApiError::Unavailable(detail.into()));
