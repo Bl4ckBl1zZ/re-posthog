@@ -26,7 +26,7 @@ Phase 1 is running. Started 2026-12-22. The limit of 8 agents was lifted by the 
 | H2 SDK, load, crash and browser tests | running | sdke2e:22300 | tests/{sdk,load,crash,e2e}, tools/test |
 | P1 Images, install, backup | PR 12, fixed (1892bcb), re-check running | pack:22400 | deploy, Dockerfile, docs/install.md, docs/operations.md |
 | A2 Capture endpoints | PR 18, fixing review findings | cap:22500 | crates/capture except disk_log |
-| A3 Ingestion, writer, GeoIP, mirror | PR 24, review running; then `prepare` and `ingested_event` | ingest:22600 | crates/ingest |
+| A3 Ingestion, writer, GeoIP, mirror | PR 24, fixing review findings (4 high); then `prepare` and `ingested_event` | ingest:22600 | crates/ingest |
 | B1 Persons, groups, merges | PR 16, review running | b | crates/persons |
 | D1 Flags and remote config | PR 15, last fixes after re-check, then merge | d | crates/flags |
 | R1 Recording storage and API | fixing review findings (2 critical); may use migration 0008 | replay:22700 | crates/replay |
@@ -87,8 +87,8 @@ trend 22 ms, with `FINAL` 263 ms.
 - Wiring from ingestion: `context.geoip = app_ingest::MaxMind::open(..)`; capture refuses
   requests with `X-Mirrored-By` (loops); config for the mirror rate (now 1,000 events/s);
   size on disk from the log. Default GeoIP file: DB-IP City Lite (CC BY 4.0, needs a link).
-- The mirror gives up half of its backlog when the log is 80 % full: the old instance then
-  misses events. Must be shown clearly, and blocks a rollback without a gap.
+- The mirror gives up half of its backlog when the log is 80 % full, recordings first. Every
+  range it gives up is stored; `migrate verify` and the rollback guide must show them.
 - Limits of the ClickHouse read profile: 2 threads, 1 GiB and 300 s per query, spilling at
   402,653,184 bytes, 0 refused. The engine must stay below them.
 - Repeat all backup and restore tests with the real server once `main` is wired. Idea for
