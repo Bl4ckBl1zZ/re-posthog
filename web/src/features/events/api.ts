@@ -14,17 +14,23 @@ export interface LiveEvent {
  */
 export const liveEventsPath = (teamId: number) => projectPath(teamId, 'live_events/')
 
+/** Apps send ids of any type. */
+const toText = (value: unknown) => (typeof value === 'string' ? value : value == null ? '' : JSON.stringify(value))
+
 /** Null for a message that is not an event, such as one of a newer server. */
 export function parseLiveEvent(data: string): LiveEvent | null {
   try {
-    const value = JSON.parse(data) as Partial<LiveEvent> | null
+    const value = JSON.parse(data) as Partial<Record<keyof LiveEvent, unknown>> | null
     if (typeof value?.uuid !== 'string' || typeof value.event !== 'string') return null
     return {
       uuid: value.uuid,
       event: value.event,
-      distinct_id: value.distinct_id ?? '',
-      timestamp: value.timestamp ?? new Date().toISOString(),
-      properties: value.properties ?? {},
+      distinct_id: toText(value.distinct_id),
+      timestamp: Number.isNaN(Date.parse(toText(value.timestamp))) ? new Date().toISOString() : toText(value.timestamp),
+      properties:
+        typeof value.properties === 'object' && !Array.isArray(value.properties)
+          ? ((value.properties ?? {}) as LiveEvent['properties'])
+          : {},
     }
   } catch {
     return null

@@ -4,6 +4,8 @@ import { TEST_CODE, type World } from '@/testing/world'
 import { LEVELS, type Me } from './api'
 
 export const INVITE_TOKEN = 'invite-token'
+/** Whom the invite is for. */
+export const INVITED = 'sam@example.com'
 export const RESET_TOKEN = 'reset-token'
 export const BACKUP_CODE = 'backup-01'
 
@@ -45,6 +47,7 @@ const checkReset = (token: unknown) => {
 
 export const mock: MockFeature = (world) => ({
   'GET /_preflight/': () => world.preflight,
+  'GET /_health/': () => ({ version: '0.1.0', web_version: 'test' }),
   'GET /api/users/@me/': () => toMe(world),
   'PATCH /api/users/@me/': ({ body }) => {
     if (body.password !== undefined) {
@@ -75,7 +78,7 @@ export const mock: MockFeature = (world) => ({
     return { success: true }
   },
   'POST /api/login/token/': ({ body }) => {
-    if (!world.waitingForCode) throw fail(400, '2fa_expired', 'Your sign-in has expired. Start again.')
+    if (!world.waitingForCode) throw fail(401, 'not_authenticated', 'Authentication credentials were not provided or are invalid.')
     if (body.token !== TEST_CODE && body.token !== BACKUP_CODE) {
       throw fail(400, '2fa_invalid', 'This code is not valid.', 'token')
     }
@@ -125,16 +128,21 @@ export const mock: MockFeature = (world) => ({
   'GET /api/signup/:token/': ({ params }) => {
     checkInvite(params.token)
     return {
-      target_email: 'sam@example.com',
+      target_email: INVITED,
       organization_name: 'Northwind',
       has_account: world.invitedHasAccount,
     }
   },
   'POST /api/signup/:token/': ({ params, body }) => {
     checkInvite(params.token)
-    if (!world.signedIn) {
+    if (world.signedIn) {
+      if (world.user.email !== INVITED) {
+        throw fail(400, 'invalid_recipient', 'This invite is for another e-mail address.')
+      }
+    } else {
+      if (world.invitedHasAccount) throw fail(400, 'account_exists', 'This address has an account. Sign in first.')
       checkPassword(body.password)
-      Object.assign(world.user, { name: body.name, email: 'sam@example.com' })
+      Object.assign(world.user, { name: body.name, email: INVITED })
       world.signedIn = true
     }
     return { success: true }

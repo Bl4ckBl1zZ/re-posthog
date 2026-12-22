@@ -1,7 +1,7 @@
-import { useMutation } from '@tanstack/react-query'
 import { useMemo } from 'react'
 import { encode } from 'uqr'
 
+import { useMutation } from '@/api/mutation'
 import { Banner } from '@/components/banner'
 import { Button } from '@/components/button'
 import { CodeBlock, CopyField } from '@/components/code-block'

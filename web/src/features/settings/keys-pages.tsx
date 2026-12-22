@@ -1,7 +1,8 @@
-import { type QueryKey, useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { type QueryKey, useQuery, useQueryClient } from '@tanstack/react-query'
 import { KeyRound, Plus, Trash2 } from 'lucide-react'
 import { type ReactNode, useState } from 'react'
 
+import { useMutation } from '@/api/mutation'
 import { useCurrentProject } from '@/app/session'
 import { Banner } from '@/components/banner'
 import { Button, IconButton } from '@/components/button'
@@ -115,7 +116,7 @@ function KeyList({ title, queryKey, load, onCreate, onDelete, initialScopes, ren
       cell: (key) => <span className="font-medium">{key.label}</span>,
       sortValue: (key) => key.label,
     },
-    { id: 'mask', header: 'Key', cell: (key) => <code className="font-mono text-xs">{key.mask_value}</code> },
+    { id: 'mask', header: 'Key', belowOnPhone: true, cell: (key) => <code className="font-mono text-xs">{key.mask_value}</code> },
     {
       id: 'scopes',
       header: 'Access',
@@ -123,12 +124,14 @@ function KeyList({ title, queryKey, load, onCreate, onDelete, initialScopes, ren
     },
     {
       id: 'used',
+      belowOnPhone: true,
       header: 'Last used',
       cell: (key) => <TimeAgo value={key.last_used_at} />,
       sortValue: (key) => key.last_used_at,
     },
     {
       id: 'created',
+      belowOnPhone: true,
       header: 'Created',
       cell: (key) => <TimeAgo value={key.created_at} />,
       sortValue: (key) => key.created_at,
@@ -230,7 +233,14 @@ function CreateKeyDialog({ about, initialScopes, renderScopes, onCreate, onCreat
     )
   }
   return (
-    <Dialog open onOpenChange={(open) => !open && onClose()} title="New key" description={about}>
+    <Dialog
+      open
+      // The key may exist already. Closing now would lose it.
+      closable={!create.isPending}
+      onOpenChange={(open) => !open && onClose()}
+      title="New key"
+      description={about}
+    >
       <Form<{ label: string }> onSubmit={create.mutate} error={create.error}>
         <TextField
           label="Name"
@@ -242,7 +252,9 @@ function CreateKeyDialog({ about, initialScopes, renderScopes, onCreate, onCreat
         />
         {renderScopes?.(scopes, setScopes)}
         <DialogActions>
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={onClose} disabled={create.isPending}>
+            Cancel
+          </Button>
           <Button type="submit" variant="primary" loading={create.isPending} disabled={scopes.length === 0}>
             Create key
           </Button>

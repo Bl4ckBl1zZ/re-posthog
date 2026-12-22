@@ -74,8 +74,42 @@ test('feature flags can depend on flags, but not on events', async () => {
   await user.click(screen.getByRole('button', { name: 'Add filter' }))
   await user.click(await screen.findByRole('option', { name: 'dark-mode' }))
   expect(last()).toMatchObject([{ type: 'flag', key: '22', operator: 'flag_evaluates_to', value: true }])
-  await user.click(screen.getByRole('combobox', { name: 'Property' }))
+  await user.click(screen.getByRole('combobox', { name: 'Property of flag' }))
   expect(screen.queryByRole('group', { name: 'Event properties' })).toBeNull()
+})
+
+test('typing asks the server once, not for every letter', async () => {
+  const { user, world } = renderWithData(<Editor start={[]} />)
+  await user.click(screen.getByRole('button', { name: 'Add filter' }))
+  await screen.findByRole('option', { name: 'industry' })
+  world.requests = []
+  await user.keyboard('current')
+  await screen.findByRole('option', { name: '$current_url' })
+  await new Promise((resolve) => setTimeout(resolve, 600))
+  // One for each kind: event, person, company and cohort.
+  expect(world.requests).toHaveLength(4)
+})
+
+test('another project has its own properties', async () => {
+  const { user, rerender } = renderWithData(<PropertyFilterEditor teamId={1} filters={[]} onChange={onChange} />)
+  await user.click(screen.getByRole('button', { name: 'Add filter' }))
+  await screen.findByRole('option', { name: '$browser' })
+  await user.keyboard('{Escape}')
+  rerender(<PropertyFilterEditor teamId={7} filters={[]} onChange={onChange} key="7" />)
+  await user.click(screen.getByRole('button', { name: 'Add filter' }))
+  await screen.findByRole('option', { name: 'only_in_7' })
+  expect(screen.queryByRole('option', { name: '$browser' })).toBeNull()
+})
+
+test('a filter says whose property it uses', () => {
+  const start: PropertyFilter[] = [
+    { type: 'event', key: 'plan', operator: 'is_set' },
+    { type: 'person', key: 'plan', operator: 'is_set' },
+  ]
+  renderWithData(<Editor start={start} />)
+  const [event, person] = screen.getAllByRole('combobox', { name: /^Property/ })
+  expect(event?.textContent).toMatch(/event/i)
+  expect(person?.textContent).toMatch(/person/i)
 })
 
 test('keeps filters it cannot edit, and can remove them', async () => {

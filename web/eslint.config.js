@@ -9,6 +9,18 @@ export default tseslint.config(
     rules: {
       // The router redirects and answers "not found" by throwing plain objects.
       '@typescript-eslint/only-throw-error': 'off',
+      'no-restricted-imports': [
+        'error',
+        {
+          paths: [
+            {
+              name: '@tanstack/react-query',
+              importNames: ['useMutation'],
+              message: "Use '@/api/mutation', which ignores a double click.",
+            },
+          ],
+        },
+      ],
       '@typescript-eslint/no-unused-vars': ['error', { varsIgnorePattern: '^_', argsIgnorePattern: '^_' }],
     },
   },

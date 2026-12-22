@@ -47,7 +47,7 @@ export const mock: MockFeature = (world) => {
       last_used_at: ago(9),
     },
   ]
-  let serverKeys: ApiKey[] = []
+  const serverKeys = new Map<string | undefined, ApiKey[]>()
   let sessions: LoginSession[] = [
     { id: 's1', created_at: ago(30), last_seen_at: ago(0), user_agent: 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36', is_current: true },
     { id: 's2', created_at: ago(24 * 6), last_seen_at: ago(20), user_agent: 'Mozilla/5.0 (iPhone; CPU iPhone OS 26_1 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/26.1 Mobile/15E148 Safari/604.1', is_current: false },
@@ -86,7 +86,7 @@ export const mock: MockFeature = (world) => {
     return {
       week_start_day: 0,
       anonymize_ips: false,
-      app_urls: ['https://shop.example.com'],
+      app_urls: [team.id === 1 ? 'https://shop.example.com' : `https://app${team.id}.example.com`],
       ...settings.get(team.id),
       id: team.id,
       name: team.name,
@@ -141,14 +141,14 @@ export const mock: MockFeature = (world) => {
       place(params.team).team.api_token = `phc_new${nextId++}abcdefghijklmnopqrstuvwxyzABCDEFGHIJ`
       return toSettings(params.team)
     },
-    'GET /api/environments/:team/project_secret_api_keys/': () => serverKeys,
-    'POST /api/environments/:team/project_secret_api_keys/': ({ body }) => {
+    'GET /api/environments/:team/project_secret_api_keys/': ({ params }) => serverKeys.get(params.team) ?? [],
+    'POST /api/environments/:team/project_secret_api_keys/': ({ params, body }) => {
       const key = createKey(body, 'phs')
-      serverKeys = [...serverKeys, stored(key)]
+      serverKeys.set(params.team, [...(serverKeys.get(params.team) ?? []), stored(key)])
       return key
     },
     'DELETE /api/environments/:team/project_secret_api_keys/:id/': ({ params }) => {
-      serverKeys = serverKeys.filter(({ id }) => id !== params.id)
+      serverKeys.set(params.team, (serverKeys.get(params.team) ?? []).filter(({ id }) => id !== params.id))
     },
     'GET /api/personal_api_keys/': () => personalKeys,
     'POST /api/personal_api_keys/': ({ body }) => {
@@ -221,6 +221,7 @@ export const mock: MockFeature = (world) => {
     },
     'GET /api/organizations/:id/invites/': () => page(invites),
     'POST /api/organizations/:id/invites/': ({ body }) => {
+      if (body.target_email === 'broken@example.com') throw fail(400, 'invalid_recipient', 'Mail to this address is refused.', 'target_email')
       if (others.some(({ user }) => user.email === body.target_email)) {
         throw fail(400, 'invalid_input', 'This person is already a member.', 'target_email')
       }

@@ -1,4 +1,6 @@
-import { useDeferredValue, useState } from 'react'
+import { useState } from 'react'
+
+import { useSettled } from '@/lib/use-settled'
 
 import { MultiCombobox } from '../combobox'
 import { Input } from '../field'
@@ -102,7 +104,7 @@ function NumberInput({ label, value, onChange }: { label: string; value: string;
 
 function ManyValues({ teamId, filter, onChange }: Omit<ValueEditorProps, 'kind'>) {
   const [search, setSearch] = useState('')
-  const deferred = useDeferredValue(search)
+  const deferred = useSettled(search)
   const groupTypeIndex = filter.type === 'group' ? filter.group_type_index : null
   const values = usePropertyValues(teamId, { type: filter.type, key: filter.key, groupTypeIndex }, deferred, true)
   const current = Array.isArray(filter.value) ? filter.value.map(String) : asText(filter.value)

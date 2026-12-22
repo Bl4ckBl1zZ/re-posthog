@@ -28,12 +28,17 @@ function reduce(state: State, action: Action): State {
   switch (action.type) {
     case 'reset':
       return { ...EMPTY, status: state.status, error: state.error }
-    case 'add':
+    case 'add': {
+      // After a reconnect the server sends some events a second time.
+      const seen = new Set(state.events.map(({ uuid }) => uuid))
+      const fresh = action.events.filter(({ uuid }) => !seen.has(uuid) && seen.add(uuid))
+      if (fresh.length === 0) return state
       return {
         ...state,
-        total: state.total + action.events.length,
-        events: [...action.events.toReversed(), ...state.events].slice(0, MAX_EVENTS),
+        total: state.total + fresh.length,
+        events: [...fresh.toReversed(), ...state.events].slice(0, MAX_EVENTS),
       }
+    }
     case 'status':
       return { ...state, status: action.status, error: action.error }
   }

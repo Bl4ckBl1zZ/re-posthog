@@ -1,6 +1,7 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 
+import { useMutation } from '@/api/mutation'
 import { useCurrentProject } from '@/app/session'
 import { Banner } from '@/components/banner'
 import { Button } from '@/components/button'
@@ -13,11 +14,30 @@ import { Select } from '@/components/select'
 import { ErrorState, LoadingState } from '@/components/states'
 import { Switch } from '@/components/switch'
 import { toast } from '@/components/toast'
+import { UnsavedGuard } from '@/components/unsaved-guard'
 import { meQuery } from '@/features/auth/api'
+import { useEdits } from '@/lib/use-edits'
 
 import { deleteProject, environmentQuery, type EnvironmentSettings, updateEnvironment, updateProject } from './api'
 
-const ZONES = [...new Set(['UTC', ...Intl.supportedValuesOf('timeZone')])].map((zone) => ({
+/** Browsers list some zones by names that were given up long ago. */
+const RENAMED: Record<string, string> = {
+  'Africa/Asmera': 'Africa/Asmara',
+  'America/Buenos_Aires': 'America/Argentina/Buenos_Aires',
+  'America/Godthab': 'America/Nuuk',
+  'Asia/Calcutta': 'Asia/Kolkata',
+  'Asia/Katmandu': 'Asia/Kathmandu',
+  'Asia/Rangoon': 'Asia/Yangon',
+  'Asia/Saigon': 'Asia/Ho_Chi_Minh',
+  'Atlantic/Faeroe': 'Atlantic/Faroe',
+  'Europe/Kiev': 'Europe/Kyiv',
+  'Pacific/Ponape': 'Pacific/Pohnpei',
+  'Pacific/Truk': 'Pacific/Chuuk',
+}
+
+const ZONES = [
+  ...new Set(['UTC', ...Intl.supportedValuesOf('timeZone').map((zone) => RENAMED[zone] ?? zone)]),
+].map((zone) => ({
   value: zone,
   label: zone.replaceAll('_', ' '),
 }))
@@ -45,21 +65,32 @@ export function ProjectPage() {
 function NamePanel({ disabled }: { disabled: boolean }) {
   const { project } = useCurrentProject()
   const queryClient = useQueryClient()
+  const { values, isDirty, edit, onSaved } = useEdits({ name: project.name })
   const save = useMutation({
     mutationFn: (values: { name: string }) => updateProject(project.id, values),
-    onSuccess: async () => {
+    onSuccess: async (_, sent) => {
       await queryClient.invalidateQueries({ queryKey: meQuery.queryKey })
+      onSaved(sent)
       toast.success('Project name saved')
     },
   })
   return (
     <Panel title="Name">
       <div className="max-w-lg">
-        <Form<{ name: string }> onSubmit={save.mutate} error={save.error}>
-          <TextField label="Name" name="name" required maxLength={64} defaultValue={project.name} disabled={disabled} />
+        <Form onSubmit={() => save.mutate(values)} error={save.error}>
+          <UnsavedGuard when={isDirty} />
+          <TextField
+            label="Name"
+            name="name"
+            required
+            maxLength={64}
+            value={values.name}
+            onValueChange={(name) => edit({ name })}
+            disabled={disabled}
+          />
           {!disabled && (
             <div>
-              <Button type="submit" loading={save.isPending}>
+              <Button type="submit" loading={save.isPending} disabled={!isDirty}>
                 Rename project
               </Button>
             </div>
@@ -74,19 +105,22 @@ function DataPanel({ settings, disabled }: { settings: EnvironmentSettings; disa
   const { team, organization } = useCurrentProject()
   const hasMore = organization.teams.filter(({ project_id }) => project_id === team.project_id).length > 1
   const queryClient = useQueryClient()
-  const [timezone, setTimezone] = useState(settings.timezone)
-  const [weekStart, setWeekStart] = useState<'0' | '1'>(settings.week_start_day === 1 ? '1' : '0')
-  const [anonymize, setAnonymize] = useState(settings.anonymize_ips)
+  const { values, changed, isDirty, edit, onSaved } = useEdits({
+    timezone: settings.timezone,
+    week_start_day: settings.week_start_day,
+    anonymize_ips: settings.anonymize_ips,
+    /** One per line, as it is typed. */
+    app_urls: settings.app_urls.join('\n'),
+  })
   const save = useMutation({
-    mutationFn: (values: { app_urls: string }) =>
+    mutationFn: ({ app_urls, ...rest }: typeof changed) =>
       updateEnvironment(team.id, {
-        timezone,
-        week_start_day: weekStart === '1' ? 1 : 0,
-        anonymize_ips: anonymize,
-        app_urls: values.app_urls.split('\n').map((line) => line.trim()).filter(Boolean),
+        ...rest,
+        ...(app_urls !== undefined && { app_urls: app_urls.split('\n').map((line) => line.trim()).filter(Boolean) }),
       }),
-    onSuccess: (next) => {
+    onSuccess: (next, sent) => {
       queryClient.setQueryData(environmentQuery(team.id).queryKey, next)
+      onSaved(sent)
       void queryClient.invalidateQueries({ queryKey: meQuery.queryKey })
       toast.success('Project settings saved')
     },
@@ -94,7 +128,8 @@ function DataPanel({ settings, disabled }: { settings: EnvironmentSettings; disa
   return (
     <Panel title={hasMore ? `Data in ${team.name}` : 'Data'}>
       <div className="max-w-lg">
-        <Form<{ app_urls: string }> onSubmit={save.mutate} error={save.error}>
+        <Form onSubmit={() => save.mutate(changed)} error={save.error}>
+          <UnsavedGuard when={isDirty} />
           <fieldset disabled={disabled} className="flex flex-col gap-4">
             <legend className="sr-only">Data</legend>
             <Field
@@ -106,8 +141,8 @@ function DataPanel({ settings, disabled }: { settings: EnvironmentSettings; disa
                 aria-label="Time zone"
                 searchPlaceholder="Search time zones"
                 options={ZONES}
-                value={timezone}
-                onChange={setTimezone}
+                value={values.timezone}
+                onChange={(timezone) => edit({ timezone })}
                 disabled={disabled}
               />
             </Field>
@@ -117,24 +152,30 @@ function DataPanel({ settings, disabled }: { settings: EnvironmentSettings; disa
                   { value: '0', label: 'Sunday' },
                   { value: '1', label: 'Monday' },
                 ]}
-                value={weekStart}
-                onChange={setWeekStart}
+                value={values.week_start_day === 1 ? '1' : '0'}
+                onChange={(day) => edit({ week_start_day: Number(day) })}
                 disabled={disabled}
               />
             </Field>
             <Field label="Web addresses of your app" name="app_urls" hint="One per line, such as https://app.example.com.">
-              <TextArea mono rows={3} defaultValue={settings.app_urls.join('\n')} disabled={disabled} />
+              <TextArea
+                mono
+                rows={3}
+                value={values.app_urls}
+                onChange={({ target }) => edit({ app_urls: target.value })}
+                disabled={disabled}
+              />
             </Field>
             <Switch
               label="Do not store IP addresses"
               hint="Applies to new events. Addresses that are already stored stay."
-              checked={anonymize}
-              onChange={setAnonymize}
+              checked={values.anonymize_ips}
+              onChange={(anonymize_ips) => edit({ anonymize_ips })}
               disabled={disabled}
             />
             {!disabled && (
               <div>
-                <Button type="submit" variant="primary" loading={save.isPending}>
+                <Button type="submit" variant="primary" loading={save.isPending} disabled={!isDirty}>
                   Save changes
                 </Button>
               </div>

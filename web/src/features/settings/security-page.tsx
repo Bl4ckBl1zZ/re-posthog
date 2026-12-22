@@ -1,6 +1,7 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 
+import { useMutation } from '@/api/mutation'
 import { useCurrentProject } from '@/app/session'
 import { Badge } from '@/components/badge'
 import { Button } from '@/components/button'
@@ -187,12 +188,14 @@ function SessionsPanel() {
     },
     {
       id: 'activity',
+      belowOnPhone: true,
       header: 'Last active',
       sortValue: (session) => session.last_seen_at,
       cell: (session) => <TimeAgo value={session.last_seen_at} />,
     },
     {
       id: 'created',
+      belowOnPhone: true,
       header: 'Signed in',
       sortValue: (session) => session.created_at,
       cell: (session) => <TimeAgo value={session.created_at} />,

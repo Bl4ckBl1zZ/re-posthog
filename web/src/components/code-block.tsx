@@ -37,16 +37,16 @@ export function CopyButton({ text, label = 'Copy' }: { text: string; label?: str
 /** Code to read and copy. For typing code, use `CodeEditor`. */
 export function CodeBlock({ code, label = 'Code' }: { code: string; label?: string }) {
   return (
-    <div className="relative rounded-md border border-line bg-page">
+    <div className="flex items-start rounded-md border border-line bg-page">
       <pre
         tabIndex={0}
         aria-label={label}
         role="region"
-        className="overflow-x-auto p-3 pr-11 font-mono text-xs leading-5"
+        className="min-w-0 flex-1 overflow-x-auto p-3 font-mono text-xs leading-5"
       >
         <code>{code}</code>
       </pre>
-      <div className="absolute top-1.5 right-1.5 rounded-md bg-page">
+      <div className="shrink-0 p-1.5">
         <CopyButton text={code} label={`Copy ${label.toLowerCase()}`} />
       </div>
     </div>

@@ -1,7 +1,7 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { getRouteApi, Link, useNavigate, useRouter } from '@tanstack/react-router'
-import { useState } from 'react'
 
+import { useMutation } from '@/api/mutation'
 import { ApiError } from '@/api/request'
 import { useSignOut } from '@/app/account-menu'
 import { useMe } from '@/app/session'
@@ -9,7 +9,6 @@ import { Banner } from '@/components/banner'
 import { Button, LinkButton } from '@/components/button'
 import { Field, TextField } from '@/components/field'
 import { Form } from '@/components/form'
-import { PasswordInput } from '@/components/password-input'
 import { Select } from '@/components/select'
 import { Skeleton } from '@/components/states'
 import { createProject } from '@/features/settings/api'
@@ -26,13 +25,12 @@ import {
   preflightQuery,
   requestReset,
   setCurrentOrganization,
-  signIn,
   signUp,
-  verifySecondFactor,
 } from './api'
 import { AuthLayout, TEXT_LINK } from './layout'
 import { NewPasswordField } from './new-password'
 import { safeNext } from './routes'
+import { SignIn } from './sign-in'
 
 /** Starts the app for the person who just signed in, with nothing left of anyone before. */
 function useEnter() {
@@ -49,59 +47,29 @@ const isInvalidLink = (error: Error | null) => error instanceof ApiError && erro
 export function LoginPage() {
   const { next } = getRouteApi('/login').useSearch()
   const enter = useEnter()
-  const [needsCode, setNeedsCode] = useState(false)
-  const login = useMutation({
-    mutationFn: signIn,
-    onSuccess: () => enter(next),
-    onError: (error) => setNeedsCode(error instanceof ApiError && error.code === '2fa_required'),
-  })
-  const verify = useMutation({
-    mutationFn: ({ token }: { token: string }) => verifySecondFactor(token.replaceAll(/\s/g, '')),
-    onSuccess: () => enter(next),
-  })
-
-  if (needsCode) {
-    return (
-      <AuthLayout
-        // A new key, or the box would keep the e-mail address that was in its place.
-        key="code"
-        title="Enter your code"
-        description="Open your authenticator app and type the 6 digits. A backup code works too."
-        footer={
-          <button
-            type="button"
-            className={TEXT_LINK}
-            onClick={() => {
-              setNeedsCode(false)
-              login.reset()
-              verify.reset()
-            }}
-          >
-            Use another account
-          </button>
-        }
-      >
-        <Form<{ token: string }> onSubmit={verify.mutate} error={verify.error}>
-          <TextField label="Code" name="token" required mono autoFocus autoComplete="one-time-code" />
-          <Button type="submit" variant="primary" loading={verify.isPending}>
-            Sign in
-          </Button>
-        </Form>
-      </AuthLayout>
-    )
-  }
   return (
-    <AuthLayout title="Sign in" footer={<Link to="/reset" className={TEXT_LINK}>Forgot your password?</Link>}>
-      <Form<{ email: string; password: string }> onSubmit={login.mutate} error={login.error}>
-        <TextField label="E-mail" name="email" type="email" required autoFocus autoComplete="username" />
-        <Field label="Password" name="password">
-          <PasswordInput required autoComplete="current-password" />
-        </Field>
-        <Button type="submit" variant="primary" loading={login.isPending}>
-          Sign in
-        </Button>
-      </Form>
-    </AuthLayout>
+    <SignIn onDone={() => enter(next)}>
+      {({ step, form, description, restart }) => (
+        <AuthLayout
+          key={step}
+          title={step === 'code' ? 'Enter your code' : 'Sign in'}
+          description={description}
+          footer={
+            step === 'code' ? (
+              <button type="button" className={TEXT_LINK} onClick={restart}>
+                Use another account
+              </button>
+            ) : (
+              <Link to="/reset" className={TEXT_LINK}>
+                Forgot your password?
+              </Link>
+            )
+          }
+        >
+          {form}
+        </AuthLayout>
+      )}
+    </SignIn>
   )
 }
 
@@ -300,12 +268,30 @@ function JoinSignedIn({ token, invite, name, email }: { token: string; invite: I
   const enter = useEnter()
   const leave = useSignOut()
   const accept = useMutation({ mutationFn: () => acceptInvite(token), onSuccess: () => enter() })
+  const signOutFirst = () => leave.mutate(`/signup/${token}`)
+  if (email.toLowerCase() !== invite.target_email.toLowerCase()) {
+    return (
+      <AuthLayout
+        title={`Join ${invite.organization_name}`}
+        description={`This invite is for ${invite.target_email}. You are signed in as ${name} (${email}).`}
+        footer={
+          <Link to="/" className={TEXT_LINK}>
+            Stay signed in
+          </Link>
+        }
+      >
+        <Button variant="primary" onClick={signOutFirst} loading={leave.isPending}>
+          Sign out to use the invite
+        </Button>
+      </AuthLayout>
+    )
+  }
   return (
     <AuthLayout
       title={`Join ${invite.organization_name}`}
       description={`You are signed in as ${name} (${email}).`}
       footer={
-        <button type="button" className={TEXT_LINK} onClick={() => leave.mutate()}>
+        <button type="button" className={TEXT_LINK} onClick={signOutFirst}>
           Sign out to use another account
         </button>
       }
@@ -319,34 +305,43 @@ function JoinSignedIn({ token, invite, name, email }: { token: string; invite: I
   )
 }
 
-/** Shown when the organisation asks for a second factor and this person has none. */
-export function RequiredTwoFactorPage() {
+/** The way on for someone who cannot do anything in the organisation that is open. */
+function OtherOrganization() {
   const me = useMe()
   const enter = useEnter()
-  const leave = useSignOut()
   const change = useMutation({ mutationFn: setCurrentOrganization, onSuccess: () => enter() })
+  const others = me.organizations.filter(({ id }) => id !== me.organization?.id)
+  if (others.length === 0) return null
+  return (
+    <div className="mt-6 flex flex-col gap-2 border-t border-line pt-4">
+      <Field label="Or use another organisation">
+        <Select
+          options={others.map(({ id, name }) => ({ value: id, label: name }))}
+          placeholder="Choose"
+          onChange={change.mutate}
+        />
+      </Field>
+      {change.error && <Banner tone="danger">{change.error.message}</Banner>}
+    </div>
+  )
+}
+
+/** Shown when the organisation asks for a second factor and this person has none. */
+export function RequiredTwoFactorPage() {
+  const enter = useEnter()
+  const leave = useSignOut()
   return (
     <AuthLayout
       title="Protect your account"
       description="Your organisation asks everyone to use a second factor."
       footer={
-        <button type="button" className={TEXT_LINK} onClick={() => leave.mutate()}>
+        <button type="button" className={TEXT_LINK} onClick={() => leave.mutate(undefined)}>
           Sign out
         </button>
       }
     >
       <TwoFactorSetup onDone={() => enter()} />
-      {me.organizations.length > 1 && (
-        <div className="mt-6 border-t border-line pt-4">
-          <Field label="Or use another organisation">
-            <Select
-              options={me.organizations.map(({ id, name }) => ({ value: id, label: name }))}
-              placeholder="Choose"
-              onChange={change.mutate}
-            />
-          </Field>
-        </div>
-      )}
+      <OtherOrganization />
     </AuthLayout>
   )
 }
@@ -381,6 +376,7 @@ export function NewProjectPage() {
         footer={back}
       >
         <SignOutButton />
+        <OtherOrganization />
       </AuthLayout>
     )
   }
@@ -396,6 +392,7 @@ export function NewProjectPage() {
           Create project
         </Button>
       </Form>
+      {!me.team && <OtherOrganization />}
     </AuthLayout>
   )
 }
@@ -403,7 +400,7 @@ export function NewProjectPage() {
 function SignOutButton() {
   const leave = useSignOut()
   return (
-    <Button onClick={() => leave.mutate()} loading={leave.isPending}>
+    <Button onClick={() => leave.mutate(undefined)} loading={leave.isPending}>
       Sign out
     </Button>
   )

@@ -12,6 +12,8 @@ const EVENT: [string, PropertyDefinition['property_type']][] = [
   ['ordered_at', 'DateTime'],
   ['app_version', 'String'],
 ]
+/** Another project knows other events, so a cache that forgets the project shows. */
+const EVENT_OF_7: typeof EVENT = [['only_in_7', 'String']]
 const PERSON: typeof EVENT = [
   ['email', 'String'],
   ['plan', 'String'],
@@ -40,10 +42,10 @@ export const taxonomy: MockFeature = () => {
   }
   return {
     'GET /api/projects/:team/groups_types/': () => GROUP_TYPES,
-    'GET /api/projects/:team/property_definitions/': ({ query }) => {
+    'GET /api/projects/:team/property_definitions/': ({ query, params }) => {
       const type = query.get('type')
       const search = (query.get('search') ?? '').toLowerCase()
-      const known = type === 'person' ? PERSON : type === 'group' ? GROUP : EVENT
+      const known = type === 'person' ? PERSON : type === 'group' ? GROUP : params.team === '7' ? EVENT_OF_7 : EVENT
       return page(
         known
           .filter(([name]) => name.toLowerCase().includes(search))

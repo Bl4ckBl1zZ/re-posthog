@@ -1,6 +1,6 @@
 import { useQueryErrorResetBoundary } from '@tanstack/react-query'
 import { type ErrorComponentProps, Outlet, useRouter } from '@tanstack/react-router'
-import { useEffect } from 'react'
+import { lazy, Suspense, useEffect } from 'react'
 
 import { ApiError } from '@/api/request'
 import { LinkButton } from '@/components/button'
@@ -8,10 +8,20 @@ import { EmptyState, ErrorState } from '@/components/states'
 import { Toaster } from '@/components/toast'
 import { TooltipProvider } from '@/components/tooltip'
 
+import { useSessionEnded } from './session-end'
+
+const SignInAgain = lazy(() => import('./sign-in-again'))
+
 export function RootLayout() {
+  const ended = useSessionEnded()
   return (
     <TooltipProvider delay={400}>
       <Outlet />
+      {ended && (
+        <Suspense>
+          <SignInAgain />
+        </Suspense>
+      )}
       <Toaster />
     </TooltipProvider>
   )
@@ -20,11 +30,20 @@ export function RootLayout() {
 export function NotFoundPage() {
   return (
     <main className="p-6">
+      <NotFound />
+    </main>
+  )
+}
+
+/** For a page inside the navigation, where something with this id does not exist. */
+export function NotFound() {
+  return (
+    <>
       <title>Page not found · Analytics</title>
       <EmptyState isPage title="Page not found" action={<LinkButton to="/">Go to the start page</LinkButton>}>
         The address may be wrong, or you may not have access to it.
       </EmptyState>
-    </main>
+    </>
   )
 }
 

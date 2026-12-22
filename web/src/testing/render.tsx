@@ -26,7 +26,7 @@ export function renderApp(path: string, prepare?: (world: World) => void) {
   const world = startMock(prepare)
   const app = createApp(createMemoryHistory({ initialEntries: [path] }))
   render(<App app={app} />)
-  return { world, router: app.router, user: userEvent.setup() }
+  return { world, router: app.router, client: app.queryClient, user: userEvent.setup() }
 }
 
 /** Renders one component that asks the server for data but needs no page. */

@@ -4,7 +4,8 @@ import { createRootRouteWithContext, createRoute, lazyRouteComponent, notFound, 
 import { ApiError } from '@/api/request'
 import { type Me, meQuery, preflightQuery, setCurrentTeam } from '@/features/auth/api'
 
-import { NotFoundPage, RootLayout } from './root'
+import { findRedirect } from './redirects'
+import { NotFound, NotFoundPage, RootLayout } from './root'
 
 /** The parents that features hang their routes on. The tree is put together in `router.tsx`. */
 
@@ -47,11 +48,17 @@ export const projectRoute = createRoute({
     },
     stringify: ({ teamId }) => ({ teamId: String(teamId) }),
   },
-  beforeLoad: async ({ context: { queryClient, me }, params: { teamId } }) => {
-    if (me.organization && findTeam(me, teamId) && me.team?.id === teamId) return { organization: me.organization }
+  beforeLoad: async ({ context: { queryClient, me }, params: { teamId }, preload }) => {
+    const known = me.organization && findTeam(me, teamId) ? me.organization : null
+    if (known && me.team?.id === teamId) return { organization: known }
+    // Pointing at a link is no visit: the server must not remember it.
+    if (preload) {
+      if (known) return { organization: known }
+      throw notFound()
+    }
     // Also changes the organisation if the project belongs to another one of this user.
     const next = await setCurrentTeam(teamId).catch((error: unknown) => {
-      if (error instanceof ApiError && error.status >= 400 && error.status < 500) throw notFound()
+      if (error instanceof ApiError && error.attr === 'set_current_team') throw notFound()
       throw error
     })
     if (!next.organization || !findTeam(next, teamId)) throw notFound()
@@ -88,7 +95,16 @@ export const projectStartRoute = createRoute({
   },
 })
 
-const IN_PROJECT = /^(activity|annotations|cohorts|dashboard|events|feature_flags|insights|persons?|replay|settings|sql)(\/|$)/
+/** Old addresses of PostHog, and addresses of pages that do not exist. */
+export const unknownPageRoute = createRoute({
+  getParentRoute: () => projectRoute,
+  path: '/$',
+  beforeLoad: ({ params: { teamId, _splat = '' }, location }) => {
+    const target = findRedirect(_splat)
+    if (target !== undefined) throw redirect({ href: `/project/${teamId}/${target}${location.searchStr}`, replace: true })
+  },
+  component: NotFound,
+})
 
 /** Links without a project, such as `/insights/abc`, open in the project used last. */
 export const plainLinkRoute = createRoute({
@@ -96,7 +112,7 @@ export const plainLinkRoute = createRoute({
   path: '/$',
   beforeLoad: ({ context: { me }, params: { _splat = '' }, location }) => {
     const team = currentTeam(me)
-    if (!team || !IN_PROJECT.test(_splat)) throw notFound()
-    throw redirect({ href: `/project/${team.id}${location.href}` })
+    if (!team || /^project(\/|$)/.test(_splat)) throw notFound()
+    throw redirect({ href: `/project/${team.id}${location.href}`, replace: true })
   },
 })

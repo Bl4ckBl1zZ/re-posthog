@@ -1,10 +1,19 @@
 import { Filter, Plus, X } from 'lucide-react'
-import { useDeferredValue, useState } from 'react'
+import { useState } from 'react'
+
+import { useSettled } from '@/lib/use-settled'
 
 import { Button, IconButton } from '../button'
 import { Combobox, type ComboboxOption } from '../combobox'
 import { Select } from '../select'
-import { type PropertyDefinition, useCohortChoices, useFlagChoices, useGroupTypes, usePropertyDefinitions } from './api'
+import {
+  type GroupType,
+  type PropertyDefinition,
+  useCohortChoices,
+  useFlagChoices,
+  useGroupTypes,
+  usePropertyDefinitions,
+} from './api'
 import {
   type CohortFilter,
   describeFilter,
@@ -167,7 +176,7 @@ interface KeyPickerProps {
 /** One list of everything that can be filtered by, grouped by where it comes from. */
 function KeyPicker({ teamId, types, filter, onPick, defaultOpen = false }: KeyPickerProps) {
   const [search, setSearch] = useState('')
-  const deferred = useDeferredValue(search.trim())
+  const deferred = useSettled(search.trim())
   const has = (type: FilterType) => types.includes(type)
   const events = usePropertyDefinitions(teamId, 'event', deferred, null, has('event'))
   const persons = usePropertyDefinitions(teamId, 'person', deferred, null, has('person'))
@@ -231,10 +240,12 @@ function KeyPicker({ teamId, types, filter, onPick, defaultOpen = false }: KeyPi
     }
   }
 
+  const origin = filter ? originOf(filter, groups) : ''
   const loading = [events, persons, cohorts, flags].some((query) => query.isLoading) || groupTypes.isLoading
   return (
     <Combobox
-      aria-label="Property"
+      aria-label={origin === '' ? 'Property' : `Property of ${origin.toLowerCase()}`}
+      icon={origin !== '' && <span className="text-xs text-muted">{origin}</span>}
       placeholder="Property or cohort"
       searchPlaceholder="Search properties and cohorts"
       options={[...choices.values()].map(({ option }) => option)}
@@ -249,6 +260,13 @@ function KeyPicker({ teamId, types, filter, onPick, defaultOpen = false }: KeyPi
       defaultOpen={defaultOpen}
     />
   )
+}
+
+/** Different things can have a property with the same name. */
+function originOf(filter: Exclude<PropertyFilter, OtherFilter>, groups: GroupType[]): string {
+  if (filter.type !== 'group') return { event: 'Event', person: 'Person', cohort: 'Cohort', flag: 'Flag' }[filter.type]
+  const group = groups.find(({ group_type_index }) => group_type_index === filter.group_type_index)
+  return group ? (group.name_singular ?? group.group_type) : 'Group'
 }
 
 /** Hooks cannot run in a loop, so all 5 possible kinds are asked, and unused ones do nothing. */

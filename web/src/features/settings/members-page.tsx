@@ -1,7 +1,8 @@
-import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { KeyRound, Plus, Trash2, UserMinus } from 'lucide-react'
 import { useState } from 'react'
 
+import { useMutation } from '@/api/mutation'
 import { useCurrentProject, useMe } from '@/app/session'
 import { Badge } from '@/components/badge'
 import { Banner } from '@/components/banner'
@@ -117,11 +118,11 @@ function Members() {
       sortValue: (member) => displayName(member.user),
       cell: (member) => (
         <div>
-          <div className="flex items-center gap-1.5 font-medium whitespace-nowrap">
-            {displayName(member.user)}
+          <div className="flex items-center gap-1.5 font-medium">
+            <span className="wrap-anywhere">{displayName(member.user)}</span>
             {isSelf(member) && <Badge>You</Badge>}
           </div>
-          <div className="text-xs text-muted">{member.user.email}</div>
+          <div className="text-xs wrap-anywhere text-muted">{member.user.email}</div>
         </div>
       ),
     },
@@ -144,12 +145,14 @@ function Members() {
     },
     {
       id: 'second-factor',
+      belowOnPhone: true,
       header: 'Second factor',
       sortValue: (member) => Number(member.is_2fa_enabled),
       cell: (member) => (member.is_2fa_enabled ? <Badge tone="success">On</Badge> : <Badge>Off</Badge>),
     },
     {
       id: 'joined',
+      belowOnPhone: true,
       header: 'Joined',
       sortValue: (member) => member.joined_at,
       cell: (member) => <TimeAgo value={member.joined_at} />,
@@ -222,6 +225,7 @@ function Members() {
             : 'Makes a link to choose a new password. It works once.'
         }
         sticky={Boolean(resetLink)}
+        closable={!reset.isPending}
       >
         <div className="flex flex-col gap-4">
           {resetLink && <CopyField value={resetLink} label="reset link" />}
@@ -233,7 +237,9 @@ function Members() {
               </Button>
             ) : (
               <>
-                <Button onClick={() => setResetting(null)}>Cancel</Button>
+                <Button onClick={() => setResetting(null)} disabled={reset.isPending}>
+                  Cancel
+                </Button>
                 <Button
                   variant="primary"
                   loading={reset.isPending}
@@ -269,11 +275,12 @@ function Invites() {
       id: 'email',
       header: 'E-mail',
       sortValue: (invite) => invite.target_email,
-      cell: (invite) => <span className="font-medium">{invite.target_email}</span>,
+      cell: (invite) => <span className="font-medium wrap-anywhere">{invite.target_email}</span>,
     },
     { id: 'level', header: 'Role', sortValue: (invite) => invite.level, cell: (invite) => levelLabel(invite.level) },
     {
       id: 'state',
+      belowOnPhone: true,
       header: 'State',
       cell: (invite) => 
         invite.is_expired ? (
@@ -284,6 +291,7 @@ function Invites() {
     },
     {
       id: 'created',
+      belowOnPhone: true,
       header: 'Sent',
       sortValue: (invite) => invite.created_at,
       cell: (invite) => <TimeAgo value={invite.created_at} />,
@@ -377,7 +385,12 @@ function InviteDialog({ onClose }: { onClose: () => void }) {
     )
   }
   return (
-    <Dialog open onOpenChange={onOpenChange} title={`Invite someone to ${organization.name}`}>
+    <Dialog
+      open
+      closable={!invite.isPending}
+      onOpenChange={onOpenChange}
+      title={`Invite someone to ${organization.name}`}
+    >
       <Form<{ target_email: string }> onSubmit={invite.mutate} error={invite.error}>
         <TextField label="E-mail" name="target_email" type="email" required autoComplete="off" />
         <Field label="Role" name="level">
@@ -393,7 +406,9 @@ function InviteDialog({ onClose }: { onClose: () => void }) {
           <p className="text-muted">This server cannot send e-mail. You get a link to pass on.</p>
         )}
         <DialogActions>
-          <Button onClick={onClose}>Cancel</Button>
+          <Button onClick={onClose} disabled={invite.isPending}>
+            Cancel
+          </Button>
           <Button type="submit" variant="primary" loading={invite.isPending}>
             Create invite
           </Button>

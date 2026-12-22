@@ -1,7 +1,7 @@
 import { Dialog } from '@base-ui/react/dialog'
 import { Link, Outlet, useRouterState } from '@tanstack/react-router'
 import { Menu as MenuIcon, Search, X } from 'lucide-react'
-import { lazy, Suspense, useEffect, useState } from 'react'
+import { Fragment, lazy, Suspense, useEffect, useState } from 'react'
 
 import { Button, IconButton } from '@/components/button'
 import { Kbd } from '@/components/page'
@@ -17,6 +17,7 @@ const isMac = /Mac|iPhone|iPad/.test(navigator.userAgent)
 
 /** Sidebar and content of every page in a project. */
 export function Shell() {
+  const teamId = useTeamId()
   const [palette, setPalette] = useState(false)
   const [drawer, setDrawer] = useState(false)
   const path = useRouterState({ select: (state) => state.location.pathname })
@@ -78,7 +79,10 @@ export function Shell() {
 
       <main id="content" tabIndex={-1} className="min-w-0 flex-1 px-4 py-4 outline-none md:px-6 md:py-5">
         <Suspense>
-          <Outlet />
+          {/* Nothing of a page is kept for another project: not what was typed, not what is open. */}
+          <Fragment key={teamId}>
+            <Outlet />
+          </Fragment>
         </Suspense>
       </main>
 

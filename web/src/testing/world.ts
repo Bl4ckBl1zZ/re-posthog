@@ -15,7 +15,15 @@ export interface World {
   organizations: Organization[]
   organizationId: string | null
   teamId: number | null
+  /** Every request so far, oldest first. */
+  requests: { method: string; path: string; query: string; body: Record<string, unknown> }[]
+  /** Answers before the mocks do, for example with `fail(429, ...)`. Return nothing to let one through. */
+  intercept: ((request: { method: string; path: string }) => Response | Promise<Response> | undefined) | null
 }
+
+/** Bodies of the requests that changed something, such as `sent(world, 'PATCH', '/api/environments/1/')`. */
+export const sent = (world: World, method: string, path: string) =>
+  world.requests.filter((request) => request.method === method && request.path === path).map(({ body }) => body)
 
 /** Gives the signed-in person another role in the first organisation. */
 export function setLevel(world: World, level: Level) {
@@ -83,5 +91,7 @@ export function createWorld(): World {
     ],
     organizationId: '0195bbbb-0000-7000-8000-000000000001',
     teamId: 1,
+    requests: [],
+    intercept: null,
   }
 }

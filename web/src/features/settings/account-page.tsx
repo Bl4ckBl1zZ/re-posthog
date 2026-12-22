@@ -1,6 +1,7 @@
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 
+import { useMutation } from '@/api/mutation'
 import { useMe } from '@/app/session'
 import { setTheme, useTheme } from '@/app/theme'
 import { Button } from '@/components/button'

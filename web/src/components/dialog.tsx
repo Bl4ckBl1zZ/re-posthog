@@ -21,8 +21,10 @@ interface DialogProps {
   description?: ReactNode
   children: ReactNode
   size?: 'sm' | 'md' | 'lg'
-  /** Closes only with its buttons, for content that is shown once. */
+  /** Escape and clicks outside do nothing, for content that is shown once. */
   sticky?: boolean
+  /** False while it must not be closed at all, for example until a new key has arrived. */
+  closable?: boolean
 }
 
 const SIZES = { sm: 'max-w-sm', md: 'max-w-lg', lg: 'max-w-3xl' }
@@ -35,9 +37,16 @@ export function Dialog({
   children,
   size = 'md',
   sticky = false,
+  closable = true,
 }: DialogProps) {
   return (
-    <Base.Root open={open} onOpenChange={onOpenChange} disablePointerDismissal={sticky}>
+    <Base.Root
+      open={open}
+      onOpenChange={(next, { reason }) => {
+        if (closable && !(sticky && reason === 'escape-key')) onOpenChange(next)
+      }}
+      disablePointerDismissal={sticky || !closable}
+    >
       <Base.Portal>
         <Base.Backdrop className={BACKDROP} />
         <Base.Popup className={cx(PANEL, SIZES[size])}>
@@ -46,7 +55,7 @@ export function Dialog({
               <Base.Title className="text-lg font-semibold">{title}</Base.Title>
               {description && <Base.Description className="mt-1 text-muted">{description}</Base.Description>}
             </div>
-            <Base.Close render={<IconButton label="Close" icon={<X size={16} aria-hidden />} />} />
+            {closable && <Base.Close render={<IconButton label="Close" icon={<X size={16} aria-hidden />} />} />}
           </div>
           <div className="min-h-0 overflow-y-auto px-5 pt-1 pb-5">{children}</div>
         </Base.Popup>
@@ -71,6 +80,7 @@ interface ConfirmDialogProps {
   onConfirm: () => void
   pending?: boolean
   error?: Error | null
+  cancelLabel?: string
   /** Must be typed first. For what cannot be undone. */
   typeToConfirm?: string
 }
@@ -85,6 +95,7 @@ export function ConfirmDialog({
   onConfirm,
   pending = false,
   error = null,
+  cancelLabel = 'Cancel',
   typeToConfirm,
 }: ConfirmDialogProps) {
   const [typed, setTyped] = useState('')
@@ -123,7 +134,7 @@ export function ConfirmDialog({
             )}
             {error && <Banner tone="danger">{error.message}</Banner>}
             <DialogActions>
-              <AlertDialog.Close render={<Button>Cancel</Button>} />
+              <AlertDialog.Close render={<Button>{cancelLabel}</Button>} />
               <Button type="submit" variant="danger" disabled={blocked} loading={pending}>
                 {confirmLabel}
               </Button>

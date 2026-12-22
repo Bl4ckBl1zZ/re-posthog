@@ -6,6 +6,8 @@ export class ApiError extends Error {
     readonly detail: string,
     /** The input field that caused the error. */
     readonly attr: string | null = null,
+    /** Seconds after which the server wants to be asked again. */
+    readonly retryAfter: number | null = null,
   ) {
     super(detail)
     this.name = 'ApiError'
@@ -49,30 +51,66 @@ async function toError(response: Response): Promise<ApiError> {
     text(body.code) ?? 'error',
     text(body.detail) ?? fallback,
     text(body.attr) ?? null,
+    Number(response.headers.get('Retry-After')) || null,
   )
 }
 
-/** Sends a request and throws an {@link ApiError} for every answer that is not 2xx. */
-export async function send(method: string, path: string, options: RequestOptions = {}): Promise<Response> {
-  const headers = new Headers({ Accept: 'application/json' })
-  if (options.body !== undefined) headers.set('Content-Type', 'application/json')
-  let response: Response
-  try {
-    response = await globalThis.fetch(
-      new Request(toUrl(path, options.query), {
-        method,
-        headers,
-        credentials: 'same-origin',
-        body: options.body === undefined ? null : JSON.stringify(options.body),
-        signal: options.signal ?? null,
-      }),
-    )
-  } catch (error) {
-    if (options.signal?.aborted) throw error
-    throw new ApiError(0, 'network', 'The server cannot be reached. Check your connection.')
+type SignInAgain = () => Promise<void> | null
+let signInAgain: SignInAgain = () => null
+
+/**
+ * What to do when the session has ended. The handler returns a promise that ends once someone
+ * has signed in again, or null if nobody was signed in.
+ */
+export function onSessionEnd(handler: SignInAgain) {
+  signInAgain = handler
+}
+
+/** The promise, or an error as soon as nobody waits for the answer any more. */
+function unlessAborted(promise: Promise<void>, signal: AbortSignal): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const stop = () => reject(new DOMException('Aborted', 'AbortError'))
+    if (signal.aborted) stop()
+    signal.addEventListener('abort', stop, { once: true })
+    promise.then(resolve, reject)
+  })
+}
+
+/**
+ * Every request of the app goes through here. Throws an {@link ApiError} for each answer that is
+ * not 2xx. When the session has ended it waits until the person has signed in again, and then
+ * sends the same request once more, so nothing that was typed is lost.
+ */
+export async function sendRequest(request: Request): Promise<Response> {
+  for (;;) {
+    let response: Response
+    try {
+      // Looked up per call, so tests can replace it.
+      response = await globalThis.fetch(request.clone())
+    } catch (error) {
+      if (request.signal.aborted) throw error
+      throw new ApiError(0, 'network', 'The server cannot be reached. Check your connection.')
+    }
+    if (response.ok) return response
+    // Signing in answers 401 too, for a second factor that is missing or expired.
+    const isLogin = /^\/api\/log(in|out)\//.test(new URL(request.url).pathname)
+    const again = response.status === 401 && !isLogin ? signInAgain() : null
+    if (!again) throw await toError(response)
+    await unlessAborted(again, request.signal)
   }
-  if (!response.ok) throw await toError(response)
-  return response
+}
+
+export function send(method: string, path: string, options: RequestOptions = {}): Promise<Response> {
+  const headers: Record<string, string> = options.body === undefined ? {} : { 'Content-Type': 'application/json' }
+  return sendRequest(
+    new Request(toUrl(path, options.query), {
+      method,
+      headers,
+      credentials: 'same-origin',
+      body: options.body === undefined ? null : JSON.stringify(options.body),
+      signal: options.signal ?? null,
+    }),
+  )
 }
 
 /**

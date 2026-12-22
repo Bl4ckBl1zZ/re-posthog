@@ -1,5 +1,6 @@
 import { expect, test, vi } from 'vitest'
 
+import { api, unwrap } from './client'
 import { followStream, readEventStream } from './event-stream'
 import { ApiError, request } from './request'
 
@@ -72,4 +73,15 @@ test('a stream reconnects when it ends and stops on a refusal', async () => {
   expect(messages).toEqual(['1'])
   expect(states).toEqual(['connecting', 'open', 'reconnecting', 'reconnecting', 'failed'])
   expect(last?.message).toBe('No.')
+})
+
+test('the generated client fails like every other request', async () => {
+  const answer = { type: 'validation_error', code: 'invalid_input', detail: 'Too long.', attr: 'name' }
+  vi.stubGlobal('fetch', () => Promise.resolve(Response.json(answer, { status: 400 })))
+  await expect(unwrap(api.GET('/_health'))).rejects.toMatchObject({ status: 400, code: 'invalid_input', attr: 'name' })
+  vi.stubGlobal('fetch', () => Promise.reject(new TypeError('Failed to fetch')))
+  await expect(unwrap(api.GET('/_health'))).rejects.toMatchObject({ status: 0, code: 'network' })
+  vi.stubGlobal('fetch', () => Promise.resolve(Response.json({ version: '1', web_version: '2' })))
+  const health = await unwrap(api.GET('/_health'))
+  expect(health.version).toBe('1')
 })

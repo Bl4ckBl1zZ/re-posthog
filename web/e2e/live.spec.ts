@@ -52,3 +52,19 @@ test('a stream that is refused', async ({ page, checkPage }) => {
   await expect(page.getByRole('alert')).toContainText('You do not have permission to do this.')
   await checkPage('live-refused')
 })
+
+test('times are in the zone of the project', async ({ page, world }) => {
+  const team = world.organizations[0]?.teams[0]
+  if (team) team.timezone = 'Asia/Tokyo'
+  await page.goto(url)
+  // 13:00:05 in UTC.
+  await expect(page.getByRole('cell', { name: '2026-12-22 22:00:05' })).toBeVisible()
+})
+
+test('a filter that looks like a number is kept', async ({ page }) => {
+  await page.goto(url)
+  await page.getByRole('textbox', { name: 'Distinct ID' }).fill('12345678901234567890')
+  await expect(page).toHaveURL(/person=12345678901234567890/)
+  await page.reload()
+  await expect(page.getByRole('textbox', { name: 'Distinct ID' })).toHaveValue('12345678901234567890')
+})

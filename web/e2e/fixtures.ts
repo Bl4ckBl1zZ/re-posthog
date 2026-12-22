@@ -25,6 +25,23 @@ const TYPES: Record<string, string> = {
 /** Ports of lane `f`. Change it to run the tests in another lane at the same time. */
 const BASE_PORT = Number(process.env.E2E_PORT ?? 20500)
 
+/** What the server sends with every page. A browser reports each violation as an error, which fails the test. */
+const POLICY = [
+  "default-src 'self'",
+  "script-src 'self'",
+  "style-src 'self' 'unsafe-inline'",
+  "img-src 'self' data: blob: https:",
+  "font-src 'self' data:",
+  "media-src 'self' data: blob: https:",
+  "connect-src 'self'",
+  "worker-src 'self' blob:",
+  "frame-src 'self' blob: about:",
+  "object-src 'none'",
+  "base-uri 'self'",
+  "form-action 'self'",
+  "frame-ancestors 'none'",
+].join('; ')
+
 /** Serves the built app the way the real server does: files, and `index.html` for pages. */
 function sendFile(request: IncomingMessage, response: ServerResponse, url: string) {
   const isGallery = url.startsWith('/gallery/')
@@ -79,8 +96,9 @@ export const test = base.extend<Fixtures, WorkerFixtures>({
       const port = BASE_PORT + parallelIndex
       const origin = `http://127.0.0.1:${port}`
       const http = createServer((request, response) => {
+        response.setHeader('Content-Security-Policy', POLICY)
         const url = new URL(request.url ?? '/', origin)
-        if (/^\/(api|_preflight)(\/|$)/.test(url.pathname)) {
+        if (/^\/(api|_preflight|_health)(\/|$)/.test(url.pathname)) {
           sendMock(mock, request, response, url).catch((error: unknown) => {
             console.error(error)
             response.destroy()

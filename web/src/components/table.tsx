@@ -3,7 +3,10 @@ import { ArrowDown, ArrowUp, ChevronsUpDown } from 'lucide-react'
 import { type ReactNode, useMemo, useRef, useState } from 'react'
 
 import { cx } from '@/lib/cx'
+import { useIsPhone } from '@/lib/use-phone'
 
+import { Banner } from './banner'
+import { Button } from './button'
 import { EmptyState, ErrorState, Skeleton } from './states'
 
 export interface Column<Row> {
@@ -16,6 +19,8 @@ export interface Column<Row> {
   align?: 'left' | 'right'
   /** CSS width. Needed for each column of a virtual table. */
   width?: string
+  /** On phones it moves below the first column, where there is no room for it. Not for virtual tables. */
+  belowOnPhone?: boolean
   /** Keeps the header for screen readers only, for columns of buttons. */
   hideHeader?: boolean
 }
@@ -114,7 +119,7 @@ function HeaderCell<Row>({
 
 export function DataTable<Row>({
   label,
-  columns,
+  columns: allColumns,
   rows,
   rowKey,
   error = null,
@@ -126,11 +131,14 @@ export function DataTable<Row>({
   height,
   selectedKey = null,
 }: DataTableProps<Row>) {
+  const isPhone = useIsPhone()
+  const below = isPhone ? allColumns.filter((column) => column.belowOnPhone) : []
+  const columns = isPhone ? allColumns.filter((column) => !column.belowOnPhone) : allColumns
   const [ownSort, setOwnSort] = useState(defaultSort)
   const sort = onSortChange ? controlledSort : ownSort
   const sorted = useMemo(
-    () => (rows && !onSortChange ? sortRows(rows, columns, ownSort) : rows),
-    [rows, columns, ownSort, onSortChange],
+    () => (rows && !onSortChange ? sortRows(rows, allColumns, ownSort) : rows),
+    [rows, allColumns, ownSort, onSortChange],
   )
 
   const scroller = useRef<HTMLDivElement>(null)
@@ -147,7 +155,29 @@ export function DataTable<Row>({
   })
 
   if (error && !rows) return <ErrorState error={error} {...(onRetry && { onRetry })} />
-  if (sorted?.length === 0) return empty
+  // The rows are from before. Say so, or people take them for current.
+  const stale = error && (
+    <div className="p-3">
+      <Banner tone="warning">
+        <span className="flex flex-wrap items-center gap-2">
+          Could not refresh: {error.message}
+          {onRetry && (
+            <Button size="sm" onClick={onRetry}>
+              Try again
+            </Button>
+          )}
+        </span>
+      </Banner>
+    </div>
+  )
+  if (sorted?.length === 0) {
+    return (
+      <>
+        {stale}
+        {empty}
+      </>
+    )
+  }
 
   const visible = virtualizer.getVirtualItems()
   const before = visible[0]?.start ?? 0
@@ -162,7 +192,7 @@ export function DataTable<Row>({
         data-selected={key === selectedKey || undefined}
         className="hover:bg-sunken/60 data-selected:bg-accent-soft"
       >
-        {columns.map((column) => (
+        {columns.map((column, position) => (
           <td
             key={column.id}
             style={isVirtual ? { height: ROW_HEIGHT } : undefined}
@@ -173,13 +203,23 @@ export function DataTable<Row>({
             )}
           >
             {column.cell(row)}
+            {position === 0 && below.length > 0 && (
+              <dl className="mt-0.5 flex flex-col gap-0.5 text-xs">
+                {below.map((extra) => (
+                  <div key={extra.id} className="flex items-baseline gap-1.5">
+                    <dt className="text-muted">{extra.header}</dt>
+                    <dd>{extra.cell(row)}</dd>
+                  </div>
+                ))}
+              </dl>
+            )}
           </td>
         ))}
       </tr>
     )
   }
 
-  return (
+  const table = (
     <div
       ref={scroller}
       // Positioned, or hidden labels in cells would widen the page. Scrolls sideways on small screens, so the keyboard must reach it.
@@ -232,5 +272,13 @@ export function DataTable<Row>({
         </tbody>
       </table>
     </div>
+  )
+  return stale ? (
+    <>
+      {stale}
+      {table}
+    </>
+  ) : (
+    table
   )
 }

@@ -8,6 +8,45 @@ export interface Snippet {
 /** Quotes text for a place inside code. JSON strings are valid in JavaScript, Python and Rust. */
 const quote = (text: string) => JSON.stringify(text)
 
+/** What pages call most. A call before the script has loaded waits in a list, as in PostHog's own snippet. */
+const WEB_METHODS = [
+  'capture identify alias group reset register register_once unregister set_config setPersonProperties',
+  'setPersonPropertiesForFlags setGroupPropertiesForFlags resetGroups resetGroupPropertiesForFlags',
+  'isFeatureEnabled getFeatureFlag getFeatureFlagPayload getFeatureFlagResult reloadFeatureFlags onFeatureFlags',
+  'updateEarlyAccessFeatureEnrollment getEarlyAccessFeatures onSessionId captureException',
+  'startSessionRecording stopSessionRecording startExceptionAutocapture stopExceptionAutocapture',
+  'opt_in_capturing opt_out_capturing has_opted_in_capturing has_opted_out_capturing clear_opt_in_out_capturing',
+  'get_distinct_id get_session_id get_property getSessionProperty createPersonProfile debug',
+  'people.set people.set_once people.unset',
+]
+
+const WEB_STUBS = `  !function (d, p) {
+    if (p.__SV) return
+    window.posthog = p
+    p._i = []
+    p.people = []
+    p.init = function (token, options, name) {
+      ;(
+${WEB_METHODS.map((line, index) => `        '${line}${index < WEB_METHODS.length - 1 ? " ' +" : "'"}`).join('\n')}
+      ).split(' ').forEach(function (method) {
+        var path = method.split('.')
+        var target = path[1] ? p.people : p
+        var key = path.pop()
+        target[key] = function () {
+          target.push([key].concat([].slice.call(arguments)))
+        }
+      })
+      var s = d.createElement('script')
+      s.async = true
+      s.crossOrigin = 'anonymous'
+      s.src = options.api_host + '/static/array.js'
+      var first = d.getElementsByTagName('script')[0]
+      first.parentNode.insertBefore(s, first)
+      p._i.push([token, options, name || 'posthog'])
+    }
+    p.__SV = 1
+  }(document, window.posthog || [])`
+
 /**
  * How to send events to this server. PostHog's own SDKs work, because the server speaks
  * their protocol. Only the host differs.
@@ -22,15 +61,13 @@ export function snippets(host: string, token: string): Snippet[] {
         {
           title: 'Add this inside <head> on every page',
           code: `<script>
-  window.posthog = window.posthog || []
-  posthog.people = []
-  posthog._i = [[${t}, { api_host: ${h}, defaults: '2026-08-30' }, 'posthog']]
-</script>
-<script async src=${quote(`${host}/static/array.js`)}></script>`,
+${WEB_STUBS}
+  posthog.init(${t}, { api_host: ${h}, defaults: '2026-08-30' })
+</script>`,
         },
         {
           title: 'Send your own event',
-          code: `posthog.push(['capture', 'signed up', { plan: 'team' }])`,
+          code: `posthog.capture('signed up', { plan: 'team' })`,
         },
       ],
     },

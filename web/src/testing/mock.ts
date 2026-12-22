@@ -70,17 +70,20 @@ export function createMockServer(world: World, features: MockFeature[]): MockSer
   )
   return async (request) => {
     const url = new URL(request.url)
+    const text = await request.text()
+    const body = text === '' ? {} : (JSON.parse(text) as Record<string, unknown>)
+    world.requests.push({ method: request.method, path: url.pathname, query: url.search, body })
+    const early = await world.intercept?.({ method: request.method, path: url.pathname })
+    if (early) return early
     for (const { method, pattern, names, handle } of routes) {
       const match = method === request.method ? pattern.exec(url.pathname) : null
       if (!match) continue
-      const text = await request.text()
       const params = Object.fromEntries(names.map((name, index) => [name, decodeURIComponent(match[index + 1] ?? '')]))
-      const isPublic = /^\/(api\/(login|logout|signup|reset)|_preflight)\b/.test(url.pathname)
+      const isPublic = /^\/(api\/(login|logout|signup|reset)|_preflight|_health)\b/.test(url.pathname)
       if (!isPublic && !world.signedIn) {
         return fail(401, 'not_authenticated', 'Authentication credentials were not provided.')
       }
       try {
-        const body = text === '' ? {} : (JSON.parse(text) as Record<string, unknown>)
         const result = await handle({ params, query: url.searchParams, body })
         if (result instanceof Response) return result
         return result === undefined ? new Response(null, { status: 204 }) : Response.json(result)

@@ -1,6 +1,8 @@
-import { createRoute, lazyRouteComponent } from '@tanstack/react-router'
+import { createRoute, lazyRouteComponent, redirect } from '@tanstack/react-router'
 
 import { rootRoute, signedInRoute } from '@/app/routes'
+
+import { meQuery } from './api'
 
 const pages = () => import('./pages')
 
@@ -14,6 +16,7 @@ export function safeNext(value: unknown): string | undefined {
   if (typeof value !== 'string' || !value.startsWith('/')) return undefined
   const { origin } = window.location
   const url = URL.canParse(value, origin) ? new URL(value, origin) : null
+  if (url?.pathname === '/login') return undefined
   return url?.origin === origin ? url.pathname + url.search + url.hash : undefined
 }
 
@@ -22,6 +25,11 @@ const login = createRoute({
   path: '/login',
   // `next` must always be in the result: the router keeps the unchecked value otherwise.
   validateSearch: (search: Record<string, unknown>): LoginSearch => ({ next: safeNext(search.next) }),
+  beforeLoad: async ({ context: { queryClient }, search: { next } }) => {
+    // Fails for someone who is not signed in, as it should.
+    const me = await queryClient.ensureQueryData(meQuery).catch(() => null)
+    if (me) throw redirect({ href: next ?? '/', replace: true })
+  },
   component: lazyRouteComponent(pages, 'LoginPage'),
 })
 

@@ -1,6 +1,8 @@
-import { useMutation } from '@tanstack/react-query'
+import { queryOptions, useQuery } from '@tanstack/react-query'
 import { ChevronsUpDown, LogOut, UserRound } from 'lucide-react'
 
+import { api, unwrap } from '@/api/client'
+import { useMutation } from '@/api/mutation'
 import { Menu, MenuChoice, MenuItem, MenuLink, MenuSeparator } from '@/components/menu'
 import { toast } from '@/components/toast'
 import { displayName, signOut } from '@/features/auth/api'
@@ -8,13 +10,28 @@ import { displayName, signOut } from '@/features/auth/api'
 import { useMe, useTeamId } from './session'
 import { setTheme, type Theme, useTheme } from './theme'
 
-/** Drops everything that was loaded, so nothing of this person stays in memory. */
+const versionQuery = queryOptions({
+  queryKey: ['version'],
+  queryFn: ({ signal }) => unwrap(api.GET('/_health', { signal })),
+  staleTime: Infinity,
+})
+
+/** Drops everything that was loaded, so nothing of this person stays in memory. Takes the page for after signing in again. */
 export function useSignOut() {
   return useMutation({
-    mutationFn: signOut,
-    onSuccess: () => window.location.assign('/login'),
+    mutationFn: (_next: string | undefined) => signOut(),
+    onSuccess: (_, next) => {
+      // The Back button may show this page for a moment before it loads again.
+      document.body.hidden = true
+      window.location.assign(next === undefined ? '/login' : `/login?next=${encodeURIComponent(next)}`)
+    },
     onError: (error) => toast.error('Could not sign out', error.message),
   })
+}
+
+function Version() {
+  const version = useQuery(versionQuery)
+  return version.data && <p className="px-2 py-1 text-xs text-muted">Version {version.data.version}</p>
 }
 
 export function AccountMenu() {
@@ -52,9 +69,10 @@ export function AccountMenu() {
         onChange={(next) => setTheme(next as Theme)}
       />
       <MenuSeparator />
-      <MenuItem icon={<LogOut size={14} aria-hidden />} onSelect={() => leave.mutate()}>
+      <MenuItem icon={<LogOut size={14} aria-hidden />} onSelect={() => leave.mutate(undefined)}>
         Sign out
       </MenuItem>
+      <Version />
     </Menu>
   )
 }

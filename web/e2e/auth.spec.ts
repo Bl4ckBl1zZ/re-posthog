@@ -1,14 +1,14 @@
 import type { Page } from '@playwright/test'
 
-import { BACKUP_CODE, INVITE_TOKEN, RESET_TOKEN } from '@/features/auth/mock'
+import { BACKUP_CODE, INVITE_TOKEN, INVITED, RESET_TOKEN } from '@/features/auth/mock'
 import { TEST_CODE, TEST_PASSWORD } from '@/testing/world'
 
 import { expect, test } from './fixtures'
 
 const heading = (page: Page, name: string) => page.getByRole('heading', { level: 1, name })
 
-async function signIn(page: Page, password = TEST_PASSWORD) {
-  await page.getByLabel('E-mail').fill('robin@example.com')
+async function signIn(page: Page, password = TEST_PASSWORD, email = 'robin@example.com') {
+  await page.getByLabel('E-mail').fill(email)
   await page.getByLabel('Password', { exact: true }).fill(password)
   await page.getByRole('button', { name: 'Sign in' }).click()
 }
@@ -38,7 +38,7 @@ test('first set-up', async ({ page, world, checkPage }) => {
 test('another project', async ({ page, checkPage }) => {
   await page.goto('/project/1/dashboard')
   await page.getByRole('button', { name: /Change project/ }).click()
-  await page.getByRole('menuitem', { name: 'New project' }).click()
+  await page.getByRole('option', { name: 'New project' }).click()
   await expect(heading(page, 'New project')).toBeVisible()
   await checkPage('new-project')
   await page.getByLabel('Name').fill('Docs')
@@ -155,17 +155,40 @@ test('accept an invite with a new account', async ({ page, world, checkPage }) =
 
 test('an invited person with an account signs in first', async ({ page, world, checkPage }) => {
   Object.assign(world, { signedIn: false, invitedHasAccount: true })
+  world.user.email = INVITED
   await page.goto(`/signup/${INVITE_TOKEN}`)
   await expect(page.getByText('sam@example.com has an account here.')).toBeVisible()
   await checkPage('invite-has-account')
   await page.getByRole('link', { name: 'Sign in' }).click()
-  await signIn(page)
+  await signIn(page, TEST_PASSWORD, INVITED)
   await expect(page.getByRole('button', { name: 'Join' })).toBeVisible()
 })
 
-test('accept an invite with an account that is signed in', async ({ page, checkPage }) => {
+test('an invite for someone else', async ({ page, checkPage }) => {
   await page.goto(`/signup/${INVITE_TOKEN}`)
-  await expect(page.getByText('You are signed in as Robin Example (robin@example.com).')).toBeVisible()
+  await expect(page.getByText(/This invite is for sam@example.com/)).toBeVisible()
+  await checkPage('invite-other')
+  await page.getByRole('button', { name: 'Sign out to use the invite' }).click()
+  await expect(heading(page, 'Sign in')).toBeVisible()
+  await expect(page).toHaveURL(/next=/)
+})
+
+test('a second factor that comes too late', async ({ page, world, checkPage }) => {
+  Object.assign(world, { signedIn: false, totp: true })
+  await page.goto('/login')
+  await signIn(page)
+  await expect(heading(page, 'Enter your code')).toBeVisible()
+  world.waitingForCode = false
+  await page.getByLabel('Code').fill(TEST_CODE)
+  await page.getByRole('button', { name: 'Sign in' }).click()
+  await expect(page.getByText('That took too long. Sign in again.')).toBeVisible()
+  await checkPage('second-factor-expired')
+})
+
+test('accept an invite with an account that is signed in', async ({ page, world, checkPage }) => {
+  world.user.email = INVITED
+  await page.goto(`/signup/${INVITE_TOKEN}`)
+  await expect(page.getByText('You are signed in as Robin Example (sam@example.com).')).toBeVisible()
   await checkPage('invite-signed-in')
   await page.getByRole('button', { name: 'Join' }).click()
   await expect(heading(page, 'Dashboards')).toBeVisible()

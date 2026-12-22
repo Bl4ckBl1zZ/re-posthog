@@ -4,7 +4,15 @@ import { createRouter, type RouterHistory } from '@tanstack/react-router'
 import { LoadingState } from '@/components/states'
 
 import { ErrorPage, NotFoundPage } from './app/root'
-import { plainLinkRoute, projectRoute, projectStartRoute, rootRoute, signedInRoute, startRoute } from './app/routes'
+import {
+  plainLinkRoute,
+  projectRoute,
+  projectStartRoute,
+  rootRoute,
+  signedInRoute,
+  startRoute,
+  unknownPageRoute,
+} from './app/routes'
 import { routes as annotations } from './features/annotations/routes'
 import { publicRoutes, signedInRoutes } from './features/auth/routes'
 import { routes as cohorts } from './features/cohorts/routes'
@@ -16,6 +24,7 @@ import { routes as persons } from './features/persons/routes'
 import { routes as replay } from './features/replay/routes'
 import { routes as settings } from './features/settings/routes'
 import { routes as sql } from './features/sql/routes'
+import { parseSearch, stringifySearch } from './lib/search'
 
 /** The one place where routes of all features come together. Links are checked against it. */
 const routeTree = rootRoute.addChildren([
@@ -26,6 +35,7 @@ const routeTree = rootRoute.addChildren([
     ...signedInRoutes,
     projectRoute.addChildren([
       projectStartRoute,
+      unknownPageRoute,
       ...annotations,
       ...cohorts,
       ...dashboards,
@@ -52,6 +62,8 @@ export function createAppRouter(queryClient: QueryClient, history?: RouterHistor
     defaultErrorComponent: ErrorPage,
     defaultNotFoundComponent: NotFoundPage,
     scrollRestoration: true,
+    parseSearch,
+    stringifySearch,
   })
 }
 

@@ -1,7 +1,8 @@
-import { useMutation, useQueryClient } from '@tanstack/react-query'
+import { useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { useState } from 'react'
 
+import { useMutation } from '@/api/mutation'
 import { useCurrentProject, useMe } from '@/app/session'
 import { Banner } from '@/components/banner'
 import { Button } from '@/components/button'
@@ -11,7 +12,9 @@ import { Form } from '@/components/form'
 import { PageHeader, Panel } from '@/components/page'
 import { Switch } from '@/components/switch'
 import { toast } from '@/components/toast'
+import { UnsavedGuard } from '@/components/unsaved-guard'
 import { meQuery } from '@/features/auth/api'
+import { useEdits } from '@/lib/use-edits'
 
 import { deleteOrganization, updateOrganization } from './api'
 
@@ -19,11 +22,15 @@ export function OrganizationPage() {
   const me = useMe()
   const { organization, team, isAdmin, isOwner } = useCurrentProject()
   const queryClient = useQueryClient()
-  const [enforce, setEnforce] = useState(organization.enforce_2fa)
+  const { values, changed, isDirty, edit, onSaved } = useEdits({
+    name: organization.name,
+    enforce_2fa: organization.enforce_2fa,
+  })
   const save = useMutation({
-    mutationFn: ({ name }: { name: string }) => updateOrganization(organization.id, { name, enforce_2fa: enforce }),
-    onSuccess: async () => {
+    mutationFn: (body: typeof changed) => updateOrganization(organization.id, body),
+    onSuccess: async (_, sent) => {
       await queryClient.invalidateQueries({ queryKey: meQuery.queryKey })
+      onSaved(sent)
       toast.success('Organisation settings saved')
     },
   })
@@ -37,21 +44,23 @@ export function OrganizationPage() {
         {!isAdmin && <Banner>Only administrators can change these settings.</Banner>}
         <Panel title="General">
           <div className="max-w-lg">
-            <Form<{ name: string }> onSubmit={save.mutate} error={save.error}>
+            <Form onSubmit={() => save.mutate(changed)} error={save.error}>
+              <UnsavedGuard when={isDirty} />
               <TextField
                 label="Name"
                 name="name"
                 required
                 maxLength={64}
-                defaultValue={organization.name}
+                value={values.name}
+                onValueChange={(name) => edit({ name })}
                 disabled={!isAdmin}
               />
               <Switch
                 label="Everyone needs a second factor"
                 hint="Members without one must set it up before they can go on."
-                checked={enforce}
-                onChange={setEnforce}
-                disabled={!isAdmin || (!me.is_2fa_enabled && !enforce)}
+                checked={values.enforce_2fa}
+                onChange={(enforce_2fa) => edit({ enforce_2fa })}
+                disabled={!isAdmin || (!me.is_2fa_enabled && !values.enforce_2fa)}
               />
               {isAdmin && !me.is_2fa_enabled && (
                 <p className="text-muted">
@@ -68,7 +77,7 @@ export function OrganizationPage() {
               )}
               {isAdmin && (
                 <div>
-                  <Button type="submit" variant="primary" loading={save.isPending}>
+                  <Button type="submit" variant="primary" loading={save.isPending} disabled={!isDirty}>
                     Save changes
                   </Button>
                 </div>

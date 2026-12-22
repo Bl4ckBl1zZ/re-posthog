@@ -11,21 +11,12 @@ import { PageHeader } from '@/components/page'
 import { EmptyState, ErrorState } from '@/components/states'
 import { type Column, DataTable } from '@/components/table'
 import { formatDateTime, plural } from '@/lib/format'
+import { useSettled } from '@/lib/use-settled'
 
 import type { LiveEvent } from './api'
 import { useLiveEvents } from './use-live-events'
 
 const route = getRouteApi('/signed-in/project/$teamId/activity/live')
-
-/** Waits until typing stops, because each change starts a new stream. */
-function useSettled(value: string, ms = 400) {
-  const [settled, setSettled] = useState(value)
-  useEffect(() => {
-    const timer = setTimeout(() => setSettled(value), ms)
-    return () => clearTimeout(timer)
-  }, [value, ms])
-  return settled
-}
 
 function pageOf({ properties }: LiveEvent): string {
   const { $current_url: url, $screen_name: screen } = properties
@@ -40,7 +31,7 @@ export function LivePage() {
   const [paused, setPaused] = useState(false)
   const [event, setEvent] = useState(search.event ?? '')
   const [person, setPerson] = useState(search.person ?? '')
-  const filter = { event: useSettled(event.trim()), person: useSettled(person.trim()) }
+  const filter = { event: useSettled(event.trim(), 400), person: useSettled(person.trim(), 400) }
   const { events, total, status, error, clear } = useLiveEvents(team.id, filter, paused)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   // The list moves on. What is open next to it stays until it is closed.
