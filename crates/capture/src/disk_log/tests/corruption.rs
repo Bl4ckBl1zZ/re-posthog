@@ -386,8 +386,12 @@ async fn keeps_what_another_version_added() {
     let log = open(&fs, &newer).unwrap();
     log.append(Events, vec![record(0)]).await.unwrap();
     log.append(Events, vec![record(1)]).await.unwrap();
-    log.register(Events, Consumer::Ingest, Start::Oldest).await.unwrap();
-    log.register(Events, Consumer::Mirror, Start::Oldest).await.unwrap();
+    log.register(Events, Consumer::Ingest, Start::Oldest)
+        .await
+        .unwrap();
+    log.register(Events, Consumer::Mirror, Start::Oldest)
+        .await
+        .unwrap();
     drop(log);
     let edit_positions = |from: &[u8], to: &[u8]| {
         fs.edit("events/positions", |file| {

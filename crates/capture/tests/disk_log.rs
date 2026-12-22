@@ -292,7 +292,9 @@ async fn ingestion_can_go_back_to_a_copy() {
     let hour = Duration::from_secs(3600);
     let log = DiskLog::open(keep(hour)).await.unwrap();
     for stream in [Events, Replay] {
-        log.append(stream, vec![Bytes::from("before"); 5]).await.unwrap();
+        log.append(stream, vec![Bytes::from("before"); 5])
+            .await
+            .unwrap();
     }
     for consumer in [Ingest, Mirror] {
         log.register(Events, consumer, Start::Oldest).await.unwrap();
@@ -305,7 +307,9 @@ async fn ingestion_can_go_back_to_a_copy() {
     assert_eq!(read_id(&backup).unwrap(), None);
 
     log.commit(Events, Ingest, 4).await.unwrap();
-    log.append(Events, vec![Bytes::from("after")]).await.unwrap();
+    log.append(Events, vec![Bytes::from("after")])
+        .await
+        .unwrap();
     // This consumer is newer than the copy.
     log.register(Replay, Ingest, Start::End).await.unwrap();
     for (stream, consumer) in [(Events, Ingest), (Events, Mirror)] {
@@ -334,7 +338,9 @@ async fn ingestion_can_go_back_to_a_copy() {
     drain(&log, Replay, Ingest).await;
     drop(log);
     let log = DiskLog::open(keep(Duration::ZERO)).await.unwrap();
-    log.append(Replay, vec![Bytes::from("later")]).await.unwrap();
+    log.append(Replay, vec![Bytes::from("later")])
+        .await
+        .unwrap();
     log.position(Replay, Ingest).await.unwrap();
     log.position(Replay, Ingest).await.unwrap();
     assert_eq!(log.bounds(Replay).await.unwrap(), 5..6);
