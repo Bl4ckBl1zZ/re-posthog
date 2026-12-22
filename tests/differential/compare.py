@@ -15,7 +15,9 @@ RELATIVE = 1e-9    # floating point sums depend on the order of rows
 
 
 def differences(a, b, path=""):
-    if isinstance(a, dict) and isinstance(b, dict):
+    if is_error(a) or is_error(b):
+        yield path, a, b   # also when both fail the same way
+    elif isinstance(a, dict) and isinstance(b, dict):
         if a.keys() == b.keys() == {"after_sending"}:
             if abs(a["after_sending"] - b["after_sending"]) > SECONDS:
                 yield path, a, b
@@ -30,6 +32,18 @@ def differences(a, b, path=""):
             yield path, a, b
     elif a != b or type(a) is not type(b):
         yield path, a, b
+
+
+def is_error(value):
+    return isinstance(value, dict) and value.keys() == {"error"}
+
+
+def errors(answers, path=""):
+    if is_error(answers):
+        yield path, answers["error"]
+    elif isinstance(answers, dict):
+        for key, value in answers.items():
+            yield from errors(value, f"{path}/{key}".strip("/"))
 
 
 def natural(text):
@@ -77,7 +91,7 @@ def compare(a, b, accepted=None):
         for path, left, right in differences(a[section], b[section], section):
             if not same_namespace and section == "flags" and path.split("/")[2:3] and path.split("/")[2].startswith("rollout"):
                 continue
-            if accepted.find(path, left, right):
+            if not is_error(left) and not is_error(right) and accepted.find(path, left, right):
                 fine += 1
             else:
                 failures.append((path, left, right))

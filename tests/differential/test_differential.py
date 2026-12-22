@@ -97,6 +97,12 @@ class CompareTest(unittest.TestCase):
         failures, fine, _ = self.check({"events": {"1": {"$lib": "x"}, "2": {"$lib": "z"}}}, {"events": {"1": {}, "2": {}}}, rule)
         self.assertEqual((len(failures), fine), (1, 1))
 
+    def test_an_error_never_passes(self):
+        error = {"queries": {"x": {"error": "404"}}}
+        rule = '[[accept]]\npath = "queries/x"\nreason = "a long enough reason"'
+        self.assertEqual(len(self.check(error, error, rule)[0]), 1)
+        self.assertEqual(len(self.check(error, {"queries": {"x": [1]}}, rule)[0]), 1)
+
     def test_refuses_careless_rules(self):
         for rule in ('path = "*"\nreason = "a long enough reason"', 'path = "events/1"\nreason = "ok"', 'path = "e"\nreason = "a long enough reason"\ntypo = 1'):
             with self.assertRaises(ValueError):
@@ -185,6 +191,7 @@ class SnapshotTest(unittest.TestCase):
             with self.subTest(path.name):
                 stored = load(path)
                 self.assertEqual(compare.compare(stored, stored)[0], [])
+                self.assertNotIn('{"error": "', json.dumps(stored))
                 self.assertTrue(all(stored[section] for section in stored["meta"]["sections"]))
                 # The traffic must still be the one the snapshot was made with.
                 traffic = Traffic(stored["meta"]["seed"], stored["meta"]["events"], stored["meta"]["namespace"])

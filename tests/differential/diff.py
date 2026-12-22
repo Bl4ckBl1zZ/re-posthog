@@ -19,6 +19,7 @@ import time
 
 import compare as comparing
 from collect import SECTIONS, Run, Side, load, save
+from compare import errors
 from faulty_proxy import FAULTS, Proxy
 
 HERE = pathlib.Path(__file__).resolve().parent
@@ -94,8 +95,11 @@ def main():
     if args.command == "collect":
         if not (args.to and args.output):
             parser.error("collect needs --to and -o")
-        save(collect(read(args.to), args), args.output)
-        return 0
+        answers = collect(read(args.to), args)
+        save(answers, args.output)
+        for path, text in errors(answers):
+            print(f"could not ask {path}: {text}")
+        return bool(list(errors(answers)))
     if args.command == "compare":
         if len(args.files) != 2:
             parser.error("compare needs two files")

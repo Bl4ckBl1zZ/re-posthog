@@ -7,6 +7,7 @@ import collections
 import concurrent.futures
 import copy
 import datetime
+import functools
 import gzip
 import json
 import threading
@@ -60,6 +61,14 @@ class Side:
         return self.query({"kind": "HogQLQuery", "query": sql})["results"]
 
 
+def attempt(ask):
+    """An answer, or the error in its place. compare.py never accepts an error."""
+    try:
+        return ask()
+    except Exception as error:  # whatever one side cannot do
+        return {"error": f"{type(error).__name__}: {error}"}
+
+
 class Run:
     def __init__(self, side, seed, events, ns, sections=SECTIONS, users=200, patience=25, log=print):
         self.side, self.ns, self.sections = side, ns, sections
@@ -75,18 +84,20 @@ class Run:
             "seed": self.traffic.seed, "events": self.traffic.events, "namespace": self.ns,
             "sections": list(self.sections)}}
         people = self.people()
-        cohort_ids = self.create_cohorts() if {"flags", "queries"} & set(self.sections) else {}
         for section in self.sections:
             began = time.monotonic()
-            answers[section] = {
+            answers[section] = attempt({
                 "events": lambda: self.events(people),
                 "persons": lambda: self.persons(people),
                 "groups": self.groups,
-                "flags": lambda: self.flags(cohort_ids),
-                "queries": lambda: self.queries(cohort_ids),
+                "flags": lambda: self.flags(self.cohort_ids),
+                "queries": lambda: self.queries(self.cohort_ids),
                 "insights": self.insights,
                 "dashboards": self.dashboards,
-            }[section]()
+            }[section])
+            if answers[section].keys() == {"error"}:
+                self.log(f"  {section}: {answers[section]['error']}")
+                continue
             self.log(f"  {section}: {len(answers[section])} compared, {time.monotonic() - began:.1f} s")
         return self.without_namespace(answers)
 
@@ -270,7 +281,8 @@ class Run:
         rows = self.side.rows(f"SELECT index, key, properties FROM groups WHERE startsWith(key, '{self.ns}') ORDER BY index, key LIMIT {PAGE}")
         return {f"{index} {key}": json.loads(properties) if isinstance(properties, str) else properties for index, key, properties in rows}
 
-    def create_cohorts(self):
+    @functools.cached_property
+    def cohort_ids(self):
         ids = {}
         for name, filters in definitions.cohorts(self.ns).items():
             ids[name] = self.side.api("POST", "/cohorts/", {"name": f"{self.ns}{name}", "filters": filters})["id"]
@@ -311,10 +323,10 @@ class Run:
             return dict(zip([name for name, _ in asked], pool.map(lambda pair: ask(*pair), asked)))
 
     def queries(self, cohort_ids):
-        return {name: self.side.rows(sql) for name, sql in definitions.hogql(self.ns, cohort_ids).items()}
+        return {name: attempt(lambda sql=sql: self.side.rows(sql)) for name, sql in definitions.hogql(self.ns, cohort_ids).items()}
 
     def insights(self):
-        return {name: tidy(query["kind"], self.side.query(query)["results"]) for name, query in definitions.insights(self.ns).items()}
+        return {name: attempt(lambda query=query: tidy(query["kind"], self.side.query(query)["results"])) for name, query in definitions.insights(self.ns).items()}
 
     def dashboards(self):
         dashboard = self.side.api("POST", "/dashboards/", {"name": f"{self.ns}Übersicht", "description": "a\nb"})["id"]
