@@ -1,6 +1,7 @@
 //! Needs the lane's databases: `dev shared up` and `dev lane-db <lane> create`.
 #![allow(clippy::unwrap_used)]
 
+use app_core::activity::{Entry, record};
 use app_core::schema::{migrate_clickhouse, migrate_postgres};
 use app_core::testing::{context, new_team, seed};
 
@@ -73,4 +74,38 @@ async fn a_new_row_has_a_higher_version_than_a_deleted_one() {
             .unwrap();
     }
     assert!(versions[0] > 1_700_000_000_000_000 && versions[1] > versions[0]);
+}
+
+#[tokio::test]
+async fn activity_belongs_to_the_transaction() {
+    let context = context();
+    seed(&context).await;
+    let team = new_team(&context).await;
+    let mut transaction = context.postgres.begin().await.unwrap();
+    let entry = Entry {
+        organization: team.organization_id,
+        team: Some(team.id),
+        user: None,
+        scope: "FeatureFlag",
+        item: "7",
+        action: "updated",
+        detail: serde_json::json!({"fields": ["active"]}),
+    };
+    record(&mut transaction, entry.clone()).await.unwrap();
+    let count = "SELECT count(*) FROM activity_log WHERE team_id = $1 AND item_id = '7'";
+    let count = |id| sqlx::query_scalar::<_, i64>(count).bind(id);
+    let inside = count(team.id).fetch_one(&mut *transaction).await.unwrap();
+    transaction.rollback().await.unwrap();
+    let after = count(team.id).fetch_one(&context.postgres).await.unwrap();
+    assert_eq!((inside, after), (1, 0));
+    let foreign = Entry {
+        organization: uuid::Uuid::new_v4(),
+        ..entry
+    };
+    let mut connection = context.postgres.acquire().await.unwrap();
+    let foreign = record(&mut connection, foreign).await;
+    assert!(
+        matches!(foreign, Err(sqlx::Error::Protocol(_))),
+        "{foreign:?}"
+    );
 }

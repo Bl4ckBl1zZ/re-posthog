@@ -3,6 +3,7 @@
 //! The `testing` feature adds a fake for each contract, and checks that every
 //! real implementation has to pass.
 
+pub mod activity;
 pub mod auth;
 pub mod blob;
 pub mod clickhouse;

@@ -65,6 +65,12 @@ pub trait JobHandler: Send + Sync {
         None
     }
 
+    /// How many of this kind one process runs at the same time. Give heavy jobs 1.
+    /// At least 1. The worker's limit for all kinds also applies.
+    fn max_parallel(&self) -> usize {
+        4
+    }
+
     /// Long jobs watch `stop` and return `Retry` when it is cancelled.
     async fn run(
         &self,

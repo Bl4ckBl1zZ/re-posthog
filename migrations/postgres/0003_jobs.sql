@@ -24,7 +24,8 @@ CREATE TABLE jobs (
     CHECK ((state = 'running') = (locked_until IS NOT NULL)),
     CHECK ((state IN ('done', 'failed')) = (finished_at IS NOT NULL))
 );
-CREATE INDEX jobs_ready ON jobs (run_at, id) WHERE state = 'ready';
+-- By kind, so that many waiting jobs of one kind do not slow down the others.
+CREATE INDEX jobs_ready ON jobs (kind, run_at, id) WHERE state = 'ready';
 CREATE INDEX jobs_running ON jobs (locked_until) WHERE state = 'running';
 CREATE INDEX jobs_finished ON jobs (finished_at) WHERE state IN ('done', 'failed');
 CREATE UNIQUE INDEX jobs_unique ON jobs (kind, unique_key) WHERE state = 'ready';

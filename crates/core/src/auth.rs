@@ -74,6 +74,12 @@ pub trait Authorizer: Send + Sync {
         scope: Scope,
     ) -> Result<ProjectAccess, ApiError>;
 
+    /// Someone who manages the whole installation. `Forbidden` for everyone else, and
+    /// for keys without the scope `*` or limited to some organisations or teams, also
+    /// for reading. `write`: the request changes something. It must be true then, or
+    /// a session cookie is not checked for its origin.
+    async fn instance_admin(&self, headers: &HeaderMap, write: bool) -> Result<UserId, ApiError>;
+
     /// For server SDKs: a secret key of the team, or a personal key together
     /// with the public `token`.
     async fn sdk(

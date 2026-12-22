@@ -67,13 +67,14 @@ impl TeamDirectory for FakeTeams {
 /// Reads who is calling from the test's own header, `Authorization: Test <teams>`,
 /// such as `Test 1,2` for access to teams 1 and 2 and their projects. After it can
 /// come ` member` or ` admin`, otherwise it is an owner, and then ` readonly` for a
-/// key without write scopes.
+/// key without write scopes, or ` instance` for someone who manages the installation.
 pub struct FakeAuth(pub FakeTeams);
 
 struct Caller {
     teams: Vec<TeamId>,
     level: Level,
     readonly: bool,
+    instance: bool,
 }
 
 impl Caller {
@@ -86,12 +87,14 @@ impl Caller {
             teams: teams.filter_map(|id| id.parse().ok().map(TeamId)).collect(),
             level: Level::Owner,
             readonly: false,
+            instance: false,
         };
         for word in words {
             match word {
                 "member" => caller.level = Level::Member,
                 "admin" => caller.level = Level::Admin,
                 "readonly" => caller.readonly = true,
+                "instance" => caller.instance = true,
                 other => panic!("unknown word `{other}` in the test's credentials"),
             }
         }
@@ -140,6 +143,15 @@ impl Authorizer for FakeAuth {
             user_id: UserId(1),
             level: caller.level,
         })
+    }
+
+    async fn instance_admin(&self, headers: &HeaderMap, _write: bool) -> Result<UserId, ApiError> {
+        let caller = Caller::read(headers)?;
+        if caller.instance && !caller.readonly {
+            Ok(UserId(1))
+        } else {
+            Err(ApiError::Forbidden)
+        }
     }
 
     /// Without a token, the credentials stand for a secret key of the first team.
@@ -411,6 +423,14 @@ mod tests {
         assert!(sibling.is_ok(), "a second team of the project");
         let secret = auth.sdk(&headers("Test 2"), None, read).await.unwrap();
         assert_eq!((secret.team.id, secret.user_id), (TeamId(2), None));
+        for refused in ["Test 1", "Test 1 instance readonly"] {
+            let result = auth.instance_admin(&headers(refused), false).await;
+            assert!(matches!(result, Err(ApiError::Forbidden)), "{refused}");
+        }
+        let nobody = auth.instance_admin(&HeaderMap::new(), false).await;
+        assert!(matches!(nobody, Err(ApiError::NotAuthenticated)));
+        let admin = auth.instance_admin(&headers("Test 1 instance"), true).await;
+        assert_eq!(admin.unwrap(), UserId(1));
         let nobody = auth.team(&HeaderMap::new(), TeamId(1), read).await;
         assert!(matches!(nobody, Err(ApiError::NotAuthenticated)));
     }
