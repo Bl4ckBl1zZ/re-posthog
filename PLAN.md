@@ -12,7 +12,7 @@ Phase 0 in progress. Started 2026-12-22.
 | P0.2 SDK wire formats and fixtures | agent | running (resumed after a stop) | - | the PC |
 | P0.3 Migration inventory | agent | running (resumed after a stop) | - | the PC |
 | P0.4 Current stack measurements | orchestrator | volume done; RAM/CPU per container missing | user | Dokploy CLI |
-| P0.5 Architecture, skeleton, traits, schemas, CI | orchestrator | next | P0.1-P0.3 | the PC |
+| P0.5 Architecture, skeleton, traits, schemas, CI | orchestrator | docs/architecture.md drafted; rest waits | P0.1-P0.3 | the PC |
 | Phase 1 lanes A-H | - | waiting | P0.5 green | - |
 
 ## Machine facts (measured 2026-12-22)
@@ -33,7 +33,11 @@ Phase 0 in progress. Started 2026-12-22.
 ## Release and cutover
 - The user relies on logs, traces and AI features (v3). Production cutover waits
   until v3 covers them. v1 and v2 can still be released and run in mirror mode.
-- v3 is planned but not started; ask before starting it.
+- The user asked on 2026-12-22 to hear back once this can fully replace the
+  PostHog deployment. That needs v3, so v3 follows v2 without asking again.
+- Come back earlier only for a decision that is the user's. Still needing
+  explicit approval, each separately: mirror, copy and cutover against
+  production, any change to production, passing the boat cap.
 - Production is arm64: test on real arm64 before cutover, not only emulation.
 
 ## Waiting on the user
