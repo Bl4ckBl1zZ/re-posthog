@@ -1,0 +1,602 @@
+{
+  "schema_version": 1,
+  "kind": "http",
+  "name": "web-old-1",
+  "description": "posthog-js 1.150.0, scenario web-old, request 1 of its kind",
+  "endpoint": "s",
+  "origin": "captured",
+  "sdk": {
+    "name": "posthog-js",
+    "version": "1.150.0"
+  },
+  "source": {
+    "repo": "PostHog/posthog-js",
+    "path": "packages",
+    "sha": "ac91809bf8df93d12c64957025277a41c9a5e53a"
+  },
+  "server_time": "2026-12-22T18:48:25.095Z",
+  "request": {
+    "method": "POST",
+    "path": "/s/",
+    "query": [
+      [
+        "ip",
+        "1"
+      ],
+      [
+        "_",
+        "1797965305093"
+      ],
+      [
+        "ver",
+        "1.150.0"
+      ],
+      [
+        "compression",
+        "gzip-js"
+      ]
+    ],
+    "headers": {
+      "sec-ch-ua-platform": "\"Windows\"",
+      "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36",
+      "sec-ch-ua": "\"Not)A;Brand\";v=\"99\", \"Chromium\";v=\"160\"",
+      "content-type": "text/plain",
+      "sec-ch-ua-mobile": "?0",
+      "accept": "*/*",
+      "origin": "http://127.0.0.1:21012",
+      "sec-fetch-site": "same-site",
+      "sec-fetch-mode": "cors",
+      "sec-fetch-dest": "empty",
+      "referer": "http://127.0.0.1:21012/",
+      "accept-encoding": "gzip, deflate, br, zstd",
+      "accept-language": "en-US,en;q=0.9",
+      "cookie": "ph_phc_fixture_project_token_posthog=%7B%22distinct_id%22%3A%22user-1%22%2C%22%24sesid%22%3A%5B1797965304362%2C%2201a29f15-494b-7413-bac1-0903d4959068%22%2C1797965302090%5D%2C%22%24epp%22%3Atrue%7D"
+    },
+    "body_encoding": "base64",
+    "body": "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"
+  },
+  "decoded_body": [
+    {
+      "uuid": "01a29f15-512c-7185-b186-22499fe6b130",
+      "event": "$snapshot",
+      "properties": {
+        "$snapshot_bytes": 3397,
+        "$snapshot_data": [
+          {
+            "type": 4,
+            "data": {
+              "href": "http://127.0.0.1:21012/web-old?utm_source=fixture&gclid=abc",
+              "width": 764,
+              "height": 429
+            },
+            "timestamp": 1797965302106
+          },
+          {
+            "type": 2,
+            "data": {
+              "node": {
+                "type": 0,
+                "childNodes": [
+                  {
+                    "type": 1,
+                    "name": "html",
+                    "publicId": "",
+                    "systemId": "",
+                    "id": 2
+                  },
+                  {
+                    "type": 2,
+                    "tagName": "html",
+                    "attributes": {},
+                    "childNodes": [
+                      {
+                        "type": 2,
+                        "tagName": "head",
+                        "attributes": {},
+                        "childNodes": [
+                          {
+                            "type": 2,
+                            "tagName": "title",
+                            "attributes": {},
+                            "childNodes": [
+                              {
+                                "type": 3,
+                                "textContent": "Fixture page",
+                                "id": 6
+                              }
+                            ],
+                            "id": 5
+                          }
+                        ],
+                        "id": 4
+                      },
+                      {
+                        "type": 2,
+                        "tagName": "body",
+                        "attributes": {},
+                        "childNodes": [
+                          {
+                            "type": 2,
+                            "tagName": "h1",
+                            "attributes": {},
+                            "childNodes": [
+                              {
+                                "type": 3,
+                                "textContent": "Fixture",
+                                "id": 9
+                              }
+                            ],
+                            "id": 8
+                          },
+                          {
+                            "type": 2,
+                            "tagName": "button",
+                            "attributes": {
+                              "id": "buy",
+                              "class": "cta big"
+                            },
+                            "childNodes": [
+                              {
+                                "type": 3,
+                                "textContent": "Buy now",
+                                "id": 11
+                              }
+                            ],
+                            "id": 10
+                          },
+                          {
+                            "type": 2,
+                            "tagName": "input",
+                            "attributes": {
+                              "value": "**********"
+                            },
+                            "childNodes": [],
+                            "id": 12
+                          },
+                          {
+                            "type": 3,
+                            "textContent": "\n",
+                            "id": 13
+                          },
+                          {
+                            "type": 2,
+                            "tagName": "script",
+                            "attributes": {
+                              "type": "text/javascript",
+                              "src": "http://127.0.0.1:21001/~web-old/static/recorder.js?v=1.150.0"
+                            },
+                            "childNodes": [],
+                            "id": 14
+                          },
+                          {
+                            "type": 2,
+                            "tagName": "script",
+                            "attributes": {},
+                            "childNodes": [
+                              {
+                                "type": 3,
+                                "textContent": "SCRIPT_PLACEHOLDER",
+                                "id": 16
+                              }
+                            ],
+                            "id": 15
+                          },
+                          {
+                            "type": 3,
+                            "textContent": "\n",
+                            "id": 17
+                          },
+                          {
+                            "type": 2,
+                            "tagName": "script",
+                            "attributes": {
+                              "async": "",
+                              "crossorigin": "anonymous",
+                              "src": "http://127.0.0.1:21001/~web-old/static/array.js"
+                            },
+                            "childNodes": [],
+                            "id": 18
+                          }
+                        ],
+                        "id": 7
+                      }
+                    ],
+                    "id": 3
+                  }
+                ],
+                "id": 1
+              },
+              "initialOffset": {
+                "left": 0,
+                "top": 0
+              }
+            },
+            "timestamp": 1797965302108
+          },
+          {
+            "type": 5,
+            "data": {
+              "tag": "$session_options",
+              "payload": {
+                "sessionRecordingOptions": {
+                  "blockClass": "ph-no-capture",
+                  "ignoreClass": "ph-ignore-input",
+                  "maskTextClass": "ph-mask",
+                  "maskAllInputs": true,
+                  "maskInputOptions": {},
+                  "slimDOMOptions": {},
+                  "collectFonts": false,
+                  "inlineStylesheet": true,
+                  "recordCrossOriginIframes": false
+                },
+                "activePlugins": [
+                  "rrweb/console@1"
+                ]
+              }
+            },
+            "timestamp": 1797965302109
+          },
+          {
+            "type": 5,
+            "data": {
+              "tag": "$posthog_config",
+              "payload": {
+                "config": {
+                  "api_host": "http://127.0.0.1:21001/~web-old",
+                  "ui_host": null,
+                  "token": "phc_fixture_project_token",
+                  "autocapture": true,
+                  "rageclick": true,
+                  "cross_subdomain_cookie": true,
+                  "persistence": "localStorage+cookie",
+                  "persistence_name": "",
+                  "loaded": {},
+                  "store_google": true,
+                  "custom_campaign_params": [],
+                  "custom_blocked_useragents": [],
+                  "save_referrer": true,
+                  "capture_pageview": true,
+                  "capture_pageleave": "if_capture_pageview",
+                  "debug": false,
+                  "verbose": false,
+                  "cookie_expiration": 365,
+                  "upgrade": false,
+                  "disable_session_recording": false,
+                  "disable_persistence": false,
+                  "disable_surveys": false,
+                  "secure_cookie": false,
+                  "ip": true,
+                  "opt_out_capturing_by_default": false,
+                  "opt_out_persistence_by_default": false,
+                  "opt_out_useragent_filter": false,
+                  "opt_out_capturing_persistence_type": "localStorage",
+                  "opt_out_capturing_cookie_prefix": null,
+                  "opt_in_site_apps": false,
+                  "property_denylist": [],
+                  "respect_dnt": false,
+                  "sanitize_properties": null,
+                  "request_headers": {},
+                  "inapp_protocol": "//",
+                  "inapp_link_new_window": false,
+                  "request_batching": true,
+                  "properties_string_max_length": 65535,
+                  "session_recording": {},
+                  "mask_all_element_attributes": false,
+                  "mask_all_text": false,
+                  "advanced_disable_decide": false,
+                  "advanced_disable_feature_flags": false,
+                  "advanced_disable_feature_flags_on_first_load": false,
+                  "advanced_disable_toolbar_metrics": false,
+                  "feature_flag_request_timeout_ms": 3000,
+                  "on_request_error": {},
+                  "get_device_id": {},
+                  "_onCapture": {},
+                  "name": "posthog",
+                  "bootstrap": {},
+                  "disable_compression": false,
+                  "session_idle_timeout_seconds": 1800,
+                  "person_profiles": "always",
+                  "__add_tracing_headers": false
+                }
+              }
+            },
+            "timestamp": 1797965302109
+          }
+        ],
+        "$session_id": "01a29f15-494b-7413-bac1-0903d4959068",
+        "$window_id": "01a29f15-494b-7413-bac1-0904d6766f3d",
+        "token": "phc_fixture_project_token",
+        "distinct_id": "01a29f15-494b-7413-bac1-0905a8151e26",
+        "$lib_rate_limit_remaining_tokens": 99
+      },
+      "$set_once": {
+        "$initial_referrer": "$direct",
+        "$initial_referring_domain": "$direct",
+        "$initial_current_url": "http://127.0.0.1:21012/web-old?utm_source=fixture&gclid=abc",
+        "$initial_host": "127.0.0.1:21012",
+        "$initial_pathname": "/web-old",
+        "$initial_utm_source": "fixture",
+        "$initial_gclid": "abc"
+      },
+      "offset": 985
+    }
+  ],
+  "expected": {
+    "origin": "reference-executed",
+    "status": 200,
+    "headers": {
+      "content-type": "application/json",
+      "vary": "origin, access-control-request-method, access-control-request-headers",
+      "access-control-allow-origin": "http://127.0.0.1:21012",
+      "access-control-allow-credentials": "true"
+    },
+    "body": "{\"status\":\"Ok\"}"
+  },
+  "expected_events": [
+    {
+      "data_type": "SnapshotMain",
+      "event": {
+        "data": {
+          "event": "$snapshot_items",
+          "properties": {
+            "$lib": "web",
+            "$session_id": "01a29f15-494b-7413-bac1-0903d4959068",
+            "$snapshot_items": [
+              {
+                "data": {
+                  "height": 429,
+                  "href": "http://127.0.0.1:21012/web-old?utm_source=fixture&gclid=abc",
+                  "width": 764
+                },
+                "timestamp": 1797965302106,
+                "type": 4
+              },
+              {
+                "data": {
+                  "initialOffset": {
+                    "left": 0,
+                    "top": 0
+                  },
+                  "node": {
+                    "childNodes": [
+                      {
+                        "id": 2,
+                        "name": "html",
+                        "publicId": "",
+                        "systemId": "",
+                        "type": 1
+                      },
+                      {
+                        "attributes": {},
+                        "childNodes": [
+                          {
+                            "attributes": {},
+                            "childNodes": [
+                              {
+                                "attributes": {},
+                                "childNodes": [
+                                  {
+                                    "id": 6,
+                                    "textContent": "Fixture page",
+                                    "type": 3
+                                  }
+                                ],
+                                "id": 5,
+                                "tagName": "title",
+                                "type": 2
+                              }
+                            ],
+                            "id": 4,
+                            "tagName": "head",
+                            "type": 2
+                          },
+                          {
+                            "attributes": {},
+                            "childNodes": [
+                              {
+                                "attributes": {},
+                                "childNodes": [
+                                  {
+                                    "id": 9,
+                                    "textContent": "Fixture",
+                                    "type": 3
+                                  }
+                                ],
+                                "id": 8,
+                                "tagName": "h1",
+                                "type": 2
+                              },
+                              {
+                                "attributes": {
+                                  "class": "cta big",
+                                  "id": "buy"
+                                },
+                                "childNodes": [
+                                  {
+                                    "id": 11,
+                                    "textContent": "Buy now",
+                                    "type": 3
+                                  }
+                                ],
+                                "id": 10,
+                                "tagName": "button",
+                                "type": 2
+                              },
+                              {
+                                "attributes": {
+                                  "value": "**********"
+                                },
+                                "childNodes": [],
+                                "id": 12,
+                                "tagName": "input",
+                                "type": 2
+                              },
+                              {
+                                "id": 13,
+                                "textContent": "\n",
+                                "type": 3
+                              },
+                              {
+                                "attributes": {
+                                  "src": "http://127.0.0.1:21001/~web-old/static/recorder.js?v=1.150.0",
+                                  "type": "text/javascript"
+                                },
+                                "childNodes": [],
+                                "id": 14,
+                                "tagName": "script",
+                                "type": 2
+                              },
+                              {
+                                "attributes": {},
+                                "childNodes": [
+                                  {
+                                    "id": 16,
+                                    "textContent": "SCRIPT_PLACEHOLDER",
+                                    "type": 3
+                                  }
+                                ],
+                                "id": 15,
+                                "tagName": "script",
+                                "type": 2
+                              },
+                              {
+                                "id": 17,
+                                "textContent": "\n",
+                                "type": 3
+                              },
+                              {
+                                "attributes": {
+                                  "async": "",
+                                  "crossorigin": "anonymous",
+                                  "src": "http://127.0.0.1:21001/~web-old/static/array.js"
+                                },
+                                "childNodes": [],
+                                "id": 18,
+                                "tagName": "script",
+                                "type": 2
+                              }
+                            ],
+                            "id": 7,
+                            "tagName": "body",
+                            "type": 2
+                          }
+                        ],
+                        "id": 3,
+                        "tagName": "html",
+                        "type": 2
+                      }
+                    ],
+                    "id": 1,
+                    "type": 0
+                  }
+                },
+                "timestamp": 1797965302108,
+                "type": 2
+              },
+              {
+                "data": {
+                  "payload": {
+                    "activePlugins": [
+                      "rrweb/console@1"
+                    ],
+                    "sessionRecordingOptions": {
+                      "blockClass": "ph-no-capture",
+                      "collectFonts": false,
+                      "ignoreClass": "ph-ignore-input",
+                      "inlineStylesheet": true,
+                      "maskAllInputs": true,
+                      "maskInputOptions": {},
+                      "maskTextClass": "ph-mask",
+                      "recordCrossOriginIframes": false,
+                      "slimDOMOptions": {}
+                    }
+                  },
+                  "tag": "$session_options"
+                },
+                "timestamp": 1797965302109,
+                "type": 5
+              },
+              {
+                "data": {
+                  "payload": {
+                    "config": {
+                      "__add_tracing_headers": false,
+                      "_onCapture": {},
+                      "advanced_disable_decide": false,
+                      "advanced_disable_feature_flags": false,
+                      "advanced_disable_feature_flags_on_first_load": false,
+                      "advanced_disable_toolbar_metrics": false,
+                      "api_host": "http://127.0.0.1:21001/~web-old",
+                      "autocapture": true,
+                      "bootstrap": {},
+                      "capture_pageleave": "if_capture_pageview",
+                      "capture_pageview": true,
+                      "cookie_expiration": 365,
+                      "cross_subdomain_cookie": true,
+                      "custom_blocked_useragents": [],
+                      "custom_campaign_params": [],
+                      "debug": false,
+                      "disable_compression": false,
+                      "disable_persistence": false,
+                      "disable_session_recording": false,
+                      "disable_surveys": false,
+                      "feature_flag_request_timeout_ms": 3000,
+                      "get_device_id": {},
+                      "inapp_link_new_window": false,
+                      "inapp_protocol": "//",
+                      "ip": true,
+                      "loaded": {},
+                      "mask_all_element_attributes": false,
+                      "mask_all_text": false,
+                      "name": "posthog",
+                      "on_request_error": {},
+                      "opt_in_site_apps": false,
+                      "opt_out_capturing_by_default": false,
+                      "opt_out_capturing_cookie_prefix": null,
+                      "opt_out_capturing_persistence_type": "localStorage",
+                      "opt_out_persistence_by_default": false,
+                      "opt_out_useragent_filter": false,
+                      "persistence": "localStorage+cookie",
+                      "persistence_name": "",
+                      "person_profiles": "always",
+                      "properties_string_max_length": 65535,
+                      "property_denylist": [],
+                      "rageclick": true,
+                      "request_batching": true,
+                      "request_headers": {},
+                      "respect_dnt": false,
+                      "sanitize_properties": null,
+                      "save_referrer": true,
+                      "secure_cookie": false,
+                      "session_idle_timeout_seconds": 1800,
+                      "session_recording": {},
+                      "store_google": true,
+                      "token": "phc_fixture_project_token",
+                      "ui_host": null,
+                      "upgrade": false,
+                      "verbose": false
+                    }
+                  },
+                  "tag": "$posthog_config"
+                },
+                "timestamp": 1797965302109,
+                "type": 5
+              }
+            ],
+            "$snapshot_source": "web",
+            "$window_id": "01a29f15-494b-7413-bac1-0904d6766f3d",
+            "distinct_id": "01a29f15-494b-7413-bac1-0905a8151e26"
+          }
+        },
+        "distinct_id": "01a29f15-494b-7413-bac1-0905a8151e26",
+        "event": "$snapshot_items",
+        "ip": "127.0.0.1",
+        "now": "2026-12-22T18:48:25.095Z",
+        "sent_at": "2026-12-22T18:48:25.093Z",
+        "timestamp": "2026-12-22T18:48:24.110Z",
+        "token": "phc_fixture_project_token",
+        "uuid": "01a29f15-512c-7185-b186-22499fe6b130"
+      }
+    }
+  ]
+}

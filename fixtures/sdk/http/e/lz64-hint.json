@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "kind": "http",
+  "name": "lz64-hint",
+  "description": "lz-string body with compression=lz64",
+  "endpoint": "e",
+  "origin": "derived",
+  "source": {
+    "repo": "PostHog/posthog",
+    "path": "rust/capture/src/v0_endpoint.rs",
+    "sha": "91bf421c3992a75773e7b2a5194978f76b57fa22"
+  },
+  "server_time": "2025-07-01T12:00:00Z",
+  "request": {
+    "method": "POST",
+    "path": "/e/",
+    "query": [
+      [
+        "compression",
+        "lz64"
+      ]
+    ],
+    "headers": {
+      "content-type": "text/plain"
+    },
+    "body_encoding": "utf8",
+    "body": "N4IgpgbmB2AuIC4QBsBeACSN4BoQBMBLAZ1kOgGNYB9Q/REAV2LACcBaARhDwEMAHQtQDWYAJ4N+ACwrUAZoQAesRqzDV+rAPYArMFWqwto6DyaM6DAAycAnAHYKAVl5X2Vj2/uf2ADh+egYHceGQAtmCkvGH8DABMVnFO7vbunAAqnJwITrYIHgBaZppa/GxkkYigYGG6hAyAfBuAKbsgAL6tQA"
+  },
+  "decoded_body": {
+    "event": "lz event",
+    "distinct_id": "user-1",
+    "api_key": "phc_fixture_project_token",
+    "uuid": "0197c5a0-0000-7000-8000-000000000001",
+    "timestamp": "2025-07-01T11:59:00Z",
+    "properties": {
+      "emoji": "🦔"
+    }
+  },
+  "expected": {
+    "origin": "reference-executed",
+    "status": 400,
+    "headers": {
+      "content-type": "text/plain; charset=utf-8",
+      "vary": "origin, access-control-request-method, access-control-request-headers",
+      "access-control-allow-credentials": "true"
+    },
+    "body": "failed to parse request: expected value at line 1 column 1"
+  },
+  "expected_events": []
+}

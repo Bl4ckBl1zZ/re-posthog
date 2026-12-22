@@ -1,0 +1,53 @@
+{
+  "schema_version": 1,
+  "kind": "http",
+  "name": "python-old-local-evaluation-2",
+  "description": "posthog-python 3.25.0, scenario python-old-local-evaluation, request 2 of its kind",
+  "endpoint": "flags-definitions",
+  "origin": "captured",
+  "sdk": {
+    "name": "posthog-python",
+    "version": "3.25.0"
+  },
+  "source": {
+    "repo": "PostHog/posthog-python",
+    "path": "posthog/request.py",
+    "sha": "4b57eac8a01da15c8333d20f95291cb5a550f764"
+  },
+  "server_time": "2026-12-22T18:47:11.618Z",
+  "request": {
+    "method": "GET",
+    "path": "/api/feature_flag/local_evaluation/",
+    "query": [
+      [
+        "token",
+        "phc_fixture_project_token"
+      ],
+      [
+        "send_cohorts",
+        ""
+      ]
+    ],
+    "headers": {
+      "user-agent": "posthog-python/3.25.0",
+      "accept-encoding": "gzip, deflate",
+      "accept": "*/*",
+      "authorization": "Bearer phs_fixture_secret_key"
+    },
+    "body_encoding": "none",
+    "body": null
+  },
+  "expected": {
+    "origin": "reference-executed",
+    "status": 200,
+    "headers": {
+      "content-type": "application/json",
+      "etag": "W/\"fixture-1\"",
+      "cache-control": "private, must-revalidate",
+      "vary": "origin, access-control-request-method, access-control-request-headers",
+      "access-control-allow-credentials": "true",
+      "access-control-expose-headers": "x-posthog-rate-limit-warning"
+    },
+    "body": "{\"cohorts\":{},\"flags\":[{\"active\":true,\"bucketing_identifier\":null,\"deleted\":false,\"ensure_experience_continuity\":false,\"evaluation_contexts\":[],\"evaluation_runtime\":\"all\",\"filters\":{\"groups\":[{\"properties\":[{\"key\":\"plan\",\"operator\":\"exact\",\"type\":\"person\",\"value\":[\"pro\"]}],\"rollout_percentage\":100}],\"multivariate\":{\"variants\":[{\"key\":\"control\",\"rollout_percentage\":0},{\"key\":\"test\",\"rollout_percentage\":100}]},\"payloads\":{\"test\":\"{\\\"color\\\":\\\"blue\\\"}\",\"true\":\"{\\\"color\\\":\\\"blue\\\"}\"}},\"has_experiment\":false,\"id\":1,\"key\":\"beta\",\"name\":\"Beta\",\"team_id\":1,\"version\":3},{\"active\":true,\"bucketing_identifier\":null,\"deleted\":false,\"ensure_experience_continuity\":false,\"evaluation_contexts\":[],\"evaluation_runtime\":\"all\",\"filters\":{\"groups\":[{\"properties\":[{\"key\":\"id\",\"operator\":\"in\",\"type\":\"cohort\",\"value\":99}],\"rollout_percentage\":100}]},\"has_experiment\":false,\"id\":2,\"key\":\"remote-only\",\"name\":\"Decided by a static cohort\",\"team_id\":1,\"version\":1}],\"group_type_mapping\":{\"0\":\"organization\",\"1\":\"project\"},\"minimal_flag_called_events\":false,\"null_counts_as_not_set\":false,\"property_matching_version\":1,\"timezone\":\"UTC\"}"
+  }
+}

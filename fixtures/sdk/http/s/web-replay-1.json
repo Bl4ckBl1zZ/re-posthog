@@ -1,0 +1,508 @@
+{
+  "schema_version": 1,
+  "kind": "http",
+  "name": "web-replay-1",
+  "description": "posthog-js 1.467.5, scenario web-replay, request 1 of its kind",
+  "endpoint": "s",
+  "origin": "captured",
+  "sdk": {
+    "name": "posthog-js",
+    "version": "1.467.5"
+  },
+  "source": {
+    "repo": "PostHog/posthog-js",
+    "path": "packages",
+    "sha": "ac91809bf8df93d12c64957025277a41c9a5e53a"
+  },
+  "server_time": "2026-12-22T18:48:30.430Z",
+  "request": {
+    "method": "POST",
+    "path": "/s/",
+    "query": [],
+    "headers": {
+      "sec-ch-ua-platform": "\"Windows\"",
+      "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36",
+      "sec-ch-ua": "\"Not)A;Brand\";v=\"99\", \"Chromium\";v=\"160\"",
+      "content-type": "text/plain",
+      "sec-ch-ua-mobile": "?0",
+      "accept": "*/*",
+      "origin": "http://127.0.0.1:21010",
+      "sec-fetch-site": "same-site",
+      "sec-fetch-mode": "cors",
+      "sec-fetch-dest": "empty",
+      "referer": "http://127.0.0.1:21010/",
+      "accept-encoding": "gzip, deflate, br, zstd",
+      "accept-language": "en-US,en;q=0.9"
+    },
+    "body_encoding": "base64",
+    "body": "H4sIAAAAAAAACr0Ya3cURfavrEVAVnqS6cnMJJkVecqKx5jwWHXNYFvTXTNT0NPdVFVPErNhTQQTyEkMSGAx8hIUlADy8AEInnPvH9tT3T2vJIiHc3a/JNP33rr31n3XHZkgYcgdUiBpk2YGymYulWNmLtWXZQOpUn82n6IDmWw2ny+zXtZLDMLqzFOkQLqkRwNZ9RUxSCD8gAnFmSSFiRbGKo0rDcr2D6SNNrBDFSWFkQmixgNGClmDxJAJUhWsTAqkqlRQ6OkxM33d6e50t1nImGkz3TPKSinBApeObwtVzZJ+KGy2tczHVCjYportcmcrLdnEIKPcUVVS6MtnDVJlvFJVpJDNDEwaRPEak4rWAlIw+wb6BvK53nSv2Z+fNBrqZBrqkGKYTptlmCuW9K90+gV/PTwBZ/cN4XIEMLNwAn9/O0yY3IBFPJ6q9cHvcA8W+FsxTzONy7icH4QFvBZ95zfgeVjAFbwF0+/DCbz8BnwLt+Ea3MNTcDMS1NuF9/F6/xvwDC/DowH8OTpI4SF8H+FzuJj7uBr9zOJiJj5zbMM/JulhvAqfHoMv8EFXDMV5OBf9ymzGr/HK/h3RRx7m4S6cxeuV3DB8WiwXi8FmOIf3BvHcdpipxXrCT/hZsQyLqe7om+HJ6P8AfANLsIQzcAdn4fFgbIlJI7HIyrFYoJne+NpRuCngbCTRhFMT8HXCYH7nhmH81cC7eHrErOJ/duIKrAziV3AZl3GqPzrAYCGi7i1vOQAzeAMubOxJLn8J7h2DWZjFuwdgNtHtNN78N9yqdQ3jI1iAS1vwuwhhD+MVnE3uvFQs4qc41RX7azL611+V8MuGV7rgG1jM4FSRhHjtaERfZtrZeBeewTO8BZe3wnH4Fe9ZcBWX4Ro+gqsbcHbzPrx0dAss41N8jMuwBMt4EU6NwM8lfJrxYF7i53gKTuDZ7TDF4Rp+hmfG8Hwk2Ymk9OFc3z6cgc9jm8c3jM30Lj7I9MidMAPXDZzDb/Dquwf//l4WNL/pV3bF7kiX4Ex8nyH4Dh/Br8O4MtoP92E6gpZGEqJlvAyP4TqePohX8BJegml8UN8I0xNF7xj+ZuGPiTYzeBtv4Qo+xhX8AZfhLtzCB/AlXsDv4TzO4YMhuIHn8R7MDOETvD4Y+6rovYU/wEoXPMa5YhEX/zWBD+DpR9vgAvxkvI5LeAKfOfgL3tkDT3E+vmUvfL/xbfiuG2/IV+FHuHawBAuwjE9i4wwmNA9dXN6GczhfLOEXMTK2TyMnyXMTvt8gdp0USCadyabMNGnlf65VjhSt6EonWM1XzLJ9r8wrlmA243Xm6LpHx12fOprUpnaVWesLy/cbhHm05DKHFJQImf50Ap9HhbRH9hCD2L4nfZe941f2M9sXDvcqb3YeERGcifeYkNz3SIHUM8QgNe7xWljbHQqquO8Nctflktm+50hS8ELXNYjH1KgvjgzH2u6iga6XsdLRz2Emyr6oUc9mpFCmrmSTBqlReYR7lQaPULg7Xd8+4nKpSGHkkEGkLXigdkVGaVDFOu6iXp3KhJVB7OhzT9DUJwbsC6nL1XgDWG9cyzSIpLXAZfupYg2sy70jzNnj0naFDgpeqTAhY32ixtQJUvHXIFV29WDk3HYFmobWpmj6J1G63FL3aLuik5PPbSID5h8FkWRS38/yA+0m2Rk9CbKp0VBCVJggJW31XS6VkhRIUE15fipxGzEIr3i+YG3YGJDiXhDqxqydeJCNqTYKDUowO1x3ryaUjRDTwAjSJj+gUo76IgnDyebJN11WY57aoZTgpTDq84nppMtru4cGWzwmdXi7LrPVHt9TLULuudxjB9S4y2SVMdVQYzV8Z+hUmNofulqIqfO6GWnCl3JI8Ar39pYFrbVpUaNju1mgpwAznZ40CLUVr7NhN6xwrdQIEWKUlXqSvNtukkMv69nAl6rqV5L6sKosJOkxQWjAraqvk2fd8Sad7jnWmm+IQcourUirdSqJ+s5PKiVTHRDlH2Fe5GnbSiYjKxD+YWYrK8YZhIbKb8RQYnJbG9KSYcnxa5R7lu37R3gTG+jclIpFBYK4vk3dA8oXtMK2JIQdNJZHa5owKmsabTWQjtU+KkZVhNaZZdNaQHnFswIqaK0ZjnYolV9bi9XnElyUHcyxQsm0OlF0NdkKVmZCMNHkF9/ZCmiFuYzWtY68bLWD65yNEoM4rExDVzMjoSeZTiXLCkSEtpyYrWNxjyuLjSnmyTjSk9BrkcbetOS4Z1tlpuxqQ5UWiT4vPOpaDguY5zDPHreSWqjNRVV1PcaJXUe5Jy3fi0LP5bZqUjqsFFZaFTimZmMBj7sEKfTmcwYJg4qgDmud4lJXQatRq0SrQq6i6IiIVbhRVtKimOC12CHxlZvMQ1Fn43Kt0Bhu6eisUcVty+EySobVlLbvaQtR1WH1pmrCd8Io2kOxBrub1bnNBn2HuU2UYKFkOzzfG6/5odzrrOG4not0grcbRirBbWXFTbHhwIiAlKnrlqitq65kto60RnY16mDQ/OkHyvJDlcQk9ypWadxKonENUXvK/QFZMzesMneVTofnCmvnGJe7jmxP5hTNam26x/VnLc9GCRCszMfaybhnSa6YRYOg5aekPujbeOOtYUMwGegS5nit+0nqccU/YR01pTGHHA2ZVFaVUSeaBnQPagBLehyIXJNUt+ZxS3vRq1g1Oma5zKvo7pHP5XpzcdezqOtaLO57Fl3b+Jo0io2pTqg2lx+FEFW0Q+FGisb17Pl02grUqeshzbEakRk1iSaPNWiH2bwtvdceZzSqfC9g00Gmy02ZC6msuMetPuR77rjF6tQNqWok9YsEdQpwmBMG2hKNOrT2QDytrSklazRXvu+WqLBqTKdni7BdoNWIC937dejqFtMbDRnrkungEJpfNI0YpFG31mOTDCtJP0wGBWKQku8rqQQN4shsFbZaIFbduVGLueOyJu/mgG/2a/5x1OhwKfNoSCLcYZ7iZZ44hLSi/2jIwsZbRs8lZTeUVYt7iok6dZuXnzQIE8IXlhLUjh8CUQ7RCrNdbh9Zr6dGzTOBr9NC9PlmKY0LpbS4F48mVFT0AEhKvjO+apqIernDSn6ov7SCaYPIwOXKkkldarU9pblVfL8StTEq7KquL2tbSKJ2KFyrSmW1PROjevU+9+SQt6uzr7708N+0giUVFWr141EwKqMXXYtOzxacuvwT5pA/J7W3JTXejEWrrOZOS+/4zLRBxiLzjZNC+jlcc9n0wB9yTRtEFzj5EhsymIsXN41X+l/hyTtFEa+g1tLrUbWtyv7vpemHfv3/I4o6zkvJuY2n4WmyA5tuLBo/x6sjJl7Gr+Hqts34FS7hSTgRr3j+UizjUv5tmE7h1C48Dot4CZ7gaZzFM7vjzRdO1+EZfjsOMwdgoTqIN16Hi4bCBbyCF/HHrZN4OVssv/FBvALaCtMfwW34DM4Vyw7cgRPw6G9VePhxevehSbyDJ7fCFZzB2QAe4RLMp2Aan+IK3C/BzRQ8xOsm3N8W6WXiSTy/F2bhAhz/4NVXKhEwI+AiHIev9sLNeG2a+SecgUW8gL/hTATIJYufRzAFCzgFX+KDeNEJ892v98VLvW01WD58GKY2barB+cMCpja9mhrKwb3tB+BL+HkoB8+249wmvB3vIW38KVkAXsE5mHttLJbQ4a3nJorZu3qLdMhovfQ7t+pZJ2um+vqcdGqgL59O9fVnnExmoC+f7c8Rg3SNcs/xR194hg2wXMbMlfL6jMtLpEBGWSn5sJo7FGJ2Z/N93RHn5to9eX02n53kz70Wu5K91zpvIodLxT1bxWrrOTNlrrKWNk0+ZWZSmcxBs7+Q7S9k+rqzZu+H0TQczVHrEfWmu7OZgQ/J5KH/AjYtuR+hGAAA"
+  },
+  "decoded_body": [
+    {
+      "uuid": "01a29f15-5e15-74e9-b846-a924466fe3e3",
+      "event": "$snapshot",
+      "properties": {
+        "$snapshot_bytes": 4890,
+        "$snapshot_data": [
+          {
+            "type": 4,
+            "data": {
+              "href": "http://127.0.0.1:21010/web-replay?utm_source=fixture&gclid=abc",
+              "width": 764,
+              "height": 429
+            },
+            "timestamp": 1797965303186
+          },
+          {
+            "type": 2,
+            "data": "\u001f\b\u0000\u0000\u0000\u0000\u0000\u0000\nÅQOÛ0\u0014ÿJu\u001f§Ä-m7¿±iH\b\u0010ÛÛ6Mã\u0016#×ìëWß>¥­£±Ê¨\u0003$òä8>¾ß¹9ö\u001a´©\u0005Ð5`h\u0004Ð2\u0003~#U}ajá~ó$\u0003Í\u0002(ÜàRA\u0006¯äg5P\f\\p(ñMÖ@m\u0016µÃ\f-.\u001eÉ\u0019¢Ç®ÈºM\u0014},\u0014¬~\u0010%*q¨r\u0001{\u0019B#Pø,ïÑ[1hØBì¬MÚÛÁ8\u000e\u0013f+Sç%/\u0005Þ±~ïS\u001eÑè«m$Pù+æ\u001cPàÈ\u0006\\ÀÁ$\u001f}\u0018hs·#!$¢2Á\"uãq\u000feÅï¾¾ë=¸ñ_¡Û£ù¡#È(QÞq+ýúÛÝ[¶bý2nsÆÊÔ@i£ÃÒx×\u001d\u0007Ë7QÇ\u0016\u0005\u0019Nó2/sB¤,ËâáNTGV4Â!CÉ\u000b\u001fO¦ù¸Pìw8²\u001b[\u000bßº¤ÑTàÞÞóv%{\n~ü_ð\u0007ÇíëìúìêÛ¯«óÙéËóO§×ñOûäM\u000e\nHê¬$ºË\\Ð|{ó½^?µ,<ÕÅþd÷îF½Í6\u0003©%J¦.çs'°£Tbû\u001dM\u0003´lÛ?ËÍ\bÏû\u0005\u0000\u0000",
+            "timestamp": 1797965303188,
+            "cv": "2024-10"
+          },
+          {
+            "type": 5,
+            "data": {
+              "tag": "$remote_config_received",
+              "payload": {
+                "cache_timestamp": 1797965303168,
+                "enabled": true,
+                "endpoint": "/s/",
+                "consoleLogRecordingEnabled": true,
+                "recorderVersion": "v2",
+                "minimumDurationMilliseconds": null,
+                "networkPayloadCapture": {
+                  "capturePerformance": false
+                },
+                "masking": null,
+                "urlBlocklist": [],
+                "scriptConfig": null,
+                "recordCanvas": false,
+                "canvasFps": null,
+                "canvasQuality": null,
+                "version": 1,
+                "sampleRate": null,
+                "linkedFlag": null,
+                "urlTriggers": [],
+                "eventTriggers": [],
+                "triggerMatchType": null,
+                "canvasRecording": {
+                  "enabled": false,
+                  "fps": null,
+                  "quality": null
+                }
+              }
+            },
+            "timestamp": 1797965303191
+          },
+          {
+            "type": 5,
+            "data": {
+              "tag": "$session_options",
+              "payload": {
+                "sessionRecordingOptions": {
+                  "blockClass": "ph-no-capture",
+                  "ignoreClass": "ph-ignore-input",
+                  "maskTextClass": "ph-mask",
+                  "maskAllInputs": true,
+                  "maskInputOptions": {
+                    "password": true
+                  },
+                  "maskAllElementAttributes": false,
+                  "slimDOMOptions": {},
+                  "collectFonts": false,
+                  "inlineStylesheet": true,
+                  "inlineStylesheetBudgetRules": 10000,
+                  "recordCrossOriginIframes": false,
+                  "maxDepth": 100
+                },
+                "activePlugins": [
+                  "rrweb/console@1"
+                ]
+              }
+            },
+            "timestamp": 1797965303191
+          },
+          {
+            "type": 5,
+            "data": {
+              "tag": "$posthog_config",
+              "payload": {
+                "config": {
+                  "api_host": "http://127.0.0.1:21000/~web-replay",
+                  "flags_api_host": null,
+                  "ui_host": null,
+                  "asset_host": null,
+                  "token": "phc_fixture_project_token",
+                  "autocapture": true,
+                  "cross_subdomain_cookie": true,
+                  "persistence": "localStorage+cookie",
+                  "persistence_name": "",
+                  "cookie_persisted_properties": [],
+                  "save_campaign_params": true,
+                  "custom_campaign_params": [],
+                  "custom_blocked_useragents": [],
+                  "save_referrer": true,
+                  "capture_pageleave": "if_capture_pageview",
+                  "defaults": "unset",
+                  "__preview_deferred_init_extensions": false,
+                  "__preview_replay_sync_fetch": true,
+                  "__preview_external_dependency_versioned_paths": false,
+                  "__preview_cookie_wins_on_conflict": false,
+                  "debug": false,
+                  "cookie_expiration": 365,
+                  "upgrade": false,
+                  "disable_session_recording": false,
+                  "disable_persistence": false,
+                  "disable_web_experiments": true,
+                  "disable_surveys": false,
+                  "disable_surveys_automatic_display": false,
+                  "disable_conversations": false,
+                  "disable_product_tours": false,
+                  "disableDeviceModel": false,
+                  "reuseAnonymousId": false,
+                  "disable_external_dependency_loading": false,
+                  "strict_script_versioning": "fallback",
+                  "secure_cookie": false,
+                  "ip": false,
+                  "opt_out_capturing_by_default": false,
+                  "opt_out_persistence_by_default": false,
+                  "opt_out_useragent_filter": false,
+                  "opt_out_capturing_persistence_type": "localStorage",
+                  "consent_persistence_name": null,
+                  "opt_out_capturing_cookie_prefix": null,
+                  "opt_in_site_apps": false,
+                  "property_denylist": [],
+                  "respect_dnt": false,
+                  "sanitize_properties": null,
+                  "request_headers": {},
+                  "request_batching": true,
+                  "properties_string_max_length": 65535,
+                  "mask_all_element_attributes": false,
+                  "mask_all_text": false,
+                  "mask_personal_data_properties": false,
+                  "custom_personal_data_properties": [],
+                  "advanced_disable_flags": false,
+                  "advanced_disable_decide": false,
+                  "advanced_disable_feature_flags": false,
+                  "advanced_disable_feature_flags_on_first_load": false,
+                  "advanced_only_evaluate_survey_feature_flags": false,
+                  "advanced_feature_flags_dedup_per_session": false,
+                  "advanced_enable_surveys": false,
+                  "advanced_disable_toolbar_metrics": false,
+                  "feature_flag_request_timeout_ms": 3000,
+                  "feature_flag_request_max_retries": 1,
+                  "surveys_request_timeout_ms": 10000,
+                  "name": "posthog",
+                  "bootstrap": {},
+                  "disable_compression": false,
+                  "session_idle_timeout_seconds": 1800,
+                  "person_profiles": "identified_only",
+                  "request_queue_config": {
+                    "flush_interval_ms": 3000
+                  },
+                  "error_tracking": {},
+                  "rageclick": true,
+                  "capture_pageview": true,
+                  "session_recording": {},
+                  "external_scripts_inject_target": "body",
+                  "persistence_save_debounce_ms": 0,
+                  "split_storage": false,
+                  "detect_google_search_app": false,
+                  "disable_capture_url_hashes": false,
+                  "cookieWinsOnConflict": false
+                }
+              }
+            },
+            "timestamp": 1797965303191
+          },
+          {
+            "type": 5,
+            "data": {
+              "tag": "$recording_started",
+              "payload": {
+                "reason": "recording_initialized"
+              }
+            },
+            "timestamp": 1797965303191
+          },
+          {
+            "type": 3,
+            "data": {
+              "source": 2,
+              "type": 2,
+              "id": 10,
+              "x": 0,
+              "y": 0
+            },
+            "timestamp": 1797965305409
+          },
+          {
+            "type": 3,
+            "data": {
+              "source": 0,
+              "texts": "\u001f\b\u0000\u0000\u0000\u0000\u0000\u0000\n\u0005\u0000)»L\r\u0002\u0000\u0000\u0000",
+              "attributes": "\u001f\b\u0000\u0000\u0000\u0000\u0000\u0000\n\u0005\u0000)»L\r\u0002\u0000\u0000\u0000",
+              "removes": "\u001f\b\u0000\u0000\u0000\u0000\u0000\u0000\n\u0005\u0000)»L\r\u0002\u0000\u0000\u0000",
+              "adds": "\u001f\b\u0000\u0000\u0000\u0000\u0000\u0000\n­Ñ½\u000e0\u0014á[1ßÜ¡?(ÚÕÉ\u001b \fÕ6J-ÁCÄÞ»ÑÈÒD\u0006Âv¾åyShMç<,tÎàÝð=}ß4\f>X\u0007=^­\fd®¹;h´`0D]}îÉ= ÇÈp¹Õ-ýì²b¨-´ä1²?\u0011É×IX'!g\u0012rI¨u\u0012YÙüÇ\u0015\u0003¹Áó\u0004.<7\u001c?mjj&&mjr&'-O5±@S¶O5¾@Ë&í\u0010cõ\u0006 Ë*x\u0003\u0000\u0000"
+            },
+            "timestamp": 1797965305413,
+            "cv": "2024-10"
+          }
+        ],
+        "$session_id": "01a29f15-4d41-77d0-9760-782d22976485",
+        "$window_id": "01a29f15-4d41-77d0-9760-782e9e5215b6",
+        "$lib": "web",
+        "$lib_version": "1.467.5",
+        "$snapshot_host": "127.0.0.1",
+        "token": "phc_fixture_project_token",
+        "$config_defaults": "unset",
+        "distinct_id": "user-1"
+      },
+      "timestamp": "2026-12-22T18:48:27.413Z",
+      "sent_at": "2026-12-22T18:48:30.429Z"
+    }
+  ],
+  "expected": {
+    "origin": "reference-executed",
+    "status": 200,
+    "headers": {
+      "content-type": "application/json",
+      "vary": "origin, access-control-request-method, access-control-request-headers",
+      "access-control-allow-origin": "http://127.0.0.1:21010",
+      "access-control-allow-credentials": "true"
+    },
+    "body": "{\"status\":\"Ok\"}"
+  },
+  "expected_events": [
+    {
+      "data_type": "SnapshotMain",
+      "event": {
+        "data": {
+          "event": "$snapshot_items",
+          "properties": {
+            "$lib": "web",
+            "$session_id": "01a29f15-4d41-77d0-9760-782d22976485",
+            "$snapshot_host": "127.0.0.1",
+            "$snapshot_items": [
+              {
+                "data": {
+                  "height": 429,
+                  "href": "http://127.0.0.1:21010/web-replay?utm_source=fixture&gclid=abc",
+                  "width": 764
+                },
+                "timestamp": 1797965303186,
+                "type": 4
+              },
+              {
+                "cv": "2024-10",
+                "data": "\u001f\b\u0000\u0000\u0000\u0000\u0000\u0000\nÅQOÛ0\u0014ÿJu\u001f§Ä-m7¿±iH\b\u0010ÛÛ6Mã\u0016#×ìëWß>¥­£±Ê¨\u0003$òä8>¾ß¹9ö\u001a´©\u0005Ð5`h\u0004Ð2\u0003~#U}ajá~ó$\u0003Í\u0002(ÜàRA\u0006¯äg5P\f\\p(ñMÖ@m\u0016µÃ\f-.\u001eÉ\u0019¢Ç®ÈºM\u0014},\u0014¬~\u0010%*q¨r\u0001{\u0019B#Pø,ïÑ[1hØBì¬MÚÛÁ8\u000e\u0013f+Sç%/\u0005Þ±~ïS\u001eÑè«m$Pù+æ\u001cPàÈ\u0006\\ÀÁ$\u001f}\u0018hs·#!$¢2Á\"uãq\u000feÅï¾¾ë=¸ñ_¡Û£ù¡#È(QÞq+ýúÛÝ[¶bý2nsÆÊÔ@i£ÃÒx×\u001d\u0007Ë7QÇ\u0016\u0005\u0019Nó2/sB¤,ËâáNTGV4Â!CÉ\u000b\u001fO¦ù¸Pìw8²\u001b[\u000bßº¤ÑTàÞÞóv%{\n~ü_ð\u0007ÇíëìúìêÛ¯«óÙéËóO§×ñOûäM\u000e\nHê¬$ºË\\Ð|{ó½^?µ,<ÕÅþd÷îF½Í6\u0003©%J¦.çs'°£Tbû\u001dM\u0003´lÛ?ËÍ\bÏû\u0005\u0000\u0000",
+                "timestamp": 1797965303188,
+                "type": 2
+              },
+              {
+                "data": {
+                  "payload": {
+                    "cache_timestamp": 1797965303168,
+                    "canvasFps": null,
+                    "canvasQuality": null,
+                    "canvasRecording": {
+                      "enabled": false,
+                      "fps": null,
+                      "quality": null
+                    },
+                    "consoleLogRecordingEnabled": true,
+                    "enabled": true,
+                    "endpoint": "/s/",
+                    "eventTriggers": [],
+                    "linkedFlag": null,
+                    "masking": null,
+                    "minimumDurationMilliseconds": null,
+                    "networkPayloadCapture": {
+                      "capturePerformance": false
+                    },
+                    "recordCanvas": false,
+                    "recorderVersion": "v2",
+                    "sampleRate": null,
+                    "scriptConfig": null,
+                    "triggerMatchType": null,
+                    "urlBlocklist": [],
+                    "urlTriggers": [],
+                    "version": 1
+                  },
+                  "tag": "$remote_config_received"
+                },
+                "timestamp": 1797965303191,
+                "type": 5
+              },
+              {
+                "data": {
+                  "payload": {
+                    "activePlugins": [
+                      "rrweb/console@1"
+                    ],
+                    "sessionRecordingOptions": {
+                      "blockClass": "ph-no-capture",
+                      "collectFonts": false,
+                      "ignoreClass": "ph-ignore-input",
+                      "inlineStylesheet": true,
+                      "inlineStylesheetBudgetRules": 10000,
+                      "maskAllElementAttributes": false,
+                      "maskAllInputs": true,
+                      "maskInputOptions": {
+                        "password": true
+                      },
+                      "maskTextClass": "ph-mask",
+                      "maxDepth": 100,
+                      "recordCrossOriginIframes": false,
+                      "slimDOMOptions": {}
+                    }
+                  },
+                  "tag": "$session_options"
+                },
+                "timestamp": 1797965303191,
+                "type": 5
+              },
+              {
+                "data": {
+                  "payload": {
+                    "config": {
+                      "__preview_cookie_wins_on_conflict": false,
+                      "__preview_deferred_init_extensions": false,
+                      "__preview_external_dependency_versioned_paths": false,
+                      "__preview_replay_sync_fetch": true,
+                      "advanced_disable_decide": false,
+                      "advanced_disable_feature_flags": false,
+                      "advanced_disable_feature_flags_on_first_load": false,
+                      "advanced_disable_flags": false,
+                      "advanced_disable_toolbar_metrics": false,
+                      "advanced_enable_surveys": false,
+                      "advanced_feature_flags_dedup_per_session": false,
+                      "advanced_only_evaluate_survey_feature_flags": false,
+                      "api_host": "http://127.0.0.1:21000/~web-replay",
+                      "asset_host": null,
+                      "autocapture": true,
+                      "bootstrap": {},
+                      "capture_pageleave": "if_capture_pageview",
+                      "capture_pageview": true,
+                      "consent_persistence_name": null,
+                      "cookieWinsOnConflict": false,
+                      "cookie_expiration": 365,
+                      "cookie_persisted_properties": [],
+                      "cross_subdomain_cookie": true,
+                      "custom_blocked_useragents": [],
+                      "custom_campaign_params": [],
+                      "custom_personal_data_properties": [],
+                      "debug": false,
+                      "defaults": "unset",
+                      "detect_google_search_app": false,
+                      "disableDeviceModel": false,
+                      "disable_capture_url_hashes": false,
+                      "disable_compression": false,
+                      "disable_conversations": false,
+                      "disable_external_dependency_loading": false,
+                      "disable_persistence": false,
+                      "disable_product_tours": false,
+                      "disable_session_recording": false,
+                      "disable_surveys": false,
+                      "disable_surveys_automatic_display": false,
+                      "disable_web_experiments": true,
+                      "error_tracking": {},
+                      "external_scripts_inject_target": "body",
+                      "feature_flag_request_max_retries": 1,
+                      "feature_flag_request_timeout_ms": 3000,
+                      "flags_api_host": null,
+                      "ip": false,
+                      "mask_all_element_attributes": false,
+                      "mask_all_text": false,
+                      "mask_personal_data_properties": false,
+                      "name": "posthog",
+                      "opt_in_site_apps": false,
+                      "opt_out_capturing_by_default": false,
+                      "opt_out_capturing_cookie_prefix": null,
+                      "opt_out_capturing_persistence_type": "localStorage",
+                      "opt_out_persistence_by_default": false,
+                      "opt_out_useragent_filter": false,
+                      "persistence": "localStorage+cookie",
+                      "persistence_name": "",
+                      "persistence_save_debounce_ms": 0,
+                      "person_profiles": "identified_only",
+                      "properties_string_max_length": 65535,
+                      "property_denylist": [],
+                      "rageclick": true,
+                      "request_batching": true,
+                      "request_headers": {},
+                      "request_queue_config": {
+                        "flush_interval_ms": 3000
+                      },
+                      "respect_dnt": false,
+                      "reuseAnonymousId": false,
+                      "sanitize_properties": null,
+                      "save_campaign_params": true,
+                      "save_referrer": true,
+                      "secure_cookie": false,
+                      "session_idle_timeout_seconds": 1800,
+                      "session_recording": {},
+                      "split_storage": false,
+                      "strict_script_versioning": "fallback",
+                      "surveys_request_timeout_ms": 10000,
+                      "token": "phc_fixture_project_token",
+                      "ui_host": null,
+                      "upgrade": false
+                    }
+                  },
+                  "tag": "$posthog_config"
+                },
+                "timestamp": 1797965303191,
+                "type": 5
+              },
+              {
+                "data": {
+                  "payload": {
+                    "reason": "recording_initialized"
+                  },
+                  "tag": "$recording_started"
+                },
+                "timestamp": 1797965303191,
+                "type": 5
+              },
+              {
+                "data": {
+                  "id": 10,
+                  "source": 2,
+                  "type": 2,
+                  "x": 0,
+                  "y": 0
+                },
+                "timestamp": 1797965305409,
+                "type": 3
+              },
+              {
+                "cv": "2024-10",
+                "data": {
+                  "adds": "\u001f\b\u0000\u0000\u0000\u0000\u0000\u0000\n­Ñ½\u000e0\u0014á[1ßÜ¡?(ÚÕÉ\u001b \fÕ6J-ÁCÄÞ»ÑÈÒD\u0006Âv¾åyShMç<,tÎàÝð=}ß4\f>X\u0007=^­\fd®¹;h´`0D]}îÉ= ÇÈp¹Õ-ýì²b¨-´ä1²?\u0011É×IX'!g\u0012rI¨u\u0012YÙüÇ\u0015\u0003¹Áó\u0004.<7\u001c?mjj&&mjr&'-O5±@S¶O5¾@Ë&í\u0010cõ\u0006 Ë*x\u0003\u0000\u0000",
+                  "attributes": "\u001f\b\u0000\u0000\u0000\u0000\u0000\u0000\n\u0005\u0000)»L\r\u0002\u0000\u0000\u0000",
+                  "removes": "\u001f\b\u0000\u0000\u0000\u0000\u0000\u0000\n\u0005\u0000)»L\r\u0002\u0000\u0000\u0000",
+                  "source": 0,
+                  "texts": "\u001f\b\u0000\u0000\u0000\u0000\u0000\u0000\n\u0005\u0000)»L\r\u0002\u0000\u0000\u0000"
+                },
+                "timestamp": 1797965305413,
+                "type": 3
+              }
+            ],
+            "$snapshot_source": "web",
+            "$window_id": "01a29f15-4d41-77d0-9760-782e9e5215b6",
+            "distinct_id": "user-1"
+          }
+        },
+        "distinct_id": "user-1",
+        "event": "$snapshot_items",
+        "ip": "127.0.0.1",
+        "now": "2026-12-22T18:48:30.430Z",
+        "sent_at": "2026-12-22T18:48:30.429Z",
+        "timestamp": "2026-12-22T18:48:27.414Z",
+        "token": "phc_fixture_project_token",
+        "uuid": "01a29f15-5e15-74e9-b846-a924466fe3e3"
+      }
+    }
+  ]
+}

@@ -1,0 +1,37 @@
+{
+  "schema_version": 1,
+  "kind": "http",
+  "endpoint": "flags-definitions",
+  "name": "if-none-match",
+  "description": "If-None-Match with the current ETag",
+  "request": {
+    "method": "GET",
+    "path": "/flags/definitions",
+    "query": [],
+    "headers": {
+      "authorization": "Bearer phs_fixture_secret_key",
+      "if-none-match": "W/\"fixture-1\""
+    },
+    "body_encoding": "none",
+    "body": null
+  },
+  "origin": "derived",
+  "source": {
+    "repo": "PostHog/posthog",
+    "path": "rust/feature-flags/src/api/flag_definitions.rs",
+    "sha": "91bf421c3992a75773e7b2a5194978f76b57fa22"
+  },
+  "server_time": "2025-07-01T12:00:00Z",
+  "expected": {
+    "origin": "reference-executed",
+    "status": 304,
+    "headers": {
+      "etag": "W/\"fixture-1\"",
+      "cache-control": "private, must-revalidate",
+      "vary": "origin, access-control-request-method, access-control-request-headers",
+      "access-control-allow-credentials": "true",
+      "access-control-expose-headers": "x-posthog-rate-limit-warning"
+    },
+    "body": ""
+  }
+}

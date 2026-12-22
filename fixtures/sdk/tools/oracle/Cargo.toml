@@ -1,0 +1,25 @@
+# Built only inside a scratch copy of PostHog's MIT `rust/` workspace. See build.py.
+[package]
+name = "sdk-oracle"
+version = "0.1.0"
+edition = "2021"
+publish = false
+
+[dependencies]
+async-trait = { workspace = true }
+axum = { workspace = true }
+bytes = { workspace = true }
+capture = { path = "../capture", features = ["test-utils"] }
+chrono = { workspace = true }
+chrono-tz = { workspace = true }
+common-database = { path = "../common/database" }
+common-redis = { path = "../common/redis" }
+common-types = { path = "../common/types" }
+envconfig = { workspace = true }
+feature-flags = { path = "../feature-flags" }
+lifecycle = { path = "../common/lifecycle" }
+limiters = { path = "../common/limiters" }
+serde_json = { workspace = true }
+sqlx = { workspace = true }
+tokio = { workspace = true }
+uuid = { workspace = true }

@@ -1,0 +1,106 @@
+{
+  "schema_version": 1,
+  "kind": "http",
+  "name": "node-personless-1",
+  "description": "posthog-node 6.13.3, scenario node-personless, request 1 of its kind",
+  "endpoint": "i-v1-analytics-events",
+  "origin": "captured",
+  "sdk": {
+    "name": "posthog-node",
+    "version": "6.13.3"
+  },
+  "source": {
+    "repo": "PostHog/posthog-js",
+    "path": "packages",
+    "sha": "ac91809bf8df93d12c64957025277a41c9a5e53a"
+  },
+  "server_time": "2026-12-22T18:47:08.474Z",
+  "request": {
+    "method": "POST",
+    "path": "/i/v1/analytics/events",
+    "query": [],
+    "headers": {
+      "content-type": "application/json",
+      "authorization": "Bearer phc_fixture_project_token",
+      "posthog-sdk-info": "posthog-node/6.13.3",
+      "posthog-attempt": "1",
+      "posthog-request-id": "01a29f14-298d-7027-932d-2e264ac8f5e8",
+      "posthog-request-timestamp": "2026-12-22T18:47:08.448Z",
+      "user-agent": "posthog-node/6.13.3",
+      "content-encoding": "gzip",
+      "accept": "*/*",
+      "accept-language": "*",
+      "sec-fetch-mode": "cors",
+      "accept-encoding": "gzip, deflate"
+    },
+    "body_encoding": "base64",
+    "body": "H4sIAAAAAAAACnWOTW7DIBCFr1KNsoQIiBNjzpFVqwphM06QEkAMdlVFvntFGqmrzuIt3o/me8BU0FX01lUwoIQ6cam4UmepTdcbofedGt6BwejqdAXz8QBcMbayiyl+39NCb2vAL2CwLMGDASGdGmbZcTVozftOS+6GznOBctb+OOlRD8DAB6ohTtU+Rwth4RIY1HBHqu6e/8XpGg4hUUjRvj4O/XR0ggshBO+b6Cbi7xQwSLmGFAnMA3JJExLZjIVStLmkOdwQzOxuhBtrecZSAz7bu0CWsKxYwNSyIIPdBVPI1gdyY9u93FsYwUBOVK/pwmPyCL+uXbE0XjBw2svD/gDb9rn9AJk1lkx+AQAA"
+  },
+  "decoded_body": {
+    "created_at": "2026-12-22T18:47:08.429Z",
+    "batch": [
+      {
+        "event": "anonymous view",
+        "uuid": "01a29f14-2988-7481-a94d-0e1f8d5c8b89",
+        "distinct_id": "user-1",
+        "timestamp": "2026-12-22T18:47:08.424Z",
+        "session_id": "0197c5a0-0000-7000-8000-000000000002",
+        "options": {
+          "process_person_profile": false
+        },
+        "properties": {
+          "$is_server": true,
+          "$geoip_disable": true,
+          "$lib": "posthog-node",
+          "$lib_version": "6.13.3"
+        }
+      }
+    ]
+  },
+  "expected": {
+    "origin": "reference-executed",
+    "status": 200,
+    "headers": {
+      "content-type": "application/json",
+      "posthog-request-id": "01a29f14-298d-7027-932d-2e264ac8f5e8",
+      "vary": "origin, access-control-request-method, access-control-request-headers",
+      "access-control-allow-credentials": "true",
+      "access-control-expose-headers": "retry-after"
+    },
+    "body": "{\"results\":{\"01a29f14-2988-7481-a94d-0e1f8d5c8b89\":{\"result\":\"ok\"}}}"
+  },
+  "expected_events": [
+    {
+      "data_type": "Lane(Analytics(Main))",
+      "event": {
+        "data": {
+          "distinct_id": "user-1",
+          "event": "anonymous view",
+          "properties": {
+            "$geoip_disable": true,
+            "$is_server": true,
+            "$lib": "posthog-node",
+            "$lib_version": "6.13.3"
+          },
+          "timestamp": "2026-12-22T18:47:08.424Z",
+          "uuid": "01a29f14-2988-7481-a94d-0e1f8d5c8b89"
+        },
+        "distinct_id": "user-1",
+        "event": "anonymous view",
+        "ip": "127.0.0.1",
+        "now": "2026-12-22T18:47:08.474Z",
+        "options": {
+          "process_person_profile": false,
+          "req_lib": "posthog-node",
+          "req_lib_version": "6.13.3",
+          "session_id": "0197c5a0-0000-7000-8000-000000000002"
+        },
+        "sent_at": "2026-12-22T18:47:08.448Z",
+        "timestamp": "2026-12-22T18:47:08.450Z",
+        "token": "phc_fixture_project_token",
+        "uuid": "01a29f14-2988-7481-a94d-0e1f8d5c8b89"
+      },
+      "headers": {}
+    }
+  ]
+}

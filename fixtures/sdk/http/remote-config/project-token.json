@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "kind": "http",
+  "endpoint": "remote-config",
+  "name": "project-token",
+  "description": "The project token is not enough",
+  "request": {
+    "method": "GET",
+    "path": "/api/projects/@current/feature_flags/beta/remote_config",
+    "query": [
+      [
+        "token",
+        "phc_fixture_project_token"
+      ]
+    ],
+    "headers": {
+      "authorization": "Bearer phc_fixture_project_token"
+    },
+    "body_encoding": "none",
+    "body": null
+  },
+  "origin": "derived",
+  "source": {
+    "repo": "PostHog/posthog",
+    "path": "rust/feature-flags/src/api",
+    "sha": "91bf421c3992a75773e7b2a5194978f76b57fa22"
+  },
+  "server_time": "2025-07-01T12:00:00Z",
+  "expected": {
+    "origin": "reference-executed",
+    "status": 401,
+    "headers": {
+      "content-type": "application/json",
+      "vary": "origin, access-control-request-method, access-control-request-headers",
+      "access-control-allow-credentials": "true",
+      "access-control-expose-headers": "x-posthog-rate-limit-warning"
+    },
+    "body": "{\"type\":\"authentication_error\",\"code\":\"authentication_failed\",\"detail\":\"Personal API key is invalid.\",\"attr\":null}"
+  }
+}

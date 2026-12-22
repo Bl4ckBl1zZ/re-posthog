@@ -1,0 +1,63 @@
+{
+  "schema_version": 1,
+  "kind": "flag_evaluation",
+  "name": "deleted",
+  "description": "A deleted flag",
+  "input": {
+    "flags": [
+      {
+        "id": 1,
+        "team_id": 1,
+        "name": "beta",
+        "key": "beta",
+        "active": true,
+        "deleted": true,
+        "version": 1,
+        "ensure_experience_continuity": false,
+        "filters": {
+          "groups": [
+            {
+              "properties": [],
+              "rollout_percentage": 100
+            }
+          ]
+        }
+      }
+    ],
+    "request": {
+      "distinct_id": "user-1",
+      "person_properties": {},
+      "groups": {},
+      "group_properties": {}
+    },
+    "timezone": "UTC"
+  },
+  "origin": "derived",
+  "source": {
+    "repo": "PostHog/posthog",
+    "path": "rust/feature-flags/src/flags/flag_matching.rs",
+    "sha": "91bf421c3992a75773e7b2a5194978f76b57fa22"
+  },
+  "expected": {
+    "origin": "reference-executed",
+    "v2": {
+      "errorsWhileComputingFlags": false,
+      "evaluatedAt": 0,
+      "flags": {},
+      "requestId": "00000000-0000-0000-0000-000000000000"
+    },
+    "v4": {
+      "errorsWhileComputingFlags": false,
+      "evaluatedAt": 0,
+      "flags": {},
+      "requestId": "00000000-0000-0000-0000-000000000000"
+    },
+    "legacy": {
+      "errorsWhileComputingFlags": false,
+      "evaluatedAt": 0,
+      "featureFlagPayloads": {},
+      "featureFlags": {},
+      "requestId": "00000000-0000-0000-0000-000000000000"
+    }
+  }
+}

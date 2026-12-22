@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "kind": "http",
+  "endpoint": "flags",
+  "name": "base64",
+  "description": "base64 without a hint",
+  "request": {
+    "method": "POST",
+    "path": "/flags/",
+    "query": [
+      [
+        "v",
+        "2"
+      ]
+    ],
+    "headers": {
+      "content-type": "text/plain"
+    },
+    "body_encoding": "utf8",
+    "body": "eyJ0b2tlbiI6InBoY19maXh0dXJlX3Byb2plY3RfdG9rZW4iLCJkaXN0aW5jdF9pZCI6InVzZXItMSIsInBlcnNvbl9wcm9wZXJ0aWVzIjp7InBsYW4iOiJwcm8ifX0="
+  },
+  "origin": "derived",
+  "source": {
+    "repo": "PostHog/posthog",
+    "path": "rust/feature-flags/src/api/endpoint.rs",
+    "sha": "91bf421c3992a75773e7b2a5194978f76b57fa22"
+  },
+  "server_time": "2025-07-01T12:00:00Z",
+  "decoded_body": {
+    "token": "phc_fixture_project_token",
+    "distinct_id": "user-1",
+    "person_properties": {
+      "plan": "pro"
+    }
+  },
+  "expected": {
+    "origin": "reference-executed",
+    "status": 200,
+    "headers": {
+      "content-type": "application/json",
+      "vary": "origin, access-control-request-method, access-control-request-headers",
+      "access-control-allow-credentials": "true",
+      "access-control-expose-headers": "x-posthog-rate-limit-warning"
+    },
+    "body": "{\"errorsWhileComputingFlags\":false,\"evaluatedAt\":0,\"flags\":{\"beta\":{\"key\":\"beta\",\"enabled\":true,\"variant\":\"test\",\"reason\":{\"code\":\"condition_match\",\"condition_index\":0,\"description\":\"Matched condition set 1\"},\"metadata\":{\"id\":1,\"version\":3,\"description\":null,\"payload\":\"{\\\"color\\\":\\\"blue\\\"}\",\"has_experiment\":false}},\"no-payload\":{\"key\":\"no-payload\",\"enabled\":true,\"variant\":null,\"reason\":{\"code\":\"condition_match\",\"condition_index\":0,\"description\":\"Matched condition set 1\"},\"metadata\":{\"id\":5,\"version\":1,\"description\":null,\"payload\":null,\"has_experiment\":false}},\"off\":{\"key\":\"off\",\"enabled\":false,\"variant\":null,\"reason\":{\"code\":\"out_of_rollout_bound\",\"condition_index\":0,\"description\":\"Out of rollout bound\"},\"metadata\":{\"id\":3,\"version\":1,\"description\":null,\"payload\":null,\"has_experiment\":false}},\"remote-only\":{\"key\":\"remote-only\",\"enabled\":true,\"variant\":null,\"reason\":{\"code\":\"condition_match\",\"condition_index\":0,\"description\":\"Matched condition set 1\"},\"metadata\":{\"id\":2,\"version\":1,\"description\":null,\"payload\":null,\"has_experiment\":false}}},\"requestId\":\"00000000-0000-0000-0000-000000000000\"}"
+  }
+}

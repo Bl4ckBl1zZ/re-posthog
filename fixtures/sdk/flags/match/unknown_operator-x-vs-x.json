@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "kind": "property_match",
+  "description": "Operator unknown_operator",
+  "name": "unknown_operator-x-vs-x",
+  "input": {
+    "filter": {
+      "key": "p",
+      "type": "person",
+      "value": "x",
+      "operator": "unknown_operator"
+    },
+    "properties": {
+      "p": "x"
+    },
+    "timezone": "UTC",
+    "explicit_exact": false,
+    "null_counts_as_not_set": false,
+    "now": "2025-07-01T12:00:00Z"
+  },
+  "origin": "derived",
+  "source": {
+    "repo": "PostHog/posthog",
+    "path": "rust/feature-flags/src/properties/property_matching.rs",
+    "sha": "91bf421c3992a75773e7b2a5194978f76b57fa22"
+  },
+  "expected": {
+    "origin": "reference-executed",
+    "parse_error": "unknown variant `unknown_operator`, expected one of `exact`, `is_not`, `icontains`, `not_icontains`, `icontains_multi`, `not_icontains_multi`, `starts_with`, `not_starts_with`, `ends_with`, `not_ends_with`, `regex`, `not_regex`, `gt`, `lt`, `gte`, `min`, `lte`, `max`, `between`, `not_between`, `semver_gt`, `semver_gte`, `semver_lt`, `semver_lte`, `semver_eq`, `semver_neq`, `semver_tilde`, `semver_caret`, `semver_wildcard`, `is_set`, `is_not_set`, `is_date_exact`, `is_date_after`, `is_date_before`, `in`, `not_in`, `flag_evaluates_to`"
+  }
+}

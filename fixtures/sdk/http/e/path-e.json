@@ -1,0 +1,68 @@
+{
+  "schema_version": 1,
+  "kind": "http",
+  "name": "path-e",
+  "description": "One event on this path",
+  "endpoint": "e",
+  "origin": "derived",
+  "source": {
+    "repo": "PostHog/posthog",
+    "path": "rust/capture/src/v0_endpoint.rs",
+    "sha": "91bf421c3992a75773e7b2a5194978f76b57fa22"
+  },
+  "server_time": "2025-07-01T12:00:00Z",
+  "request": {
+    "method": "POST",
+    "path": "/e/",
+    "query": [],
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body_encoding": "utf8",
+    "body": "{\"event\":\"signup\",\"distinct_id\":\"user-1\",\"token\":\"phc_fixture_project_token\",\"uuid\":\"0197c5a0-0000-7000-8000-000000000001\",\"timestamp\":\"2025-07-01T11:59:00Z\",\"properties\":{\"plan\":\"pro\"}}"
+  },
+  "decoded_body": {
+    "event": "signup",
+    "distinct_id": "user-1",
+    "token": "phc_fixture_project_token",
+    "uuid": "0197c5a0-0000-7000-8000-000000000001",
+    "timestamp": "2025-07-01T11:59:00Z",
+    "properties": {
+      "plan": "pro"
+    }
+  },
+  "expected": {
+    "origin": "reference-executed",
+    "status": 200,
+    "headers": {
+      "content-type": "application/json",
+      "vary": "origin, access-control-request-method, access-control-request-headers",
+      "access-control-allow-credentials": "true"
+    },
+    "body": "{\"status\":\"Ok\"}"
+  },
+  "expected_events": [
+    {
+      "data_type": "AnalyticsMain",
+      "event": {
+        "data": {
+          "distinct_id": "user-1",
+          "event": "signup",
+          "properties": {
+            "plan": "pro"
+          },
+          "timestamp": "2025-07-01T11:59:00Z",
+          "token": "phc_fixture_project_token",
+          "uuid": "0197c5a0-0000-7000-8000-000000000001"
+        },
+        "distinct_id": "user-1",
+        "event": "signup",
+        "ip": "127.0.0.1",
+        "now": "2025-07-01T12:00:00Z",
+        "timestamp": "2025-07-01T11:59:00Z",
+        "token": "phc_fixture_project_token",
+        "uuid": "0197c5a0-0000-7000-8000-000000000001"
+      }
+    }
+  ]
+}

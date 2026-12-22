@@ -1,0 +1,61 @@
+{
+  "schema_version": 1,
+  "kind": "http",
+  "endpoint": "flags",
+  "name": "disable-flags",
+  "description": "disable_flags needs no distinct_id",
+  "origin": "derived",
+  "source": {
+    "repo": "PostHog/posthog",
+    "path": "rust/feature-flags/src/flags/flag_request.rs",
+    "sha": "91bf421c3992a75773e7b2a5194978f76b57fa22"
+  },
+  "server_time": "2025-07-01T12:00:00Z",
+  "request": {
+    "method": "POST",
+    "path": "/flags/",
+    "query": [
+      [
+        "v",
+        "2"
+      ]
+    ],
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body_encoding": "utf8",
+    "body": "{\"token\":\"phc_fixture_project_token\",\"disable_flags\":true}"
+  },
+  "decoded_body": {
+    "token": "phc_fixture_project_token",
+    "disable_flags": true
+  },
+  "expected": {
+    "origin": "reference-executed",
+    "status": 200,
+    "headers": {
+      "content-type": "application/json",
+      "vary": "origin, access-control-request-method, access-control-request-headers",
+      "access-control-allow-credentials": "true",
+      "access-control-expose-headers": "x-posthog-rate-limit-warning"
+    },
+    "body": "{\"errorsWhileComputingFlags\":false,\"evaluatedAt\":0,\"flags\":{},\"requestId\":\"00000000-0000-0000-0000-000000000000\"}",
+    "parsed_request": {
+      "distinct_id": null,
+      "request": {
+        "cookieless_hash_extra": null,
+        "disable_flags": true,
+        "evaluation_contexts": null,
+        "flag_keys": null,
+        "geoip_disable": null,
+        "group_properties": null,
+        "groups": null,
+        "ip_address": null,
+        "person_properties": null,
+        "timezone": null,
+        "token": "phc_fixture_project_token"
+      },
+      "token": "phc_fixture_project_token"
+    }
+  }
+}

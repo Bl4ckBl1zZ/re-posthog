@@ -1,0 +1,108 @@
+{
+  "schema_version": 1,
+  "kind": "http",
+  "name": "lite-retry-503-1",
+  "description": "posthog-js-lite 4.14.8, scenario lite-retry-503, request 1 of its kind",
+  "endpoint": "batch",
+  "origin": "captured",
+  "sdk": {
+    "name": "posthog-js-lite",
+    "version": "4.14.8"
+  },
+  "source": {
+    "repo": "PostHog/posthog-js",
+    "path": "packages",
+    "sha": "ac91809bf8df93d12c64957025277a41c9a5e53a"
+  },
+  "server_time": "2026-12-22T18:47:08.727Z",
+  "request": {
+    "method": "POST",
+    "path": "/batch/",
+    "query": [],
+    "headers": {
+      "content-type": "application/json",
+      "content-encoding": "gzip",
+      "accept": "*/*",
+      "accept-language": "*",
+      "sec-fetch-mode": "cors",
+      "user-agent": "node",
+      "accept-encoding": "gzip, deflate"
+    },
+    "body_encoding": "base64",
+    "body": "H4sIAAAAAAAACoWQwW7DIBBEf6Ua9YgjQx0T8x09paoQ4HVK4mAEJG0U5d8r0lyr3HZnd2ee9goTvT7QBQrxy+nJ/5RTIh3TsidXdFkOFMBgTXFfUB9XjD4XH1zRfoRCy40YJt41YpDUyLV1jbE0NG5qTS872VtuwUBnCgUKsy/08tcwxLRESsVThrridfYWCvsMdq/1mVL2S4BCt+LdalN1HzKlR3Qkb+JuLy/fu/5o3nidF38kKC4HOfRrITarjncMcTbVJqal7mTK1fcpvx2EGC21Qz2KaXGUs46U8hLqeyY/E9Rk5kwVLGs/Uih+8jQ+5BtD5cnFHCMURCv6hotGiHe+UZ1U7R1vC4bT6RmMWxs3TaPrcftkyBSKNuUfUynWW9x+Ae5lxYbaAQAA"
+  },
+  "answered": {
+    "status": 503,
+    "headers": {
+      "access-control-allow-origin": "*",
+      "access-control-allow-credentials": "true",
+      "vary": "origin, access-control-request-method, access-control-request-headers",
+      "content-type": "text/plain",
+      "retry-after": "1"
+    },
+    "body": "transient error, please retry"
+  },
+  "decoded_body": {
+    "api_key": "phc_fixture_project_token",
+    "batch": [
+      {
+        "distinct_id": "01a29f14-297e-75bc-abe9-cf0a67476b1b",
+        "event": "lite event",
+        "properties": {
+          "$lib": "js",
+          "$lib_version": "4.14.8",
+          "$insert_id": "peiapgj7ywg6ma31",
+          "$time": 1797965228.414,
+          "plan": "pro",
+          "$session_id": "01a29f14-297e-75bc-abe9-cf0b922dbe09",
+          "$process_person_profile": false,
+          "$is_identified": false
+        },
+        "timestamp": "2026-12-22T18:47:08.414Z",
+        "uuid": "01a29f14-297e-75bc-abe9-cf0c5acffdc6"
+      }
+    ],
+    "sent_at": "2026-12-22T18:47:08.725Z"
+  },
+  "expected": {
+    "origin": "reference-executed",
+    "status": 200,
+    "headers": {
+      "content-type": "application/json",
+      "vary": "origin, access-control-request-method, access-control-request-headers",
+      "access-control-allow-credentials": "true"
+    },
+    "body": "{\"status\":\"Ok\"}"
+  },
+  "expected_events": [
+    {
+      "data_type": "AnalyticsMain",
+      "event": {
+        "data": {
+          "distinct_id": "01a29f14-297e-75bc-abe9-cf0a67476b1b",
+          "event": "lite event",
+          "properties": {
+            "$insert_id": "peiapgj7ywg6ma31",
+            "$is_identified": false,
+            "$lib": "js",
+            "$lib_version": "4.14.8",
+            "$process_person_profile": false,
+            "$session_id": "01a29f14-297e-75bc-abe9-cf0b922dbe09",
+            "$time": 1797965228.414,
+            "plan": "pro"
+          },
+          "timestamp": "2026-12-22T18:47:08.414Z",
+          "uuid": "01a29f14-297e-75bc-abe9-cf0c5acffdc6"
+        },
+        "distinct_id": "01a29f14-297e-75bc-abe9-cf0a67476b1b",
+        "event": "lite event",
+        "ip": "127.0.0.1",
+        "now": "2026-12-22T18:47:08.727Z",
+        "sent_at": "2026-12-22T18:47:08.725Z",
+        "timestamp": "2026-12-22T18:47:08.416Z",
+        "token": "phc_fixture_project_token",
+        "uuid": "01a29f14-297e-75bc-abe9-cf0c5acffdc6"
+      }
+    }
+  ]
+}

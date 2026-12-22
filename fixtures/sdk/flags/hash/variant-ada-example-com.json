@@ -1,0 +1,21 @@
+{
+  "schema_version": 1,
+  "kind": "flag_hash",
+  "name": "variant-ada-example-com",
+  "description": "Variant choice of flag \"beta\": salt is \"variant\"",
+  "input": {
+    "prefix": "beta.",
+    "identifier": "ada@example.com",
+    "salt": "variant"
+  },
+  "origin": "derived",
+  "source": {
+    "repo": "PostHog/posthog",
+    "path": "rust/feature-flags/src/flags/flag_matching_utils.rs",
+    "sha": "91bf421c3992a75773e7b2a5194978f76b57fa22"
+  },
+  "expected": {
+    "origin": "reference-executed",
+    "hash": 0.9604118849085813
+  }
+}

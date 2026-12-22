@@ -1,0 +1,38 @@
+{
+  "schema_version": 1,
+  "kind": "http",
+  "endpoint": "flags-definitions",
+  "name": "if-none-match-old",
+  "description": "If-None-Match with an old ETag",
+  "request": {
+    "method": "GET",
+    "path": "/flags/definitions",
+    "query": [],
+    "headers": {
+      "authorization": "Bearer phs_fixture_secret_key",
+      "if-none-match": "W/\"fixture-0\""
+    },
+    "body_encoding": "none",
+    "body": null
+  },
+  "origin": "derived",
+  "source": {
+    "repo": "PostHog/posthog",
+    "path": "rust/feature-flags/src/api/flag_definitions.rs",
+    "sha": "91bf421c3992a75773e7b2a5194978f76b57fa22"
+  },
+  "server_time": "2025-07-01T12:00:00Z",
+  "expected": {
+    "origin": "reference-executed",
+    "status": 200,
+    "headers": {
+      "content-type": "application/json",
+      "etag": "W/\"fixture-1\"",
+      "cache-control": "private, must-revalidate",
+      "vary": "origin, access-control-request-method, access-control-request-headers",
+      "access-control-allow-credentials": "true",
+      "access-control-expose-headers": "x-posthog-rate-limit-warning"
+    },
+    "body": "{\"cohorts\":{},\"flags\":[{\"active\":true,\"bucketing_identifier\":null,\"deleted\":false,\"ensure_experience_continuity\":false,\"evaluation_contexts\":[],\"evaluation_runtime\":\"all\",\"filters\":{\"groups\":[{\"properties\":[{\"key\":\"plan\",\"operator\":\"exact\",\"type\":\"person\",\"value\":[\"pro\"]}],\"rollout_percentage\":100}],\"multivariate\":{\"variants\":[{\"key\":\"control\",\"rollout_percentage\":0},{\"key\":\"test\",\"rollout_percentage\":100}]},\"payloads\":{\"test\":\"{\\\"color\\\":\\\"blue\\\"}\",\"true\":\"{\\\"color\\\":\\\"blue\\\"}\"}},\"has_experiment\":false,\"id\":1,\"key\":\"beta\",\"name\":\"Beta\",\"team_id\":1,\"version\":3},{\"active\":true,\"bucketing_identifier\":null,\"deleted\":false,\"ensure_experience_continuity\":false,\"evaluation_contexts\":[],\"evaluation_runtime\":\"all\",\"filters\":{\"groups\":[{\"properties\":[{\"key\":\"id\",\"operator\":\"in\",\"type\":\"cohort\",\"value\":99}],\"rollout_percentage\":100}]},\"has_experiment\":false,\"id\":2,\"key\":\"remote-only\",\"name\":\"Decided by a static cohort\",\"team_id\":1,\"version\":1}],\"group_type_mapping\":{\"0\":\"organization\",\"1\":\"project\"},\"minimal_flag_called_events\":false,\"null_counts_as_not_set\":false,\"property_matching_version\":1,\"timezone\":\"UTC\"}"
+  }
+}

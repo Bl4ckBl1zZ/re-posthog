@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "SDK compatibility fixture",
+  "type": "object",
+  "required": ["schema_version", "kind", "name", "description", "origin", "source", "expected"],
+  "additionalProperties": false,
+  "properties": {
+    "schema_version": {"const": 1},
+    "kind": {"enum": ["http", "flag_hash", "property_match", "flag_evaluation"]},
+    "name": {"type": "string", "pattern": "^[a-z0-9][a-z0-9._-]*$"},
+    "description": {"type": "string"},
+    "origin": {"enum": ["captured", "derived"]},
+    "endpoint": {"type": "string"},
+    "sdk": {"type": "object", "required": ["name", "version"], "additionalProperties": false, "properties": {"name": {"type": "string"}, "version": {"type": "string"}}},
+    "source": {
+      "type": "object", "required": ["repo", "path", "sha"], "additionalProperties": false,
+      "properties": {"repo": {"type": "string"}, "path": {"type": "string"}, "sha": {"type": "string", "pattern": "^[0-9a-f]{40}$"}}
+    },
+    "server_time": {"type": "string", "pattern": "^\\d{4}-\\d\\d-\\d\\dT\\d\\d:\\d\\d:\\d\\d(\\.\\d+)?Z$"},
+    "request": {
+      "type": "object", "required": ["method", "path", "query", "headers", "body_encoding", "body"], "additionalProperties": false,
+      "properties": {
+        "method": {"enum": ["GET", "POST", "PUT", "OPTIONS", "HEAD"]},
+        "path": {"type": "string", "pattern": "^/"},
+        "query": {"type": "array", "items": {"type": "array", "minItems": 2, "maxItems": 2, "items": {"type": "string"}}},
+        "headers": {"type": "object", "additionalProperties": {"type": "string"}},
+        "body_encoding": {"enum": ["none", "utf8", "base64"]},
+        "body": {"type": ["string", "null"]}
+      }
+    },
+    "decoded_body": {},
+    "decode_error": {"type": "string"},
+    "answered": {"type": "object", "required": ["status", "headers", "body"], "additionalProperties": false, "properties": {"status": {"type": "integer"}, "headers": {"type": "object"}, "body": {"type": "string"}}},
+    "input": {"type": "object"},
+    "expected": {"type": "object", "required": ["origin"], "properties": {"origin": {"enum": ["reference-executed", "recorder"]}, "status": {"type": "integer"}, "headers": {"type": "object"}, "body": {"type": "string"}, "match": {"type": "boolean"}, "hash": {"type": "number"}}},
+    "expected_events": {
+      "type": "array",
+      "items": {"type": "object", "required": ["data_type", "event"], "properties": {"data_type": {"type": "string"}, "headers": {"type": "object"}, "event": {"type": "object"}}}
+    }
+  }
+}

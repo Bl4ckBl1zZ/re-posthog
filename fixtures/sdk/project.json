@@ -1,0 +1,293 @@
+{
+  "description": "The project behind the cases in http/flags, http/decide, http/flags-definitions and http/remote-config",
+  "token": "phc_fixture_project_token",
+  "other_tokens": {
+    "phc_fixture_quota_flags": "over its flag quota"
+  },
+  "secret_key": "phs_fixture_secret_key",
+  "personal_key": "phx_fixture_personal_key",
+  "secret_key_of_a_project_without_definitions": "phs_fixture_no_definitions",
+  "timezone": "UTC",
+  "group_type_mapping": {
+    "organization": 0,
+    "project": 1
+  },
+  "flags": [
+    {
+      "id": 1,
+      "team_id": 1,
+      "name": "Beta",
+      "key": "beta",
+      "active": true,
+      "deleted": false,
+      "version": 3,
+      "ensure_experience_continuity": false,
+      "filters": {
+        "groups": [
+          {
+            "properties": [
+              {
+                "key": "plan",
+                "value": [
+                  "pro"
+                ],
+                "operator": "exact",
+                "type": "person"
+              }
+            ],
+            "rollout_percentage": 100
+          }
+        ],
+        "multivariate": {
+          "variants": [
+            {
+              "key": "control",
+              "rollout_percentage": 0
+            },
+            {
+              "key": "test",
+              "rollout_percentage": 100
+            }
+          ]
+        },
+        "payloads": {
+          "test": "{\"color\":\"blue\"}",
+          "true": "{\"color\":\"blue\"}"
+        }
+      },
+      "evaluation_runtime": "all",
+      "is_remote_configuration": true
+    },
+    {
+      "id": 2,
+      "team_id": 1,
+      "name": "Decided by a static cohort",
+      "key": "remote-only",
+      "active": true,
+      "deleted": false,
+      "version": 1,
+      "ensure_experience_continuity": false,
+      "filters": {
+        "groups": [
+          {
+            "properties": [
+              {
+                "key": "id",
+                "type": "cohort",
+                "value": 99,
+                "operator": "in"
+              }
+            ],
+            "rollout_percentage": 100
+          }
+        ]
+      },
+      "evaluation_runtime": "all"
+    },
+    {
+      "id": 3,
+      "team_id": 1,
+      "name": "Off",
+      "key": "off",
+      "active": true,
+      "deleted": false,
+      "version": 1,
+      "ensure_experience_continuity": false,
+      "filters": {
+        "groups": [
+          {
+            "properties": [],
+            "rollout_percentage": 0
+          }
+        ]
+      }
+    },
+    {
+      "id": 4,
+      "team_id": 1,
+      "name": "Inactive",
+      "key": "retired",
+      "active": false,
+      "deleted": false,
+      "version": 1,
+      "ensure_experience_continuity": false,
+      "filters": {
+        "groups": [
+          {
+            "properties": [],
+            "rollout_percentage": 100
+          }
+        ],
+        "payloads": {
+          "true": "1"
+        }
+      },
+      "is_remote_configuration": true
+    },
+    {
+      "id": 5,
+      "team_id": 1,
+      "name": "No payload",
+      "key": "no-payload",
+      "active": true,
+      "deleted": false,
+      "version": 1,
+      "ensure_experience_continuity": false,
+      "filters": {
+        "groups": [
+          {
+            "properties": [],
+            "rollout_percentage": 100
+          }
+        ]
+      },
+      "is_remote_configuration": true
+    }
+  ],
+  "cohorts": [
+    {
+      "id": 99,
+      "team_id": 1,
+      "name": "c99",
+      "deleted": false,
+      "is_calculating": false,
+      "errors_calculating": 0,
+      "is_static": true,
+      "groups": [],
+      "filters": {
+        "properties": {
+          "type": "OR",
+          "values": []
+        }
+      }
+    }
+  ],
+  "cohort_memberships": {
+    "99": true
+  },
+  "stored_person": {
+    "distinct_ids": [
+      "user-1"
+    ],
+    "properties": {}
+  },
+  "config": {
+    "supportedCompression": [
+      "gzip",
+      "gzip-js"
+    ],
+    "hasFeatureFlags": true,
+    "captureDeadClicks": false,
+    "capturePerformance": false,
+    "autocapture_opt_out": false,
+    "autocaptureExceptions": false,
+    "analytics": {
+      "endpoint": "/i/v0/e/"
+    },
+    "elementsChainAsString": true,
+    "errorTracking": {
+      "autocaptureExceptions": false,
+      "suppressionRules": []
+    },
+    "logs": {
+      "captureConsoleLogs": false
+    },
+    "sessionRecording": false,
+    "heatmaps": false,
+    "conversations": false,
+    "surveys": false,
+    "productTours": false,
+    "defaultIdentifiedOnly": true,
+    "siteApps": []
+  },
+  "definitions_etag": "fixture-1",
+  "definitions": {
+    "flags": [
+      {
+        "id": 1,
+        "team_id": 1,
+        "name": "Beta",
+        "key": "beta",
+        "active": true,
+        "deleted": false,
+        "version": 3,
+        "ensure_experience_continuity": false,
+        "filters": {
+          "groups": [
+            {
+              "properties": [
+                {
+                  "key": "plan",
+                  "value": [
+                    "pro"
+                  ],
+                  "operator": "exact",
+                  "type": "person"
+                }
+              ],
+              "rollout_percentage": 100
+            }
+          ],
+          "multivariate": {
+            "variants": [
+              {
+                "key": "control",
+                "rollout_percentage": 0
+              },
+              {
+                "key": "test",
+                "rollout_percentage": 100
+              }
+            ]
+          },
+          "payloads": {
+            "test": "{\"color\":\"blue\"}",
+            "true": "{\"color\":\"blue\"}"
+          }
+        },
+        "evaluation_runtime": "all",
+        "bucketing_identifier": null,
+        "evaluation_contexts": [],
+        "has_experiment": false
+      },
+      {
+        "id": 2,
+        "team_id": 1,
+        "name": "Decided by a static cohort",
+        "key": "remote-only",
+        "active": true,
+        "deleted": false,
+        "version": 1,
+        "ensure_experience_continuity": false,
+        "filters": {
+          "groups": [
+            {
+              "properties": [
+                {
+                  "key": "id",
+                  "type": "cohort",
+                  "value": 99,
+                  "operator": "in"
+                }
+              ],
+              "rollout_percentage": 100
+            }
+          ]
+        },
+        "evaluation_runtime": "all",
+        "bucketing_identifier": null,
+        "evaluation_contexts": [],
+        "has_experiment": false
+      }
+    ],
+    "group_type_mapping": {
+      "0": "organization",
+      "1": "project"
+    },
+    "cohorts": {},
+    "minimal_flag_called_events": false,
+    "property_matching_version": 1,
+    "null_counts_as_not_set": false,
+    "timezone": "UTC"
+  }
+}

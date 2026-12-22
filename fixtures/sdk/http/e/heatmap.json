@@ -1,0 +1,114 @@
+{
+  "schema_version": 1,
+  "kind": "http",
+  "name": "heatmap",
+  "description": "$heatmap_data is split into its own event",
+  "endpoint": "e",
+  "origin": "derived",
+  "source": {
+    "repo": "PostHog/posthog",
+    "path": "rust/capture/src/v0_endpoint.rs",
+    "sha": "91bf421c3992a75773e7b2a5194978f76b57fa22"
+  },
+  "server_time": "2025-07-01T12:00:00Z",
+  "request": {
+    "method": "POST",
+    "path": "/e/",
+    "query": [],
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body_encoding": "utf8",
+    "body": "{\"event\":\"$pageview\",\"distinct_id\":\"user-1\",\"token\":\"phc_fixture_project_token\",\"uuid\":\"0197c5a0-0000-7000-8000-000000000001\",\"timestamp\":\"2025-07-01T11:59:00Z\",\"properties\":{\"$heatmap_data\":{\"https://app.example.com/\":[{\"x\":1,\"y\":2,\"type\":\"click\"}]},\"$session_id\":\"0197c5a0-0000-7000-8000-000000000009\",\"$viewport_height\":600,\"$viewport_width\":800}}"
+  },
+  "decoded_body": {
+    "event": "$pageview",
+    "distinct_id": "user-1",
+    "token": "phc_fixture_project_token",
+    "uuid": "0197c5a0-0000-7000-8000-000000000001",
+    "timestamp": "2025-07-01T11:59:00Z",
+    "properties": {
+      "$heatmap_data": {
+        "https://app.example.com/": [
+          {
+            "x": 1,
+            "y": 2,
+            "type": "click"
+          }
+        ]
+      },
+      "$session_id": "0197c5a0-0000-7000-8000-000000000009",
+      "$viewport_height": 600,
+      "$viewport_width": 800
+    }
+  },
+  "expected": {
+    "origin": "reference-executed",
+    "status": 200,
+    "headers": {
+      "content-type": "application/json",
+      "vary": "origin, access-control-request-method, access-control-request-headers",
+      "access-control-allow-credentials": "true"
+    },
+    "body": "{\"status\":\"Ok\"}"
+  },
+  "expected_events": [
+    {
+      "data_type": "AnalyticsMain",
+      "event": {
+        "data": {
+          "distinct_id": "user-1",
+          "event": "$pageview",
+          "properties": {
+            "$session_id": "0197c5a0-0000-7000-8000-000000000009",
+            "$viewport_height": 600,
+            "$viewport_width": 800
+          },
+          "timestamp": "2025-07-01T11:59:00Z",
+          "token": "phc_fixture_project_token",
+          "uuid": "0197c5a0-0000-7000-8000-000000000001"
+        },
+        "distinct_id": "user-1",
+        "event": "$pageview",
+        "ip": "127.0.0.1",
+        "now": "2025-07-01T12:00:00Z",
+        "timestamp": "2025-07-01T11:59:00Z",
+        "token": "phc_fixture_project_token",
+        "uuid": "0197c5a0-0000-7000-8000-000000000001"
+      }
+    },
+    {
+      "data_type": "HeatmapMain",
+      "event": {
+        "data": {
+          "distinct_id": "user-1",
+          "event": "$$heatmap",
+          "properties": {
+            "$heatmap_data": {
+              "https://app.example.com/": [
+                {
+                  "type": "click",
+                  "x": 1,
+                  "y": 2
+                }
+              ]
+            },
+            "$session_id": "0197c5a0-0000-7000-8000-000000000009",
+            "$viewport_height": 600,
+            "$viewport_width": 800
+          },
+          "timestamp": "2025-07-01T11:59:00Z",
+          "token": "phc_fixture_project_token",
+          "uuid": null
+        },
+        "distinct_id": "user-1",
+        "event": "$$heatmap",
+        "ip": "127.0.0.1",
+        "now": "2025-07-01T12:00:00Z",
+        "timestamp": "2025-07-01T11:59:00Z",
+        "token": "phc_fixture_project_token",
+        "uuid": "<uuidv7>"
+      }
+    }
+  ]
+}

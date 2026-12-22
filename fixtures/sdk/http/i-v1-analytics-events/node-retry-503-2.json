@@ -1,0 +1,101 @@
+{
+  "schema_version": 1,
+  "kind": "http",
+  "name": "node-retry-503-2",
+  "description": "posthog-node 6.13.3, scenario node-retry-503, request 2 of its kind",
+  "endpoint": "i-v1-analytics-events",
+  "origin": "captured",
+  "sdk": {
+    "name": "posthog-node",
+    "version": "6.13.3"
+  },
+  "source": {
+    "repo": "PostHog/posthog-js",
+    "path": "packages",
+    "sha": "ac91809bf8df93d12c64957025277a41c9a5e53a"
+  },
+  "server_time": "2026-12-22T18:47:09.483Z",
+  "request": {
+    "method": "POST",
+    "path": "/i/v1/analytics/events",
+    "query": [],
+    "headers": {
+      "content-type": "application/json",
+      "authorization": "Bearer phc_fixture_project_token",
+      "posthog-sdk-info": "posthog-node/6.13.3",
+      "posthog-attempt": "2",
+      "posthog-request-id": "01a29f14-298d-7027-932d-2e2775bbfec7",
+      "posthog-request-timestamp": "2026-12-22T18:47:09.482Z",
+      "user-agent": "posthog-node/6.13.3",
+      "content-encoding": "gzip",
+      "accept": "*/*",
+      "accept-language": "*",
+      "sec-fetch-mode": "cors",
+      "accept-encoding": "gzip, deflate"
+    },
+    "body_encoding": "base64",
+    "body": "H4sIAAAAAAAACnWOwWrDMBQE/2XJ0TKSIhJb35FTSzGy9ZI8SCwhPfti/O/FLfTW4w47MBumQkEoDkHgYbW9KGOVtTfTeXf1umud7T/QYAwyPeE/N9BK83EuJIUposGycISHNsH2d+OU7btOXV1nVOhdVJqs1iPd7dWMaBC5Cs+TDD/SUqkogwbCb6oS3vnfDnd0pCyc5gq/7Q1ySZmKMB0bJ65DpbJSgZeyUIPTgxLnIXIN44v+6ItHeORU5Zkeak6R8EuHlUrlNMPj0ppze8a+f+3fEdsVqiUBAAA="
+  },
+  "decoded_body": {
+    "created_at": "2026-12-22T18:47:08.429Z",
+    "batch": [
+      {
+        "event": "retried",
+        "uuid": "01a29f14-2988-7481-a94d-0e200bef271b",
+        "distinct_id": "user-1",
+        "timestamp": "2026-12-22T18:47:08.424Z",
+        "options": {},
+        "properties": {
+          "$is_server": true,
+          "$geoip_disable": true,
+          "$lib": "posthog-node",
+          "$lib_version": "6.13.3"
+        }
+      }
+    ]
+  },
+  "expected": {
+    "origin": "reference-executed",
+    "status": 200,
+    "headers": {
+      "content-type": "application/json",
+      "posthog-request-id": "01a29f14-298d-7027-932d-2e2775bbfec7",
+      "vary": "origin, access-control-request-method, access-control-request-headers",
+      "access-control-allow-credentials": "true",
+      "access-control-expose-headers": "retry-after"
+    },
+    "body": "{\"results\":{\"01a29f14-2988-7481-a94d-0e200bef271b\":{\"result\":\"ok\"}}}"
+  },
+  "expected_events": [
+    {
+      "data_type": "Lane(Analytics(Main))",
+      "event": {
+        "data": {
+          "distinct_id": "user-1",
+          "event": "retried",
+          "properties": {
+            "$geoip_disable": true,
+            "$is_server": true,
+            "$lib": "posthog-node",
+            "$lib_version": "6.13.3"
+          },
+          "timestamp": "2026-12-22T18:47:08.424Z",
+          "uuid": "01a29f14-2988-7481-a94d-0e200bef271b"
+        },
+        "distinct_id": "user-1",
+        "event": "retried",
+        "ip": "127.0.0.1",
+        "now": "2026-12-22T18:47:09.483Z",
+        "options": {
+          "req_lib": "posthog-node",
+          "req_lib_version": "6.13.3"
+        },
+        "sent_at": "2026-12-22T18:47:09.482Z",
+        "timestamp": "2026-12-22T18:47:08.425Z",
+        "token": "phc_fixture_project_token",
+        "uuid": "01a29f14-2988-7481-a94d-0e200bef271b"
+      },
+      "headers": {}
+    }
+  ]
+}

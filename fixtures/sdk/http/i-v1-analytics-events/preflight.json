@@ -1,0 +1,40 @@
+{
+  "schema_version": 1,
+  "kind": "http",
+  "name": "preflight",
+  "description": "CORS preflight",
+  "endpoint": "i-v1-analytics-events",
+  "origin": "derived",
+  "source": {
+    "repo": "PostHog/posthog",
+    "path": "rust/capture/src/v1",
+    "sha": "91bf421c3992a75773e7b2a5194978f76b57fa22"
+  },
+  "server_time": "2025-07-01T12:00:00Z",
+  "request": {
+    "method": "OPTIONS",
+    "path": "/i/v1/analytics/events",
+    "query": [],
+    "headers": {
+      "origin": "https://app.example.com",
+      "access-control-request-method": "POST",
+      "access-control-request-headers": "content-type,x-custom"
+    },
+    "body_encoding": "none",
+    "body": null
+  },
+  "expected": {
+    "origin": "reference-executed",
+    "status": 200,
+    "headers": {
+      "access-control-allow-origin": "https://app.example.com",
+      "access-control-allow-credentials": "true",
+      "vary": "origin, access-control-request-method, access-control-request-headers",
+      "access-control-allow-methods": "POST,OPTIONS",
+      "access-control-allow-headers": "content-type,x-custom",
+      "allow": "POST"
+    },
+    "body": ""
+  },
+  "expected_events": []
+}

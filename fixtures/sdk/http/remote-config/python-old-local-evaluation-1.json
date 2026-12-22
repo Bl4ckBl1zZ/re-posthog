@@ -1,0 +1,44 @@
+{
+  "schema_version": 1,
+  "kind": "http",
+  "name": "python-old-local-evaluation-1",
+  "description": "posthog-python 3.25.0, scenario python-old-local-evaluation, request 1 of its kind",
+  "endpoint": "remote-config",
+  "origin": "captured",
+  "sdk": {
+    "name": "posthog-python",
+    "version": "3.25.0"
+  },
+  "source": {
+    "repo": "PostHog/posthog-python",
+    "path": "posthog/request.py",
+    "sha": "4b57eac8a01da15c8333d20f95291cb5a550f764"
+  },
+  "server_time": "2026-12-22T18:47:11.620Z",
+  "request": {
+    "method": "GET",
+    "path": "/api/projects/@current/feature_flags/beta/remote_config/",
+    "query": [],
+    "headers": {
+      "user-agent": "posthog-python/3.25.0",
+      "accept-encoding": "gzip, deflate",
+      "accept": "*/*",
+      "authorization": "Bearer phs_fixture_secret_key"
+    },
+    "body_encoding": "none",
+    "body": null
+  },
+  "expected": {
+    "origin": "reference-executed",
+    "status": 200,
+    "headers": {
+      "content-type": "application/json",
+      "etag": "W/\"ffcb7c2addf68abd\"",
+      "cache-control": "private, no-cache",
+      "vary": "Authorization, origin, access-control-request-method, access-control-request-headers",
+      "access-control-allow-credentials": "true",
+      "access-control-expose-headers": "x-posthog-rate-limit-warning"
+    },
+    "body": "\"{\\\"color\\\":\\\"blue\\\"}\""
+  }
+}

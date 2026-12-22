@@ -1,0 +1,45 @@
+{
+  "schema_version": 1,
+  "kind": "http",
+  "name": "base64-twice",
+  "description": "Doubly encoded base64",
+  "endpoint": "i-v0-e",
+  "origin": "derived",
+  "source": {
+    "repo": "PostHog/posthog",
+    "path": "rust/capture/src/v0_endpoint.rs",
+    "sha": "91bf421c3992a75773e7b2a5194978f76b57fa22"
+  },
+  "server_time": "2025-07-01T12:00:00Z",
+  "request": {
+    "method": "POST",
+    "path": "/i/v0/e/",
+    "query": [],
+    "headers": {
+      "content-type": "text/plain"
+    },
+    "body_encoding": "utf8",
+    "body": "ZXlKbGRtVnVkQ0k2SW5OcFoyNTFjQ0lzSW1ScGMzUnBibU4wWDJsa0lqb2lkWE5sY2kweElpd2lkRzlyWlc0aU9pSndhR05mWm1sNGRIVnlaVjl3Y205cVpXTjBYM1J2YTJWdUlpd2lkWFZwWkNJNklqQXhPVGRqTldFd0xUQXdNREF0TnpBd01DMDRNREF3TFRBd01EQXdNREF3TURBd01TSXNJblJwYldWemRHRnRjQ0k2SWpJd01qVXRNRGN0TURGVU1URTZOVGs2TURCYUlpd2ljSEp2Y0dWeWRHbGxjeUk2ZXlKd2JHRnVJam9pY0hKdkluMTk="
+  },
+  "decoded_body": {
+    "event": "signup",
+    "distinct_id": "user-1",
+    "token": "phc_fixture_project_token",
+    "uuid": "0197c5a0-0000-7000-8000-000000000001",
+    "timestamp": "2025-07-01T11:59:00Z",
+    "properties": {
+      "plan": "pro"
+    }
+  },
+  "expected": {
+    "origin": "reference-executed",
+    "status": 400,
+    "headers": {
+      "content-type": "text/plain; charset=utf-8",
+      "vary": "origin, access-control-request-method, access-control-request-headers",
+      "access-control-allow-credentials": "true"
+    },
+    "body": "failed to parse request: expected value at line 1 column 1"
+  },
+  "expected_events": []
+}

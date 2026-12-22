@@ -1,0 +1,184 @@
+{
+  "schema_version": 1,
+  "kind": "http",
+  "name": "web-old-uncompressed-1",
+  "description": "posthog-js 1.150.0, scenario web-old-uncompressed, request 1 of its kind",
+  "endpoint": "e",
+  "origin": "captured",
+  "sdk": {
+    "name": "posthog-js",
+    "version": "1.150.0"
+  },
+  "source": {
+    "repo": "PostHog/posthog-js",
+    "path": "packages",
+    "sha": "ac91809bf8df93d12c64957025277a41c9a5e53a"
+  },
+  "server_time": "2026-12-22T18:48:22.116Z",
+  "request": {
+    "method": "POST",
+    "path": "/e/",
+    "query": [
+      [
+        "ip",
+        "1"
+      ],
+      [
+        "_",
+        "1797965302114"
+      ],
+      [
+        "ver",
+        "1.150.0"
+      ]
+    ],
+    "headers": {
+      "sec-ch-ua-platform": "\"Windows\"",
+      "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36",
+      "sec-ch-ua": "\"Not)A;Brand\";v=\"99\", \"Chromium\";v=\"160\"",
+      "content-type": "application/json",
+      "sec-ch-ua-mobile": "?0",
+      "accept": "*/*",
+      "origin": "http://127.0.0.1:21012",
+      "sec-fetch-site": "same-site",
+      "sec-fetch-mode": "cors",
+      "sec-fetch-dest": "empty",
+      "referer": "http://127.0.0.1:21012/",
+      "accept-encoding": "gzip, deflate, br, zstd",
+      "accept-language": "en-US,en;q=0.9",
+      "cookie": "ph_phc_fixture_project_token_posthog=%7B%22distinct_id%22%3A%2201a29f15-495d-7abd-9842-0e0f53b27225%22%2C%22%24sesid%22%3A%5B1797965302113%2C%2201a29f15-495d-7abd-9842-0e0d2aafbf1e%22%2C1797965302109%5D%7D"
+    },
+    "body_encoding": "utf8",
+    "body": "{\"uuid\":\"01a29f15-4960-7588-a9ef-1ff24f532c01\",\"event\":\"$pageview\",\"properties\":{\"$os\":\"Windows\",\"$os_version\":\"10\",\"$browser\":\"Chrome\",\"$device_type\":\"Desktop\",\"$current_url\":\"http://127.0.0.1:21012/web-old-uncompressed?utm_source=fixture&gclid=abc\",\"$host\":\"127.0.0.1:21012\",\"$pathname\":\"/web-old-uncompressed\",\"$raw_user_agent\":\"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36\",\"$browser_version\":160,\"$browser_language\":\"en-US\",\"$screen_height\":600,\"$screen_width\":800,\"$viewport_height\":429,\"$viewport_width\":764,\"$lib\":\"web\",\"$lib_version\":\"1.150.0\",\"$insert_id\":\"dfl3u00mrujux4a8\",\"$time\":1797965302.113,\"distinct_id\":\"01a29f15-495d-7abd-9842-0e0f53b27225\",\"$device_id\":\"01a29f15-495d-7abd-9842-0e0f53b27225\",\"$initial_person_info\":{\"r\":\"$direct\",\"u\":\"http://127.0.0.1:21012/web-old-uncompressed?utm_source=fixture&gclid=abc\"},\"utm_source\":\"fixture\",\"gclid\":\"abc\",\"$referrer\":\"$direct\",\"$referring_domain\":\"$direct\",\"title\":\"Fixture page\",\"token\":\"phc_fixture_project_token\",\"$session_id\":\"01a29f15-495d-7abd-9842-0e0d2aafbf1e\",\"$window_id\":\"01a29f15-495d-7abd-9842-0e0ecfe15fac\",\"$lib_custom_api_host\":\"http://127.0.0.1:21001/~web-old-uncompressed\",\"$is_identified\":false,\"$process_person_profile\":true,\"$lib_rate_limit_remaining_tokens\":99},\"$set_once\":{\"$initial_referrer\":\"$direct\",\"$initial_referring_domain\":\"$direct\",\"$initial_current_url\":\"http://127.0.0.1:21012/web-old-uncompressed?utm_source=fixture&gclid=abc\",\"$initial_host\":\"127.0.0.1:21012\",\"$initial_pathname\":\"/web-old-uncompressed\",\"$initial_utm_source\":\"fixture\",\"$initial_gclid\":\"abc\"},\"timestamp\":\"2026-12-22T18:48:22.113Z\"}"
+  },
+  "decoded_body": {
+    "uuid": "01a29f15-4960-7588-a9ef-1ff24f532c01",
+    "event": "$pageview",
+    "properties": {
+      "$os": "Windows",
+      "$os_version": "10",
+      "$browser": "Chrome",
+      "$device_type": "Desktop",
+      "$current_url": "http://127.0.0.1:21012/web-old-uncompressed?utm_source=fixture&gclid=abc",
+      "$host": "127.0.0.1:21012",
+      "$pathname": "/web-old-uncompressed",
+      "$raw_user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36",
+      "$browser_version": 160,
+      "$browser_language": "en-US",
+      "$screen_height": 600,
+      "$screen_width": 800,
+      "$viewport_height": 429,
+      "$viewport_width": 764,
+      "$lib": "web",
+      "$lib_version": "1.150.0",
+      "$insert_id": "dfl3u00mrujux4a8",
+      "$time": 1797965302.113,
+      "distinct_id": "01a29f15-495d-7abd-9842-0e0f53b27225",
+      "$device_id": "01a29f15-495d-7abd-9842-0e0f53b27225",
+      "$initial_person_info": {
+        "r": "$direct",
+        "u": "http://127.0.0.1:21012/web-old-uncompressed?utm_source=fixture&gclid=abc"
+      },
+      "utm_source": "fixture",
+      "gclid": "abc",
+      "$referrer": "$direct",
+      "$referring_domain": "$direct",
+      "title": "Fixture page",
+      "token": "phc_fixture_project_token",
+      "$session_id": "01a29f15-495d-7abd-9842-0e0d2aafbf1e",
+      "$window_id": "01a29f15-495d-7abd-9842-0e0ecfe15fac",
+      "$lib_custom_api_host": "http://127.0.0.1:21001/~web-old-uncompressed",
+      "$is_identified": false,
+      "$process_person_profile": true,
+      "$lib_rate_limit_remaining_tokens": 99
+    },
+    "$set_once": {
+      "$initial_referrer": "$direct",
+      "$initial_referring_domain": "$direct",
+      "$initial_current_url": "http://127.0.0.1:21012/web-old-uncompressed?utm_source=fixture&gclid=abc",
+      "$initial_host": "127.0.0.1:21012",
+      "$initial_pathname": "/web-old-uncompressed",
+      "$initial_utm_source": "fixture",
+      "$initial_gclid": "abc"
+    },
+    "timestamp": "2026-12-22T18:48:22.113Z"
+  },
+  "expected": {
+    "origin": "reference-executed",
+    "status": 200,
+    "headers": {
+      "content-type": "application/json",
+      "vary": "origin, access-control-request-method, access-control-request-headers",
+      "access-control-allow-origin": "http://127.0.0.1:21012",
+      "access-control-allow-credentials": "true"
+    },
+    "body": "{\"status\":\"Ok\"}"
+  },
+  "expected_events": [
+    {
+      "data_type": "AnalyticsMain",
+      "event": {
+        "data": {
+          "$set_once": {
+            "$initial_current_url": "http://127.0.0.1:21012/web-old-uncompressed?utm_source=fixture&gclid=abc",
+            "$initial_gclid": "abc",
+            "$initial_host": "127.0.0.1:21012",
+            "$initial_pathname": "/web-old-uncompressed",
+            "$initial_referrer": "$direct",
+            "$initial_referring_domain": "$direct",
+            "$initial_utm_source": "fixture"
+          },
+          "event": "$pageview",
+          "properties": {
+            "$browser": "Chrome",
+            "$browser_language": "en-US",
+            "$browser_version": 160,
+            "$current_url": "http://127.0.0.1:21012/web-old-uncompressed?utm_source=fixture&gclid=abc",
+            "$device_id": "01a29f15-495d-7abd-9842-0e0f53b27225",
+            "$device_type": "Desktop",
+            "$host": "127.0.0.1:21012",
+            "$initial_person_info": {
+              "r": "$direct",
+              "u": "http://127.0.0.1:21012/web-old-uncompressed?utm_source=fixture&gclid=abc"
+            },
+            "$insert_id": "dfl3u00mrujux4a8",
+            "$is_identified": false,
+            "$lib": "web",
+            "$lib_custom_api_host": "http://127.0.0.1:21001/~web-old-uncompressed",
+            "$lib_rate_limit_remaining_tokens": 99,
+            "$lib_version": "1.150.0",
+            "$os": "Windows",
+            "$os_version": "10",
+            "$pathname": "/web-old-uncompressed",
+            "$process_person_profile": true,
+            "$raw_user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36",
+            "$referrer": "$direct",
+            "$referring_domain": "$direct",
+            "$screen_height": 600,
+            "$screen_width": 800,
+            "$session_id": "01a29f15-495d-7abd-9842-0e0d2aafbf1e",
+            "$time": 1797965302.113,
+            "$viewport_height": 429,
+            "$viewport_width": 764,
+            "$window_id": "01a29f15-495d-7abd-9842-0e0ecfe15fac",
+            "distinct_id": "01a29f15-495d-7abd-9842-0e0f53b27225",
+            "gclid": "abc",
+            "title": "Fixture page",
+            "token": "phc_fixture_project_token",
+            "utm_source": "fixture"
+          },
+          "timestamp": "2026-12-22T18:48:22.113Z",
+          "uuid": "01a29f15-4960-7588-a9ef-1ff24f532c01"
+        },
+        "distinct_id": "01a29f15-495d-7abd-9842-0e0f53b27225",
+        "event": "$pageview",
+        "ip": "127.0.0.1",
+        "now": "2026-12-22T18:48:22.116Z",
+        "sent_at": "2026-12-22T18:48:22.114Z",
+        "timestamp": "2026-12-22T18:48:22.115Z",
+        "token": "phc_fixture_project_token",
+        "uuid": "01a29f15-4960-7588-a9ef-1ff24f532c01"
+      }
+    }
+  ]
+}

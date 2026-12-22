@@ -1,0 +1,64 @@
+{
+  "schema_version": 1,
+  "kind": "http",
+  "name": "web-old-uncompressed-preflight-2",
+  "description": "posthog-js 1.150.0, scenario web-old-uncompressed, request 2 of its kind",
+  "endpoint": "i-v0-e",
+  "origin": "captured",
+  "sdk": {
+    "name": "posthog-js",
+    "version": "1.150.0"
+  },
+  "source": {
+    "repo": "PostHog/posthog-js",
+    "path": "packages",
+    "sha": "ac91809bf8df93d12c64957025277a41c9a5e53a"
+  },
+  "server_time": "2026-12-22T18:48:25.126Z",
+  "request": {
+    "method": "OPTIONS",
+    "path": "/i/v0/e/",
+    "query": [
+      [
+        "ip",
+        "1"
+      ],
+      [
+        "_",
+        "1797965305125"
+      ],
+      [
+        "ver",
+        "1.150.0"
+      ]
+    ],
+    "headers": {
+      "accept": "*/*",
+      "access-control-request-method": "POST",
+      "access-control-request-headers": "content-type",
+      "origin": "http://127.0.0.1:21012",
+      "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36",
+      "sec-fetch-mode": "cors",
+      "sec-fetch-site": "same-site",
+      "sec-fetch-dest": "empty",
+      "referer": "http://127.0.0.1:21012/",
+      "accept-encoding": "gzip, deflate, br, zstd",
+      "accept-language": "en-US,en;q=0.9"
+    },
+    "body_encoding": "none",
+    "body": null
+  },
+  "expected": {
+    "origin": "reference-executed",
+    "status": 200,
+    "headers": {
+      "access-control-allow-origin": "http://127.0.0.1:21012",
+      "access-control-allow-credentials": "true",
+      "vary": "origin, access-control-request-method, access-control-request-headers",
+      "access-control-allow-methods": "GET,POST,OPTIONS",
+      "access-control-allow-headers": "content-type"
+    },
+    "body": ""
+  },
+  "expected_events": []
+}

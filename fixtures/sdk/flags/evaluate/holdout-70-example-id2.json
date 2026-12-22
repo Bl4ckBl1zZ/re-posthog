@@ -1,0 +1,131 @@
+{
+  "schema_version": 1,
+  "kind": "flag_evaluation",
+  "name": "holdout-70-example-id2",
+  "description": "PostHog's test_feature_flag_with_new_holdout_format: 70 % holdout",
+  "input": {
+    "flags": [
+      {
+        "id": 1,
+        "team_id": 1,
+        "name": "flag-with-gt-filter",
+        "key": "flag-with-gt-filter",
+        "active": true,
+        "deleted": false,
+        "version": 1,
+        "ensure_experience_continuity": false,
+        "filters": {
+          "groups": [
+            {
+              "properties": [
+                {
+                  "key": "$some_prop",
+                  "value": 4,
+                  "operator": "gt",
+                  "type": "person"
+                }
+              ],
+              "rollout_percentage": 100
+            }
+          ],
+          "holdout": {
+            "id": 1,
+            "exclusion_percentage": 70
+          },
+          "multivariate": {
+            "variants": [
+              {
+                "key": "first-variant",
+                "rollout_percentage": 50
+              },
+              {
+                "key": "second-variant",
+                "rollout_percentage": 25
+              },
+              {
+                "key": "third-variant",
+                "rollout_percentage": 25
+              }
+            ]
+          }
+        }
+      }
+    ],
+    "request": {
+      "distinct_id": "example_id2",
+      "person_properties": {
+        "$some_prop": 5
+      },
+      "groups": {},
+      "group_properties": {}
+    },
+    "timezone": "UTC"
+  },
+  "origin": "derived",
+  "source": {
+    "repo": "PostHog/posthog",
+    "path": "rust/feature-flags/src/flags/flag_matching.rs",
+    "sha": "91bf421c3992a75773e7b2a5194978f76b57fa22"
+  },
+  "expected": {
+    "origin": "reference-executed",
+    "v2": {
+      "errorsWhileComputingFlags": false,
+      "evaluatedAt": 0,
+      "flags": {
+        "flag-with-gt-filter": {
+          "key": "flag-with-gt-filter",
+          "enabled": true,
+          "variant": "holdout-1",
+          "reason": {
+            "code": "holdout_condition_value",
+            "condition_index": null,
+            "description": "Holdout condition value"
+          },
+          "metadata": {
+            "id": 1,
+            "version": 1,
+            "description": null,
+            "payload": null,
+            "has_experiment": false
+          }
+        }
+      },
+      "requestId": "00000000-0000-0000-0000-000000000000"
+    },
+    "v4": {
+      "errorsWhileComputingFlags": false,
+      "evaluatedAt": 0,
+      "flags": {
+        "flag-with-gt-filter": {
+          "key": "flag-with-gt-filter",
+          "value": "holdout-1",
+          "reason": {
+            "code": "holdout_condition_value",
+            "condition_index": null,
+            "description": "Holdout condition value"
+          },
+          "metadata": {
+            "id": 1,
+            "version": 1,
+            "config_version": 1,
+            "description": null,
+            "payload": null,
+            "has_experiment": false,
+            "variant_key": "holdout-1"
+          }
+        }
+      },
+      "requestId": "00000000-0000-0000-0000-000000000000"
+    },
+    "legacy": {
+      "errorsWhileComputingFlags": false,
+      "evaluatedAt": 0,
+      "featureFlagPayloads": {},
+      "featureFlags": {
+        "flag-with-gt-filter": "holdout-1"
+      },
+      "requestId": "00000000-0000-0000-0000-000000000000"
+    }
+  }
+}

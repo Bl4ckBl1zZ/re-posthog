@@ -1,0 +1,59 @@
+{
+  "schema_version": 1,
+  "kind": "http",
+  "name": "lite-basic-1",
+  "description": "posthog-js-lite 4.14.8, scenario lite-basic, request 1 of its kind",
+  "endpoint": "flags",
+  "origin": "captured",
+  "sdk": {
+    "name": "posthog-js-lite",
+    "version": "4.14.8"
+  },
+  "source": {
+    "repo": "PostHog/posthog-js",
+    "path": "packages",
+    "sha": "ac91809bf8df93d12c64957025277a41c9a5e53a"
+  },
+  "server_time": "2026-12-22T18:47:08.443Z",
+  "request": {
+    "method": "POST",
+    "path": "/flags/",
+    "query": [
+      [
+        "v",
+        "2"
+      ]
+    ],
+    "headers": {
+      "content-type": "application/json",
+      "accept": "*/*",
+      "accept-language": "*",
+      "sec-fetch-mode": "cors",
+      "user-agent": "node",
+      "accept-encoding": "gzip, deflate"
+    },
+    "body_encoding": "utf8",
+    "body": "{\"token\":\"phc_fixture_project_token\",\"distinct_id\":\"user-1\",\"groups\":{\"organization\":\"acme\"},\"person_properties\":{},\"group_properties\":{},\"$anon_distinct_id\":\"01a29f14-297b-72ac-a206-d688969a8c35\"}"
+  },
+  "decoded_body": {
+    "token": "phc_fixture_project_token",
+    "distinct_id": "user-1",
+    "groups": {
+      "organization": "acme"
+    },
+    "person_properties": {},
+    "group_properties": {},
+    "$anon_distinct_id": "01a29f14-297b-72ac-a206-d688969a8c35"
+  },
+  "expected": {
+    "origin": "reference-executed",
+    "status": 200,
+    "headers": {
+      "content-type": "application/json",
+      "vary": "origin, access-control-request-method, access-control-request-headers",
+      "access-control-allow-credentials": "true",
+      "access-control-expose-headers": "x-posthog-rate-limit-warning"
+    },
+    "body": "{\"errorsWhileComputingFlags\":false,\"evaluatedAt\":0,\"flags\":{\"beta\":{\"key\":\"beta\",\"enabled\":false,\"variant\":null,\"reason\":{\"code\":\"no_condition_match\",\"condition_index\":0,\"description\":\"No matching condition set\"},\"metadata\":{\"id\":1,\"version\":3,\"description\":null,\"payload\":null,\"has_experiment\":false}},\"no-payload\":{\"key\":\"no-payload\",\"enabled\":true,\"variant\":null,\"reason\":{\"code\":\"condition_match\",\"condition_index\":0,\"description\":\"Matched condition set 1\"},\"metadata\":{\"id\":5,\"version\":1,\"description\":null,\"payload\":null,\"has_experiment\":false}},\"off\":{\"key\":\"off\",\"enabled\":false,\"variant\":null,\"reason\":{\"code\":\"out_of_rollout_bound\",\"condition_index\":0,\"description\":\"Out of rollout bound\"},\"metadata\":{\"id\":3,\"version\":1,\"description\":null,\"payload\":null,\"has_experiment\":false}},\"remote-only\":{\"key\":\"remote-only\",\"enabled\":true,\"variant\":null,\"reason\":{\"code\":\"condition_match\",\"condition_index\":0,\"description\":\"Matched condition set 1\"},\"metadata\":{\"id\":2,\"version\":1,\"description\":null,\"payload\":null,\"has_experiment\":false}}},\"requestId\":\"00000000-0000-0000-0000-000000000000\"}"
+  }
+}

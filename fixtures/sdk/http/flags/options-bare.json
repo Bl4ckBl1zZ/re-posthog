@@ -1,0 +1,32 @@
+{
+  "schema_version": 1,
+  "kind": "http",
+  "endpoint": "flags",
+  "name": "options-bare",
+  "description": "OPTIONS without preflight headers",
+  "request": {
+    "method": "OPTIONS",
+    "path": "/flags/",
+    "query": [],
+    "headers": {},
+    "body_encoding": "none",
+    "body": null
+  },
+  "origin": "derived",
+  "source": {
+    "repo": "PostHog/posthog",
+    "path": "rust/feature-flags/src/api/endpoint.rs",
+    "sha": "91bf421c3992a75773e7b2a5194978f76b57fa22"
+  },
+  "server_time": "2025-07-01T12:00:00Z",
+  "expected": {
+    "origin": "reference-executed",
+    "status": 200,
+    "headers": {
+      "access-control-allow-credentials": "true",
+      "vary": "origin, access-control-request-method, access-control-request-headers",
+      "access-control-allow-methods": "GET,POST,OPTIONS,HEAD"
+    },
+    "body": ""
+  }
+}

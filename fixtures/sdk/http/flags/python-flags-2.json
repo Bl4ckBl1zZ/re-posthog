@@ -1,0 +1,62 @@
+{
+  "schema_version": 1,
+  "kind": "http",
+  "name": "python-flags-2",
+  "description": "posthog-python 8.20.1, scenario python-flags, request 2 of its kind",
+  "endpoint": "flags",
+  "origin": "captured",
+  "sdk": {
+    "name": "posthog-python",
+    "version": "8.20.1"
+  },
+  "source": {
+    "repo": "PostHog/posthog-python",
+    "path": "posthog/request.py",
+    "sha": "4b57eac8a01da15c8333d20f95291cb5a550f764"
+  },
+  "server_time": "2026-12-22T18:47:09.672Z",
+  "request": {
+    "method": "POST",
+    "path": "/flags/",
+    "query": [
+      [
+        "v",
+        "4"
+      ]
+    ],
+    "headers": {
+      "user-agent": "posthog-python/8.20.1",
+      "accept-encoding": "gzip, deflate",
+      "accept": "*/*",
+      "content-type": "application/json"
+    },
+    "body_encoding": "utf8",
+    "body": "{\"distinct_id\": \"user-1\", \"groups\": {}, \"person_properties\": {\"plan\": \"pro\"}, \"group_properties\": {}, \"geoip_disable\": true, \"device_id\": null, \"flag_keys_to_evaluate\": [\"beta\"], \"sent_at\": \"2026-12-22T18:47:09.671129+00:00\", \"api_key\": \"phc_fixture_project_token\"}"
+  },
+  "decoded_body": {
+    "distinct_id": "user-1",
+    "groups": {},
+    "person_properties": {
+      "plan": "pro"
+    },
+    "group_properties": {},
+    "geoip_disable": true,
+    "device_id": null,
+    "flag_keys_to_evaluate": [
+      "beta"
+    ],
+    "sent_at": "2026-12-22T18:47:09.671129+00:00",
+    "api_key": "phc_fixture_project_token"
+  },
+  "expected": {
+    "origin": "reference-executed",
+    "status": 200,
+    "headers": {
+      "content-type": "application/json",
+      "vary": "origin, access-control-request-method, access-control-request-headers",
+      "access-control-allow-credentials": "true",
+      "access-control-expose-headers": "x-posthog-rate-limit-warning"
+    },
+    "body": "{\"errorsWhileComputingFlags\":false,\"evaluatedAt\":0,\"flags\":{\"beta\":{\"key\":\"beta\",\"value\":\"test\",\"reason\":{\"code\":\"condition_match\",\"condition_index\":0,\"description\":\"Matched condition set 1\"},\"metadata\":{\"id\":1,\"version\":3,\"config_version\":1,\"description\":null,\"payload\":\"{\\\"color\\\":\\\"blue\\\"}\",\"has_experiment\":false,\"variant_key\":\"test\"}}},\"requestId\":\"00000000-0000-0000-0000-000000000000\"}"
+  }
+}

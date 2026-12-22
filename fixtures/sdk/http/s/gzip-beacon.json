@@ -1,0 +1,102 @@
+{
+  "schema_version": 1,
+  "kind": "http",
+  "name": "gzip-beacon",
+  "description": "gzip with beacon=1",
+  "endpoint": "s",
+  "origin": "derived",
+  "source": {
+    "repo": "PostHog/posthog",
+    "path": "rust/capture/src/events/recordings.rs",
+    "sha": "91bf421c3992a75773e7b2a5194978f76b57fa22"
+  },
+  "server_time": "2025-07-01T12:00:00Z",
+  "request": {
+    "method": "POST",
+    "path": "/s/",
+    "query": [
+      [
+        "compression",
+        "gzip-js"
+      ],
+      [
+        "beacon",
+        "1"
+      ]
+    ],
+    "headers": {
+      "content-type": "text/plain"
+    },
+    "body_encoding": "base64",
+    "body": "H4sIAAAAAAACCo2QwW7CMBBE/2XE0YF1IA34O3oqQpFJltotia1401BF+fcqUKnqjT3MZfdpZvY4gb+4ExisUmdjckGgMAy+gQHpQ1kXljIioqxcZL8I/Y2GgviWk9g2wiCnvMiozEi/am2KgyF6g0LsQ+RePCeYCRI+uYNBdHV18TcZeq5iHz64luqxU2h8Et/VUt2TDIn7bPFaJU7Jh656NmC+QKPvmjA+zWzvRr/vqBorFuY4Qb4jw+z+FdZlobel1ruFU3jcTnA9X2DgRGIym42Ncc0328Yrr+vQbqAw+kYczH6hHPt3JzAvRPN8Ulhd/RkGI58xz6cfwW/cvaQBAAA="
+  },
+  "decoded_body": [
+    {
+      "event": "$snapshot",
+      "uuid": "0197c5a0-0000-7000-8000-000000000001",
+      "timestamp": "2025-07-01T11:59:00Z",
+      "properties": {
+        "token": "phc_fixture_project_token",
+        "distinct_id": "user-1",
+        "$session_id": "0197c5a0-0000-7000-8000-000000000002",
+        "$window_id": "0197c5a0-0000-7000-8000-000000000003",
+        "$snapshot_data": [
+          {
+            "type": 4,
+            "timestamp": 1751371140000,
+            "data": {
+              "href": "https://app.example.com/",
+              "width": 800,
+              "height": 600
+            }
+          }
+        ],
+        "$lib": "web"
+      }
+    }
+  ],
+  "expected": {
+    "origin": "reference-executed",
+    "status": 204,
+    "headers": {
+      "vary": "origin, access-control-request-method, access-control-request-headers",
+      "access-control-allow-credentials": "true"
+    },
+    "body": ""
+  },
+  "expected_events": [
+    {
+      "data_type": "SnapshotMain",
+      "event": {
+        "data": {
+          "event": "$snapshot_items",
+          "properties": {
+            "$lib": "web",
+            "$session_id": "0197c5a0-0000-7000-8000-000000000002",
+            "$snapshot_items": [
+              {
+                "data": {
+                  "height": 600,
+                  "href": "https://app.example.com/",
+                  "width": 800
+                },
+                "timestamp": 1751371140000,
+                "type": 4
+              }
+            ],
+            "$snapshot_source": "web",
+            "$window_id": "0197c5a0-0000-7000-8000-000000000003",
+            "distinct_id": "user-1"
+          }
+        },
+        "distinct_id": "user-1",
+        "event": "$snapshot_items",
+        "ip": "127.0.0.1",
+        "now": "2025-07-01T12:00:00Z",
+        "timestamp": "2025-07-01T11:59:00Z",
+        "token": "phc_fixture_project_token",
+        "uuid": "0197c5a0-0000-7000-8000-000000000001"
+      }
+    }
+  ]
+}

@@ -1,0 +1,47 @@
+{
+  "schema_version": 1,
+  "kind": "http",
+  "endpoint": "flags",
+  "name": "query-v-absent-no-config",
+  "description": "Response shape for config=false",
+  "request": {
+    "method": "POST",
+    "path": "/flags/",
+    "query": [
+      [
+        "config",
+        "false"
+      ]
+    ],
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body_encoding": "utf8",
+    "body": "{\"token\":\"phc_fixture_project_token\",\"distinct_id\":\"user-1\",\"person_properties\":{\"plan\":\"pro\"}}"
+  },
+  "origin": "derived",
+  "source": {
+    "repo": "PostHog/posthog",
+    "path": "rust/feature-flags/src/api/endpoint.rs",
+    "sha": "91bf421c3992a75773e7b2a5194978f76b57fa22"
+  },
+  "server_time": "2025-07-01T12:00:00Z",
+  "decoded_body": {
+    "token": "phc_fixture_project_token",
+    "distinct_id": "user-1",
+    "person_properties": {
+      "plan": "pro"
+    }
+  },
+  "expected": {
+    "origin": "reference-executed",
+    "status": 200,
+    "headers": {
+      "content-type": "application/json",
+      "vary": "origin, access-control-request-method, access-control-request-headers",
+      "access-control-allow-credentials": "true",
+      "access-control-expose-headers": "x-posthog-rate-limit-warning"
+    },
+    "body": "{\"errorsWhileComputingFlags\":false,\"evaluatedAt\":0,\"featureFlagPayloads\":{\"beta\":\"{\\\"color\\\":\\\"blue\\\"}\"},\"featureFlags\":{\"beta\":\"test\",\"no-payload\":true,\"off\":false,\"remote-only\":true},\"requestId\":\"00000000-0000-0000-0000-000000000000\"}"
+  }
+}

@@ -1,0 +1,36 @@
+{
+  "schema_version": 1,
+  "kind": "http",
+  "name": "invalid-utf8",
+  "description": "Bytes that are not UTF-8",
+  "endpoint": "e",
+  "origin": "derived",
+  "source": {
+    "repo": "PostHog/posthog",
+    "path": "rust/capture/src/v0_endpoint.rs",
+    "sha": "91bf421c3992a75773e7b2a5194978f76b57fa22"
+  },
+  "server_time": "2025-07-01T12:00:00Z",
+  "request": {
+    "method": "POST",
+    "path": "/e/",
+    "query": [],
+    "headers": {
+      "content-type": "application/json"
+    },
+    "body_encoding": "base64",
+    "body": "eyL//iJ9"
+  },
+  "decode_error": "The encoded data was not valid for encoding utf-8",
+  "expected": {
+    "origin": "reference-executed",
+    "status": 400,
+    "headers": {
+      "content-type": "text/plain; charset=utf-8",
+      "vary": "origin, access-control-request-method, access-control-request-headers",
+      "access-control-allow-credentials": "true"
+    },
+    "body": "failed to decode request: invalid UTF8 in request payload"
+  },
+  "expected_events": []
+}

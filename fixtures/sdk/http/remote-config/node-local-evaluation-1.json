@@ -1,0 +1,52 @@
+{
+  "schema_version": 1,
+  "kind": "http",
+  "name": "node-local-evaluation-1",
+  "description": "posthog-node 6.13.3, scenario node-local-evaluation, request 1 of its kind",
+  "endpoint": "remote-config",
+  "origin": "captured",
+  "sdk": {
+    "name": "posthog-node",
+    "version": "6.13.3"
+  },
+  "source": {
+    "repo": "PostHog/posthog-js",
+    "path": "packages",
+    "sha": "ac91809bf8df93d12c64957025277a41c9a5e53a"
+  },
+  "server_time": "2026-12-22T18:47:08.486Z",
+  "request": {
+    "method": "GET",
+    "path": "/api/projects/@current/feature_flags/beta/remote_config",
+    "query": [
+      [
+        "token",
+        "phc_fixture_project_token"
+      ]
+    ],
+    "headers": {
+      "user-agent": "posthog-node/6.13.3",
+      "content-type": "application/json",
+      "authorization": "Bearer phs_fixture_secret_key",
+      "accept": "*/*",
+      "accept-language": "*",
+      "sec-fetch-mode": "cors",
+      "accept-encoding": "gzip, deflate"
+    },
+    "body_encoding": "none",
+    "body": null
+  },
+  "expected": {
+    "origin": "reference-executed",
+    "status": 200,
+    "headers": {
+      "content-type": "application/json",
+      "etag": "W/\"ffcb7c2addf68abd\"",
+      "cache-control": "private, no-cache",
+      "vary": "Authorization, origin, access-control-request-method, access-control-request-headers",
+      "access-control-allow-credentials": "true",
+      "access-control-expose-headers": "x-posthog-rate-limit-warning"
+    },
+    "body": "\"{\\\"color\\\":\\\"blue\\\"}\""
+  }
+}

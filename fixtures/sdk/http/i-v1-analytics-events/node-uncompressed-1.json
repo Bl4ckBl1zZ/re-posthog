@@ -1,0 +1,364 @@
+{
+  "schema_version": 1,
+  "kind": "http",
+  "name": "node-uncompressed-1",
+  "description": "posthog-node 6.13.3, scenario node-uncompressed, request 1 of its kind",
+  "endpoint": "i-v1-analytics-events",
+  "origin": "captured",
+  "sdk": {
+    "name": "posthog-node",
+    "version": "6.13.3"
+  },
+  "source": {
+    "repo": "PostHog/posthog-js",
+    "path": "packages",
+    "sha": "ac91809bf8df93d12c64957025277a41c9a5e53a"
+  },
+  "server_time": "2026-12-22T18:47:08.444Z",
+  "request": {
+    "method": "POST",
+    "path": "/i/v1/analytics/events",
+    "query": [],
+    "headers": {
+      "content-type": "application/json",
+      "authorization": "Bearer phc_fixture_project_token",
+      "posthog-sdk-info": "posthog-node/6.13.3",
+      "posthog-attempt": "1",
+      "posthog-request-id": "01a29f14-298d-7027-932d-2e24e2874d22",
+      "posthog-request-timestamp": "2026-12-22T18:47:08.430Z",
+      "user-agent": "posthog-node/6.13.3",
+      "accept": "*/*",
+      "accept-language": "*",
+      "sec-fetch-mode": "cors",
+      "accept-encoding": "gzip, deflate"
+    },
+    "body_encoding": "utf8",
+    "body": "{\"created_at\":\"2026-12-22T18:47:08.429Z\",\"batch\":[{\"event\":\"signup\",\"uuid\":\"01a29f14-2987-7b21-8f5f-ef616a53fdb2\",\"distinct_id\":\"user-1\",\"timestamp\":\"2026-12-22T18:47:08.423Z\",\"options\":{},\"properties\":{\"plan\":\"pro\",\"$set\":{\"email\":\"ada@example.com\"},\"$set_once\":{\"first_plan\":\"free\"},\"$is_server\":true,\"$geoip_disable\":true,\"$lib\":\"posthog-node\",\"$lib_version\":\"6.13.3\"}},{\"event\":\"grouped\",\"uuid\":\"01a29f14-2987-7b21-8f5f-ef6244323495\",\"distinct_id\":\"user-1\",\"timestamp\":\"2026-12-22T18:47:08.423Z\",\"options\":{},\"properties\":{\"$groups\":{\"organization\":\"acme\"},\"$is_server\":true,\"$geoip_disable\":true,\"$lib\":\"posthog-node\",\"$lib_version\":\"6.13.3\"}},{\"event\":\"backdated\",\"uuid\":\"01a29f14-2987-7b21-8f5f-ef637ffb9d3e\",\"distinct_id\":\"user-1\",\"timestamp\":\"2025-01-02T03:04:05.678Z\",\"options\":{},\"properties\":{\"$is_server\":true,\"$geoip_disable\":true,\"$lib\":\"posthog-node\",\"$lib_version\":\"6.13.3\"}},{\"event\":\"$identify\",\"uuid\":\"01a29f14-2988-7481-a94d-0e1b674c93ab\",\"distinct_id\":\"user-1\",\"timestamp\":\"2026-12-22T18:47:08.424Z\",\"options\":{\"process_person_profile\":true},\"properties\":{\"$set\":{\"email\":\"ada@example.com\"},\"$is_server\":true,\"$geoip_disable\":true,\"$lib\":\"posthog-node\",\"$lib_version\":\"6.13.3\"}},{\"event\":\"$create_alias\",\"uuid\":\"01a29f14-2988-7481-a94d-0e1c35a53528\",\"distinct_id\":\"user-1\",\"timestamp\":\"2026-12-22T18:47:08.424Z\",\"options\":{\"process_person_profile\":true},\"properties\":{\"alias\":\"anon-1\",\"distinct_id\":\"user-1\",\"$is_server\":true,\"$geoip_disable\":true,\"$lib\":\"posthog-node\",\"$lib_version\":\"6.13.3\"}},{\"event\":\"$groupidentify\",\"uuid\":\"01a29f14-2988-7481-a94d-0e1da79b8355\",\"distinct_id\":\"user-1\",\"timestamp\":\"2026-12-22T18:47:08.424Z\",\"options\":{\"process_person_profile\":true},\"properties\":{\"$group_type\":\"organization\",\"$group_key\":\"acme\",\"$group_set\":{\"name\":\"Acme\"},\"$is_server\":true,\"$geoip_disable\":true,\"$lib\":\"posthog-node\",\"$lib_version\":\"6.13.3\"}}]}"
+  },
+  "decoded_body": {
+    "created_at": "2026-12-22T18:47:08.429Z",
+    "batch": [
+      {
+        "event": "signup",
+        "uuid": "01a29f14-2987-7b21-8f5f-ef616a53fdb2",
+        "distinct_id": "user-1",
+        "timestamp": "2026-12-22T18:47:08.423Z",
+        "options": {},
+        "properties": {
+          "plan": "pro",
+          "$set": {
+            "email": "ada@example.com"
+          },
+          "$set_once": {
+            "first_plan": "free"
+          },
+          "$is_server": true,
+          "$geoip_disable": true,
+          "$lib": "posthog-node",
+          "$lib_version": "6.13.3"
+        }
+      },
+      {
+        "event": "grouped",
+        "uuid": "01a29f14-2987-7b21-8f5f-ef6244323495",
+        "distinct_id": "user-1",
+        "timestamp": "2026-12-22T18:47:08.423Z",
+        "options": {},
+        "properties": {
+          "$groups": {
+            "organization": "acme"
+          },
+          "$is_server": true,
+          "$geoip_disable": true,
+          "$lib": "posthog-node",
+          "$lib_version": "6.13.3"
+        }
+      },
+      {
+        "event": "backdated",
+        "uuid": "01a29f14-2987-7b21-8f5f-ef637ffb9d3e",
+        "distinct_id": "user-1",
+        "timestamp": "2025-01-02T03:04:05.678Z",
+        "options": {},
+        "properties": {
+          "$is_server": true,
+          "$geoip_disable": true,
+          "$lib": "posthog-node",
+          "$lib_version": "6.13.3"
+        }
+      },
+      {
+        "event": "$identify",
+        "uuid": "01a29f14-2988-7481-a94d-0e1b674c93ab",
+        "distinct_id": "user-1",
+        "timestamp": "2026-12-22T18:47:08.424Z",
+        "options": {
+          "process_person_profile": true
+        },
+        "properties": {
+          "$set": {
+            "email": "ada@example.com"
+          },
+          "$is_server": true,
+          "$geoip_disable": true,
+          "$lib": "posthog-node",
+          "$lib_version": "6.13.3"
+        }
+      },
+      {
+        "event": "$create_alias",
+        "uuid": "01a29f14-2988-7481-a94d-0e1c35a53528",
+        "distinct_id": "user-1",
+        "timestamp": "2026-12-22T18:47:08.424Z",
+        "options": {
+          "process_person_profile": true
+        },
+        "properties": {
+          "alias": "anon-1",
+          "distinct_id": "user-1",
+          "$is_server": true,
+          "$geoip_disable": true,
+          "$lib": "posthog-node",
+          "$lib_version": "6.13.3"
+        }
+      },
+      {
+        "event": "$groupidentify",
+        "uuid": "01a29f14-2988-7481-a94d-0e1da79b8355",
+        "distinct_id": "user-1",
+        "timestamp": "2026-12-22T18:47:08.424Z",
+        "options": {
+          "process_person_profile": true
+        },
+        "properties": {
+          "$group_type": "organization",
+          "$group_key": "acme",
+          "$group_set": {
+            "name": "Acme"
+          },
+          "$is_server": true,
+          "$geoip_disable": true,
+          "$lib": "posthog-node",
+          "$lib_version": "6.13.3"
+        }
+      }
+    ]
+  },
+  "expected": {
+    "origin": "reference-executed",
+    "status": 200,
+    "headers": {
+      "content-type": "application/json",
+      "posthog-request-id": "01a29f14-298d-7027-932d-2e24e2874d22",
+      "vary": "origin, access-control-request-method, access-control-request-headers",
+      "access-control-allow-credentials": "true",
+      "access-control-expose-headers": "retry-after"
+    },
+    "body": "{\"results\":{\"01a29f14-2987-7b21-8f5f-ef616a53fdb2\":{\"result\":\"ok\"},\"01a29f14-2987-7b21-8f5f-ef6244323495\":{\"result\":\"ok\"},\"01a29f14-2987-7b21-8f5f-ef637ffb9d3e\":{\"result\":\"ok\"},\"01a29f14-2988-7481-a94d-0e1b674c93ab\":{\"result\":\"ok\"},\"01a29f14-2988-7481-a94d-0e1c35a53528\":{\"result\":\"ok\"},\"01a29f14-2988-7481-a94d-0e1da79b8355\":{\"result\":\"ok\"}}}"
+  },
+  "expected_events": [
+    {
+      "data_type": "Lane(Analytics(Main))",
+      "event": {
+        "data": {
+          "distinct_id": "user-1",
+          "event": "signup",
+          "properties": {
+            "$geoip_disable": true,
+            "$is_server": true,
+            "$lib": "posthog-node",
+            "$lib_version": "6.13.3",
+            "$set": {
+              "email": "ada@example.com"
+            },
+            "$set_once": {
+              "first_plan": "free"
+            },
+            "plan": "pro"
+          },
+          "timestamp": "2026-12-22T18:47:08.423Z",
+          "uuid": "01a29f14-2987-7b21-8f5f-ef616a53fdb2"
+        },
+        "distinct_id": "user-1",
+        "event": "signup",
+        "ip": "127.0.0.1",
+        "now": "2026-12-22T18:47:08.444Z",
+        "options": {
+          "req_lib": "posthog-node",
+          "req_lib_version": "6.13.3"
+        },
+        "sent_at": "2026-12-22T18:47:08.430Z",
+        "timestamp": "2026-12-22T18:47:08.437Z",
+        "token": "phc_fixture_project_token",
+        "uuid": "01a29f14-2987-7b21-8f5f-ef616a53fdb2"
+      },
+      "headers": {}
+    },
+    {
+      "data_type": "Lane(Analytics(Main))",
+      "event": {
+        "data": {
+          "distinct_id": "user-1",
+          "event": "grouped",
+          "properties": {
+            "$geoip_disable": true,
+            "$groups": {
+              "organization": "acme"
+            },
+            "$is_server": true,
+            "$lib": "posthog-node",
+            "$lib_version": "6.13.3"
+          },
+          "timestamp": "2026-12-22T18:47:08.423Z",
+          "uuid": "01a29f14-2987-7b21-8f5f-ef6244323495"
+        },
+        "distinct_id": "user-1",
+        "event": "grouped",
+        "ip": "127.0.0.1",
+        "now": "2026-12-22T18:47:08.444Z",
+        "options": {
+          "req_lib": "posthog-node",
+          "req_lib_version": "6.13.3"
+        },
+        "sent_at": "2026-12-22T18:47:08.430Z",
+        "timestamp": "2026-12-22T18:47:08.437Z",
+        "token": "phc_fixture_project_token",
+        "uuid": "01a29f14-2987-7b21-8f5f-ef6244323495"
+      },
+      "headers": {}
+    },
+    {
+      "data_type": "Lane(Analytics(Main))",
+      "event": {
+        "data": {
+          "distinct_id": "user-1",
+          "event": "backdated",
+          "properties": {
+            "$geoip_disable": true,
+            "$is_server": true,
+            "$lib": "posthog-node",
+            "$lib_version": "6.13.3"
+          },
+          "timestamp": "2025-01-02T03:04:05.678Z",
+          "uuid": "01a29f14-2987-7b21-8f5f-ef637ffb9d3e"
+        },
+        "distinct_id": "user-1",
+        "event": "backdated",
+        "ip": "127.0.0.1",
+        "now": "2026-12-22T18:47:08.444Z",
+        "options": {
+          "req_lib": "posthog-node",
+          "req_lib_version": "6.13.3"
+        },
+        "sent_at": "2026-12-22T18:47:08.430Z",
+        "timestamp": "2025-01-02T03:04:05.692Z",
+        "token": "phc_fixture_project_token",
+        "uuid": "01a29f14-2987-7b21-8f5f-ef637ffb9d3e"
+      },
+      "headers": {}
+    },
+    {
+      "data_type": "Lane(Analytics(Main))",
+      "event": {
+        "data": {
+          "distinct_id": "user-1",
+          "event": "$identify",
+          "properties": {
+            "$geoip_disable": true,
+            "$is_server": true,
+            "$lib": "posthog-node",
+            "$lib_version": "6.13.3",
+            "$set": {
+              "email": "ada@example.com"
+            }
+          },
+          "timestamp": "2026-12-22T18:47:08.424Z",
+          "uuid": "01a29f14-2988-7481-a94d-0e1b674c93ab"
+        },
+        "distinct_id": "user-1",
+        "event": "$identify",
+        "ip": "127.0.0.1",
+        "now": "2026-12-22T18:47:08.444Z",
+        "options": {
+          "process_person_profile": true,
+          "req_lib": "posthog-node",
+          "req_lib_version": "6.13.3"
+        },
+        "sent_at": "2026-12-22T18:47:08.430Z",
+        "timestamp": "2026-12-22T18:47:08.438Z",
+        "token": "phc_fixture_project_token",
+        "uuid": "01a29f14-2988-7481-a94d-0e1b674c93ab"
+      },
+      "headers": {}
+    },
+    {
+      "data_type": "Lane(Analytics(Main))",
+      "event": {
+        "data": {
+          "distinct_id": "user-1",
+          "event": "$create_alias",
+          "properties": {
+            "$geoip_disable": true,
+            "$is_server": true,
+            "$lib": "posthog-node",
+            "$lib_version": "6.13.3",
+            "alias": "anon-1",
+            "distinct_id": "user-1"
+          },
+          "timestamp": "2026-12-22T18:47:08.424Z",
+          "uuid": "01a29f14-2988-7481-a94d-0e1c35a53528"
+        },
+        "distinct_id": "user-1",
+        "event": "$create_alias",
+        "ip": "127.0.0.1",
+        "now": "2026-12-22T18:47:08.444Z",
+        "options": {
+          "process_person_profile": true,
+          "req_lib": "posthog-node",
+          "req_lib_version": "6.13.3"
+        },
+        "sent_at": "2026-12-22T18:47:08.430Z",
+        "timestamp": "2026-12-22T18:47:08.438Z",
+        "token": "phc_fixture_project_token",
+        "uuid": "01a29f14-2988-7481-a94d-0e1c35a53528"
+      },
+      "headers": {}
+    },
+    {
+      "data_type": "Lane(Analytics(Main))",
+      "event": {
+        "data": {
+          "distinct_id": "user-1",
+          "event": "$groupidentify",
+          "properties": {
+            "$geoip_disable": true,
+            "$group_key": "acme",
+            "$group_set": {
+              "name": "Acme"
+            },
+            "$group_type": "organization",
+            "$is_server": true,
+            "$lib": "posthog-node",
+            "$lib_version": "6.13.3"
+          },
+          "timestamp": "2026-12-22T18:47:08.424Z",
+          "uuid": "01a29f14-2988-7481-a94d-0e1da79b8355"
+        },
+        "distinct_id": "user-1",
+        "event": "$groupidentify",
+        "ip": "127.0.0.1",
+        "now": "2026-12-22T18:47:08.444Z",
+        "options": {
+          "process_person_profile": true,
+          "req_lib": "posthog-node",
+          "req_lib_version": "6.13.3"
+        },
+        "sent_at": "2026-12-22T18:47:08.430Z",
+        "timestamp": "2026-12-22T18:47:08.438Z",
+        "token": "phc_fixture_project_token",
+        "uuid": "01a29f14-2988-7481-a94d-0e1da79b8355"
+      },
+      "headers": {}
+    }
+  ]
+}

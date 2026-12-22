@@ -1,0 +1,57 @@
+{
+  "schema_version": 1,
+  "kind": "http",
+  "name": "no-user-agent",
+  "description": "Without user-agent",
+  "endpoint": "i-v1-analytics-events",
+  "origin": "derived",
+  "source": {
+    "repo": "PostHog/posthog",
+    "path": "rust/capture/src/v1",
+    "sha": "91bf421c3992a75773e7b2a5194978f76b57fa22"
+  },
+  "server_time": "2025-07-01T12:00:00Z",
+  "request": {
+    "method": "POST",
+    "path": "/i/v1/analytics/events",
+    "query": [],
+    "headers": {
+      "content-type": "application/json",
+      "authorization": "Bearer phc_fixture_project_token",
+      "posthog-sdk-info": "posthog-node/6.13.3",
+      "posthog-attempt": "1",
+      "posthog-request-id": "0197c5a0-0000-7000-8000-000000000100",
+      "posthog-request-timestamp": "2025-07-01T12:00:00Z"
+    },
+    "body_encoding": "utf8",
+    "body": "{\"created_at\":\"2025-07-01T12:00:00Z\",\"batch\":[{\"event\":\"event 1\",\"uuid\":\"0197c5a0-0000-7000-8000-000000000001\",\"distinct_id\":\"user-1\",\"timestamp\":\"2025-07-01T11:59:00Z\",\"options\":{},\"properties\":{\"plan\":\"pro\"}}]}"
+  },
+  "decoded_body": {
+    "created_at": "2025-07-01T12:00:00Z",
+    "batch": [
+      {
+        "event": "event 1",
+        "uuid": "0197c5a0-0000-7000-8000-000000000001",
+        "distinct_id": "user-1",
+        "timestamp": "2025-07-01T11:59:00Z",
+        "options": {},
+        "properties": {
+          "plan": "pro"
+        }
+      }
+    ]
+  },
+  "expected": {
+    "origin": "reference-executed",
+    "status": 400,
+    "headers": {
+      "content-type": "application/json",
+      "posthog-request-id": "0197c5a0-0000-7000-8000-000000000100",
+      "vary": "origin, access-control-request-method, access-control-request-headers",
+      "access-control-allow-credentials": "true",
+      "access-control-expose-headers": "retry-after"
+    },
+    "body": "{\"error\":\"missing_required_headers\",\"error_description\":\"request is missing required headers: [\\\"user-agent\\\"]\",\"error_uri\":\"https://posthog.com/docs/api\"}"
+  },
+  "expected_events": []
+}

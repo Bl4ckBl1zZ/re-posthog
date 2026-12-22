@@ -1,0 +1,104 @@
+{
+  "schema_version": 1,
+  "kind": "http",
+  "name": "web-base64-1",
+  "description": "posthog-js 1.467.5, scenario web-base64, request 1 of its kind",
+  "endpoint": "flags",
+  "origin": "captured",
+  "sdk": {
+    "name": "posthog-js",
+    "version": "1.467.5"
+  },
+  "source": {
+    "repo": "PostHog/posthog-js",
+    "path": "packages",
+    "sha": "ac91809bf8df93d12c64957025277a41c9a5e53a"
+  },
+  "server_time": "2026-12-22T18:48:23.177Z",
+  "request": {
+    "method": "POST",
+    "path": "/flags/",
+    "query": [
+      [
+        "v",
+        "4"
+      ],
+      [
+        "compression",
+        "base64"
+      ]
+    ],
+    "headers": {
+      "sec-ch-ua-platform": "\"Windows\"",
+      "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36",
+      "sec-ch-ua": "\"Not)A;Brand\";v=\"99\", \"Chromium\";v=\"160\"",
+      "content-type": "application/x-www-form-urlencoded",
+      "sec-ch-ua-mobile": "?0",
+      "accept": "*/*",
+      "origin": "http://127.0.0.1:21010",
+      "sec-fetch-site": "same-site",
+      "sec-fetch-mode": "cors",
+      "sec-fetch-dest": "empty",
+      "referer": "http://127.0.0.1:21010/",
+      "accept-encoding": "gzip, deflate, br, zstd",
+      "accept-language": "en-US,en;q=0.9"
+    },
+    "body_encoding": "utf8",
+    "body": "data=eyJ0b2tlbiI6InBoY19maXh0dXJlX3Byb2plY3RfdG9rZW4iLCJkaXN0aW5jdF9pZCI6IjAxYTI5ZjE1LTRjYzUtNzViNy1iMzBkLWU4ODY2ZjU1MGEyNCIsImdyb3VwcyI6e30sInBlcnNvbl9wcm9wZXJ0aWVzIjp7IiRpbml0aWFsX3JlZmVycmVyIjoiJGRpcmVjdCIsIiRpbml0aWFsX3JlZmVycmluZ19kb21haW4iOiIkZGlyZWN0IiwiJGluaXRpYWxfY3VycmVudF91cmwiOiJodHRwOi8vMTI3LjAuMC4xOjIxMDEwL3dlYi1iYXNlNjQ%2FdXRtX3NvdXJjZT1maXh0dXJlJmdjbGlkPWFiYyIsIiRpbml0aWFsX2hvc3QiOiIxMjcuMC4wLjE6MjEwMTAiLCIkaW5pdGlhbF9wYXRobmFtZSI6Ii93ZWItYmFzZTY0IiwiJGluaXRpYWxfdXRtX3NvdXJjZSI6ImZpeHR1cmUiLCIkaW5pdGlhbF91dG1fbWVkaXVtIjpudWxsLCIkaW5pdGlhbF91dG1fY2FtcGFpZ24iOm51bGwsIiRpbml0aWFsX3V0bV9jb250ZW50IjpudWxsLCIkaW5pdGlhbF91dG1fdGVybSI6bnVsbCwiJGluaXRpYWxfZ2FkX3NvdXJjZSI6bnVsbCwiJGluaXRpYWxfbWNfY2lkIjpudWxsLCIkaW5pdGlhbF9nY2xpZCI6ImFiYyIsIiRpbml0aWFsX2djbHNyYyI6bnVsbCwiJGluaXRpYWxfZGNsaWQiOm51bGwsIiRpbml0aWFsX2dicmFpZCI6bnVsbCwiJGluaXRpYWxfd2JyYWlkIjpudWxsLCIkaW5pdGlhbF9mYmNsaWQiOm51bGwsIiRpbml0aWFsX21zY2xraWQiOm51bGwsIiRpbml0aWFsX3R3Y2xpZCI6bnVsbCwiJGluaXRpYWxfbGlfZmF0X2lkIjpudWxsLCIkaW5pdGlhbF9pZ3NoaWQiOm51bGwsIiRpbml0aWFsX3R0Y2xpZCI6bnVsbCwiJGluaXRpYWxfcmR0X2NpZCI6bnVsbCwiJGluaXRpYWxfZXBpayI6bnVsbCwiJGluaXRpYWxfcWNsaWQiOm51bGwsIiRpbml0aWFsX3NjY2lkIjpudWxsLCIkaW5pdGlhbF9vcHByZWYiOm51bGwsIiRpbml0aWFsX2JmY2lkIjpudWxsLCIkaW5pdGlhbF9pcmNsaWQiOm51bGwsIiRpbml0aWFsX19reCI6bnVsbCwiJGxpYiI6IndlYiIsIiRsaWJfdmVyc2lvbiI6IjEuNDY3LjUifSwidGltZXpvbmUiOiJVVEMiLCIkZGV2aWNlX2lkIjoiMDFhMjlmMTUtNGNjNS03NWI3LWIzMGQtZTg4NjZmNTUwYTI0Iiwic2VudF9hdCI6IjIwMjYtMTItMjJUMTg6NDg6MjMuMTI0WiJ9"
+  },
+  "decoded_body": {
+    "token": "phc_fixture_project_token",
+    "distinct_id": "01a29f15-4cc5-75b7-b30d-e8866f550a24",
+    "groups": {},
+    "person_properties": {
+      "$initial_referrer": "$direct",
+      "$initial_referring_domain": "$direct",
+      "$initial_current_url": "http://127.0.0.1:21010/web-base64?utm_source=fixture&gclid=abc",
+      "$initial_host": "127.0.0.1:21010",
+      "$initial_pathname": "/web-base64",
+      "$initial_utm_source": "fixture",
+      "$initial_utm_medium": null,
+      "$initial_utm_campaign": null,
+      "$initial_utm_content": null,
+      "$initial_utm_term": null,
+      "$initial_gad_source": null,
+      "$initial_mc_cid": null,
+      "$initial_gclid": "abc",
+      "$initial_gclsrc": null,
+      "$initial_dclid": null,
+      "$initial_gbraid": null,
+      "$initial_wbraid": null,
+      "$initial_fbclid": null,
+      "$initial_msclkid": null,
+      "$initial_twclid": null,
+      "$initial_li_fat_id": null,
+      "$initial_igshid": null,
+      "$initial_ttclid": null,
+      "$initial_rdt_cid": null,
+      "$initial_epik": null,
+      "$initial_qclid": null,
+      "$initial_sccid": null,
+      "$initial_oppref": null,
+      "$initial_bfcid": null,
+      "$initial_irclid": null,
+      "$initial__kx": null,
+      "$lib": "web",
+      "$lib_version": "1.467.5"
+    },
+    "timezone": "UTC",
+    "$device_id": "01a29f15-4cc5-75b7-b30d-e8866f550a24",
+    "sent_at": "2026-12-22T18:48:23.124Z"
+  },
+  "expected": {
+    "origin": "reference-executed",
+    "status": 200,
+    "headers": {
+      "content-type": "application/json",
+      "vary": "origin, access-control-request-method, access-control-request-headers",
+      "access-control-allow-origin": "http://127.0.0.1:21010",
+      "access-control-allow-credentials": "true",
+      "access-control-expose-headers": "x-posthog-rate-limit-warning"
+    },
+    "body": "{\"errorsWhileComputingFlags\":false,\"evaluatedAt\":0,\"flags\":{\"beta\":{\"key\":\"beta\",\"value\":false,\"reason\":{\"code\":\"no_condition_match\",\"condition_index\":0,\"description\":\"No matching condition set\"},\"metadata\":{\"id\":1,\"version\":3,\"config_version\":1,\"description\":null,\"payload\":null,\"has_experiment\":false}},\"no-payload\":{\"key\":\"no-payload\",\"value\":true,\"reason\":{\"code\":\"condition_match\",\"condition_index\":0,\"description\":\"Matched condition set 1\"},\"metadata\":{\"id\":5,\"version\":1,\"config_version\":1,\"description\":null,\"payload\":null,\"has_experiment\":false}},\"off\":{\"key\":\"off\",\"value\":false,\"reason\":{\"code\":\"out_of_rollout_bound\",\"condition_index\":0,\"description\":\"Out of rollout bound\"},\"metadata\":{\"id\":3,\"version\":1,\"config_version\":1,\"description\":null,\"payload\":null,\"has_experiment\":false}},\"remote-only\":{\"key\":\"remote-only\",\"value\":false,\"reason\":{\"code\":\"no_condition_match\",\"condition_index\":0,\"description\":\"No matching condition set\"},\"metadata\":{\"id\":2,\"version\":1,\"config_version\":1,\"description\":null,\"payload\":null,\"has_experiment\":false}}},\"requestId\":\"00000000-0000-0000-0000-000000000000\"}"
+  }
+}

@@ -1,0 +1,97 @@
+{
+  "schema_version": 1,
+  "kind": "http",
+  "name": "node-old-local-evaluation-1",
+  "description": "posthog-node 4.18.0, scenario node-old-local-evaluation, request 1 of its kind",
+  "endpoint": "batch",
+  "origin": "captured",
+  "sdk": {
+    "name": "posthog-node",
+    "version": "4.18.0"
+  },
+  "source": {
+    "repo": "PostHog/posthog-js",
+    "path": "packages",
+    "sha": "ac91809bf8df93d12c64957025277a41c9a5e53a"
+  },
+  "server_time": "2026-12-22T18:47:08.475Z",
+  "request": {
+    "method": "POST",
+    "path": "/batch/",
+    "query": [],
+    "headers": {
+      "user-agent": "posthog-node/4.18.0",
+      "content-type": "application/json",
+      "accept": "*/*",
+      "accept-language": "*",
+      "sec-fetch-mode": "cors",
+      "accept-encoding": "gzip, deflate"
+    },
+    "body_encoding": "utf8",
+    "body": "{\"api_key\":\"phc_fixture_project_token\",\"batch\":[{\"distinct_id\":\"user-1\",\"event\":\"$feature_flag_called\",\"properties\":{\"$feature_flag\":\"beta\",\"$feature_flag_response\":\"test\",\"locally_evaluated\":true,\"$feature/beta\":\"test\",\"$lib\":\"posthog-node\",\"$lib_version\":\"4.18.0\",\"$geoip_disable\":true},\"type\":\"capture\",\"library\":\"posthog-node\",\"library_version\":\"4.18.0\",\"timestamp\":\"2026-12-22T18:47:08.458Z\",\"uuid\":\"01a29f14-29aa-7890-b570-b8639d092b85\"}],\"sent_at\":\"2026-12-22T18:47:08.459Z\"}"
+  },
+  "decoded_body": {
+    "api_key": "phc_fixture_project_token",
+    "batch": [
+      {
+        "distinct_id": "user-1",
+        "event": "$feature_flag_called",
+        "properties": {
+          "$feature_flag": "beta",
+          "$feature_flag_response": "test",
+          "locally_evaluated": true,
+          "$feature/beta": "test",
+          "$lib": "posthog-node",
+          "$lib_version": "4.18.0",
+          "$geoip_disable": true
+        },
+        "type": "capture",
+        "library": "posthog-node",
+        "library_version": "4.18.0",
+        "timestamp": "2026-12-22T18:47:08.458Z",
+        "uuid": "01a29f14-29aa-7890-b570-b8639d092b85"
+      }
+    ],
+    "sent_at": "2026-12-22T18:47:08.459Z"
+  },
+  "expected": {
+    "origin": "reference-executed",
+    "status": 200,
+    "headers": {
+      "content-type": "application/json",
+      "vary": "origin, access-control-request-method, access-control-request-headers",
+      "access-control-allow-credentials": "true"
+    },
+    "body": "{\"status\":\"Ok\"}"
+  },
+  "expected_events": [
+    {
+      "data_type": "AnalyticsMain",
+      "event": {
+        "data": {
+          "distinct_id": "user-1",
+          "event": "$feature_flag_called",
+          "properties": {
+            "$feature/beta": "test",
+            "$feature_flag": "beta",
+            "$feature_flag_response": "test",
+            "$geoip_disable": true,
+            "$lib": "posthog-node",
+            "$lib_version": "4.18.0",
+            "locally_evaluated": true
+          },
+          "timestamp": "2026-12-22T18:47:08.458Z",
+          "uuid": "01a29f14-29aa-7890-b570-b8639d092b85"
+        },
+        "distinct_id": "user-1",
+        "event": "$feature_flag_called",
+        "ip": "127.0.0.1",
+        "now": "2026-12-22T18:47:08.475Z",
+        "sent_at": "2026-12-22T18:47:08.459Z",
+        "timestamp": "2026-12-22T18:47:08.474Z",
+        "token": "phc_fixture_project_token",
+        "uuid": "01a29f14-29aa-7890-b570-b8639d092b85"
+      }
+    }
+  ]
+}

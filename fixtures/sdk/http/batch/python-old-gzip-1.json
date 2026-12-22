@@ -1,0 +1,313 @@
+{
+  "schema_version": 1,
+  "kind": "http",
+  "name": "python-old-gzip-1",
+  "description": "posthog-python 3.25.0, scenario python-old-gzip, request 1 of its kind",
+  "endpoint": "batch",
+  "origin": "captured",
+  "sdk": {
+    "name": "posthog-python",
+    "version": "3.25.0"
+  },
+  "source": {
+    "repo": "PostHog/posthog-python",
+    "path": "posthog/request.py",
+    "sha": "4b57eac8a01da15c8333d20f95291cb5a550f764"
+  },
+  "server_time": "2026-12-22T18:47:10.042Z",
+  "request": {
+    "method": "POST",
+    "path": "/batch/",
+    "query": [],
+    "headers": {
+      "user-agent": "posthog-python/3.25.0",
+      "accept-encoding": "gzip, deflate",
+      "accept": "*/*",
+      "content-type": "application/json",
+      "content-encoding": "gzip"
+    },
+    "body_encoding": "base64",
+    "body": "H4sIAK7FKmsC/8VUTW/bMAz9K4WQ22ZDdux8+NRif2CHAjsMg6DYtMPFlgRJ7poV+e+TlDhx02JLgTUFfJBJinx8j9QTWXFbrklx8/2JKC0VaItg3L/7bblwB28mn2/IxIANdug4tt7BK34Lj7xTLcSl7MjuEMWkKCGE1qiNZUOiWgPsg9TWrqVguhcWOx9KvnwNJjLyPoA2KMPNaZy4bx680qMj31BU8pc5WMaxSRKMLa4CeGlcsiZSp/TO8zx3msc0eBqQqFiFhq9aj8rqHjxeD9JY16iPT2k6i5I0StP7ZFFk84Iu4zybzvPlJ0oLGjK5FBZFaRlW/kpvQEcBFjyA8CwSg43olWfjBe/XYKfRslf7clI3XOBvbg8RvOwOKl2XwjxfzOZvoTD0ANWHcfie9OQRTSKa3tNpQbOC5vFsvqCUvoWeFS83FbcDQf8WYLaki0sEuOwhOOKYYOVOWG/93XOZ/huHocdTzTAbfyscApjdqjAbz3bguB9sA9vjRpysQ/uC7wfr7l0W5oz+yRgiGxBdImpCh4fptUU5K8OFFHuVeYvcnAl/3QfBQU9HE38St9Tg5prtEb6k6tDD7odzrZ1Laix5yzps9PDI1bw14NzGpbyzryJIaEyzJFuOEHCFw0iodclqfLS9BuYY/QmuupUbEGT3B56587FTBwAA"
+  },
+  "decoded_body": {
+    "batch": [
+      {
+        "properties": {
+          "plan": "pro",
+          "$set": {
+            "email": "ada@example.com"
+          },
+          "$set_once": {
+            "first_plan": "free"
+          },
+          "$python_runtime": "CPython",
+          "$python_version": "3.13.17",
+          "$os": "Windows",
+          "$os_version": "11",
+          "$lib": "posthog-python",
+          "$lib_version": "3.25.0",
+          "$geoip_disable": true
+        },
+        "timestamp": "2026-12-22T18:47:09.543759+00:00",
+        "distinct_id": "user-1",
+        "event": "signup"
+      },
+      {
+        "properties": {
+          "$python_runtime": "CPython",
+          "$python_version": "3.13.17",
+          "$os": "Windows",
+          "$os_version": "11",
+          "$groups": {
+            "organization": "acme"
+          },
+          "$lib": "posthog-python",
+          "$lib_version": "3.25.0",
+          "$geoip_disable": true
+        },
+        "timestamp": "2026-12-22T18:47:09.555867+00:00",
+        "distinct_id": "user-1",
+        "event": "grouped"
+      },
+      {
+        "properties": {
+          "$python_runtime": "CPython",
+          "$python_version": "3.13.17",
+          "$os": "Windows",
+          "$os_version": "11",
+          "$lib": "posthog-python",
+          "$lib_version": "3.25.0",
+          "$geoip_disable": true
+        },
+        "timestamp": "2025-01-02T03:04:05.678000+00:00",
+        "distinct_id": "user-1",
+        "event": "backdated"
+      },
+      {
+        "timestamp": "2026-12-22T18:47:09.569087+00:00",
+        "distinct_id": "user-1",
+        "$set": {
+          "email": "ada@example.com"
+        },
+        "event": "$identify",
+        "properties": {
+          "$lib": "posthog-python",
+          "$lib_version": "3.25.0",
+          "$geoip_disable": true
+        }
+      },
+      {
+        "event": "$groupidentify",
+        "properties": {
+          "$group_type": "organization",
+          "$group_key": "acme",
+          "$group_set": {
+            "name": "Acme"
+          },
+          "$lib": "posthog-python",
+          "$lib_version": "3.25.0",
+          "$geoip_disable": true
+        },
+        "distinct_id": "$organization_acme",
+        "timestamp": "2026-12-22T18:47:09.569109+00:00"
+      },
+      {
+        "properties": {
+          "distinct_id": "anon-1",
+          "alias": "user-1",
+          "$lib": "posthog-python",
+          "$lib_version": "3.25.0",
+          "$geoip_disable": true
+        },
+        "timestamp": "2026-12-22T18:47:09.569120+00:00",
+        "event": "$create_alias",
+        "distinct_id": "anon-1"
+      }
+    ],
+    "historical_migration": false,
+    "sentAt": "2026-12-22T18:47:10.041490+00:00",
+    "api_key": "phc_fixture_project_token"
+  },
+  "expected": {
+    "origin": "reference-executed",
+    "status": 200,
+    "headers": {
+      "content-type": "application/json",
+      "vary": "origin, access-control-request-method, access-control-request-headers",
+      "access-control-allow-credentials": "true"
+    },
+    "body": "{\"status\":\"Ok\"}"
+  },
+  "expected_events": [
+    {
+      "data_type": "AnalyticsMain",
+      "event": {
+        "data": {
+          "distinct_id": "user-1",
+          "event": "signup",
+          "properties": {
+            "$geoip_disable": true,
+            "$lib": "posthog-python",
+            "$lib_version": "3.25.0",
+            "$os": "Windows",
+            "$os_version": "11",
+            "$python_runtime": "CPython",
+            "$python_version": "3.13.17",
+            "$set": {
+              "email": "ada@example.com"
+            },
+            "$set_once": {
+              "first_plan": "free"
+            },
+            "plan": "pro"
+          },
+          "timestamp": "2026-12-22T18:47:09.543759+00:00",
+          "uuid": null
+        },
+        "distinct_id": "user-1",
+        "event": "signup",
+        "ip": "127.0.0.1",
+        "now": "2026-12-22T18:47:10.042Z",
+        "timestamp": "2026-12-22T18:47:09.543759Z",
+        "token": "phc_fixture_project_token",
+        "uuid": "<uuidv7>"
+      }
+    },
+    {
+      "data_type": "AnalyticsMain",
+      "event": {
+        "data": {
+          "distinct_id": "user-1",
+          "event": "grouped",
+          "properties": {
+            "$geoip_disable": true,
+            "$groups": {
+              "organization": "acme"
+            },
+            "$lib": "posthog-python",
+            "$lib_version": "3.25.0",
+            "$os": "Windows",
+            "$os_version": "11",
+            "$python_runtime": "CPython",
+            "$python_version": "3.13.17"
+          },
+          "timestamp": "2026-12-22T18:47:09.555867+00:00",
+          "uuid": null
+        },
+        "distinct_id": "user-1",
+        "event": "grouped",
+        "ip": "127.0.0.1",
+        "now": "2026-12-22T18:47:10.042Z",
+        "timestamp": "2026-12-22T18:47:09.555867Z",
+        "token": "phc_fixture_project_token",
+        "uuid": "<uuidv7>"
+      }
+    },
+    {
+      "data_type": "AnalyticsMain",
+      "event": {
+        "data": {
+          "distinct_id": "user-1",
+          "event": "backdated",
+          "properties": {
+            "$geoip_disable": true,
+            "$lib": "posthog-python",
+            "$lib_version": "3.25.0",
+            "$os": "Windows",
+            "$os_version": "11",
+            "$python_runtime": "CPython",
+            "$python_version": "3.13.17"
+          },
+          "timestamp": "2025-01-02T03:04:05.678000+00:00",
+          "uuid": null
+        },
+        "distinct_id": "user-1",
+        "event": "backdated",
+        "ip": "127.0.0.1",
+        "now": "2026-12-22T18:47:10.042Z",
+        "timestamp": "2025-01-02T03:04:05.678Z",
+        "token": "phc_fixture_project_token",
+        "uuid": "<uuidv7>"
+      }
+    },
+    {
+      "data_type": "AnalyticsMain",
+      "event": {
+        "data": {
+          "$set": {
+            "email": "ada@example.com"
+          },
+          "distinct_id": "user-1",
+          "event": "$identify",
+          "properties": {
+            "$geoip_disable": true,
+            "$lib": "posthog-python",
+            "$lib_version": "3.25.0"
+          },
+          "timestamp": "2026-12-22T18:47:09.569087+00:00",
+          "uuid": null
+        },
+        "distinct_id": "user-1",
+        "event": "$identify",
+        "ip": "127.0.0.1",
+        "now": "2026-12-22T18:47:10.042Z",
+        "timestamp": "2026-12-22T18:47:09.569087Z",
+        "token": "phc_fixture_project_token",
+        "uuid": "<uuidv7>"
+      }
+    },
+    {
+      "data_type": "AnalyticsMain",
+      "event": {
+        "data": {
+          "distinct_id": "$organization_acme",
+          "event": "$groupidentify",
+          "properties": {
+            "$geoip_disable": true,
+            "$group_key": "acme",
+            "$group_set": {
+              "name": "Acme"
+            },
+            "$group_type": "organization",
+            "$lib": "posthog-python",
+            "$lib_version": "3.25.0"
+          },
+          "timestamp": "2026-12-22T18:47:09.569109+00:00",
+          "uuid": null
+        },
+        "distinct_id": "$organization_acme",
+        "event": "$groupidentify",
+        "ip": "127.0.0.1",
+        "now": "2026-12-22T18:47:10.042Z",
+        "timestamp": "2026-12-22T18:47:09.569109Z",
+        "token": "phc_fixture_project_token",
+        "uuid": "<uuidv7>"
+      }
+    },
+    {
+      "data_type": "AnalyticsMain",
+      "event": {
+        "data": {
+          "distinct_id": "anon-1",
+          "event": "$create_alias",
+          "properties": {
+            "$geoip_disable": true,
+            "$lib": "posthog-python",
+            "$lib_version": "3.25.0",
+            "alias": "user-1",
+            "distinct_id": "anon-1"
+          },
+          "timestamp": "2026-12-22T18:47:09.569120+00:00",
+          "uuid": null
+        },
+        "distinct_id": "anon-1",
+        "event": "$create_alias",
+        "ip": "127.0.0.1",
+        "now": "2026-12-22T18:47:10.042Z",
+        "timestamp": "2026-12-22T18:47:09.569120Z",
+        "token": "phc_fixture_project_token",
+        "uuid": "<uuidv7>"
+      }
+    }
+  ]
+}

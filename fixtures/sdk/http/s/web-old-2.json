@@ -1,0 +1,393 @@
+{
+  "schema_version": 1,
+  "kind": "http",
+  "name": "web-old-2",
+  "description": "posthog-js 1.150.0, scenario web-old, request 2 of its kind",
+  "endpoint": "s",
+  "origin": "captured",
+  "sdk": {
+    "name": "posthog-js",
+    "version": "1.150.0"
+  },
+  "source": {
+    "repo": "PostHog/posthog-js",
+    "path": "packages",
+    "sha": "ac91809bf8df93d12c64957025277a41c9a5e53a"
+  },
+  "server_time": "2026-12-22T18:48:28.914Z",
+  "request": {
+    "method": "POST",
+    "path": "/s/",
+    "query": [
+      [
+        "ip",
+        "1"
+      ],
+      [
+        "_",
+        "1797965308910"
+      ],
+      [
+        "ver",
+        "1.150.0"
+      ],
+      [
+        "compression",
+        "gzip-js"
+      ],
+      [
+        "beacon",
+        "1"
+      ]
+    ],
+    "headers": {
+      "sec-ch-ua-platform": "\"Windows\"",
+      "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36",
+      "sec-ch-ua": "\"Not)A;Brand\";v=\"99\", \"Chromium\";v=\"160\"",
+      "content-type": "text/plain",
+      "sec-ch-ua-mobile": "?0",
+      "accept": "*/*",
+      "origin": "http://127.0.0.1:21012",
+      "sec-fetch-site": "same-site",
+      "sec-fetch-mode": "no-cors",
+      "sec-fetch-dest": "empty",
+      "referer": "http://127.0.0.1:21012/",
+      "accept-encoding": "gzip, deflate, br, zstd",
+      "accept-language": "en-US,en;q=0.9",
+      "cookie": "ph_phc_fixture_project_token_posthog=%7B%22distinct_id%22%3A%22user-1%22%2C%22%24sesid%22%3A%5B1797965308910%2C%2201a29f15-494b-7413-bac1-0903d4959068%22%2C1797965302090%5D%2C%22%24epp%22%3Atrue%7D"
+    },
+    "body_encoding": "base64",
+    "body": "H4sIAAAAAAAAA62Uz2+bMBTH/5XJinaCFhsHYqRqh5126WmnVRUy2DTeiI3Mo2kV5X/fcygqibZMWSMkZPyeP9/3w7yHHRkGo0hBEiqZaOgyXopGxHnFabxKOY950yihK0E5y0hE9LO2gO6L3squXzvAvc67TnswuifF7t1SVq8QtijNWDTbVhIkKVAZXjtNijQi486O9G7wNW6h+2jDRQiOJhF5IQW+X/G9R6vZ6B7kpkNbLnKRLdOEp8t8H12fmrGzVDwO+gUwz4fHiEgAb6rhkHf49nrjnqcPqVRY7UgnPVbxG8aQR8Ti6bC0Q9vil1MInfRCyPLpXm5wTTos9Zy/w5DrtWnVPZ55kzjkJfYh4ncRKs6rYFYhha/Owthc77afOKoFGktOaLOQD+CPB8zo3yUYvY4EOyOBxGtIpGcksMTXkOAnEoz/R2eTqbPLU1qI8lIanWjZKS2U9VIam2j5KS3cg0tp6URb7feP535wrO+i131vnC2PpyEXvIpzTtO4kjWNE5GkioulSLIVwhdbY5Xb/vMMV1meZU2q8Ay4X9qGpq/rsjEvMHhd4gT9qWsoRxsOGdODsbhxAA+99nGo86I1Vekl6LI1GwMlThdprLFP40G8KUJgmpgKlM6G6YTjGB3AyBadG+299mF4K+NRLhCPrQGlXID+2asekGChHHyLDmuArri9pSy/SfCh2KSEstutrmLXqi8DbMpxSt695fn5qW6NupNVPYeuXR8adoKZe3QS1nb8VSb63PwuhA5vUnP7QRVNQff4FhCWsCymLGbsO10VfIXX+CbN6A+yf/wNoCgwBxsHAAA="
+  },
+  "decoded_body": [
+    {
+      "uuid": "01a29f15-59f9-7b41-8344-4ffd9eb91426",
+      "event": "$snapshot",
+      "properties": {
+        "$snapshot_bytes": 1162,
+        "$snapshot_data": [
+          {
+            "type": 3,
+            "data": {
+              "source": 2,
+              "type": 2,
+              "id": 10,
+              "x": 0,
+              "y": 0
+            },
+            "timestamp": 1797965304357
+          },
+          {
+            "type": 3,
+            "data": {
+              "source": 2,
+              "type": 2,
+              "id": 10,
+              "x": 0,
+              "y": 0
+            },
+            "timestamp": 1797965304362
+          },
+          {
+            "type": 3,
+            "data": {
+              "source": 0,
+              "texts": [],
+              "attributes": [],
+              "removes": [],
+              "adds": [
+                {
+                  "parentId": 7,
+                  "nextId": null,
+                  "node": {
+                    "type": 2,
+                    "tagName": "p",
+                    "attributes": {},
+                    "childNodes": [],
+                    "id": 19
+                  }
+                },
+                {
+                  "parentId": 19,
+                  "nextId": null,
+                  "node": {
+                    "type": 3,
+                    "textContent": "row 4",
+                    "id": 20
+                  }
+                },
+                {
+                  "parentId": 7,
+                  "nextId": 19,
+                  "node": {
+                    "type": 2,
+                    "tagName": "p",
+                    "attributes": {},
+                    "childNodes": [],
+                    "id": 21
+                  }
+                },
+                {
+                  "parentId": 7,
+                  "nextId": 21,
+                  "node": {
+                    "type": 2,
+                    "tagName": "p",
+                    "attributes": {},
+                    "childNodes": [],
+                    "id": 22
+                  }
+                },
+                {
+                  "parentId": 7,
+                  "nextId": 22,
+                  "node": {
+                    "type": 2,
+                    "tagName": "p",
+                    "attributes": {},
+                    "childNodes": [],
+                    "id": 23
+                  }
+                },
+                {
+                  "parentId": 7,
+                  "nextId": 23,
+                  "node": {
+                    "type": 2,
+                    "tagName": "p",
+                    "attributes": {},
+                    "childNodes": [],
+                    "id": 24
+                  }
+                },
+                {
+                  "parentId": 24,
+                  "nextId": null,
+                  "node": {
+                    "type": 3,
+                    "textContent": "row 0",
+                    "id": 25
+                  }
+                },
+                {
+                  "parentId": 23,
+                  "nextId": null,
+                  "node": {
+                    "type": 3,
+                    "textContent": "row 1",
+                    "id": 26
+                  }
+                },
+                {
+                  "parentId": 22,
+                  "nextId": null,
+                  "node": {
+                    "type": 3,
+                    "textContent": "row 2",
+                    "id": 27
+                  }
+                },
+                {
+                  "parentId": 21,
+                  "nextId": null,
+                  "node": {
+                    "type": 3,
+                    "textContent": "row 3",
+                    "id": 28
+                  }
+                }
+              ]
+            },
+            "timestamp": 1797965304362
+          }
+        ],
+        "$session_id": "01a29f15-494b-7413-bac1-0903d4959068",
+        "$window_id": "01a29f15-494b-7413-bac1-0904d6766f3d",
+        "token": "phc_fixture_project_token",
+        "distinct_id": "user-1",
+        "$lib_rate_limit_remaining_tokens": 99
+      },
+      "$set_once": {
+        "$initial_referrer": "$direct",
+        "$initial_referring_domain": "$direct",
+        "$initial_current_url": "http://127.0.0.1:21012/web-old?utm_source=fixture&gclid=abc",
+        "$initial_host": "127.0.0.1:21012",
+        "$initial_pathname": "/web-old",
+        "$initial_utm_source": "fixture",
+        "$initial_gclid": "abc"
+      },
+      "timestamp": "2026-12-22T18:48:26.361Z"
+    }
+  ],
+  "expected": {
+    "origin": "reference-executed",
+    "status": 204,
+    "headers": {
+      "vary": "origin, access-control-request-method, access-control-request-headers",
+      "access-control-allow-origin": "http://127.0.0.1:21012",
+      "access-control-allow-credentials": "true"
+    },
+    "body": ""
+  },
+  "expected_events": [
+    {
+      "data_type": "SnapshotMain",
+      "event": {
+        "data": {
+          "event": "$snapshot_items",
+          "properties": {
+            "$lib": "web",
+            "$session_id": "01a29f15-494b-7413-bac1-0903d4959068",
+            "$snapshot_items": [
+              {
+                "data": {
+                  "id": 10,
+                  "source": 2,
+                  "type": 2,
+                  "x": 0,
+                  "y": 0
+                },
+                "timestamp": 1797965304357,
+                "type": 3
+              },
+              {
+                "data": {
+                  "id": 10,
+                  "source": 2,
+                  "type": 2,
+                  "x": 0,
+                  "y": 0
+                },
+                "timestamp": 1797965304362,
+                "type": 3
+              },
+              {
+                "data": {
+                  "adds": [
+                    {
+                      "nextId": null,
+                      "node": {
+                        "attributes": {},
+                        "childNodes": [],
+                        "id": 19,
+                        "tagName": "p",
+                        "type": 2
+                      },
+                      "parentId": 7
+                    },
+                    {
+                      "nextId": null,
+                      "node": {
+                        "id": 20,
+                        "textContent": "row 4",
+                        "type": 3
+                      },
+                      "parentId": 19
+                    },
+                    {
+                      "nextId": 19,
+                      "node": {
+                        "attributes": {},
+                        "childNodes": [],
+                        "id": 21,
+                        "tagName": "p",
+                        "type": 2
+                      },
+                      "parentId": 7
+                    },
+                    {
+                      "nextId": 21,
+                      "node": {
+                        "attributes": {},
+                        "childNodes": [],
+                        "id": 22,
+                        "tagName": "p",
+                        "type": 2
+                      },
+                      "parentId": 7
+                    },
+                    {
+                      "nextId": 22,
+                      "node": {
+                        "attributes": {},
+                        "childNodes": [],
+                        "id": 23,
+                        "tagName": "p",
+                        "type": 2
+                      },
+                      "parentId": 7
+                    },
+                    {
+                      "nextId": 23,
+                      "node": {
+                        "attributes": {},
+                        "childNodes": [],
+                        "id": 24,
+                        "tagName": "p",
+                        "type": 2
+                      },
+                      "parentId": 7
+                    },
+                    {
+                      "nextId": null,
+                      "node": {
+                        "id": 25,
+                        "textContent": "row 0",
+                        "type": 3
+                      },
+                      "parentId": 24
+                    },
+                    {
+                      "nextId": null,
+                      "node": {
+                        "id": 26,
+                        "textContent": "row 1",
+                        "type": 3
+                      },
+                      "parentId": 23
+                    },
+                    {
+                      "nextId": null,
+                      "node": {
+                        "id": 27,
+                        "textContent": "row 2",
+                        "type": 3
+                      },
+                      "parentId": 22
+                    },
+                    {
+                      "nextId": null,
+                      "node": {
+                        "id": 28,
+                        "textContent": "row 3",
+                        "type": 3
+                      },
+                      "parentId": 21
+                    }
+                  ],
+                  "attributes": [],
+                  "removes": [],
+                  "source": 0,
+                  "texts": []
+                },
+                "timestamp": 1797965304362,
+                "type": 3
+              }
+            ],
+            "$snapshot_source": "web",
+            "$window_id": "01a29f15-494b-7413-bac1-0904d6766f3d",
+            "distinct_id": "user-1"
+          }
+        },
+        "distinct_id": "user-1",
+        "event": "$snapshot_items",
+        "ip": "127.0.0.1",
+        "now": "2026-12-22T18:48:28.914Z",
+        "sent_at": "2026-12-22T18:48:28.91Z",
+        "timestamp": "2026-12-22T18:48:26.365Z",
+        "token": "phc_fixture_project_token",
+        "uuid": "01a29f15-59f9-7b41-8344-4ffd9eb91426"
+      }
+    }
+  ]
+}

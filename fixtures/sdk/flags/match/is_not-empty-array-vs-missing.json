@@ -1,0 +1,29 @@
+{
+  "schema_version": 1,
+  "kind": "property_match",
+  "description": "Operator is_not",
+  "name": "is_not-empty-array-vs-missing",
+  "input": {
+    "filter": {
+      "key": "p",
+      "type": "person",
+      "value": [],
+      "operator": "is_not"
+    },
+    "properties": {},
+    "timezone": "UTC",
+    "explicit_exact": false,
+    "null_counts_as_not_set": false,
+    "now": "2025-07-01T12:00:00Z"
+  },
+  "origin": "derived",
+  "source": {
+    "repo": "PostHog/posthog",
+    "path": "rust/feature-flags/src/properties/property_matching.rs",
+    "sha": "91bf421c3992a75773e7b2a5194978f76b57fa22"
+  },
+  "expected": {
+    "origin": "reference-executed",
+    "match": true
+  }
+}

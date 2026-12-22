@@ -1,0 +1,31 @@
+{
+  "schema_version": 1,
+  "kind": "property_match",
+  "description": "Operator not_starts_with",
+  "name": "not_starts_with-ada-vs-ada",
+  "input": {
+    "filter": {
+      "key": "p",
+      "type": "person",
+      "value": "ada",
+      "operator": "not_starts_with"
+    },
+    "properties": {
+      "p": "Ada"
+    },
+    "timezone": "UTC",
+    "explicit_exact": false,
+    "null_counts_as_not_set": false,
+    "now": "2025-07-01T12:00:00Z"
+  },
+  "origin": "derived",
+  "source": {
+    "repo": "PostHog/posthog",
+    "path": "rust/feature-flags/src/properties/property_matching.rs",
+    "sha": "91bf421c3992a75773e7b2a5194978f76b57fa22"
+  },
+  "expected": {
+    "origin": "reference-executed",
+    "match": false
+  }
+}

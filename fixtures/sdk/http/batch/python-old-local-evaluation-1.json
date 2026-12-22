@@ -1,0 +1,156 @@
+{
+  "schema_version": 1,
+  "kind": "http",
+  "name": "python-old-local-evaluation-1",
+  "description": "posthog-python 3.25.0, scenario python-old-local-evaluation, request 1 of its kind",
+  "endpoint": "batch",
+  "origin": "captured",
+  "sdk": {
+    "name": "posthog-python",
+    "version": "3.25.0"
+  },
+  "source": {
+    "repo": "PostHog/posthog-python",
+    "path": "posthog/request.py",
+    "sha": "4b57eac8a01da15c8333d20f95291cb5a550f764"
+  },
+  "server_time": "2026-12-22T18:47:12.066Z",
+  "request": {
+    "method": "POST",
+    "path": "/batch/",
+    "query": [],
+    "headers": {
+      "user-agent": "posthog-python/3.25.0",
+      "accept-encoding": "gzip, deflate",
+      "accept": "*/*",
+      "content-type": "application/json"
+    },
+    "body_encoding": "utf8",
+    "body": "{\"batch\": [{\"properties\": {\"$feature_flag\": \"beta\", \"$feature_flag_response\": \"test\", \"locally_evaluated\": true, \"$feature/beta\": \"test\", \"$python_runtime\": \"CPython\", \"$python_version\": \"3.13.17\", \"$os\": \"Windows\", \"$os_version\": \"11\", \"$lib\": \"posthog-python\", \"$lib_version\": \"3.25.0\", \"$geoip_disable\": true}, \"timestamp\": \"2026-12-22T18:47:11.599659+00:00\", \"distinct_id\": \"user-1\", \"event\": \"$feature_flag_called\"}, {\"properties\": {\"$feature_flag\": \"remote-only\", \"$feature_flag_response\": true, \"locally_evaluated\": false, \"$feature/remote-only\": true, \"$feature_flag_request_id\": \"0197c5a0-0000-7000-8000-00000000f1a6\", \"$feature_flag_reason\": \"Matched condition set 1\", \"$feature_flag_version\": 3, \"$feature_flag_id\": 2, \"$python_runtime\": \"CPython\", \"$python_version\": \"3.13.17\", \"$os\": \"Windows\", \"$os_version\": \"11\", \"$lib\": \"posthog-python\", \"$lib_version\": \"3.25.0\", \"$geoip_disable\": true}, \"timestamp\": \"2026-12-22T18:47:11.617640+00:00\", \"distinct_id\": \"user-1\", \"event\": \"$feature_flag_called\"}], \"historical_migration\": false, \"sentAt\": \"2026-12-22T18:47:12.066031+00:00\", \"api_key\": \"phc_fixture_project_token\"}"
+  },
+  "decoded_body": {
+    "batch": [
+      {
+        "properties": {
+          "$feature_flag": "beta",
+          "$feature_flag_response": "test",
+          "locally_evaluated": true,
+          "$feature/beta": "test",
+          "$python_runtime": "CPython",
+          "$python_version": "3.13.17",
+          "$os": "Windows",
+          "$os_version": "11",
+          "$lib": "posthog-python",
+          "$lib_version": "3.25.0",
+          "$geoip_disable": true
+        },
+        "timestamp": "2026-12-22T18:47:11.599659+00:00",
+        "distinct_id": "user-1",
+        "event": "$feature_flag_called"
+      },
+      {
+        "properties": {
+          "$feature_flag": "remote-only",
+          "$feature_flag_response": true,
+          "locally_evaluated": false,
+          "$feature/remote-only": true,
+          "$feature_flag_request_id": "0197c5a0-0000-7000-8000-00000000f1a6",
+          "$feature_flag_reason": "Matched condition set 1",
+          "$feature_flag_version": 3,
+          "$feature_flag_id": 2,
+          "$python_runtime": "CPython",
+          "$python_version": "3.13.17",
+          "$os": "Windows",
+          "$os_version": "11",
+          "$lib": "posthog-python",
+          "$lib_version": "3.25.0",
+          "$geoip_disable": true
+        },
+        "timestamp": "2026-12-22T18:47:11.617640+00:00",
+        "distinct_id": "user-1",
+        "event": "$feature_flag_called"
+      }
+    ],
+    "historical_migration": false,
+    "sentAt": "2026-12-22T18:47:12.066031+00:00",
+    "api_key": "phc_fixture_project_token"
+  },
+  "expected": {
+    "origin": "reference-executed",
+    "status": 200,
+    "headers": {
+      "content-type": "application/json",
+      "vary": "origin, access-control-request-method, access-control-request-headers",
+      "access-control-allow-credentials": "true"
+    },
+    "body": "{\"status\":\"Ok\"}"
+  },
+  "expected_events": [
+    {
+      "data_type": "AnalyticsMain",
+      "event": {
+        "data": {
+          "distinct_id": "user-1",
+          "event": "$feature_flag_called",
+          "properties": {
+            "$feature/beta": "test",
+            "$feature_flag": "beta",
+            "$feature_flag_response": "test",
+            "$geoip_disable": true,
+            "$lib": "posthog-python",
+            "$lib_version": "3.25.0",
+            "$os": "Windows",
+            "$os_version": "11",
+            "$python_runtime": "CPython",
+            "$python_version": "3.13.17",
+            "locally_evaluated": true
+          },
+          "timestamp": "2026-12-22T18:47:11.599659+00:00",
+          "uuid": null
+        },
+        "distinct_id": "user-1",
+        "event": "$feature_flag_called",
+        "ip": "127.0.0.1",
+        "now": "2026-12-22T18:47:12.066Z",
+        "timestamp": "2026-12-22T18:47:11.599659Z",
+        "token": "phc_fixture_project_token",
+        "uuid": "<uuidv7>"
+      }
+    },
+    {
+      "data_type": "AnalyticsMain",
+      "event": {
+        "data": {
+          "distinct_id": "user-1",
+          "event": "$feature_flag_called",
+          "properties": {
+            "$feature/remote-only": true,
+            "$feature_flag": "remote-only",
+            "$feature_flag_id": 2,
+            "$feature_flag_reason": "Matched condition set 1",
+            "$feature_flag_request_id": "0197c5a0-0000-7000-8000-00000000f1a6",
+            "$feature_flag_response": true,
+            "$feature_flag_version": 3,
+            "$geoip_disable": true,
+            "$lib": "posthog-python",
+            "$lib_version": "3.25.0",
+            "$os": "Windows",
+            "$os_version": "11",
+            "$python_runtime": "CPython",
+            "$python_version": "3.13.17",
+            "locally_evaluated": false
+          },
+          "timestamp": "2026-12-22T18:47:11.617640+00:00",
+          "uuid": null
+        },
+        "distinct_id": "user-1",
+        "event": "$feature_flag_called",
+        "ip": "127.0.0.1",
+        "now": "2026-12-22T18:47:12.066Z",
+        "timestamp": "2026-12-22T18:47:11.617640Z",
+        "token": "phc_fixture_project_token",
+        "uuid": "<uuidv7>"
+      }
+    }
+  ]
+}

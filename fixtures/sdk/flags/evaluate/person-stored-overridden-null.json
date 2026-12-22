@@ -1,0 +1,115 @@
+{
+  "schema_version": 1,
+  "kind": "flag_evaluation",
+  "name": "person-stored-overridden-null",
+  "description": "Also when it is null",
+  "input": {
+    "flags": [
+      {
+        "id": 1,
+        "team_id": 1,
+        "name": "beta",
+        "key": "beta",
+        "active": true,
+        "deleted": false,
+        "version": 1,
+        "ensure_experience_continuity": false,
+        "filters": {
+          "groups": [
+            {
+              "properties": [
+                {
+                  "key": "plan",
+                  "value": "pro",
+                  "operator": "exact",
+                  "type": "person"
+                }
+              ],
+              "rollout_percentage": 100
+            }
+          ]
+        }
+      }
+    ],
+    "request": {
+      "distinct_id": "user-1",
+      "person_properties": {
+        "plan": null
+      },
+      "groups": {},
+      "group_properties": {}
+    },
+    "timezone": "UTC",
+    "stored_person": {
+      "properties": {
+        "plan": "pro"
+      }
+    }
+  },
+  "origin": "derived",
+  "source": {
+    "repo": "PostHog/posthog",
+    "path": "rust/feature-flags/src/flags/flag_matching.rs",
+    "sha": "91bf421c3992a75773e7b2a5194978f76b57fa22"
+  },
+  "expected": {
+    "origin": "reference-executed",
+    "v2": {
+      "errorsWhileComputingFlags": false,
+      "evaluatedAt": 0,
+      "flags": {
+        "beta": {
+          "key": "beta",
+          "enabled": false,
+          "variant": null,
+          "reason": {
+            "code": "no_condition_match",
+            "condition_index": 0,
+            "description": "No matching condition set"
+          },
+          "metadata": {
+            "id": 1,
+            "version": 1,
+            "description": null,
+            "payload": null,
+            "has_experiment": false
+          }
+        }
+      },
+      "requestId": "00000000-0000-0000-0000-000000000000"
+    },
+    "v4": {
+      "errorsWhileComputingFlags": false,
+      "evaluatedAt": 0,
+      "flags": {
+        "beta": {
+          "key": "beta",
+          "value": false,
+          "reason": {
+            "code": "no_condition_match",
+            "condition_index": 0,
+            "description": "No matching condition set"
+          },
+          "metadata": {
+            "id": 1,
+            "version": 1,
+            "config_version": 1,
+            "description": null,
+            "payload": null,
+            "has_experiment": false
+          }
+        }
+      },
+      "requestId": "00000000-0000-0000-0000-000000000000"
+    },
+    "legacy": {
+      "errorsWhileComputingFlags": false,
+      "evaluatedAt": 0,
+      "featureFlagPayloads": {},
+      "featureFlags": {
+        "beta": false
+      },
+      "requestId": "00000000-0000-0000-0000-000000000000"
+    }
+  }
+}

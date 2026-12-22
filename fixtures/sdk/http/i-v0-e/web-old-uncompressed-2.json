@@ -1,0 +1,1077 @@
+{
+  "schema_version": 1,
+  "kind": "http",
+  "name": "web-old-uncompressed-2",
+  "description": "posthog-js 1.150.0, scenario web-old-uncompressed, request 2 of its kind",
+  "endpoint": "i-v0-e",
+  "origin": "captured",
+  "sdk": {
+    "name": "posthog-js",
+    "version": "1.150.0"
+  },
+  "source": {
+    "repo": "PostHog/posthog-js",
+    "path": "packages",
+    "sha": "ac91809bf8df93d12c64957025277a41c9a5e53a"
+  },
+  "server_time": "2026-12-22T18:48:25.126Z",
+  "request": {
+    "method": "POST",
+    "path": "/i/v0/e/",
+    "query": [
+      [
+        "ip",
+        "1"
+      ],
+      [
+        "_",
+        "1797965305125"
+      ],
+      [
+        "ver",
+        "1.150.0"
+      ]
+    ],
+    "headers": {
+      "sec-ch-ua-platform": "\"Windows\"",
+      "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36",
+      "sec-ch-ua": "\"Not)A;Brand\";v=\"99\", \"Chromium\";v=\"160\"",
+      "content-type": "application/json",
+      "sec-ch-ua-mobile": "?0",
+      "accept": "*/*",
+      "origin": "http://127.0.0.1:21012",
+      "sec-fetch-site": "same-site",
+      "sec-fetch-mode": "cors",
+      "sec-fetch-dest": "empty",
+      "referer": "http://127.0.0.1:21012/",
+      "accept-encoding": "gzip, deflate, br, zstd",
+      "accept-language": "en-US,en;q=0.9",
+      "cookie": "ph_phc_fixture_project_token_posthog=%7B%22distinct_id%22%3A%22user-1%22%2C%22%24sesid%22%3A%5B1797965304358%2C%2201a29f15-495d-7abd-9842-0e0d2aafbf1e%22%2C1797965302109%5D%2C%22%24epp%22%3Atrue%7D"
+    },
+    "body_encoding": "utf8",
+    "body": "[{\"uuid\":\"01a29f15-5223-7201-8e87-02e007aa57e5\",\"event\":\"custom event\",\"properties\":{\"$os\":\"Windows\",\"$os_version\":\"10\",\"$browser\":\"Chrome\",\"$device_type\":\"Desktop\",\"$current_url\":\"http://127.0.0.1:21012/web-old-uncompressed?utm_source=fixture&gclid=abc\",\"$host\":\"127.0.0.1:21012\",\"$pathname\":\"/web-old-uncompressed\",\"$raw_user_agent\":\"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36\",\"$browser_version\":160,\"$browser_language\":\"en-US\",\"$screen_height\":600,\"$screen_width\":800,\"$viewport_height\":429,\"$viewport_width\":764,\"$lib\":\"web\",\"$lib_version\":\"1.150.0\",\"$insert_id\":\"2s3c2gcqvbczqt01\",\"$time\":1797965304.355,\"distinct_id\":\"01a29f15-495d-7abd-9842-0e0f53b27225\",\"$device_id\":\"01a29f15-495d-7abd-9842-0e0f53b27225\",\"$initial_person_info\":{\"r\":\"$direct\",\"u\":\"http://127.0.0.1:21012/web-old-uncompressed?utm_source=fixture&gclid=abc\"},\"$active_feature_flags\":[\"beta\",\"remote-only\"],\"$feature/beta\":\"test\",\"$feature/remote-only\":true,\"$feature/off\":false,\"$feature_flag_payloads\":{\"beta\":\"{\\\"color\\\":\\\"blue\\\"}\"},\"$session_recording_network_payload_capture\":{\"capturePerformance\":false},\"$session_recording_canvas_recording\":{},\"$replay_sample_rate\":null,\"$replay_minimum_duration\":null,\"$autocapture_disabled_server_side\":false,\"$web_vitals_enabled_server_side\":false,\"$exception_capture_enabled_server_side\":false,\"$exception_capture_endpoint\":\"/e/\",\"utm_source\":\"fixture\",\"gclid\":\"abc\",\"$referrer\":\"$direct\",\"$referring_domain\":\"$direct\",\"plan\":\"pro\",\"nested\":{\"a\":[1,\"two\",null]},\"emoji\":\"🦔\",\"token\":\"phc_fixture_project_token\",\"$session_id\":\"01a29f15-495d-7abd-9842-0e0d2aafbf1e\",\"$window_id\":\"01a29f15-495d-7abd-9842-0e0ecfe15fac\",\"$lib_custom_api_host\":\"http://127.0.0.1:21001/~web-old-uncompressed\",\"$is_identified\":false,\"$process_person_profile\":true,\"$lib_rate_limit_remaining_tokens\":99},\"$set_once\":{\"$initial_referrer\":\"$direct\",\"$initial_referring_domain\":\"$direct\",\"$initial_current_url\":\"http://127.0.0.1:21012/web-old-uncompressed?utm_source=fixture&gclid=abc\",\"$initial_host\":\"127.0.0.1:21012\",\"$initial_pathname\":\"/web-old-uncompressed\",\"$initial_utm_source\":\"fixture\",\"$initial_gclid\":\"abc\"},\"offset\":770},{\"uuid\":\"01a29f15-5225-71a6-9642-a7b92a881431\",\"event\":\"$autocapture\",\"properties\":{\"$os\":\"Windows\",\"$os_version\":\"10\",\"$browser\":\"Chrome\",\"$device_type\":\"Desktop\",\"$current_url\":\"http://127.0.0.1:21012/web-old-uncompressed?utm_source=fixture&gclid=abc\",\"$host\":\"127.0.0.1:21012\",\"$pathname\":\"/web-old-uncompressed\",\"$raw_user_agent\":\"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36\",\"$browser_version\":160,\"$browser_language\":\"en-US\",\"$screen_height\":600,\"$screen_width\":800,\"$viewport_height\":429,\"$viewport_width\":764,\"$lib\":\"web\",\"$lib_version\":\"1.150.0\",\"$insert_id\":\"91spnno9msg2ufs1\",\"$time\":1797965304.357,\"distinct_id\":\"01a29f15-495d-7abd-9842-0e0f53b27225\",\"$device_id\":\"01a29f15-495d-7abd-9842-0e0f53b27225\",\"$initial_person_info\":{\"r\":\"$direct\",\"u\":\"http://127.0.0.1:21012/web-old-uncompressed?utm_source=fixture&gclid=abc\"},\"$active_feature_flags\":[\"beta\",\"remote-only\"],\"$feature/beta\":\"test\",\"$feature/remote-only\":true,\"$feature/off\":false,\"$feature_flag_payloads\":{\"beta\":\"{\\\"color\\\":\\\"blue\\\"}\"},\"$session_recording_network_payload_capture\":{\"capturePerformance\":false},\"$session_recording_canvas_recording\":{},\"$replay_sample_rate\":null,\"$replay_minimum_duration\":null,\"$autocapture_disabled_server_side\":false,\"$web_vitals_enabled_server_side\":false,\"$exception_capture_enabled_server_side\":false,\"$exception_capture_endpoint\":\"/e/\",\"utm_source\":\"fixture\",\"gclid\":\"abc\",\"$referrer\":\"$direct\",\"$referring_domain\":\"$direct\",\"$event_type\":\"click\",\"$ce_version\":1,\"$elements_chain\":\"button.big.cta:text=\\\"Buy now\\\"nth-child=\\\"2\\\"nth-of-type=\\\"1\\\"attr_id=\\\"buy\\\"attr__id=\\\"buy\\\"attr__class=\\\"cta big\\\";body:nth-child=\\\"2\\\"nth-of-type=\\\"1\\\"\",\"$el_text\":\"Buy now\",\"token\":\"phc_fixture_project_token\",\"$session_id\":\"01a29f15-495d-7abd-9842-0e0d2aafbf1e\",\"$window_id\":\"01a29f15-495d-7abd-9842-0e0ecfe15fac\",\"$lib_custom_api_host\":\"http://127.0.0.1:21001/~web-old-uncompressed\",\"$is_identified\":false,\"$process_person_profile\":true,\"$lib_rate_limit_remaining_tokens\":98.02},\"$set_once\":{\"$initial_referrer\":\"$direct\",\"$initial_referring_domain\":\"$direct\",\"$initial_current_url\":\"http://127.0.0.1:21012/web-old-uncompressed?utm_source=fixture&gclid=abc\",\"$initial_host\":\"127.0.0.1:21012\",\"$initial_pathname\":\"/web-old-uncompressed\",\"$initial_utm_source\":\"fixture\",\"$initial_gclid\":\"abc\"},\"offset\":768},{\"uuid\":\"01a29f15-5226-7566-abf1-8a6243125ebf\",\"event\":\"$create_alias\",\"properties\":{\"$os\":\"Windows\",\"$os_version\":\"10\",\"$browser\":\"Chrome\",\"$device_type\":\"Desktop\",\"$current_url\":\"http://127.0.0.1:21012/web-old-uncompressed?utm_source=fixture&gclid=abc\",\"$host\":\"127.0.0.1:21012\",\"$pathname\":\"/web-old-uncompressed\",\"$raw_user_agent\":\"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36\",\"$browser_version\":160,\"$browser_language\":\"en-US\",\"$screen_height\":600,\"$screen_width\":800,\"$viewport_height\":429,\"$viewport_width\":764,\"$lib\":\"web\",\"$lib_version\":\"1.150.0\",\"$insert_id\":\"rri2zoiuuqw0btzt\",\"$time\":1797965304.358,\"distinct_id\":\"user-1\",\"$device_id\":\"01a29f15-495d-7abd-9842-0e0f53b27225\",\"$initial_person_info\":{\"r\":\"$direct\",\"u\":\"http://127.0.0.1:21012/web-old-uncompressed?utm_source=fixture&gclid=abc\"},\"$active_feature_flags\":[\"beta\",\"remote-only\"],\"$feature/beta\":\"test\",\"$feature/remote-only\":true,\"$feature/off\":false,\"$feature_flag_payloads\":{\"beta\":\"{\\\"color\\\":\\\"blue\\\"}\"},\"$session_recording_network_payload_capture\":{\"capturePerformance\":false},\"$session_recording_canvas_recording\":{},\"$replay_sample_rate\":null,\"$replay_minimum_duration\":null,\"$autocapture_disabled_server_side\":false,\"$web_vitals_enabled_server_side\":false,\"$exception_capture_enabled_server_side\":false,\"$exception_capture_endpoint\":\"/e/\",\"$user_id\":\"user-1\",\"utm_source\":\"fixture\",\"gclid\":\"abc\",\"$referrer\":\"$direct\",\"$referring_domain\":\"$direct\",\"alias\":\"alias-1\",\"token\":\"phc_fixture_project_token\",\"$session_id\":\"01a29f15-495d-7abd-9842-0e0d2aafbf1e\",\"$window_id\":\"01a29f15-495d-7abd-9842-0e0ecfe15fac\",\"$lib_custom_api_host\":\"http://127.0.0.1:21001/~web-old-uncompressed\",\"$is_identified\":true,\"$process_person_profile\":true,\"$lib_rate_limit_remaining_tokens\":96.02},\"$set_once\":{\"$initial_referrer\":\"$direct\",\"$initial_referring_domain\":\"$direct\",\"$initial_current_url\":\"http://127.0.0.1:21012/web-old-uncompressed?utm_source=fixture&gclid=abc\",\"$initial_host\":\"127.0.0.1:21012\",\"$initial_pathname\":\"/web-old-uncompressed\",\"$initial_utm_source\":\"fixture\",\"$initial_gclid\":\"abc\"},\"offset\":767},{\"uuid\":\"01a29f15-5226-7566-abf1-8a630f4cbd18\",\"event\":\"$groupidentify\",\"properties\":{\"$os\":\"Windows\",\"$os_version\":\"10\",\"$browser\":\"Chrome\",\"$device_type\":\"Desktop\",\"$current_url\":\"http://127.0.0.1:21012/web-old-uncompressed?utm_source=fixture&gclid=abc\",\"$host\":\"127.0.0.1:21012\",\"$pathname\":\"/web-old-uncompressed\",\"$raw_user_agent\":\"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36\",\"$browser_version\":160,\"$browser_language\":\"en-US\",\"$screen_height\":600,\"$screen_width\":800,\"$viewport_height\":429,\"$viewport_width\":764,\"$lib\":\"web\",\"$lib_version\":\"1.150.0\",\"$insert_id\":\"vgkvq69kqdo9z0x4\",\"$time\":1797965304.358,\"distinct_id\":\"user-1\",\"$device_id\":\"01a29f15-495d-7abd-9842-0e0f53b27225\",\"$initial_person_info\":{\"r\":\"$direct\",\"u\":\"http://127.0.0.1:21012/web-old-uncompressed?utm_source=fixture&gclid=abc\"},\"$active_feature_flags\":[\"beta\",\"remote-only\"],\"$feature/beta\":\"test\",\"$feature/remote-only\":true,\"$feature/off\":false,\"$feature_flag_payloads\":{\"beta\":\"{\\\"color\\\":\\\"blue\\\"}\"},\"$session_recording_network_payload_capture\":{\"capturePerformance\":false},\"$session_recording_canvas_recording\":{},\"$replay_sample_rate\":null,\"$replay_minimum_duration\":null,\"$autocapture_disabled_server_side\":false,\"$web_vitals_enabled_server_side\":false,\"$exception_capture_enabled_server_side\":false,\"$exception_capture_endpoint\":\"/e/\",\"$user_id\":\"user-1\",\"$groups\":{\"organization\":\"acme\"},\"utm_source\":\"fixture\",\"gclid\":\"abc\",\"$referrer\":\"$direct\",\"$referring_domain\":\"$direct\",\"$group_type\":\"organization\",\"$group_key\":\"acme\",\"$group_set\":{\"name\":\"Acme\"},\"token\":\"phc_fixture_project_token\",\"$session_id\":\"01a29f15-495d-7abd-9842-0e0d2aafbf1e\",\"$window_id\":\"01a29f15-495d-7abd-9842-0e0ecfe15fac\",\"$lib_custom_api_host\":\"http://127.0.0.1:21001/~web-old-uncompressed\",\"$is_identified\":true,\"$process_person_profile\":true,\"$lib_rate_limit_remaining_tokens\":95.03},\"$set_once\":{\"$initial_referrer\":\"$direct\",\"$initial_referring_domain\":\"$direct\",\"$initial_current_url\":\"http://127.0.0.1:21012/web-old-uncompressed?utm_source=fixture&gclid=abc\",\"$initial_host\":\"127.0.0.1:21012\",\"$initial_pathname\":\"/web-old-uncompressed\",\"$initial_utm_source\":\"fixture\",\"$initial_gclid\":\"abc\"},\"offset\":767},{\"uuid\":\"01a29f15-5226-7566-abf1-8a64ded7f4d7\",\"event\":\"$set\",\"properties\":{\"$os\":\"Windows\",\"$os_version\":\"10\",\"$browser\":\"Chrome\",\"$device_type\":\"Desktop\",\"$current_url\":\"http://127.0.0.1:21012/web-old-uncompressed?utm_source=fixture&gclid=abc\",\"$host\":\"127.0.0.1:21012\",\"$pathname\":\"/web-old-uncompressed\",\"$raw_user_agent\":\"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36\",\"$browser_version\":160,\"$browser_language\":\"en-US\",\"$screen_height\":600,\"$screen_width\":800,\"$viewport_height\":429,\"$viewport_width\":764,\"$lib\":\"web\",\"$lib_version\":\"1.150.0\",\"$insert_id\":\"vp2fu4ub3r14npw3\",\"$time\":1797965304.358,\"distinct_id\":\"user-1\",\"$device_id\":\"01a29f15-495d-7abd-9842-0e0f53b27225\",\"$initial_person_info\":{\"r\":\"$direct\",\"u\":\"http://127.0.0.1:21012/web-old-uncompressed?utm_source=fixture&gclid=abc\"},\"$active_feature_flags\":[\"beta\",\"remote-only\"],\"$feature/beta\":\"test\",\"$feature/remote-only\":true,\"$feature/off\":false,\"$feature_flag_payloads\":{\"beta\":\"{\\\"color\\\":\\\"blue\\\"}\"},\"$session_recording_network_payload_capture\":{\"capturePerformance\":false},\"$session_recording_canvas_recording\":{},\"$replay_sample_rate\":null,\"$replay_minimum_duration\":null,\"$autocapture_disabled_server_side\":false,\"$web_vitals_enabled_server_side\":false,\"$exception_capture_enabled_server_side\":false,\"$exception_capture_endpoint\":\"/e/\",\"$user_id\":\"user-1\",\"$groups\":{\"organization\":\"acme\"},\"utm_source\":\"fixture\",\"gclid\":\"abc\",\"$referrer\":\"$direct\",\"$referring_domain\":\"$direct\",\"$set\":{\"plan\":\"pro\"},\"$set_once\":{},\"token\":\"phc_fixture_project_token\",\"$session_id\":\"01a29f15-495d-7abd-9842-0e0d2aafbf1e\",\"$window_id\":\"01a29f15-495d-7abd-9842-0e0ecfe15fac\",\"$lib_custom_api_host\":\"http://127.0.0.1:21001/~web-old-uncompressed\",\"$is_identified\":true,\"$process_person_profile\":true,\"$lib_rate_limit_remaining_tokens\":94.03},\"$set_once\":{\"$initial_referrer\":\"$direct\",\"$initial_referring_domain\":\"$direct\",\"$initial_current_url\":\"http://127.0.0.1:21012/web-old-uncompressed?utm_source=fixture&gclid=abc\",\"$initial_host\":\"127.0.0.1:21012\",\"$initial_pathname\":\"/web-old-uncompressed\",\"$initial_utm_source\":\"fixture\",\"$initial_gclid\":\"abc\"},\"offset\":767},{\"uuid\":\"01a29f15-5226-7566-abf1-8a655d2b0420\",\"event\":\"after identify\",\"properties\":{\"$os\":\"Windows\",\"$os_version\":\"10\",\"$browser\":\"Chrome\",\"$device_type\":\"Desktop\",\"$current_url\":\"http://127.0.0.1:21012/web-old-uncompressed?utm_source=fixture&gclid=abc\",\"$host\":\"127.0.0.1:21012\",\"$pathname\":\"/web-old-uncompressed\",\"$raw_user_agent\":\"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36\",\"$browser_version\":160,\"$browser_language\":\"en-US\",\"$screen_height\":600,\"$screen_width\":800,\"$viewport_height\":429,\"$viewport_width\":764,\"$lib\":\"web\",\"$lib_version\":\"1.150.0\",\"$insert_id\":\"r3ue11f3qg9d6wae\",\"$time\":1797965304.358,\"distinct_id\":\"user-1\",\"$device_id\":\"01a29f15-495d-7abd-9842-0e0f53b27225\",\"$initial_person_info\":{\"r\":\"$direct\",\"u\":\"http://127.0.0.1:21012/web-old-uncompressed?utm_source=fixture&gclid=abc\"},\"$active_feature_flags\":[\"beta\",\"remote-only\"],\"$feature/beta\":\"test\",\"$feature/remote-only\":true,\"$feature/off\":false,\"$feature_flag_payloads\":{\"beta\":\"{\\\"color\\\":\\\"blue\\\"}\"},\"$session_recording_network_payload_capture\":{\"capturePerformance\":false},\"$session_recording_canvas_recording\":{},\"$replay_sample_rate\":null,\"$replay_minimum_duration\":null,\"$autocapture_disabled_server_side\":false,\"$web_vitals_enabled_server_side\":false,\"$exception_capture_enabled_server_side\":false,\"$exception_capture_endpoint\":\"/e/\",\"$user_id\":\"user-1\",\"$groups\":{\"organization\":\"acme\"},\"utm_source\":\"fixture\",\"gclid\":\"abc\",\"$referrer\":\"$direct\",\"$referring_domain\":\"$direct\",\"$set\":{\"a\":1},\"token\":\"phc_fixture_project_token\",\"$session_id\":\"01a29f15-495d-7abd-9842-0e0d2aafbf1e\",\"$window_id\":\"01a29f15-495d-7abd-9842-0e0ecfe15fac\",\"$lib_custom_api_host\":\"http://127.0.0.1:21001/~web-old-uncompressed\",\"$is_identified\":true,\"$process_person_profile\":true,\"$lib_rate_limit_remaining_tokens\":93.03},\"$set_once\":{\"$initial_referrer\":\"$direct\",\"$initial_referring_domain\":\"$direct\",\"$initial_current_url\":\"http://127.0.0.1:21012/web-old-uncompressed?utm_source=fixture&gclid=abc\",\"$initial_host\":\"127.0.0.1:21012\",\"$initial_pathname\":\"/web-old-uncompressed\",\"$initial_utm_source\":\"fixture\",\"$initial_gclid\":\"abc\"},\"offset\":767}]"
+  },
+  "decoded_body": [
+    {
+      "uuid": "01a29f15-5223-7201-8e87-02e007aa57e5",
+      "event": "custom event",
+      "properties": {
+        "$os": "Windows",
+        "$os_version": "10",
+        "$browser": "Chrome",
+        "$device_type": "Desktop",
+        "$current_url": "http://127.0.0.1:21012/web-old-uncompressed?utm_source=fixture&gclid=abc",
+        "$host": "127.0.0.1:21012",
+        "$pathname": "/web-old-uncompressed",
+        "$raw_user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36",
+        "$browser_version": 160,
+        "$browser_language": "en-US",
+        "$screen_height": 600,
+        "$screen_width": 800,
+        "$viewport_height": 429,
+        "$viewport_width": 764,
+        "$lib": "web",
+        "$lib_version": "1.150.0",
+        "$insert_id": "2s3c2gcqvbczqt01",
+        "$time": 1797965304.355,
+        "distinct_id": "01a29f15-495d-7abd-9842-0e0f53b27225",
+        "$device_id": "01a29f15-495d-7abd-9842-0e0f53b27225",
+        "$initial_person_info": {
+          "r": "$direct",
+          "u": "http://127.0.0.1:21012/web-old-uncompressed?utm_source=fixture&gclid=abc"
+        },
+        "$active_feature_flags": [
+          "beta",
+          "remote-only"
+        ],
+        "$feature/beta": "test",
+        "$feature/remote-only": true,
+        "$feature/off": false,
+        "$feature_flag_payloads": {
+          "beta": "{\"color\":\"blue\"}"
+        },
+        "$session_recording_network_payload_capture": {
+          "capturePerformance": false
+        },
+        "$session_recording_canvas_recording": {},
+        "$replay_sample_rate": null,
+        "$replay_minimum_duration": null,
+        "$autocapture_disabled_server_side": false,
+        "$web_vitals_enabled_server_side": false,
+        "$exception_capture_enabled_server_side": false,
+        "$exception_capture_endpoint": "/e/",
+        "utm_source": "fixture",
+        "gclid": "abc",
+        "$referrer": "$direct",
+        "$referring_domain": "$direct",
+        "plan": "pro",
+        "nested": {
+          "a": [
+            1,
+            "two",
+            null
+          ]
+        },
+        "emoji": "🦔",
+        "token": "phc_fixture_project_token",
+        "$session_id": "01a29f15-495d-7abd-9842-0e0d2aafbf1e",
+        "$window_id": "01a29f15-495d-7abd-9842-0e0ecfe15fac",
+        "$lib_custom_api_host": "http://127.0.0.1:21001/~web-old-uncompressed",
+        "$is_identified": false,
+        "$process_person_profile": true,
+        "$lib_rate_limit_remaining_tokens": 99
+      },
+      "$set_once": {
+        "$initial_referrer": "$direct",
+        "$initial_referring_domain": "$direct",
+        "$initial_current_url": "http://127.0.0.1:21012/web-old-uncompressed?utm_source=fixture&gclid=abc",
+        "$initial_host": "127.0.0.1:21012",
+        "$initial_pathname": "/web-old-uncompressed",
+        "$initial_utm_source": "fixture",
+        "$initial_gclid": "abc"
+      },
+      "offset": 770
+    },
+    {
+      "uuid": "01a29f15-5225-71a6-9642-a7b92a881431",
+      "event": "$autocapture",
+      "properties": {
+        "$os": "Windows",
+        "$os_version": "10",
+        "$browser": "Chrome",
+        "$device_type": "Desktop",
+        "$current_url": "http://127.0.0.1:21012/web-old-uncompressed?utm_source=fixture&gclid=abc",
+        "$host": "127.0.0.1:21012",
+        "$pathname": "/web-old-uncompressed",
+        "$raw_user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36",
+        "$browser_version": 160,
+        "$browser_language": "en-US",
+        "$screen_height": 600,
+        "$screen_width": 800,
+        "$viewport_height": 429,
+        "$viewport_width": 764,
+        "$lib": "web",
+        "$lib_version": "1.150.0",
+        "$insert_id": "91spnno9msg2ufs1",
+        "$time": 1797965304.357,
+        "distinct_id": "01a29f15-495d-7abd-9842-0e0f53b27225",
+        "$device_id": "01a29f15-495d-7abd-9842-0e0f53b27225",
+        "$initial_person_info": {
+          "r": "$direct",
+          "u": "http://127.0.0.1:21012/web-old-uncompressed?utm_source=fixture&gclid=abc"
+        },
+        "$active_feature_flags": [
+          "beta",
+          "remote-only"
+        ],
+        "$feature/beta": "test",
+        "$feature/remote-only": true,
+        "$feature/off": false,
+        "$feature_flag_payloads": {
+          "beta": "{\"color\":\"blue\"}"
+        },
+        "$session_recording_network_payload_capture": {
+          "capturePerformance": false
+        },
+        "$session_recording_canvas_recording": {},
+        "$replay_sample_rate": null,
+        "$replay_minimum_duration": null,
+        "$autocapture_disabled_server_side": false,
+        "$web_vitals_enabled_server_side": false,
+        "$exception_capture_enabled_server_side": false,
+        "$exception_capture_endpoint": "/e/",
+        "utm_source": "fixture",
+        "gclid": "abc",
+        "$referrer": "$direct",
+        "$referring_domain": "$direct",
+        "$event_type": "click",
+        "$ce_version": 1,
+        "$elements_chain": "button.big.cta:text=\"Buy now\"nth-child=\"2\"nth-of-type=\"1\"attr_id=\"buy\"attr__id=\"buy\"attr__class=\"cta big\";body:nth-child=\"2\"nth-of-type=\"1\"",
+        "$el_text": "Buy now",
+        "token": "phc_fixture_project_token",
+        "$session_id": "01a29f15-495d-7abd-9842-0e0d2aafbf1e",
+        "$window_id": "01a29f15-495d-7abd-9842-0e0ecfe15fac",
+        "$lib_custom_api_host": "http://127.0.0.1:21001/~web-old-uncompressed",
+        "$is_identified": false,
+        "$process_person_profile": true,
+        "$lib_rate_limit_remaining_tokens": 98.02
+      },
+      "$set_once": {
+        "$initial_referrer": "$direct",
+        "$initial_referring_domain": "$direct",
+        "$initial_current_url": "http://127.0.0.1:21012/web-old-uncompressed?utm_source=fixture&gclid=abc",
+        "$initial_host": "127.0.0.1:21012",
+        "$initial_pathname": "/web-old-uncompressed",
+        "$initial_utm_source": "fixture",
+        "$initial_gclid": "abc"
+      },
+      "offset": 768
+    },
+    {
+      "uuid": "01a29f15-5226-7566-abf1-8a6243125ebf",
+      "event": "$create_alias",
+      "properties": {
+        "$os": "Windows",
+        "$os_version": "10",
+        "$browser": "Chrome",
+        "$device_type": "Desktop",
+        "$current_url": "http://127.0.0.1:21012/web-old-uncompressed?utm_source=fixture&gclid=abc",
+        "$host": "127.0.0.1:21012",
+        "$pathname": "/web-old-uncompressed",
+        "$raw_user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36",
+        "$browser_version": 160,
+        "$browser_language": "en-US",
+        "$screen_height": 600,
+        "$screen_width": 800,
+        "$viewport_height": 429,
+        "$viewport_width": 764,
+        "$lib": "web",
+        "$lib_version": "1.150.0",
+        "$insert_id": "rri2zoiuuqw0btzt",
+        "$time": 1797965304.358,
+        "distinct_id": "user-1",
+        "$device_id": "01a29f15-495d-7abd-9842-0e0f53b27225",
+        "$initial_person_info": {
+          "r": "$direct",
+          "u": "http://127.0.0.1:21012/web-old-uncompressed?utm_source=fixture&gclid=abc"
+        },
+        "$active_feature_flags": [
+          "beta",
+          "remote-only"
+        ],
+        "$feature/beta": "test",
+        "$feature/remote-only": true,
+        "$feature/off": false,
+        "$feature_flag_payloads": {
+          "beta": "{\"color\":\"blue\"}"
+        },
+        "$session_recording_network_payload_capture": {
+          "capturePerformance": false
+        },
+        "$session_recording_canvas_recording": {},
+        "$replay_sample_rate": null,
+        "$replay_minimum_duration": null,
+        "$autocapture_disabled_server_side": false,
+        "$web_vitals_enabled_server_side": false,
+        "$exception_capture_enabled_server_side": false,
+        "$exception_capture_endpoint": "/e/",
+        "$user_id": "user-1",
+        "utm_source": "fixture",
+        "gclid": "abc",
+        "$referrer": "$direct",
+        "$referring_domain": "$direct",
+        "alias": "alias-1",
+        "token": "phc_fixture_project_token",
+        "$session_id": "01a29f15-495d-7abd-9842-0e0d2aafbf1e",
+        "$window_id": "01a29f15-495d-7abd-9842-0e0ecfe15fac",
+        "$lib_custom_api_host": "http://127.0.0.1:21001/~web-old-uncompressed",
+        "$is_identified": true,
+        "$process_person_profile": true,
+        "$lib_rate_limit_remaining_tokens": 96.02
+      },
+      "$set_once": {
+        "$initial_referrer": "$direct",
+        "$initial_referring_domain": "$direct",
+        "$initial_current_url": "http://127.0.0.1:21012/web-old-uncompressed?utm_source=fixture&gclid=abc",
+        "$initial_host": "127.0.0.1:21012",
+        "$initial_pathname": "/web-old-uncompressed",
+        "$initial_utm_source": "fixture",
+        "$initial_gclid": "abc"
+      },
+      "offset": 767
+    },
+    {
+      "uuid": "01a29f15-5226-7566-abf1-8a630f4cbd18",
+      "event": "$groupidentify",
+      "properties": {
+        "$os": "Windows",
+        "$os_version": "10",
+        "$browser": "Chrome",
+        "$device_type": "Desktop",
+        "$current_url": "http://127.0.0.1:21012/web-old-uncompressed?utm_source=fixture&gclid=abc",
+        "$host": "127.0.0.1:21012",
+        "$pathname": "/web-old-uncompressed",
+        "$raw_user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36",
+        "$browser_version": 160,
+        "$browser_language": "en-US",
+        "$screen_height": 600,
+        "$screen_width": 800,
+        "$viewport_height": 429,
+        "$viewport_width": 764,
+        "$lib": "web",
+        "$lib_version": "1.150.0",
+        "$insert_id": "vgkvq69kqdo9z0x4",
+        "$time": 1797965304.358,
+        "distinct_id": "user-1",
+        "$device_id": "01a29f15-495d-7abd-9842-0e0f53b27225",
+        "$initial_person_info": {
+          "r": "$direct",
+          "u": "http://127.0.0.1:21012/web-old-uncompressed?utm_source=fixture&gclid=abc"
+        },
+        "$active_feature_flags": [
+          "beta",
+          "remote-only"
+        ],
+        "$feature/beta": "test",
+        "$feature/remote-only": true,
+        "$feature/off": false,
+        "$feature_flag_payloads": {
+          "beta": "{\"color\":\"blue\"}"
+        },
+        "$session_recording_network_payload_capture": {
+          "capturePerformance": false
+        },
+        "$session_recording_canvas_recording": {},
+        "$replay_sample_rate": null,
+        "$replay_minimum_duration": null,
+        "$autocapture_disabled_server_side": false,
+        "$web_vitals_enabled_server_side": false,
+        "$exception_capture_enabled_server_side": false,
+        "$exception_capture_endpoint": "/e/",
+        "$user_id": "user-1",
+        "$groups": {
+          "organization": "acme"
+        },
+        "utm_source": "fixture",
+        "gclid": "abc",
+        "$referrer": "$direct",
+        "$referring_domain": "$direct",
+        "$group_type": "organization",
+        "$group_key": "acme",
+        "$group_set": {
+          "name": "Acme"
+        },
+        "token": "phc_fixture_project_token",
+        "$session_id": "01a29f15-495d-7abd-9842-0e0d2aafbf1e",
+        "$window_id": "01a29f15-495d-7abd-9842-0e0ecfe15fac",
+        "$lib_custom_api_host": "http://127.0.0.1:21001/~web-old-uncompressed",
+        "$is_identified": true,
+        "$process_person_profile": true,
+        "$lib_rate_limit_remaining_tokens": 95.03
+      },
+      "$set_once": {
+        "$initial_referrer": "$direct",
+        "$initial_referring_domain": "$direct",
+        "$initial_current_url": "http://127.0.0.1:21012/web-old-uncompressed?utm_source=fixture&gclid=abc",
+        "$initial_host": "127.0.0.1:21012",
+        "$initial_pathname": "/web-old-uncompressed",
+        "$initial_utm_source": "fixture",
+        "$initial_gclid": "abc"
+      },
+      "offset": 767
+    },
+    {
+      "uuid": "01a29f15-5226-7566-abf1-8a64ded7f4d7",
+      "event": "$set",
+      "properties": {
+        "$os": "Windows",
+        "$os_version": "10",
+        "$browser": "Chrome",
+        "$device_type": "Desktop",
+        "$current_url": "http://127.0.0.1:21012/web-old-uncompressed?utm_source=fixture&gclid=abc",
+        "$host": "127.0.0.1:21012",
+        "$pathname": "/web-old-uncompressed",
+        "$raw_user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36",
+        "$browser_version": 160,
+        "$browser_language": "en-US",
+        "$screen_height": 600,
+        "$screen_width": 800,
+        "$viewport_height": 429,
+        "$viewport_width": 764,
+        "$lib": "web",
+        "$lib_version": "1.150.0",
+        "$insert_id": "vp2fu4ub3r14npw3",
+        "$time": 1797965304.358,
+        "distinct_id": "user-1",
+        "$device_id": "01a29f15-495d-7abd-9842-0e0f53b27225",
+        "$initial_person_info": {
+          "r": "$direct",
+          "u": "http://127.0.0.1:21012/web-old-uncompressed?utm_source=fixture&gclid=abc"
+        },
+        "$active_feature_flags": [
+          "beta",
+          "remote-only"
+        ],
+        "$feature/beta": "test",
+        "$feature/remote-only": true,
+        "$feature/off": false,
+        "$feature_flag_payloads": {
+          "beta": "{\"color\":\"blue\"}"
+        },
+        "$session_recording_network_payload_capture": {
+          "capturePerformance": false
+        },
+        "$session_recording_canvas_recording": {},
+        "$replay_sample_rate": null,
+        "$replay_minimum_duration": null,
+        "$autocapture_disabled_server_side": false,
+        "$web_vitals_enabled_server_side": false,
+        "$exception_capture_enabled_server_side": false,
+        "$exception_capture_endpoint": "/e/",
+        "$user_id": "user-1",
+        "$groups": {
+          "organization": "acme"
+        },
+        "utm_source": "fixture",
+        "gclid": "abc",
+        "$referrer": "$direct",
+        "$referring_domain": "$direct",
+        "$set": {
+          "plan": "pro"
+        },
+        "$set_once": {},
+        "token": "phc_fixture_project_token",
+        "$session_id": "01a29f15-495d-7abd-9842-0e0d2aafbf1e",
+        "$window_id": "01a29f15-495d-7abd-9842-0e0ecfe15fac",
+        "$lib_custom_api_host": "http://127.0.0.1:21001/~web-old-uncompressed",
+        "$is_identified": true,
+        "$process_person_profile": true,
+        "$lib_rate_limit_remaining_tokens": 94.03
+      },
+      "$set_once": {
+        "$initial_referrer": "$direct",
+        "$initial_referring_domain": "$direct",
+        "$initial_current_url": "http://127.0.0.1:21012/web-old-uncompressed?utm_source=fixture&gclid=abc",
+        "$initial_host": "127.0.0.1:21012",
+        "$initial_pathname": "/web-old-uncompressed",
+        "$initial_utm_source": "fixture",
+        "$initial_gclid": "abc"
+      },
+      "offset": 767
+    },
+    {
+      "uuid": "01a29f15-5226-7566-abf1-8a655d2b0420",
+      "event": "after identify",
+      "properties": {
+        "$os": "Windows",
+        "$os_version": "10",
+        "$browser": "Chrome",
+        "$device_type": "Desktop",
+        "$current_url": "http://127.0.0.1:21012/web-old-uncompressed?utm_source=fixture&gclid=abc",
+        "$host": "127.0.0.1:21012",
+        "$pathname": "/web-old-uncompressed",
+        "$raw_user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36",
+        "$browser_version": 160,
+        "$browser_language": "en-US",
+        "$screen_height": 600,
+        "$screen_width": 800,
+        "$viewport_height": 429,
+        "$viewport_width": 764,
+        "$lib": "web",
+        "$lib_version": "1.150.0",
+        "$insert_id": "r3ue11f3qg9d6wae",
+        "$time": 1797965304.358,
+        "distinct_id": "user-1",
+        "$device_id": "01a29f15-495d-7abd-9842-0e0f53b27225",
+        "$initial_person_info": {
+          "r": "$direct",
+          "u": "http://127.0.0.1:21012/web-old-uncompressed?utm_source=fixture&gclid=abc"
+        },
+        "$active_feature_flags": [
+          "beta",
+          "remote-only"
+        ],
+        "$feature/beta": "test",
+        "$feature/remote-only": true,
+        "$feature/off": false,
+        "$feature_flag_payloads": {
+          "beta": "{\"color\":\"blue\"}"
+        },
+        "$session_recording_network_payload_capture": {
+          "capturePerformance": false
+        },
+        "$session_recording_canvas_recording": {},
+        "$replay_sample_rate": null,
+        "$replay_minimum_duration": null,
+        "$autocapture_disabled_server_side": false,
+        "$web_vitals_enabled_server_side": false,
+        "$exception_capture_enabled_server_side": false,
+        "$exception_capture_endpoint": "/e/",
+        "$user_id": "user-1",
+        "$groups": {
+          "organization": "acme"
+        },
+        "utm_source": "fixture",
+        "gclid": "abc",
+        "$referrer": "$direct",
+        "$referring_domain": "$direct",
+        "$set": {
+          "a": 1
+        },
+        "token": "phc_fixture_project_token",
+        "$session_id": "01a29f15-495d-7abd-9842-0e0d2aafbf1e",
+        "$window_id": "01a29f15-495d-7abd-9842-0e0ecfe15fac",
+        "$lib_custom_api_host": "http://127.0.0.1:21001/~web-old-uncompressed",
+        "$is_identified": true,
+        "$process_person_profile": true,
+        "$lib_rate_limit_remaining_tokens": 93.03
+      },
+      "$set_once": {
+        "$initial_referrer": "$direct",
+        "$initial_referring_domain": "$direct",
+        "$initial_current_url": "http://127.0.0.1:21012/web-old-uncompressed?utm_source=fixture&gclid=abc",
+        "$initial_host": "127.0.0.1:21012",
+        "$initial_pathname": "/web-old-uncompressed",
+        "$initial_utm_source": "fixture",
+        "$initial_gclid": "abc"
+      },
+      "offset": 767
+    }
+  ],
+  "expected": {
+    "origin": "reference-executed",
+    "status": 200,
+    "headers": {
+      "content-type": "application/json",
+      "vary": "origin, access-control-request-method, access-control-request-headers",
+      "access-control-allow-origin": "http://127.0.0.1:21012",
+      "access-control-allow-credentials": "true"
+    },
+    "body": "{\"status\":\"Ok\"}"
+  },
+  "expected_events": [
+    {
+      "data_type": "AnalyticsMain",
+      "event": {
+        "data": {
+          "$set_once": {
+            "$initial_current_url": "http://127.0.0.1:21012/web-old-uncompressed?utm_source=fixture&gclid=abc",
+            "$initial_gclid": "abc",
+            "$initial_host": "127.0.0.1:21012",
+            "$initial_pathname": "/web-old-uncompressed",
+            "$initial_referrer": "$direct",
+            "$initial_referring_domain": "$direct",
+            "$initial_utm_source": "fixture"
+          },
+          "event": "custom event",
+          "offset": 770,
+          "properties": {
+            "$active_feature_flags": [
+              "beta",
+              "remote-only"
+            ],
+            "$autocapture_disabled_server_side": false,
+            "$browser": "Chrome",
+            "$browser_language": "en-US",
+            "$browser_version": 160,
+            "$current_url": "http://127.0.0.1:21012/web-old-uncompressed?utm_source=fixture&gclid=abc",
+            "$device_id": "01a29f15-495d-7abd-9842-0e0f53b27225",
+            "$device_type": "Desktop",
+            "$exception_capture_enabled_server_side": false,
+            "$exception_capture_endpoint": "/e/",
+            "$feature/beta": "test",
+            "$feature/off": false,
+            "$feature/remote-only": true,
+            "$feature_flag_payloads": {
+              "beta": "{\"color\":\"blue\"}"
+            },
+            "$host": "127.0.0.1:21012",
+            "$initial_person_info": {
+              "r": "$direct",
+              "u": "http://127.0.0.1:21012/web-old-uncompressed?utm_source=fixture&gclid=abc"
+            },
+            "$insert_id": "2s3c2gcqvbczqt01",
+            "$is_identified": false,
+            "$lib": "web",
+            "$lib_custom_api_host": "http://127.0.0.1:21001/~web-old-uncompressed",
+            "$lib_rate_limit_remaining_tokens": 99,
+            "$lib_version": "1.150.0",
+            "$os": "Windows",
+            "$os_version": "10",
+            "$pathname": "/web-old-uncompressed",
+            "$process_person_profile": true,
+            "$raw_user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36",
+            "$referrer": "$direct",
+            "$referring_domain": "$direct",
+            "$replay_minimum_duration": null,
+            "$replay_sample_rate": null,
+            "$screen_height": 600,
+            "$screen_width": 800,
+            "$session_id": "01a29f15-495d-7abd-9842-0e0d2aafbf1e",
+            "$session_recording_canvas_recording": {},
+            "$session_recording_network_payload_capture": {
+              "capturePerformance": false
+            },
+            "$time": 1797965304.355,
+            "$viewport_height": 429,
+            "$viewport_width": 764,
+            "$web_vitals_enabled_server_side": false,
+            "$window_id": "01a29f15-495d-7abd-9842-0e0ecfe15fac",
+            "distinct_id": "01a29f15-495d-7abd-9842-0e0f53b27225",
+            "emoji": "🦔",
+            "gclid": "abc",
+            "nested": {
+              "a": [
+                1,
+                "two",
+                null
+              ]
+            },
+            "plan": "pro",
+            "token": "phc_fixture_project_token",
+            "utm_source": "fixture"
+          },
+          "uuid": "01a29f15-5223-7201-8e87-02e007aa57e5"
+        },
+        "distinct_id": "01a29f15-495d-7abd-9842-0e0f53b27225",
+        "event": "custom event",
+        "ip": "127.0.0.1",
+        "now": "2026-12-22T18:48:25.126Z",
+        "sent_at": "2026-12-22T18:48:25.125Z",
+        "timestamp": "2026-12-22T18:48:24.356Z",
+        "token": "phc_fixture_project_token",
+        "uuid": "01a29f15-5223-7201-8e87-02e007aa57e5"
+      }
+    },
+    {
+      "data_type": "AnalyticsMain",
+      "event": {
+        "data": {
+          "$set_once": {
+            "$initial_current_url": "http://127.0.0.1:21012/web-old-uncompressed?utm_source=fixture&gclid=abc",
+            "$initial_gclid": "abc",
+            "$initial_host": "127.0.0.1:21012",
+            "$initial_pathname": "/web-old-uncompressed",
+            "$initial_referrer": "$direct",
+            "$initial_referring_domain": "$direct",
+            "$initial_utm_source": "fixture"
+          },
+          "event": "$autocapture",
+          "offset": 768,
+          "properties": {
+            "$active_feature_flags": [
+              "beta",
+              "remote-only"
+            ],
+            "$autocapture_disabled_server_side": false,
+            "$browser": "Chrome",
+            "$browser_language": "en-US",
+            "$browser_version": 160,
+            "$ce_version": 1,
+            "$current_url": "http://127.0.0.1:21012/web-old-uncompressed?utm_source=fixture&gclid=abc",
+            "$device_id": "01a29f15-495d-7abd-9842-0e0f53b27225",
+            "$device_type": "Desktop",
+            "$el_text": "Buy now",
+            "$elements_chain": "button.big.cta:text=\"Buy now\"nth-child=\"2\"nth-of-type=\"1\"attr_id=\"buy\"attr__id=\"buy\"attr__class=\"cta big\";body:nth-child=\"2\"nth-of-type=\"1\"",
+            "$event_type": "click",
+            "$exception_capture_enabled_server_side": false,
+            "$exception_capture_endpoint": "/e/",
+            "$feature/beta": "test",
+            "$feature/off": false,
+            "$feature/remote-only": true,
+            "$feature_flag_payloads": {
+              "beta": "{\"color\":\"blue\"}"
+            },
+            "$host": "127.0.0.1:21012",
+            "$initial_person_info": {
+              "r": "$direct",
+              "u": "http://127.0.0.1:21012/web-old-uncompressed?utm_source=fixture&gclid=abc"
+            },
+            "$insert_id": "91spnno9msg2ufs1",
+            "$is_identified": false,
+            "$lib": "web",
+            "$lib_custom_api_host": "http://127.0.0.1:21001/~web-old-uncompressed",
+            "$lib_rate_limit_remaining_tokens": 98.02,
+            "$lib_version": "1.150.0",
+            "$os": "Windows",
+            "$os_version": "10",
+            "$pathname": "/web-old-uncompressed",
+            "$process_person_profile": true,
+            "$raw_user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36",
+            "$referrer": "$direct",
+            "$referring_domain": "$direct",
+            "$replay_minimum_duration": null,
+            "$replay_sample_rate": null,
+            "$screen_height": 600,
+            "$screen_width": 800,
+            "$session_id": "01a29f15-495d-7abd-9842-0e0d2aafbf1e",
+            "$session_recording_canvas_recording": {},
+            "$session_recording_network_payload_capture": {
+              "capturePerformance": false
+            },
+            "$time": 1797965304.357,
+            "$viewport_height": 429,
+            "$viewport_width": 764,
+            "$web_vitals_enabled_server_side": false,
+            "$window_id": "01a29f15-495d-7abd-9842-0e0ecfe15fac",
+            "distinct_id": "01a29f15-495d-7abd-9842-0e0f53b27225",
+            "gclid": "abc",
+            "token": "phc_fixture_project_token",
+            "utm_source": "fixture"
+          },
+          "uuid": "01a29f15-5225-71a6-9642-a7b92a881431"
+        },
+        "distinct_id": "01a29f15-495d-7abd-9842-0e0f53b27225",
+        "event": "$autocapture",
+        "ip": "127.0.0.1",
+        "now": "2026-12-22T18:48:25.126Z",
+        "sent_at": "2026-12-22T18:48:25.125Z",
+        "timestamp": "2026-12-22T18:48:24.358Z",
+        "token": "phc_fixture_project_token",
+        "uuid": "01a29f15-5225-71a6-9642-a7b92a881431"
+      }
+    },
+    {
+      "data_type": "AnalyticsMain",
+      "event": {
+        "data": {
+          "$set_once": {
+            "$initial_current_url": "http://127.0.0.1:21012/web-old-uncompressed?utm_source=fixture&gclid=abc",
+            "$initial_gclid": "abc",
+            "$initial_host": "127.0.0.1:21012",
+            "$initial_pathname": "/web-old-uncompressed",
+            "$initial_referrer": "$direct",
+            "$initial_referring_domain": "$direct",
+            "$initial_utm_source": "fixture"
+          },
+          "event": "$create_alias",
+          "offset": 767,
+          "properties": {
+            "$active_feature_flags": [
+              "beta",
+              "remote-only"
+            ],
+            "$autocapture_disabled_server_side": false,
+            "$browser": "Chrome",
+            "$browser_language": "en-US",
+            "$browser_version": 160,
+            "$current_url": "http://127.0.0.1:21012/web-old-uncompressed?utm_source=fixture&gclid=abc",
+            "$device_id": "01a29f15-495d-7abd-9842-0e0f53b27225",
+            "$device_type": "Desktop",
+            "$exception_capture_enabled_server_side": false,
+            "$exception_capture_endpoint": "/e/",
+            "$feature/beta": "test",
+            "$feature/off": false,
+            "$feature/remote-only": true,
+            "$feature_flag_payloads": {
+              "beta": "{\"color\":\"blue\"}"
+            },
+            "$host": "127.0.0.1:21012",
+            "$initial_person_info": {
+              "r": "$direct",
+              "u": "http://127.0.0.1:21012/web-old-uncompressed?utm_source=fixture&gclid=abc"
+            },
+            "$insert_id": "rri2zoiuuqw0btzt",
+            "$is_identified": true,
+            "$lib": "web",
+            "$lib_custom_api_host": "http://127.0.0.1:21001/~web-old-uncompressed",
+            "$lib_rate_limit_remaining_tokens": 96.02,
+            "$lib_version": "1.150.0",
+            "$os": "Windows",
+            "$os_version": "10",
+            "$pathname": "/web-old-uncompressed",
+            "$process_person_profile": true,
+            "$raw_user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36",
+            "$referrer": "$direct",
+            "$referring_domain": "$direct",
+            "$replay_minimum_duration": null,
+            "$replay_sample_rate": null,
+            "$screen_height": 600,
+            "$screen_width": 800,
+            "$session_id": "01a29f15-495d-7abd-9842-0e0d2aafbf1e",
+            "$session_recording_canvas_recording": {},
+            "$session_recording_network_payload_capture": {
+              "capturePerformance": false
+            },
+            "$time": 1797965304.358,
+            "$user_id": "user-1",
+            "$viewport_height": 429,
+            "$viewport_width": 764,
+            "$web_vitals_enabled_server_side": false,
+            "$window_id": "01a29f15-495d-7abd-9842-0e0ecfe15fac",
+            "alias": "alias-1",
+            "distinct_id": "user-1",
+            "gclid": "abc",
+            "token": "phc_fixture_project_token",
+            "utm_source": "fixture"
+          },
+          "uuid": "01a29f15-5226-7566-abf1-8a6243125ebf"
+        },
+        "distinct_id": "user-1",
+        "event": "$create_alias",
+        "ip": "127.0.0.1",
+        "now": "2026-12-22T18:48:25.126Z",
+        "sent_at": "2026-12-22T18:48:25.125Z",
+        "timestamp": "2026-12-22T18:48:24.359Z",
+        "token": "phc_fixture_project_token",
+        "uuid": "01a29f15-5226-7566-abf1-8a6243125ebf"
+      }
+    },
+    {
+      "data_type": "AnalyticsMain",
+      "event": {
+        "data": {
+          "$set_once": {
+            "$initial_current_url": "http://127.0.0.1:21012/web-old-uncompressed?utm_source=fixture&gclid=abc",
+            "$initial_gclid": "abc",
+            "$initial_host": "127.0.0.1:21012",
+            "$initial_pathname": "/web-old-uncompressed",
+            "$initial_referrer": "$direct",
+            "$initial_referring_domain": "$direct",
+            "$initial_utm_source": "fixture"
+          },
+          "event": "$groupidentify",
+          "offset": 767,
+          "properties": {
+            "$active_feature_flags": [
+              "beta",
+              "remote-only"
+            ],
+            "$autocapture_disabled_server_side": false,
+            "$browser": "Chrome",
+            "$browser_language": "en-US",
+            "$browser_version": 160,
+            "$current_url": "http://127.0.0.1:21012/web-old-uncompressed?utm_source=fixture&gclid=abc",
+            "$device_id": "01a29f15-495d-7abd-9842-0e0f53b27225",
+            "$device_type": "Desktop",
+            "$exception_capture_enabled_server_side": false,
+            "$exception_capture_endpoint": "/e/",
+            "$feature/beta": "test",
+            "$feature/off": false,
+            "$feature/remote-only": true,
+            "$feature_flag_payloads": {
+              "beta": "{\"color\":\"blue\"}"
+            },
+            "$group_key": "acme",
+            "$group_set": {
+              "name": "Acme"
+            },
+            "$group_type": "organization",
+            "$groups": {
+              "organization": "acme"
+            },
+            "$host": "127.0.0.1:21012",
+            "$initial_person_info": {
+              "r": "$direct",
+              "u": "http://127.0.0.1:21012/web-old-uncompressed?utm_source=fixture&gclid=abc"
+            },
+            "$insert_id": "vgkvq69kqdo9z0x4",
+            "$is_identified": true,
+            "$lib": "web",
+            "$lib_custom_api_host": "http://127.0.0.1:21001/~web-old-uncompressed",
+            "$lib_rate_limit_remaining_tokens": 95.03,
+            "$lib_version": "1.150.0",
+            "$os": "Windows",
+            "$os_version": "10",
+            "$pathname": "/web-old-uncompressed",
+            "$process_person_profile": true,
+            "$raw_user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36",
+            "$referrer": "$direct",
+            "$referring_domain": "$direct",
+            "$replay_minimum_duration": null,
+            "$replay_sample_rate": null,
+            "$screen_height": 600,
+            "$screen_width": 800,
+            "$session_id": "01a29f15-495d-7abd-9842-0e0d2aafbf1e",
+            "$session_recording_canvas_recording": {},
+            "$session_recording_network_payload_capture": {
+              "capturePerformance": false
+            },
+            "$time": 1797965304.358,
+            "$user_id": "user-1",
+            "$viewport_height": 429,
+            "$viewport_width": 764,
+            "$web_vitals_enabled_server_side": false,
+            "$window_id": "01a29f15-495d-7abd-9842-0e0ecfe15fac",
+            "distinct_id": "user-1",
+            "gclid": "abc",
+            "token": "phc_fixture_project_token",
+            "utm_source": "fixture"
+          },
+          "uuid": "01a29f15-5226-7566-abf1-8a630f4cbd18"
+        },
+        "distinct_id": "user-1",
+        "event": "$groupidentify",
+        "ip": "127.0.0.1",
+        "now": "2026-12-22T18:48:25.126Z",
+        "sent_at": "2026-12-22T18:48:25.125Z",
+        "timestamp": "2026-12-22T18:48:24.359Z",
+        "token": "phc_fixture_project_token",
+        "uuid": "01a29f15-5226-7566-abf1-8a630f4cbd18"
+      }
+    },
+    {
+      "data_type": "AnalyticsMain",
+      "event": {
+        "data": {
+          "$set_once": {
+            "$initial_current_url": "http://127.0.0.1:21012/web-old-uncompressed?utm_source=fixture&gclid=abc",
+            "$initial_gclid": "abc",
+            "$initial_host": "127.0.0.1:21012",
+            "$initial_pathname": "/web-old-uncompressed",
+            "$initial_referrer": "$direct",
+            "$initial_referring_domain": "$direct",
+            "$initial_utm_source": "fixture"
+          },
+          "event": "$set",
+          "offset": 767,
+          "properties": {
+            "$active_feature_flags": [
+              "beta",
+              "remote-only"
+            ],
+            "$autocapture_disabled_server_side": false,
+            "$browser": "Chrome",
+            "$browser_language": "en-US",
+            "$browser_version": 160,
+            "$current_url": "http://127.0.0.1:21012/web-old-uncompressed?utm_source=fixture&gclid=abc",
+            "$device_id": "01a29f15-495d-7abd-9842-0e0f53b27225",
+            "$device_type": "Desktop",
+            "$exception_capture_enabled_server_side": false,
+            "$exception_capture_endpoint": "/e/",
+            "$feature/beta": "test",
+            "$feature/off": false,
+            "$feature/remote-only": true,
+            "$feature_flag_payloads": {
+              "beta": "{\"color\":\"blue\"}"
+            },
+            "$groups": {
+              "organization": "acme"
+            },
+            "$host": "127.0.0.1:21012",
+            "$initial_person_info": {
+              "r": "$direct",
+              "u": "http://127.0.0.1:21012/web-old-uncompressed?utm_source=fixture&gclid=abc"
+            },
+            "$insert_id": "vp2fu4ub3r14npw3",
+            "$is_identified": true,
+            "$lib": "web",
+            "$lib_custom_api_host": "http://127.0.0.1:21001/~web-old-uncompressed",
+            "$lib_rate_limit_remaining_tokens": 94.03,
+            "$lib_version": "1.150.0",
+            "$os": "Windows",
+            "$os_version": "10",
+            "$pathname": "/web-old-uncompressed",
+            "$process_person_profile": true,
+            "$raw_user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36",
+            "$referrer": "$direct",
+            "$referring_domain": "$direct",
+            "$replay_minimum_duration": null,
+            "$replay_sample_rate": null,
+            "$screen_height": 600,
+            "$screen_width": 800,
+            "$session_id": "01a29f15-495d-7abd-9842-0e0d2aafbf1e",
+            "$session_recording_canvas_recording": {},
+            "$session_recording_network_payload_capture": {
+              "capturePerformance": false
+            },
+            "$set": {
+              "plan": "pro"
+            },
+            "$set_once": {},
+            "$time": 1797965304.358,
+            "$user_id": "user-1",
+            "$viewport_height": 429,
+            "$viewport_width": 764,
+            "$web_vitals_enabled_server_side": false,
+            "$window_id": "01a29f15-495d-7abd-9842-0e0ecfe15fac",
+            "distinct_id": "user-1",
+            "gclid": "abc",
+            "token": "phc_fixture_project_token",
+            "utm_source": "fixture"
+          },
+          "uuid": "01a29f15-5226-7566-abf1-8a64ded7f4d7"
+        },
+        "distinct_id": "user-1",
+        "event": "$set",
+        "ip": "127.0.0.1",
+        "now": "2026-12-22T18:48:25.126Z",
+        "sent_at": "2026-12-22T18:48:25.125Z",
+        "timestamp": "2026-12-22T18:48:24.359Z",
+        "token": "phc_fixture_project_token",
+        "uuid": "01a29f15-5226-7566-abf1-8a64ded7f4d7"
+      }
+    },
+    {
+      "data_type": "AnalyticsMain",
+      "event": {
+        "data": {
+          "$set_once": {
+            "$initial_current_url": "http://127.0.0.1:21012/web-old-uncompressed?utm_source=fixture&gclid=abc",
+            "$initial_gclid": "abc",
+            "$initial_host": "127.0.0.1:21012",
+            "$initial_pathname": "/web-old-uncompressed",
+            "$initial_referrer": "$direct",
+            "$initial_referring_domain": "$direct",
+            "$initial_utm_source": "fixture"
+          },
+          "event": "after identify",
+          "offset": 767,
+          "properties": {
+            "$active_feature_flags": [
+              "beta",
+              "remote-only"
+            ],
+            "$autocapture_disabled_server_side": false,
+            "$browser": "Chrome",
+            "$browser_language": "en-US",
+            "$browser_version": 160,
+            "$current_url": "http://127.0.0.1:21012/web-old-uncompressed?utm_source=fixture&gclid=abc",
+            "$device_id": "01a29f15-495d-7abd-9842-0e0f53b27225",
+            "$device_type": "Desktop",
+            "$exception_capture_enabled_server_side": false,
+            "$exception_capture_endpoint": "/e/",
+            "$feature/beta": "test",
+            "$feature/off": false,
+            "$feature/remote-only": true,
+            "$feature_flag_payloads": {
+              "beta": "{\"color\":\"blue\"}"
+            },
+            "$groups": {
+              "organization": "acme"
+            },
+            "$host": "127.0.0.1:21012",
+            "$initial_person_info": {
+              "r": "$direct",
+              "u": "http://127.0.0.1:21012/web-old-uncompressed?utm_source=fixture&gclid=abc"
+            },
+            "$insert_id": "r3ue11f3qg9d6wae",
+            "$is_identified": true,
+            "$lib": "web",
+            "$lib_custom_api_host": "http://127.0.0.1:21001/~web-old-uncompressed",
+            "$lib_rate_limit_remaining_tokens": 93.03,
+            "$lib_version": "1.150.0",
+            "$os": "Windows",
+            "$os_version": "10",
+            "$pathname": "/web-old-uncompressed",
+            "$process_person_profile": true,
+            "$raw_user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/160.0.0.0 Safari/537.36",
+            "$referrer": "$direct",
+            "$referring_domain": "$direct",
+            "$replay_minimum_duration": null,
+            "$replay_sample_rate": null,
+            "$screen_height": 600,
+            "$screen_width": 800,
+            "$session_id": "01a29f15-495d-7abd-9842-0e0d2aafbf1e",
+            "$session_recording_canvas_recording": {},
+            "$session_recording_network_payload_capture": {
+              "capturePerformance": false
+            },
+            "$set": {
+              "a": 1
+            },
+            "$time": 1797965304.358,
+            "$user_id": "user-1",
+            "$viewport_height": 429,
+            "$viewport_width": 764,
+            "$web_vitals_enabled_server_side": false,
+            "$window_id": "01a29f15-495d-7abd-9842-0e0ecfe15fac",
+            "distinct_id": "user-1",
+            "gclid": "abc",
+            "token": "phc_fixture_project_token",
+            "utm_source": "fixture"
+          },
+          "uuid": "01a29f15-5226-7566-abf1-8a655d2b0420"
+        },
+        "distinct_id": "user-1",
+        "event": "after identify",
+        "ip": "127.0.0.1",
+        "now": "2026-12-22T18:48:25.126Z",
+        "sent_at": "2026-12-22T18:48:25.125Z",
+        "timestamp": "2026-12-22T18:48:24.359Z",
+        "token": "phc_fixture_project_token",
+        "uuid": "01a29f15-5226-7566-abf1-8a655d2b0420"
+      }
+    }
+  ]
+}
