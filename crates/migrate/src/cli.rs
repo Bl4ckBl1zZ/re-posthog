@@ -1,0 +1,261 @@
+//! `analytics migrate <command>`.
+
+use std::io::Write;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use clap::{Parser, Subcommand, ValueEnum};
+use tokio_util::sync::CancellationToken;
+
+use crate::check::{self, CheckError};
+use crate::config::{Config, ConfigError, HELP};
+use crate::progress::{MemoryProgress, Progress, ProgressError, TargetProgress};
+use crate::report::exit;
+use crate::source::{Gate, Source, SourceError};
+
+#[derive(Parser)]
+#[command(
+    name = "analytics migrate",
+    about = "Moves an existing PostHog to this instance. The old one is only read.",
+    after_help = HELP
+)]
+struct Arguments {
+    /// File with NAME=value lines. Secrets go here or into the environment.
+    #[arg(long, global = true, value_name = "FILE")]
+    config: Option<PathBuf>,
+    /// A copy of PostHog's .env, for its keys and settings.
+    #[arg(long, global = true, value_name = "FILE")]
+    source_env: Option<PathBuf>,
+    #[command(subcommand)]
+    command: Command,
+}
+
+/// Later steps (`copy`, `mirror`, `verify`, `cutover`) are added here.
+#[derive(Subcommand)]
+enum Command {
+    /// Looks at the source and says what would be lost, change or stop the migration.
+    ///
+    /// Exit codes: 0 clean, 1 something could not be checked, 2 wrong usage or
+    /// configuration, 3 warnings, 4 stop, 5 interrupted.
+    Check {
+        /// Start again instead of going on with a run that was interrupted.
+        #[arg(long)]
+        fresh: bool,
+        /// What to print.
+        #[arg(long, value_enum, default_value_t = Format::Text)]
+        format: Format,
+        /// Also write the report as JSON to this file.
+        #[arg(long, value_name = "FILE")]
+        json: Option<PathBuf>,
+    },
+    /// Lists findings with their numbers.
+    Findings,
+    /// Accepts findings, so that they no longer stop the migration.
+    Accept {
+        #[arg(required = true, value_name = "NUMBER")]
+        ids: Vec<i64>,
+    },
+}
+
+#[derive(Clone, Copy, ValueEnum)]
+enum Format {
+    Text,
+    Json,
+}
+
+/// Prints progress for the person at the terminal.
+pub type Say = Arc<dyn Fn(&str) + Send + Sync>;
+
+#[derive(Debug, thiserror::Error)]
+enum CliError {
+    #[error(transparent)]
+    Config(#[from] ConfigError),
+    #[error(transparent)]
+    Check(#[from] CheckError),
+    #[error("cannot write the output: {0}")]
+    Output(std::io::ErrorKind),
+    #[error("{0}")]
+    Usage(&'static str),
+}
+
+impl From<ProgressError> for CliError {
+    fn from(error: ProgressError) -> Self {
+        Self::Check(error.into())
+    }
+}
+
+impl From<std::io::Error> for CliError {
+    fn from(error: std::io::Error) -> Self {
+        Self::Output(error.kind())
+    }
+}
+
+impl CliError {
+    fn code(&self) -> u8 {
+        match self {
+            Self::Config(_) | Self::Usage(_) => exit::USAGE,
+            Self::Check(CheckError::Progress(ProgressError::WrongTarget(_))) => exit::USAGE,
+            Self::Check(CheckError::Source(SourceError::Cancelled)) => exit::INTERRUPTED,
+            _ => exit::FAILED,
+        }
+    }
+}
+
+/// `analytics migrate <args>`. Runs beside the server, which owns the data
+/// directory, so it must not open the disk log.
+///
+/// Ends the process with the codes of [`exit`] unless the result is clean.
+pub async fn cli(args: Vec<String>) -> anyhow::Result<()> {
+    let cancel = CancellationToken::new();
+    tokio::spawn({
+        let cancel = cancel.clone();
+        async move {
+            interrupted().await;
+            cancel.cancel();
+        }
+    });
+    let say: Say = Arc::new(|text| {
+        let _ = writeln!(std::io::stderr(), "{text}");
+    });
+    let mut out = Vec::new();
+    let code = run(args, std::env::vars(), &mut out, say, cancel).await;
+    std::io::stdout().write_all(&out)?;
+    std::io::stdout().flush()?;
+    if code != exit::CLEAN {
+        std::process::exit(i32::from(code));
+    }
+    Ok(())
+}
+
+async fn interrupted() {
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        if let Ok(mut terminate) = signal(SignalKind::terminate()) {
+            tokio::select! {
+                _ = terminate.recv() => return,
+                _ = tokio::signal::ctrl_c() => return,
+            }
+        }
+    }
+    let _ = tokio::signal::ctrl_c().await;
+}
+
+/// The program without its process: for tests, all input and output are arguments.
+pub async fn run(
+    args: Vec<String>,
+    environment: impl IntoIterator<Item = (String, String)>,
+    out: &mut (dyn Write + Send),
+    say: Say,
+    cancel: CancellationToken,
+) -> u8 {
+    let name = std::iter::once("analytics migrate".to_owned());
+    let arguments = match Arguments::try_parse_from(name.chain(args)) {
+        Ok(arguments) => arguments,
+        Err(error) if !error.use_stderr() => {
+            let _ = write!(out, "{}", error.render());
+            return exit::CLEAN;
+        }
+        Err(error) => {
+            say(&error.render().to_string());
+            return exit::USAGE;
+        }
+    };
+    let config = Config::load(
+        environment,
+        arguments.config.as_deref(),
+        arguments.source_env.as_deref(),
+    );
+    let config = match config {
+        Ok(config) => config,
+        Err(error) => {
+            say(&format!("error: {error}"));
+            return exit::USAGE;
+        }
+    };
+    let redactor = config.redactor();
+    match execute(arguments.command, &config, out, &say, cancel).await {
+        Ok(code) => code,
+        Err(error) => {
+            say(&redactor.clean(&format!("error: {error}")));
+            if error.code() == exit::INTERRUPTED {
+                say("run the same command again to go on from here");
+            }
+            error.code()
+        }
+    }
+}
+
+async fn execute(
+    command: Command,
+    config: &Config,
+    out: &mut (dyn Write + Send),
+    say: &Say,
+    cancel: CancellationToken,
+) -> Result<u8, CliError> {
+    let target = TargetProgress::connect(config).await?;
+    let need = "there is no target: set DATABASE_URL and the other settings of the new instance";
+    match command {
+        Command::Check {
+            fresh,
+            format,
+            json,
+        } => {
+            let progress: Box<dyn Progress> = match target {
+                Some(target) => Box::new(target),
+                None => {
+                    say(
+                        "no target is configured: nothing is saved, and an interrupted run starts again",
+                    );
+                    Box::new(MemoryProgress::default())
+                }
+            };
+            let notify = say.clone();
+            let gate = Gate::new(config.limits.clone(), cancel, move |text| notify(text));
+            let source = Source::connect(config, gate).await;
+            let source = source.map_err(CheckError::Source)?;
+            let report = check::run(config, &source, &*progress, fresh, say).await?;
+            if let Some(path) = json {
+                std::fs::write(path, report.to_json())?;
+            }
+            match format {
+                Format::Text => out.write_all(report.to_text().as_bytes())?,
+                Format::Json => writeln!(out, "{}", report.to_json())?,
+            }
+            Ok(report.exit_code)
+        }
+        Command::Findings => {
+            let target = target.ok_or(CliError::Usage(need))?;
+            for finding in target.findings().await? {
+                let accepted = finding.accepted_at.map_or("", |_| ", accepted");
+                let item = &finding.finding.item;
+                writeln!(
+                    out,
+                    "#{} {} ({}{accepted}) {}{}: {} ({})",
+                    finding.id,
+                    finding.step,
+                    finding.finding.severity.as_str(),
+                    finding.finding.entity,
+                    if item.is_empty() {
+                        String::new()
+                    } else {
+                        format!(" [{item}]")
+                    },
+                    finding.finding.reason,
+                    finding.finding.count,
+                )?;
+            }
+            Ok(exit::CLEAN)
+        }
+        Command::Accept { ids } => {
+            let target = target.ok_or(CliError::Usage(need))?;
+            let known = target.findings().await?;
+            if ids.iter().any(|id| known.iter().all(|f| f.id != *id)) {
+                return Err(CliError::Usage("there is no finding with this number"));
+            }
+            let count = target.accept(&ids).await?;
+            writeln!(out, "accepted {count}")?;
+            Ok(exit::CLEAN)
+        }
+    }
+}

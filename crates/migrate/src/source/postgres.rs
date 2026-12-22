@@ -1,0 +1,226 @@
+//! Reads from the Postgres databases of the source.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use sqlx::postgres::{PgArguments, PgConnectOptions, PgPoolOptions, PgRow};
+use sqlx::{Arguments as _, AssertSqlSafe, ConnectOptions as _, FromRow, PgPool, Postgres};
+
+use super::{Gate, SourceError, reads, without_values};
+use crate::config::Limits;
+use crate::secret::{Redactor, Secret};
+
+/// Each query runs in its own `READ ONLY` transaction with limits for time and
+/// locks. The pool stays private, so nothing else can be sent.
+#[derive(Clone)]
+pub struct ReadOnlyPostgres {
+    inner: Arc<Inner>,
+    /// Such as 150012.
+    version: i32,
+}
+
+struct Inner {
+    pool: PgPool,
+    name: &'static str,
+    gate: Gate,
+    redactor: Redactor,
+    query_time: Duration,
+}
+
+/// One `SELECT`. Values are bound, never part of the text.
+#[must_use]
+pub struct PgQuery<'a> {
+    source: &'a ReadOnlyPostgres,
+    sql: String,
+    arguments: PgArguments,
+    bound: Result<(), String>,
+    time: Duration,
+}
+
+impl ReadOnlyPostgres {
+    pub(super) async fn connect(
+        url: &Secret,
+        name: &'static str,
+        limits: &Limits,
+        gate: Gate,
+        redactor: Redactor,
+    ) -> Result<Self, SourceError> {
+        // The error can quote the address.
+        let options: PgConnectOptions =
+            url.expose().parse().map_err(|_| SourceError::Unreachable {
+                server: name.into(),
+                detail: "the address is not valid".into(),
+            })?;
+        let options = options
+            .application_name("migrate (read only)")
+            // Works behind PgBouncer.
+            .statement_cache_capacity(0)
+            .disable_statement_logging();
+        let pool = PgPoolOptions::new()
+            .max_connections(2)
+            .acquire_timeout(Duration::from_secs(20))
+            .connect_lazy_with(options);
+        let inner = Inner {
+            pool,
+            name,
+            gate,
+            redactor,
+            // A long statement stops vacuum from cleaning up on a live server.
+            query_time: limits.query_time.min(Duration::from_secs(60)),
+        };
+        let mut source = Self {
+            inner: Arc::new(inner),
+            version: 0,
+        };
+        let sql = "SELECT current_setting('server_version_num')::int";
+        source.version = source.query(sql).scalar().await?;
+        Ok(source)
+    }
+
+    pub fn version(&self) -> i32 {
+        self.version
+    }
+
+    pub fn name(&self) -> &'static str {
+        self.inner.name
+    }
+
+    pub(super) fn is_same(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.inner, &other.inner)
+    }
+
+    /// Only a statement that starts with `SELECT` or `WITH` is sent.
+    pub fn query(&self, sql: impl Into<String>) -> PgQuery<'_> {
+        PgQuery {
+            source: self,
+            sql: sql.into(),
+            arguments: PgArguments::default(),
+            bound: Ok(()),
+            time: self.inner.query_time,
+        }
+    }
+
+    fn error(&self, error: &sqlx::Error) -> SourceError {
+        let server = self.inner.name.to_owned();
+        match error {
+            sqlx::Error::Database(database) => {
+                let code = database.code().unwrap_or_default().into_owned();
+                match code.as_str() {
+                    // Cancelled by statement_timeout, or waited too long for a lock.
+                    "57014" | "55P03" => SourceError::TimedOut { server },
+                    // Out of memory, disk full, too large.
+                    "53200" | "53100" | "54000" | "53400" => SourceError::TooLarge { server },
+                    _ => {
+                        // Unknown table, column or missing right: names only.
+                        let names = matches!(code.as_str(), "42P01" | "42703" | "42501");
+                        let detail =
+                            without_values(&self.inner.redactor, database.message(), names);
+                        SourceError::Refused {
+                            server,
+                            code,
+                            detail,
+                        }
+                    }
+                }
+            }
+            sqlx::Error::ColumnDecode { index, .. } => SourceError::Answer {
+                server,
+                detail: format!("cannot read column {index}"),
+            },
+            sqlx::Error::Decode(_) | sqlx::Error::ColumnNotFound(_) | sqlx::Error::RowNotFound => {
+                SourceError::Answer {
+                    server,
+                    detail: "cannot read the rows".into(),
+                }
+            }
+            other => SourceError::Unreachable {
+                server,
+                detail: without_values(&self.inner.redactor, &other.to_string(), false),
+            },
+        }
+    }
+
+    async fn run(&self, query: PgQuery<'_>) -> Result<Vec<PgRow>, SourceError> {
+        let inner = &self.inner;
+        if !reads(&query.sql) {
+            return Err(SourceError::NotARead);
+        }
+        query.bound.map_err(|detail| SourceError::Answer {
+            server: inner.name.into(),
+            detail,
+        })?;
+        inner.gate.wait().await?;
+        let mut settings = format!(
+            "SET LOCAL statement_timeout = {}; SET LOCAL lock_timeout = 2000; \
+             SET LOCAL idle_in_transaction_session_timeout = 60000; \
+             SET LOCAL max_parallel_workers_per_gather = 0; SET LOCAL work_mem = '32MB';",
+            query.time.as_millis()
+        );
+        if self.version >= 140_000 {
+            // Ends the query soon after we are gone.
+            settings.push_str(" SET LOCAL client_connection_check_interval = 5000;");
+        }
+        let request = async {
+            let mut transaction = inner
+                .pool
+                .begin_with("BEGIN ISOLATION LEVEL REPEATABLE READ READ ONLY")
+                .await?;
+            sqlx::raw_sql(AssertSqlSafe(settings))
+                .execute(&mut *transaction)
+                .await?;
+            let sql = AssertSqlSafe(query.sql);
+            let rows = sqlx::query_with::<Postgres, _>(sql, query.arguments)
+                .persistent(false)
+                .fetch_all(&mut *transaction)
+                .await?;
+            transaction.rollback().await?;
+            Ok(rows)
+        };
+        let request = async { request.await.map_err(|error| self.error(&error)) };
+        inner.gate.run(request).await
+    }
+}
+
+impl<'a> PgQuery<'a> {
+    pub fn bind<T>(mut self, value: T) -> Self
+    where
+        T: sqlx::Encode<'a, Postgres> + sqlx::Type<Postgres>,
+    {
+        if self.arguments.add(value).is_err() {
+            self.bound = Err("cannot send a value".into());
+        }
+        self
+    }
+
+    /// A shorter limit than the default one.
+    pub fn time(mut self, time: Duration) -> Self {
+        self.time = time.min(self.time);
+        self
+    }
+
+    pub async fn rows(self) -> Result<Vec<PgRow>, SourceError> {
+        self.source.run(self).await
+    }
+
+    pub async fn all<T: for<'r> FromRow<'r, PgRow>>(self) -> Result<Vec<T>, SourceError> {
+        let source = self.source;
+        let rows = source.run(self).await?;
+        let rows = rows.iter().map(T::from_row).collect::<Result<_, _>>();
+        rows.map_err(|error| source.error(&error))
+    }
+
+    pub async fn one<T: for<'r> FromRow<'r, PgRow>>(self) -> Result<T, SourceError> {
+        let source = self.source;
+        let mut rows = self.all().await?;
+        rows.pop()
+            .ok_or_else(|| source.error(&sqlx::Error::RowNotFound))
+    }
+
+    /// The first column of the only row.
+    pub async fn scalar<T>(self) -> Result<T, SourceError>
+    where
+        (T,): for<'r> FromRow<'r, PgRow>,
+    {
+        Ok(self.one::<(T,)>().await?.0)
+    }
+}
