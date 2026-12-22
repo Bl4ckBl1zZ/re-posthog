@@ -1,0 +1,131 @@
+//! The API, in PostHog's shapes.
+
+use std::fmt::Display;
+
+use app_core::context::Context;
+use app_core::error::ApiError;
+use app_core::ids::TeamId;
+use axum::Json;
+use axum::extract::Query;
+use axum::extract::rejection::{JsonRejection, QueryRejection};
+use axum::routing::{get, patch, post};
+use utoipa_axum::router::OpenApiRouter;
+use utoipa_axum::routes;
+
+mod groups;
+mod persons;
+
+/// PostHog's paths end in a slash. Both forms work, ours are documented.
+pub(crate) fn routes() -> OpenApiRouter<Context> {
+    let persons = "/api/projects/{team_id}/persons";
+    let groups = "/api/projects/{team_id}/groups";
+    OpenApiRouter::new()
+        .routes(routes!(persons::list))
+        .routes(routes!(persons::read, persons::update, persons::delete))
+        .routes(routes!(persons::bulk_delete))
+        .routes(routes!(persons::update_property))
+        .routes(routes!(persons::delete_property))
+        .routes(routes!(persons::split))
+        .routes(routes!(groups::list))
+        .routes(routes!(groups::find))
+        .routes(routes!(groups::types))
+        .routes(routes!(groups::rename_types))
+        .route(&format!("{persons}/"), get(persons::list))
+        .route(
+            &format!("{persons}/{{id}}/"),
+            get(persons::read)
+                .patch(persons::update)
+                .delete(persons::delete),
+        )
+        .route(
+            &format!("{persons}/bulk_delete/"),
+            post(persons::bulk_delete),
+        )
+        .route(
+            &format!("{persons}/{{id}}/update_property/"),
+            post(persons::update_property),
+        )
+        .route(
+            &format!("{persons}/{{id}}/delete_property/"),
+            post(persons::delete_property),
+        )
+        .route(&format!("{persons}/{{id}}/split/"), post(persons::split))
+        .route(&format!("{groups}/"), get(groups::list))
+        .route(&format!("{groups}/find/"), get(groups::find))
+        .route(&format!("{groups}_types/"), get(groups::types))
+        .route(
+            &format!("{groups}_types/update_metadata/"),
+            patch(groups::rename_types),
+        )
+}
+
+fn team(id: &str) -> Result<TeamId, ApiError> {
+    id.parse().map(TeamId).map_err(|_| ApiError::NotFound)
+}
+
+fn unreadable(error: impl Display) -> ApiError {
+    ApiError::Invalid {
+        code: "invalid_input",
+        detail: error.to_string(),
+        attr: None,
+    }
+}
+
+fn body<T>(body: Result<Json<T>, JsonRejection>) -> Result<T, ApiError> {
+    body.map(|Json(body)| body)
+        .map_err(|error| unreadable(error.body_text()))
+}
+
+fn query<T>(query: Result<Query<T>, QueryRejection>) -> Result<T, ApiError> {
+    query
+        .map(|Query(query)| query)
+        .map_err(|error| unreadable(error.body_text()))
+}
+
+/// `term` anywhere in the text, for `ILIKE`.
+fn pattern(term: &str) -> String {
+    let term = term
+        .replace('\\', "\\\\")
+        .replace('%', "\\%")
+        .replace('_', "\\_");
+    format!("%{term}%")
+}
+
+/// Address of the next page: the same path and parameters with another cursor.
+fn next(context: &Context, path: &str, params: &[(&str, Option<String>)]) -> String {
+    let given = params
+        .iter()
+        .filter_map(|(name, value)| Some((name, value.as_ref()?)));
+    let query: Vec<_> = given
+        .map(|(name, value)| format!("{name}={}", escape(value)))
+        .collect();
+    format!("{}{path}?{}", context.config.public_url, query.join("&"))
+}
+
+fn escape(value: &str) -> String {
+    let mut out = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        match byte {
+            b'a'..=b'z' | b'A'..=b'Z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(byte.into());
+            }
+            other => out.push_str(&format!("%{other:02X}")),
+        }
+    }
+    out
+}
+
+/// A search reads many rows if few match. It must not hold up everything else.
+async fn search<'a>(context: &Context) -> Result<sqlx::Transaction<'a, sqlx::Postgres>, ApiError> {
+    let begin = "BEGIN READ ONLY; SET LOCAL statement_timeout = '20s'";
+    Ok(context.postgres.begin_with(begin).await?)
+}
+
+fn too_slow(error: sqlx::Error) -> ApiError {
+    match &error {
+        sqlx::Error::Database(cause) if cause.code().as_deref() == Some("57014") => {
+            ApiError::Unavailable("The search took too long. Try an exact value.".into())
+        }
+        _ => error.into(),
+    }
+}

@@ -1,0 +1,552 @@
+use std::collections::HashMap;
+
+use app_core::auth::{Scope, TeamAccess};
+use app_core::context::Context;
+use app_core::error::{ApiError, ErrorBody};
+use app_core::ids::TeamId;
+use app_core::persons::Properties;
+use axum::Json;
+use axum::extract::rejection::{JsonRejection, QueryRejection};
+use axum::extract::{Path, Query, State};
+use axum::http::{HeaderMap, StatusCode};
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
+use utoipa::{IntoParams, ToSchema};
+use uuid::Uuid;
+
+use super::{body, next, pattern, query, search, team, too_slow, unreadable};
+use crate::edit::{self, Key, Selection, Split};
+use crate::text::clean;
+
+const READ: Scope = Scope::read("person");
+const WRITE: Scope = Scope::write("person");
+
+/// Distinct ids that one person shows, in a list and alone.
+const FEW_IDS: i64 = 10;
+const MANY_IDS: i64 = 2_500;
+/// Persons per bulk deletion, and properties per change, as in PostHog.
+const MAX_ITEMS: usize = 1_000;
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[schema(as = Person)]
+pub(crate) struct PersonBody {
+    pub id: i64,
+    pub uuid: Uuid,
+    /// E-mail address, name or user name, or else a distinct id.
+    pub name: String,
+    /// The first ones: up to 10 in a list, and 2,500 for one person.
+    pub distinct_ids: Vec<String>,
+    #[schema(value_type = HashMap<String, Value>)]
+    pub properties: Properties,
+    pub is_identified: bool,
+    pub created_at: DateTime<Utc>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub(crate) struct PersonPage {
+    /// Address of the next page. Null on the last one.
+    pub next: Option<String>,
+    /// Always null: pages only go forward.
+    pub previous: Option<String>,
+    pub results: Vec<PersonBody>,
+}
+
+#[derive(Debug, sqlx::FromRow)]
+struct Row {
+    id: i64,
+    uuid: Uuid,
+    created_at: DateTime<Utc>,
+    is_identified: bool,
+    properties: sqlx::types::Json<Properties>,
+}
+
+/// Made by an SDK, like a uuid: five parts of lower case letters and digits.
+fn is_anonymous(id: &str) -> bool {
+    let is_part = |part: &str| {
+        !part.is_empty()
+            && part
+                .bytes()
+                .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
+    };
+    id.split('-').count() == 5 && id.split('-').all(is_part)
+}
+
+fn display_name(row: &Row, distinct_ids: &[String]) -> String {
+    let from = |key: &&str| match row.properties.get(*key)? {
+        Value::String(text) if !text.is_empty() => Some(text.clone()),
+        Value::Number(number) => Some(number.to_string()),
+        _ => None,
+    };
+    let known = ["email", "name", "username"];
+    let known = known.iter().find_map(from);
+    let known = known.or_else(|| distinct_ids.first().cloned());
+    known.unwrap_or_else(|| row.uuid.to_string())
+}
+
+async fn with_ids(
+    context: &Context,
+    team: TeamId,
+    rows: Vec<Row>,
+    limit: i64,
+) -> Result<Vec<PersonBody>, ApiError> {
+    let persons: Vec<_> = rows.iter().map(|row| row.id).collect();
+    let ids: Vec<(i64, String)> = sqlx::query_as(
+        "SELECT person, first.distinct_id FROM unnest($2::bigint[]) AS person
+         CROSS JOIN LATERAL (
+             SELECT distinct_id FROM person_distinct_ids
+             WHERE team_id = $1 AND person_id = person LIMIT $3
+         ) AS first",
+    )
+    .bind(team)
+    .bind(persons)
+    .bind(limit)
+    .fetch_all(&context.postgres)
+    .await?;
+    let mut by_person: HashMap<i64, Vec<String>> = HashMap::new();
+    for (person, id) in ids {
+        by_person.entry(person).or_default().push(id);
+    }
+    let persons = rows.into_iter().map(|row| {
+        let mut distinct_ids = by_person.remove(&row.id).unwrap_or_default();
+        distinct_ids.sort_by_cached_key(|id| (is_anonymous(id), id.clone()));
+        PersonBody {
+            name: display_name(&row, &distinct_ids),
+            id: row.id,
+            uuid: row.uuid,
+            distinct_ids,
+            is_identified: row.is_identified,
+            created_at: row.created_at,
+            properties: row.properties.0,
+        }
+    });
+    Ok(persons.collect())
+}
+
+async fn one(context: &Context, team: TeamId, key: Key) -> Result<PersonBody, ApiError> {
+    let (id, uuid) = match key {
+        Key::Id(id) => (Some(id), None),
+        Key::Uuid(uuid) => (None, Some(uuid)),
+    };
+    let row: Row = sqlx::query_as(
+        "SELECT id, uuid, created_at, is_identified, properties FROM persons
+         WHERE team_id = $1 AND (id = $2 OR uuid = $3)",
+    )
+    .bind(team)
+    .bind(id)
+    .bind(uuid)
+    .fetch_one(&context.postgres)
+    .await?;
+    let mut persons = with_ids(context, team, vec![row], MANY_IDS).await?;
+    persons.pop().ok_or(ApiError::NotFound)
+}
+
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub(crate) struct Filters {
+    /// Finds a whole distinct id or uuid, or a part of the e-mail address or name.
+    search: Option<String>,
+    /// Exactly this one.
+    distinct_id: Option<String>,
+    /// Exactly this address, in the property `email`.
+    email: Option<String>,
+    /// 1 to 1,000; 100 if not given.
+    limit: Option<i64>,
+    /// From the address in `next`.
+    cursor: Option<i64>,
+}
+
+/// Newest first.
+#[utoipa::path(get, path = "/api/projects/{team_id}/persons", operation_id = "listPersons",
+    params(("team_id" = i64, Path), Filters),
+    responses((status = 200, body = PersonPage), (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
+        (status = 404, body = ErrorBody),
+        (status = 503, description = "The search took too long", body = ErrorBody)))]
+pub(crate) async fn list(
+    State(context): State<Context>,
+    headers: HeaderMap,
+    Path(team_id): Path<String>,
+    filters: Result<Query<Filters>, QueryRejection>,
+) -> Result<Json<PersonPage>, ApiError> {
+    let team = team(&team_id)?;
+    context.auth.team(&headers, team, READ).await?;
+    let filters = query(filters)?;
+    let limit = filters.limit.unwrap_or(100);
+    if !(1..=1_000).contains(&limit) {
+        return Err(ApiError::invalid("limit", "Must be between 1 and 1000."));
+    }
+    let given = |text: &Option<String>| {
+        let text = text
+            .as_deref()
+            .map(str::trim)
+            .filter(|text| !text.is_empty());
+        text.map(clean)
+    };
+    let (term, email) = (given(&filters.search), given(&filters.email));
+    let distinct_id = filters
+        .distinct_id
+        .as_deref()
+        .filter(|id| !id.is_empty())
+        .map(clean);
+
+    let mut transaction = search(&context).await?;
+    let mut rows: Vec<Row> = sqlx::query_as(
+        "SELECT id, uuid, created_at, is_identified, properties FROM persons
+         WHERE team_id = $1 AND ($2::bigint IS NULL OR id < $2)
+             AND ($3::text IS NULL OR id = (SELECT person_id FROM person_distinct_ids
+                 WHERE team_id = $1 AND distinct_id = $3))
+             AND ($4::text IS NULL OR properties->>'email' = $4)
+             AND ($5::text IS NULL OR uuid = $6
+                 OR id = (SELECT person_id FROM person_distinct_ids
+                     WHERE team_id = $1 AND distinct_id = $5)
+                 OR properties->>'email' ILIKE $7 OR properties->>'name' ILIKE $7)
+         ORDER BY id DESC LIMIT $8",
+    )
+    .bind(team)
+    .bind(filters.cursor)
+    .bind(&distinct_id)
+    .bind(&email)
+    .bind(&term)
+    .bind(term.as_ref().and_then(|term| term.parse::<Uuid>().ok()))
+    .bind(term.as_deref().map(pattern))
+    .bind(limit + 1)
+    .fetch_all(&mut *transaction)
+    .await
+    .map_err(too_slow)?;
+    transaction.rollback().await?;
+    let has_more = rows.len() as i64 > limit;
+    rows.truncate(limit as usize);
+    let last = rows.last().filter(|_| has_more);
+    let next = last.map(|last| {
+        let params = [
+            ("search", term),
+            ("distinct_id", distinct_id),
+            ("email", email),
+            ("limit", Some(limit.to_string())),
+            ("cursor", Some(last.id.to_string())),
+        ];
+        next(&context, &format!("/api/projects/{team}/persons"), &params)
+    });
+    Ok(Json(PersonPage {
+        next,
+        previous: None,
+        results: with_ids(&context, team, rows, FEW_IDS).await?,
+    }))
+}
+
+/// One person, by uuid or id.
+#[utoipa::path(get, path = "/api/projects/{team_id}/persons/{id}", operation_id = "getPerson",
+    params(("team_id" = i64, Path), ("id" = String, Path, description = "Uuid or id")),
+    responses((status = 200, body = PersonBody), (status = 401, body = ErrorBody),
+        (status = 403, body = ErrorBody), (status = 404, body = ErrorBody)))]
+pub(crate) async fn read(
+    State(context): State<Context>,
+    headers: HeaderMap,
+    Path((team_id, id)): Path<(String, String)>,
+) -> Result<Json<PersonBody>, ApiError> {
+    let team = team(&team_id)?;
+    context.auth.team(&headers, team, READ).await?;
+    Ok(Json(one(&context, team, Key::parse(&id)?).await?))
+}
+
+async fn change(
+    context: &Context,
+    access: &TeamAccess,
+    key: Key,
+    set: Properties,
+    unset: Vec<String>,
+) -> Result<Json<PersonBody>, ApiError> {
+    let attr = if unset.is_empty() {
+        "properties"
+    } else {
+        "$unset"
+    };
+    let count = set.len().max(unset.len());
+    if !(1..=MAX_ITEMS).contains(&count) {
+        return Err(ApiError::invalid(attr, "Must be 1 to 1000 properties."));
+    }
+    let id = edit::set_properties(context, access, key, set, unset).await?;
+    Ok(Json(one(context, access.team.id, Key::Id(id)).await?))
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub(crate) struct PersonUpdate {
+    /// Only these are set. The others stay.
+    #[schema(value_type = HashMap<String, Value>)]
+    properties: Properties,
+}
+
+/// Sets properties. The answer already has them.
+#[utoipa::path(patch, path = "/api/projects/{team_id}/persons/{id}",
+    operation_id = "updatePerson",
+    params(("team_id" = i64, Path), ("id" = String, Path, description = "Uuid or id")),
+    request_body = PersonUpdate,
+    responses((status = 200, body = PersonBody), (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
+        (status = 404, body = ErrorBody)))]
+pub(crate) async fn update(
+    State(context): State<Context>,
+    headers: HeaderMap,
+    Path((team_id, id)): Path<(String, String)>,
+    update: Result<Json<PersonUpdate>, JsonRejection>,
+) -> Result<Json<PersonBody>, ApiError> {
+    let team = team(&team_id)?;
+    let access = context.auth.team(&headers, team, WRITE).await?;
+    let update = body(update)?;
+    change(
+        &context,
+        &access,
+        Key::parse(&id)?,
+        update.properties,
+        vec![],
+    )
+    .await
+}
+
+/// Either `key` and `value`, or `properties`.
+#[derive(Debug, Deserialize, ToSchema)]
+pub(crate) struct PropertyUpdate {
+    key: Option<String>,
+    /// Any JSON value.
+    #[serde(default, deserialize_with = "present")]
+    value: Option<Value>,
+    #[schema(value_type = Option<HashMap<String, Value>>)]
+    properties: Option<Properties>,
+}
+
+/// Tells null from nothing.
+fn present<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<Value>, D::Error> {
+    Value::deserialize(from).map(Some)
+}
+
+/// Sets one property or several.
+#[utoipa::path(post, path = "/api/projects/{team_id}/persons/{id}/update_property",
+    operation_id = "updatePersonProperty",
+    params(("team_id" = i64, Path), ("id" = String, Path, description = "Uuid or id")),
+    request_body = PropertyUpdate,
+    responses((status = 200, body = PersonBody), (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
+        (status = 404, body = ErrorBody)))]
+pub(crate) async fn update_property(
+    State(context): State<Context>,
+    headers: HeaderMap,
+    Path((team_id, id)): Path<(String, String)>,
+    update: Result<Json<PropertyUpdate>, JsonRejection>,
+) -> Result<Json<PersonBody>, ApiError> {
+    let team = team(&team_id)?;
+    let access = context.auth.team(&headers, team, WRITE).await?;
+    let update = body(update)?;
+    let set = match update.properties {
+        Some(properties) => properties,
+        None => {
+            let missing = |attr| ApiError::invalid(attr, "This field is required.");
+            let key = update.key.ok_or_else(|| missing("key"))?;
+            let value = update.value.ok_or_else(|| missing("value"))?;
+            Properties::from_iter([(key, value)])
+        }
+    };
+    change(&context, &access, Key::parse(&id)?, set, vec![]).await
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+#[serde(untagged)]
+pub(crate) enum Keys {
+    One(String),
+    Many(Vec<String>),
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub(crate) struct PropertyDeletion {
+    /// The key, or several.
+    #[serde(rename = "$unset")]
+    unset: Keys,
+}
+
+/// Removes properties. Keys that the person does not have are ignored.
+#[utoipa::path(post, path = "/api/projects/{team_id}/persons/{id}/delete_property",
+    operation_id = "deletePersonProperty",
+    params(("team_id" = i64, Path), ("id" = String, Path, description = "Uuid or id")),
+    request_body = PropertyDeletion,
+    responses((status = 200, body = PersonBody), (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
+        (status = 404, body = ErrorBody)))]
+pub(crate) async fn delete_property(
+    State(context): State<Context>,
+    headers: HeaderMap,
+    Path((team_id, id)): Path<(String, String)>,
+    deletion: Result<Json<PropertyDeletion>, JsonRejection>,
+) -> Result<Json<PersonBody>, ApiError> {
+    let team = team(&team_id)?;
+    let access = context.auth.team(&headers, team, WRITE).await?;
+    let keys = match body(deletion)?.unset {
+        Keys::One(key) => vec![key],
+        Keys::Many(keys) => keys,
+    };
+    change(&context, &access, Key::parse(&id)?, Properties::new(), keys).await
+}
+
+/// PostHog looks only at whether these parameters are there. We also take a no.
+fn is_set(params: &HashMap<String, String>, name: &str) -> bool {
+    let value = params.get(name);
+    value.is_some_and(|value| !matches!(value.to_lowercase().as_str(), "false" | "0"))
+}
+
+fn unsupported(name: &str) -> ApiError {
+    // Never ignored: the caller would think that it was done.
+    ApiError::invalid(name, "Not supported.")
+}
+
+/// Deletes a person. Its distinct ids can come back later with a new one.
+#[utoipa::path(delete, path = "/api/projects/{team_id}/persons/{id}",
+    operation_id = "deletePerson",
+    params(("team_id" = i64, Path), ("id" = String, Path, description = "Uuid or id"),
+        ("delete_events" = Option<bool>, Query,
+            description = "Also delete the events up to now, in the background")),
+    responses((status = 202, description = "The person is gone"),
+        (status = 400, body = ErrorBody), (status = 401, body = ErrorBody),
+        (status = 403, body = ErrorBody), (status = 404, body = ErrorBody)))]
+pub(crate) async fn delete(
+    State(context): State<Context>,
+    headers: HeaderMap,
+    Path((team_id, id)): Path<(String, String)>,
+    params: Result<Query<HashMap<String, String>>, QueryRejection>,
+) -> Result<StatusCode, ApiError> {
+    let team = team(&team_id)?;
+    let access = context.auth.team(&headers, team, WRITE).await?;
+    let params = query(params)?;
+    for name in ["delete_recordings", "keep_person"] {
+        if is_set(&params, name) {
+            return Err(unsupported(name));
+        }
+    }
+    let person = Selection::Keys(vec![Key::parse(&id)?]);
+    match edit::delete(&context, &access, person, is_set(&params, "delete_events")).await? {
+        0 => Err(ApiError::NotFound),
+        _ => Ok(StatusCode::ACCEPTED),
+    }
+}
+
+/// Either `ids` or `distinct_ids`, at most 1,000.
+#[derive(Debug, Deserialize, ToSchema)]
+pub(crate) struct BulkDeletion {
+    /// Uuids or ids of persons.
+    #[schema(value_type = Option<Vec<String>>)]
+    ids: Option<Vec<Value>>,
+    distinct_ids: Option<Vec<String>>,
+    /// Also delete the events up to now, in the background.
+    #[serde(default)]
+    delete_events: bool,
+    #[serde(default)]
+    #[schema(ignore)]
+    delete_recordings: bool,
+    #[serde(default)]
+    #[schema(ignore)]
+    keep_person: bool,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub(crate) struct BulkDeletionResult {
+    pub persons_found: usize,
+    pub persons_deleted: usize,
+    pub events_queued_for_deletion: bool,
+}
+
+/// Deletes many persons at once. Unknown ones are ignored.
+#[utoipa::path(post, path = "/api/projects/{team_id}/persons/bulk_delete",
+    operation_id = "deletePersons", params(("team_id" = i64, Path)),
+    request_body = BulkDeletion,
+    responses((status = 202, body = BulkDeletionResult), (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
+        (status = 404, body = ErrorBody)))]
+pub(crate) async fn bulk_delete(
+    State(context): State<Context>,
+    headers: HeaderMap,
+    Path(team_id): Path<String>,
+    deletion: Result<Json<BulkDeletion>, JsonRejection>,
+) -> Result<(StatusCode, Json<BulkDeletionResult>), ApiError> {
+    let team = team(&team_id)?;
+    let access = context.auth.team(&headers, team, WRITE).await?;
+    let deletion = body(deletion)?;
+    for (name, is_set) in [
+        ("delete_recordings", deletion.delete_recordings),
+        ("keep_person", deletion.keep_person),
+    ] {
+        if is_set {
+            return Err(unsupported(name));
+        }
+    }
+    let selection = match (deletion.ids, deletion.distinct_ids) {
+        (Some(ids), None) => {
+            let keys = ids.iter().map(|id| {
+                let id = id.as_str().map_or_else(|| id.to_string(), str::to_owned);
+                Key::parse(&id).map_err(|_| ApiError::invalid("ids", "Must be uuids or ids."))
+            });
+            Selection::Keys(keys.collect::<Result<_, _>>()?)
+        }
+        (None, Some(ids)) => Selection::DistinctIds(ids),
+        _ => return Err(unreadable("Give either `ids` or `distinct_ids`.")),
+    };
+    let count = match &selection {
+        Selection::Keys(keys) => keys.len(),
+        Selection::DistinctIds(ids) => ids.len(),
+    };
+    if !(1..=MAX_ITEMS).contains(&count) {
+        return Err(unreadable("Give 1 to 1000 persons."));
+    }
+    let deleted = edit::delete(&context, &access, selection, deletion.delete_events).await?;
+    let result = BulkDeletionResult {
+        persons_found: deleted,
+        persons_deleted: deleted,
+        events_queued_for_deletion: deletion.delete_events && deleted > 0,
+    };
+    Ok((StatusCode::ACCEPTED, Json(result)))
+}
+
+/// Give one of the two, or none to keep only one distinct id.
+#[derive(Debug, Default, Deserialize, ToSchema)]
+pub(crate) struct PersonSplit {
+    /// Keeps this one, and gives all others persons of their own.
+    main_distinct_id: Option<String>,
+    /// Gives only these persons of their own.
+    distinct_ids_to_split: Option<Vec<String>>,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub(crate) struct Success {
+    pub success: bool,
+}
+
+/// Undoes merges: distinct ids get persons of their own, without properties. Their
+/// events move with them.
+#[utoipa::path(post, path = "/api/projects/{team_id}/persons/{id}/split",
+    operation_id = "splitPerson",
+    params(("team_id" = i64, Path), ("id" = String, Path, description = "Uuid or id")),
+    request_body = PersonSplit,
+    responses((status = 201, body = Success), (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
+        (status = 404, body = ErrorBody)))]
+pub(crate) async fn split(
+    State(context): State<Context>,
+    headers: HeaderMap,
+    Path((team_id, id)): Path<(String, String)>,
+    split: Result<Json<PersonSplit>, JsonRejection>,
+) -> Result<(StatusCode, Json<Success>), ApiError> {
+    let team = team(&team_id)?;
+    let access = context.auth.team(&headers, team, WRITE).await?;
+    let split = body(split)?;
+    let main = split.main_distinct_id.filter(|id| !id.is_empty());
+    let split = match (main, split.distinct_ids_to_split) {
+        (Some(_), Some(_)) => return Err(unreadable("Give only one of the two.")),
+        (_, Some(ids)) if ids.is_empty() => {
+            return Err(ApiError::invalid(
+                "distinct_ids_to_split",
+                "Must not be empty.",
+            ));
+        }
+        (_, Some(ids)) => Split::These(ids),
+        (main, None) => Split::AllBut(main),
+    };
+    edit::split(&context, &access, Key::parse(&id)?, split).await?;
+    Ok((StatusCode::CREATED, Json(Success { success: true })))
+}

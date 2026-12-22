@@ -1,0 +1,346 @@
+//! Jobs that change the stored events. They run alone in the lane's ClickHouse.
+
+use std::time::Duration;
+
+use app_core::log::{Consumer, Start, Stream};
+use app_core::persons::{MergeKind, PersonStore, person_uuid};
+use app_core::testing::MemoryLog;
+use chrono::{DateTime, TimeDelta, Utc};
+use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
+use uuid::Uuid;
+
+use super::outbox::rows;
+use super::support::{Setup, change, merge, personless};
+use crate::edit::{self, Selection};
+use crate::{erase, fold, outbox};
+
+async fn insert(setup: &Setup, events: Vec<Value>) {
+    let data: Vec<_> = events.iter().map(Value::to_string).collect();
+    let insert = setup
+        .context
+        .clickhouse
+        .statement("INSERT INTO events FORMAT JSONEachRow");
+    let insert = insert.setting("max_partitions_per_insert_block", 0);
+    insert.insert(data.join("\n").into(), None).await.unwrap();
+}
+
+fn time(time: DateTime<Utc>) -> String {
+    time.format("%Y-%m-%d %H:%M:%S%.6f").to_string()
+}
+
+fn event(setup: &Setup, name: &str, id: &str, person: Uuid, at: DateTime<Utc>) -> Value {
+    json!({
+        "team_id": setup.team(), "uuid": Uuid::new_v4(), "event": name, "distinct_id": id,
+        "timestamp": time(at), "created_at": time(Utc::now()), "properties": "{}",
+        "person_id": person, "version": Utc::now().timestamp_micros(),
+    })
+}
+
+async fn names(setup: &Setup) -> Vec<String> {
+    let events = "SELECT event FROM events FINAL WHERE team_id = {team:Int64} ORDER BY event";
+    let events = rows(setup, events).await.into_iter();
+    events
+        .map(|row| row["event"].as_str().unwrap().to_owned())
+        .collect()
+}
+
+async fn erase_all(setup: &Setup) {
+    let jobs = std::mem::take(&mut *setup.jobs.0.lock().unwrap());
+    assert!(!jobs.is_empty());
+    for job in jobs {
+        let handler = crate::jobs()
+            .into_iter()
+            .find(|handler| handler.kind() == job.kind);
+        let stop = CancellationToken::new();
+        handler
+            .unwrap()
+            .run(&setup.context, job.payload, stop)
+            .await
+            .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn events_of_deleted_persons() {
+    let setup = Setup::new().await;
+    let _alone = setup.clickhouse_alone().await;
+    let team = setup.team();
+    let uuid = |id: &str| person_uuid(team, id);
+    let id = "it's \\ \"é\"\n";
+    let changes = vec![
+        personless("early", 0),
+        merge(id, 1, "early", MergeKind::Safe),
+        merge(id, 2, "anon", MergeKind::Safe),
+        change("other", 3, json!({})),
+    ];
+    setup.apply(changes).await;
+    let (now, day) = (Utc::now(), TimeDelta::days(1));
+    let mut future = event(&setup, "future", id, uuid(id), now + day);
+    future["created_at"] = json!(time(now - day));
+    insert(
+        &setup,
+        vec![
+            event(&setup, "gone", id, uuid(id), now - day * 400),
+            event(&setup, "gone", id, uuid(id), now - day),
+            // Before the merges.
+            event(&setup, "gone", "early", uuid("early"), now - day * 40),
+            event(&setup, "gone", "anon", uuid("anon"), now - day * 40),
+            event(&setup, "stays", "other", uuid("other"), now - day),
+            future,
+        ],
+    )
+    .await;
+    let person = Selection::DistinctIds(vec![id.into()]);
+    edit::delete(&setup.context, &setup.access(team), person, true)
+        .await
+        .unwrap();
+    // It comes back before the job runs.
+    setup.apply(vec![change("anon", 9, json!({}))]).await;
+    tokio::time::sleep(Duration::from_millis(5)).await;
+    insert(
+        &setup,
+        vec![event(&setup, "returned", "anon", uuid("anon"), Utc::now())],
+    )
+    .await;
+    erase_all(&setup).await;
+    assert_eq!(names(&setup).await, ["future", "returned", "stays"]);
+    let done = "SELECT count(*) FROM person_deletions WHERE team_id = $1
+        AND events_deleted_at IS NOT NULL";
+    assert_eq!(setup.number(done).await, 1);
+    setup.finish().await;
+}
+
+#[tokio::test]
+async fn events_that_were_to_stay() {
+    let setup = Setup::new().await;
+    let _alone = setup.clickhouse_alone().await;
+    let team = setup.team();
+    let uuid = |id: &str| person_uuid(team, id);
+    let yesterday = Utc::now() - TimeDelta::days(1);
+    // First deleted without its events, then `b` returns with a person of its own.
+    setup.apply(vec![merge("a", 1, "b", MergeKind::Safe)]).await;
+    insert(
+        &setup,
+        vec![event(&setup, "kept", "b", uuid("a"), yesterday)],
+    )
+    .await;
+    let a = || Selection::DistinctIds(vec!["a".into()]);
+    edit::delete(&setup.context, &setup.access(team), a(), false)
+        .await
+        .unwrap();
+    setup.apply(vec![change("b", 5, json!({}))]).await;
+    insert(
+        &setup,
+        vec![event(&setup, "gone", "b", uuid("b"), yesterday)],
+    )
+    .await;
+    // `c` was with `b` once, and has been split off.
+    setup
+        .apply(vec![merge("b", 6, "c", MergeKind::Force)])
+        .await;
+    insert(
+        &setup,
+        vec![event(&setup, "of c", "c", uuid("b"), yesterday)],
+    )
+    .await;
+    let split = edit::Split::These(vec!["c".into()]);
+    let key = edit::Key::Uuid(uuid("b"));
+    edit::split(&setup.context, &setup.access(team), key, split)
+        .await
+        .unwrap();
+    let b = Selection::DistinctIds(vec!["b".into()]);
+    edit::delete(&setup.context, &setup.access(team), b, true)
+        .await
+        .unwrap();
+    erase_all(&setup).await;
+    assert_eq!(names(&setup).await, ["kept", "of c"]);
+    setup.finish().await;
+}
+
+#[tokio::test]
+async fn single_events_and_the_space_on_disk() {
+    let setup = Setup::new().await;
+    let _alone = setup.clickhouse_alone().await;
+    let person = person_uuid(setup.team(), "p");
+    let old = Utc::now() - TimeDelta::days(70);
+    let events = vec![
+        event(&setup, "one", "p", person, Utc::now()),
+        event(&setup, "two", "p", person, old),
+        event(&setup, "three", "p", person, old),
+    ];
+    insert(&setup, events.clone()).await;
+    for gone in &events[..2] {
+        let uuid: Uuid = gone["uuid"].as_str().unwrap().parse().unwrap();
+        sqlx::query("INSERT INTO event_deletions (team_id, event_uuid) VALUES ($1, $2)")
+            .bind(setup.team())
+            .bind(uuid)
+            .execute(&setup.context.postgres)
+            .await
+            .unwrap();
+    }
+    let stop = CancellationToken::new();
+    erase::delete_events(&setup.context, &stop)
+        .await
+        .map_err(|error| error.0)
+        .unwrap();
+    assert_eq!(names(&setup).await, ["three"]);
+    let left = "SELECT count(*) FROM event_deletions WHERE team_id = $1
+        AND events_deleted_at IS NULL";
+    assert_eq!(setup.number(left).await, 0);
+
+    let marked = "SELECT count() AS n FROM system.parts WHERE database = currentDatabase()
+        AND table = 'events' AND active AND has_lightweight_delete AND {team:Int64} > 0";
+    assert_ne!(rows(&setup, marked).await[0]["n"], 0);
+    erase::purge(&setup.context, &stop)
+        .await
+        .map_err(|error| error.0)
+        .unwrap();
+    assert_eq!(rows(&setup, marked).await[0]["n"], 0);
+    assert_eq!(names(&setup).await, ["three"]);
+    setup.finish().await;
+}
+
+const EVENTS: &str = "SELECT event, toString(person_id) AS person FROM events FINAL
+    WHERE team_id = {team:Int64} ORDER BY event";
+const OVERRIDES: &str = "SELECT distinct_id FROM person_overrides FINAL
+    WHERE team_id = {team:Int64} ORDER BY distinct_id";
+
+async fn fold_now(setup: &Setup) -> Result<(), String> {
+    let stop = CancellationToken::new();
+    let done = fold::fold(&setup.context, &stop).await;
+    done.map_err(|error| format!("{:?}", error.0))
+}
+
+#[tokio::test]
+async fn overrides_become_part_of_the_events() {
+    let setup = Setup::new().await;
+    let _alone = setup.clickhouse_alone().await;
+    let team = setup.team();
+    let uuid = |id: &str| person_uuid(team, id);
+    let (now, day) = (Utc::now(), TimeDelta::days(1));
+    insert(
+        &setup,
+        vec![
+            event(&setup, "1", "b", uuid("b"), now - day * 500),
+            event(&setup, "2", "b", uuid("b"), now - day),
+            event(&setup, "3", "c", uuid("c"), now - day),
+            event(&setup, "4", "a", uuid("a"), now - day),
+            event(&setup, "5", "gone", uuid("gone"), now - day),
+        ],
+    )
+    .await;
+    let merges = vec![
+        change("a", 0, json!({})),
+        merge("b", 0, "c", MergeKind::Safe),
+        merge("a", 1, "b", MergeKind::Force),
+        merge("x", 1, "gone", MergeKind::Force),
+    ];
+    setup.apply(merges).await;
+    let x = Selection::DistinctIds(vec!["x".into()]);
+    edit::delete(&setup.context, &setup.access(team), x, false)
+        .await
+        .unwrap();
+    // Twice, as after a crash before the overrides are removed.
+    fold_now(&setup).await.unwrap();
+    fold_now(&setup).await.unwrap();
+    let person = |name: &str, id: &str| json!({"event": name, "person": uuid(id)});
+    let expected = [
+        person("1", "a"),
+        person("2", "a"),
+        person("3", "a"),
+        person("4", "a"),
+        person("5", "gone"),
+    ];
+    assert_eq!(rows(&setup, EVENTS).await, expected);
+    assert_eq!(rows(&setup, OVERRIDES).await, [] as [Value; 0]);
+
+    // The next merge goes on with a higher version.
+    setup
+        .apply(vec![
+            change("z", 2, json!({})),
+            merge("z", 2, "a", MergeKind::Force),
+        ])
+        .await;
+    outbox::flush(&setup.context.postgres, &setup.context.clickhouse)
+        .await
+        .unwrap();
+    assert_eq!(rows(&setup, OVERRIDES).await.len(), 3);
+    fold_now(&setup).await.unwrap();
+    assert_eq!(rows(&setup, EVENTS).await[0], person("1", "z"));
+    setup.finish().await;
+}
+
+#[tokio::test]
+async fn folding_waits_for_events_on_their_way() {
+    let mut setup = Setup::new().await;
+    let _alone = setup.clickhouse_alone().await;
+    let log = std::sync::Arc::new(MemoryLog::default());
+    setup.context.log = log.clone();
+    let (stream, consumer) = (Stream::Events, Consumer::Ingest);
+    let log = &setup.context.log;
+    log.register(stream, consumer, Start::Oldest).await.unwrap();
+    log.append(stream, vec!["x".into()]).await.unwrap();
+    log.prepare(stream, consumer, 1).await.unwrap();
+    // The person of this event was decided before the merge, but it is stored later.
+    let team = setup.team();
+    let late = event(&setup, "late", "b", person_uuid(team, "b"), Utc::now());
+    setup.apply(vec![merge("a", 0, "b", MergeKind::Safe)]).await;
+    let store = async {
+        tokio::time::sleep(Duration::from_millis(1500)).await;
+        insert(&setup, vec![late]).await;
+        log.commit(stream, consumer, 1).await.unwrap();
+    };
+    let (folded, ()) = tokio::join!(fold_now(&setup), store);
+    folded.unwrap();
+    let expected = json!({"event": "late", "person": person_uuid(team, "a")});
+    assert_eq!(rows(&setup, EVENTS).await, [expected]);
+    setup.finish().await;
+}
+
+#[tokio::test]
+async fn a_merge_while_folding_keeps_its_override() {
+    let setup = Setup::new().await;
+    let _alone = setup.clickhouse_alone().await;
+    let team = setup.team();
+    let person = person_uuid(team, "b");
+    insert(&setup, vec![event(&setup, "1", "b", person, Utc::now())]).await;
+    setup.apply(vec![merge("a", 0, "b", MergeKind::Safe)]).await;
+    let more = async {
+        for n in 0..40 {
+            setup
+                .apply(vec![merge(&format!("t{n}"), 0, "b", MergeKind::Force)])
+                .await;
+            let (pool, clickhouse) = (&setup.context.postgres, &setup.context.clickhouse);
+            outbox::flush(pool, clickhouse).await.unwrap();
+        }
+    };
+    let (folded, ()) = tokio::join!(fold_now(&setup), more);
+    folded.unwrap();
+    let now = setup.store.person(team, "b").await.unwrap().unwrap().uuid;
+    let resolved = "SELECT toString(if(o.version > 0, o.person_id, e.person_id)) AS person
+        FROM events AS e LEFT JOIN (SELECT * FROM person_overrides FINAL
+            WHERE team_id = {team:Int64} AND is_deleted = 0) AS o USING (distinct_id)
+        WHERE e.team_id = {team:Int64}";
+    assert_eq!(rows(&setup, resolved).await, [json!({"person": now})]);
+    setup.finish().await;
+}
+
+#[tokio::test]
+async fn no_folding_while_copying() {
+    let setup = Setup::new().await;
+    let _alone = setup.clickhouse_alone().await;
+    setup.apply(vec![merge("a", 0, "b", MergeKind::Safe)]).await;
+    outbox::flush(&setup.context.postgres, &setup.context.clickhouse)
+        .await
+        .unwrap();
+    let unit = "INSERT INTO migration_units (source, entity, unit) SELECT 'x', 'events', $1::text";
+    sqlx::query(unit)
+        .bind("2025-01")
+        .execute(&setup.context.postgres)
+        .await
+        .unwrap();
+    fold_now(&setup).await.unwrap();
+    assert_eq!(rows(&setup, OVERRIDES).await.len(), 1);
+    setup.finish().await;
+}

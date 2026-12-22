@@ -7,18 +7,39 @@ use app_core::jobs::JobHandler;
 use tokio_util::sync::CancellationToken;
 use utoipa_axum::router::OpenApiRouter;
 
+mod edit;
+mod erase;
+mod events;
+mod fold;
+mod http;
+mod outbox;
+mod results;
+mod store;
+#[cfg(test)]
+mod tests;
+mod text;
+mod work;
+
+pub use outbox::{Metrics, metrics};
+pub use store::PgPersons;
+
 /// All HTTP endpoints of this module.
 pub fn routes() -> OpenApiRouter<Context> {
-    OpenApiRouter::new()
+    http::routes()
 }
 
 /// Handlers for the background jobs of this module.
 pub fn jobs() -> Vec<Arc<dyn JobHandler>> {
-    vec![]
+    vec![
+        Arc::new(erase::DeletePersonEvents),
+        Arc::new(erase::DeleteEvents),
+        Arc::new(erase::Purge),
+        Arc::new(fold::Fold),
+    ]
 }
 
 /// Background work, until `stop`.
-pub async fn run(_context: Context, stop: CancellationToken) -> anyhow::Result<()> {
-    stop.cancelled().await;
+pub async fn run(context: Context, stop: CancellationToken) -> anyhow::Result<()> {
+    outbox::run(&context, &stop).await;
     Ok(())
 }
