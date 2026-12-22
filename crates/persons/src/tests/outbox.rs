@@ -137,7 +137,15 @@ async fn clickhouse_down_only_makes_it_grow() {
     assert_eq!(waiting(&setup).await, 30);
     outbox::measure(&setup.context.postgres).await.unwrap();
     assert_eq!(crate::metrics().rows(), 30);
-    assert!(crate::metrics().failures() > 0);
+    // The first round can come before the first change. The next one is 2 s later.
+    tokio::time::timeout(Duration::from_secs(30), async {
+        while crate::metrics().failures() == 0 {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .expect("no round failed");
+    assert_eq!(waiting(&setup).await, 30);
     assert_eq!(crate::metrics().sent(), 0);
     setup
         .execute(
