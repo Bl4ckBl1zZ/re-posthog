@@ -6,10 +6,12 @@
 //! - [`crypto`], [`hashes`]: values that PostHog stores encrypted or hashed.
 //! - [`progress`], [`report`]: units that can be resumed, findings, output.
 //! - [`check`]: `migrate check`.
+//! - [`convert`]: stored insights, dashboards, cohorts, actions and flags in our format.
 
 pub mod check;
 pub mod cli;
 pub mod config;
+pub mod convert;
 pub mod crypto;
 pub mod hashes;
 pub mod progress;
