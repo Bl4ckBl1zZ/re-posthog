@@ -94,25 +94,25 @@ async fn next_batch(context: &Context, settings: Settings, hurry: bool) -> anyho
     let position = log.position(STREAM, CONSUMER).await?;
     let start = position.committed;
     steps::reached("before reading").await;
-    if let Some(end) = position.prepared {
-        let batch = log
-            .read(STREAM, start, Some(end), settings.batch_bytes)
-            .await?;
-        process(context, settings, start..end, batch).await?;
-        return Ok(true);
+    if position.prepared.is_none() {
+        log.wait_for(STREAM, start).await?;
+        if !hurry {
+            sleep(settings.wait).await;
+        }
     }
-    log.wait_for(STREAM, start).await?;
-    if !hurry {
-        sleep(settings.wait).await;
-    }
-    let batch = log.read(STREAM, start, None, settings.batch_bytes).await?;
-    let end = batch.next;
+    let max_bytes = settings.batch_bytes;
+    let batch = log
+        .read(STREAM, start, position.prepared, max_bytes)
+        .await?;
+    let end = position.prepared.unwrap_or(batch.next);
     if end == start {
         return Ok(false);
     }
+    // Also for a batch that a crash interrupted.
     log.prepare(STREAM, CONSUMER, end).await?;
+    let token = batch_token(log.as_ref(), STREAM, start..end);
     steps::reached("after prepare").await;
-    process(context, settings, start..end, batch).await?;
+    process(context, settings, start..end, token, batch).await?;
     Ok(log.bounds(STREAM).await?.end > end)
 }
 
@@ -120,6 +120,7 @@ async fn process(
     context: &Context,
     settings: Settings,
     range: Range<Offset>,
+    token: String,
     mut batch: Batch,
 ) -> anyhow::Result<()> {
     let log = &context.log;
@@ -138,7 +139,6 @@ async fn process(
     let sessions = std::mem::take(&mut pending.sessions);
     let blocks = pending.finish();
     let count = blocks.len();
-    let token = batch_token(log.as_ref(), STREAM, range.clone());
     let mut write = Write::new(blocks, Some(token));
     let mut pauses = Pauses::new(settings.max_pause);
     // Here and not in `run`, or an outage would leave a file for each attempt.
