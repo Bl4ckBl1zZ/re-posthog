@@ -14,22 +14,23 @@ Phase 1 is running. Started 2026-12-22. The limit of 8 agents was lifted by the 
 | P0.3 Migration inventory | merged (PR 5) | | |
 | P0.5a Skeleton and log contract | merged (PR 1) | | |
 | P0.5b Schemas, contracts, fakes | merged (PR 3) | main:21500 | |
-| A1 On-disk log | PR 21 (950a25d), review | a | crates/capture/src/disk_log |
-| C1 Accounts | PR 8, green, security re-check running | c | crates/api/src/accounts |
-| C2 Jobs | done (3ff3858), lock file and PR next, re-check running | jobs:22000 | crates/jobs |
-| E1 HogQL | done (3ff7282), review; then property columns | e | crates/query except insights |
-| F1 Web shell | PR 17, review | f | web except charts |
+| A1 On-disk log | PR 21, fixes written; full suite, 60 planted bugs and benchmark started again after the T3 restart | a | crates/capture/src/disk_log |
+| C1 Accounts | PR 8, second round of security fixes (3 high) | c | crates/api/src/accounts |
+| C2 Jobs | merged (PR 23) | jobs:22000 | crates/jobs |
+| E1 HogQL | fixing review findings (2 critical); then ClickHouse migration 0003 (own columns) | e | crates/query except insights |
+| F1 Web shell | PR 17, fixing review findings (7 high); then shared pickers and query runner | f | web except charts |
 | F2 Charts | merged (PR 7) | charts:22100 | web/src/charts |
-| G1 Migration base and check | PR 11, fixing review findings | g | crates/migrate except convert |
-| G2 Format converters | PR 14, fixed (fed2cde), re-check running | convert:22200 | crates/migrate/src/convert |
+| G1 Migration base and check | PR 11, fixing re-check findings (6 before copy); migration 0009 | g | crates/migrate except convert |
+| G2 Format converters | merged (PR 14) | convert:22200 | crates/migrate/src/convert |
 | H1 Reference PostHog, differential tests | running | h | tests/reference, tests/differential, tools/test/reference |
-| H2 SDK, load, crash and browser tests | running | sdke2e:22300 | tests/{sdk,load,crash,e2e}, tools/test |
-| P1 Images, install, backup | PR 12, fixing review findings | pack:22400 | deploy, Dockerfile, docs/install.md, docs/operations.md |
-| A2 Capture endpoints | PR 18, review running | cap:22500 | crates/capture except disk_log |
-| A3 Ingestion, writer, GeoIP, mirror | running | ingest:22600 | crates/ingest |
-| B1 Persons, groups, merges | PR 16, review running | b | crates/persons |
-| D1 Flags and remote config | PR 15, fixing review findings | d | crates/flags |
-| R1 Recording storage and API | done (db723b4), review; adapts to `prepare` later | replay:22700 | crates/replay |
+| H2 SDK, load, crash and browser tests | PR 25, review running | sdke2e:22300 | tests/{sdk,load,crash,e2e}, tools/test |
+| P1 Images, install, backup | PR 12, fixed (1892bcb), re-check running | pack:22400 | deploy, Dockerfile, docs/install.md, docs/operations.md |
+| A2 Capture endpoints | PR 18, fixed (9f2f600), short re-check, then merge | cap:22500 | crates/capture except disk_log |
+| A3 Ingestion, writer, GeoIP, mirror | PR 24, fixing review findings (4 high); then `prepare` and `ingested_event` | ingest:22600 | crates/ingest |
+| B1 Persons, groups, merges | PR 16, fixing review findings (3 high); migration 0007 | b | crates/persons |
+| D1 Flags and remote config | PR 15, last fixes after re-check, then merge | d | crates/flags |
+| R1 Recording storage and API | fixing review findings (2 critical); may use migration 0008 | replay:22700 | crates/replay |
+| O1, O2 Overflow builds on boat.dev | merged (PR 10, 22); O2 again: skip VMs with a full disk, delete nothing | - | tools/dev/boat-run |
 | G3 Copy of app data | after G1, G2 | | crates/migrate/src/copy |
 | Start-up wiring in `main` | orchestrator, once A, B, C, E are merged | | |
 
@@ -68,16 +69,52 @@ trend 22 ms, with `FINAL` 263 ms.
   The log stores with a prepared batch the id it was prepared under, so a restored log
   with a new id finishes that batch with its original token. A3 and R1 adapt after the merge.
 - Migration numbers: Postgres 0006 `teams.ingested_event` (C1; set by A3, copied by G3).
-  Planned: 0007 persons (drop `personless_distinct_ids`, `person_deletions.distinct_ids`),
-  ClickHouse 0003 own columns for common properties (E1).
-- Migration copies whether an e-mail address was confirmed. Otherwise users lose their
-  keys and second factor at the first password reset.
-- Allocator: glibc keeps up to 1.5 GB after many large recordings. Decide after A2's review.
+  0007 persons (B1): version per team, hashes of deleted ids, `migration_state`.
+  0008 recording files (R1), 0009 findings of the migration (G1). ClickHouse 0003 own columns for common properties (E1).
+- `app_core::migration::{is_open, open, close}` (B1): open from the first `mirror` or
+  `copy` until cutover is finished. Person overrides are not folded meanwhile.
+- Migration reports flags stored in version 2 (PostHog pilot): they are not evaluated here.
+- fancy-regex, regex-automata and regex-syntax are pinned to PostHog's versions (flags).
+- Never run `migrate check` during an upgrade of the old PostHog: a long count holds a read
+  lock, and the upgrade would make other queries queue behind it. For the guide.
+- Migration copies `is_email_verified`: null counts as confirmed, only `false` as not.
+  Otherwise users lose their keys and second factor at the first password reset.
+- Allocator: jemalloc in the binary (after nine attacks 149 MiB stay, glibc 523 MiB). Server
+  start-up: HTTP/1 half-close with hyper-util's `auto::Builder` (`axum::serve` cannot: 8
+  of 200 beacons of closing pages were stored, 200 with it), with a permanent test over a
+  real socket; a header read timeout.
+- Wiring: a panic hook that logs only the location, since panic texts can hold customer data.
 - Wiring: the shared Postgres pool needs a time limit for sqlx's ping on release, as the
-  jobs worker has. Without it, connections that go silent use up the pool for good.
+  jobs worker has. Without it, connections that go silent use up the pool for good. The
+  `after_release` hook only makes this rarer: sqlx pings a second time without a limit. The
+  jobs worker therefore replaces its pool. For the shared pool: try TCP keepalives and a
+  TCP user timeout, with a test that silences the network (untested so far).
 - Local checks only regenerate files (`rewrite/tmp/regen.sh`); CI runs the full suite.
-- O2 (branch t3/boat-three-vms): up to 3 overflow VMs, 40 hours. Fixing review findings.
-  Install only when no `boat-run` job runs, then one real check with 2 VMs.
+- O2 merged (PR 22): up to 3 overflow VMs, 40 hours together; checked with 3 real VMs.
+- Rule: bytes of a deleted recording are wiped from shared files within 7 days.
+- The ClickHouse client sets `wait_end_of_query=1`, so ClickHouse writes every result to
+  its own disk. Give the read client a `buffer_size` (lane E, after its review).
+- Wiring from ingestion: `context.geoip = app_ingest::MaxMind::open(..)`; capture refuses
+  requests with `X-Mirrored-By` (loops); config for the mirror rate (now 1,000 events/s);
+  size on disk from the log. Default GeoIP file: DB-IP City Lite (CC BY 4.0, needs a link).
+- The mirror gives up half of its backlog when the log is 80 % full, recordings first. Every
+  range it gives up is stored; `migrate verify` and the rollback guide must show them.
+- Limits of the ClickHouse read profile: 2 threads, 1 GiB and 300 s per query, spilling at
+  402,653,184 bytes, 0 refused. The engine must stay below them.
+- Repeat all backup and restore tests with the real server once `main` is wired. Idea for
+  later: the app copies its own log (`analytics backup-log`) instead of being paused.
+- Cohorts lane: for insights a `cohort` condition with `not_in` counts as negated
+  (posthog/models/property/parse.py), see crates/migrate/src/convert/README.md.
+- Security headers in the server: `default-src 'self'; script-src 'self'; style-src 'self'
+  'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; media-src 'self'
+  data: blob: https:; connect-src 'self'; worker-src 'self' blob:; frame-src 'self' blob:
+  about:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'`,
+  `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin`. The live event stream
+  must flush its headers at once and send keepalives.
+- serde_json has `float_roundtrip` for the whole workspace (comes with H2's PR).
+- Compose file: raise the limit of open files (Docker's 1,024 is too low under overload).
+- Retries near midnight UTC: a second copy can get another day and so another event key.
+  Test with the real server; the window of recent uuids could leave out the day.
 - CI: run the browser tests through `web/e2e/run.sh`.
 - `analytics log reset` must be wired in `main` (`DiskLog::open`, `reset_to_copy`).
 - `from_legacy_groups` counts for `/flags` only; `/flags/definitions` sends the conditions.
