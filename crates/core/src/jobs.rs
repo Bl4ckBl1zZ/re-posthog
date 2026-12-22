@@ -18,6 +18,9 @@ pub struct NewJob {
     /// If a waiting job of this kind has the same key, no job is added. Two jobs
     /// with the same key never run together, and they must do the same work: if one
     /// has to be retried while another waits, only the waiting one goes on.
+    ///
+    /// Shown to instance admins: use ids, not customer data. The key `schedule` is
+    /// reserved for the jobs of [`JobHandler::every`].
     pub unique_key: Option<String>,
     pub run_at: Option<DateTime<Utc>>,
     pub max_attempts: u32,
@@ -44,6 +47,9 @@ pub trait JobQueue: Send + Sync {
     -> Result<(), ApiError>;
 }
 
+/// The text is stored in `jobs.last_error` for a month and shown to instance admins,
+/// as is the text of a panic. Never put customer data, tokens or whole responses in
+/// it: name what failed, and ids.
 #[derive(Debug, thiserror::Error)]
 pub enum JobError {
     /// Tried again later, up to `max_attempts`.
@@ -56,6 +62,9 @@ pub enum JobError {
 
 /// A job can run more than once, for example after a crash, so running it again
 /// must be harmless.
+///
+/// There is no limit on how long a job runs: one that hangs keeps its place until the
+/// process ends. Set timeouts on everything it waits for.
 #[async_trait]
 pub trait JobHandler: Send + Sync {
     fn kind(&self) -> &'static str;
