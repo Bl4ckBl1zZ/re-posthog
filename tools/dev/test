@@ -588,6 +588,25 @@ t_boat_cancel() {
   equal "boat-run: no cancelled command ever ran" "$(cd "$B/vm/lane" && find . -name 'ran*')" ""
   sudo -n rm -rf -- "${B:?}/vm"   # partly made by root
 }
+
+# A job that is too big for now must not block smaller ones, but gets its turn.
+t_yield() {
+  local big
+  fake yield 14336
+  slot --mem 8 true & big=$!
+  until_true 10 status_has 'reason: memory' || fail "yield: setup"
+  check "yield: small jobs pass a big one that does not fit" timeout 15 "$here/slot" --mem 1 true
+  check "yield: the big one still waits" status_has '^waiting'
+  echo 900000 >"$REWRITE_FAKE_FREE_MB"
+  check "yield: it runs when there is room" until_true 15 gone "$big"
+  fake yieldnot 14336
+  SLOT_YIELD_FOR=0 slot --mem 8 true & big=$!
+  until_true 10 status_has 'reason: memory' || fail "yield: setup 2"
+  refused "yield: after its time it holds the queue" timeout 5 "$here/slot" --mem 1 true
+  echo 900000 >"$REWRITE_FAKE_FREE_MB"
+  check "yield: and runs first" until_true 15 gone "$big"
+}
+
 t_boat() { t_boat_limits & t_boat_jobs & t_boat_cancel & wait; }
 
 t_static() {
@@ -601,7 +620,7 @@ t_static() {
 t_lane() { t_sync; t_run; t_db; }
 groups=("$@")
 if ((${#groups[@]} == 0)); then
-  groups=(concurrency kill9 exit_and_signals memory lane env watch net provision boat static)
+  groups=(concurrency kill9 exit_and_signals memory yield lane env watch net provision boat static)
 fi
 for t in "${groups[@]}"; do
   (trap - EXIT; set +e; "t_$t"; echo "end t_$t") >"$tmp/t_$t.out" 2>&1 &

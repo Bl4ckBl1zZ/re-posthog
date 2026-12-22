@@ -9,6 +9,8 @@ source "$(dirname "$(readlink -f "$0")")/lib.sh"
 SLOTS=4
 KEEP_FREE_MB=10240
 RECENT=180        # seconds during which a job's unused allowance is reserved
+SMALL_MB=5120     # larger jobs that do not fit let others pass ...
+YIELD_FOR=${SLOT_YIELD_FOR:-600}   # ... for this many seconds, then they hold the queue
 FREE_CACHE=5      # seconds a Windows memory reading is reused
 DIR=$STATE/slot
 LOG=$DIR/slot.log
@@ -206,7 +208,14 @@ until try_slot; do
     said=$now
   fi
   if [[ $reason == memory:* ]] && ((now - dropped >= 60)); then drop_cache 7>&- 8>&-; dropped=$now; fi
-  sleep 0.5 7>&- 8>&-
+  if [[ $reason == memory:* ]] && ((mem > SMALL_MB && now - began < YIELD_FOR)); then
+    # Too big for now: let smaller jobs pass instead of blocking the queue.
+    flock -u 8
+    sleep 3 7>&- 8>&-
+    flock 8
+  else
+    sleep 0.5 7>&- 8>&-
+  fi
 done
 
 waited=$(($(date +%s) - began))
