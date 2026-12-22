@@ -1,0 +1,1064 @@
+//! The management API, against the lane's database.
+#![allow(clippy::unwrap_used)]
+
+use app_core::context::Context;
+use app_core::jobs::JobHandler;
+use app_core::teams::Team;
+use app_core::testing;
+use axum::Router;
+use axum::body::Body;
+use axum::http::Request;
+use http_body_util::BodyExt;
+use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
+use tower::ServiceExt;
+
+struct Api {
+    context: Context,
+    router: Router,
+    team: Team,
+    /// Another project, which the caller can use too.
+    second: Team,
+    /// A project of somebody else.
+    foreign: Team,
+}
+
+impl Api {
+    async fn start() -> Self {
+        let context = testing::context();
+        testing::seed(&context).await;
+        let team = testing::new_team(&context).await;
+        let second = testing::new_team(&context).await;
+        let foreign = testing::new_team(&context).await;
+        let context = testing::context_with(vec![team.clone(), second.clone(), foreign.clone()]);
+        let router = app_flags::routes()
+            .split_for_parts()
+            .0
+            .with_state(context.clone());
+        Self {
+            context,
+            router,
+            team,
+            second,
+            foreign,
+        }
+    }
+
+    async fn send(&self, auth: Option<&str>, method: &str, path: &str, body: &str) -> (u16, Value) {
+        let mut request = Request::builder().method(method).uri(path);
+        if let Some(auth) = auth {
+            request = request.header("authorization", auth);
+        }
+        let request = request.header("content-type", "application/json");
+        let request = request.body(Body::from(body.to_owned())).unwrap();
+        let response = self.router.clone().oneshot(request).await.unwrap();
+        let status = response.status().as_u16();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        (status, serde_json::from_slice(&body).unwrap_or(Value::Null))
+    }
+
+    fn auth(&self) -> String {
+        format!("Test {},{}", self.team.id, self.second.id)
+    }
+
+    fn path(&self, rest: &str) -> String {
+        format!("/api/projects/{}/feature_flags{rest}", self.team.id)
+    }
+
+    async fn call(&self, method: &str, rest: &str, body: Value) -> (u16, Value) {
+        self.send(
+            Some(&self.auth()),
+            method,
+            &self.path(rest),
+            &body.to_string(),
+        )
+        .await
+    }
+
+    async fn get(&self, rest: &str) -> Value {
+        let (status, body) = self.call("GET", rest, Value::Null).await;
+        assert_eq!(status, 200, "{rest}: {body}");
+        body
+    }
+
+    async fn create(&self, flag: Value) -> Value {
+        let (status, body) = self.call("POST", "", flag).await;
+        assert_eq!(status, 201, "{body}");
+        body
+    }
+
+    async fn patch(&self, id: &Value, change: Value) -> Value {
+        let (status, body) = self.call("PATCH", &format!("/{id}"), change).await;
+        assert_eq!(status, 200, "{body}");
+        body
+    }
+
+    /// The text of the error that a change gives.
+    async fn refused(&self, method: &str, rest: &str, body: Value) -> String {
+        let (status, body) = self.call(method, rest, body).await;
+        assert_eq!(status, 400, "{body}");
+        assert_eq!(body["type"], "validation_error");
+        body["detail"].as_str().unwrap().to_owned()
+    }
+
+    async fn evaluate(&self, team: &Team, distinct_id: &str) -> Value {
+        let body = json!({"token": team.api_token, "distinct_id": distinct_id});
+        let (status, body) = self
+            .send(None, "POST", "/flags/?v=2", &body.to_string())
+            .await;
+        assert_eq!(status, 200);
+        assert_eq!(body["errorsWhileComputingFlags"], false, "{body}");
+        body["flags"].clone()
+    }
+
+    async fn person(&self, distinct_id: &str, properties: Value) -> uuid::Uuid {
+        sqlx::query_scalar(
+            "WITH p AS (INSERT INTO persons (team_id, uuid, properties, created_at) \
+               VALUES ($1, gen_random_uuid(), $2, now()) RETURNING id, uuid), \
+             d AS (INSERT INTO person_distinct_ids (team_id, distinct_id, person_id) \
+               SELECT $1, $3, id FROM p) SELECT uuid FROM p",
+        )
+        .bind(self.team.id)
+        .bind(properties)
+        .bind(distinct_id)
+        .fetch_one(&self.context.postgres)
+        .await
+        .unwrap()
+    }
+
+    async fn cohort(&self, team: &Team, name: &str, is_static: bool, filters: Value) -> i64 {
+        sqlx::query_scalar(
+            "INSERT INTO cohorts (project_id, name, is_static, filters) VALUES ($1, $2, $3, $4) \
+             RETURNING id",
+        )
+        .bind(team.project_id)
+        .bind(name)
+        .bind(is_static)
+        .bind(filters)
+        .fetch_one(&self.context.postgres)
+        .await
+        .unwrap()
+    }
+}
+
+fn everybody() -> Value {
+    json!({"groups": [{"properties": [], "rollout_percentage": 100}]})
+}
+
+fn when(property: Value) -> Value {
+    json!({"groups": [{"properties": [property], "rollout_percentage": 100}]})
+}
+
+fn needs(flag: &Value) -> Value {
+    let id = flag["id"].to_string();
+    when(json!({"key": id, "type": "flag", "value": true, "operator": "flag_evaluates_to"}))
+}
+
+#[tokio::test]
+async fn create_change_delete_restore() {
+    let api = Api::start().await;
+    let flag = api
+        .create(json!({
+            "key": "one", "name": "First", "filters": everybody(), "tags": ["B", " a ", "b"],
+            "evaluation_contexts": ["Web"],
+        }))
+        .await;
+    assert_eq!(flag["version"], 1);
+    assert_eq!(flag["active"], true);
+    assert_eq!(flag["tags"], json!(["a", "b"]));
+    assert_eq!(flag["evaluation_contexts"], json!(["web"]));
+    assert_eq!(flag["status"], "ACTIVE");
+    assert_eq!(flag["created_by"]["email"], "user1@example.com");
+    assert_eq!(
+        flag["filters"]["groups"][0]["aggregation_group_type_index"],
+        Value::Null
+    );
+    let id = &flag["id"];
+    assert_eq!(api.get(&format!("/{id}/")).await, flag, "with a slash too");
+    assert_eq!(api.evaluate(&api.team, "x").await["one"]["enabled"], true);
+
+    // The next request sees the change.
+    let changed = api
+        .patch(id, json!({"active": false, "name": "Changed"}))
+        .await;
+    assert_eq!(changed["version"], 2);
+    assert_eq!(changed["filters"], flag["filters"]);
+    assert_eq!(api.evaluate(&api.team, "x").await, json!({}));
+
+    // Given keys of the filters replace the stored ones, the others stay.
+    let payload = json!({"filters": {"payloads": {"true": {"a": 1}}}});
+    let changed = api.patch(id, payload).await;
+    assert_eq!(changed["filters"]["payloads"], json!({"true": "{\"a\":1}"}));
+    assert_eq!(changed["filters"]["groups"], flag["filters"]["groups"]);
+    assert_eq!(
+        api.patch(id, json!({"filters": {}})).await["filters"],
+        changed["filters"]
+    );
+    let cleared = api.patch(id, json!({"filters": {"groups": []}})).await;
+    assert_eq!(cleared["filters"]["groups"], json!([]));
+
+    let (status, body) = api.call("DELETE", &format!("/{id}"), Value::Null).await;
+    assert_eq!((status, &body["code"]), (405, &json!("method_not_allowed")));
+    let deleted = api.patch(id, json!({"deleted": true})).await;
+    assert_eq!(
+        (&deleted["deleted"], &deleted["status"]),
+        (&json!(true), &json!("DELETED"))
+    );
+    assert_eq!(api.get("").await["count"], 0);
+    assert_eq!(api.get("?deleted=true").await["count"], 1);
+    // The key is free again, and then taken.
+    let other = api
+        .create(json!({"key": "one", "filters": everybody()}))
+        .await;
+    let text = api
+        .refused("PATCH", &format!("/{id}"), json!({"deleted": false}))
+        .await;
+    assert_eq!(text, "There is already a feature flag with this key.");
+    api.patch(&other["id"], json!({"deleted": true})).await;
+    assert_eq!(
+        api.patch(id, json!({"deleted": false})).await["deleted"],
+        false
+    );
+
+    let activity = api.get(&format!("/{id}/activity?limit=3")).await;
+    let actions: Vec<_> = activity["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|entry| &entry["activity"])
+        .collect();
+    assert_eq!(actions, ["restored", "deleted", "updated"]);
+    assert_eq!(activity["total_count"], 7);
+    assert!(activity["next"].is_string());
+    let change = json!([{"type": "FeatureFlag", "action": "changed", "field": "deleted",
+                         "before": true, "after": false}]);
+    assert_eq!(
+        activity["results"][0]["detail"],
+        json!({"name": "one", "changes": change})
+    );
+    assert_eq!(activity["results"][0]["user"]["email"], "user1@example.com");
+    assert_eq!(api.get("/activity?limit=100").await["total_count"], 9);
+    api.refused("GET", "/activity?limit=0", Value::Null).await;
+}
+
+#[tokio::test]
+async fn invalid_input() {
+    let api = Api::start().await;
+    api.create(json!({"key": "taken", "filters": everybody()}))
+        .await;
+    let groups = "Feature flags must have at least one condition set (group).";
+    for (body, expected) in [
+        (json!({"filters": everybody()}), "This field is required."),
+        (
+            json!({"key": "", "filters": everybody()}),
+            "This field may not be blank.",
+        ),
+        (
+            json!({"key": "a b", "filters": everybody()}),
+            "Only letters, numbers, hyphens (-) & underscores (_) are allowed.",
+        ),
+        (
+            json!({"key": "taken", "filters": everybody()}),
+            "There is already a feature flag with this key.",
+        ),
+        (json!({"key": "x"}), groups),
+        (json!({"key": "x", "filters": {}}), groups),
+        (
+            json!({"key": "x", "filters": {"groups": 1}}),
+            "groups: Expected a list of items but got type \"int\".",
+        ),
+        (
+            json!({"key": "x", "filters": everybody(), "evaluation_runtime": "edge"}),
+            "\"edge\" is not a valid choice.",
+        ),
+        (
+            json!({"key": "x", "filters": everybody(), "archived": true}),
+            "Cannot archive an enabled feature flag. Disable it first, or send active: false in the \
+          same request.",
+        ),
+        (
+            json!({"key": "x", "filters": everybody(), "has_encrypted_payloads": true}),
+            "Encrypted payloads require the flag to be a remote configuration.",
+        ),
+        (
+            json!({"key": "x", "filters": everybody(), "ensure_experience_continuity": true,
+                "bucketing_identifier": "device_id"}),
+            "Cannot enable 'persist across authentication steps' when using device ID bucketing. \
+          These features are incompatible.",
+        ),
+        (
+            json!({"key": "x", "filters": when(json!({"key": "id", "type": "cohort", "value": 1}))}),
+            "Cohort with id 1 does not exist",
+        ),
+        (
+            json!({"key": "x", "filters": when(json!({"key": "999", "type": "flag", "value": true,
+                "operator": "flag_evaluates_to"}))}),
+            "Flag dependency references non-existent flag with ID 999",
+        ),
+        (
+            json!({"key": "x", "filters": when(json!({"key": "taken", "type": "flag", "value": true,
+                "operator": "flag_evaluates_to"}))}),
+            "Flag dependencies must reference flag IDs (integers), not flag keys. Invalid reference: \
+          'taken'",
+        ),
+    ] {
+        assert_eq!(
+            api.refused("POST", "", body.clone()).await,
+            expected,
+            "{body}"
+        );
+    }
+    let auth = api.auth();
+    for body in [
+        "",
+        "{",
+        "[1]",
+        "{\"key\": 1}",
+        "{\"key\": \"a\\u0000\"}",
+        "{\"filters\": []}",
+    ] {
+        let (status, answer) = api.send(Some(&auth), "POST", &api.path(""), body).await;
+        assert_eq!(
+            (status, &answer["code"]),
+            (400, &json!("parse_error")),
+            "{body}"
+        );
+    }
+    let (status, _) = api.call("GET", "/abc", Value::Null).await;
+    assert_eq!(status, 404);
+    for query in [
+        "?order=filters",
+        "?type=x",
+        "?ids=a",
+        "?tags=x",
+        "?limit=x",
+        "?offset=-1",
+    ] {
+        api.refused("GET", query, Value::Null).await;
+    }
+    assert_eq!(api.get("").await["count"], 1, "nothing else was stored");
+}
+
+#[tokio::test]
+async fn access() {
+    let api = Api::start().await;
+    let flag = api
+        .create(json!({"key": "a", "filters": everybody()}))
+        .await;
+    let id = &flag["id"];
+    let one = format!("/{id}");
+    let schedule = format!("/api/projects/{}/scheduled_changes", api.team.id);
+    let body = json!({"key": "b", "filters": everybody(), "condition": {}, "distinct_id": "x",
+                      "target_project_ids": [api.second.id], "record_id": id.to_string(),
+                      "model_name": "FeatureFlag", "scheduled_at": "2030-01-01T00:00:00Z",
+                      "payload": {"operation": "update_status", "value": false}});
+    let body = body.to_string();
+    let endpoints = [
+        ("GET", api.path(""), false),
+        ("POST", api.path(""), true),
+        ("GET", api.path(&one), false),
+        ("PATCH", api.path(&one), true),
+        ("GET", api.path(&format!("{one}/activity")), false),
+        ("GET", api.path("/activity"), false),
+        ("POST", api.path(&format!("{one}/copy")), true),
+        ("POST", api.path(&format!("{one}/test_evaluation")), false),
+        ("GET", api.path("/evaluation_reasons?distinct_id=x"), false),
+        ("POST", api.path("/user_blast_radius"), false),
+        ("GET", schedule.clone(), false),
+        ("POST", schedule.clone(), true),
+        ("GET", format!("{schedule}/1"), false),
+        ("PATCH", format!("{schedule}/1"), true),
+        ("DELETE", format!("{schedule}/1"), true),
+    ];
+    let foreign = format!("Test {}", api.foreign.id);
+    let readonly = format!("Test {} member readonly", api.team.id);
+    for (method, path, writes) in &endpoints {
+        assert_eq!(
+            api.send(None, method, path, &body).await.0,
+            401,
+            "{method} {path}"
+        );
+        assert_eq!(
+            api.send(Some(&foreign), method, path, &body).await.0,
+            404,
+            "{method} {path}"
+        );
+        let (status, _) = api.send(Some(&readonly), method, path, &body).await;
+        match writes {
+            true => assert_eq!(status, 403, "{method} {path}"),
+            false => assert!(matches!(status, 200 | 404), "{method} {path}: {status}"),
+        }
+    }
+    // An id of another team is not found in the own one.
+    for (method, rest) in [
+        ("GET", ""),
+        ("PATCH", ""),
+        ("GET", "/activity"),
+        ("POST", "/copy"),
+        ("POST", "/test_evaluation"),
+    ] {
+        let path = format!("/api/projects/{}/feature_flags/{id}{rest}", api.foreign.id);
+        let (status, _) = api.send(Some(&foreign), method, &path, &body).await;
+        assert_eq!(status, 404, "{method} {rest}");
+    }
+    let schedule = format!("/api/projects/{}/scheduled_changes", api.foreign.id);
+    let (status, _) = api.send(Some(&foreign), "POST", &schedule, &body).await;
+    assert_eq!(status, 400, "a change of a flag that is not theirs");
+    assert_eq!(api.get(&one).await["version"], 1);
+}
+
+#[tokio::test]
+async fn list() {
+    let api = Api::start().await;
+    for (key, more) in [
+        ("my-first-flag", json!({"tags": ["x"]})),
+        (
+            "second",
+            json!({"name": "My First", "active": false, "evaluation_runtime": "server"}),
+        ),
+        ("third", json!({"active": false, "archived": true})),
+        (
+            "fourth",
+            json!({"filters": {
+            "groups": [{"rollout_percentage": 5}],
+            "multivariate": {"variants": [{"key": "a", "rollout_percentage": 100}]}}}),
+        ),
+        (
+            "fifth",
+            json!({"is_remote_configuration": true, "filters": {"payloads": {"true": "1"}}}),
+        ),
+    ] {
+        let mut flag = json!({"key": key, "filters": everybody()});
+        flag.as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        api.create(flag).await;
+    }
+    sqlx::query(
+        "UPDATE feature_flags SET created_at = now() - interval '40 days' WHERE team_id = $1",
+    )
+    .bind(api.team.id)
+    .execute(&api.context.postgres)
+    .await
+    .unwrap();
+    let ids = api.get("?order=key").await["results"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|flag| flag["id"].to_string())
+        .collect::<Vec<_>>();
+    for (query, expected) in [
+        ("?order=key".to_owned(), "fifth fourth my-first-flag second"),
+        (
+            "?order=-key&limit=2&offset=1".to_owned(),
+            "my-first-flag fourth",
+        ),
+        (
+            "?search=MY_FIRST&order=key".to_owned(),
+            "my-first-flag second",
+        ),
+        ("?search=.*".to_owned(), ""),
+        ("?active=false".to_owned(), "second"),
+        ("?archived=true".to_owned(), "third"),
+        ("?type=multivariant".to_owned(), "fourth"),
+        (
+            "?type=boolean&active=true&order=key".to_owned(),
+            "fifth my-first-flag",
+        ),
+        ("?type=remote_config".to_owned(), "fifth"),
+        ("?type=experiment".to_owned(), ""),
+        ("?evaluation_runtime=server".to_owned(), "second"),
+        (
+            "?tags=[\"X\"]"
+                .replace('"', "%22")
+                .replace('[', "%5B")
+                .replace(']', "%5D"),
+            "my-first-flag",
+        ),
+        ("?key=SECOND".to_owned(), "second"),
+        (
+            "?created_by_id=1&order=key".to_owned(),
+            "fifth fourth my-first-flag second",
+        ),
+        ("?created_by_id=2".to_owned(), ""),
+        (
+            format!("?ids={},{}&order=key", ids[0], ids[3]),
+            "fifth second",
+        ),
+        ("?active=STALE&order=key".to_owned(), "fifth my-first-flag"),
+    ] {
+        let page = api.get(&query).await;
+        let keys = page["results"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|flag| flag["key"].as_str().unwrap());
+        assert_eq!(keys.collect::<Vec<_>>().join(" "), expected, "{query}");
+        for flag in page["results"].as_array().unwrap() {
+            let is_stale = matches!(flag["key"].as_str(), Some("fifth" | "my-first-flag"));
+            let expected = match flag["archived"] == true {
+                true => "ARCHIVED",
+                false if is_stale => "STALE",
+                false => "ACTIVE",
+            };
+            assert_eq!(flag["status"], expected, "{}", flag["key"]);
+        }
+    }
+    let page = api.get("?order=key&limit=1&offset=1&search=f").await;
+    assert_eq!(page["count"], 4);
+    let base = format!("http://localhost:8000{}", api.path(""));
+    assert_eq!(
+        page["next"],
+        format!("{base}?order=key&search=f&limit=1&offset=2")
+    );
+    assert_eq!(
+        page["previous"],
+        format!("{base}?order=key&search=f&limit=1")
+    );
+}
+
+#[tokio::test]
+async fn dependencies() {
+    let api = Api::start().await;
+    let a = api
+        .create(json!({"key": "a", "filters": everybody()}))
+        .await;
+    let b = api.create(json!({"key": "b", "filters": needs(&a)})).await;
+    let c = api.create(json!({"key": "c", "filters": needs(&b)})).await;
+    let on = api.evaluate(&api.team, "x").await;
+    assert_eq!(on["c"]["enabled"], true);
+    let path = |flag: &Value| format!("/{}", flag["id"]);
+
+    let text = api
+        .refused("PATCH", &path(&a), json!({"filters": needs(&c)}))
+        .await;
+    assert_eq!(text, "Circular dependency detected: a → c → b → a");
+    let text = api
+        .refused("PATCH", &path(&a), json!({"filters": needs(&a)}))
+        .await;
+    assert_eq!(text, "Feature flag 'a' cannot depend on itself");
+    for (change, action) in [
+        (json!({"active": false}), "disable"),
+        (json!({"deleted": true}), "delete"),
+    ] {
+        let text = api.refused("PATCH", &path(&a), change).await;
+        let expected = format!(
+            "Cannot {action} this feature flag because other flags depend on it: b (ID: {}). \
+             Please update or disable the dependent flags first.",
+            b["id"]
+        );
+        assert_eq!(text, expected);
+    }
+    let text = api
+        .refused("PATCH", &path(&a), json!({"evaluation_runtime": "client"}))
+        .await;
+    assert!(text.starts_with("Cannot make this flag evaluate client-side only because 1 flag(s)"));
+
+    for flag in [&c, &b, &a] {
+        api.patch(&flag["id"], json!({"active": false})).await;
+    }
+    let text = api
+        .refused("PATCH", &path(&b), json!({"active": true}))
+        .await;
+    let expected = format!(
+        "Cannot enable this feature flag because it depends on disabled flags: a (ID: {}). Please \
+         enable the dependency flags first.",
+        a["id"]
+    );
+    assert_eq!(text, expected);
+    let text = api
+        .refused("POST", "", json!({"key": "d", "filters": needs(&a)}))
+        .await;
+    assert!(text.starts_with("Cannot create dependency on disabled flag 'a'"));
+}
+
+/// Two changes that are fine alone but not together. One has to fail.
+#[tokio::test]
+async fn parallel_changes() {
+    let api = Api::start().await;
+    let a = api
+        .create(json!({"key": "a", "filters": everybody()}))
+        .await;
+    let b = api
+        .create(json!({"key": "b", "filters": everybody()}))
+        .await;
+    let (path_a, path_b) = (format!("/{}", a["id"]), format!("/{}", b["id"]));
+    let (first, second) = tokio::join!(
+        api.call("PATCH", &path_a, json!({"filters": needs(&b)})),
+        api.call("PATCH", &path_b, json!({"filters": needs(&a)})),
+    );
+    let mut statuses = [first.0, second.0];
+    statuses.sort_unstable();
+    assert_eq!(statuses, [200, 400], "no circle");
+
+    let new = json!({"key": "same", "filters": everybody()});
+    let results =
+        futures::future::join_all((0..5).map(|_| api.call("POST", "", new.clone()))).await;
+    assert_eq!(
+        results.iter().filter(|(status, _)| *status == 201).count(),
+        1
+    );
+
+    // An edit of an old version does not undo what somebody else changed.
+    let old = api
+        .create(json!({"key": "old", "name": "x", "filters": everybody()}))
+        .await;
+    let id = &old["id"];
+    let base = json!({"version": 1, "original_flag": old, "name": "x", "active": true});
+    let with = |more: Value| {
+        let mut change = base.clone();
+        change
+            .as_object_mut()
+            .unwrap()
+            .extend(more.as_object().unwrap().clone());
+        change
+    };
+    api.patch(id, json!({"name": "y"})).await;
+    let merged = api.patch(id, with(json!({"active": false}))).await;
+    assert_eq!(
+        (&merged["name"], &merged["active"]),
+        (&json!("y"), &json!(false))
+    );
+    let (status, body) = api
+        .call("PATCH", &format!("/{id}"), with(json!({"name": "z"})))
+        .await;
+    assert_eq!((status, &body["code"]), (409, &json!("conflict")));
+}
+
+#[tokio::test]
+async fn cohorts() {
+    let api = Api::start().await;
+    let event = json!({"key": "$pageview", "type": "behavioral", "value": "performed_event"});
+    let behavioral = json!({"properties": {"type": "OR", "values": [
+        {"type": "AND", "values": [event]}]}});
+    let behavioral = api.cohort(&api.team, "Active", false, behavioral).await;
+    let nested = json!({"properties": {"type": "OR", "values": [
+        {"key": "id", "type": "cohort", "value": behavioral}]}});
+    let nested = api.cohort(&api.team, "Nested", false, nested).await;
+    let foreign = api.cohort(&api.foreign, "Foreign", true, json!({})).await;
+    let good = api.cohort(&api.team, "Good", true, json!({})).await;
+    let filters =
+        |id: i64| when(json!({"key": "id", "type": "cohort", "value": id, "operator": "in"}));
+    for (id, expected) in [
+        (
+            behavioral,
+            "Cohort 'Active' has an event-based condition and cannot be used in feature flags.",
+        ),
+        (
+            nested,
+            "Cohort 'Active' has an event-based condition and cannot be used in feature flags.",
+        ),
+        (foreign, &format!("Cohort with id {foreign} does not exist")),
+    ] {
+        let text = api
+            .refused("POST", "", json!({"key": "a", "filters": filters(id)}))
+            .await;
+        assert_eq!(text, expected);
+    }
+    let flag = api
+        .create(json!({"key": "a", "filters": filters(good)}))
+        .await;
+
+    // In another project the cohort is found by its name.
+    let copy = format!("/{}/copy", flag["id"]);
+    let target = json!({"target_project_ids": [api.second.id]});
+    let (_, result) = api.call("POST", &copy, target.clone()).await;
+    let text = &result["failed"][0]["error_message"];
+    assert_eq!(
+        text,
+        "The project has no cohort 'Good'. Create it there first."
+    );
+    let there = api.cohort(&api.second, "Good", true, json!({})).await;
+    let (status, result) = api.call("POST", &copy, target).await;
+    assert_eq!(status, 200);
+    let path = format!(
+        "/api/projects/{}/feature_flags/{}",
+        api.second.id, result["success"][0]["id"]
+    );
+    let (_, copied) = api.send(Some(&api.auth()), "GET", &path, "").await;
+    assert_eq!(
+        copied["filters"]["groups"][0]["properties"][0]["value"],
+        there
+    );
+}
+
+#[tokio::test]
+async fn copy() {
+    let api = Api::start().await;
+    let first = api
+        .create(json!({"key": "first", "filters": everybody()}))
+        .await;
+    let mut filters = needs(&first);
+    filters["multivariate"] = json!({"variants": [{"key": "v", "rollout_percentage": 100}]});
+    let flag = api
+        .create(json!({"key": "copied", "name": "N", "filters": filters}))
+        .await;
+    let path = format!("/{}/copy", flag["id"]);
+    let targets = json!({"target_project_ids": [api.second.id, api.foreign.id, api.team.id]});
+
+    // The target has no flag `first`, so the copy would be on for everybody.
+    let (status, result) = api.call("POST", &path, targets.clone()).await;
+    assert_eq!(status, 200, "{result}");
+    let copied = &result["success"][0];
+    assert_eq!(
+        (&copied["active"], &copied["updated_existing"]),
+        (&json!(false), &json!(false))
+    );
+    assert_eq!(
+        copied["flag_dependency_warnings"].as_array().unwrap().len(),
+        1
+    );
+    assert_eq!(
+        result["failed"][0],
+        json!({"project_id": api.foreign.id,
+                                           "error_message": "Project not found."})
+    );
+    assert_eq!(result["failed"][1]["project_id"], json!(api.team.id));
+
+    let (_, result) = api
+        .call("POST", &format!("/{}/copy", first["id"]), targets.clone())
+        .await;
+    let first_there = &result["success"][0]["id"];
+    let (_, result) = api.call("POST", &path, targets.clone()).await;
+    let copied = &result["success"][0];
+    assert_eq!(
+        (&copied["active"], &copied["updated_existing"]),
+        (&json!(true), &json!(true))
+    );
+    let there = format!(
+        "/api/projects/{}/feature_flags/{}",
+        api.second.id, copied["id"]
+    );
+    let (_, there) = api.send(Some(&api.auth()), "GET", &there, "").await;
+    assert_eq!(
+        there["filters"]["groups"][0]["properties"][0]["key"],
+        first_there.to_string()
+    );
+    assert_eq!(there["name"], "N");
+    assert_eq!(
+        api.evaluate(&api.second, "x").await["copied"]["variant"],
+        "v"
+    );
+
+    // Nothing of the old copy is left.
+    api.patch(&flag["id"], json!({"filters": {"multivariate": null}}))
+        .await;
+    let (_, result) = api
+        .call(
+            "POST",
+            &path,
+            json!({"target_project_ids": [api.second.id],
+                                                     "disable_copied_flag": true}),
+        )
+        .await;
+    assert_eq!(result["success"][0]["active"], false);
+    let path_there = format!(
+        "/api/projects/{}/feature_flags/{}",
+        api.second.id, there["id"]
+    );
+    let (_, there) = api.send(Some(&api.auth()), "GET", &path_there, "").await;
+    assert_eq!(there["filters"]["multivariate"], Value::Null);
+    api.refused("POST", &path, json!({"target_project_ids": []}))
+        .await;
+}
+
+#[tokio::test]
+async fn encrypted_payloads() {
+    let api = Api::start().await;
+    let hidden = "\"********* (encrypted)\"";
+    let flag = api
+        .create(json!({
+            "key": "config", "is_remote_configuration": true, "has_encrypted_payloads": true,
+            "filters": {"payloads": {"true": {"secret": 1}}},
+        }))
+        .await;
+    assert_eq!(flag["filters"]["payloads"]["true"], hidden);
+    assert_eq!(flag["filters"]["groups"][0]["rollout_percentage"], 100);
+    let id = &flag["id"];
+    let stored = async || -> String {
+        sqlx::query_scalar(
+            "SELECT filters -> 'payloads' ->> 'true' FROM feature_flags WHERE id = $1",
+        )
+        .bind(id.as_i64())
+        .fetch_one(&api.context.postgres)
+        .await
+        .unwrap()
+    };
+    let sealed = stored().await;
+    let open = |text: &str| api.context.secrets.open_text("flag_payload", text).unwrap();
+    assert_eq!(open(&sealed), "{\"secret\":1}");
+
+    // Other changes, and what stands for the payload, keep it.
+    api.patch(id, json!({"name": "x"})).await;
+    api.patch(
+        id,
+        json!({"filters": {"groups": [{"rollout_percentage": 50}]}}),
+    )
+    .await;
+    api.patch(id, json!({"filters": flag["filters"]})).await;
+    assert_eq!(stored().await, sealed);
+    api.patch(id, json!({"filters": {"payloads": {"true": "2"}}}))
+        .await;
+    assert_eq!(open(&stored().await), "2");
+    api.refused(
+        "PATCH",
+        &format!("/{id}"),
+        json!({"has_encrypted_payloads": false}),
+    )
+    .await;
+
+    let secret = format!("Test {}", api.team.id);
+    let read = format!(
+        "/api/projects/@current/feature_flags/config/remote_config?token={}",
+        api.team.api_token
+    );
+    let (status, value) = api.send(Some(&secret), "GET", &read, "").await;
+    assert_eq!((status, value), (200, json!("2")), "for a personal key");
+    let activity = api
+        .get(&format!("/{id}/activity?limit=100"))
+        .await
+        .to_string();
+    assert!(!activity.contains("secret") && !activity.contains("enc1:"));
+
+    let path = format!("/{id}/copy");
+    let (_, result) = api
+        .call(
+            "POST",
+            &path,
+            json!({"target_project_ids": [api.second.id]}),
+        )
+        .await;
+    assert_eq!(result["failed"], json!([]));
+    let there = result["success"][0]["id"].as_i64().unwrap();
+    let there: String = sqlx::query_scalar(
+        "SELECT filters -> 'payloads' ->> 'true' FROM feature_flags WHERE id = $1",
+    )
+    .bind(there)
+    .fetch_one(&api.context.postgres)
+    .await
+    .unwrap();
+    assert_eq!(open(&there), "2");
+    // A payload that becomes encrypted.
+    let plain = api
+        .create(json!({"key": "plain", "is_remote_configuration": true,
+                                  "filters": {"payloads": {"true": "3"}}}))
+        .await;
+    let sealed = api
+        .patch(&plain["id"], json!({"has_encrypted_payloads": true}))
+        .await;
+    assert_eq!(sealed["filters"]["payloads"]["true"], hidden);
+}
+
+#[tokio::test]
+async fn counts_and_tests() {
+    let api = Api::start().await;
+    let cohort = api.cohort(&api.team, "Some", true, json!({})).await;
+    for number in 0..20 {
+        let plan = if number < 5 { "pro" } else { "free" };
+        let uuid = api
+            .person(&format!("p{number}"), json!({"plan": plan, "secret": 1}))
+            .await;
+        if number % 2 == 0 {
+            sqlx::query("INSERT INTO static_cohort_members VALUES ($1, $2, $3)")
+                .bind(cohort)
+                .bind(api.team.id)
+                .bind(uuid)
+                .execute(&api.context.postgres)
+                .await
+                .unwrap();
+        }
+    }
+    let pro = json!({"key": "plan", "type": "person", "value": "pro", "operator": "exact"});
+    let member = json!({"key": "id", "type": "cohort", "value": cohort});
+    for (properties, affected) in [
+        (json!([]), 20),
+        (json!([pro]), 5),
+        (json!([pro, member]), 3),
+        (
+            json!([{"key": "plan", "type": "person", "operator": "is_not_set"}]),
+            0,
+        ),
+        (
+            json!([{"key": "1", "type": "flag", "value": true, "operator": "flag_evaluates_to"}]),
+            20,
+        ),
+    ] {
+        let body = json!({"condition": {"properties": properties, "rollout_percentage": 1}});
+        let (status, result) = api.call("POST", "/user_blast_radius", body).await;
+        assert_eq!(
+            (status, result),
+            (200, json!({"affected": affected, "total": 20}))
+        );
+    }
+    sqlx::query(
+        "INSERT INTO group_types (project_id, type_index, group_type) VALUES ($1, 0, 'company')",
+    )
+    .bind(api.team.project_id)
+    .execute(&api.context.postgres)
+    .await
+    .unwrap();
+    for (key, size) in [("a", 1), ("b", 50)] {
+        sqlx::query(
+            "INSERT INTO groups (team_id, type_index, group_key, properties, created_at) \
+                     VALUES ($1, 0, $2, $3, now())",
+        )
+        .bind(api.team.id)
+        .bind(key)
+        .bind(json!({"size": size}))
+        .execute(&api.context.postgres)
+        .await
+        .unwrap();
+    }
+    let big = json!({"key": "size", "type": "group", "group_type_index": 0, "operator": "gt", "value": 10});
+    let body = json!({"condition": {"properties": [big]}, "group_type_index": 0});
+    let (_, result) = api.call("POST", "/user_blast_radius", body).await;
+    assert_eq!(result, json!({"affected": 1, "total": 2}));
+    let text = api.refused("POST", "/user_blast_radius", json!({})).await;
+    assert_eq!(text, "Missing condition for which to get blast radius");
+    api.refused(
+        "POST",
+        "/user_blast_radius",
+        json!({"condition": {"properties": [{"key": "a", "type": "event"}]}}),
+    )
+    .await;
+
+    let mut filters = when(pro);
+    filters["payloads"] = json!({"true": "7"});
+    let flag = api
+        .create(json!({"key": "for-pro", "filters": filters}))
+        .await;
+    let test = format!("/{}/test_evaluation", flag["id"]);
+    let (_, result) = api.call("POST", &test, json!({"distinct_id": "p1"})).await;
+    assert_eq!(
+        result,
+        json!({
+            "flag_key": "for-pro", "result": true, "reason": "condition_match",
+            "reason_description": "Matched condition set 1", "condition_index": 0, "payload": "7",
+            "person_properties": {"plan": "pro"}, "evaluation_distinct_id": "p1",
+        })
+    );
+    let (_, result) = api
+        .call("POST", &test, json!({"distinct_id": "nobody"}))
+        .await;
+    assert_eq!(
+        (&result["result"], &result["reason"]),
+        (&json!(false), &json!("no_condition_match"))
+    );
+    let (status, _) = api
+        .call("POST", &test, json!({"person_id": uuid::Uuid::nil()}))
+        .await;
+    assert_eq!(status, 404);
+    api.refused("POST", &test, json!({})).await;
+    let reasons = api.get("/evaluation_reasons?distinct_id=p1").await;
+    assert_eq!(
+        reasons,
+        json!({"for-pro": {"value": true, "evaluation": {
+        "reason": "condition_match", "condition_index": 0,
+        "description": "Matched condition set 1"}}})
+    );
+    api.patch(&flag["id"], json!({"active": false})).await;
+    let (_, result) = api.call("POST", &test, json!({"distinct_id": "p1"})).await;
+    assert_eq!(result["reason"], "flag_not_found");
+    assert_eq!(
+        api.get("/evaluation_reasons?distinct_id=p1").await,
+        json!({})
+    );
+}
+
+#[tokio::test]
+async fn scheduled_changes() {
+    let api = Api::start().await;
+    let flag = api
+        .create(json!({"key": "later", "filters": everybody()}))
+        .await;
+    let id = flag["id"].to_string();
+    let base = format!("/api/projects/{}/scheduled_changes", api.team.id);
+    let auth = api.auth();
+    let call = async |method: &str, rest: &str, body: Value| {
+        api.send(
+            Some(&auth),
+            method,
+            &format!("{base}{rest}"),
+            &body.to_string(),
+        )
+        .await
+    };
+    let plan = |time: &str, operation: &str, value: Value| {
+        json!({"record_id": id, "model_name": "FeatureFlag", "scheduled_at": time,
+               "payload": {"operation": operation, "value": value}})
+    };
+    let (past, future) = ("2020-01-01T00:00:00Z", "2100-01-01T00:00:00Z");
+    let added = json!({"groups": [{"properties": [], "rollout_percentage": 5}]});
+    let variants =
+        json!({"variants": [{"key": "v", "rollout_percentage": 100}], "payloads": {"v": "1"}});
+    for (time, operation, value) in [
+        ("2020-01-01T00:00:03Z", "update_status", json!(false)),
+        ("2020-01-01T00:00:02Z", "add_release_condition", added),
+        (past, "update_variants", variants),
+        (future, "update_status", json!(true)),
+    ] {
+        let (status, body) = call("POST", "", plan(time, operation, value)).await;
+        assert_eq!(status, 201, "{body}");
+        assert_eq!(body["record_id"], id);
+    }
+    for invalid in [
+        plan(past, "update_status", json!("no")),
+        plan(past, "explode", json!(true)),
+        plan(past, "add_release_condition", json!({"groups": []})),
+        plan(
+            past,
+            "update_variants",
+            json!({"variants": [{"key": "a", "rollout_percentage": 1}]}),
+        ),
+    ] {
+        assert_eq!(call("POST", "", invalid.clone()).await.0, 400, "{invalid}");
+    }
+
+    // Every job runs the due changes of all teams. Two together apply them once.
+    let jobs = app_flags::jobs();
+    let run = async |job: &dyn JobHandler| {
+        job.run(&api.context, Value::Null, CancellationToken::new())
+            .await
+            .unwrap();
+    };
+    tokio::join!(run(&*jobs[0]), run(&*jobs[0]));
+    // Changes of teams that other tests made are not known to this context.
+    let flag = api.get(&format!("/{id}")).await;
+    assert_eq!(flag["active"], false);
+    assert_eq!(flag["filters"]["groups"].as_array().unwrap().len(), 2);
+    assert_eq!(flag["filters"]["multivariate"]["variants"][0]["key"], "v");
+    assert_eq!(flag["version"], 4);
+    run(&*jobs[0]).await;
+    assert_eq!(api.get(&format!("/{id}")).await["version"], 4);
+
+    let (_, page) = call("GET", &format!("?record_id={id}"), Value::Null).await;
+    assert_eq!(page["count"], 4);
+    let last = &page["results"][3];
+    assert_eq!(
+        (&last["executed_at"], &last["scheduled_at"]),
+        (&Value::Null, &json!(future))
+    );
+    let done = format!("/{}", page["results"][0]["id"]);
+    assert_eq!(
+        call("PATCH", &done, json!({"scheduled_at": future}))
+            .await
+            .0,
+        400
+    );
+    let waiting = format!("/{}", last["id"]);
+    let (status, changed) = call(
+        "PATCH",
+        &waiting,
+        json!({"payload":
+        {"operation": "add_release_condition", "value": {"groups": [{"variant": "gone"}]}},
+        "scheduled_at": past}),
+    )
+    .await;
+    assert_eq!((status, &changed["scheduled_at"]), (200, &json!(past)));
+    run(&*jobs[0]).await;
+    let (_, failed) = call("GET", &waiting, Value::Null).await;
+    let reason = "groups[2].variant: Variant override 'gone' does not match any variant key.";
+    assert_eq!(failed["failure_reason"], reason);
+    assert_eq!(call("DELETE", &waiting, Value::Null).await.0, 204);
+    assert_eq!(call("DELETE", &waiting, Value::Null).await.0, 404);
+}
