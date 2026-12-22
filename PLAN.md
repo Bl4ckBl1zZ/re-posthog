@@ -18,7 +18,7 @@ Phase 1 is running. Started 2026-12-22. The limit of 8 agents was lifted by the 
 | C1 Accounts | PR 8, second round of security fixes (3 high) | c | crates/api/src/accounts |
 | C2 Jobs | PR 23, last fixes after re-check, then merge | jobs:22000 | crates/jobs |
 | E1 HogQL | fixing review findings (2 critical); then ClickHouse migration 0003 (own columns) | e | crates/query except insights |
-| F1 Web shell | PR 17, review | f | web except charts |
+| F1 Web shell | PR 17, fixing review findings (7 high); then shared pickers and query runner | f | web except charts |
 | F2 Charts | merged (PR 7) | charts:22100 | web/src/charts |
 | G1 Migration base and check | PR 11, fixed (9068e90), re-check running | g | crates/migrate except convert |
 | G2 Format converters | merged (PR 14) | convert:22200 | crates/migrate/src/convert |
@@ -97,6 +97,12 @@ trend 22 ms, with `FINAL` 263 ms.
   later: the app copies its own log (`analytics backup-log`) instead of being paused.
 - Cohorts lane: for insights a `cohort` condition with `not_in` counts as negated
   (posthog/models/property/parse.py), see crates/migrate/src/convert/README.md.
+- Security headers in the server: `default-src 'self'; script-src 'self'; style-src 'self'
+  'unsafe-inline'; img-src 'self' data: blob: https:; font-src 'self' data:; media-src 'self'
+  data: blob: https:; connect-src 'self'; worker-src 'self' blob:; frame-src 'self' blob:
+  about:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'`,
+  `X-Content-Type-Options: nosniff`, `Referrer-Policy: same-origin`. The live event stream
+  must flush its headers at once and send keepalives.
 - CI: run the browser tests through `web/e2e/run.sh`.
 - `analytics log reset` must be wired in `main` (`DiskLog::open`, `reset_to_copy`).
 - `from_legacy_groups` counts for `/flags` only; `/flags/definitions` sends the conditions.
