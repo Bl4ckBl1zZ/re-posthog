@@ -12,7 +12,7 @@
 #
 # A set is one installation's data. --fresh puts it back to the empty, already
 # migrated installation. The command gets REFERENCE_CREDENTIALS, a JSON file with
-# the address, project token and API key. Holds a 14 GB `dev slot` while it runs,
+# the address, project token and API key. Holds a 7 GB `dev slot` while it runs,
 # so other lanes wait: do not keep it up while you write code.
 { # bash reads all of this before it runs it, so an edit cannot break a running job
 set -euo pipefail
@@ -26,7 +26,7 @@ COMMIT=91bf421c3992a75773e7b2a5194978f76b57fa22
 HOME_DIR=/home/dev/reference
 STACK=/home/dev/reference/stack
 LOCK=/home/dev/state/reference.lock
-LIMIT_GB=14
+LIMIT_GB=7
 MIN_FREE_MB=8192
 export REFERENCE_PORT=20700 REFERENCE_SET=main GIT_NO_LAZY_FETCH=1
 
@@ -103,6 +103,9 @@ stop_all() {
   mapfile -t ids < <(docker ps -aq "${labels[@]}")
   if ((${#ids[@]})); then
     say "stopping ${#ids[@]} containers"
+    # A service killed at its memory limit comes back and hides that data is late.
+    docker inspect --format '{{.State.OOMKilled}} {{.RestartCount}} {{.Name}}' "${ids[@]}" |
+      awk '$1 == "true" || $2 > 3 { print "reference: WARNING out of memory: " $1 ", restarts: " $2 ", " $3 }' >&2
     # Restarts off first, or a service that fails while the others stop comes back.
     docker update --restart=no "${ids[@]}" >/dev/null || true
     docker stop -t 30 "${ids[@]}" >/dev/null || say "some containers did not stop in time"

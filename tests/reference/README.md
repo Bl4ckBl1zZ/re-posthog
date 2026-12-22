@@ -16,7 +16,7 @@ migration rehearsals. It runs in the distro `rewrite` from PostHog's own
 | `wipe [--set NAME]` | delete the data |
 
 Prefer `run`: it cannot be forgotten. One reference runs at a time; it holds a
-14 GB slot, and stops by itself when Windows has less than 8 GB free. Do not wrap
+7 GB slot, and stops by itself when Windows has less than 8 GB free. Do not wrap
 it in `dev run` or `dev slot`.
 
 `prepare` migrates the databases, signs up, and keeps that empty installation. If

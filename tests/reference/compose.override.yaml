@@ -31,26 +31,26 @@ services:
   db:
     <<: *common
     image: *postgres
-    mem_limit: 1g
+    mem_limit: 400m
     ports: !override ["127.0.0.1:20701:5432"]
   redis7:
     <<: *common
     image: mirror.gcr.io/library/redis:7.2-alpine@sha256:2f66de68111e64c3927859f158f8e666066dae2b97d9f82770a6f37a5aa1c335
-    mem_limit: 300m
+    mem_limit: 128m
   zookeeper:
     <<: *common
     image: mirror.gcr.io/library/zookeeper:3.7.0@sha256:341cf7411329fd5a3ea37640073e7b8f063175168c0f0d99179e9606e035a80c
-    environment: { JVMFLAGS: "-Xmx256m" }
-    mem_limit: 512m
+    environment: { JVMFLAGS: "-Xmx160m" }
+    mem_limit: 320m
   clickhouse:
     <<: *common
     image: ghcr.io/posthog/clickhouse-posthog:26.9.5.2-posthog-c73aad4ad67d@sha256:feac30bb98c5e66f70c88ecfa2669018ac96d251c1ac54960177500970543138
-    mem_limit: 5g
+    mem_limit: 2g
     ports: !override ["127.0.0.1:20702:8123"]
   kafka:
     <<: *common
     image: *redpanda
-    mem_limit: 1536m
+    mem_limit: 768m
     volumes: !override ["redpanda-data:/var/lib/redpanda/data"]
     command: !override
       - redpanda
@@ -61,7 +61,7 @@ services:
       - --advertise-rpc-addr kafka:33145
       - --mode dev-container
       - --smp 1
-      - --memory 1G
+      - --memory 600M
       - --reserve-memory 0M
       - --overprovisioned
       - --set redpanda.empty_seed_starts_cluster=false
@@ -72,18 +72,18 @@ services:
     <<: *common
     image: mirror.gcr.io/chrislusf/seaweedfs:4.54@sha256:4b42c212543a0acd4c0e675215ecdcaf62a186ef98def76c7e12701871222d15
     container_name: !reset null
-    mem_limit: 512m
+    mem_limit: 320m
     ports: !override ["127.0.0.1:20703:19000"]
 
   web:
     <<: *common
     image: *posthog
-    mem_limit: 4g
+    mem_limit: 2560m
     environment: { <<: *app-env, GRANIAN_WORKERS: "1" }
   worker:
     <<: *common
     image: *posthog
-    mem_limit: 3g
+    mem_limit: 1g
     environment: { <<: *app-env, WEB_CONCURRENCY: "1" }
     networks: !override [default]
     depends_on: !override
@@ -95,64 +95,64 @@ services:
   capture:
     <<: *common
     image: *capture
-    mem_limit: 256m
+    mem_limit: 96m
     depends_on: &capture-needs
       redis7: { condition: service_healthy }
       kafka-init: { condition: service_completed_successfully }
-  replay-capture: { <<: *common, image: *capture, mem_limit: 256m, depends_on: *capture-needs }
-  ingestion-analytics-processor: { <<: *common, image: *node, mem_limit: 1g }
-  ingestion-analytics-main-consumer: { <<: *common, image: *consumer, mem_limit: 256m }
-  ingestion-analytics-historical-consumer: { <<: *common, image: *consumer, mem_limit: 256m }
-  ingestion-analytics-overflow-consumer: { <<: *common, image: *consumer, mem_limit: 256m }
-  ingestion-sessionreplay: { <<: *common, image: *node, mem_limit: 768m }
-  recording-api: { <<: *common, image: *node, mem_limit: 768m }
+  replay-capture: { <<: *common, image: *capture, mem_limit: 96m, depends_on: *capture-needs }
+  ingestion-analytics-processor: { <<: *common, image: *node, mem_limit: 448m }
+  ingestion-analytics-main-consumer: { <<: *common, image: *consumer, mem_limit: 64m }
+  ingestion-analytics-historical-consumer: { <<: *common, image: *consumer, mem_limit: 64m }
+  ingestion-analytics-overflow-consumer: { <<: *common, image: *consumer, mem_limit: 64m }
+  ingestion-sessionreplay: { <<: *common, image: *node, mem_limit: 384m }
+  recording-api: { <<: *common, image: *node, mem_limit: 320m }
   property-defs-rs:
     <<: *common
     image: ghcr.io/posthog/posthog/property-defs-rs:master@sha256:e4c5b7d8e7ea2af79732ddda362f6471c9b649d52730d604e5c189675726cf6b
-    mem_limit: 256m
+    mem_limit: 96m
 
   personhog-replica:
     <<: *common
     image: ghcr.io/posthog/posthog/personhog-replica:master@sha256:997f7c73ed89d4b0438ac3bb6cea9bc0ea81a7021abb8d8e1067692d90744f59
-    mem_limit: 256m
-  personhog-router: { <<: *common, image: *router, mem_limit: 128m }
-  personhog-router-leader: { <<: *common, image: *router, mem_limit: 128m }
+    mem_limit: 96m
+  personhog-router: { <<: *common, image: *router, mem_limit: 64m }
+  personhog-router-leader: { <<: *common, image: *router, mem_limit: 64m }
   personhog-leader:
     <<: *common
     image: ghcr.io/posthog/posthog/personhog-leader:master@sha256:ad704ed4059d9bf9335afacebb8b5fbb9587bddf58d0f1bd29029030a0770d52
-    mem_limit: 512m
+    mem_limit: 128m
   personhog-writer:
     <<: *common
     image: ghcr.io/posthog/posthog/personhog-writer:master@sha256:3b8d8b8635e65c8961eb0e61813be7e25dce274757b74f7e0999714eb9354964
-    mem_limit: 256m
+    mem_limit: 64m
   personhog-identity:
     <<: *common
     image: ghcr.io/posthog/posthog/personhog-identity:master@sha256:8661f805c5856755ec0e9e0fd175266a930e0fc821b034d7976a104a430afd41
-    mem_limit: 256m
+    mem_limit: 64m
   personhog-publisher:
     <<: *common
     image: ghcr.io/posthog/posthog/personhog-publisher:master@sha256:125cc3332868790c3cf1f7c3fdc272e87e1c71cae87e79981a21c9701e2f7cd0
-    mem_limit: 256m
+    mem_limit: 64m
   personhog-changelog-relay:
     <<: *common
     image: ghcr.io/posthog/posthog/personhog-changelog-relay:master@sha256:567c04fd4bcb2231b5e1dfd1b99c703a3e58df78847b9bce504165356357e082
-    mem_limit: 256m
-  etcd: { <<: *common, image: *etcd, mem_limit: 256m }
+    mem_limit: 64m
+  etcd: { <<: *common, image: *etcd, mem_limit: 128m }
   personhog-etcd-init: { <<: *common, image: *etcd, mem_limit: 64m }
   personhog-tables-ready: { <<: *common, image: *postgres, mem_limit: 64m }
 
   feature-flags:
     <<: *common
     image: ghcr.io/posthog/posthog/feature-flags:master@sha256:41247ff870545c79a6d34dfc560d94c1f06ff6a342795dc73cbcb4fd8a92720a
-    mem_limit: 512m
+    mem_limit: 192m
   hypercache-server:
     <<: *common
     image: ghcr.io/posthog/posthog/hypercache-server:master@sha256:343dec54c121c7b536bda7a72ac27619d19d50280761f8277cfe7f746dd7765e
-    mem_limit: 128m
+    mem_limit: 64m
   proxy:
     <<: *common
     image: mirror.gcr.io/library/caddy:2.11.9@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7
-    mem_limit: 128m
+    mem_limit: 64m
     ports: !override ["127.0.0.1:${REFERENCE_PORT}:80"]
     volumes: !override ["caddy-data:/data", "caddy-config:/config"]
     depends_on: !override []
