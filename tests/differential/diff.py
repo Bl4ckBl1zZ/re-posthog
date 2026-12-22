@@ -60,18 +60,25 @@ def faults(args):
     clean = collect(credentials, args, "0~", label="  ", sections=sections)
     missed = []
     wanted = [fault for fault in FAULTS if not args.only or fault in args.only]
-    for index, fault in enumerate(wanted, 1):
+
+    def attempt(job):
+        index, fault = job
         began = time.monotonic()
         with Proxy(credentials["base_url"], fault) as proxy:
-            answers = collect(credentials, args, f"{index}~", proxy.url, "  ", sections)
-        failures, _, _ = comparing.compare(clean, answers)
-        good = bool(failures) != (fault == "none") and (fault == "none" or bool(proxy.broken))
-        if not good:
-            missed.append(fault)
-        print(f"{fault}: broke {len(proxy.broken)}, {len(failures)} differences, "
-              f"{'as it should be' if good else 'WRONG'}, {time.monotonic() - began:.0f} s", flush=True)
-        if failures:
-            print("    " + comparing.report(failures, 1).replace("\n", "\n    "), flush=True)
+            answers = collect(credentials, args, f"{index}~", proxy.url, f"  {fault}: ", sections)
+        return fault, proxy.broken, comparing.compare(clean, answers)[0], time.monotonic() - began
+
+    # They mostly wait, so a few at a time. The clean run came first, because it
+    # creates the group types in a fixed order.
+    with concurrent.futures.ThreadPoolExecutor(4) as pool:
+        for fault, broken, failures, seconds in pool.map(attempt, enumerate(wanted, 1)):
+            good = not failures if fault == "none" else bool(failures and broken)
+            if not good:
+                missed.append(fault)
+            print(f"{fault}: broke {len(broken)}, {len(failures)} differences, "
+                  f"{'as it should be' if good else 'WRONG'}, {seconds:.0f} s", flush=True)
+            if failures:
+                print("    " + comparing.report(failures, 1).replace("\n", "\n    "), flush=True)
     print("every fault was found" if not missed else f"NOT as expected: {missed}")
     return missed
 

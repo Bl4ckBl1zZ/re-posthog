@@ -83,7 +83,7 @@ services:
   worker:
     <<: *common
     image: *posthog
-    mem_limit: 1280m
+    mem_limit: 1536m
     environment: { <<: *app-env, WEB_CONCURRENCY: "1" }
     networks: !override [default]
     depends_on: !override

@@ -39,6 +39,8 @@ def is_error(value):
 
 
 def errors(answers, path=""):
+    if path == "" and "error" in answers.get("meta", {}):
+        yield "persons", answers["meta"]["error"]
     if is_error(answers):
         yield path, answers["error"]
     elif isinstance(answers, dict):
@@ -86,7 +88,7 @@ def compare(a, b, accepted=None):
     same_namespace = a["meta"]["namespace"] == b["meta"]["namespace"]
     if not same_namespace:
         notes.append("rollout flags: not compared, the namespaces differ")
-    failures, fine = [], 0
+    failures, fine = [("meta/error", *sides)] if any(sides := [side["meta"].get("error", "") for side in (a, b)]) else [], 0
     for section in sections:
         for path, left, right in differences(a[section], b[section], section):
             if not same_namespace and section == "flags" and path.split("/")[2:3] and path.split("/")[2].startswith("rollout"):

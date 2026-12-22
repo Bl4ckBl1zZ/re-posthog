@@ -83,7 +83,10 @@ class Run:
         answers = {"meta": {
             "seed": self.traffic.seed, "events": self.traffic.events, "namespace": self.ns,
             "sections": list(self.sections)}}
-        people = self.people()
+        people = attempt(self.people)
+        if people.keys() == {"error"}:
+            answers["meta"]["error"] = people["error"]
+            people = {}
         for section in self.sections:
             began = time.monotonic()
             answers[section] = attempt({
@@ -161,12 +164,12 @@ class Run:
         """Persons and groups are written behind the events."""
         same, last = 0, None
         while same < 4:
-            state = (
-                self.side.rows("SELECT count(), max(created_at), sum(cityHash64(toString(properties))) FROM persons"),
-                self.side.rows("SELECT count(), sum(cityHash64(toString(person_id), distinct_id)) FROM person_distinct_ids"),
-                self.side.rows("SELECT count(), sum(cityHash64(toString(properties))) FROM groups"),
-                self.count(),
-            )
+            state = [attempt(lambda sql=sql: self.side.rows(sql)) for sql in (
+                f"SELECT count(), max(created_at), sum(cityHash64(toString(properties))) FROM persons WHERE properties.run = '{self.ns}'",
+                "SELECT count(), sum(cityHash64(concat(toString(person_id), distinct_id))) FROM person_distinct_ids"
+                f" WHERE startsWith(distinct_id, '{self.ns}')",
+                f"SELECT count(), sum(cityHash64(toString(properties))) FROM groups WHERE startsWith(key, '{self.ns}')",
+                f"SELECT count(), sum(cityHash64(toString(person_id))) FROM events WHERE properties.run = '{self.ns}'")]
             same = same + 1 if state == last else 0
             last = state
             time.sleep(2)
