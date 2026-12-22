@@ -1,6 +1,7 @@
 # Builds the image on a machine of each architecture and tests it. Only a version
 # tag pushes it. arm64 runners have worked in private repositories since January
-# 2026 and use the included minutes: about 5 minutes per architecture and run.
+# 2026 and use the included minutes. Per architecture, a run takes about 10 minutes
+# when dependencies changed. The script tests take 3 more.
 name: Images
 on:
   pull_request:
@@ -17,6 +18,9 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 env:
   IMAGE: ghcr.io/bl4ckbl1zz/re-posthog
+  # File times in the image, so that the same sources give the same image. The time
+  # of the commit would do too, but it changes every layer and defeats the cache.
+  SOURCE_DATE_EPOCH: 315532800
 jobs:
   image:
     strategy:
@@ -32,8 +36,6 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - name: Commit time, for the same image from the same commit
-        run: echo "SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)" >> "$GITHUB_ENV"
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
         with:
           context: .
@@ -100,5 +102,3 @@ jobs:
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - run: bash deploy/test/all.sh
-      - if: always()
-        run: bash deploy/test/measure.sh ours & bash deploy/test/measure.sh default; wait
