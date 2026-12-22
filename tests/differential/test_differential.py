@@ -124,6 +124,11 @@ class CompareTest(unittest.TestCase):
         failures, fine, _ = self.check({"events": {"1": {"$lib": "x"}, "2": {"$lib": "z"}}}, {"events": {"1": {}, "2": {}}}, rule)
         self.assertEqual((len(failures), fine), (1, 1))
 
+    def test_accepted_only_when_present(self):
+        rule = '[[accept]]\npath = "p/*/$url"\npresent = true\nreason = "a long enough reason"'
+        self.assertEqual(self.check({"p": {"1": {"$url": "x"}}}, {"p": {"1": {"$url": "y"}}}, rule)[:2], ([], 1))
+        self.assertEqual(len(self.check({"p": {"1": {"$url": "x"}}}, {"p": {"1": {}}}, rule)[0]), 1)
+
     def test_an_error_never_passes(self):
         error = {"queries": {"x": {"error": "404"}}}
         rule = '[[accept]]\npath = "queries/x"\nreason = "a long enough reason"'
@@ -161,6 +166,11 @@ class RecognisedTest(unittest.TestCase):
         self.assertTrue(recognised("flag", ["7_pro"], [("flags/user-1/pro/0", True, False)]))
         self.assertFalse(recognised("flag", ["7_pro"], [("flags/user-1/regex/0", True, False)]))
         self.assertFalse(recognised("flag", ["7_pro"], [("flags", {"error": "x"}, {"error": "x"})]))
+
+
+class AcceptedFileTest(unittest.TestCase):
+    def test_the_real_file_is_valid(self):
+        compare.Accepted(pathlib.Path(__file__).with_name("accepted.toml").read_text(encoding="utf-8"))
 
 
 class CommandTest(unittest.TestCase):

@@ -92,7 +92,7 @@ def faults(args):
         began = time.monotonic()
         answers = run.run()
         proxy.__exit__()
-        return proxy.fault, proxy.broken, comparing.compare(clean, answers)[0], time.monotonic() - began
+        return proxy.fault, proxy.broken, comparing.compare(clean, answers, comparing.Accepted(pathlib.Path(args.accepted).read_text(encoding="utf-8")))[0], time.monotonic() - began
 
     # They mostly wait, so a few at a time. The clean run came first, because it
     # creates the group types in a fixed order.

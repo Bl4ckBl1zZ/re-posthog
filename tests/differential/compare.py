@@ -54,7 +54,8 @@ def natural(text):
 
 class Accepted:
     """Entries of accepted.toml: path (with * and ?), reason, and optionally the
-    exact values `a` and `b` for which it holds."""
+    exact values `a` and `b` for which it holds, or `present = true`: both sides
+    must have a value, whatever it is."""
 
     def __init__(self, text=""):
         self.rules = tomllib.loads(text).get("accept", [])
@@ -63,13 +64,14 @@ class Accepted:
                 raise ValueError(f"an accepted difference needs a path and a real reason: {rule}")
             if set(rule["path"]) <= set("*?/"):
                 raise ValueError("a rule for every path would accept anything")
-            if unknown := rule.keys() - {"path", "reason", "a", "b"}:
+            if unknown := rule.keys() - {"path", "reason", "a", "b", "present"}:
                 raise ValueError(f"unknown fields {unknown}")
         self.used = collections.Counter()
 
     def find(self, path, a, b):
         for index, rule in enumerate(self.rules):
-            if (fnmatch.fnmatchcase(path, rule["path"]) and ("a" not in rule or rule["a"] == a) and ("b" not in rule or rule["b"] == b)):
+            if (fnmatch.fnmatchcase(path, rule["path"]) and ("a" not in rule or rule["a"] == a) and ("b" not in rule or rule["b"] == b)
+                    and not (rule.get("present") and MISSING in (a, b))):
                 self.used[index] += 1
                 return rule
         return None

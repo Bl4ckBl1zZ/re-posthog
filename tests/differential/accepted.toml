@@ -5,6 +5,21 @@
 #   path = "events/*/properties/$example"   # * and ? match anything, also "/"
 #   a = "old"                               # optional: only for these exact values
 #   b = "new"
+#   present = true                          # optional: any values, but none missing
 #   reason = "Why users do not lose anything by it, with a link to the decision."
 #
-# Empty: our app has no endpoints to compare yet, and PostHog equals itself.
+# The first entries are not about our app: PostHog differs from itself there.
+
+[[accept]]
+path = "persons/*/properties/$current_url"
+present = true
+reason = """PostHog does not store a change of only this property; it is saved
+when another property changes in the same update (FILTERED_PERSON_UPDATE_PROPERTIES
+in rust/personhog-leader/src/person_update.rs). Which value is stored depends on
+how events fall into batches. Seen on 2026-12-22: 18 of 56 people in one of two
+equal runs."""
+
+[[accept]]
+path = "persons/*/properties/$pathname"
+present = true
+reason = "The same as $current_url: stored only together with another change."
