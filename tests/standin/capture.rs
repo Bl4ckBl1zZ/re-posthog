@@ -7,8 +7,9 @@ use std::net::SocketAddr;
 
 use axum::Json;
 use axum::body::Bytes;
-use axum::extract::{ConnectInfo, OriginalUri, Query, State};
+use axum::extract::{ConnectInfo, OriginalUri, Query, Request, State};
 use axum::http::{HeaderMap, StatusCode};
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -184,14 +185,13 @@ fn address(headers: &HeaderMap, peer: SocketAddr) -> String {
     first.map_or_else(|| peer.ip().to_string(), |text| text.trim().to_owned())
 }
 
-/// Room for one more request, or the answer that sheds load.
-macro_rules! admit {
-    ($app:expr) => {
-        match $app.open.try_acquire() {
-            Ok(permit) => permit,
-            Err(_) => return shed(&$app),
-        }
-    };
+/// Refuses when too much is open, before the body is read: otherwise the bodies of
+/// refused requests fill the memory in an overload.
+pub async fn admit(State(app): State<Shared>, request: Request, next: Next) -> Response {
+    match app.open.try_acquire() {
+        Ok(_permit) => next.run(request).await,
+        Err(_) => shed(&app),
+    }
 }
 
 fn shed(app: &Shared) -> Response {
@@ -225,7 +225,6 @@ pub async fn v0(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let _permit = admit!(app);
     let engage = uri.path().starts_with("/engage");
     match v0_events(&query, &headers, &body, engage, address(&headers, peer)) {
         Err(refused) => refused.into_response(),
@@ -367,7 +366,6 @@ pub async fn v1(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let _permit = admit!(app);
     let text = |name: &str| headers.get(name).and_then(|value| value.to_str().ok());
     let Some(authorization) = text("authorization") else {
         return v1_error(StatusCode::UNAUTHORIZED, "missing_authorization");
@@ -481,7 +479,6 @@ pub async fn replay(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    let _permit = admit!(app);
     let record = match decode(&query, &headers, &body).and_then(replay_record) {
         Err(refused) => return refused.into_response(),
         Ok(record) => Record::Replay(record),

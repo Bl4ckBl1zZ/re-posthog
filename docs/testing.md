@@ -17,10 +17,10 @@ The command builds what it needs and exits with 0 if all is well. It works in Gi
 | `load bursts`, `load idle`, `load overload` | Budgets of [architecture.md](architecture.md) | Before a release | 16, 12, 5 min | **Alone** |
 | `load month` | A day of 15 million events a month, in one hour | Before a release | 62 min | **Alone** |
 | `load soak` | 6 hours at 40 events a second, for leaks | Before a release | 6 h | **Alone** |
-| `faults` | That the suites find mistakes, see below | After changes to these tools | 15 min | 1 slot |
+| `faults` | That the suites find mistakes, see below | After changes to these tools | 20 min | 1 slot, in parts: `--cases 0,1` |
 
 "Alone" means that no other slot is in use: the stack gets 2 CPUs and 4 GB in total, but other jobs still slow down the
-disk and the caches of the processor. Use `dev run --mem 8`: the stack may use 4 GB, the generator and checker up to
+disk and the caches of the processor, and may run on the same two CPUs (the last two of the machine). Use `dev run --mem 8`: the stack may use 4 GB, the generator and checker up to
 1 GB, and the disk 20 GB. A quick load run next to other jobs is good for correctness, not for its times.
 
 | Option | Meaning |

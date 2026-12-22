@@ -95,6 +95,7 @@ async fn main() -> Result<()> {
 }
 
 fn router(app: Shared) -> Router {
+    let admit = middleware::from_fn_with_state(app.clone(), capture::admit);
     let mut router = Router::new();
     let mut both = |path: &str, method: axum::routing::MethodRouter<Shared>| {
         let old = std::mem::take(&mut router);
@@ -104,10 +105,13 @@ fn router(app: Shared) -> Router {
     };
     both("/_health", get(health));
     for path in ["/e", "/i/v0/e", "/batch", "/capture", "/track", "/engage"] {
-        both(path, any(capture::v0));
+        both(path, any(capture::v0).layer(admit.clone()));
     }
-    both("/s", any(capture::replay));
-    both("/i/v1/analytics/events", post(capture::v1));
+    both("/s", any(capture::replay).layer(admit.clone()));
+    both(
+        "/i/v1/analytics/events",
+        post(capture::v1).layer(admit.clone()),
+    );
     both("/flags", any(flags::evaluate));
     both("/decide", any(flags::evaluate));
     both("/flags/definitions", get(flags::definitions));

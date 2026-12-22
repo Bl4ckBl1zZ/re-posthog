@@ -3,6 +3,7 @@
 // limit CPU and memory of all three together.
 import { execFile, spawn } from "node:child_process";
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { cpus } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -128,6 +129,9 @@ export class Stack {
       "systemctl", "set-property", "--runtime", slice,
       `CPUQuota=${limits ? `${limits.cpus * 100}%` : ""}`, `MemoryMax=${memory}`,
       `MemorySwapMax=${limits ? "0" : "infinity"}`,
+      // Programs choose their number of threads by the CPUs they see, and a quota
+      // does not show. These are two threads of one core, like 2 vCPU of a server.
+      `AllowedCPUs=${limits ? `${cpus().length - limits.cpus}-${cpus().length - 1}` : ""}`,
     ]);
     await run("docker", [
       "network", "create", "--label", "job=rewrite", "--label", `lane=${LANE}`,

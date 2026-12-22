@@ -1,5 +1,6 @@
 // Proves the tools: a correct stand-in must pass every quick suite, and each fault
-// must be found, for the right reason.
+// must be found, for the right reason. All cases take about 20 minutes; `--cases 0,1`
+// runs some of them, by their place in the list below.
 import { spawn } from "node:child_process";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
@@ -40,11 +41,12 @@ const CASES: Case[] = [
   { suite: sdk, faults: "wrong_flag=flag-user-3", finds: /flag half \(server\) for flag-user-3 is/, why: "wrong flag for one user" },
 ];
 
-const { values } = parseArgs({ options: { seed: { type: "string", default: "1" }, only: { type: "string" } } });
+const { values } = parseArgs({ options: { seed: { type: "string", default: "1" }, only: { type: "string" }, cases: { type: "string" } } });
 const directory = results("faults");
 const rows: string[] = [];
 let failed = 0;
-const chosen = CASES.filter((one) => !values.only || `${one.suite.join(" ")} ${one.faults ?? "none"}`.includes(values.only));
+const numbers = values.cases?.split(",").map(Number);
+const chosen = CASES.filter((_, index) => !numbers || numbers.includes(index)).filter((one) => !values.only || `${one.suite.join(" ")} ${one.faults ?? "none"}`.includes(values.only));
 for (const [index, { suite, faults, finds, why }] of chosen.entries()) {
   const begin = Date.now();
   const args = [...suite, "--standin", "--seed", values.seed, ...(faults ? [`--faults=${faults}`] : [])];
