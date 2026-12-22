@@ -346,7 +346,10 @@ impl Sim {
 
     fn file(&self, path: &Path) -> io::Result<usize> {
         let id = self.lookup(path)?;
-        self.files.contains_key(&id).then_some(id).ok_or_else(missing)
+        self.files
+            .contains_key(&id)
+            .then_some(id)
+            .ok_or_else(missing)
     }
 
     fn parent(&self, path: &Path) -> io::Result<(usize, String)> {
@@ -472,9 +475,7 @@ impl Fs for SimFs {
     }
 
     fn free(&self, _dir: &Path) -> io::Result<u64> {
-        self.with(|sim| {
-            Ok(sim.capacity.unwrap_or(1 << 40).saturating_sub(sim.used()))
-        })
+        self.with(|sim| Ok(sim.capacity.unwrap_or(1 << 40).saturating_sub(sim.used())))
     }
 
     fn lock(&self, path: &Path) -> io::Result<Box<dyn Send + Sync>> {
@@ -631,8 +632,9 @@ impl File for Handle {
             return Ok(());
         }
         if let Some(dir) = sim.dirs.get_mut(&self.id) {
-            dir.pending.clear();
-            dir.disk = dir.now.clone();
+            for change in std::mem::take(&mut dir.pending) {
+                apply(&mut dir.disk, change);
+            }
         } else {
             sim.files.get_mut(&self.id).unwrap().sync();
         }

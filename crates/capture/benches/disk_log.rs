@@ -26,7 +26,11 @@ fn status(field: &str) -> u64 {
 fn cpu() -> Duration {
     let stat = std::fs::read_to_string("/proc/self/stat").unwrap();
     let fields = stat.rsplit(')').next().unwrap().split_whitespace();
-    let ticks: Vec<u64> = fields.skip(11).take(2).map(|n| n.parse().unwrap()).collect();
+    let ticks: Vec<u64> = fields
+        .skip(11)
+        .take(2)
+        .map(|n| n.parse().unwrap())
+        .collect();
     Duration::from_millis((ticks[0] + ticks[1]) * 10)
 }
 
@@ -120,7 +124,10 @@ fn throughput_and_latency() {
             next = log.read(stream, next, None, 4 << 20).await.unwrap().next;
         }
         let rate = end as f64 / start.elapsed().as_secs_f64();
-        println!("read {end} records: {rate:.0} records/s, rss {} MB", status("VmRSS"));
+        println!(
+            "read {end} records: {rate:.0} records/s, rss {} MB",
+            status("VmRSS")
+        );
         let start = Instant::now();
         for n in 1..=100 {
             log.commit(stream, consumer, n).await.unwrap();

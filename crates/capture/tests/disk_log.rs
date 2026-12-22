@@ -8,12 +8,12 @@ use std::process::{Child, Command, Stdio};
 use std::sync::Arc;
 use std::time::Duration;
 
+use Consumer::Ingest;
+use Stream::Events;
 use app_capture::disk_log::{Config, DiskLog, Level, Limits};
 use app_core::log::{Consumer, DurableLog, Entry, LogError, Offset, Start, Stream};
 use app_core::testing::check_log_contract;
 use bytes::Bytes;
-use Consumer::Ingest;
-use Stream::Events;
 
 const CHILD_DIR: &str = "DISK_LOG_CHILD_DIR";
 
@@ -295,14 +295,19 @@ async fn a_full_file_system_stops_only_appends() {
         let mut position = log.position(Events, Ingest).await.unwrap();
         let end = log.bounds(Events).await.unwrap().end;
         while position.committed < end {
-            let batch = log.read(Events, position.committed, None, 1 << 20).await.unwrap();
+            let batch = log
+                .read(Events, position.committed, None, 1 << 20)
+                .await
+                .unwrap();
             assert!(batch.entries.iter().all(|e| matches!(e, Entry::Record(_))));
             log.prepare(Events, Ingest, batch.next).await.unwrap();
             log.commit(Events, Ingest, batch.next).await.unwrap();
             position = log.position(Events, Ingest).await.unwrap();
         }
         std::fs::remove_file(blocker).unwrap();
-        log.append(Events, vec![Bytes::from("again")]).await.unwrap();
+        log.append(Events, vec![Bytes::from("again")])
+            .await
+            .unwrap();
         println!("round {round}: {count} records until it was full");
     }
 }

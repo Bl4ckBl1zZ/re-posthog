@@ -17,14 +17,20 @@ async fn workload(log: &DiskLog, model: &mut Model) -> Result<(), LogError> {
     let [ingest, mirror] = CONSUMERS;
     model.append(log, Events, &[vec![10, 0, 700]]).await?;
     model.register(log, Events, ingest, Start::Oldest).await?;
-    model.append(log, Events, &[vec![5], vec![900, 20], vec![1]]).await?;
+    model
+        .append(log, Events, &[vec![5], vec![900, 20], vec![1]])
+        .await?;
     model.append(log, Replay, &[vec![5000]]).await?;
     model.register(log, Events, mirror, Start::End).await?;
     model.advance(log, Events, ingest, 50, false).await?;
-    model.append(log, Events, &[vec![1200], vec![1200], vec![1200]]).await?;
+    model
+        .append(log, Events, &[vec![1200], vec![1200], vec![1200]])
+        .await?;
     model.advance(log, Events, ingest, 0, true).await?;
     model.register(log, Replay, ingest, Start::Oldest).await?;
-    model.append(log, Events, &[vec![1500], vec![1400, 3]]).await?;
+    model
+        .append(log, Events, &[vec![1500], vec![1400, 3]])
+        .await?;
     model.advance(log, Events, ingest, 100, false).await?;
     model.advance(log, Events, ingest, 0, true).await?;
     model.advance(log, Events, mirror, 60, true).await?;
@@ -33,7 +39,9 @@ async fn workload(log: &DiskLog, model: &mut Model) -> Result<(), LogError> {
     model.unregister(log, Events, mirror).await?;
     model.advance(log, Events, ingest, 100, true).await?;
     model.advance(log, Replay, ingest, 100, true).await?;
-    model.append(log, Replay, &[vec![10], vec![2900], vec![7]]).await?;
+    model
+        .append(log, Replay, &[vec![10], vec![2900], vec![7]])
+        .await?;
     model.append(log, Events, &[vec![30]]).await
 }
 
@@ -61,7 +69,10 @@ async fn crash_at(fs: &SimFs, at: u64, again: Option<u64>, seed: Option<u64>) ->
     model.check(&log).await.unwrap();
     // It goes on as if nothing had happened, also after another crash.
     for stream in [Events, Replay] {
-        model.append(&log, stream, &[vec![9], vec![2000]]).await.unwrap();
+        model
+            .append(&log, stream, &[vec![9], vec![2000]])
+            .await
+            .unwrap();
     }
     model.check(&log).await.unwrap();
     drop(log);

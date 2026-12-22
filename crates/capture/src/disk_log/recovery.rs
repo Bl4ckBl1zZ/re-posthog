@@ -67,7 +67,7 @@ pub(super) fn open_stream(
         let message = format!("cannot open the consumer positions of {dir:?}: {error}");
         io::Error::new(error.kind(), message)
     })?;
-    let (positions, stored) = PositionsFile::open(positions)?;
+    let (mut positions, mut stored) = PositionsFile::open(positions)?;
     let dir_handle = fs.open_dir(&dir)?;
     let (end_file, known) = match fs.open(&dir.join(END)) {
         Ok(file) => {
@@ -136,6 +136,15 @@ pub(super) fn open_stream(
         dir_handle.sync()?;
     }
 
+    // Deleted before, but the sync after that failed.
+    while let Some(oldest) = files.first()
+        && files.get(1).map_or(next, |file| file.base) <= stored.first
+    {
+        fs.remove(&oldest.path)?;
+        dir_handle.sync()?;
+        files.remove(0);
+    }
+
     let mut segments = VecDeque::with_capacity(files.len());
     // Newest first, since a segment ends where the next one begins.
     let (mut end, mut last_time) = (next, now_ms());
@@ -156,6 +165,10 @@ pub(super) fn open_stream(
     let kept = segments.front().map_or(next, |segment| segment.base);
     let waiting = stored.consumers.values().map(|p| p.committed).min();
     let first = kept.min(waiting.unwrap_or(kept));
+    if first > stored.first {
+        stored.first = first;
+        positions.save(&stored)?;
+    }
     let shared = Arc::new(Shared {
         stream,
         dir,

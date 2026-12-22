@@ -29,6 +29,9 @@ pub(super) type Consumers = BTreeMap<String, Position>;
 pub(super) struct Stored {
     /// End of the stream when this was written.
     pub end: Offset,
+    /// Everything before this was deleted. A file can come back if the sync after
+    /// its deletion failed.
+    pub first: Offset,
     pub consumers: Consumers,
 }
 
@@ -45,6 +48,7 @@ impl Copy {
         out.extend(self.sequence.to_le_bytes());
         out.push(self.second.into());
         out.extend(self.stored.end.to_le_bytes());
+        out.extend(self.stored.first.to_le_bytes());
         out.push(self.stored.consumers.len().try_into().map_err(too_many)?);
         for (name, position) in &self.stored.consumers {
             out.push(name.len().try_into().map_err(too_many)?);
@@ -66,9 +70,9 @@ impl Copy {
         if !body.starts_with(MAGIC) || u32_at(crc, 0) != crc32c::crc32c(body) {
             return None;
         }
-        let mut at = 26;
+        let mut at = 34;
         let mut consumers = Consumers::new();
-        for _ in 0..body[25] {
+        for _ in 0..body[33] {
             let name = at + 1..at + 1 + usize::from(body[at]);
             at = name.end + 17;
             let position = Position {
@@ -83,6 +87,7 @@ impl Copy {
             second: body[16] == 1,
             stored: Stored {
                 end: u64_at(body, 17),
+                first: u64_at(body, 25),
                 consumers,
             },
         })

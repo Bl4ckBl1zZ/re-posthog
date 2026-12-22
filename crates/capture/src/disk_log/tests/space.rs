@@ -63,6 +63,7 @@ async fn a_full_log_works_again_after_draining() {
         drain(&log, Mirror).await;
         assert_eq!(log.metrics().streams[0].level, Level::Ok);
     }
+    log.position(Events, Ingest).await.unwrap();
     assert!(fs.used() < 300 * KB as u64);
 }
 
@@ -87,7 +88,10 @@ async fn a_full_disk_stops_only_appends() {
     log.read(Events, end / 2, None, KB).await.unwrap();
     drain(&log, Ingest).await;
     log.unregister(Replay, Mirror).await.unwrap();
-    assert!(matches!(append(&log, Events, KB).await, Err(LogError::Full)));
+    assert!(matches!(
+        append(&log, Events, KB).await,
+        Err(LogError::Full)
+    ));
     fs.set_capacity(None);
     append(&log, Events, KB).await.unwrap();
 }
@@ -182,7 +186,10 @@ async fn nothing_is_deleted_without_consumers() {
     fill(&log).await;
     drop(log);
     let log = open(&fs, &config).unwrap();
-    assert!(matches!(append(&log, Events, 4 * KB).await, Err(LogError::Full)));
+    assert!(matches!(
+        append(&log, Events, 4 * KB).await,
+        Err(LogError::Full)
+    ));
     assert_eq!(log.bounds(Events).await.unwrap().start, 0);
 }
 
@@ -213,10 +220,16 @@ async fn metrics_describe_the_log() {
     tokio::time::sleep(Duration::from_millis(30)).await;
     let metrics = &log.metrics().streams[0];
     assert_eq!(metrics.size_bytes, 4 * 144);
-    assert_eq!((metrics.appended_records, metrics.appended_bytes), (4, 4 * 144));
+    assert_eq!(
+        (metrics.appended_records, metrics.appended_bytes),
+        (4, 4 * 144)
+    );
     assert_eq!((metrics.first, metrics.end, metrics.fsync.count), (0, 4, 4));
     assert!(metrics.oldest_record_age.unwrap() >= Duration::from_millis(30));
     let consumer = &metrics.consumers[0];
-    assert_eq!((consumer.name.as_str(), consumer.lag_records), ("ingest", 3));
+    assert_eq!(
+        (consumer.name.as_str(), consumer.lag_records),
+        ("ingest", 3)
+    );
     assert!(consumer.lag_age.unwrap() >= Duration::from_millis(30));
 }

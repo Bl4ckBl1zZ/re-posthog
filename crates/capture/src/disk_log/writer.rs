@@ -62,7 +62,9 @@ enum Failed {
 
 impl Drop for Writer {
     fn drop(&mut self) {
-        self.shared.failure.set_if_panicking("the writer has crashed");
+        self.shared
+            .failure
+            .set_if_panicking("the writer has crashed");
     }
 }
 

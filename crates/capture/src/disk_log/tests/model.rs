@@ -261,6 +261,8 @@ async fn settled_bounds(
     log: &DiskLog,
     stream: Stream,
 ) -> Result<std::ops::Range<Offset>, LogError> {
+    // The first one can undo a failed change, which can allow a deletion too.
+    let _ = log.position(stream, Consumer::Ingest).await;
     match log.position(stream, Consumer::Ingest).await {
         Ok(_) | Err(LogError::NotRegistered) => log.bounds(stream).await,
         Err(error) => Err(error),
@@ -358,16 +360,14 @@ async fn run(steps: Vec<Step>, seed: u64) {
                 model.register(log, STREAMS[s], CONSUMERS[c], start).await
             }
             Step::Unregister(s, c) => model.unregister(log, STREAMS[s], CONSUMERS[c]).await,
-            Step::Reset(s, c, part) => {
-                match settled_bounds(log, STREAMS[s]).await {
-                    Ok(bounds) => {
-                        let offset = bounds.start + (bounds.end - bounds.start) * part / 100;
-                        let start = Start::At(offset);
-                        model.reset(log, STREAMS[s], CONSUMERS[c], start).await
-                    }
-                    Err(error) => Err(error),
+            Step::Reset(s, c, part) => match settled_bounds(log, STREAMS[s]).await {
+                Ok(bounds) => {
+                    let offset = bounds.start + (bounds.end - bounds.start) * part / 100;
+                    let start = Start::At(offset);
+                    model.reset(log, STREAMS[s], CONSUMERS[c], start).await
                 }
-            }
+                Err(error) => Err(error),
+            },
             Step::Advance(s, c, part, commit) => {
                 let (stream, consumer) = (STREAMS[s], CONSUMERS[c]);
                 model.advance(log, stream, consumer, part, commit).await

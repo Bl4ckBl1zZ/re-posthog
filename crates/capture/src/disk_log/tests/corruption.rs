@@ -20,7 +20,10 @@ fn config() -> Config {
 }
 
 fn record(n: u64) -> Bytes {
-    Bytes::from(format!("record {n} {}", "x".repeat(usize::try_from(n * 3).unwrap())))
+    Bytes::from(format!(
+        "record {n} {}",
+        "x".repeat(usize::try_from(n * 3).unwrap())
+    ))
 }
 
 fn segments(fs: &SimFs) -> Vec<String> {
@@ -137,7 +140,12 @@ async fn missing_and_overwritten_parts_are_reported() {
         let fs = original.copy();
         fs.edit(&segment, |file| drop(file.drain(from..to)));
         let log = open(&fs, &config()).unwrap();
-        assert!(lost(&log).await.iter().all(|n| (first..end + 1).contains(n)));
+        assert!(
+            lost(&log)
+                .await
+                .iter()
+                .all(|n| (first..end + 1).contains(n))
+        );
         let fs = original.copy();
         fs.edit(&segment, |file| file.insert(from, 7));
         let inside = !places.contains(&from);
@@ -155,7 +163,9 @@ async fn torn_tails_are_cut_silently() {
     // Reopening would start a new segment, so do both in one run.
     let fs = SimFs::new();
     let log = open(&fs, &config()).unwrap();
-    log.append(Events, vec![record(0), record(1)]).await.unwrap();
+    log.append(Events, vec![record(0), record(1)])
+        .await
+        .unwrap();
     log.append(Events, vec![record(2)]).await.unwrap();
     assert_eq!(fs.contents("events/end"), end_before);
     let all = (3..7).map(record).collect();
@@ -183,12 +193,37 @@ async fn torn_tails_are_cut_silently() {
         // A consumer had seen the group, so it was durable.
         let seen = fs.copy();
         let log = open(&seen, &config()).unwrap();
-        log.register(Events, Consumer::Ingest, Start::At(4)).await.unwrap();
+        log.register(Events, Consumer::Ingest, Start::At(4))
+            .await
+            .unwrap();
         drop(log);
         seen.edit("events/end", |file| *file = fs.contents("events/end"));
         seen.edit(&segment, |file| file[at] ^= 0x10);
         check_damaged(&seen, 7, &[hit], &format!("seen, byte {at}")).await;
     }
+}
+
+/// The rest of a torn group must not come back under offsets that were given to
+/// other records since.
+#[tokio::test]
+async fn a_cut_tail_never_comes_back() {
+    let fs = SimFs::new();
+    let log = open(&fs, &config()).unwrap();
+    log.append(Events, vec![record(0)]).await.unwrap();
+    let end_before = fs.contents("events/end");
+    let torn = (0..4).map(|n| Bytes::from(format!("torn {n}")));
+    log.append(Events, torn.collect()).await.unwrap();
+    drop(log);
+    fs.edit("events/end", |file| *file = end_before);
+    let first = segments(&fs).remove(0);
+    let hit = places(1)[1] + 3;
+    fs.edit(&first, |file| file[hit] ^= 1);
+    fill(&fs, &[(1, 4)]).await;
+    let names = segments(&fs);
+    assert_eq!(names.len(), 2);
+    fs.erase(&names[1]);
+    let log = open(&fs, &config()).unwrap();
+    assert_eq!(lost(&log).await, [1, 2, 3]);
 }
 
 #[tokio::test]
@@ -222,7 +257,9 @@ async fn small_files_survive_damage_to_one_copy() {
     let original = SimFs::new();
     fill(&original, &[(0, 5)]).await;
     let log = open(&original, &config()).unwrap();
-    log.register(Events, Consumer::Ingest, Start::At(2)).await.unwrap();
+    log.register(Events, Consumer::Ingest, Start::At(2))
+        .await
+        .unwrap();
     log.prepare(Events, Consumer::Ingest, 4).await.unwrap();
     drop(log);
     for file in ["events/positions", "events/end"] {
@@ -284,7 +321,9 @@ async fn missing_segments_are_lost_not_renumbered() {
     for (n, gone) in [vec![0, 1], vec![2, 3, 4], vec![5]].into_iter().enumerate() {
         let fs = original.copy();
         let log = open(&fs, &config()).unwrap();
-        log.register(Events, Consumer::Ingest, Start::At(1)).await.unwrap();
+        log.register(Events, Consumer::Ingest, Start::At(1))
+            .await
+            .unwrap();
         drop(log);
         fs.erase(&names[n]);
         let log = open(&fs, &config()).unwrap();
@@ -328,7 +367,9 @@ async fn a_payload_cannot_pretend_to_be_a_record() {
     let forged = Bytes::from(other.contents(&segments(&other)[0]));
     let fs = SimFs::new();
     let log = open(&fs, &config()).unwrap();
-    log.append(Events, vec![forged, Bytes::from("real")]).await.unwrap();
+    log.append(Events, vec![forged, Bytes::from("real")])
+        .await
+        .unwrap();
     fs.edit(&segments(&fs)[0], |file| file[33] ^= 1);
     let batch = log.read(Events, 0, None, 10_000).await.unwrap();
     assert!(matches!(&batch.entries[0], Entry::Lost { offsets, .. } if *offsets == (0..1)));

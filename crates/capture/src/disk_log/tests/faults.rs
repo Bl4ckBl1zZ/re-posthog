@@ -26,12 +26,20 @@ async fn wait_for_queue(log: &DiskLog, bytes: u64) {
 #[tokio::test]
 async fn a_failed_sync_stops_writes_until_a_restart() {
     // A segment, the directory of a new segment, and the positions.
-    for (op, skip) in [(Op::Sync, 0), (Op::SyncDir, 0), (Op::Sync, 1), (Op::Sync, 2)] {
+    for (op, skip) in [
+        (Op::Sync, 0),
+        (Op::SyncDir, 0),
+        (Op::Sync, 1),
+        (Op::Sync, 2),
+    ] {
         let fs = SimFs::new();
         let config = small();
         let mut model = Model::default();
         let log = open(&fs, &config).unwrap();
-        model.register(&log, Events, Ingest, Start::Oldest).await.unwrap();
+        model
+            .register(&log, Events, Ingest, Start::Oldest)
+            .await
+            .unwrap();
         fs.fail(skip, Some(op), Fault::Eio);
         let first = model.append(&log, Events, &[vec![5]]).await;
         if skip == 0 {
@@ -50,8 +58,14 @@ async fn a_failed_sync_stops_writes_until_a_restart() {
         assert!(log.metrics().refuses_writes.is_some());
         // Everything else works.
         model.check(&log).await.unwrap();
-        model.advance(&log, Events, Ingest, 100, true).await.unwrap();
-        model.register(&log, Replay, Ingest, Start::End).await.unwrap();
+        model
+            .advance(&log, Events, Ingest, 100, true)
+            .await
+            .unwrap();
+        model
+            .register(&log, Replay, Ingest, Start::End)
+            .await
+            .unwrap();
         drop(log);
         let log = open(&fs, &config).unwrap();
         model.check(&log).await.unwrap();
@@ -131,6 +145,57 @@ async fn a_failed_change_never_happens_later() {
     }
 }
 
+#[tokio::test]
+async fn deleted_segments_never_come_back() {
+    let fs = SimFs::new();
+    let config = small();
+    let mut model = Model::default();
+    let log = open(&fs, &config).unwrap();
+    model
+        .register(&log, Events, Ingest, Start::Oldest)
+        .await
+        .unwrap();
+    for _ in 0..4 {
+        model.append(&log, Events, &[vec![2900]]).await.unwrap();
+    }
+    fs.fail(0, Some(Op::SyncDir), Fault::Eio);
+    model.advance(&log, Events, Ingest, 50, true).await.unwrap();
+    model.check(&log).await.unwrap();
+    assert!(log.metrics().refuses_writes.is_some());
+    drop(log);
+    // The kernel shows the deletion, but the disk does not have it.
+    let log = open(&fs, &config).unwrap();
+    model.check(&log).await.unwrap();
+    model.advance(&log, Events, Ingest, 50, true).await.unwrap();
+    model.check(&log).await.unwrap();
+    drop(log);
+    fs.crash(None);
+    let log = open(&fs, &config).unwrap();
+    model.check(&log).await.unwrap();
+}
+
+/// The kernel shows a change whose sync failed, although it is not on disk. Once a
+/// new process has told somebody about it, it must stay.
+#[tokio::test]
+async fn positions_shown_after_a_restart_are_durable() {
+    for skip in 0..2 {
+        let fs = SimFs::new();
+        let log = open(&fs, &small()).unwrap();
+        log.append(Events, vec![Bytes::new(); 9]).await.unwrap();
+        log.register(Events, Ingest, Start::Oldest).await.unwrap();
+        fs.fail(skip, Some(Op::Sync), Fault::Eio);
+        log.prepare(Events, Ingest, 5).await.unwrap_err();
+        drop(log);
+        let log = open(&fs, &small()).unwrap();
+        let told = log.position(Events, Ingest).await.unwrap();
+        assert_eq!(told.prepared, Some(5));
+        drop(log);
+        fs.crash(None);
+        let log = open(&fs, &small()).unwrap();
+        assert_eq!(log.position(Events, Ingest).await.unwrap(), told);
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn callers_share_syncs_and_may_give_up() {
     let fs = SimFs::new();
@@ -149,10 +214,13 @@ async fn callers_share_syncs_and_may_give_up() {
     // The other stream does not wait for this one.
     let events_only = fs.clone();
     events_only.hold_syncs(Some("events/0"));
-    timeout(Duration::from_secs(9), log.append(Replay, vec![Bytes::from("r")]))
-        .await
-        .unwrap()
-        .unwrap();
+    timeout(
+        Duration::from_secs(9),
+        log.append(Replay, vec![Bytes::from("r")]),
+    )
+    .await
+    .unwrap()
+    .unwrap();
 
     let mut waiting = Vec::new();
     for _ in 0..50 {
@@ -178,7 +246,10 @@ async fn callers_share_syncs_and_may_give_up() {
     // The first was already written. The others were not written for nothing.
     assert_eq!(offsets, (1..41).collect::<Vec<_>>());
     let metrics = log.metrics();
-    assert_eq!(metrics.streams[0].fsync.count, 2, "one sync for all of them");
+    assert_eq!(
+        metrics.streams[0].fsync.count, 2,
+        "one sync for all of them"
+    );
     assert_eq!(metrics.streams[0].queued_bytes, 0);
 }
 

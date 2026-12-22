@@ -46,8 +46,15 @@ impl Keeper {
     }
 
     fn save(&mut self, consumers: Consumers) -> io::Result<()> {
-        let end = self.shared.state().end;
-        let stored = Stored { end, consumers };
+        let (first, end) = {
+            let state = self.shared.state();
+            (state.first, state.end)
+        };
+        let stored = Stored {
+            end,
+            first,
+            consumers,
+        };
         self.uncertain = true;
         if let Err(error) = self.file.save(&stored) {
             if let SaveError::Sync(error) = &error {

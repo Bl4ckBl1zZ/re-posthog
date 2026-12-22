@@ -409,6 +409,10 @@ impl Shared {
     /// Returns whether it is worth trying the next one.
     fn delete_oldest(&self, only_expired: bool) -> bool {
         let _deleting = lock(&self.deleting);
+        // Without working syncs, files could come back in any order.
+        if self.failure.get().is_some() {
+            return false;
+        }
         let (segment, expired) = {
             let mut state = self.state();
             let passed = state.passed().unwrap_or(0);

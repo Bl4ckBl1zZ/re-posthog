@@ -35,7 +35,7 @@ mutant() {
     fi
 }
 
-fast='test(crash::) + test(faults::) + test(torn_tails) + test(random_operations)'
+fast='test(crash::) + test(faults::) + test(torn_tails) + test(cut_tail) + test(random_operations)'
 
 mutant acknowledges_without_sync writer.rs "$fast" \
     'let synced = active.file.sync();' 'let synced: io::Result<()> = Ok(());'
@@ -70,6 +70,8 @@ mutant forgets_that_a_change_failed keeper.rs "$fast" \
     'if self.uncertain {' 'if false {'
 mutant deletes_unread_segments stream.rs "$fast" \
     'oldest.end > passed' 'oldest.base > passed'
+mutant deleted_segments_come_back recovery.rs "$fast" \
+    '<= stored.first' '< 1'
 mutant id_without_sync mod.rs "$fast" \
     "file.sync()?;
     fs.rename" 'fs.rename'
