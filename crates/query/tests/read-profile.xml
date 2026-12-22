@@ -1,0 +1,14 @@
+<!-- The profile of the read user in deploy/compose.yml. -->
+<read>
+  <!-- 2 allows limits per query, such as max_execution_time. -->
+  <readonly>2</readonly>
+  <max_execution_time>60</max_execution_time>
+  <!-- A query can ask for less, or a little more, but not for no limit (0). -->
+  <constraints>
+    <max_execution_time><min>1</min><max>300</max></max_execution_time>
+    <max_memory_usage><min>1</min><max>1073741824</max></max_memory_usage>
+    <max_threads><min>1</min><max>2</max></max_threads>
+    <max_bytes_before_external_group_by><min>1</min><max>402653184</max></max_bytes_before_external_group_by>
+    <max_bytes_before_external_sort><min>1</min><max>402653184</max></max_bytes_before_external_sort>
+  </constraints>
+</read>

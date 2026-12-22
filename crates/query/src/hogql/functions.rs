@@ -141,8 +141,8 @@ const SCALAR: &[(Returns, &str)] = &[
         arrayFold:3- arrayElementOrNull:2 tupleElement:2-3 map:0- mapFromArrays:2
         mapFilter:2 mapApply:2 mapAdd:2- mapSubtract:2- mapUpdate:2 toLowCardinality:1
         dateTrunc:2-3 toStartOfInterval:2-4 finalizeAggregation:1 bitmapBuild:1 bitmapCardinality:1
-        bitmapAnd:2 bitmapOr:2 bitmapAndCardinality:2 bitmapOrCardinality:2 bitmapContains:2 runningDifference:1
-        toIPv4:1 toIPv6:1 neighbor:2-3 transform:3-4 geohashEncode:2-3
+        bitmapAnd:2 bitmapOr:2 bitmapAndCardinality:2 bitmapOrCardinality:2 bitmapContains:2
+        toIPv4:1 toIPv6:1 transform:3-4 geohashEncode:2-3
         MD5:1 SHA1:1 SHA224:1 SHA256:1 SHA512:1 sipHash128:1- generateUUIDv4:0 tupleToNameValuePairs:1
         L2Norm:1 tuplePlus:2 tupleMinus:2 tupleMultiplyByNumber:2 tupleDivideByNumber:2
     "),

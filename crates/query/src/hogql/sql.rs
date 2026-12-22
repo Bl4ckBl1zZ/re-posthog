@@ -264,8 +264,8 @@ impl Sql {
 
 // Writing
 
-/// Longer statements are refused. ClickHouse has a limit too, `max_query_size`.
-pub(crate) const MAX_SQL: usize = 4_000_000;
+/// Longer statements are refused.
+pub(crate) const MAX_SQL: usize = 500_000;
 
 pub(crate) struct Writer<'a> {
     out: String,

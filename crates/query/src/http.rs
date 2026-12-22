@@ -1,22 +1,31 @@
 //! Endpoints for queries and for the SQL editor.
 
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
+
 use app_core::auth::Scope;
 use app_core::context::Context;
 use app_core::error::{ApiError, ErrorBody};
 use app_core::ids::TeamId;
 use app_core::query::{Freshness, QueryRequest};
 use axum::Json;
+use axum::body::Body;
 use axum::extract::{Path, State};
-use axum::http::HeaderMap;
+use axum::http::{HeaderMap, header};
+use axum::response::{IntoResponse as _, Response};
+use bytes::Bytes;
 use chrono::{DateTime, Utc};
+use futures::stream;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tokio::sync::{Semaphore, SemaphorePermit};
 use utoipa::ToSchema;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::editor::{self, AutocompleteRequest, Suggestion, ValidateRequest, Validation};
-use crate::engine;
+use crate::engine::{self, QueryError};
+use crate::work::aside;
 
 const READ: Scope = Scope::read("query");
 
@@ -49,6 +58,52 @@ struct QueryBodyResponse {
     timezone: String,
 }
 
+/// Room for answers that clients have not taken yet, in KB.
+static SENDING: Semaphore = Semaphore::const_new(20_000);
+/// Smaller ones do not count.
+const LARGE: usize = 100_000;
+const SEND_TIME: Duration = Duration::from_secs(60);
+
+/// Writes the answer. Slow clients cannot fill the memory with large ones.
+fn send(answer: &QueryBodyResponse) -> Result<Response, ApiError> {
+    let json = serde_json::to_vec(answer).map_err(ApiError::internal)?;
+    let json_type = [(header::CONTENT_TYPE, "application/json")];
+    if json.len() < LARGE {
+        return Ok((json_type, json).into_response());
+    }
+    let json = json.into_boxed_slice();
+    let room = u32::try_from(json.len() / 1000).unwrap_or(u32::MAX);
+    let room = SENDING.try_acquire_many(room).map_err(|_| {
+        let message = "Too many large results are being sent. Try again in a moment.";
+        ApiError::Unavailable(message.into())
+    })?;
+    // What is not sent yet. A client that stops reading does not wake the stream, so a
+    // timer takes it away.
+    let rest = Arc::new(Mutex::new(Some((Bytes::from(json), room))));
+    let late = Arc::downgrade(&rest);
+    tokio::spawn(async move {
+        tokio::time::sleep(SEND_TIME).await;
+        if let Some(rest) = late.upgrade() {
+            lock(&rest).take();
+        }
+    });
+    let parts = stream::unfold(rest, |rest| async move {
+        let part = match &mut *lock(&rest) {
+            None => Err(std::io::Error::from(std::io::ErrorKind::TimedOut)),
+            Some((bytes, _)) if bytes.is_empty() => return None,
+            Some((bytes, _)) => Ok(bytes.split_to(bytes.len().min(64 << 10))),
+        };
+        Some((part, rest))
+    });
+    Ok((json_type, Body::from_stream(parts)).into_response())
+}
+
+type Rest = Option<(Bytes, SemaphorePermit<'static>)>;
+
+fn lock(rest: &Mutex<Rest>) -> MutexGuard<'_, Rest> {
+    rest.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 /// Runs a query.
 #[utoipa::path(post, path = "/api/environments/{team_id}/query/", operation_id = "runQuery",
     params(("team_id" = i64, Path)), request_body = QueryBody,
@@ -60,7 +115,7 @@ async fn run(
     Path(team): Path<TeamId>,
     headers: HeaderMap,
     Json(body): Json<QueryBody>,
-) -> Result<Json<QueryBodyResponse>, ApiError> {
+) -> Result<Response, ApiError> {
     let access = context.auth.team(&headers, team, READ).await?;
     let again = match &body.refresh {
         Some(Value::Bool(again)) => *again,
@@ -81,7 +136,7 @@ async fn run(
     let types = response
         .types
         .map(|types| columns.into_iter().zip(types).collect());
-    Ok(Json(QueryBodyResponse {
+    send(&QueryBodyResponse {
         results: response.results,
         columns: response.columns,
         types,
@@ -89,7 +144,7 @@ async fn run(
         is_cached: response.is_cached,
         last_refresh: response.calculated_at,
         timezone: access.team.timezone.clone(),
-    }))
+    })
 }
 
 /// Checks a HogQL text without running it.
@@ -106,7 +161,8 @@ async fn validate(
 ) -> Result<Json<Validation>, ApiError> {
     let access = context.auth.team(&headers, team, READ).await?;
     let target = engine::target(&context, access.team).await?;
-    Ok(Json(editor::validate(&body, &target)?))
+    let validation = aside(move || Ok::<_, QueryError>(editor::validate(&body, &target)));
+    Ok(Json(validation.await.map_err(QueryError::for_reader)??))
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -128,7 +184,7 @@ async fn autocomplete(
 ) -> Result<Json<Suggestions>, ApiError> {
     let access = context.auth.team(&headers, team, READ).await?;
     let target = engine::target(&context, access.team).await?;
-    let suggestions = editor::autocomplete(&context.postgres, &body, &target).await?;
+    let suggestions = editor::autocomplete(&context.postgres, body, &target).await?;
     Ok(Json(Suggestions { suggestions }))
 }
 

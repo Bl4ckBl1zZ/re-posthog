@@ -427,7 +427,7 @@ impl Compiler<'_> {
             self.column(column, finished, &mut out, &mut outputs)?;
         }
         if let Some(filter) = &select.filter {
-            let filter = self.without_aggregates("WHERE", |this| this.expr(filter))?;
+            let filter = self.without_aggregates("WHERE", |this| this.condition(filter))?;
             self.limit_time(&filter.sql);
             out.filter = Some(filter.sql);
         }
@@ -438,7 +438,7 @@ impl Compiler<'_> {
             out.group_by.push(by);
         }
         if let Some(having) = &select.having {
-            out.having = Some(self.expr(having)?.sql);
+            out.having = Some(self.condition(having)?.sql);
         }
         for (label, window) in &select.windows {
             let window = self.window(window)?;
@@ -447,7 +447,7 @@ impl Compiler<'_> {
             }
         }
         if let Some(qualify) = &select.qualify {
-            out.qualify = Some(self.expr(qualify)?.sql);
+            out.qualify = Some(self.condition(qualify)?.sql);
         }
         let mut statement = sql::query(out);
         self.tail(whole, &mut statement, &names)?;
@@ -1312,9 +1312,18 @@ impl Compiler<'_> {
         let value = self.expr(expr)?;
         if matches!(
             value.kind.base,
-            Base::String | Base::Json | Base::Uuid | Base::Time | Base::Date
+            Base::String
+                | Base::Json
+                | Base::Uuid
+                | Base::Time
+                | Base::Date
+                | Base::Array
+                | Base::Tuple
+                | Base::Interval
         ) {
-            let message = format!("This is a {}, not a condition.", value.kind.name());
+            let kind = value.kind.name();
+            let article = if kind.starts_with(['A', 'I']) { "an" } else { "a" };
+            let message = format!("This is {article} {kind}, not a condition.");
             return Err(Error::new(message, expr.span)
                 .suggest("Compare it with something, such as `= 'true'`."));
         }

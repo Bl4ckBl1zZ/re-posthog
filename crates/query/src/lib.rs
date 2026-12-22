@@ -15,6 +15,8 @@ pub mod execute;
 pub mod filters;
 pub mod hogql;
 mod http;
+mod queue;
+mod work;
 
 /// All HTTP endpoints of this module.
 pub fn routes() -> OpenApiRouter<Context> {

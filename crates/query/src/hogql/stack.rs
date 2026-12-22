@@ -13,7 +13,7 @@ thread_local! {
 }
 
 /// Runs `inner` on a large stack. It costs a thread, unless this is one already.
-pub(super) fn with_stack<T: Send>(inner: impl FnOnce() -> Result<T> + Send) -> Result<T> {
+pub(crate) fn with_stack<T: Send>(inner: impl FnOnce() -> Result<T> + Send) -> Result<T> {
     if LARGE.get() {
         return inner();
     }

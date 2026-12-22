@@ -23,3 +23,4 @@ pub use inputs::{Input, Inputs};
 pub use parser::{parse_column, parse_expr, parse_order_by, parse_query};
 pub use schema::{Cohort, Environment, PropertyOwner, PropertyType};
 pub use sql::{Param, ParamValue, Params};
+pub(crate) use stack::with_stack;

@@ -1,8 +1,8 @@
 //! Runs queries for a team: loads what the compiler needs to know, limits how many
 //! run at once, and keeps recent results.
 
-use std::collections::{BTreeMap, HashMap};
-use std::sync::{Arc, Mutex, PoisonError, Weak};
+use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::Duration;
 
 use app_core::context::Context;
@@ -12,6 +12,7 @@ use app_core::persons::PersonStore;
 use app_core::query::{Freshness, QueryEngine, QueryRequest, QueryResponse};
 use app_core::teams::{Team, TeamDirectory};
 use async_trait::async_trait;
+use bytes::Bytes;
 use chrono::{DateTime, Utc};
 use moka::future::Cache;
 use serde::Deserialize;
@@ -21,18 +22,25 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::dates::Clock;
 use crate::events_query::EventsQuery;
-use crate::execute::{Database, Limits, Rows, RunError, execute};
+use crate::execute::{Database, Limits, Rows, RunError, count_values, fetch};
 use crate::filters::{Filters, constant};
 use crate::hogql::ast;
 use crate::hogql::{
-    self, Cohort, Environment, Input, Inputs, Options, PropertyOwner, PropertyType, compile,
-    parse_query,
+    self, Cohort, Compiled, Environment, Input, Inputs, Options, PropertyOwner, PropertyType,
+    compile, parse_query,
 };
+use crate::queue::Queue;
+use crate::work::aside;
 
-/// Queries that run at the same time. Each may use 1 GB and 4 threads.
-const RUNNING: usize = 6;
-const RUNNING_PER_TEAM: usize = 4;
-const QUEUE_TIME: Duration = Duration::from_secs(30);
+/// Queries that run at the same time. ClickHouse has 1.7 GB for them, its caches and
+/// its merges.
+const RUNNING: usize = 2;
+/// Longer than one query may take, so that everyone gets a turn.
+const QUEUE_TIME: Duration = Duration::from_secs(70);
+/// Results that are read at the same time may need this much memory together, in KB.
+const READING: u32 = 40_000;
+/// Larger results are not kept.
+const MAX_KEPT: usize = 4_000_000;
 /// No result is kept longer.
 const MAX_AGE: Duration = Duration::from_secs(3600);
 /// How old a result of a HogQL query may be.
@@ -42,7 +50,7 @@ const HOGQL_AGE: Duration = Duration::from_secs(60);
 #[derive(Debug, Clone)]
 pub struct Target {
     pub team: Arc<Team>,
-    pub environment: Environment,
+    pub environment: Arc<Environment>,
     pub clock: Clock,
 }
 
@@ -65,10 +73,21 @@ impl Default for Run {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug)]
 pub struct Answer {
     pub rows: Rows,
     pub calculated_at: DateTime<Utc>,
+    /// Whether it is an earlier result.
+    pub is_cached: bool,
+    /// Drop the answer soon: others may wait for its memory.
+    _room: Option<OwnedSemaphorePermit>,
+}
+
+/// A result as ClickHouse wrote it, which needs far less memory than its values.
+struct Kept {
+    body: Bytes,
+    values: usize,
+    calculated_at: DateTime<Utc>,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -132,9 +151,9 @@ pub struct Engine {
     database: Database,
     teams: Arc<dyn TeamDirectory>,
     persons: Arc<dyn PersonStore>,
-    running: Arc<Semaphore>,
-    by_team: Mutex<HashMap<TeamId, Weak<Semaphore>>>,
-    results: Cache<[u8; 32], Arc<Answer>>,
+    queue: Queue,
+    reading: Arc<Semaphore>,
+    results: Cache<[u8; 32], Arc<Kept>>,
 }
 
 impl Engine {
@@ -148,8 +167,9 @@ impl Engine {
     ) -> Self {
         let results = Cache::builder()
             .max_capacity(cache_bytes)
-            .weigher(|_, answer: &Arc<Answer>| {
-                u32::try_from(answer.rows.bytes + 200).unwrap_or(u32::MAX)
+            .weigher(|_, kept: &Arc<Kept>| match kept.body.len() {
+                size @ 0..MAX_KEPT => size as u32 + 200,
+                _ => u32::MAX,
             })
             .time_to_live(MAX_AGE)
             .build();
@@ -158,8 +178,8 @@ impl Engine {
             database,
             teams,
             persons,
-            running: Arc::new(Semaphore::new(RUNNING)),
-            by_team: Mutex::default(),
+            queue: Queue::new(RUNNING),
+            reading: Arc::new(Semaphore::new(READING as usize)),
             results,
         }
     }
@@ -177,56 +197,78 @@ impl Engine {
         target: &Target,
         query: &ast::Query,
         run: &Run,
-    ) -> Result<(Arc<Answer>, bool), QueryError> {
-        let compiled = compile(query, &target.environment, &run.options)?;
-        let team = target.environment.team;
-        let key = Sha256::digest(format!(
-            "{:?}",
-            (team, &compiled.sql, &compiled.params, &compiled.columns)
-        ));
-        let key: [u8; 32] = key.into();
-        if let Some(answer) = self.results.get(&key).await {
-            let age = Utc::now().signed_duration_since(answer.calculated_at);
-            if age.to_std().unwrap_or_default() < run.max_age {
-                return Ok((answer, true));
-            }
-            self.results.invalidate(&key).await;
-        }
-        let work = async {
-            let _permits = self.wait(team).await?;
-            let timezone = target.environment.timezone;
-            let rows = execute(&self.database, &compiled, timezone, run.limits).await?;
-            let calculated_at = Utc::now();
-            Ok::<_, RunError>(Arc::new(Answer {
-                rows,
-                calculated_at,
-            }))
-        };
-        let answer = self.results.try_get_with(key, work).await?;
-        Ok((answer, false))
+    ) -> Result<Answer, QueryError> {
+        let (query, options) = (query.clone(), run.options.clone());
+        let environment = target.environment.clone();
+        let compile = move || Ok::<_, QueryError>(compile(&query, &environment, &options)?);
+        let compiled = aside(compile).await?;
+        self.answer(target, compiled, run.limits, run.max_age).await
     }
 
-    /// Waits until the query may run.
-    async fn wait(
+    async fn answer(
         &self,
-        team: TeamId,
-    ) -> Result<(OwnedSemaphorePermit, OwnedSemaphorePermit), RunError> {
-        let own = {
-            let mut teams = self.by_team.lock().unwrap_or_else(PoisonError::into_inner);
-            teams.retain(|_, semaphore| semaphore.strong_count() > 0);
-            let known = teams.get(&team).and_then(Weak::upgrade);
-            known.unwrap_or_else(|| {
-                let new = Arc::new(Semaphore::new(RUNNING_PER_TEAM));
-                teams.insert(team, Arc::downgrade(&new));
-                new
-            })
+        target: &Target,
+        compiled: Compiled,
+        limits: Limits,
+        max_age: Duration,
+    ) -> Result<Answer, QueryError> {
+        let team = target.environment.team;
+        // Without the limit and the time zone the same rows, but another answer.
+        let key = Sha256::digest(format!(
+            "{:?}",
+            (team, &compiled.sql, &compiled.params, limits.result_bytes)
+        ));
+        let key: [u8; 32] = key.into();
+        let mut kept = self.results.get(&key).await;
+        if let Some(old) = &kept {
+            let age = Utc::now().signed_duration_since(old.calculated_at);
+            if age.to_std().unwrap_or_default() >= max_age {
+                self.results.invalidate(&key).await;
+                kept = None;
+            }
+        }
+        let is_cached = kept.is_some();
+        let kept = match kept {
+            Some(kept) => kept,
+            None => {
+                let work = async {
+                    let slot = self.queue.slot(team, QUEUE_TIME).await;
+                    let slot = slot.ok_or(RunError::Busy)?;
+                    let body = fetch(&self.database, &compiled, limits, slot).await?;
+                    Ok::<_, RunError>(Arc::new(Kept {
+                        values: count_values(&body),
+                        body,
+                        calculated_at: Utc::now(),
+                    }))
+                };
+                self.results.try_get_with(key, work).await?
+            }
         };
-        let permits = async {
-            let own = own.acquire_owned().await.ok()?;
-            Some((own, self.running.clone().acquire_owned().await.ok()?))
+        // Measured: a value needs 32 bytes, and its text a place of its own.
+        let kilobytes = (kept.values * 64 + kept.body.len()) / 1000 + 1;
+        let kilobytes = u32::try_from(kilobytes).unwrap_or(READING).min(READING);
+        let room = self
+            .reading
+            .clone()
+            .acquire_many_owned(kilobytes)
+            .await
+            .ok();
+        let timezone = target.environment.timezone;
+        let calculated_at = kept.calculated_at;
+        let read = move || {
+            let rows = Rows::read(&kept.body, &compiled, timezone).map_err(Arc::new)?;
+            Ok::<_, QueryError>(rows)
         };
-        let permits = tokio::time::timeout(QUEUE_TIME, permits).await;
-        permits.ok().flatten().ok_or(RunError::Busy)
+        let rows = match kilobytes < 1000 {
+            true => read()?,
+            false => aside(read).await?,
+        };
+        Ok(Answer {
+            rows,
+            calculated_at,
+            is_cached,
+            _room: room,
+        })
     }
 }
 
@@ -288,7 +330,7 @@ pub(crate) async fn load_target(
     };
     Ok(Target {
         team,
-        environment,
+        environment: Arc::new(environment),
         clock,
     })
 }
@@ -452,56 +494,56 @@ impl Engine {
             request.filters_override.as_ref(),
             request.variables_override.as_ref(),
         )?;
-        let run = async {
+        let text = node.query.clone();
+        let author = |error: QueryError| error.for_author(&text);
+        let own = target.clone();
+        let compiled = aside(move || {
             let mut query = parse_query(&node.query)?;
-            let filters = node.prepare(&mut query, target)?;
-            let run = Run {
-                options: Options {
-                    filters: Some(filters),
-                    now: target.clock.now,
-                    ..Options::default()
-                },
-                max_age: match request.freshness {
-                    Freshness::CacheAllowed => HOGQL_AGE,
-                    Freshness::Recalculate => Duration::ZERO,
-                },
-                ..Run::default()
+            let filters = node.prepare(&mut query, &own)?;
+            let options = Options {
+                filters: Some(filters),
+                now: own.clock.now,
+                ..Options::default()
             };
-            self.query(target, &query, &run).await
+            Ok::<_, QueryError>(compile(&query, &own.environment, &options)?)
+        });
+        let compiled = compiled.await.map_err(author)?;
+        let max_age = match request.freshness {
+            Freshness::CacheAllowed => HOGQL_AGE,
+            Freshness::Recalculate => Duration::ZERO,
         };
-        let (answer, is_cached) = run
-            .await
-            .map_err(|error: QueryError| error.for_author(&node.query))?;
-        let rows = answer.rows.rows.iter().cloned().map(Value::Array);
+        let answer = self.answer(target, compiled, Limits::default(), max_age);
+        let answer = answer.await.map_err(author)?;
+        let rows = answer.rows;
         Ok(QueryResponse {
-            results: rows.collect(),
-            columns: Some(answer.rows.columns.clone()),
-            types: Some(answer.rows.types.clone()),
-            has_more: answer.rows.has_more,
-            is_cached,
+            results: rows.rows.into_iter().map(Value::Array).collect(),
+            columns: Some(rows.columns),
+            types: Some(rows.types),
+            has_more: rows.has_more,
+            is_cached: answer.is_cached,
             calculated_at: answer.calculated_at,
         })
     }
 
     async fn events(&self, target: &Target, node: &Value) -> Result<QueryResponse, ApiError> {
         let node: EventsQuery = read("query", node)?;
-        let run = async {
-            let plan = node.plan(&target.team.test_account_filters, &target.clock)?;
-            let run = Run {
-                options: Options {
-                    // The plan has its own, with one row more.
-                    max_limit: u64::from(plan.limit) + 1,
-                    ..Options::default()
-                },
-                // The end of the range is now, so it is never the same query again.
-                max_age: Duration::ZERO,
-                ..Run::default()
+        let own = target.clone();
+        let made = aside(move || {
+            let plan = node.plan(&own.team.test_account_filters, &own.clock)?;
+            let options = Options {
+                // The plan has its own, with one row more.
+                max_limit: u64::from(plan.limit) + 1,
+                ..Options::default()
             };
-            let (answer, _) = self.query(target, &plan.query, &run).await?;
-            Ok::<_, QueryError>((plan, answer))
-        };
-        let (plan, answer) = run.await.map_err(|error| error.for_author(""))?;
-        let mut rows = answer.rows.rows.clone();
+            let compiled = compile(&plan.query, &own.environment, &options)?;
+            Ok::<_, QueryError>((plan, compiled))
+        });
+        let author = |error: QueryError| error.for_author("");
+        let (plan, compiled) = made.await.map_err(author)?;
+        // The end of the range is now, so it is never the same query again.
+        let answer = self.answer(target, compiled, Limits::default(), Duration::ZERO);
+        let answer = answer.await.map_err(author)?;
+        let mut rows = answer.rows.rows;
         let limit = plan.limit as usize;
         let has_more = rows.len() > limit;
         rows.truncate(limit);
@@ -509,7 +551,7 @@ impl Engine {
         Ok(QueryResponse {
             results: rows.into_iter().map(Value::Array).collect(),
             columns: Some(plan.columns),
-            types: Some(answer.rows.types.clone()),
+            types: Some(answer.rows.types),
             has_more,
             is_cached: false,
             calculated_at: answer.calculated_at,

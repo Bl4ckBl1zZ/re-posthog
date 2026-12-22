@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use app_core::clickhouse::{self, ClickHouse};
 use app_core::context::Context;
+use bytes::Bytes;
 use chrono::{DateTime, SecondsFormat, Utc};
 use chrono_tz::Tz;
 use serde::Deserialize;
@@ -13,13 +14,19 @@ use uuid::Uuid;
 
 use crate::hogql::{Compiled, ParamValue};
 
-/// What one query may use.
+/// What one query may use. Not more than the profile of the read user allows, see
+/// `clickhouse-users` in `deploy/compose.yml`: ClickHouse refuses queries that ask
+/// for more.
 #[derive(Debug, Clone, Copy)]
 pub struct Limits {
     pub timeout: Duration,
     pub memory_bytes: u64,
+    /// Larger groups and sorts go to the disk.
+    pub spill_bytes: u64,
     pub read_rows: u64,
     pub result_bytes: u64,
+    /// Rows times columns, and everything inside lists.
+    pub result_values: usize,
     pub threads: u32,
 }
 
@@ -27,11 +34,48 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             timeout: Duration::from_secs(60),
-            memory_bytes: 1_000_000_000,
+            memory_bytes: 700_000_000,
+            spill_bytes: 300_000_000,
             read_rows: 2_000_000_000,
-            result_bytes: 100_000_000,
-            threads: 4,
+            result_bytes: 10_000_000,
+            result_values: 400_000,
+            threads: 2,
         }
+    }
+}
+
+impl Limits {
+    fn settings(&self) -> [(&'static str, u64); 23] {
+        [
+            ("max_execution_time", self.timeout.as_secs().max(1)),
+            ("max_memory_usage", self.memory_bytes),
+            ("max_threads", self.threads.into()),
+            ("max_rows_to_read", self.read_rows),
+            ("max_result_bytes", self.result_bytes),
+            ("max_bytes_before_external_group_by", self.spill_bytes),
+            ("max_bytes_before_external_sort", self.spill_bytes),
+            // The answer waits in memory. Otherwise ClickHouse writes it to its disk
+            // first.
+            ("buffer_size", 2 * self.result_bytes),
+            ("max_query_size", 4_000_000),
+            ("max_ast_elements", 500_000),
+            ("max_expanded_ast_elements", 1_000_000),
+            ("max_ast_depth", 5_000),
+            ("max_parser_depth", 5_000),
+            ("max_parser_backtracks", 10_000_000),
+            // The same key is always in the same partition.
+            ("do_not_merge_across_partitions_select_final", 1),
+            // Text that is compared with a number and similar.
+            ("join_use_nulls", 0),
+            ("aggregate_functions_null_for_empty", 0),
+            ("transform_null_in", 0),
+            // Otherwise a wrong pattern of a user is an error of the server.
+            ("reject_expensive_hyperscan_regexps", 1),
+            ("output_format_json_quote_64bit_integers", 0),
+            ("output_format_json_quote_denormals", 0),
+            ("allow_suspicious_types_in_group_by", 1),
+            ("allow_suspicious_types_in_order_by", 1),
+        ]
     }
 }
 
@@ -45,8 +89,6 @@ pub struct Rows {
     pub rows: Vec<Vec<Value>>,
     /// The query had no limit of its own, and there are more rows.
     pub has_more: bool,
-    /// About how much memory the rows need.
-    pub bytes: usize,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -67,7 +109,7 @@ pub enum RunError {
 const TOO_LARGE: &str = "The result is too large. Use a lower limit or fewer columns.";
 
 #[derive(Deserialize)]
-struct Answer {
+struct Body {
     meta: Vec<Meta>,
     data: Vec<Vec<Value>>,
 }
@@ -97,26 +139,55 @@ impl Database {
 
 /// Stops the query when it is dropped before ClickHouse has answered. ClickHouse also
 /// notices a closed connection, but not while it is busy with a large join.
-struct StopOnDrop<'a> {
-    control: &'a ClickHouse,
-    id: Option<String>,
+struct StopOnDrop<H: Send + 'static> {
+    control: ClickHouse,
+    /// The id of the query, and what to keep while it runs.
+    query: Option<(String, H)>,
 }
 
-impl Drop for StopOnDrop<'_> {
+impl<H: Send + 'static> Drop for StopOnDrop<H> {
     fn drop(&mut self) {
-        let (Some(id), Ok(runtime)) = (self.id.take(), Handle::try_current()) else {
+        let (Some((id, hold)), Ok(runtime)) = (self.query.take(), Handle::try_current()) else {
             return;
         };
         let control = self.control.clone();
         runtime.spawn(async move {
-            let stop = control
-                .statement("KILL QUERY WHERE query_id = {id:String} ASYNC")
-                .param("id", id)
-                .timeout(Duration::from_secs(10));
-            if let Err(error) = stop.execute().await {
+            stop(&control, &id).await;
+            drop(hold);
+        });
+    }
+}
+
+/// Returns when the query has ended. Some functions do not look at time limits or
+/// `KILL` until they are done.
+async fn stop(control: &ClickHouse, id: &str) {
+    let mut pause = Duration::from_millis(50);
+    // A query that was just sent may not be in the list yet.
+    let mut gone = 0;
+    while gone < 2 {
+        let kill = control
+            .statement("KILL QUERY WHERE query_id = {id:String} ASYNC")
+            .param("id", id)
+            .timeout(Duration::from_secs(10));
+        let killed = kill.execute().await;
+        tokio::time::sleep(pause).await;
+        pause = (pause * 2).min(Duration::from_secs(5));
+        let running = control
+            .statement("SELECT count() FROM system.processes WHERE query_id = {id:String}")
+            .param("id", id)
+            .timeout(Duration::from_secs(10));
+        let running = running.execute().await;
+        match (killed, running) {
+            (Ok(_), Ok(count)) if count.as_ref() == b"0\n" => {
+                gone += 1;
+                pause = Duration::from_millis(300);
+            }
+            (Ok(_), Ok(_)) => gone = 0,
+            (Err(error), _) | (_, Err(error)) => {
+                gone = 0;
                 tracing::warn!(%error, "could not stop a query");
             }
-        });
+        }
     }
 }
 
@@ -127,6 +198,18 @@ pub async fn execute(
     timezone: Tz,
     limits: Limits,
 ) -> Result<Rows, RunError> {
+    let body = fetch(database, query, limits, ()).await?;
+    Rows::read(&body, query, timezone)
+}
+
+/// Runs the query and gives ClickHouse's answer. `hold` is dropped when the query has
+/// ended in ClickHouse, also if nobody waits for it any more.
+pub(crate) async fn fetch<H: Send + 'static>(
+    database: &Database,
+    query: &Compiled,
+    limits: Limits,
+    hold: H,
+) -> Result<Bytes, RunError> {
     let id = Uuid::new_v4().to_string();
     let statement = database
         .read
@@ -139,35 +222,7 @@ pub async fn execute(
             ParamValue::List(list) => statement.param_array(&name, list),
         };
     }
-    let spill = limits.memory_bytes / 2;
-    let settings: [(&str, u64); 22] = [
-        ("max_execution_time", limits.timeout.as_secs().max(1)),
-        ("max_memory_usage", limits.memory_bytes),
-        ("max_threads", limits.threads.into()),
-        ("max_rows_to_read", limits.read_rows),
-        ("max_result_bytes", limits.result_bytes),
-        ("max_bytes_before_external_group_by", spill),
-        ("max_bytes_before_external_sort", spill),
-        ("max_query_size", 4_000_000),
-        ("max_ast_elements", 500_000),
-        ("max_expanded_ast_elements", 1_000_000),
-        ("max_ast_depth", 5_000),
-        ("max_parser_depth", 5_000),
-        ("max_parser_backtracks", 10_000_000),
-        // The same key is always in the same partition.
-        ("do_not_merge_across_partitions_select_final", 1),
-        // Text that is compared with a number and similar.
-        ("join_use_nulls", 0),
-        ("aggregate_functions_null_for_empty", 0),
-        ("transform_null_in", 0),
-        // Otherwise a wrong pattern of a user is an error of the server.
-        ("reject_expensive_hyperscan_regexps", 1),
-        ("output_format_json_quote_64bit_integers", 0),
-        ("output_format_json_quote_denormals", 0),
-        ("allow_suspicious_types_in_group_by", 1),
-        ("allow_suspicious_types_in_order_by", 1),
-    ];
-    for (name, value) in settings {
+    for (name, value) in limits.settings() {
         statement = statement.setting(name, value);
     }
     let statement = statement
@@ -176,49 +231,68 @@ pub async fn execute(
         .setting("timeout_overflow_mode", "throw")
         // With an offset, unlike the default.
         .setting("date_time_output_format", "iso")
+        // ClickHouse does not count a result that it makes in one piece.
+        .max_answer(limits.result_bytes)
         // ClickHouse stops first, and says so.
         .timeout(limits.timeout + Duration::from_secs(5));
     let mut stop = StopOnDrop {
-        control: &database.control,
-        id: Some(id),
+        control: database.control.clone(),
+        query: Some((id, hold)),
     };
     let result = statement.execute().await;
     if !matches!(result, Err(clickhouse::Error::Unreachable(_))) {
-        stop.id = None;
+        stop.query = None;
     }
     let body = result.map_err(|error| explain(error, query))?;
-    let bytes = body.len();
-    // ClickHouse does not count a result that it makes in one piece.
-    if bytes as u64 > limits.result_bytes {
-        return Err(RunError::Limit(TOO_LARGE));
+    match count_values(&body) > limits.result_values {
+        true => Err(RunError::Limit(TOO_LARGE)),
+        false => Ok(body),
     }
-    let answer: Answer =
-        serde_json::from_slice(&body).map_err(|error| RunError::Other(error.into()))?;
-    let types: Vec<String> = answer.meta.into_iter().map(|meta| meta.r#type).collect();
-    let mut rows = answer.data;
-    let limit = query.limit.and_then(|limit| usize::try_from(limit).ok());
-    let has_more = limit.is_some_and(|limit| rows.len() > limit);
-    if let Some(limit) = limit {
-        rows.truncate(limit);
-    }
-    for (column, kind) in types.iter().enumerate() {
-        if !kind.contains("DateTime") {
-            continue;
+}
+
+/// At most how many values are in the JSON text, without reading them.
+pub(crate) fn count_values(json: &[u8]) -> usize {
+    let (mut count, mut text, mut escaped) = (0, false, false);
+    for byte in json {
+        match byte {
+            _ if escaped => escaped = false,
+            b'\\' if text => escaped = true,
+            b'"' => text = !text,
+            b',' | b'[' | b'{' if !text => count += 1,
+            _ => {}
         }
-        for row in &mut rows {
-            if let Some(value) = row.get_mut(column) {
-                localize(value, timezone);
+    }
+    count
+}
+
+impl Rows {
+    pub(crate) fn read(body: &[u8], query: &Compiled, timezone: Tz) -> Result<Self, RunError> {
+        let answer: Body =
+            serde_json::from_slice(body).map_err(|error| RunError::Other(error.into()))?;
+        let types: Vec<String> = answer.meta.into_iter().map(|meta| meta.r#type).collect();
+        let mut rows = answer.data;
+        let limit = query.limit.and_then(|limit| usize::try_from(limit).ok());
+        let has_more = limit.is_some_and(|limit| rows.len() > limit);
+        if let Some(limit) = limit {
+            rows.truncate(limit);
+        }
+        for (column, kind) in types.iter().enumerate() {
+            if !kind.contains("DateTime") {
+                continue;
+            }
+            for row in &mut rows {
+                if let Some(value) = row.get_mut(column) {
+                    localize(value, timezone);
+                }
             }
         }
+        Ok(Self {
+            columns: query.columns.clone(),
+            types,
+            rows,
+            has_more,
+        })
     }
-    Ok(Rows {
-        columns: query.columns.clone(),
-        types,
-        rows,
-        has_more,
-        // Values take more room than their text.
-        bytes: bytes.saturating_mul(3),
-    })
 }
 
 /// Turns UTC times into the time zone, also inside lists. Other texts in the same
@@ -284,18 +358,28 @@ fn explain(error: clickhouse::Error, query: &Compiled) -> RunError {
         ),
         153 => RunError::Query("A number is divided by zero.".into()),
         427 => RunError::Query("A regular expression is not valid.".into()),
-        6 | 27 | 38 | 41 | 72 | 376 => {
+        6 | 26 | 27 | 32 | 38 | 41 | 72 | 117 | 376 | 675 | 676 => {
             RunError::Query("A text cannot be read as a number, date or id.".into())
         }
         // Wrong types or arguments.
-        35 | 36 | 42 | 43 | 44 | 53 | 69 | 70 | 125 | 128 | 130 | 131 | 169 | 179 | 190 | 207
-        | 258 | 351 | 386 | 407 | 435 | 456 | 457 | 543 | 636 => {
+        1 | 35 | 36 | 42 | 43 | 44 | 48 | 53 | 59 | 69 | 70 | 92 | 125 | 128 | 130 | 131 | 169
+        | 170 | 179 | 190 | 207 | 258 | 351 | 386 | 407 | 435 | 457 | 543 | 636 | 721 => {
             RunError::Query(match translate(message, query) {
                 Some(message) => format!("ClickHouse: {message}"),
                 None => "A function or operator got values of a type it cannot use.".into(),
             })
         }
-        _ => RunError::Other(error),
+        // Our fault: broken SQL, a limit that the read user may not set, no access,
+        // a table that is missing, or an internal error.
+        10 | 46 | 47 | 49 | 60 | 62 | 81 | 115 | 164 | 192..=194 | 452 | 456 | 497 | 516
+        | 1000.. => RunError::Other(error),
+        _ => {
+            tracing::warn!(code, "unknown ClickHouse error for a query");
+            RunError::Query(match translate(message, query) {
+                Some(message) => format!("ClickHouse: {message}"),
+                None => format!("ClickHouse cannot run this query (error {code})."),
+            })
+        }
     }
 }
 
@@ -405,6 +489,42 @@ mod tests {
                 None,
                 "{secret}"
             );
+        }
+    }
+
+    /// The limits of the read user, in `deploy/compose.yml` or a copy of that part.
+    fn deployed(profile: &str) {
+        for (name, value) in Limits::default().settings() {
+            let Some((_, rest)) = profile.split_once(&format!("<{name}><min>")) else {
+                continue;
+            };
+            let max = rest.split_once("<max>").unwrap().1;
+            let max: u64 = max.split_once('<').unwrap().0.parse().unwrap();
+            assert!(
+                value <= max,
+                "{name} is {value}, and at most {max} is allowed"
+            );
+        }
+        assert!(profile.contains("<max_threads><min>"));
+    }
+
+    #[test]
+    fn the_deployed_profile_allows_the_limits() {
+        deployed(include_str!("../tests/read-profile.xml"));
+        let root = concat!(env!("CARGO_MANIFEST_DIR"), "/../../deploy/compose.yml");
+        if let Ok(compose) = std::fs::read_to_string(root) {
+            deployed(&compose);
+        }
+    }
+
+    #[test]
+    fn counts_values() {
+        for (json, count) in [
+            (r#"[]"#, 1),
+            (r#"[["a,[\",{", 1], [[2, 3]]]"#, 7),
+            (r#"{"data": [[1],[2]]}"#, 5),
+        ] {
+            assert_eq!(count_values(json.as_bytes()), count, "{json}");
         }
     }
 

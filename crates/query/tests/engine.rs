@@ -490,11 +490,10 @@ async fn limits_stop_queries() {
             limits,
             ..Run::default()
         };
-        let error = engine
+        let result = engine
             .query(&target, &parse_query(query).unwrap(), &run)
-            .await
-            .unwrap_err();
-        detail(error.for_author(query))
+            .await;
+        detail(result.err().unwrap().for_author(query))
     };
     let normal = Limits::default();
     let time = Limits {
@@ -577,45 +576,203 @@ async fn queries_cannot_write() {
     }
 }
 
+/// Other tests use engines of their own, so they do not count here.
 #[tokio::test]
-async fn at_most_four_at_once_for_a_team() {
+async fn two_at_once_and_teams_take_turns() {
     let (context, engine, team) = setup(|_| {}).await;
-    let marks = [
-        1_000_100, 1_000_101, 1_000_102, 1_000_103, 1_000_104, 1_000_105,
-    ];
-    let tasks: Vec<_> = marks
-        .iter()
-        .map(|&mark| {
-            let engine = engine.clone();
-            tokio::spawn(async move { engine.run(team.id, hogql(&slow(mark))).await })
-        })
-        .collect();
-    let count = async || {
-        let mut sum = 0;
-        for mark in marks {
-            sum += running(&context, mark).await;
-        }
-        sum
+    let marks: Vec<u32> = (1_000_100..1_000_106).collect();
+    let run = |team, mark: u32| {
+        let engine = engine.clone();
+        tokio::spawn(async move { engine.run(team, hogql(&slow(mark))).await })
     };
-    tokio::time::timeout(Duration::from_secs(10), async {
-        while count().await < 4 {
-            tokio::time::sleep(Duration::from_millis(50)).await;
+    let tasks: Vec<_> = marks.iter().map(|&mark| run(team.id, mark)).collect();
+    let started = async || {
+        let mut started = Vec::new();
+        for (index, mark) in marks.iter().enumerate() {
+            if running(&context, *mark).await > 0 {
+                started.push(index);
+            }
         }
-    })
-    .await
-    .unwrap();
+        started
+    };
+    let start = Instant::now();
+    while started().await.len() < 2 {
+        assert!(start.elapsed() < Duration::from_secs(10));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let other = engine.clone();
+    let other = tokio::spawn(async move {
+        other
+            .run(app_core::ids::TeamId(2), hogql("SELECT 1"))
+            .await
+            .unwrap()
+    });
     tokio::time::sleep(Duration::from_millis(500)).await;
-    assert_eq!(count().await, 4);
-    // Another team still gets its turn.
-    let other = engine
-        .run(app_core::ids::TeamId(2), hogql("SELECT 1"))
-        .await
-        .unwrap();
-    assert_eq!(other.results, json!([[1]]));
+    let first = started().await;
+    assert_eq!(first.len(), 2);
+    assert!(!other.is_finished());
+    // The first place that gets free is for the team that has none.
+    tasks[first[0]].abort();
+    assert_eq!(other.await.unwrap().results, json!([[1]]));
+    assert!(started().await.len() <= 2);
     tasks.iter().for_each(tokio::task::JoinHandle::abort);
     for mark in marks {
         wait_for(&context, mark, 0).await;
     }
+}
+
+/// The next query only starts when ClickHouse has really stopped the one before.
+#[tokio::test]
+async fn a_place_is_free_when_clickhouse_has_stopped() {
+    let (context, engine, team) = setup(|_| {}).await;
+    // One block of these takes seconds, and is not interrupted.
+    let stubborn = |mark: u32| {
+        format!(
+            "SELECT sum(length(replaceRegexpAll(repeat('ab', 90000), '(a|b)', toString(a + {mark})))) \
+             FROM (SELECT arrayJoin(range(300)) AS a) GROUP BY {mark} > 0"
+        )
+    };
+    let count = async || {
+        let sql = "SELECT count() FROM system.processes WHERE query LIKE '%replaceRegexpAll%' AND query NOT LIKE '%processes%'";
+        let count = context.clickhouse.statement(sql).execute().await.unwrap();
+        String::from_utf8_lossy(&count)
+            .trim()
+            .parse::<u64>()
+            .unwrap()
+    };
+    let mut most = 0;
+    for mark in 0..6 {
+        let engine = engine.clone();
+        let task = tokio::spawn(async move { engine.run(team.id, hogql(&stubborn(mark))).await });
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        most = most.max(count().await);
+        task.abort();
+    }
+    let start = Instant::now();
+    while count().await > 0 && start.elapsed() < Duration::from_secs(20) {
+        most = most.max(count().await);
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert!(most <= 2, "{most} at once");
+    assert!(most > 0);
+}
+
+/// The statement is the same for both, but not the answer.
+#[tokio::test]
+async fn kept_results_fit_the_limit_and_the_time_zone() {
+    let (_, engine, team) = setup(|_| {}).await;
+    let target = engine.target(team.id).await.unwrap();
+    let mut other = target.clone();
+    let mut environment = (*other.environment).clone();
+    environment.timezone = chrono_tz::Tz::Asia__Tokyo;
+    other.environment = Arc::new(environment);
+    let numbers = "SELECT arrayJoin(range(500)) AS a";
+    let query = async |target, text: &str| {
+        engine
+            .query(target, &parse_query(text).unwrap(), &Run::default())
+            .await
+            .unwrap()
+    };
+    let first = query(&target, numbers).await;
+    assert_eq!((first.rows.rows.len(), first.rows.has_more), (100, true));
+    let limited = query(&target, &format!("{numbers} LIMIT 101")).await;
+    assert_eq!(
+        (limited.rows.rows.len(), limited.rows.has_more),
+        (101, false)
+    );
+    assert_eq!(query(&target, numbers).await.rows.rows.len(), 100);
+    let times = "SELECT created_at FROM persons";
+    query(&target, times).await;
+    let there = query(&other, times).await;
+    assert_eq!(there.rows.rows, [[json!("2024-01-01T09:00:00+09:00")]]);
+}
+
+/// None of these is a fault of the server.
+#[tokio::test]
+async fn mistakes_are_answered_as_such() {
+    let (_, engine, team) = setup(|_| {}).await;
+    let mut wrong = Vec::new();
+    for (query, expected) in [
+        (
+            "SELECT 1 FROM events WHERE properties.a",
+            "This is a String, not a condition.",
+        ),
+        (
+            "SELECT 1 FROM events WHERE event",
+            "This is a String, not a condition.",
+        ),
+        (
+            "SELECT count() FROM events HAVING 'a'",
+            "This is a String, not a condition.",
+        ),
+        (
+            "SELECT 1 FROM events WHERE [1]",
+            "This is an Array, not a condition.",
+        ),
+        (
+            "SELECT 1 FROM events WHERE arrayElement([[1]], 1)",
+            "ClickHouse: ",
+        ),
+        (
+            "SELECT toIPv4(properties.$browser) FROM events",
+            "",
+        ),
+        (
+            "SELECT toIPv6(properties.$browser) FROM events",
+            "",
+        ),
+        ("SELECT tupleElement((1, 2), 7)", "ClickHouse: "),
+        ("SELECT arrayReduce('quantile(5)', [1, 2])", ""),
+        (
+            "SELECT neighbor(event, 1) FROM events",
+            "There is no function `neighbor`.",
+        ),
+        (
+            "SELECT runningDifference(1) FROM events",
+            "There is no function `runningDifference`.",
+        ),
+        ("SELECT arrayResize([1], 1000000000)", ""),
+        ("SELECT repeat('a', 1000000000)", ""),
+        (
+            "SELECT toStartOfInterval(timestamp, INTERVAL 0 DAY) FROM events",
+            "",
+        ),
+        ("SELECT accurateCast('x', 'UUID')", "A text cannot be read"),
+        (
+            "SELECT accurateCast('[1', 'Array(Int8)')",
+            "A text cannot be read",
+        ),
+        ("SELECT unhex(event), char(1, 2), map(1) FROM events", ""),
+        ("SELECT dateTrunc('nonsense', timestamp) FROM events", ""),
+        ("SELECT formatDateTime(timestamp, '%') FROM events", ""),
+        (
+            "SELECT event FROM events ORDER BY 1 LIMIT 1 BY arrayJoin([1])",
+            "",
+        ),
+        (
+            "SELECT * FROM events e ASOF JOIN persons p ON e.person_id = p.id",
+            "",
+        ),
+        (
+            "SELECT sum(1) OVER (ORDER BY event RANGE 1 PRECEDING) FROM events",
+            "",
+        ),
+        ("SELECT quantile(2)(1)", ""),
+        ("SELECT topK(0)(event) FROM events", ""),
+        ("SELECT windowFunnel(1)(event, 1) FROM events", ""),
+        ("SELECT (SELECT event FROM events)", ""),
+        ("SELECT 1 IN (SELECT 1, 2)", ""),
+        ("SELECT arrayMap((a, b) -> a, [1], [1, 2])", ""),
+    ] {
+        match engine.run(team.id, hogql(query)).await {
+            Ok(_) if expected.is_empty() => {}
+            Ok(answer) => wrong.push(format!("{query}: {}", answer.results)),
+            Err(ApiError::Invalid { detail, .. }) if detail.starts_with(expected) => {}
+            Err(ApiError::Invalid { detail, .. }) => wrong.push(format!("{query}: {detail}")),
+            Err(other) => wrong.push(format!("{query}: {other:?}")),
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
 #[tokio::test]

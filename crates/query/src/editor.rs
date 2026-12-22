@@ -6,11 +6,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use utoipa::ToSchema;
 
-use crate::engine::{HogQlQuery, Target, read};
+use crate::engine::{HogQlQuery, QueryError, Target, read};
 use crate::hogql::ast::{Expr, ExprKind};
 use crate::hogql::lexer::{Spanned, Token, tokenize_lenient};
 use crate::hogql::schema::{TABLES, View, group_index};
 use crate::hogql::{self, Options, Span, build, compile, functions, parse_expr, parse_query};
+use crate::work::aside;
 
 #[derive(Debug, Deserialize, ToSchema)]
 pub(crate) struct ValidateRequest {
@@ -342,15 +343,20 @@ fn follow(chain: &[String], names: &Names, target: &Target) -> Properties {
 
 pub(crate) async fn autocomplete(
     postgres: &sqlx::PgPool,
-    request: &AutocompleteRequest,
+    request: AutocompleteRequest,
     target: &Target,
 ) -> Result<Vec<Suggestion>, ApiError> {
-    let text = &request.query;
-    if text.len() > hogql::parser::MAX_LENGTH {
+    if request.query.len() > hogql::parser::MAX_LENGTH {
         return Err(ApiError::invalid("query", "The text is too long."));
     }
-    let cursor = from_utf16(text, request.position);
-    let (place, span) = place(text, cursor);
+    let look = move || {
+        let cursor = from_utf16(&request.query, request.position);
+        let found = place(&request.query, cursor);
+        let names = names(&request.query, cursor);
+        Ok::<_, QueryError>((request, found, names))
+    };
+    let (request, (place, span), names) = aside(look).await.map_err(QueryError::for_reader)?;
+    let text = &request.query;
     let prefix = &text[span.start..span.end];
     let (start, end) = (to_utf16(text, span.start), to_utf16(text, span.end));
     let mut found = Vec::new();
@@ -390,59 +396,54 @@ pub(crate) async fn autocomplete(
             }
         }
         Place::Table => {
-            for name in names(text, cursor).withs {
+            for name in names.withs {
                 add(SuggestionKind::Table, &name, "From this query");
             }
             for (name, _, about) in TABLES {
                 add(SuggestionKind::Table, name, about);
             }
         }
-        Place::Field(chain) => {
-            let names = names(text, cursor);
-            match follow(&chain, &names, target) {
-                Properties::None => {}
-                Properties::Of(owner, group) => {
-                    for (name, kind) in
-                        search(postgres, project, Some((owner, group)), prefix).await?
-                    {
-                        let kind = kind.as_deref().unwrap_or("String");
-                        add(SuggestionKind::Property, &name, kind);
+        Place::Field(chain) => match follow(&chain, &names, target) {
+            Properties::None => {}
+            Properties::Of(owner, group) => {
+                for (name, kind) in search(postgres, project, Some((owner, group)), prefix).await? {
+                    let kind = kind.as_deref().unwrap_or("String");
+                    add(SuggestionKind::Property, &name, kind);
+                }
+            }
+            Properties::Columns(view) => {
+                if chain.is_empty() {
+                    for alias in &names.aliases {
+                        add(SuggestionKind::Column, alias, "From this query");
+                    }
+                    for (name, _) in &names.tables {
+                        add(SuggestionKind::Table, name, "Table");
                     }
                 }
-                Properties::Columns(view) => {
-                    if chain.is_empty() {
-                        for alias in &names.aliases {
-                            add(SuggestionKind::Column, alias, "From this query");
-                        }
-                        for (name, _) in &names.tables {
-                            add(SuggestionKind::Table, name, "Table");
-                        }
+                for column in view.columns() {
+                    add(SuggestionKind::Column, column.name, column.about);
+                }
+                if view == View::Events {
+                    add(SuggestionKind::Column, "person", "The person of the event");
+                    add(
+                        SuggestionKind::Column,
+                        "session",
+                        "The session of the event",
+                    );
+                    for (name, _) in &target.environment.group_types {
+                        add(SuggestionKind::Column, name, "The group of the event");
                     }
-                    for column in view.columns() {
-                        add(SuggestionKind::Column, column.name, column.about);
+                }
+                if chain.is_empty() {
+                    for name in functions::names() {
+                        add(SuggestionKind::Function, name, "Function");
                     }
-                    if view == View::Events {
-                        add(SuggestionKind::Column, "person", "The person of the event");
-                        add(
-                            SuggestionKind::Column,
-                            "session",
-                            "The session of the event",
-                        );
-                        for (name, _) in &target.environment.group_types {
-                            add(SuggestionKind::Column, name, "The group of the event");
-                        }
-                    }
-                    if chain.is_empty() {
-                        for name in functions::names() {
-                            add(SuggestionKind::Function, name, "Function");
-                        }
-                        for keyword in KEYWORDS.split_whitespace() {
-                            add(SuggestionKind::Keyword, keyword, "Keyword");
-                        }
+                    for keyword in KEYWORDS.split_whitespace() {
+                        add(SuggestionKind::Keyword, keyword, "Keyword");
                     }
                 }
             }
-        }
+        },
     }
     let prefix = prefix.to_lowercase();
     // Names that begin with the text come first, then those that have it inside.
