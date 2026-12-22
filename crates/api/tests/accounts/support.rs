@@ -157,6 +157,53 @@ impl Server {
         }
     }
 
+    /// Without a body.
+    pub fn request(&self, who: &As, method: &str, path: &str) -> Request<Body> {
+        let request = Request::builder().method(method).uri(path);
+        let mut request = request.body(Body::empty()).unwrap();
+        *request.headers_mut() = who.headers();
+        request
+    }
+
+    /// Runs the request until it waits for a lock of `db`, then commits `db`. A request
+    /// that does not wait at all is fine for this, so that the caller sees its answer.
+    pub async fn while_locked(
+        &self,
+        mut db: sqlx::Transaction<'static, sqlx::Postgres>,
+        request: impl Future<Output = Reply>,
+    ) -> Reply {
+        let mut request = std::pin::pin!(request);
+        tokio::select! {
+            reply = &mut request => return reply,
+            () = self.until_blocked(&mut db) => {}
+        }
+        db.commit().await.unwrap();
+        request.await
+    }
+
+    /// Waits until some request waits for a lock of this connection.
+    pub async fn until_blocked(&self, db: &mut sqlx::PgConnection) {
+        let own: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
+            .fetch_one(db)
+            .await
+            .unwrap();
+        for _ in 0..500 {
+            let blocked: bool = sqlx::query_scalar(
+                "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
+                     WHERE $1 = ANY(pg_blocking_pids(pid)))",
+            )
+            .bind(own)
+            .fetch_one(&self.pool)
+            .await
+            .unwrap();
+            if blocked {
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("nothing waits");
+    }
+
     /// Without a body if it is null. Borrows only the server, so that several
     /// calls can be prepared and then run at the same time.
     pub fn call<'a>(
@@ -197,11 +244,9 @@ impl Server {
         path: &str,
         body: Value,
     ) -> impl Future<Output = Reply> + use<'a> {
-        let address: std::net::IpAddr = address.parse().unwrap();
-        let peer = ConnectInfo(std::net::SocketAddr::new(address, 1234));
         let request = Request::post(path)
             .header(header::CONTENT_TYPE, "application/json")
-            .extension(peer)
+            .extension(peer(address))
             .body(Body::from(body.to_string()));
         self.send(request.unwrap())
     }
@@ -406,6 +451,53 @@ impl Server {
         secret
     }
 
+    pub async fn backup_codes(&self, user: i64, codes: &[&str]) {
+        for code in codes {
+            let secrets = &self.context.secrets;
+            let hash = secrets.code_hash(app_core::ids::UserId(user), code);
+            sqlx::query("INSERT INTO backup_codes (user_id, code_hash) VALUES ($1, $2)")
+                .bind(user)
+                .bind(hash)
+                .execute(&self.pool)
+                .await
+                .unwrap();
+        }
+    }
+
+    /// The session between the password and the code.
+    pub async fn pending(&self, user: i64) -> As {
+        let token = random();
+        sqlx::query(
+            "INSERT INTO sessions (token_hash, user_id, expires_at)
+             VALUES ($1, $2, now() + interval '10 minutes')",
+        )
+        .bind(Sha256::digest(&token).to_vec())
+        .bind(user)
+        .execute(&self.pool)
+        .await
+        .unwrap();
+        As::Cookie(format!("session={token}"))
+    }
+
+    pub fn mails_to(&self, address: &str) -> Vec<Mail> {
+        let mails = self.mails.0.lock().unwrap().clone();
+        mails
+            .into_iter()
+            .filter(|mail| mail.to == address)
+            .collect()
+    }
+
+    /// The one after the first `before`.
+    pub async fn next_mail_to(&self, address: &str, before: usize) -> Mail {
+        for _ in 0..200 {
+            if let Some(mail) = self.mails_to(address).into_iter().nth(before) {
+                return mail;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        panic!("no mail came");
+    }
+
     /// Waits for mail that is sent in the background.
     pub async fn mail_to(&self, address: &str) -> Mail {
         for _ in 0..200 {
@@ -417,6 +509,26 @@ impl Server {
         }
         panic!("no mail came");
     }
+}
+
+/// For a request from this address.
+pub fn peer(address: &str) -> ConnectInfo<std::net::SocketAddr> {
+    ConnectInfo((address.parse::<std::net::IpAddr>().unwrap(), 1234).into())
+}
+
+/// Made by an admin on a server without mail.
+pub async fn reset_link(
+    server: &Server,
+    organization: Uuid,
+    admin: &Person,
+    user: &Person,
+) -> String {
+    let path = format!(
+        "/api/organizations/{organization}/members/{}/password_reset/",
+        user.uuid
+    );
+    let link = server.post(&admin.cookie, &path, Value::Null).await;
+    link_token(link.expect(200).body["link"].as_str().unwrap())
 }
 
 pub fn sha256_form(key: &str) -> String {

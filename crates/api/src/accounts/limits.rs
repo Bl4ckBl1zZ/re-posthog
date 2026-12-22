@@ -99,22 +99,49 @@ impl AddressLimiter {
     }
 }
 
-/// Limits for an account that anyone can name. From one address few attempts are
-/// allowed. From all together many more, so that others cannot lock the user out.
+/// What the attempts of all addresses together leave to one more.
+#[derive(Debug, PartialEq)]
+pub enum Shared {
+    Free,
+    /// Too many. Refusing would let anyone lock the user out, so the caller decides.
+    Busy,
+}
+
+/// Limits for an account that anyone can name. Each address has its own.
 pub struct AccountLimiter {
     from_address: Limiter,
+    from_network: Limiter,
     from_all: Limiter,
 }
 
 impl AccountLimiter {
+    /// `address` and `all`: how many at once, and the time for one more.
+    fn new(address: (u32, Duration), all: (u32, Duration)) -> Self {
+        Self {
+            from_address: Limiter::new(address.0, address.1),
+            from_network: Limiter::new(address.0 * 2, address.1 / 2),
+            from_all: Limiter::new(all.0, all.1),
+        }
+    }
+
     /// `account` must be the same for all spellings that Postgres takes as equal.
-    pub fn check(&self, account: &str, address: IpAddr) -> Result<(), ApiError> {
+    pub fn check(&self, account: &str, address: IpAddr) -> Result<Shared, ApiError> {
         self.from_address.check((account, network(address, 4)))?;
-        self.from_all.check(account)
+        // One customer can have all of a /48.
+        if address.is_ipv6() {
+            self.from_network.check((account, network(address, 3)))?;
+        }
+        Ok(match self.from_all.check(account) {
+            Ok(()) => Shared::Free,
+            Err(_) => Shared::Busy,
+        })
     }
 
     pub fn refund(&self, account: &str, address: IpAddr) {
         self.from_address.refund((account, network(address, 4)));
+        if address.is_ipv6() {
+            self.from_network.refund((account, network(address, 3)));
+        }
         self.from_all.refund(account);
     }
 }
@@ -125,34 +152,32 @@ pub struct Limits {
     pub login_address: AddressLimiter,
     pub reset_account: AccountLimiter,
     pub reset_address: AddressLimiter,
-    /// Second factors of one user. Only counts who knows the password.
-    pub code: Limiter,
-    /// Password checks of someone who is signed in.
+    /// Codes of the second factor. Only counts who knows the password or has a link.
+    pub code: AccountLimiter,
+    /// Password checks of someone who is signed in, and codes of the set-up.
     pub confirm: Limiter,
+    /// Passwords that a signed-in user has changed. Each change ends all links for a new
+    /// one, so without a limit a thief could keep the user from getting in again.
+    pub changes: Limiter,
     /// Mails that one user can cause.
     pub mail: Limiter,
-    /// Slow checks for old API keys, for the whole server.
-    pub old_keys: Limiter,
+    /// Slow checks for old API keys.
+    pub old_keys: AddressLimiter,
 }
 
 impl Limits {
     pub fn new() -> Self {
         let seconds = Duration::from_secs;
         Self {
-            login_account: AccountLimiter {
-                from_address: Limiter::new(20, seconds(30)),
-                from_all: Limiter::new(100, seconds(5)),
-            },
+            login_account: AccountLimiter::new((20, seconds(30)), (100, seconds(5))),
             login_address: AddressLimiter::new(50, seconds(5)),
-            reset_account: AccountLimiter {
-                from_address: Limiter::new(3, seconds(600)),
-                from_all: Limiter::new(10, seconds(300)),
-            },
+            reset_account: AccountLimiter::new((3, seconds(600)), (10, seconds(300))),
             reset_address: AddressLimiter::new(20, seconds(60)),
-            code: Limiter::new(10, seconds(300)),
+            code: AccountLimiter::new((10, seconds(60)), (50, seconds(60))),
             confirm: Limiter::new(10, seconds(60)),
+            changes: Limiter::new(5, seconds(30 * 60)),
             mail: Limiter::new(50, seconds(60)),
-            old_keys: Limiter::new(50, seconds(1)),
+            old_keys: AddressLimiter::new(10, seconds(10)),
         }
     }
 }
@@ -169,27 +194,33 @@ fn network(address: IpAddr, groups: usize) -> IpAddr {
     }
 }
 
-/// Accounts whose password is being checked. Checks that wait for each other would
-/// show how long one takes, and so whether the account exists.
+/// Accounts whose password is being checked, with the address. Checks that wait for
+/// each other would show how long one takes, and so whether the account exists.
 #[derive(Default)]
-pub struct Running(Mutex<HashSet<String>>);
+pub struct Running(Mutex<HashSet<Place>>);
+
+/// An account and the network of a client.
+pub type Place = (String, IpAddr);
+
+pub fn place(account: &str, address: IpAddr) -> Place {
+    (account.to_owned(), network(address, 4))
+}
 
 pub struct Turn<'a> {
     running: &'a Running,
-    account: String,
+    place: Place,
 }
 
 impl Running {
-    /// Fails while another check of this account has not been answered.
-    pub fn start(&self, account: &str) -> Result<Turn<'_>, ApiError> {
-        let account = account.to_owned();
+    /// Fails while another check from there has not been answered.
+    pub fn start(&self, place: Place) -> Result<Turn<'_>, ApiError> {
         let mut running = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        if !running.insert(account.clone()) {
+        if !running.insert(place.clone()) {
             return Err(ApiError::TooManyRequests);
         }
         Ok(Turn {
             running: self,
-            account,
+            place,
         })
     }
 }
@@ -198,7 +229,7 @@ impl Drop for Turn<'_> {
     fn drop(&mut self) {
         let running = &self.running.0;
         let mut running = running.lock().unwrap_or_else(PoisonError::into_inner);
-        running.remove(&self.account);
+        running.remove(&self.place);
     }
 }
 

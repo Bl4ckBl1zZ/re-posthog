@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 use super::Accounts;
 use super::access::{Caller, TEAM_KEY_PREFIX, Which};
-use super::activity::record_for_user;
+use super::change::Own;
 use super::crypto::{key_hash, mask, random_token};
 use super::http::{Body, Ids, Service, nullable};
 use super::login::clean_name;
@@ -224,20 +224,16 @@ pub async fn create_personal(
     headers: HeaderMap,
     Body(input): Body<CreatePersonalKey>,
 ) -> Result<(StatusCode, Json<PersonalKey>), ApiError> {
-    let caller = accounts.signed_in(&headers, true).await?;
+    let mut caller = accounts.signed_in(&headers, true).await?;
     let label = clean_name("label", &input.label)?;
     let scopes = check_scopes(input.scopes, is_personal_scope)?;
     check_expiry(input.expires_at)?;
     let limits = accounts.check_limits(&caller, input.scoped_teams, input.scoped_organizations);
     let (teams, organizations) = limits.await?;
-    let mut db = accounts.pool.begin().await?;
     // One at a time, or several could all be the last one that is allowed.
-    sqlx::query("SELECT 1 FROM users WHERE id = $1 FOR UPDATE")
-        .bind(caller.user_id)
-        .execute(&mut *db)
-        .await?;
+    let mut own = accounts.change_own(&mut caller, None).await?;
     let count = sqlx::query_scalar("SELECT count(*) FROM personal_api_keys WHERE user_id = $1");
-    let count: i64 = count.bind(caller.user_id).fetch_one(&mut *db).await?;
+    let count: i64 = count.bind(caller.user_id).fetch_one(&mut *own.db).await?;
     if count >= MAX_KEYS {
         let detail = "You have too many keys. Remove one first.";
         return Err(ApiError::Conflict(detail.into()));
@@ -256,9 +252,9 @@ pub async fn create_personal(
     .bind(teams)
     .bind(organizations)
     .bind(input.expires_at)
-    .fetch_one(&mut *db)
+    .fetch_one(&mut *own.db)
     .await?;
-    let key = finish(db, caller.user_id, &id, "created", Some(key)).await?;
+    let key = finish(own, &id, "created", Some(key)).await?;
     Ok((StatusCode::CREATED, key))
 }
 
@@ -309,7 +305,7 @@ pub async fn update_personal(
     headers: HeaderMap,
     Body(input): Body<UpdatePersonalKey>,
 ) -> Result<Json<PersonalKey>, ApiError> {
-    let caller = accounts.signed_in(&headers, true).await?;
+    let mut caller = accounts.signed_in(&headers, true).await?;
     let user_id = caller.user_id;
     let label = input.label.map(|label| clean_name("label", &label));
     let label = label.transpose()?;
@@ -322,7 +318,7 @@ pub async fn update_personal(
     let (teams, organizations) = (input.scoped_teams, input.scoped_organizations);
     let limits = accounts.check_limits(&caller, teams.flatten(), organizations.flatten());
     let (teams, organizations) = limits.await?;
-    let mut db = accounts.pool.begin().await?;
+    let mut own = accounts.change_own(&mut caller, None).await?;
     let updated = sqlx::query(
         "UPDATE personal_api_keys SET label = coalesce($3, label), scopes = coalesce($4, scopes),
              scoped_teams = CASE WHEN $5 THEN $6 ELSE scoped_teams END,
@@ -340,27 +336,28 @@ pub async fn update_personal(
     .bind(organizations)
     .bind(input.expires_at.is_some())
     .bind(input.expires_at.flatten())
-    .execute(&mut *db)
+    .execute(&mut *own.db)
     .await?;
     if updated.rows_affected() == 0 {
         return Err(ApiError::NotFound);
     }
-    finish(db, user_id, &id, "updated", None).await
+    finish(own, &id, "updated", None).await
 }
 
 async fn finish(
-    mut db: sqlx::Transaction<'_, sqlx::Postgres>,
-    user_id: i64,
+    mut own: Own,
     id: &str,
     action: &str,
     value: Option<String>,
 ) -> Result<Json<PersonalKey>, ApiError> {
-    let key = personal_keys(&mut *db, user_id, Some(id)).await?.pop();
+    let key = personal_keys(&mut *own.db, own.user_id, Some(id))
+        .await?
+        .pop();
     let mut key = key.ok_or(ApiError::NotFound)?;
     key.value = value;
-    let only = key.scoped_organizations.as_deref();
-    record_for_user(&mut db, user_id, "PersonalAPIKey", id, action, only).await?;
-    db.commit().await?;
+    own.only(key.scoped_organizations.as_deref());
+    own.record("PersonalAPIKey", id, action, json!({})).await?;
+    own.db.commit().await?;
     Ok(Json(key))
 }
 
@@ -373,28 +370,21 @@ pub async fn delete_personal(
     Ids(id): Ids<String>,
     headers: HeaderMap,
 ) -> Result<StatusCode, ApiError> {
-    let caller = accounts.signed_in(&headers, true).await?;
-    let mut db = accounts.pool.begin().await?;
+    let mut caller = accounts.signed_in(&headers, true).await?;
+    let mut own = accounts.change_own(&mut caller, None).await?;
     let only: Option<Option<Vec<Uuid>>> = sqlx::query_scalar(
         "DELETE FROM personal_api_keys WHERE id = $1 AND user_id = $2
          RETURNING scoped_organizations",
     )
     .bind(&id)
     .bind(caller.user_id)
-    .fetch_optional(&mut *db)
+    .fetch_optional(&mut *own.db)
     .await?;
     let only = only.ok_or(ApiError::NotFound)?;
-    let kind = "PersonalAPIKey";
-    record_for_user(
-        &mut db,
-        caller.user_id,
-        kind,
-        &id,
-        "deleted",
-        only.as_deref(),
-    )
-    .await?;
-    db.commit().await?;
+    own.only(only.as_deref());
+    own.record("PersonalAPIKey", id, "deleted", json!({}))
+        .await?;
+    own.db.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -407,23 +397,23 @@ pub async fn roll_personal(
     Ids(id): Ids<String>,
     headers: HeaderMap,
 ) -> Result<Json<PersonalKey>, ApiError> {
-    let user_id = accounts.signed_in(&headers, true).await?.user_id;
+    let mut caller = accounts.signed_in(&headers, true).await?;
     let key = random_token(PERSONAL_KEY_PREFIX);
-    let mut db = accounts.pool.begin().await?;
+    let mut own = accounts.change_own(&mut caller, None).await?;
     let updated = sqlx::query(
         "UPDATE personal_api_keys SET secure_value = $3, mask_value = $4, last_used_at = NULL
          WHERE id = $1 AND user_id = $2",
     )
     .bind(&id)
-    .bind(user_id)
+    .bind(caller.user_id)
     .bind(key_hash(&key))
     .bind(mask(&key))
-    .execute(&mut *db)
+    .execute(&mut *own.db)
     .await?;
     if updated.rows_affected() == 0 {
         return Err(ApiError::NotFound);
     }
-    finish(db, user_id, &id, "rolled", Some(key)).await
+    finish(own, &id, "rolled", Some(key)).await
 }
 
 #[derive(Serialize, ToSchema, sqlx::FromRow)]
@@ -486,15 +476,13 @@ pub async fn create_secret(
     let scope = Scope::write("project");
     let access = accounts.environment_access(&headers, &id, scope, Level::Admin);
     let (team, reach) = access.await?;
-    if reach.caller.key().is_some() {
-        return Err(ApiError::Forbidden);
-    }
+    reach.caller.needs_session()?;
     let label = clean_name("label", &input.label)?;
     let default = || vec!["feature_flag:read".to_owned()];
     let scopes = input.scopes.unwrap_or_else(default);
     let scopes = check_scopes(scopes, |scope| TEAM_KEY_SCOPES.contains(&scope))?;
     let key = random_token(TEAM_KEY_PREFIX);
-    let mut db = accounts.pool.begin().await?;
+    let (mut db, reach) = accounts.change_project(reach).await?;
     let mut new: SecretKey = sqlx::query_as(
         "INSERT INTO team_secret_keys (team_id, label, secure_value, mask_value, scopes)
          VALUES ($1, $2, $3, $4, $5)
@@ -530,10 +518,8 @@ pub async fn revoke_secret(
     let scope = Scope::write("project");
     let access = accounts.environment_access(&headers, &id, scope, Level::Admin);
     let (team, reach) = access.await?;
-    if reach.caller.key().is_some() {
-        return Err(ApiError::Forbidden);
-    }
-    let mut db = accounts.pool.begin().await?;
+    reach.caller.needs_session()?;
+    let (mut db, reach) = accounts.change_project(reach).await?;
     // Kept as revoked, so that a second migration run does not bring it back.
     let revoked = sqlx::query(
         "UPDATE team_secret_keys SET revoked_at = now()

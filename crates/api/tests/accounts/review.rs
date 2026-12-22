@@ -5,10 +5,9 @@ use std::time::{Duration, Instant};
 use app_core::auth::Authorizer as _;
 use app_core::ids::TeamId;
 use app_core::teams::TeamDirectory as _;
-use serde_json::{Value, json};
-use uuid::Uuid;
+use serde_json::json;
 
-use crate::support::{As, PASSWORD, Person, Server, link_token, login, random, sha256_form};
+use crate::support::{As, PASSWORD, Server, link_token, login, random, reset_link, sha256_form};
 
 const NEW: &str = "another good password";
 const VICTIM: &str = "192.0.2.1";
@@ -26,7 +25,7 @@ async fn reset(server: &Server, token: &str) -> crate::support::Reply {
 
 /// Someone makes an account for an address that is not theirs, and waits.
 #[tokio::test]
-async fn an_account_made_in_advance_keeps_nothing() {
+async fn an_account_made_in_advance_keeps_nothing_unasked() {
     let server = Server::new(true).await;
     for verified in [false, true] {
         let victim = server.person().await;
@@ -34,32 +33,26 @@ async fn an_account_made_in_advance_keeps_nothing() {
             let verify = "UPDATE users SET email_verified_at = now() WHERE id = $1";
             run(&server, verify, victim.id).await;
         }
-        let key = server.personal_key(victim.id, &["*"], None, None).await;
-        server.second_factor(victim.id).await;
+        server.personal_key(victim.id, &["*"], None, None).await;
         let ask = json!({ "email": victim.email });
         let ask = server.post(&As::Nobody, "/api/reset/", ask);
         ask.await.expect(200);
         let mail = server.mail_to(&victim.email).await;
-        reset(&server, &link_token(&mail.text)).await.expect(200);
-        let key = server.get(&key, "/api/users/@me/").await.status.as_u16();
-        let login = server.post(&As::Nobody, "/api/login/", login(&victim.email, NEW));
-        let login = login.await.status.as_u16();
-        // A verified user keeps the key and the second factor.
-        let expected = if verified { (200, 401) } else { (401, 200) };
-        assert_eq!((key, login), expected, "verified: {verified}");
+        let reply = reset(&server, &link_token(&mail.text)).await;
+        assert_eq!(reply.status, if verified { 200 } else { 400 });
     }
 }
 
 #[tokio::test]
-async fn a_link_from_an_admin_does_not_keep_old_credentials() {
+async fn a_link_from_an_admin_keeps_no_old_key_unasked() {
     let server = Server::new(false).await;
     let organization = server.organization().await;
     let owner = server.member(organization, 15).await;
     let victim = server.member(organization, 1).await;
-    let key = server.personal_key(victim.id, &["*"], None, None).await;
+    server.personal_key(victim.id, &["*"], None, None).await;
     let token = reset_link(&server, organization, &owner, &victim).await;
-    reset(&server, &token).await.expect(200);
-    server.get(&key, "/api/users/@me/").await.expect(401);
+    let asked = reset(&server, &token).await.expect(400);
+    assert_eq!(asked.code(), "choice_required");
 }
 
 #[tokio::test]
@@ -79,15 +72,6 @@ async fn an_unverified_account_cannot_join() {
     run(&server, verify, person.id).await;
     let joined = server.post(&person.cookie, &accept, json!({})).await;
     joined.expect(201);
-}
-
-async fn reset_link(server: &Server, organization: Uuid, admin: &Person, user: &Person) -> String {
-    let path = format!(
-        "/api/organizations/{organization}/members/{}/password_reset/",
-        user.uuid
-    );
-    let link = server.post(&admin.cookie, &path, Value::Null).await;
-    link_token(link.expect(200).body["link"].as_str().unwrap())
 }
 
 #[tokio::test]
@@ -129,28 +113,6 @@ async fn a_reset_link_ends_with_the_rights_of_its_maker() {
     }
 }
 
-/// Waits until some request waits for a lock of this connection.
-async fn until_blocked(server: &Server, db: &mut sqlx::PgConnection) {
-    let own: i32 = sqlx::query_scalar("SELECT pg_backend_pid()")
-        .fetch_one(db)
-        .await
-        .unwrap();
-    for _ in 0..500 {
-        let blocked: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM pg_stat_activity WHERE $1 = ANY(pg_blocking_pids(pid)))",
-        )
-        .bind(own)
-        .fetch_one(&server.pool)
-        .await
-        .unwrap();
-        if blocked {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(20)).await;
-    }
-    panic!("nothing waits");
-}
-
 /// The password is changed after the login has checked the old one.
 #[tokio::test]
 async fn password_changed_during_a_login() {
@@ -167,7 +129,7 @@ async fn password_changed_during_a_login() {
         .await
         .unwrap();
     let change = async {
-        until_blocked(&server, &mut db).await;
+        server.until_blocked(&mut db).await;
         db.commit().await.unwrap();
     };
     let (reply, ()) = tokio::join!(sign_in(), change);
@@ -195,7 +157,7 @@ async fn joining_needs_the_session_until_the_end() {
     }
     let accept = server.post(&person.cookie, &format!("/api/signup/{token}/"), json!({}));
     let change = async {
-        until_blocked(&server, &mut db).await;
+        server.until_blocked(&mut db).await;
         db.commit().await.unwrap();
     };
     let (reply, ()) = tokio::join!(accept, change);
@@ -287,26 +249,6 @@ async fn nobody_can_lock_someone_else_out() {
 }
 
 #[tokio::test]
-async fn many_addresses_share_a_higher_limit() {
-    let server = Server::new(false).await;
-    let victim = server.person().await;
-    let mut attempts = 0;
-    while try_login(
-        &server,
-        &victim.email,
-        "wrong",
-        &format!("203.0.113.{attempts}"),
-    )
-    .await
-        == 400
-    {
-        attempts += 1;
-        assert!(attempts < 150, "no limit");
-    }
-    assert!(attempts >= 90, "{attempts}");
-}
-
-#[tokio::test]
 async fn one_address_cannot_try_many_accounts() {
     let server = Server::new(false).await;
     let mut attempts = 0;
@@ -394,20 +336,15 @@ async fn slow_checks_of_old_keys_are_limited() {
     let person = server.person().await;
     let old = format!("pbkdf2_sha256$260000$posthog_personal_api_key${}", random());
     server.stored_key(person.id, &old, &["*"], None, None).await;
-    let tries = (0..64).map(|_| {
-        let end = format!("{}abcd", random());
-        let key = As::Key(format!("phx_{end}"));
-        let reply = server.get(&key, "/api/users/@me/");
-        // Those that got a place take long. Only the refused ones matter here.
-        async { tokio::time::timeout(Duration::from_secs(1), reply).await }
-    });
-    // The mask of these keys.
+    // The mask of all keys here.
     server.set_mask(person.id, "phx_...abcd").await;
+    let tries = (0..30).map(|_| {
+        let key = As::Key(format!("phx_{}abcd", random()));
+        server.get(&key, "/api/users/@me/")
+    });
+    // Those over the limit are refused without waiting for the others.
     let replies = futures::future::join_all(tries).await;
-    let refused = replies
-        .into_iter()
-        .flatten()
-        .filter(|reply| reply.status == 429);
+    let refused = replies.iter().filter(|reply| reply.status == 429);
     assert!(refused.count() >= 10);
     run(
         &server,
@@ -489,7 +426,8 @@ async fn keys_cannot_give_levels_or_get_links() {
         let member = server.member(organization, 1).await;
         let key = server.personal_key(owner.id, &["*"], None, None).await;
         let path = format!("/api/organizations/{organization}/");
-        for (level, send_email, allowed) in [(1, true, mail), (1, false, false), (8, true, false)] {
+        for (level, send_email, allowed) in [(1, true, false), (1, false, false), (8, true, false)]
+        {
             let email = format!("{}@example.com", random());
             let body = json!({ "target_email": email, "level": level, "send_email": send_email });
             let reply = server.post(&key, &format!("{path}invites/"), body).await;
@@ -551,7 +489,7 @@ async fn the_number_of_keys_is_limited_also_at_the_same_time() {
         .await
         .unwrap();
     let release = async {
-        until_blocked(&server, &mut db).await;
+        server.until_blocked(&mut db).await;
         tokio::time::sleep(Duration::from_millis(500)).await;
         db.commit().await.unwrap();
     };

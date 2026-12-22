@@ -88,18 +88,19 @@ impl Hasher {
         hash.map_err(|error| ApiError::internal(error.to_string()))
     }
 
-    /// Without a stored hash this does the same work and never matches.
+    /// Without a stored hash this does the work for `other` and never matches. That is
+    /// the hash of some other user: old formats take longer than ours, so with always
+    /// the same one the time would show which accounts exist.
     pub async fn verify(
         &self,
         password: String,
         stored: Option<String>,
+        other: Option<String>,
     ) -> Result<Verified, ApiError> {
         // `!` marks a Django user without a password.
         let stored = stored.filter(|stored| !stored.starts_with('!'));
         let exists = stored.is_some() && password.len() <= MAX_LENGTH;
-        let stored = stored
-            .filter(|_| exists)
-            .unwrap_or_else(|| self.dummy.clone());
+        let stored = stored.or(other).unwrap_or_else(|| self.dummy.clone());
         self.run(move || {
             let password = if exists { password } else { String::new() };
             let matches = verify(&password, &stored) && exists;
@@ -207,17 +208,17 @@ mod tests {
         let hasher = Hasher::new(4);
         for vector in vectors()["passwords"].as_array().unwrap() {
             let stored = vector["hash"].as_str().unwrap().to_owned();
-            let wrong = hasher.verify("wrong password".into(), Some(stored.clone()));
+            let wrong = hasher.verify("wrong password".into(), Some(stored.clone()), None);
             assert!(!wrong.await.unwrap().matches, "{stored}");
             let Some(password) = vector["password"].as_str() else {
                 continue;
             };
-            let right = hasher.verify(password.into(), Some(stored.clone()));
+            let right = hasher.verify(password.into(), Some(stored.clone()), None);
             let right = right.await.unwrap();
             assert!(right.matches, "{stored}");
             let replacement = right.replacement.unwrap();
             assert!(replacement.starts_with(CURRENT));
-            let again = hasher.verify(password.into(), Some(replacement));
+            let again = hasher.verify(password.into(), Some(replacement), None);
             let again = again.await.unwrap();
             assert!(again.matches && again.replacement.is_none());
         }
@@ -239,9 +240,23 @@ mod tests {
             // Would take minutes.
             Some("bcrypt_sha256$$2b$22$fixturesaltEEEEEEEEEEOXIat5NuOgSU6WWkX8n2TB4GYhF5t9f6"),
         ] {
-            let result = hasher.verify(String::new(), stored.map(str::to_owned));
+            let result = hasher.verify(String::new(), stored.map(str::to_owned), None);
             assert!(!result.await.unwrap().matches, "{stored:?}");
         }
+    }
+
+    #[tokio::test]
+    async fn an_unknown_account_takes_as_long_as_some_other() {
+        let hasher = Hasher::new(1);
+        let time = async |other: Option<&str>| {
+            let start = std::time::Instant::now();
+            let result = hasher.verify("x".into(), None, other.map(str::to_owned));
+            assert!(!result.await.unwrap().matches);
+            start.elapsed()
+        };
+        // One round takes no time, our own hash does.
+        let ours = time(None).await;
+        assert!(time(Some("pbkdf2_sha256$1$salt$AAAA")).await < ours / 4);
     }
 
     #[tokio::test]

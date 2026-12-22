@@ -7,15 +7,17 @@ use axum::Json;
 use axum::http::HeaderMap;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
 use super::access::{Caller, Credential};
-use super::activity::record_for_user;
-use super::crypto::{backup_code, base32, totp_step};
+use super::crypto::{backup_code, base32, sha256, totp_step};
 use super::http::{Body, Ids, SUCCESS, Service, Success};
-use super::login::{clean_name, end_sessions, set_password, totp_purpose, wrong_code};
+use super::login::{
+    CONFIRM_EMAIL, clean_name, end_sessions, invalid_link, remove_second_factor, set_password,
+    totp_purpose, wrong_code,
+};
 use super::organizations::{Organization, OrganizationBasic};
 use super::projects::EnvironmentBasic;
 use super::{Accounts, password};
@@ -105,20 +107,21 @@ impl Accounts {
     }
 
     /// Asks someone who is signed in for the password again, so that a session
-    /// alone is not enough to take over the account.
-    async fn confirm_password(&self, user_id: i64, password: String) -> Result<(), ApiError> {
+    /// alone is not enough to take over the account. Returns the hash that was checked.
+    async fn confirm_password(
+        &self,
+        user_id: i64,
+        password: String,
+    ) -> Result<Option<String>, ApiError> {
         self.limits.confirm.check(user_id)?;
         let stored = sqlx::query_scalar("SELECT password_hash FROM users WHERE id = $1");
         let stored: Option<String> = stored.bind(user_id).fetch_one(&self.pool).await?;
-        if self.hasher.verify(password, stored).await?.matches {
+        let checked = self.hasher.verify(password, stored.clone(), None).await?;
+        if checked.matches {
             self.limits.confirm.refund(user_id);
-            return Ok(());
+            return Ok(stored);
         }
-        Err(ApiError::Invalid {
-            code: "invalid_password",
-            detail: "Your current password was incorrect.".into(),
-            attr: Some("current_password".into()),
-        })
+        Err(wrong_password())
     }
 
     async fn replace_backup_codes(
@@ -139,6 +142,14 @@ impl Accounts {
             .execute(db)
             .await?;
         Ok(codes)
+    }
+}
+
+fn wrong_password() -> ApiError {
+    ApiError::Invalid {
+        code: "invalid_password",
+        detail: "Your current password was incorrect.".into(),
+        attr: Some("current_password".into()),
     }
 }
 
@@ -182,7 +193,7 @@ pub async fn update_me(
     headers: HeaderMap,
     Body(input): Body<UpdateUser>,
 ) -> Result<Json<User>, ApiError> {
-    let (caller, session) = session_of(&accounts, &headers, &id, true).await?;
+    let (mut caller, session) = session_of(&accounts, &headers, &id, true).await?;
     let user_id = caller.user_id;
     let name = input.name.map(|name| clean_name("name", &name));
     let name = name.transpose()?;
@@ -206,26 +217,41 @@ pub async fn update_me(
     };
     let organization = team.as_ref().map(|team| team.organization);
     let organization = organization.or(input.set_current_organization);
-    let hash = match input.password {
+    let change = match input.password {
         Some(new) => {
             let current = input.current_password.unwrap_or_default();
-            accounts.confirm_password(user_id, current).await?;
+            let checked = accounts.confirm_password(user_id, current.clone()).await?;
             let email: String = sqlx::query_scalar("SELECT email FROM users WHERE id = $1")
                 .bind(user_id)
                 .fetch_one(&accounts.pool)
                 .await?;
             password::validate("password", &new, &email)?;
-            Some(accounts.hasher.hash(new).await?)
+            accounts.limits.changes.check(user_id)?;
+            Some((current, checked, accounts.hasher.hash(new).await?))
         }
         None => None,
     };
 
-    let mut db = accounts.pool.begin().await?;
-    let mut settings: Value =
-        sqlx::query_scalar("SELECT settings FROM users WHERE id = $1 FOR UPDATE")
+    let team = team.map(|team| team.id);
+    let mut own = accounts.change_own(&mut caller, team).await?;
+    if organization.is_some_and(|id| !own.organizations.contains(&id)) {
+        return Err(unknown("set_current_organization"));
+    }
+    let (mut settings, stored): (Value, Option<String>) =
+        sqlx::query_as("SELECT settings, password_hash FROM users WHERE id = $1")
             .bind(user_id)
-            .fetch_one(&mut *db)
+            .fetch_one(&mut *own.db)
             .await?;
+    // A reset in the meantime counts more than this change. A login may also have stored
+    // the same password in a new format.
+    if let Some((password, checked, _)) = &change
+        && *checked != stored
+    {
+        let again = accounts.hasher.verify(password.clone(), stored, None);
+        if !again.await?.matches {
+            return Err(wrong_password());
+        }
+    }
     if let Some(changes) = input.settings {
         merge(&mut settings, changes);
         let text = settings.to_string();
@@ -245,13 +271,14 @@ pub async fn update_me(
     .bind(name)
     .bind(settings)
     .bind(organization)
-    .bind(team.map(|team| team.id))
-    .execute(&mut *db)
+    .bind(team)
+    .execute(&mut *own.db)
     .await?;
-    if let Some(hash) = hash {
-        set_password(&mut db, user_id, &hash, Some(&session)).await?;
+    if let Some((_, _, hash)) = change {
+        let detail = json!({});
+        set_password(&mut own, &hash, Some(&session), "password_changed", detail).await?;
     }
-    db.commit().await?;
+    own.db.commit().await?;
     let caller = accounts.signed_in(&headers, true).await?;
     accounts.user(caller).await.map(Json)
 }
@@ -270,6 +297,82 @@ pub fn merge(target: &mut Value, changes: Map<String, Value>) {
             }
         }
     }
+}
+
+/// Sends a link that confirms the address. Does nothing if it is confirmed.
+#[utoipa::path(post, path = "/api/users/{user}/request_email_verification/",
+    operation_id = "requestEmailVerification", tag = "users",
+    params(("user" = String, Path, description = "`@me`")),
+    responses((status = 200, body = Success), (status = "4XX", body = ErrorBody)))]
+pub async fn request_email_verification(
+    Service(accounts): Service,
+    Ids(id): Ids<String>,
+    headers: HeaderMap,
+) -> Result<Json<Success>, ApiError> {
+    let (mut caller, _) = session_of(&accounts, &headers, &id, true).await?;
+    if accounts.mailer.is_none() {
+        return Err(ApiError::Invalid {
+            code: "email_not_available",
+            detail: "This server cannot send mail.".into(),
+            attr: None,
+        });
+    }
+    accounts.limits.mail.check(caller.user_id)?;
+    let mut own = accounts.change_own(&mut caller, None).await?;
+    let email = "SELECT email FROM users WHERE id = $1 AND email_verified_at IS NULL";
+    let email: Option<String> = sqlx::query_scalar(email)
+        .bind(own.user_id)
+        .fetch_optional(&mut *own.db)
+        .await?;
+    own.db.commit().await?;
+    if let Some(email) = email {
+        accounts.mail_confirmation(caller.user_id, email).await?;
+    }
+    Ok(SUCCESS)
+}
+
+#[derive(Deserialize, ToSchema)]
+pub struct VerifyEmail {
+    /// From the link.
+    token: String,
+}
+
+/// Confirms the address. The user of the link has to be signed in.
+#[utoipa::path(post, path = "/api/users/{user}/verify_email/",
+    operation_id = "verifyEmail", tag = "users",
+    params(("user" = String, Path, description = "`@me`")),
+    request_body = VerifyEmail,
+    responses((status = 200, body = Success), (status = "4XX", body = ErrorBody)))]
+pub async fn verify_email(
+    Service(accounts): Service,
+    Ids(id): Ids<String>,
+    headers: HeaderMap,
+    Body(input): Body<VerifyEmail>,
+) -> Result<Json<Success>, ApiError> {
+    let (mut caller, _) = session_of(&accounts, &headers, &id, true).await?;
+    let mut own = accounts.change_own(&mut caller, None).await?;
+    let used = sqlx::query(
+        "DELETE FROM one_time_tokens
+         WHERE token_hash = $1 AND user_id = $2 AND purpose = $3 AND expires_at > now()",
+    )
+    .bind(sha256(&input.token))
+    .bind(own.user_id)
+    .bind(CONFIRM_EMAIL.name)
+    .execute(&mut *own.db)
+    .await?;
+    if used.rows_affected() == 0 {
+        return Err(invalid_link());
+    }
+    sqlx::query(
+        "UPDATE users SET email_verified_at = coalesce(email_verified_at, now()) WHERE id = $1",
+    )
+    .bind(own.user_id)
+    .execute(&mut *own.db)
+    .await?;
+    own.record("User", caller.user_id, "email_confirmed", json!({}))
+        .await?;
+    own.db.commit().await?;
+    Ok(SUCCESS)
 }
 
 #[derive(Serialize, ToSchema)]
@@ -310,7 +413,7 @@ pub struct TwoFactorSetup {
 }
 
 /// Makes a secret for an authenticator app. It counts once a code was sent to
-/// `two_factor_validate`.
+/// `two_factor_validate`. Needs a confirmed address, if the server can send mail.
 #[utoipa::path(post, path = "/api/users/{user}/two_factor_start_setup/",
     operation_id = "startTwoFactorSetup", tag = "users",
     params(("user" = String, Path, description = "`@me`")),
@@ -322,10 +425,17 @@ pub async fn two_factor_start(
     headers: HeaderMap,
     Body(input): Body<ConfirmPassword>,
 ) -> Result<Json<TwoFactorSetup>, ApiError> {
-    let (caller, _) = session_of(&accounts, &headers, &id, true).await?;
+    let (mut caller, _) = session_of(&accounts, &headers, &id, true).await?;
     let user_id = caller.user_id;
     let confirmed = accounts.confirm_password(user_id, input.current_password);
     confirmed.await?;
+    let mut own = accounts.change_own(&mut caller, None).await?;
+    let (email, confirmed): (String, bool) =
+        sqlx::query_as("SELECT email, email_verified_at IS NOT NULL FROM users WHERE id = $1")
+            .bind(user_id)
+            .fetch_one(&mut *own.db)
+            .await?;
+    accounts.needs_confirmed(confirmed)?;
     let secret: [u8; 20] = rand::random();
     let stored = sqlx::query(
         "INSERT INTO totp_devices (user_id, encrypted_secret) VALUES ($1, $2)
@@ -334,16 +444,13 @@ pub async fn two_factor_start(
     )
     .bind(user_id)
     .bind(accounts.secrets.seal(&totp_purpose(user_id), &secret))
-    .execute(&accounts.pool)
+    .execute(&mut *own.db)
     .await?;
     if stored.rows_affected() == 0 {
         let detail = "Two-factor authentication is on. Turn it off first.";
         return Err(ApiError::Conflict(detail.into()));
     }
-    let email: String = sqlx::query_scalar("SELECT email FROM users WHERE id = $1")
-        .bind(user_id)
-        .fetch_one(&accounts.pool)
-        .await?;
+    own.db.commit().await?;
     let secret = base32(&secret);
     let account = encode(&email);
     Ok(Json(TwoFactorSetup {
@@ -386,9 +493,9 @@ pub async fn two_factor_validate(
     headers: HeaderMap,
     Body(input): Body<TotpCode>,
 ) -> Result<Json<BackupCodes>, ApiError> {
-    let (caller, session) = session_of(&accounts, &headers, &id, true).await?;
+    let (mut caller, session) = session_of(&accounts, &headers, &id, true).await?;
     let user_id = caller.user_id;
-    accounts.limits.code.check(user_id)?;
+    accounts.limits.confirm.check(user_id)?;
     let sealed: Option<Vec<u8>> = sqlx::query_scalar(
         "SELECT encrypted_secret FROM totp_devices WHERE user_id = $1 AND confirmed_at IS NULL",
     )
@@ -405,7 +512,9 @@ pub async fn two_factor_validate(
     let step = totp_step(&secret, input.token.trim(), Utc::now().timestamp());
     let step = step.ok_or_else(wrong_code)?;
 
-    let mut db = accounts.pool.begin().await?;
+    accounts.limits.confirm.refund(user_id);
+
+    let mut own = accounts.change_own(&mut caller, None).await?;
     let confirmed = sqlx::query(
         "UPDATE totp_devices SET confirmed_at = now(), last_step = $3
          WHERE user_id = $1 AND confirmed_at IS NULL AND encrypted_secret = $2",
@@ -413,16 +522,16 @@ pub async fn two_factor_validate(
     .bind(user_id)
     .bind(sealed)
     .bind(step)
-    .execute(&mut *db)
+    .execute(&mut *own.db)
     .await?;
     if confirmed.rows_affected() == 0 {
         return Err(wrong_code());
     }
-    let backup_codes = accounts.replace_backup_codes(&mut db, user_id).await?;
-    end_sessions(&mut db, user_id, Some(&session)).await?;
-    let item = user_id.to_string();
-    record_for_user(&mut db, user_id, "User", &item, "two_factor_enabled", None).await?;
-    db.commit().await?;
+    let backup_codes = accounts.replace_backup_codes(&mut own.db, user_id).await?;
+    end_sessions(&mut own.db, user_id, Some(&session)).await?;
+    own.record("User", user_id, "two_factor_enabled", json!({}))
+        .await?;
+    own.db.commit().await?;
     Ok(Json(BackupCodes { backup_codes }))
 }
 
@@ -438,18 +547,17 @@ pub async fn two_factor_backup_codes(
     headers: HeaderMap,
     Body(input): Body<ConfirmPassword>,
 ) -> Result<Json<BackupCodes>, ApiError> {
-    let (caller, _) = session_of(&accounts, &headers, &id, true).await?;
+    let (mut caller, _) = session_of(&accounts, &headers, &id, true).await?;
     let user_id = caller.user_id;
     let confirmed = accounts.confirm_password(user_id, input.current_password);
     confirmed.await?;
-    let mut db = accounts.pool.begin().await?;
-    // The lock keeps two requests from leaving 20 codes.
+    let mut own = accounts.change_own(&mut caller, None).await?;
     let device: Option<i64> = sqlx::query_scalar(
         "SELECT user_id FROM totp_devices
-         WHERE user_id = $1 AND confirmed_at IS NOT NULL FOR UPDATE",
+         WHERE user_id = $1 AND confirmed_at IS NOT NULL",
     )
     .bind(user_id)
-    .fetch_optional(&mut *db)
+    .fetch_optional(&mut *own.db)
     .await?;
     if device.is_none() {
         return Err(ApiError::Invalid {
@@ -458,18 +566,10 @@ pub async fn two_factor_backup_codes(
             attr: None,
         });
     }
-    let backup_codes = accounts.replace_backup_codes(&mut db, user_id).await?;
-    let item = user_id.to_string();
-    record_for_user(
-        &mut db,
-        user_id,
-        "User",
-        &item,
-        "backup_codes_replaced",
-        None,
-    )
-    .await?;
-    db.commit().await?;
+    let backup_codes = accounts.replace_backup_codes(&mut own.db, user_id).await?;
+    own.record("User", user_id, "backup_codes_replaced", json!({}))
+        .await?;
+    own.db.commit().await?;
     Ok(Json(BackupCodes { backup_codes }))
 }
 
@@ -485,32 +585,27 @@ pub async fn two_factor_disable(
     headers: HeaderMap,
     Body(input): Body<ConfirmPassword>,
 ) -> Result<Json<Success>, ApiError> {
-    let (caller, _) = session_of(&accounts, &headers, &id, true).await?;
+    let (mut caller, _) = session_of(&accounts, &headers, &id, true).await?;
     let user_id = caller.user_id;
     let confirmed = accounts.confirm_password(user_id, input.current_password);
     confirmed.await?;
+    let mut own = accounts.change_own(&mut caller, None).await?;
     let required: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM organization_members m
              JOIN organizations o ON o.id = m.organization_id
              WHERE m.user_id = $1 AND o.enforce_2fa)",
     )
     .bind(user_id)
-    .fetch_one(&accounts.pool)
+    .fetch_one(&mut *own.db)
     .await?;
     if required {
         let detail = "One of your organizations requires two-factor authentication.";
         return Err(ApiError::Conflict(detail.into()));
     }
-    let mut db = accounts.pool.begin().await?;
-    for query in [
-        "DELETE FROM totp_devices WHERE user_id = $1",
-        "DELETE FROM backup_codes WHERE user_id = $1",
-    ] {
-        sqlx::query(query).bind(user_id).execute(&mut *db).await?;
-    }
-    let item = user_id.to_string();
-    record_for_user(&mut db, user_id, "User", &item, "two_factor_disabled", None).await?;
-    db.commit().await?;
+    remove_second_factor(&mut own.db, user_id).await?;
+    own.record("User", user_id, "two_factor_disabled", json!({}))
+        .await?;
+    own.db.commit().await?;
     Ok(SUCCESS)
 }
 
@@ -560,17 +655,19 @@ pub async fn end_session(
     Ids((id, session)): Ids<(String, String)>,
     headers: HeaderMap,
 ) -> Result<axum::http::StatusCode, ApiError> {
-    let (caller, _) = session_of(&accounts, &headers, &id, true).await?;
+    let (mut caller, _) = session_of(&accounts, &headers, &id, true).await?;
+    let mut own = accounts.change_own(&mut caller, None).await?;
     let ended = sqlx::query(
         "DELETE FROM sessions WHERE user_id = $1 AND encode(token_hash, 'hex') = lower($2)",
     )
     .bind(caller.user_id)
     .bind(session)
-    .execute(&accounts.pool)
+    .execute(&mut *own.db)
     .await?;
     if ended.rows_affected() == 0 {
         return Err(ApiError::NotFound);
     }
+    own.db.commit().await?;
     Ok(axum::http::StatusCode::NO_CONTENT)
 }
 
@@ -584,8 +681,9 @@ pub async fn end_other_sessions(
     Ids(id): Ids<String>,
     headers: HeaderMap,
 ) -> Result<Json<Success>, ApiError> {
-    let (caller, current) = session_of(&accounts, &headers, &id, true).await?;
-    let mut db = accounts.pool.acquire().await?;
-    end_sessions(&mut db, caller.user_id, Some(&current)).await?;
+    let (mut caller, current) = session_of(&accounts, &headers, &id, true).await?;
+    let mut own = accounts.change_own(&mut caller, None).await?;
+    end_sessions(&mut own.db, caller.user_id, Some(&current)).await?;
+    own.db.commit().await?;
     Ok(SUCCESS)
 }

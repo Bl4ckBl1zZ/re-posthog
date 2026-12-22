@@ -66,4 +66,5 @@ pub fn router(context: Option<Context>) -> Router {
         .route("/_health/", get(health))
         .route("/api/openapi.json", get(move || async { Json(doc) }))
         .fallback(web::serve)
+        .layer(axum::middleware::from_fn(accounts::remember_peer))
 }

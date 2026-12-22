@@ -27,6 +27,7 @@ use utoipa_axum::routes;
 
 mod access;
 mod activity;
+mod change;
 mod crypto;
 mod http;
 mod keys;
@@ -39,7 +40,8 @@ mod password;
 mod projects;
 mod teams;
 
-use limits::{Limits, Running};
+pub use http::remember_peer;
+use limits::{Limits, Place, Running};
 use mail::{Mailer, SmtpMailer};
 use password::Hasher;
 
@@ -62,8 +64,14 @@ pub struct Accounts {
     mailer: Option<Arc<dyn Mailer>>,
     secrets: Secrets,
     hasher: Hasher,
+    /// For old API keys, so that they do not hold up logins.
+    key_hasher: Hasher,
     limits: Limits,
     logins: Running,
+    /// Where users have signed in from. The attempts of others do not slow them down.
+    known: Cache<Place, ()>,
+    /// Random, see `check_login`.
+    seed: i64,
     directory: teams::Directory,
     /// Hashes of keys that were looked for in every old format.
     unknown_keys: Cache<String, ()>,
@@ -86,8 +94,14 @@ impl Accounts {
             signup_enabled: config.signup_enabled,
             failed_login_time: Duration::from_secs(1),
             hasher: Hasher::new(cpus.div_ceil(2).min(4)),
+            key_hasher: Hasher::new(1),
             limits: Limits::new(),
             logins: Running::default(),
+            seed: rand::random(),
+            known: Cache::builder()
+                .max_capacity(100_000)
+                .time_to_idle(Duration::from_secs(30 * 24 * 60 * 60))
+                .build(),
             unknown_keys: Cache::builder()
                 .max_capacity(5_000)
                 .time_to_live(access::UNKNOWN_KEY)
@@ -218,8 +232,11 @@ pub fn routes() -> OpenApiRouter<Context> {
         routes!(login::second_factor),
         routes!(login::logout),
         routes!(login::request_reset),
+        routes!(login::check_reset),
         routes!(login::complete_reset),
         routes!(me::get_me, me::update_me),
+        routes!(me::request_email_verification),
+        routes!(me::verify_email),
         routes!(me::two_factor_status),
         routes!(me::two_factor_start),
         routes!(me::two_factor_validate),

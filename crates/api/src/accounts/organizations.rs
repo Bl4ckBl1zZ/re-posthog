@@ -14,9 +14,12 @@ use uuid::Uuid;
 use super::Accounts;
 use super::access::{Caller, Which, level};
 use super::activity::record_in_organization;
+use super::change::Hold;
 use super::crypto::{random_token, sha256};
-use super::http::{Body, Ids, Page, Paging, Params, Service};
-use super::login::{MAILED, clean_email, clean_name, level_input};
+use super::http::{Body, Ids, OptionalBody, Page, Paging, Params, Service};
+use super::login::{
+    LinkData, MAILED, PASSWORD_RESET, clean_email, clean_name, create_link, level_input,
+};
 use super::mail::Mail;
 use super::projects::{EnvironmentBasic, Project};
 
@@ -191,14 +194,17 @@ pub async fn create(
     headers: HeaderMap,
     Body(input): Body<CreateOrganization>,
 ) -> Result<(StatusCode, Json<Organization>), ApiError> {
-    let caller = accounts.signed_in(&headers, true).await?;
+    let mut caller = accounts.signed_in(&headers, true).await?;
     if !caller.is_instance_admin {
         return Err(ApiError::Forbidden);
     }
     let name = clean_name("name", &input.name)?;
-    let mut db = accounts.pool.begin().await?;
-    let id = insert_organization(&mut db, caller.user_id, &name).await?;
-    db.commit().await?;
+    let mut own = accounts.change_own(&mut caller, None).await?;
+    if !caller.is_instance_admin {
+        return Err(ApiError::Forbidden);
+    }
+    let id = insert_organization(&mut own.db, caller.user_id, &name).await?;
+    own.db.commit().await?;
     let organization = accounts.organization_details(&caller, id).await?;
     let organization = organization.ok_or(ApiError::NotFound)?;
     Ok((StatusCode::CREATED, Json(organization)))
@@ -228,7 +234,7 @@ pub struct UpdateOrganization {
     enforce_2fa: Option<bool>,
 }
 
-/// Needs an admin.
+/// Needs an admin, and a session to change `enforce_2fa`.
 #[utoipa::path(patch, path = "/api/organizations/{organization}/",
     operation_id = "updateOrganization", tag = "organizations",
     params(("organization" = String, Path, description = "Id, or `@current`")),
@@ -250,8 +256,11 @@ pub async fn update(
         let detail = "Turn on two-factor authentication for yourself first.";
         return Err(ApiError::invalid("enforce_2fa", detail));
     }
+    if input.enforce_2fa.is_some() {
+        access.caller.needs_session()?;
+    }
     let changes = json!({ "name": name.is_some(), "enforce_2fa": input.enforce_2fa });
-    let mut db = accounts.pool.begin().await?;
+    let (mut db, access) = accounts.change_organization(access, Hold::Changed).await?;
     sqlx::query(
         "UPDATE organizations SET name = coalesce($2, name),
              enforce_2fa = coalesce($3, enforce_2fa) WHERE id = $1",
@@ -284,14 +293,16 @@ pub async fn delete(
     let access = accounts
         .organization(&headers, &id, scope, Level::Owner)
         .await?;
-    if access.caller.key().is_some() {
-        return Err(ApiError::Forbidden);
-    }
-    let teams = accounts.team_tokens(None, Some(access.id)).await?;
+    access.caller.needs_session()?;
+    let (mut db, access) = accounts.change_organization(access, Hold::Deleted).await?;
+    let teams = accounts
+        .team_tokens(&mut *db, None, Some(access.id))
+        .await?;
     sqlx::query("DELETE FROM organizations WHERE id = $1")
         .bind(access.id)
-        .execute(&accounts.pool)
+        .execute(&mut *db)
         .await?;
+    db.commit().await?;
     accounts.forget_teams(&teams).await;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -354,20 +365,7 @@ pub async fn list_members(
     Ok(Page::new(all, &paging, &url))
 }
 
-/// Holds the organisation, so that changes of members happen one after another,
-/// and reads the caller's level again: it may have changed since the check.
-async fn lock_members(
-    db: &mut PgConnection,
-    organization: Uuid,
-    caller: i64,
-) -> Result<Level, ApiError> {
-    let locked = sqlx::query("SELECT 1 FROM organizations WHERE id = $1 FOR NO KEY UPDATE");
-    locked.bind(organization).execute(&mut *db).await?;
-    let own = member_level(db, organization, caller).await?;
-    own.ok_or(ApiError::NotFound)
-}
-
-async fn member_level(
+pub async fn member_level(
     db: &mut PgConnection,
     organization: Uuid,
     user: i64,
@@ -407,8 +405,9 @@ async fn find_member(
     Ok((user, level(number)))
 }
 
-/// Fails if no other active owner is left. Only safe under `lock_members`.
-async fn check_other_owner(
+/// Fails if no other active owner is left. Only safe while the organisation
+/// is held as `Hold::Changed`.
+pub async fn check_other_owner(
     db: &mut PgConnection,
     organization: Uuid,
     user: i64,
@@ -429,7 +428,7 @@ async fn check_other_owner(
 }
 
 /// Invites give at most the level of the person who sent them.
-async fn trim_invites(
+pub async fn trim_invites(
     db: &mut PgConnection,
     organization: Uuid,
     user: i64,
@@ -444,6 +443,28 @@ async fn trim_invites(
     .bind(organization)
     .bind(user)
     .bind(allowed.map_or(0, |level| level as i16))
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+pub async fn end_membership(
+    db: &mut PgConnection,
+    organization: Uuid,
+    user: i64,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("DELETE FROM organization_members WHERE organization_id = $1 AND user_id = $2")
+        .bind(organization)
+        .bind(user)
+        .execute(&mut *db)
+        .await?;
+    trim_invites(db, organization, user, None).await?;
+    sqlx::query(
+        "UPDATE users SET last_organization_id = NULL, last_team_id = NULL
+         WHERE id = $1 AND last_organization_id = $2",
+    )
+    .bind(user)
+    .bind(organization)
     .execute(db)
     .await?;
     Ok(())
@@ -473,9 +494,8 @@ pub async fn update_member(
     let access = accounts
         .organization(&headers, &id, scope, Level::Member)
         .await?;
-    let caller = access.caller.user_id;
-    let mut db = accounts.pool.begin().await?;
-    let own = lock_members(&mut db, access.id, caller).await?;
+    let (mut db, access) = accounts.change_organization(access, Hold::Changed).await?;
+    let (caller, own) = (access.caller.user_id, access.level);
     let (user, old) = find_member(&mut db, access.id, caller, &user).await?;
     if own < Level::Admin || old > own {
         return Err(ApiError::Forbidden);
@@ -521,9 +541,8 @@ pub async fn remove_member(
     let access = accounts
         .organization(&headers, &id, scope, Level::Member)
         .await?;
-    let caller = access.caller.user_id;
-    let mut db = accounts.pool.begin().await?;
-    let own = lock_members(&mut db, access.id, caller).await?;
+    let (mut db, access) = accounts.change_organization(access, Hold::Changed).await?;
+    let (caller, own) = (access.caller.user_id, access.level);
     let (user, level) = find_member(&mut db, access.id, caller, &user).await?;
     if user != caller && (own < Level::Admin || level > own) {
         return Err(ApiError::Forbidden);
@@ -531,20 +550,7 @@ pub async fn remove_member(
     if level == Level::Owner {
         check_other_owner(&mut db, access.id, user).await?;
     }
-    sqlx::query("DELETE FROM organization_members WHERE organization_id = $1 AND user_id = $2")
-        .bind(access.id)
-        .bind(user)
-        .execute(&mut *db)
-        .await?;
-    trim_invites(&mut db, access.id, user, None).await?;
-    sqlx::query(
-        "UPDATE users SET last_organization_id = NULL, last_team_id = NULL
-         WHERE id = $1 AND last_organization_id = $2",
-    )
-    .bind(user)
-    .bind(access.id)
-    .execute(&mut *db)
-    .await?;
+    end_membership(&mut db, access.id, user).await?;
     let action = if user == caller { "left" } else { "removed" };
     let kind = "OrganizationMembership";
     record_in_organization(&mut db, access.id, caller, kind, user, action, json!({})).await?;
@@ -554,8 +560,8 @@ pub async fn remove_member(
 
 /// Whether `admin` may give `user`, another member, a new password. Whoever does
 /// that controls the account, so it takes an admin with at least the member's level
-/// in every organisation of the member. Those who manage the instance need that only
-/// in this one.
+/// in every organisation of the member. That also goes for those who manage the
+/// instance: they have no access to the data of other organisations.
 pub async fn may_reset(
     db: &mut PgConnection,
     organization: Uuid,
@@ -564,12 +570,12 @@ pub async fn may_reset(
 ) -> Result<bool, sqlx::Error> {
     let allowed: Option<bool> = sqlx::query_scalar(
         "SELECT a.is_active AND own.level >= 8 AND own.level >= theirs.level
-             AND (a.is_instance_admin OR NOT u.is_instance_admin AND NOT EXISTS (
+             AND (a.is_instance_admin OR NOT u.is_instance_admin) AND NOT EXISTS (
                  SELECT 1 FROM organization_members t
                  LEFT JOIN organization_members o
                      ON o.organization_id = t.organization_id AND o.user_id = a.id
                  WHERE t.user_id = u.id
-                     AND (o.level IS NULL OR o.level < 8 OR o.level < t.level)))
+                     AND (o.level IS NULL OR o.level < 8 OR o.level < t.level))
          FROM organization_members own
          JOIN organization_members theirs ON theirs.organization_id = own.organization_id
          JOIN users a ON a.id = own.user_id
@@ -590,47 +596,67 @@ pub struct ResetLink {
     link: Option<String>,
 }
 
+#[derive(Default, Deserialize, ToSchema)]
+pub struct ResetOptions {
+    /// For someone who lost their device and the backup codes.
+    #[serde(default)]
+    remove_second_factor: bool,
+    /// For an account that someone else may have used.
+    #[serde(default)]
+    remove_api_keys: bool,
+}
+
 /// Lets a member set a new password. Sends a mail, or without a mail server
 /// returns the link. Whoever has the link controls the account, so the caller
 /// needs a session and, in every organisation of the member, to be an admin with
-/// at least the member's level. Those who manage the instance need that only here.
-/// The link stops working when the caller loses these rights.
+/// at least the member's level. The link stops working when the caller loses these
+/// rights. Without the options the second factor and the API keys stay.
 #[utoipa::path(post, path = "/api/organizations/{organization}/members/{user}/password_reset/",
     operation_id = "resetMemberPassword", tag = "organizations",
     params(("organization" = String, Path, description = "Id, or `@current`"),
         ("user" = String, Path, description = "Uuid")),
+    request_body = Option<ResetOptions>,
     responses((status = 200, body = ResetLink), (status = "4XX", body = ErrorBody)))]
 pub async fn reset_member_password(
     Service(accounts): Service,
     Ids((id, user)): Ids<(String, String)>,
     headers: HeaderMap,
+    OptionalBody(options): OptionalBody<ResetOptions>,
 ) -> Result<Json<ResetLink>, ApiError> {
     let scope = Scope::write("organization_member");
     let access = accounts
         .organization(&headers, &id, scope, Level::Admin)
         .await?;
-    let caller = &access.caller;
-    if caller.key().is_some() {
+    access.caller.needs_session()?;
+    let (mut db, access) = accounts.change_organization(access, Hold::Shared).await?;
+    let admin = access.caller.user_id;
+    let (user, _) = find_member(&mut db, access.id, admin, &user).await?;
+    if !may_reset(&mut db, access.id, admin, user).await? {
         return Err(ApiError::Forbidden);
     }
-    let mut db = accounts.pool.begin().await?;
-    let (user, _) = find_member(&mut db, access.id, caller.user_id, &user).await?;
-    if !may_reset(&mut db, access.id, caller.user_id, user).await? {
-        return Err(ApiError::Forbidden);
-    }
-    accounts.limits.mail.check(caller.user_id)?;
-    let kind = "OrganizationMembership";
-    let action = "password_reset_requested";
-    let (id, admin) = (access.id, caller.user_id);
-    record_in_organization(&mut db, id, admin, kind, user, action, json!({})).await?;
+    accounts.limits.mail.check(admin)?;
     let email = sqlx::query_scalar("SELECT email FROM users WHERE id = $1");
     let email: String = email.bind(user).fetch_one(&mut *db).await?;
+    let link = LinkData {
+        mailed: accounts.mailer.is_some(),
+        by: Some(admin),
+        organization: Some(access.id),
+        remove_second_factor: options.remove_second_factor,
+        remove_api_keys: options.remove_api_keys,
+    };
+    let token = create_link(&mut *db, user, PASSWORD_RESET, &link).await?;
+    let kind = "OrganizationMembership";
+    let action = "password_reset_requested";
+    let detail = json!({
+        "remove_second_factor": options.remove_second_factor,
+        "remove_api_keys": options.remove_api_keys,
+    });
+    record_in_organization(&mut db, access.id, admin, kind, user, action, detail).await?;
     db.commit().await?;
     if accounts.mailer.is_some() {
-        accounts.mail_reset(user, email).await?;
+        accounts.mail_reset(email, &token).await?;
         return Ok(Json(ResetLink { link: None }));
     }
-    let token = accounts.create_reset(user, Some((admin, id))).await?;
     let link = format!("{}/reset/{token}", accounts.site);
     Ok(Json(ResetLink { link: Some(link) }))
 }
@@ -722,7 +748,7 @@ pub struct CreateInvite {
 }
 
 /// Needs an admin. Works for 3 days, and replaces an earlier invite for the same
-/// address. With a key only as a member, and only if a mail is sent.
+/// address. Needs a session.
 #[utoipa::path(post, path = "/api/organizations/{organization}/invites/",
     operation_id = "createInvite", tag = "organizations",
     params(("organization" = String, Path, description = "Id, or `@current`")),
@@ -738,21 +764,13 @@ pub async fn create_invite(
     let access = accounts
         .organization(&headers, &id, scope, Level::Admin)
         .await?;
-    let caller = access.caller.user_id;
+    access.caller.needs_session()?;
     let email = clean_email("target_email", &input.target_email)?;
     let mailer = accounts.mailer.as_ref().filter(|_| input.send_email);
-    // A link or a level in the hands of a stolen key would outlive the key.
-    let is_member = input.level == member();
-    if access.caller.key().is_some() && !(is_member && mailer.is_some()) {
-        return Err(ApiError::Forbidden);
-    }
-    accounts.limits.mail.check(caller)?;
+    accounts.limits.mail.check(access.caller.user_id)?;
 
-    let mut db = accounts.pool.begin().await?;
-    let own = lock_members(&mut db, access.id, caller).await?;
-    if own < Level::Admin {
-        return Err(ApiError::Forbidden);
-    }
+    let (mut db, access) = accounts.change_organization(access, Hold::Changed).await?;
+    let (caller, own) = (access.caller.user_id, access.level);
     let level = level_input(input.level, own)?;
     let is_member: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM organization_members m JOIN users u ON u.id = m.user_id
@@ -842,7 +860,7 @@ pub async fn delete_invite(
     let access = accounts
         .organization(&headers, &id, scope, Level::Admin)
         .await?;
-    let mut db = accounts.pool.begin().await?;
+    let (mut db, access) = accounts.change_organization(access, Hold::Changed).await?;
     let deleted = sqlx::query(
         "DELETE FROM organization_invites
          WHERE id = $1 AND organization_id = $2 AND level <= $3",

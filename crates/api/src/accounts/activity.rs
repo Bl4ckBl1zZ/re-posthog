@@ -39,26 +39,28 @@ pub async fn record_in_organization(
     record(db, entry).await
 }
 
-/// For changes to an account or a personal key: an entry in every organisation
-/// of the user, or in those of `only`.
+/// For changes to an account or a personal key: an entry in each organisation of the
+/// user that is one of `among`.
 pub async fn record_for_user(
     db: &mut PgConnection,
     user: i64,
     scope: &str,
     item: &str,
     action: &str,
-    only: Option<&[Uuid]>,
+    detail: Value,
+    among: &[Uuid],
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
-        "INSERT INTO activity_log (organization_id, user_id, scope, item_id, action)
-         SELECT organization_id, $1, $2, $3, $4 FROM organization_members
-         WHERE user_id = $1 AND ($5::uuid[] IS NULL OR organization_id = ANY($5))",
+        "INSERT INTO activity_log (organization_id, user_id, scope, item_id, action, detail)
+         SELECT organization_id, $1, $2, $3, $4, $5 FROM organization_members
+         WHERE user_id = $1 AND organization_id = ANY($6)",
     )
     .bind(user)
     .bind(scope)
     .bind(item)
     .bind(action)
-    .bind(only)
+    .bind(detail)
+    .bind(among)
     .execute(db)
     .await?;
     Ok(())

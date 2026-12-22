@@ -37,7 +37,7 @@ macro_rules! team_by {
 
 /// Reads a setting. One that cannot be read, such as a number in JSON that is too
 /// large, gets its default: it must not keep the team's events from coming in.
-fn setting<'r, T>(row: &'r PgRow, id: i64, name: &str, default: T) -> T
+pub fn setting<'r, T>(row: &'r PgRow, id: i64, name: &str, default: T) -> T
 where
     T: sqlx::Decode<'r, sqlx::Postgres> + sqlx::Type<sqlx::Postgres>,
 {

@@ -9,17 +9,19 @@ use axum::http::{HeaderMap, StatusCode};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
-use sqlx::{PgConnection, Postgres, Transaction};
+use sqlx::{PgConnection, PgExecutor, Postgres, Row as _, Transaction};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
 use super::Accounts;
 use super::access::{Caller, Reach, Which};
+use super::change::Hold;
 use super::crypto::random_token;
 use super::http::{Body, Ids, Page, Paging, Params, Service, nullable};
 use super::login::clean_name;
 use super::me::merge;
 use super::organizations::UserBasic;
+use super::teams::setting;
 
 const TOKEN_PREFIX: &str = "phc_";
 /// Of one JSON field, as text.
@@ -79,7 +81,7 @@ impl Accounts {
         caller: &Caller,
         which: Which,
     ) -> Result<Vec<Project>, ApiError> {
-        let rows = self.project_rows(caller, which).await?;
+        let rows = self.project_rows(&self.pool, caller, which).await?;
         let rows = rows.into_iter().filter_map(|row| {
             let level = row.level_of(caller)?;
             (caller.has_2fa || !row.enforce_2fa).then_some(Project {
@@ -172,6 +174,7 @@ impl Accounts {
     /// the cache after a deletion.
     pub async fn team_tokens(
         &self,
+        db: impl PgExecutor<'_>,
         project: Option<i64>,
         organization: Option<Uuid>,
     ) -> Result<Vec<(i64, String)>, ApiError> {
@@ -180,7 +183,7 @@ impl Accounts {
              WHERE p.id = $1 OR p.organization_id = $2",
         );
         let teams = teams.bind(project).bind(organization);
-        Ok(teams.fetch_all(&self.pool).await?)
+        Ok(teams.fetch_all(db).await?)
     }
 
     pub async fn forget_teams(&self, teams: &[(i64, String)]) {
@@ -321,7 +324,7 @@ pub async fn create_in_organization(
         .organization(&headers, &id, scope, Level::Admin)
         .await?;
     let name = clean_name("name", &input.name)?;
-    let mut db = accounts.pool.begin().await?;
+    let (mut db, access) = accounts.change_organization(access, Hold::Shared).await?;
     let user = access.caller.user_id;
     let (id, token) = insert_project(&mut db, user, access.id, &name, input.is_private).await?;
     db.commit().await?;
@@ -350,7 +353,7 @@ pub struct UpdateProject {
     is_private: Option<bool>,
 }
 
-/// Needs an admin of the project.
+/// Needs an admin of the project, and a session to open a private one to everybody.
 #[utoipa::path(patch, path = "/api/projects/{project}/", operation_id = "updateProject",
     tag = "projects", params(("project" = String, Path, description = "Id, or `@current`")),
     request_body = UpdateProject,
@@ -366,8 +369,11 @@ pub async fn update(
     let reach = reach.await?;
     let name = input.name.map(|name| clean_name("name", &name));
     let name = name.transpose()?;
+    if input.is_private == Some(false) {
+        reach.caller.needs_session()?;
+    }
     let changes = json!({ "name": name.is_some(), "is_private": input.is_private });
-    let mut db = accounts.pool.begin().await?;
+    let (mut db, reach) = accounts.change_project(reach).await?;
     sqlx::query(
         "UPDATE projects SET name = coalesce($2, name), is_private = coalesce($3, is_private)
          WHERE id = $1",
@@ -400,8 +406,13 @@ pub async fn delete(
     if reach.organization_level < Level::Admin {
         return Err(ApiError::Forbidden);
     }
-    let teams = accounts.team_tokens(Some(reach.project_id), None).await?;
-    let mut db = accounts.pool.begin().await?;
+    let (mut db, reach) = accounts.change_project(reach).await?;
+    if reach.organization_level < Level::Admin {
+        return Err(ApiError::Forbidden);
+    }
+    let teams = accounts
+        .team_tokens(&mut *db, Some(reach.project_id), None)
+        .await?;
     sqlx::query("DELETE FROM projects WHERE id = $1")
         .bind(reach.project_id)
         .execute(&mut *db)
@@ -458,7 +469,7 @@ pub struct PutProjectMember {
 }
 
 /// Adds a member of the organisation to the project, or changes them. Needs an
-/// admin of the project.
+/// admin of the project with a session.
 #[utoipa::path(put, path = "/api/projects/{project}/members/{user}/",
     operation_id = "putProjectMember", tag = "projects",
     params(("project" = String, Path, description = "Id, or `@current`"), ("user" = Uuid, Path)),
@@ -473,7 +484,8 @@ pub async fn put_member(
     let scope = Scope::write("project");
     let reach = accounts.project_access(&headers, &id, scope, Level::Admin);
     let reach = reach.await?;
-    let mut db = accounts.pool.begin().await?;
+    reach.caller.needs_session()?;
+    let (mut db, reach) = accounts.change_project(reach).await?;
     // The share lock waits for a removal from the organisation to finish.
     let user: Option<i64> = sqlx::query_scalar(
         "INSERT INTO project_members (project_id, organization_id, user_id, is_admin)
@@ -510,8 +522,7 @@ pub async fn remove_member(
 ) -> Result<StatusCode, ApiError> {
     let scope = Scope::write("project");
     let reach = accounts.project_access(&headers, &id, scope, Level::Member);
-    let reach = reach.await?;
-    let mut db = accounts.pool.begin().await?;
+    let (mut db, reach) = accounts.change_project(reach.await?).await?;
     let user: Option<i64> = sqlx::query_scalar(
         "DELETE FROM project_members m USING users u
          WHERE u.id = m.user_id AND m.project_id = $1 AND u.uuid = $2 RETURNING u.id",
@@ -577,7 +588,7 @@ pub async fn create_environment(
     let reach = reach.await?;
     let name = clean_name("name", &input.name)?;
     let token = random_token(TOKEN_PREFIX);
-    let mut db = accounts.pool.begin().await?;
+    let (mut db, reach) = accounts.change_project(reach).await?;
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO teams (project_id, name, api_token) VALUES ($1, $2, $3) RETURNING id",
     )
@@ -596,7 +607,7 @@ pub async fn create_environment(
 
 /// An environment, called team in PostHog. It has the token, and all events
 /// belong to it.
-#[derive(Serialize, ToSchema, sqlx::FromRow)]
+#[derive(Serialize, ToSchema)]
 pub struct Environment {
     id: i64,
     uuid: Uuid,
@@ -619,7 +630,6 @@ pub struct Environment {
     cookieless_enabled: bool,
     drop_events_older_than_seconds: Option<i64>,
     /// Record sessions.
-    #[sqlx(rename = "replay_enabled")]
     session_recording_opt_in: bool,
     replay_retention_days: i32,
     #[schema(value_type = Vec<Object>)]
@@ -645,24 +655,44 @@ async fn environment(
         let lock = sqlx::query("SELECT 1 FROM teams WHERE id = $1 FOR UPDATE").bind(id);
         lock.execute(&mut *db).await?;
     }
-    let environment = sqlx::query_as(
-        "SELECT id, uuid, project_id, $3::uuid AS organization,
-             $4::smallint AS effective_membership_level, name, api_token, timezone,
-             week_starts_monday::int::smallint AS week_start_day, anonymize_ips,
+    let row = sqlx::query(
+        "SELECT uuid, name, api_token, timezone, week_starts_monday, anonymize_ips,
              person_properties_current, person_processing_opt_out, cookieless_enabled,
              CASE WHEN isfinite(drop_events_older_than)
                  THEN extract(epoch FROM drop_events_older_than)::bigint
-             END AS drop_events_older_than_seconds,
+             END AS drop_seconds,
              replay_enabled, replay_retention_days, test_account_filters,
              path_cleaning_filters, array_remove(app_urls, NULL) AS app_urls, ingested_event,
              settings, created_at
          FROM teams WHERE id = $1 AND project_id = $2",
     );
-    let environment = environment.bind(id).bind(reach.project_id);
-    let environment = environment
-        .bind(reach.organization_id)
-        .bind(reach.level as i16);
-    Ok(environment.fetch_one(db).await?)
+    let row = row.bind(id).bind(reach.project_id).fetch_optional(db);
+    let row = &row.await?.ok_or(ApiError::NotFound)?;
+    // One that cannot be read shows its default, so that it can be set again.
+    Ok(Environment {
+        id,
+        uuid: row.try_get("uuid")?,
+        project_id: reach.project_id,
+        organization: reach.organization_id,
+        effective_membership_level: reach.level as i16,
+        name: row.try_get("name")?,
+        api_token: row.try_get("api_token")?,
+        timezone: row.try_get("timezone")?,
+        week_start_day: row.try_get::<bool, _>("week_starts_monday")?.into(),
+        anonymize_ips: row.try_get("anonymize_ips")?,
+        person_properties_current: row.try_get("person_properties_current")?,
+        person_processing_opt_out: row.try_get("person_processing_opt_out")?,
+        cookieless_enabled: row.try_get("cookieless_enabled")?,
+        drop_events_older_than_seconds: setting(row, id, "drop_seconds", None),
+        session_recording_opt_in: row.try_get("replay_enabled")?,
+        replay_retention_days: row.try_get("replay_retention_days")?,
+        test_account_filters: setting(row, id, "test_account_filters", json!([])),
+        path_cleaning_filters: setting(row, id, "path_cleaning_filters", json!([])),
+        app_urls: setting(row, id, "app_urls", vec![]),
+        ingested_event: row.try_get("ingested_event")?,
+        settings: setting(row, id, "settings", json!({})),
+        created_at: row.try_get("created_at")?,
+    })
 }
 
 #[utoipa::path(get, path = "/api/environments/{environment}/", operation_id = "getEnvironment",
@@ -851,16 +881,22 @@ pub async fn update_environment(
     let scope = Scope::write("project");
     let access = accounts.environment_access(&headers, &id, scope, Level::Admin);
     let (id, reach) = access.await?;
-    let mut db = accounts.pool.begin().await?;
+    let (mut db, reach) = accounts.change_project(reach).await?;
     let mut new = environment(&mut db, id, &reach, true).await?;
     let changed = input.apply(&mut new)?;
+    // Those that may be unreadable are only written if they were sent.
+    let sent = |name| changed.contains(&name);
     sqlx::query(
         "UPDATE teams SET name = $2, timezone = $3, week_starts_monday = $4,
              anonymize_ips = $5, person_properties_current = $6,
              person_processing_opt_out = $7, cookieless_enabled = $8,
-             drop_events_older_than = make_interval(secs => $9::double precision),
-             replay_enabled = $10, replay_retention_days = $11, test_account_filters = $12,
-             path_cleaning_filters = $13, app_urls = $14, settings = $15
+             drop_events_older_than = CASE WHEN $16
+                 THEN make_interval(secs => $9::double precision)
+                 ELSE drop_events_older_than END,
+             replay_enabled = $10, replay_retention_days = $11,
+             test_account_filters = coalesce($12, test_account_filters),
+             path_cleaning_filters = coalesce($13, path_cleaning_filters),
+             app_urls = coalesce($14, app_urls), settings = coalesce($15, settings)
          WHERE id = $1",
     )
     .bind(id)
@@ -877,10 +913,11 @@ pub async fn update_environment(
     )
     .bind(new.session_recording_opt_in)
     .bind(new.replay_retention_days)
-    .bind(&new.test_account_filters)
-    .bind(&new.path_cleaning_filters)
-    .bind(&new.app_urls)
-    .bind(&new.settings)
+    .bind(sent("test_account_filters").then_some(&new.test_account_filters))
+    .bind(sent("path_cleaning_filters").then_some(&new.path_cleaning_filters))
+    .bind(sent("app_urls").then_some(&new.app_urls))
+    .bind(sent("settings").then_some(&new.settings))
+    .bind(sent("drop_events_older_than_seconds"))
     .execute(&mut *db)
     .await?;
     let detail = json!({ "fields": changed });
@@ -905,10 +942,10 @@ pub async fn delete_environment(
     let scope = Scope::write("project");
     let access = accounts.environment_access(&headers, &id, scope, Level::Admin);
     let (id, reach) = access.await?;
+    let (mut db, reach) = accounts.change_project(reach).await?;
     if reach.organization_level < Level::Admin {
         return Err(ApiError::Forbidden);
     }
-    let mut db = accounts.pool.begin().await?;
     // One deletion at a time, or the last two could both go.
     sqlx::query("SELECT 1 FROM projects WHERE id = $1 FOR UPDATE")
         .bind(reach.project_id)
@@ -951,7 +988,7 @@ pub async fn reset_token(
     let scope = Scope::write("project");
     let access = accounts.environment_access(&headers, &id, scope, Level::Admin);
     let (id, reach) = access.await?;
-    let mut db = accounts.pool.begin().await?;
+    let (mut db, reach) = accounts.change_project(reach).await?;
     let old = environment(&mut db, id, &reach, true).await?.api_token;
     let token = random_token(TOKEN_PREFIX);
     sqlx::query("UPDATE teams SET api_token = $2 WHERE id = $1")

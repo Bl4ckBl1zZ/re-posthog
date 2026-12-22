@@ -251,7 +251,8 @@ async fn reset_links_do_not_give_another_organisation_away() {
     let manager = "UPDATE users SET is_instance_admin = true WHERE id = $1";
     let manager = sqlx::query(manager).bind(owner.id);
     manager.execute(&server.pool).await.unwrap();
-    assert_eq!(ask(&owner.cookie, guest.uuid).await, 200);
+    assert_eq!(ask(&owner.cookie, guest.uuid).await, 403);
+    assert_eq!(ask(&owner.cookie, staff.uuid).await, 200);
 }
 
 #[tokio::test]

@@ -334,7 +334,7 @@ fn cases() -> Vec<Case> {
 }
 
 /// Tested in `login`, because they work without credentials or need more steps.
-const ELSEWHERE: [(&str, &str); 12] = [
+const ELSEWHERE: [(&str, &str); 15] = [
     ("GET", "/_preflight/"),
     ("POST", "/api/signup/"),
     ("GET", "/api/signup/{token}/"),
@@ -343,7 +343,10 @@ const ELSEWHERE: [(&str, &str); 12] = [
     ("POST", "/api/login/token/"),
     ("POST", "/api/logout/"),
     ("POST", "/api/reset/"),
+    ("POST", "/api/reset/check/"),
     ("POST", "/api/reset/complete/"),
+    ("POST", "/api/users/{user}/request_email_verification/"),
+    ("POST", "/api/users/{user}/verify_email/"),
     ("POST", "/api/users/{user}/two_factor_validate/"),
     ("POST", "/api/users/{user}/two_factor_backup_codes/"),
     ("POST", "/api/users/{user}/two_factor_disable/"),
@@ -430,6 +433,113 @@ async fn every_endpoint() {
     }
 }
 
+/// The rights, the session and the password can change after a request was checked. So
+/// each change has to lock and check again. This holds the locks, takes the session or
+/// the rights away, and then lets the request go on. `no_endpoint_is_forgotten` makes
+/// sure that a new endpoint gets here as well.
+#[tokio::test]
+async fn every_change_checks_again() {
+    // These need no session, or start with one that is not complete.
+    let without = [
+        "/api/signup/",
+        "/api/login/",
+        "/api/login/token/",
+        "/api/logout/",
+        "/api/reset/",
+        "/api/reset/check/",
+        "/api/reset/complete/",
+    ];
+    let password = || json!({ "current_password": PASSWORD });
+    let token = || json!({ "token": "000000" });
+    let elsewhere = ELSEWHERE
+        .into_iter()
+        .filter(|(_, path)| !without.contains(path));
+    let elsewhere = elsewhere.map(|(method, path)| {
+        let good = match path {
+            "/api/signup/{token}/" => json!({}),
+            path if path.ends_with("verify_email/") => token(),
+            path if path.ends_with("two_factor_validate/") => token(),
+            _ => password(),
+        };
+        case(method, path, good, 200)
+    });
+    // With mail, so that no endpoint is refused for the lack of it.
+    let server = Server::new(true).await;
+    let mut wrong = Vec::new();
+    for case in cases().into_iter().chain(elsewhere) {
+        if case.method == "GET" {
+            continue;
+        }
+        let of_organization = !case.path.starts_with("/api/users/")
+            && !case.path.starts_with("/api/personal_api_keys/")
+            && !matches!(case.path, "/api/signup/{token}/" | "/api/organizations/");
+        for rights in [false, true] {
+            if rights && !of_organization {
+                continue;
+            }
+            let world = world(&server).await;
+            let organization: Uuid = world.ids[0].1.parse().unwrap();
+            let owner = &world.owner;
+            let mut path = world.fill(case.path);
+            let mut good = case.good.clone();
+            if case.path.ends_with("two_factor_validate/") {
+                let secret = server.second_factor(owner.id).await;
+                sqlx::query("UPDATE totp_devices SET confirmed_at = NULL WHERE user_id = $1")
+                    .bind(owner.id)
+                    .execute(&server.pool)
+                    .await
+                    .unwrap();
+                good["token"] = json!(crate::support::code(&secret, 0));
+            }
+            if case.path == "/api/signup/{token}/" {
+                let other = server.organization().await;
+                let host = server.member(other, 15).await;
+                let invites = format!("/api/organizations/{other}/invites/");
+                let invite = json!({ "target_email": owner.email });
+                server
+                    .post(&host.cookie, &invites, invite)
+                    .await
+                    .expect(201);
+                let mail = server.mail_to(&owner.email).await;
+                path = format!("/api/signup/{}/", crate::support::link_token(&mail.text));
+            }
+            let mut db = server.pool.begin().await.unwrap();
+            if rights {
+                sqlx::query("SELECT 1 FROM organizations WHERE id = $1 FOR NO KEY UPDATE")
+                    .bind(organization)
+                    .execute(&mut *db)
+                    .await
+                    .unwrap();
+                sqlx::query("DELETE FROM organization_members WHERE user_id = $1")
+                    .bind(owner.id)
+                    .execute(&mut *db)
+                    .await
+                    .unwrap();
+            } else {
+                for query in [
+                    "SELECT 1 FROM users WHERE id = $1 FOR UPDATE",
+                    "DELETE FROM sessions WHERE user_id = $1",
+                ] {
+                    let query = sqlx::query(query).bind(owner.id);
+                    query.execute(&mut *db).await.unwrap();
+                }
+            }
+            let request = server.call(&owner.cookie, case.method, &path, good);
+            let reply = server.while_locked(db, request).await;
+            let expected = if rights { 404 } else { 401 };
+            if reply.status != expected {
+                let lost = if rights { "rights" } else { "session" };
+                let (method, path, status) = (case.method, case.path, reply.status);
+                wrong.push(format!(
+                    "{method} {path} without {lost}: {status} {}",
+                    reply.body
+                ));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
 /// Endpoints of a level: a member gets 403 where an admin is needed, and an admin
 /// where an owner is.
 #[tokio::test]
@@ -489,9 +599,9 @@ async fn keys_at_every_endpoint() {
                 ("PATCH", "/api/users/{user}/")
                     | ("POST", "/api/organizations/")
                     | ("DELETE", "/api/organizations/{organization}/")
-                    // The case is an invite for an owner, with a link.
                     | ("POST", "/api/organizations/{organization}/invites/")
                     | ("PATCH", "/api/organizations/{organization}/members/{user}/")
+                    | ("PUT", "/api/projects/{project}/members/{user}/")
             );
         let needs_session =
             needs_session && !(case.method == "GET" && case.path.contains("project_secret"));

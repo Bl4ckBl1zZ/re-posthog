@@ -130,6 +130,17 @@ mod tests {
     }
 
     #[test]
+    fn a_code_is_accepted_one_step_early_or_late() {
+        let secret = b"12345678901234567890";
+        let now = 1_000_000 * STEP + 7;
+        for shift in -4..=4 {
+            let code = totp(secret, 1_000_000 + shift);
+            let expected = (-1..=1).contains(&shift).then_some(1_000_000 + shift);
+            assert_eq!(totp_step(secret, &code, now), expected, "{shift}");
+        }
+    }
+
+    #[test]
     fn keys_are_masked() {
         assert_eq!(mask("phx_123456789abcd"), "phx_...abcd");
         assert_eq!(mask("short"), "********");

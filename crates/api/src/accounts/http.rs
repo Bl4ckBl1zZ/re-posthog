@@ -9,6 +9,7 @@ use axum::extract::{
     ConnectInfo, FromRequest, FromRequestParts, Path, Query, Request, rejection::BytesRejection,
 };
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header, request::Parts};
+use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
@@ -38,15 +39,21 @@ impl<S: Sync> FromRequestParts<S> for Client {
 
     async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, ApiError> {
         let Service(accounts) = Service::from_request_parts(parts, state).await?;
-        let forwarded = forwarded_for(&parts.headers, accounts.trusted_proxies);
         let peer = parts.extensions.get::<ConnectInfo<SocketAddr>>();
-        let address = forwarded.or_else(|| peer.map(|peer| peer.0.ip()));
-        if address.is_none() {
-            tracing::warn!("the address of a client is not known; limits count for all together");
-        }
-        let address = address.unwrap_or(Ipv4Addr::UNSPECIFIED.into());
-        Ok(Self(address.to_canonical()))
+        let peer = peer.map(|peer| peer.0.ip());
+        Ok(Self(accounts.address_of(&parts.headers, peer)))
     }
+}
+
+tokio::task_local! {
+    static PEER: Option<IpAddr>;
+}
+
+/// Makes the address of the client known to `Authorizer`, which only gets headers.
+pub async fn remember_peer(request: Request, next: Next) -> Response {
+    let peer = request.extensions().get::<ConnectInfo<SocketAddr>>();
+    let peer = peer.map(|peer| peer.0.ip());
+    PEER.scope(peer, next.run(request)).await
 }
 
 /// Each trusted proxy adds one address at the end. What is in front of those
@@ -94,6 +101,22 @@ impl<T: DeserializeOwned, S: Send + Sync> FromRequest<S> for Body<T> {
                 None => invalid("parse_error", "The body is not valid JSON.".into(), None),
             }
         })
+    }
+}
+
+/// Like `Body`, but the request may have none.
+pub struct OptionalBody<T>(pub T);
+
+impl<T: DeserializeOwned + Default, S: Send + Sync> FromRequest<S> for OptionalBody<T> {
+    type Rejection = ApiError;
+
+    async fn from_request(request: Request, state: &S) -> Result<Self, ApiError> {
+        if axum::body::HttpBody::is_end_stream(request.body()) {
+            return Ok(Self(T::default()));
+        }
+        Body::from_request(request, state)
+            .await
+            .map(|Body(body)| Self(body))
     }
 }
 
@@ -212,6 +235,17 @@ pub fn bearer(headers: &HeaderMap) -> Option<&str> {
 }
 
 impl Accounts {
+    /// Without `peer` the one from `remember_peer` counts.
+    pub fn address_of(&self, headers: &HeaderMap, peer: Option<IpAddr>) -> IpAddr {
+        let known = || peer.or_else(|| PEER.try_with(|peer| *peer).ok().flatten());
+        let address = forwarded_for(headers, self.trusted_proxies).or_else(known);
+        if address.is_none() {
+            tracing::warn!("the address of a client is not known; limits count for all together");
+        }
+        let address = address.unwrap_or(Ipv4Addr::UNSPECIFIED.into());
+        address.to_canonical()
+    }
+
     fn is_https(&self) -> bool {
         self.site.starts_with("https://")
     }

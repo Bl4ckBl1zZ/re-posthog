@@ -13,7 +13,7 @@ use async_trait::async_trait;
 use axum::http::HeaderMap;
 use chrono::{DateTime, TimeDelta, Utc};
 use serde_json::Value;
-use sqlx::PgConnection;
+use sqlx::{PgConnection, PgExecutor};
 use uuid::Uuid;
 
 use super::crypto::{key_hash, mask, sha256};
@@ -49,6 +49,8 @@ pub fn has_scope(scopes: &[String], needed: Scope) -> bool {
 #[derive(Debug, Clone)]
 pub struct KeyLimits {
     pub id: String,
+    /// As it is stored.
+    pub secure_value: String,
     pub scopes: Vec<String>,
     pub teams: Option<Vec<i64>>,
     pub organizations: Option<Vec<Uuid>>,
@@ -76,6 +78,14 @@ impl Caller {
         match &self.credential {
             Credential::Key(key) => Some(key),
             Credential::Session(_) => None,
+        }
+    }
+
+    /// For what outlasts a key that was stolen and removed again.
+    pub fn needs_session(&self) -> Result<(), ApiError> {
+        match self.key() {
+            Some(_) => Err(ApiError::Forbidden),
+            None => Ok(()),
         }
     }
 
@@ -187,6 +197,9 @@ pub struct OrganizationAccess {
     pub caller: Caller,
     pub id: Uuid,
     pub level: Level,
+    /// What was asked for, to check it again.
+    pub scope: Scope,
+    pub min: Level,
 }
 
 /// Access to a project, or to one of its environments.
@@ -198,6 +211,10 @@ pub struct Reach {
     pub level: Level,
     pub organization_level: Level,
     teams: Vec<i64>,
+    /// What was asked for, to check it again.
+    pub which: Which,
+    pub scope: Scope,
+    pub min: Level,
 }
 
 impl Reach {
@@ -230,7 +247,7 @@ impl Reach {
 }
 
 /// Which projects to look at.
-#[derive(Default)]
+#[derive(Default, Clone, Copy)]
 pub struct Which {
     pub organization: Option<Uuid>,
     pub project: Option<i64>,
@@ -286,6 +303,7 @@ impl Accounts {
     /// Of the organisations of the caller, also those that `level_of` hides.
     pub async fn project_rows(
         &self,
+        db: impl PgExecutor<'_>,
         caller: &Caller,
         which: Which,
     ) -> Result<Vec<ProjectRow>, sqlx::Error> {
@@ -307,7 +325,7 @@ impl Accounts {
         .bind(which.organization)
         .bind(which.project)
         .bind(which.team)
-        .fetch_all(&self.pool)
+        .fetch_all(db)
         .await
     }
 
@@ -357,7 +375,12 @@ impl Accounts {
     }
 
     /// Keys from before 2024 have a slow hash. It is replaced at the first use.
-    async fn find_old_key(&self, key: &str, hash: &str) -> Result<Option<KeyRow>, ApiError> {
+    async fn find_old_key(
+        &self,
+        headers: &HeaderMap,
+        key: &str,
+        hash: &str,
+    ) -> Result<Option<KeyRow>, ApiError> {
         let body = key.strip_prefix("phx_").unwrap_or(key);
         let is_key = body.len() >= 32
             && key.len() <= 100
@@ -368,22 +391,27 @@ impl Accounts {
         if !is_key || self.unknown_keys.contains_key(hash) {
             return Ok(None);
         }
-        // Only if it can be one of them, or made-up keys would use up the slow checks.
-        let any: bool = sqlx::query_scalar(
-            "SELECT EXISTS (SELECT 1 FROM personal_api_keys
-                WHERE secure_value LIKE 'pbkdf2\\_sha256$%' AND mask_value IN ($1, ''))",
+        // Only the forms that exist, and only if the key can be one of them.
+        let forms: Vec<String> = sqlx::query_scalar(
+            "SELECT DISTINCT split_part(secure_value, '$', 2) FROM personal_api_keys
+             WHERE secure_value LIKE 'pbkdf2\\_sha256$%' AND mask_value IN ($1, '')
+                 AND (expires_at IS NULL OR expires_at > now())",
         )
         .bind(mask(key))
-        .fetch_one(&self.pool)
+        .fetch_all(&self.pool)
         .await?;
-        if !any {
+        let rounds = OLD_KEY_ROUNDS.into_iter();
+        let rounds: Vec<_> = rounds.filter(|n| forms.contains(&n.to_string())).collect();
+        if rounds.is_empty() {
             return Ok(None);
         }
-        self.limits.old_keys.check(())?;
-        for rounds in OLD_KEY_ROUNDS {
+        // For each address, so that made-up keys use up nobody else's checks.
+        let address = self.address_of(headers, None);
+        self.limits.old_keys.check(address)?;
+        for rounds in rounds {
             let secret = key.to_owned();
-            let old = self.hasher.run(move || legacy_key_hash(&secret, rounds));
-            let old = old.await?;
+            let old = move || legacy_key_hash(&secret, rounds);
+            let old = self.key_hasher.run(old).await?;
             if let Some(row) = self.find_key(&old).await? {
                 sqlx::query(
                     "UPDATE personal_api_keys SET secure_value = $1
@@ -394,6 +422,7 @@ impl Accounts {
                 .bind(old)
                 .execute(&self.pool)
                 .await?;
+                self.limits.old_keys.refund(address);
                 return Ok(Some(row));
             }
         }
@@ -405,11 +434,11 @@ impl Accounts {
         Ok(row)
     }
 
-    async fn personal_key(&self, key: &str) -> Result<Caller, ApiError> {
+    async fn personal_key(&self, headers: &HeaderMap, key: &str) -> Result<Caller, ApiError> {
         let hash = key_hash(key);
         let row = match self.find_key(&hash).await? {
             Some(row) => Some(row),
-            None => self.find_old_key(key, &hash).await?,
+            None => self.find_old_key(headers, key, &hash).await?,
         };
         let row = row.ok_or(ApiError::NotAuthenticated)?;
         if is_stale(row.last_used_at, TimeDelta::hours(1)) {
@@ -420,6 +449,7 @@ impl Accounts {
         }
         Ok(row.user.into_caller(Credential::Key(KeyLimits {
             id: row.key_id,
+            secure_value: hash,
             scopes: row.scopes,
             teams: row.scoped_teams,
             organizations: row.scoped_organizations,
@@ -451,7 +481,7 @@ impl Accounts {
     async fn principal(&self, headers: &HeaderMap, write: bool) -> Result<Principal, ApiError> {
         match bearer(headers) {
             Some(key) if key.starts_with(TEAM_KEY_PREFIX) => self.team_key(key).await,
-            Some(key) => self.personal_key(key).await.map(Principal::User),
+            Some(key) => self.personal_key(headers, key).await.map(Principal::User),
             None => self.session(headers, write).await.map(Principal::User),
         }
     }
@@ -498,7 +528,8 @@ impl Accounts {
             id => id.parse().ok(),
         };
         let id = id.ok_or(ApiError::NotFound)?;
-        self.organization_as(caller, id, scope, min).await
+        self.organization_as(&self.pool, caller, id, scope, min)
+            .await
     }
 
     /// The scope is checked after the object, because an object that the caller
@@ -514,8 +545,9 @@ impl Accounts {
         }
     }
 
-    async fn organization_as(
+    pub async fn organization_as(
         &self,
+        db: impl PgExecutor<'_>,
         caller: Caller,
         id: Uuid,
         scope: Scope,
@@ -528,7 +560,7 @@ impl Accounts {
         )
         .bind(id)
         .bind(caller.user_id)
-        .fetch_optional(&self.pool)
+        .fetch_optional(db)
         .await?;
         let (number, enforce_2fa) = row.ok_or(ApiError::NotFound)?;
         if !caller.sees_organization(id) {
@@ -539,7 +571,13 @@ impl Accounts {
         if (enforce_2fa && !caller.has_2fa) || level < min {
             return Err(ApiError::Forbidden);
         }
-        Ok(OrganizationAccess { caller, id, level })
+        Ok(OrganizationAccess {
+            caller,
+            id,
+            level,
+            scope,
+            min,
+        })
     }
 
     pub async fn current_organization(&self, caller: &Caller) -> Result<Option<Uuid>, ApiError> {
@@ -556,15 +594,16 @@ impl Accounts {
         Ok(id.await?)
     }
 
-    async fn reach(
+    pub async fn reach(
         &self,
+        db: impl PgExecutor<'_>,
         caller: Caller,
         which: Which,
         scope: Scope,
         min: Level,
     ) -> Result<Reach, ApiError> {
         let team = which.team;
-        let row = self.project_rows(&caller, which).await?.pop();
+        let row = self.project_rows(db, &caller, which).await?.pop();
         let row = row.ok_or(ApiError::NotFound)?;
         let level_here = row.level_of(&caller).ok_or(ApiError::NotFound)?;
         let reaches = match team {
@@ -592,6 +631,9 @@ impl Accounts {
             level: level_here,
             organization_level: level(row.member_level),
             teams: row.teams,
+            which,
+            scope,
+            min,
         })
     }
 
@@ -606,7 +648,7 @@ impl Accounts {
             project: Some(project),
             ..Which::default()
         };
-        self.reach(caller, which, scope, min).await
+        self.reach(&self.pool, caller, which, scope, min).await
     }
 
     async fn team_as(
@@ -620,7 +662,7 @@ impl Accounts {
             team: Some(team),
             ..Which::default()
         };
-        self.reach(caller, which, scope, min).await
+        self.reach(&self.pool, caller, which, scope, min).await
     }
 
     /// `id` is a number or `@current`.
