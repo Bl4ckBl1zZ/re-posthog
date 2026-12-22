@@ -1,0 +1,304 @@
+//! Parts that the handlers share: input, cookies, origin check, lists.
+
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
+
+use app_core::error::{ApiError, ErrorBody};
+use axum::Json;
+use axum::extract::{
+    ConnectInfo, FromRequest, FromRequestParts, Path, Query, Request, rejection::BytesRejection,
+};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header, request::Parts};
+use axum::response::{IntoResponse, Response};
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer, Serialize};
+use utoipa::{IntoParams, ToSchema};
+
+use super::{Accounts, limits};
+
+/// The accounts service, which `main` adds to the router as an extension.
+pub struct Service(pub Arc<Accounts>);
+
+impl<S: Sync> FromRequestParts<S> for Service {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, _: &S) -> Result<Self, ApiError> {
+        let accounts = parts.extensions.get::<Arc<Accounts>>().cloned();
+        let missing = || ApiError::Unavailable("Accounts are not set up on this server.".into());
+        accounts.map(Self).ok_or_else(missing)
+    }
+}
+
+/// Address of the client, if it is known.
+pub struct Client(pub Option<IpAddr>);
+
+impl<S: Sync> FromRequestParts<S> for Client {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, ApiError> {
+        let Service(accounts) = Service::from_request_parts(parts, state).await?;
+        let address = if accounts.trusted_proxies > 0 {
+            forwarded_for(&parts.headers, accounts.trusted_proxies)
+        } else {
+            let peer = parts.extensions.get::<ConnectInfo<SocketAddr>>();
+            peer.map(|peer| peer.0.ip())
+        };
+        Ok(Self(address.map(limits::network)))
+    }
+}
+
+/// Each trusted proxy adds one address at the end. What is in front of those
+/// comes from the client and can be made up.
+fn forwarded_for(headers: &HeaderMap, hops: usize) -> Option<IpAddr> {
+    let values = headers.get_all("x-forwarded-for").iter();
+    let text: Vec<_> = values.filter_map(|value| value.to_str().ok()).collect();
+    text.join(",")
+        .rsplit(',')
+        .nth(hops - 1)?
+        .trim()
+        .parse()
+        .ok()
+}
+
+/// A JSON body. Other content types are refused, since a page of another site
+/// can send those without asking.
+pub struct Body<T>(pub T);
+
+impl<T: DeserializeOwned, S: Send + Sync> FromRequest<S> for Body<T> {
+    type Rejection = ApiError;
+
+    async fn from_request(request: Request, state: &S) -> Result<Self, ApiError> {
+        let invalid = |code, detail: String, attr| ApiError::Invalid { code, detail, attr };
+        let kind = request.headers().get(header::CONTENT_TYPE);
+        let kind = kind.and_then(|kind| kind.to_str().ok()).unwrap_or_default();
+        let kind = kind.split(';').next().unwrap_or_default().trim();
+        if !kind.eq_ignore_ascii_case("application/json") {
+            let detail = "Send the body as application/json.";
+            return Err(invalid("unsupported_media_type", detail.into(), None));
+        }
+        let bytes = axum::body::Bytes::from_request(request, state).await;
+        let bytes = bytes
+            .map_err(|error: BytesRejection| invalid("parse_error", error.body_text(), None))?;
+        serde_json::from_slice(&bytes).map(Self).map_err(|error| {
+            let detail = error.to_string();
+            let missing = detail.strip_prefix("missing field `");
+            match missing.and_then(|rest| rest.split_once('`')) {
+                Some((field, _)) => invalid(
+                    "required",
+                    "This field is required.".into(),
+                    Some(field.to_owned()),
+                ),
+                None if error.is_data() => invalid("invalid_input", detail, None),
+                None => invalid("parse_error", "The body is not valid JSON.".into(), None),
+            }
+        })
+    }
+}
+
+/// Ids in the path. One that cannot exist is not found.
+pub struct Ids<T>(pub T);
+
+impl<T: DeserializeOwned + Send, S: Send + Sync> FromRequestParts<S> for Ids<T> {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, ApiError> {
+        // Postgres refuses NUL in text.
+        if parts.uri.path().contains("%00") {
+            return Err(ApiError::NotFound);
+        }
+        let ids = Path::<T>::from_request_parts(parts, state).await;
+        ids.map(|Path(ids)| Self(ids))
+            .map_err(|_| ApiError::NotFound)
+    }
+}
+
+pub struct Params<T>(pub T);
+
+impl<T: DeserializeOwned, S: Send + Sync> FromRequestParts<S> for Params<T> {
+    type Rejection = ApiError;
+
+    async fn from_request_parts(parts: &mut Parts, state: &S) -> Result<Self, ApiError> {
+        if parts.uri.query().is_some_and(|query| query.contains("%00")) {
+            let detail = "NUL is not allowed.".into();
+            return Err(ApiError::Invalid {
+                code: "invalid_input",
+                detail,
+                attr: None,
+            });
+        }
+        let query = Query::<T>::from_request_parts(parts, state).await;
+        query.map(|Query(query)| Self(query)).map_err(|error| {
+            let detail = error.body_text();
+            ApiError::Invalid {
+                code: "invalid_input",
+                detail,
+                attr: None,
+            }
+        })
+    }
+}
+
+/// For fields where `null` is a value: `None` if absent, `Some(None)` for null.
+pub fn nullable<'de, T: Deserialize<'de>, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<Option<Option<T>>, D::Error> {
+    Option::deserialize(deserializer).map(Some)
+}
+
+#[derive(Serialize, ToSchema)]
+pub struct Success {
+    pub success: bool,
+}
+
+pub const SUCCESS: Json<Success> = Json(Success { success: true });
+
+/// An error with a status and code that the shared type does not have.
+pub fn error(status: StatusCode, code: &str, detail: &str) -> Response {
+    let body = ErrorBody {
+        r#type: "authentication_error".into(),
+        code: code.into(),
+        detail: detail.into(),
+        attr: None,
+    };
+    (status, Json(body)).into_response()
+}
+
+#[derive(Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub struct Paging {
+    /// Default 100, at most 500.
+    limit: Option<usize>,
+    offset: Option<usize>,
+}
+
+/// A list in PostHog's format.
+#[derive(Serialize, ToSchema)]
+pub struct Page<T> {
+    /// In the whole list.
+    pub count: usize,
+    pub next: Option<String>,
+    pub previous: Option<String>,
+    pub results: Vec<T>,
+}
+
+impl<T> Page<T> {
+    /// `url` is the address of the list without a query.
+    pub fn new(all: Vec<T>, paging: &Paging, url: &str) -> Json<Self> {
+        let count = all.len();
+        let limit = paging.limit.unwrap_or(100).clamp(1, 500);
+        let offset = paging.offset.unwrap_or(0).min(count);
+        let link = |offset: usize| format!("{url}?limit={limit}&offset={offset}");
+        Json(Self {
+            count,
+            next: (offset + limit < count).then(|| link(offset + limit)),
+            previous: (offset > 0).then(|| link(offset.saturating_sub(limit))),
+            results: all.into_iter().skip(offset).take(limit).collect(),
+        })
+    }
+}
+
+fn text<'a>(headers: &'a HeaderMap, name: &str) -> Option<&'a str> {
+    headers.get(name)?.to_str().ok()
+}
+
+/// The key of `Authorization: Bearer`. Other schemes are not ours: a proxy in
+/// front may use Basic for itself.
+pub fn bearer(headers: &HeaderMap) -> Option<&str> {
+    let (scheme, key) = text(headers, "authorization")?.trim().split_once(' ')?;
+    let key = key.trim();
+    (scheme.eq_ignore_ascii_case("bearer") && !key.is_empty()).then_some(key)
+}
+
+impl Accounts {
+    fn is_https(&self) -> bool {
+        self.site.starts_with("https://")
+    }
+
+    /// Browsers send `Origin` with every request that changes something, and a
+    /// page cannot forge it.
+    pub fn check_origin(&self, headers: &HeaderMap) -> Result<(), ApiError> {
+        match text(headers, "origin") {
+            Some(origin) if origin.eq_ignore_ascii_case(&self.site) => Ok(()),
+            _ => Err(ApiError::Forbidden),
+        }
+    }
+
+    /// For requests without a session: tools send no `Origin`, but the page of
+    /// another site must not sign its visitors in here.
+    pub fn check_foreign_origin(&self, headers: &HeaderMap) -> Result<(), ApiError> {
+        if headers.contains_key(header::ORIGIN) {
+            self.check_origin(headers)?;
+        }
+        Ok(())
+    }
+
+    /// `__Host-` makes browsers refuse a cookie set by another subdomain.
+    fn cookie_name(&self) -> &'static str {
+        if self.is_https() {
+            "__Host-session"
+        } else {
+            "session"
+        }
+    }
+
+    pub fn session_token<'a>(&self, headers: &'a HeaderMap) -> Option<&'a str> {
+        let name = self.cookie_name();
+        let cookies = headers.get_all(header::COOKIE).iter();
+        cookies
+            .filter_map(|value| value.to_str().ok())
+            .flat_map(|value| value.split(';'))
+            .filter_map(|cookie| cookie.trim().split_once('='))
+            .find_map(|(key, value)| (key == name && !value.is_empty()).then_some(value))
+    }
+
+    /// Without a token the browser deletes the cookie.
+    pub fn session_cookie(&self, token: Option<&str>) -> HeaderValue {
+        let name = self.cookie_name();
+        let secure = if self.is_https() { "; Secure" } else { "" };
+        let age = token.map_or(0, |_| super::login::SESSION_DAYS * 86_400);
+        let token = token.unwrap_or_default();
+        let cookie =
+            format!("{name}={token}; Path=/; HttpOnly; SameSite=Lax; Max-Age={age}{secure}");
+        cookie.parse().expect("tokens are letters and digits")
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_addresses_from_trusted_proxies_count() {
+        let mut headers = HeaderMap::new();
+        headers.append("x-forwarded-for", "1.1.1.1, 2.2.2.2".parse().unwrap());
+        headers.append("x-forwarded-for", "3.3.3.3".parse().unwrap());
+        let address = |hops| forwarded_for(&headers, hops).map(|a| a.to_string());
+        assert_eq!(address(1).unwrap(), "3.3.3.3");
+        assert_eq!(address(2).unwrap(), "2.2.2.2");
+        assert_eq!(address(4), None);
+    }
+
+    #[test]
+    fn only_bearer_keys_are_read() {
+        let key = |value: &str| {
+            let headers = HeaderMap::from_iter([(header::AUTHORIZATION, value.parse().unwrap())]);
+            bearer(&headers).map(str::to_owned)
+        };
+        assert_eq!(key("Bearer phx_a").unwrap(), "phx_a");
+        assert_eq!(key("bearer  phx_a ").unwrap(), "phx_a");
+        for other in ["Basic abc", "Bearer", "Bearer ", "phx_a"] {
+            assert_eq!(key(other), None);
+        }
+    }
+
+    #[test]
+    fn pages_link_to_their_neighbours() {
+        let paging = |limit, offset| Paging { limit, offset };
+        let Json(page) = Page::new(vec![1, 2, 3, 4, 5], &paging(Some(2), Some(2)), "/x/");
+        assert_eq!((page.count, page.results), (5, vec![3, 4]));
+        assert_eq!(page.next.unwrap(), "/x/?limit=2&offset=4");
+        assert_eq!(page.previous.unwrap(), "/x/?limit=2&offset=0");
+        let Json(page) = Page::new(vec![1], &paging(Some(usize::MAX), Some(usize::MAX)), "/x/");
+        assert!(page.results.is_empty() && page.next.is_none());
+    }
+}

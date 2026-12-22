@@ -6,7 +6,7 @@ use serde::Serialize;
 use utoipa::{OpenApi, ToSchema};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
-mod accounts;
+pub mod accounts;
 mod web;
 
 #[derive(OpenApi)]

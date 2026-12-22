@@ -1,26 +1,289 @@
-//! Accounts, organisations, projects and access.
+//! Accounts and access: users, sessions, organisations, projects, environments
+//! and API keys. Implements `Authorizer` and `TeamDirectory`.
+//!
+//! The server builds one [`Accounts`], puts it in the context as `auth` and
+//! `teams`, and adds it to the router as an `Extension(Arc<Accounts>)`, where the
+//! handlers find it.
 
 use std::sync::Arc;
+use std::time::Duration;
 
+use app_core::config::Config;
 use app_core::context::Context;
-use app_core::jobs::JobHandler;
+use app_core::error::ApiError;
+use app_core::ids::TeamId;
+use app_core::jobs::{JobError, JobHandler};
+use app_core::secrets::Secrets;
+use app_core::teams::{Team, TeamDirectory};
+use async_trait::async_trait;
+use axum::http::{HeaderValue, header};
+use axum::middleware::map_response;
+use axum::response::Response;
+use moka::future::Cache;
+use sqlx::PgPool;
 use tokio_util::sync::CancellationToken;
-use utoipa_axum::router::OpenApiRouter;
+use utoipa_axum::router::{OpenApiRouter, UtoipaMethodRouter};
+use utoipa_axum::routes;
 
-/// All HTTP endpoints of this module.
-pub fn routes() -> OpenApiRouter<Context> {
-    OpenApiRouter::new()
+mod access;
+mod activity;
+mod crypto;
+mod http;
+mod keys;
+mod limits;
+mod login;
+pub mod mail;
+mod me;
+mod organizations;
+mod password;
+mod projects;
+mod teams;
+
+use limits::Limits;
+use mail::{Mailer, SmtpMailer};
+use password::Hasher;
+
+#[derive(Debug, thiserror::Error)]
+pub enum SetupError {
+    #[error("PUBLIC_URL must look like https://analytics.example.com, without a path")]
+    PublicUrl,
+    #[error("SMTP_URL or EMAIL_FROM: {0}")]
+    Mail(#[from] mail::MailError),
 }
 
-/// Handlers for the background jobs of this module.
-#[expect(dead_code, reason = "called once the server starts the modules")]
+pub struct Accounts {
+    pool: PgPool,
+    /// Address in the browser, as it stands in `Origin`.
+    site: String,
+    trusted_proxies: usize,
+    signup_enabled: bool,
+    failed_login_time: Duration,
+    /// Without one, links are shown to an admin.
+    mailer: Option<Arc<dyn Mailer>>,
+    secrets: Secrets,
+    hasher: Hasher,
+    limits: Limits,
+    directory: teams::Directory,
+    /// Hashes of keys that were looked for in every old format.
+    unknown_keys: Cache<String, ()>,
+}
+
+impl Accounts {
+    pub fn new(pool: PgPool, config: &Config, secrets: Secrets) -> Result<Self, SetupError> {
+        let mailer = match &config.email {
+            Some(email) => {
+                let mailer = SmtpMailer::new(&email.smtp_url.0, &email.from)?;
+                Some(Arc::new(mailer) as Arc<dyn Mailer>)
+            }
+            None => None,
+        };
+        let cpus = std::thread::available_parallelism().map_or(1, usize::from);
+        Ok(Self {
+            directory: teams::Directory::new(pool.clone(), config.cache_bytes / 8),
+            site: origin(&config.public_url).ok_or(SetupError::PublicUrl)?,
+            trusted_proxies: config.trusted_proxies,
+            signup_enabled: config.signup_enabled,
+            failed_login_time: Duration::from_secs(1),
+            hasher: Hasher::new(cpus.div_ceil(2).min(4)),
+            limits: Limits::new(),
+            unknown_keys: Cache::builder()
+                .max_capacity(5_000)
+                .time_to_live(access::UNKNOWN_KEY)
+                .build(),
+            pool,
+            secrets,
+            mailer,
+        })
+    }
+
+    /// Instead of the mail server from the configuration.
+    #[must_use]
+    pub fn with_mailer(mut self, mailer: Arc<dyn Mailer>) -> Self {
+        self.mailer = Some(mailer);
+        self
+    }
+
+    /// A failed login takes at least this long, so that the kind of stored hash,
+    /// or that there is none, cannot be measured. Default: 1 second.
+    #[must_use]
+    pub fn with_failed_login_time(mut self, time: Duration) -> Self {
+        self.failed_login_time = time;
+        self
+    }
+}
+
+/// Deletes sessions, links and invites that have ended. They do not work any more
+/// in any case.
+struct DeleteExpired;
+
+#[async_trait]
+impl JobHandler for DeleteExpired {
+    fn kind(&self) -> &'static str {
+        "accounts.delete_expired"
+    }
+
+    fn every(&self) -> Option<Duration> {
+        Some(Duration::from_secs(24 * 60 * 60))
+    }
+
+    async fn run(
+        &self,
+        context: &Context,
+        _payload: serde_json::Value,
+        _stop: CancellationToken,
+    ) -> Result<(), JobError> {
+        for query in [
+            "DELETE FROM sessions WHERE expires_at < now()",
+            "DELETE FROM one_time_tokens WHERE expires_at < now()",
+            "DELETE FROM organization_invites WHERE expires_at < now() - interval '30 days'",
+        ] {
+            let done = sqlx::query(query).execute(&context.postgres).await;
+            done.map_err(|error| JobError::Retry(error.to_string()))?;
+        }
+        Ok(())
+    }
+}
+
 pub fn jobs() -> Vec<Arc<dyn JobHandler>> {
-    vec![]
+    vec![Arc::new(DeleteExpired)]
 }
 
-/// Background work, until `stop`.
-#[expect(dead_code, reason = "called once the server starts the modules")]
+#[async_trait]
+impl TeamDirectory for Accounts {
+    async fn by_token(&self, token: &str) -> Result<Option<Arc<Team>>, ApiError> {
+        self.directory.by_token(token).await
+    }
+
+    async fn by_id(&self, id: TeamId) -> Result<Option<Arc<Team>>, ApiError> {
+        self.directory.by_id(id).await
+    }
+}
+
+/// The address as browsers send it in `Origin`, or `None` if it has a path.
+fn origin(site: &str) -> Option<String> {
+    let site = site.trim_end_matches('/').to_ascii_lowercase();
+    let uri: axum::http::Uri = site.parse().ok()?;
+    let scheme = uri.scheme_str()?;
+    let host = uri.host()?;
+    if !matches!(scheme, "http" | "https") || uri.path() != "/" || uri.query().is_some() {
+        return None;
+    }
+    if uri.authority()?.as_str().contains('@') {
+        return None;
+    }
+    match uri.port_u16() {
+        Some(port) if (scheme, port) != ("https", 443) && (scheme, port) != ("http", 80) => {
+            Some(format!("{scheme}://{host}:{port}"))
+        }
+        _ => Some(format!("{scheme}://{host}")),
+    }
+}
+
+/// Adds the path without its last slash as well, for tools that leave it out.
+/// The description only has the form with the slash.
+fn add(
+    router: OpenApiRouter<Context>,
+    route: UtoipaMethodRouter<Context>,
+) -> OpenApiRouter<Context> {
+    let path = route.1.paths.keys().next().cloned().unwrap_or_default();
+    let router = match path.strip_suffix('/') {
+        Some(short) => router.route(short, route.2.clone()),
+        None => router,
+    };
+    router.routes(route)
+}
+
+/// Background work, until `stop`. All of it is in `jobs`.
 pub async fn run(_context: Context, stop: CancellationToken) -> anyhow::Result<()> {
     stop.cancelled().await;
     Ok(())
+}
+
+/// All HTTP endpoints of this module.
+pub fn routes() -> OpenApiRouter<Context> {
+    let routes: Vec<UtoipaMethodRouter<Context>> = vec![
+        routes!(login::preflight),
+        routes!(login::sign_up),
+        routes!(login::show_invite, login::accept_invite),
+        routes!(login::login),
+        routes!(login::second_factor),
+        routes!(login::logout),
+        routes!(login::request_reset),
+        routes!(login::complete_reset),
+        routes!(me::get_me, me::update_me),
+        routes!(me::two_factor_status),
+        routes!(me::two_factor_start),
+        routes!(me::two_factor_validate),
+        routes!(me::two_factor_backup_codes),
+        routes!(me::two_factor_disable),
+        routes!(me::list_sessions),
+        routes!(me::end_session),
+        routes!(me::end_other_sessions),
+        routes!(organizations::list, organizations::create),
+        routes!(
+            organizations::retrieve,
+            organizations::update,
+            organizations::delete
+        ),
+        routes!(organizations::list_members),
+        routes!(organizations::update_member, organizations::remove_member),
+        routes!(organizations::reset_member_password),
+        routes!(organizations::list_invites, organizations::create_invite),
+        routes!(organizations::delete_invite),
+        routes!(
+            projects::list_in_organization,
+            projects::create_in_organization
+        ),
+        routes!(activity::organization_activity),
+        routes!(projects::list, projects::create),
+        routes!(projects::retrieve, projects::update, projects::delete),
+        routes!(projects::list_members),
+        routes!(projects::put_member, projects::remove_member),
+        routes!(projects::list_environments, projects::create_environment),
+        routes!(activity::project_activity),
+        routes!(
+            projects::get_environment,
+            projects::update_environment,
+            projects::delete_environment
+        ),
+        routes!(projects::reset_token),
+        routes!(keys::list_secret, keys::create_secret),
+        routes!(keys::revoke_secret),
+        routes!(keys::list_personal, keys::create_personal),
+        routes!(
+            keys::get_personal,
+            keys::update_personal,
+            keys::delete_personal
+        ),
+        routes!(keys::roll_personal),
+    ];
+    let router = routes.into_iter().fold(OpenApiRouter::new(), add);
+    router.layer(map_response(no_store))
+}
+
+/// Answers hold tokens and addresses.
+async fn no_store(mut response: Response) -> Response {
+    let headers = response.headers_mut();
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn site_addresses_become_origins() {
+        for (site, expected) in [
+            ("https://A.example.com/", Some("https://a.example.com")),
+            ("https://a.example.com:443", Some("https://a.example.com")),
+            ("http://localhost:8000", Some("http://localhost:8000")),
+            ("https://a.example.com/path", None),
+            ("https://user@a.example.com", None),
+            ("a.example.com", None),
+            ("ftp://a.example.com", None),
+        ] {
+            assert_eq!(origin(site).as_deref(), expected, "{site}");
+        }
+    }
 }
