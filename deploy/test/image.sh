@@ -9,7 +9,8 @@ trap 'rm -rf "$work"' EXIT
 fail() { echo "image: $1" >&2; exit 1; }
 
 id=$(docker create "$image")
-docker export "$id" | tar -tf - | grep -v '/$' | sort > "$work/files"
+docker export "$id" > "$work/tar"
+tar -tf "$work/tar" | grep -v '/$' | sort > "$work/files"
 docker rm "$id" > /dev/null
 # Docker itself adds the empty files in /dev and /etc.
 others=$(grep -vxE '\.dockerenv|dev/console|etc/(hostname|hosts|mtab|resolv.conf)' "$work/files" | tr '\n' ' ')
@@ -35,4 +36,5 @@ grep -qP '^CapEff:\t0+$' <<< "$status" || fail 'the process has capabilities'
 grep -qP '^NoNewPrivs:\t1$' <<< "$status" || fail 'the process can gain privileges'
 awk '$2 == "/" { print $4 }' "/proc/$pid/mounts" | grep -q '^ro,' || fail 'the root is writable'
 wait "$smoke"
-echo "image: ok, $(docker image inspect -f '{{.Architecture}}' "$image"), binary $(docker run --rm --entrypoint /analytics "$image" openapi | wc -c) bytes of OpenAPI"
+# The same commit gives the same binary.
+echo "image: ok, $(docker image inspect -f '{{.Architecture}}, {{.Size}} bytes' "$image"), binary $(tar -xOf "$work/tar" analytics | sha256sum | cut -c 1-64)"
