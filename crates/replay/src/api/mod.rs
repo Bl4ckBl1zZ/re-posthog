@@ -2,11 +2,14 @@ mod data;
 mod playlists;
 mod recordings;
 
-use app_core::auth::Scope;
+use app_core::activity::{self, Entry};
+use app_core::auth::{Scope, TeamAccess};
 use app_core::clickhouse;
 use app_core::context::Context;
 use app_core::error::ApiError;
 use app_core::ids::TeamId;
+use serde_json::Value;
+use sqlx::PgConnection;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
@@ -65,4 +68,24 @@ async fn check_not_deleted(
     } else {
         Err(ApiError::NotFound)
     }
+}
+
+/// Adds to the activity log. `detail` has ids and names of fields, never values.
+async fn record(
+    transaction: &mut PgConnection,
+    access: &TeamAccess,
+    (scope, item): (&str, &str),
+    action: &str,
+    detail: Value,
+) -> sqlx::Result<()> {
+    let entry = Entry {
+        organization: access.team.organization_id,
+        team: Some(access.team.id),
+        user: access.user_id,
+        scope,
+        item,
+        action,
+        detail,
+    };
+    activity::record(transaction, entry).await
 }

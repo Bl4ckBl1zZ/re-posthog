@@ -10,8 +10,9 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use uuid::Uuid;
 
-/// Unfinished files. `~` cannot be in a key, so it never meets one.
-const UNFINISHED: &str = "~unfinished";
+/// Start of the names of unfinished files, which are directly in the root. Backups
+/// leave them out by this name.
+const UNFINISHED: &str = ".tmp-";
 const UNFINISHED_AGE: Duration = Duration::from_secs(24 * 3600);
 
 /// One file per key below a directory. A key cannot be the parent of another one.
@@ -23,11 +24,13 @@ pub struct DiskBlobs {
 impl DiskBlobs {
     pub fn open(root: impl Into<PathBuf>) -> io::Result<Self> {
         let root = root.into();
-        let unfinished = root.join(UNFINISHED);
-        fs::create_dir_all(&unfinished)?;
+        fs::create_dir_all(&root)?;
         // What a crash left. Another process may be writing newer ones.
-        for entry in fs::read_dir(&unfinished)? {
+        for entry in fs::read_dir(&root)? {
             let entry = entry?;
+            if !entry.file_name().to_string_lossy().starts_with(UNFINISHED) {
+                continue;
+            }
             let modified = entry.metadata()?.modified()?;
             let age = SystemTime::now().duration_since(modified);
             if age.is_ok_and(|age| age > UNFINISHED_AGE) {
@@ -57,12 +60,19 @@ impl DiskBlobs {
     }
 }
 
+fn check_key(key: &str) -> Result<(), BlobError> {
+    if key.starts_with(UNFINISHED) {
+        return Err(BlobError::InvalidKey);
+    }
+    validate_key(key)
+}
+
 fn sync_directory(path: &Path) -> io::Result<()> {
     File::open(path)?.sync_all()
 }
 
 fn put(root: &Path, key: &str, data: &[u8]) -> io::Result<()> {
-    let unfinished = root.join(UNFINISHED).join(Uuid::new_v4().to_string());
+    let unfinished = root.join(format!("{UNFINISHED}{}", Uuid::new_v4()));
     let target = root.join(key);
     let write = || {
         let mut file = File::create_new(&unfinished)?;
@@ -131,7 +141,7 @@ impl Listing<'_> {
                 continue;
             };
             let mut key = format!("{path}{name}");
-            if validate_key(&key).is_err() {
+            if check_key(&key).is_err() {
                 continue;
             }
             let is_directory = entry.file_type()?.is_dir();
@@ -168,17 +178,17 @@ impl Listing<'_> {
 #[async_trait]
 impl BlobStore for DiskBlobs {
     async fn put(&self, key: &str, data: Bytes) -> Result<(), BlobError> {
-        validate_key(key)?;
+        check_key(key)?;
         self.run(key, move |root, key| put(root, key, &data)).await
     }
 
     async fn get(&self, key: &str, range: Range<u64>) -> Result<Bytes, BlobError> {
-        validate_key(key)?;
+        check_key(key)?;
         self.run(key, move |root, key| get(root, key, &range)).await
     }
 
     async fn delete(&self, key: &str) -> Result<(), BlobError> {
-        validate_key(key)?;
+        check_key(key)?;
         self.run(key, delete).await
     }
 
@@ -223,8 +233,7 @@ mod tests {
         blobs.put("a", Bytes::from("x")).await.unwrap();
         // `a` is a file, so it cannot be a directory.
         assert!(blobs.put("a/b", Bytes::from("y")).await.is_err());
-        let unfinished = fs::read_dir(directory.path().join(UNFINISHED)).unwrap();
-        assert_eq!(unfinished.count(), 0);
+        assert_eq!(fs::read_dir(directory.path()).unwrap().count(), 1);
         assert_eq!(blobs.list("", "", 10).await.unwrap(), ["a"]);
         blobs.delete("a/b").await.unwrap();
     }
@@ -233,7 +242,7 @@ mod tests {
     async fn only_old_unfinished_files_are_removed() {
         let directory = tempfile::tempdir().unwrap();
         DiskBlobs::open(directory.path()).unwrap();
-        let path = |name| directory.path().join(UNFINISHED).join(name);
+        let path = |name| directory.path().join(format!("{UNFINISHED}{name}"));
         for name in ["old", "new"] {
             fs::write(path(name), "half").unwrap();
         }
@@ -243,5 +252,7 @@ mod tests {
         let blobs = DiskBlobs::open(directory.path()).unwrap();
         assert!(!path("old").exists() && path("new").exists());
         assert!(blobs.list("", "", 10).await.unwrap().is_empty());
+        let put = blobs.put(".tmp-new", Bytes::new()).await;
+        assert!(matches!(put, Err(BlobError::InvalidKey)));
     }
 }

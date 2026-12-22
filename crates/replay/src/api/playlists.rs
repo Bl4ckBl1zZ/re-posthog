@@ -9,14 +9,16 @@ use axum::extract::{Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
 use super::recordings::{Recording, check_exists, recordings_by_id};
-use super::{READ, READ_PLAYLIST, WRITE_PLAYLIST};
-use crate::jobs::lock_expiry;
+use super::{READ, READ_PLAYLIST, WRITE_PLAYLIST, record};
+use crate::jobs::hold_expiry;
 
+/// Of entries in the activity log.
+const SCOPE: &str = "SessionRecordingPlaylist";
 const MAX_ITEMS: i64 = 1000;
 const MAX_NAME: usize = 400;
 
@@ -145,6 +147,7 @@ pub async fn create(
     input.check()?;
     let short_id = Uuid::new_v4().simple().to_string()[..12].to_owned();
     let filters = input.filters().unwrap_or_else(|| Map::new().into());
+    let mut transaction = context.postgres.begin().await?;
     sqlx::query(
         "INSERT INTO recording_playlists (team_id, short_id, name, description, filters, created_by) \
          VALUES ($1, $2, $3, $4, $5, $6)",
@@ -155,8 +158,11 @@ pub async fn create(
     .bind(input.description.unwrap_or_default())
     .bind(filters)
     .bind(access.user_id)
-    .execute(&context.postgres)
+    .execute(&mut *transaction)
     .await?;
+    let item = (SCOPE, short_id.as_str());
+    record(&mut transaction, &access, item, "created", json!({})).await?;
+    transaction.commit().await?;
     let playlist = find(&context, access.team.id, &short_id).await?;
     Ok((StatusCode::CREATED, Json(playlist)))
 }
@@ -195,15 +201,19 @@ pub async fn update(
     headers: HeaderMap,
     body: Result<Json<PlaylistInput>, JsonRejection>,
 ) -> Result<Json<Playlist>, ApiError> {
-    let team = context
-        .auth
-        .team(&headers, team, WRITE_PLAYLIST)
-        .await?
-        .team
-        .id;
+    let access = context.auth.team(&headers, team, WRITE_PLAYLIST).await?;
+    let team = access.team.id;
     let Json(input) = read_body(body)?;
     input.check()?;
-    sqlx::query(
+    let fields = [
+        ("name", input.name.is_some()),
+        ("description", input.description.is_some()),
+        ("filters", input.filters.is_some()),
+    ];
+    let fields = fields.iter().filter(|(_, given)| *given);
+    let fields: Vec<_> = fields.map(|(name, _)| *name).collect();
+    let mut transaction = context.postgres.begin().await?;
+    let updated = sqlx::query(
         "UPDATE recording_playlists SET name = coalesce($3, name), \
          description = coalesce($4, description), filters = coalesce($5, filters) \
          WHERE team_id = $1 AND short_id = $2 AND deleted_at IS NULL",
@@ -213,8 +223,21 @@ pub async fn update(
     .bind(&input.name)
     .bind(&input.description)
     .bind(input.filters())
-    .execute(&context.postgres)
+    .execute(&mut *transaction)
     .await?;
+    if updated.rows_affected() == 0 {
+        return Err(ApiError::NotFound);
+    }
+    let item = (SCOPE, short_id.as_str());
+    record(
+        &mut transaction,
+        &access,
+        item,
+        "updated",
+        json!({"fields": fields}),
+    )
+    .await?;
+    transaction.commit().await?;
     Ok(Json(find(&context, team, &short_id).await?))
 }
 
@@ -229,12 +252,9 @@ pub async fn delete(
     Path((team, short_id)): Path<(TeamId, String)>,
     headers: HeaderMap,
 ) -> Result<StatusCode, ApiError> {
-    let team = context
-        .auth
-        .team(&headers, team, WRITE_PLAYLIST)
-        .await?
-        .team
-        .id;
+    let access = context.auth.team(&headers, team, WRITE_PLAYLIST).await?;
+    let team = access.team.id;
+    let mut transaction = context.postgres.begin().await?;
     let deleted = sqlx::query(
         "UPDATE recording_playlists SET deleted_at = now() \
          WHERE team_id = $1 AND short_id = $2 AND deleted_at IS NULL",
@@ -242,13 +262,15 @@ pub async fn delete(
     let deleted = deleted
         .bind(team)
         .bind(&short_id)
-        .execute(&context.postgres)
+        .execute(&mut *transaction)
         .await?;
     if deleted.rows_affected() == 0 {
-        Err(ApiError::NotFound)
-    } else {
-        Ok(StatusCode::NO_CONTENT)
+        return Err(ApiError::NotFound);
     }
+    let item = (SCOPE, short_id.as_str());
+    record(&mut transaction, &access, item, "deleted", json!({})).await?;
+    transaction.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// The recordings in a playlist.
@@ -291,14 +313,10 @@ pub async fn add(
     Path((team, short_id, session_id)): Path<(TeamId, String, String)>,
     headers: HeaderMap,
 ) -> Result<StatusCode, ApiError> {
-    let team = context
-        .auth
-        .team(&headers, team, WRITE_PLAYLIST)
-        .await?
-        .team
-        .id;
+    let access = context.auth.team(&headers, team, WRITE_PLAYLIST).await?;
+    let team = access.team.id;
     let mut transaction = context.postgres.begin().await?;
-    lock_expiry(&mut transaction, true).await?;
+    hold_expiry(&mut transaction, team).await?;
     // Locked, so that two requests cannot both take the last place.
     let playlist: i64 = sqlx::query_scalar(
         "SELECT id FROM recording_playlists \
@@ -321,7 +339,7 @@ pub async fn add(
         let detail = format!("A playlist holds at most {MAX_ITEMS} recordings.");
         return Err(ApiError::Conflict(detail));
     }
-    sqlx::query(
+    let added = sqlx::query(
         "INSERT INTO recording_playlist_items (playlist_id, session_id) VALUES ($1, $2) \
          ON CONFLICT DO NOTHING",
     )
@@ -329,6 +347,11 @@ pub async fn add(
     .bind(&session_id)
     .execute(&mut *transaction)
     .await?;
+    if added.rows_affected() > 0 {
+        let item = (SCOPE, short_id.as_str());
+        let detail = json!({"added": session_id});
+        record(&mut transaction, &access, item, "updated", detail).await?;
+    }
     transaction.commit().await?;
     Ok(StatusCode::NO_CONTENT)
 }
@@ -345,22 +368,28 @@ pub async fn remove(
     Path((team, short_id, session_id)): Path<(TeamId, String, String)>,
     headers: HeaderMap,
 ) -> Result<StatusCode, ApiError> {
-    let team = context
-        .auth
-        .team(&headers, team, WRITE_PLAYLIST)
-        .await?
-        .team
-        .id;
+    let access = context.auth.team(&headers, team, WRITE_PLAYLIST).await?;
+    let team = access.team.id;
+    let mut transaction = context.postgres.begin().await?;
     let removed = sqlx::query(
         "DELETE FROM recording_playlist_items item USING recording_playlists playlist \
          WHERE playlist.id = item.playlist_id AND playlist.team_id = $1 \
          AND playlist.short_id = $2 AND playlist.deleted_at IS NULL AND item.session_id = $3",
     );
     let removed = removed.bind(team).bind(&short_id).bind(&session_id);
-    let removed = removed.execute(&context.postgres).await?;
+    let removed = removed.execute(&mut *transaction).await?;
     if removed.rows_affected() == 0 {
-        Err(ApiError::NotFound)
-    } else {
-        Ok(StatusCode::NO_CONTENT)
+        return Err(ApiError::NotFound);
     }
+    let item = (SCOPE, short_id.as_str());
+    record(
+        &mut transaction,
+        &access,
+        item,
+        "updated",
+        json!({"removed": session_id}),
+    )
+    .await?;
+    transaction.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
 }

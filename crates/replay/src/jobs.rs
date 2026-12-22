@@ -2,6 +2,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::time::Duration;
 
 use app_core::context::Context;
+use app_core::error::ApiError;
 use app_core::ids::TeamId;
 use app_core::jobs::{JobError, JobHandler, NewJob};
 use async_trait::async_trait;
@@ -26,16 +27,33 @@ fn go_on(stop: &CancellationToken) -> Result<(), JobError> {
     Ok(())
 }
 
-/// Held while recordings expire, and shared while one is added to a playlist, so that
-/// nobody keeps a recording that is being removed. Until the transaction ends.
-pub async fn lock_expiry(transaction: &mut PgConnection, shared: bool) -> sqlx::Result<()> {
-    let sql = if shared {
-        "SELECT pg_advisory_xact_lock_shared(hashtextextended('replay expiry', 0))"
-    } else {
-        "SELECT pg_advisory_xact_lock(hashtextextended('replay expiry', 0))"
-    };
-    sqlx::query(sql).execute(transaction).await?;
+const EXPIRY_LOCK: &str = "replay expiry";
+
+/// Held while recordings of a team expire. Lasts until the transaction ends.
+async fn lock_expiry(transaction: &mut PgConnection, team: TeamId) -> sqlx::Result<()> {
+    let lock = sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended($1, $2))");
+    lock.bind(EXPIRY_LOCK)
+        .bind(team)
+        .execute(transaction)
+        .await?;
     Ok(())
+}
+
+/// Keeps recordings of the team from expiring until the transaction ends, so that
+/// nobody puts one in a playlist that is being removed. An error after 10 seconds.
+pub async fn hold_expiry(transaction: &mut PgConnection, team: TeamId) -> Result<(), ApiError> {
+    sqlx::query("SET LOCAL lock_timeout = '10s'")
+        .execute(&mut *transaction)
+        .await?;
+    let lock = sqlx::query("SELECT pg_advisory_xact_lock_shared(hashtextextended($1, $2))");
+    let locked = lock.bind(EXPIRY_LOCK).bind(team).execute(transaction).await;
+    locked.map(|_| ()).map_err(|error| {
+        let code = error.as_database_error().and_then(|error| error.code());
+        if code.as_deref() == Some("55P03") {
+            return ApiError::Unavailable("Old recordings are being deleted. Try again.".into());
+        }
+        error.into()
+    })
 }
 
 /// Removes the rows of deleted recordings.
@@ -61,6 +79,10 @@ impl Delete {
 impl JobHandler for Delete {
     fn kind(&self) -> &'static str {
         "replay.delete"
+    }
+
+    fn max_parallel(&self) -> usize {
+        1
     }
 
     async fn run(
@@ -92,6 +114,10 @@ struct SessionRow {
 impl JobHandler for Expire {
     fn kind(&self) -> &'static str {
         "replay.expire"
+    }
+
+    fn max_parallel(&self) -> usize {
+        1
     }
 
     fn every(&self) -> Option<Duration> {
@@ -150,7 +176,7 @@ pub async fn expire_recordings(
     now: i64,
 ) -> anyhow::Result<()> {
     let mut transaction = context.postgres.begin().await?;
-    lock_expiry(&mut transaction, false).await?;
+    lock_expiry(&mut transaction, team).await?;
     let kept: Vec<String> = sqlx::query_scalar(
         "SELECT DISTINCT item.session_id FROM recording_playlist_items item \
          JOIN recording_playlists playlist ON playlist.id = item.playlist_id \
@@ -223,6 +249,10 @@ fn written_at(key: &str) -> Option<DateTime<Utc>> {
 impl JobHandler for CleanFiles {
     fn kind(&self) -> &'static str {
         "replay.clean_files"
+    }
+
+    fn max_parallel(&self) -> usize {
+        1
     }
 
     fn every(&self) -> Option<Duration> {

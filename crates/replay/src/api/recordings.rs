@@ -1,5 +1,6 @@
 use std::collections::{BTreeSet, HashMap};
 
+use app_core::auth::TeamAccess;
 use app_core::context::Context;
 use app_core::error::{ApiError, ErrorBody};
 use app_core::ids::TeamId;
@@ -8,10 +9,11 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
+use serde_json::json;
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
-use super::{READ, WRITE, check_not_deleted, query_failed};
+use super::{READ, WRITE, check_not_deleted, query_failed, record};
 use crate::jobs::Delete;
 use crate::store::{self, IDS_PER_QUERY, Sessions};
 
@@ -560,11 +562,22 @@ pub async fn get(
 
 /// Deletes recordings for good: later uploads and copies do not bring them back, also
 /// for ids that have no data yet. They disappear at once. Their rows follow within
-/// seconds, and each file once all recordings in it are gone.
+/// seconds, and each file once all recordings in it are gone. For the migration too,
+/// so it adds nothing to the activity log.
 pub async fn delete_recordings(
     context: &Context,
     team: TeamId,
     session_ids: Vec<String>,
+) -> Result<(), ApiError> {
+    delete_for(context, team, session_ids, None).await
+}
+
+/// `caller` is noted in the activity log.
+async fn delete_for(
+    context: &Context,
+    team: TeamId,
+    session_ids: Vec<String>,
+    caller: Option<&TeamAccess>,
 ) -> Result<(), ApiError> {
     for ids in session_ids.chunks(IDS_PER_QUERY) {
         let mut transaction = context.postgres.begin().await?;
@@ -587,6 +600,12 @@ pub async fn delete_recordings(
         .bind(ids)
         .execute(&mut *transaction)
         .await?;
+        if let Some(access) = caller {
+            for id in ids {
+                let item = ("Replay", id.as_str());
+                record(&mut transaction, access, item, "deleted", json!({})).await?;
+            }
+        }
         let job = Delete::job(team, ids.to_vec());
         context.jobs.enqueue_in(&mut transaction, job).await?;
         transaction.commit().await?;
@@ -605,9 +624,10 @@ pub async fn delete(
     Path((team, session_id)): Path<(TeamId, String)>,
     headers: HeaderMap,
 ) -> Result<StatusCode, ApiError> {
-    let team = context.auth.team(&headers, team, WRITE).await?.team.id;
+    let access = context.auth.team(&headers, team, WRITE).await?;
+    let team = access.team.id;
     check_exists(&context, team, &session_id).await?;
-    delete_recordings(&context, team, vec![session_id]).await?;
+    delete_for(&context, team, vec![session_id], Some(&access)).await?;
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -673,7 +693,8 @@ pub async fn bulk_delete(
     headers: HeaderMap,
     body: Result<Json<BulkDelete>, axum::extract::rejection::JsonRejection>,
 ) -> Result<Json<BulkDeleted>, ApiError> {
-    let team = context.auth.team(&headers, team, WRITE).await?.team.id;
+    let access = context.auth.team(&headers, team, WRITE).await?;
+    let team = access.team.id;
     let Json(body) = super::playlists::read_body(body)?;
     let ids: BTreeSet<String> = body.session_recording_ids.into_iter().collect();
     if ids.is_empty() || ids.len() > MAX_DELETE {
@@ -683,7 +704,7 @@ pub async fn bulk_delete(
     let ids: Vec<String> = ids.into_iter().collect();
     let found = existing(&context, team, &ids).await?;
     let deleted_count = found.len();
-    delete_recordings(&context, team, found).await?;
+    delete_for(&context, team, found, Some(&access)).await?;
     Ok(Json(BulkDeleted { deleted_count }))
 }
 

@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
 use std::time::Duration;
 
+use app_core::blob::BlobError;
 use app_core::context::Context;
 use app_core::event::{CapturedReplay, LogRecord};
 use app_core::ids::TeamId;
@@ -261,7 +262,11 @@ async fn keep_unreadable(context: &Context, record: Record) -> anyhow::Result<()
     let mut id = context.log.log_id().to_owned();
     id.retain(|character| character.is_ascii_alphanumeric());
     let key = format!("replay-unreadable/{id}-{}", record.offset);
-    context.blobs.put(&key, record.payload).await?;
+    // Backups rely on files that never change, so a repeated batch leaves it alone.
+    match context.blobs.get(&key, 0..0).await {
+        Err(BlobError::NotFound) => context.blobs.put(&key, record.payload).await?,
+        result => drop(result?),
+    }
     add(&COUNTERS.unreadable_records, 1);
     Ok(())
 }

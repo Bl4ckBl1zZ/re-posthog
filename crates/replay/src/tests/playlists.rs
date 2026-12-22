@@ -106,3 +106,52 @@ async fn invalid_input() {
         .await;
     assert_eq!(full.status, StatusCode::CONFLICT);
 }
+
+#[tokio::test]
+async fn changes_are_in_the_activity_log() {
+    let s = setup().await;
+    for session in ["a", "b", "c"] {
+        s.store(&[upload(&s.team, session, &json!([click(now())]))])
+            .await;
+    }
+    let made = s
+        .call(Method::POST, "/playlists", Some(json!({"name": "secret"})))
+        .await;
+    let id = made.json()["short_id"].as_str().unwrap().to_owned();
+    let path = |rest: &str| format!("/playlists/{id}{rest}");
+    s.call(Method::PATCH, &path(""), Some(json!({"name": "secret 2"})))
+        .await;
+    // Adding it again changes nothing.
+    for method in [Method::PUT, Method::PUT, Method::DELETE, Method::DELETE] {
+        s.call(method, &path("/recordings/a"), None).await;
+    }
+    for _ in 0..2 {
+        s.call(Method::DELETE, &path(""), None).await;
+        s.call(Method::DELETE, "/a", None).await;
+    }
+    let ids = json!({"session_recording_ids": ["b", "c", "none"]});
+    s.call(Method::POST, "/bulk_delete", Some(ids)).await;
+    let found: Vec<(String, String, String, Value)> = sqlx::query_as(
+        "SELECT scope, item_id, action, detail FROM activity_log \
+         WHERE team_id = $1 AND user_id = 1 ORDER BY id",
+    )
+    .bind(s.team.id)
+    .fetch_all(&s.context.postgres)
+    .await
+    .unwrap();
+    let entry = |scope: &str, item: &str, action: &str, detail: Value| {
+        (scope.to_owned(), item.to_owned(), action.to_owned(), detail)
+    };
+    let playlist = |action, detail| entry("SessionRecordingPlaylist", &id, action, detail);
+    let expected = [
+        playlist("created", json!({})),
+        playlist("updated", json!({"fields": ["name"]})),
+        playlist("updated", json!({"added": "a"})),
+        playlist("updated", json!({"removed": "a"})),
+        playlist("deleted", json!({})),
+        entry("Replay", "a", "deleted", json!({})),
+        entry("Replay", "b", "deleted", json!({})),
+        entry("Replay", "c", "deleted", json!({})),
+    ];
+    assert_eq!(found, expected);
+}

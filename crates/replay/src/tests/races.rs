@@ -99,18 +99,22 @@ async fn a_playlist_while_expiring() {
         let add = async { s.call(Method::PUT, &path, None).await.status };
         let mut expire = Box::pin(expire.fuse());
         let early = poll_times(&mut expire, count).await;
-        // Time to finish, unless the lock holds it back.
-        let mut add = Box::pin(add);
-        let mut status = tokio::time::timeout(Duration::from_millis(700), &mut add)
-            .await
-            .ok();
-        if early.is_none() {
-            expire.await.unwrap();
-        }
-        if status.is_none() {
-            status = Some(add.await);
-        }
-        let status = status.unwrap();
+        // The request has time to finish first, unless the lock holds it back. It goes on
+        // while the job ends, as it would in the server.
+        let (done, wait) = tokio::sync::oneshot::channel::<()>();
+        let (status, ()) = tokio::join!(
+            async {
+                let status = add.await;
+                drop(done);
+                status
+            },
+            async {
+                if early.is_none() {
+                    let _ = tokio::time::timeout(Duration::from_millis(700), wait).await;
+                    expire.await.unwrap();
+                }
+            }
+        );
         // The hourly job of another test may have been first.
         let exists = !s.rows().await.is_empty();
         assert_eq!(

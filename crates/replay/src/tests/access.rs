@@ -2,7 +2,7 @@
 
 use app_core::auth::{Authorizer, ProjectAccess, Scope, TeamAccess};
 use app_core::error::ApiError;
-use app_core::ids::{ProjectId, TeamId};
+use app_core::ids::{ProjectId, TeamId, UserId};
 use async_trait::async_trait;
 use axum::http::HeaderMap;
 
@@ -60,6 +60,10 @@ struct NoScopes;
 #[async_trait]
 impl Authorizer for NoScopes {
     async fn team(&self, _: &HeaderMap, _: TeamId, _: Scope) -> Result<TeamAccess, ApiError> {
+        Err(ApiError::Forbidden)
+    }
+
+    async fn instance_admin(&self, _: &HeaderMap, _: bool) -> Result<UserId, ApiError> {
         Err(ApiError::Forbidden)
     }
 
