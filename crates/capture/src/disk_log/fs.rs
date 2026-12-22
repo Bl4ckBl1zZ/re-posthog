@@ -56,8 +56,13 @@ pub(super) fn is_out_of_space(error: &io::Error) -> bool {
     )
 }
 
+/// Bytes from `pos` to the end of its block on disk.
+pub(super) fn until_next_block(pos: u64) -> usize {
+    BLOCK - (pos % BLOCK as u64) as usize
+}
+
 const EIO: i32 = 5;
-pub(super) const BLOCK: usize = 4096;
+const BLOCK: usize = 4096;
 
 /// Fills `buf`. What the disk cannot read becomes zeros, so that a checksum fails
 /// and the reader goes on, instead of failing on the same bad sector forever.
@@ -66,8 +71,12 @@ pub(super) fn read_or_zero(file: &dyn File, buf: &mut [u8], pos: u64) -> io::Res
         Err(e) if e.raw_os_error() == Some(EIO) => {}
         result => return result,
     }
-    for (n, block) in buf.chunks_mut(BLOCK).enumerate() {
-        let at = pos + (n * BLOCK) as u64;
+    let mut done = 0;
+    while done < buf.len() {
+        let at = pos + done as u64;
+        let end = (done + until_next_block(at)).min(buf.len());
+        let block = &mut buf[done..end];
+        done = end;
         let mut tries = 0;
         loop {
             match read_full(file, block, at) {

@@ -60,6 +60,12 @@ enum Failed {
     ForGood,
 }
 
+impl Drop for Writer {
+    fn drop(&mut self) {
+        self.shared.failure.set_if_panicking("the writer has crashed");
+    }
+}
+
 impl Writer {
     pub fn run(mut self, appends: &Receiver<Append>) {
         let mut end_synced = true;

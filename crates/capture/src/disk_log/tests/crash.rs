@@ -1,0 +1,121 @@
+//! Power loss at every single call that changes the disk.
+
+use std::panic::AssertUnwindSafe;
+
+use app_core::log::{DurableLog, LogError, Start, Stream};
+use futures::FutureExt;
+
+use super::super::DiskLog;
+use super::model::{CONSUMERS, Model, open, small};
+use super::sim::{Fault, Rng, SimFs};
+use Stream::{Events, Replay};
+
+/// Uses everything: several segments, group commits, all position changes and
+/// deletion.
+async fn workload(log: &DiskLog, model: &mut Model) -> Result<(), LogError> {
+    let [ingest, mirror] = CONSUMERS;
+    model.append(log, Events, &[vec![10, 0, 700]]).await?;
+    model.register(log, Events, ingest, Start::Oldest).await?;
+    model.append(log, Events, &[vec![5], vec![900, 20], vec![1]]).await?;
+    model.append(log, Replay, &[vec![5000]]).await?;
+    model.register(log, Events, mirror, Start::End).await?;
+    model.advance(log, Events, ingest, 50, false).await?;
+    model.append(log, Events, &[vec![1200], vec![1200], vec![1200]]).await?;
+    model.advance(log, Events, ingest, 0, true).await?;
+    model.register(log, Replay, ingest, Start::Oldest).await?;
+    model.append(log, Events, &[vec![1500], vec![1400, 3]]).await?;
+    model.advance(log, Events, ingest, 100, false).await?;
+    model.advance(log, Events, ingest, 0, true).await?;
+    model.advance(log, Events, mirror, 60, true).await?;
+    model.reset(log, Events, ingest, Start::Oldest).await?;
+    model.append(log, Events, &[vec![40; 5]]).await?;
+    model.unregister(log, Events, mirror).await?;
+    model.advance(log, Events, ingest, 100, true).await?;
+    model.advance(log, Replay, ingest, 100, true).await?;
+    model.append(log, Replay, &[vec![10], vec![2900], vec![7]]).await?;
+    model.append(log, Events, &[vec![30]]).await
+}
+
+/// Power goes off at call `at`, and again at call `again` of the recovery.
+async fn crash_at(fs: &SimFs, at: u64, again: Option<u64>, seed: Option<u64>) -> bool {
+    let config = small();
+    let rng = |n: u64| seed.map(|seed| Rng::new(seed ^ (n << 32)));
+    if let Some(rng) = rng(0) {
+        fs.set_rng(rng);
+    }
+    fs.fail(at, None, Fault::PowerOff);
+    let mut model = Model::default();
+    if let Ok(log) = open(fs, &config) {
+        model.id = Some(log.log_id().to_owned());
+        let _ = workload(&log, &mut model).await;
+    }
+    let reached = fs.is_off();
+    fs.crash(rng(1));
+    if let Some(again) = again {
+        fs.fail(again, None, Fault::PowerOff);
+        drop(open(fs, &config));
+        fs.crash(rng(2));
+    }
+    let log = open(fs, &config).unwrap();
+    model.check(&log).await.unwrap();
+    // It goes on as if nothing had happened, also after another crash.
+    for stream in [Events, Replay] {
+        model.append(&log, stream, &[vec![9], vec![2000]]).await.unwrap();
+    }
+    model.check(&log).await.unwrap();
+    drop(log);
+    fs.crash(None);
+    let log = open(fs, &config).unwrap();
+    model.check(&log).await.unwrap();
+    reached
+}
+
+async fn every_call(again: impl Fn(u64) -> Option<u64>, seed: impl Fn(u64) -> Option<u64>) -> u64 {
+    let mut at = 0;
+    while crash_at(&SimFs::new(), at, again(at), seed(at)).await {
+        at += 1;
+    }
+    at
+}
+
+#[tokio::test]
+async fn nothing_unsynced_survives() {
+    let calls = every_call(|_| None, |_| None).await;
+    assert!(calls > 120, "the workload does too little: {calls}");
+}
+
+#[tokio::test]
+async fn any_part_of_the_unsynced_survives() {
+    for round in 0..20 {
+        every_call(|_| None, |at| Some(round * 1000 + at)).await;
+    }
+}
+
+#[tokio::test]
+async fn the_recovery_crashes_too() {
+    for round in 0..30 {
+        let again = |_| Some(round);
+        every_call(again, |_| None).await;
+        every_call(again, |at| Some(round * 1000 + at)).await;
+    }
+}
+
+/// These tests would notice a log that forgets to sync.
+#[tokio::test]
+async fn missing_syncs_are_noticed() {
+    for (files, dirs) in [(true, false), (false, true)] {
+        let run = async {
+            let mut at = 0;
+            loop {
+                let fs = SimFs::new();
+                fs.lie(files, dirs);
+                if !crash_at(&fs, at, None, None).await {
+                    return;
+                }
+                at += 1;
+            }
+        };
+        let result = AssertUnwindSafe(run).catch_unwind().await;
+        assert!(result.is_err(), "files: {files}, directories: {dirs}");
+    }
+}

@@ -1,0 +1,222 @@
+//! Limits, retention, warnings and metrics.
+
+use std::time::Duration;
+
+use app_core::log::{Consumer, DurableLog, LogError, Start, Stream};
+use bytes::Bytes;
+
+use super::super::{Config, DiskLog, Level};
+use super::model::{open, small};
+use super::sim::SimFs;
+use Consumer::{Ingest, Mirror};
+use Stream::{Events, Replay};
+
+const KB: usize = 1024;
+
+fn limited(change: impl FnOnce(&mut super::super::Limits)) -> Config {
+    let mut config = small();
+    config.segment_bytes = 20 * KB as u64;
+    change(&mut config.streams[0].1);
+    config
+}
+
+async fn append(log: &DiskLog, stream: Stream, size: usize) -> Result<u64, LogError> {
+    log.append(stream, vec![Bytes::from(vec![7; size])]).await
+}
+
+/// Appends until the log is full, and returns how often it worked.
+async fn fill(log: &DiskLog) -> usize {
+    for n in 0..10_000 {
+        match append(log, Events, 4 * KB).await {
+            Ok(_) => {}
+            Err(LogError::Full) => return n,
+            Err(error) => panic!("{error}"),
+        }
+    }
+    panic!("never full")
+}
+
+/// Commits everything.
+async fn drain(log: &DiskLog, consumer: Consumer) {
+    let end = log.bounds(Events).await.unwrap().end;
+    log.prepare(Events, consumer, end).await.unwrap();
+    log.commit(Events, consumer, end).await.unwrap();
+}
+
+#[tokio::test]
+async fn a_full_log_works_again_after_draining() {
+    let config = limited(|limits| limits.max_bytes = 200 * KB as u64);
+    let fs = SimFs::new();
+    let mut log = open(&fs, &config).unwrap();
+    log.register(Events, Ingest, Start::Oldest).await.unwrap();
+    log.register(Events, Mirror, Start::Oldest).await.unwrap();
+    for _ in 0..3 {
+        assert_eq!(fill(&log).await, 200 * KB / (4 * KB + 44));
+        assert_eq!(log.metrics().streams[0].level, Level::Full);
+        append(&log, Replay, KB).await.unwrap();
+        drain(&log, Ingest).await;
+        let result = append(&log, Events, 4 * KB).await;
+        assert!(matches!(result, Err(LogError::Full)), "the mirror needs it");
+        // Also when it was full at the start.
+        drop(log);
+        log = open(&fs, &config).unwrap();
+        drain(&log, Mirror).await;
+        assert_eq!(log.metrics().streams[0].level, Level::Ok);
+    }
+    assert!(fs.used() < 300 * KB as u64);
+}
+
+#[tokio::test]
+async fn a_full_disk_stops_only_appends() {
+    let config = limited(|_| {});
+    let fs = SimFs::new();
+    let log = open(&fs, &config).unwrap();
+    log.register(Events, Ingest, Start::Oldest).await.unwrap();
+    fs.set_capacity(Some(fs.used() + 150 * KB as u64));
+    let count = fill(&log).await;
+    assert!(count > 25);
+    // Something else takes the rest.
+    fs.set_capacity(Some(0));
+    drop(log);
+    let log = open(&fs, &config).unwrap();
+    let end = log.bounds(Events).await.unwrap().end;
+    assert_eq!(end, count as u64);
+    log.register(Replay, Mirror, Start::End).await.unwrap();
+    log.prepare(Events, Ingest, end / 2).await.unwrap();
+    log.commit(Events, Ingest, end / 2).await.unwrap();
+    log.read(Events, end / 2, None, KB).await.unwrap();
+    drain(&log, Ingest).await;
+    log.unregister(Replay, Mirror).await.unwrap();
+    assert!(matches!(append(&log, Events, KB).await, Err(LogError::Full)));
+    fs.set_capacity(None);
+    append(&log, Events, KB).await.unwrap();
+}
+
+#[tokio::test]
+async fn keeps_disk_space_free() {
+    let config = limited(|limits| limits.min_free_bytes = 100 * KB as u64);
+    let fs = SimFs::new();
+    let log = open(&fs, &config).unwrap();
+    let capacity = fs.used() + 200 * KB as u64;
+    fs.set_capacity(Some(capacity));
+    fill(&log).await;
+    let free = (capacity - fs.used()) / KB as u64;
+    assert!((96..110).contains(&free), "{free} KB");
+    // The other stream has a lower limit, so it can go on.
+    append(&log, Replay, 50 * KB).await.unwrap();
+}
+
+#[tokio::test]
+async fn warns_before_it_is_full() {
+    let config = limited(|limits| limits.max_bytes = 2000 * KB as u64);
+    let fs = SimFs::new();
+    let log = open(&fs, &config).unwrap();
+    let mut levels = Vec::new();
+    while append(&log, Events, 20 * KB).await.is_ok() {
+        let metrics = &log.metrics().streams[0];
+        levels.push((metrics.level, metrics.size_bytes / 20_000));
+    }
+    assert!(levels.is_sorted_by_key(|level| level.0));
+    levels.dedup_by_key(|level| level.0);
+    let start = |level| levels.iter().find(|l| l.0 == level).unwrap().1;
+    assert!((49..53).contains(&start(Level::Warning)), "{levels:?}");
+    assert!((80..84).contains(&start(Level::Critical)), "{levels:?}");
+    assert!(start(Level::Full) >= 98, "{levels:?}");
+}
+
+#[tokio::test]
+async fn keeps_consumed_records_until_space_is_needed() {
+    let hour = Duration::from_secs(3600);
+    let config = limited(|limits| {
+        limits.max_bytes = 200 * KB as u64;
+        limits.retention = hour;
+    });
+    let fs = SimFs::new();
+    let log = open(&fs, &config).unwrap();
+    for _ in 0..40 {
+        append(&log, Events, 4 * KB).await.unwrap();
+    }
+    log.register(Events, Ingest, Start::Oldest).await.unwrap();
+    drain(&log, Ingest).await;
+    assert_eq!(log.bounds(Events).await.unwrap().start, 0);
+    let metrics = &log.metrics().streams[0];
+    assert!(metrics.consumed_bytes > 100 * KB as u64);
+    assert_eq!(metrics.level, Level::Ok, "it can be deleted at any time");
+    // ClickHouse was restored from a backup, so process everything again.
+    log.reset(Events, Ingest, Start::Oldest).await.unwrap();
+    drain(&log, Ingest).await;
+    for _ in 0..100 {
+        append(&log, Events, 4 * KB).await.unwrap();
+        drain(&log, Ingest).await;
+    }
+    let metrics = &log.metrics().streams[0];
+    assert!(metrics.first > 0);
+    assert!(metrics.deleted_early > 0);
+    assert!(metrics.size_bytes > 150 * KB as u64, "no more than needed");
+}
+
+#[tokio::test]
+async fn deletes_after_the_retention() {
+    let config = limited(|limits| limits.retention = Duration::from_millis(300));
+    let fs = SimFs::new();
+    let log = open(&fs, &config).unwrap();
+    log.register(Events, Ingest, Start::Oldest).await.unwrap();
+    for _ in 0..40 {
+        append(&log, Events, 4 * KB).await.unwrap();
+    }
+    drain(&log, Ingest).await;
+    assert_eq!(log.bounds(Events).await.unwrap().start, 0);
+    tokio::time::sleep(Duration::from_millis(400)).await;
+    log.position(Events, Ingest).await.unwrap();
+    log.position(Events, Ingest).await.unwrap();
+    let metrics = &log.metrics().streams[0];
+    assert!(metrics.first > 30, "{metrics:?}");
+    assert_eq!((metrics.segments, metrics.deleted_early), (1, 0));
+}
+
+#[tokio::test]
+async fn nothing_is_deleted_without_consumers() {
+    let config = limited(|limits| limits.max_bytes = 100 * KB as u64);
+    let fs = SimFs::new();
+    let log = open(&fs, &config).unwrap();
+    fill(&log).await;
+    drop(log);
+    let log = open(&fs, &config).unwrap();
+    assert!(matches!(append(&log, Events, 4 * KB).await, Err(LogError::Full)));
+    assert_eq!(log.bounds(Events).await.unwrap().start, 0);
+}
+
+#[tokio::test]
+async fn a_new_segment_starts_after_some_time() {
+    let mut config = limited(|_| {});
+    config.segment_age = Duration::from_millis(50);
+    let fs = SimFs::new();
+    let log = open(&fs, &config).unwrap();
+    append(&log, Events, 1).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(60)).await;
+    append(&log, Events, 1).await.unwrap();
+    assert_eq!(log.metrics().streams[0].segments, 2);
+}
+
+#[tokio::test]
+async fn metrics_describe_the_log() {
+    let fs = SimFs::new();
+    let log = open(&fs, &limited(|_| {})).unwrap();
+    log.register(Events, Ingest, Start::End).await.unwrap();
+    let metrics = &log.metrics().streams[0];
+    assert_eq!((metrics.oldest_record_age, metrics.end), (None, 0));
+    assert_eq!(metrics.consumers[0].lag_age, None);
+    for _ in 0..4 {
+        append(&log, Events, 100).await.unwrap();
+    }
+    log.commit(Events, Ingest, 1).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(30)).await;
+    let metrics = &log.metrics().streams[0];
+    assert_eq!(metrics.size_bytes, 4 * 144);
+    assert_eq!((metrics.appended_records, metrics.appended_bytes), (4, 4 * 144));
+    assert_eq!((metrics.first, metrics.end, metrics.fsync.count), (0, 4, 4));
+    assert!(metrics.oldest_record_age.unwrap() >= Duration::from_millis(30));
+    let consumer = &metrics.consumers[0];
+    assert_eq!((consumer.name.as_str(), consumer.lag_records), ("ingest", 3));
+    assert!(consumer.lag_age.unwrap() >= Duration::from_millis(30));
+}

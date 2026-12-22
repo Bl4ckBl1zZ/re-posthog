@@ -52,6 +52,13 @@ impl Failure {
         let _ = self.0.set(message);
     }
 
+    /// So that a bug in a thread shows up in the metrics.
+    pub fn set_if_panicking(&self, what: &str) {
+        if std::thread::panicking() {
+            self.set(what, &io::Error::other("this is a bug"));
+        }
+    }
+
     pub fn get(&self) -> Option<&str> {
         self.0.get().map(String::as_str)
     }

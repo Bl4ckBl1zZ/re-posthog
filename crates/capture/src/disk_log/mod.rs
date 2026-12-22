@@ -109,7 +109,8 @@ impl Config {
         Self {
             dir: dir.into(),
             streams: vec![(Stream::Events, events), (Stream::Replay, replay)],
-            segment_bytes: 64 * 1024 * 1024,
+            // Small enough that a full log can free space step by step.
+            segment_bytes: (max_bytes / 8).min(64 * 1024 * 1024),
             segment_age: Duration::from_secs(60 * 60),
             queue_bytes: 64 * 1024 * 1024,
         }

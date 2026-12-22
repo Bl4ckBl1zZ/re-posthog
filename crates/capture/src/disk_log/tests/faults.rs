@@ -1,0 +1,238 @@
+//! Single calls that fail, and callers that give up.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use app_core::log::{Consumer, DurableLog, LogError, Start, Stream};
+use bytes::Bytes;
+use tokio::time::timeout;
+
+use super::super::DiskLog;
+use super::model::{Model, open, small};
+use super::sim::{Fault, Op, SimFs};
+use Consumer::Ingest;
+use Stream::{Events, Replay};
+
+async fn append(log: &DiskLog, text: &'static str) -> Result<u64, LogError> {
+    log.append(Events, vec![Bytes::from(text)]).await
+}
+
+async fn wait_for_queue(log: &DiskLog, bytes: u64) {
+    while log.metrics().streams[0].queued_bytes < bytes {
+        tokio::task::yield_now().await;
+    }
+}
+
+#[tokio::test]
+async fn a_failed_sync_stops_writes_until_a_restart() {
+    // A segment, the directory of a new segment, and the positions.
+    for (op, skip) in [(Op::Sync, 0), (Op::SyncDir, 0), (Op::Sync, 1), (Op::Sync, 2)] {
+        let fs = SimFs::new();
+        let config = small();
+        let mut model = Model::default();
+        let log = open(&fs, &config).unwrap();
+        model.register(&log, Events, Ingest, Start::Oldest).await.unwrap();
+        fs.fail(skip, Some(op), Fault::Eio);
+        let first = model.append(&log, Events, &[vec![5]]).await;
+        if skip == 0 {
+            assert!(matches!(first, Err(LogError::Unavailable(_))), "{op:?}");
+        } else {
+            first.unwrap();
+            let commit = model.advance(&log, Events, Ingest, 100, true).await;
+            assert!(matches!(commit, Err(LogError::Io(_))));
+        }
+        for _ in 0..3 {
+            for stream in [Events, Replay] {
+                let result = model.append(&log, stream, &[vec![5]]).await;
+                assert!(matches!(result, Err(LogError::Unavailable(_))), "{op:?}");
+            }
+        }
+        assert!(log.metrics().refuses_writes.is_some());
+        // Everything else works.
+        model.check(&log).await.unwrap();
+        model.advance(&log, Events, Ingest, 100, true).await.unwrap();
+        model.register(&log, Replay, Ingest, Start::End).await.unwrap();
+        drop(log);
+        let log = open(&fs, &config).unwrap();
+        model.check(&log).await.unwrap();
+        // What recovery showed must be on disk, although the kernel had dropped it.
+        drop(log);
+        fs.crash(None);
+        let log = open(&fs, &config).unwrap();
+        model.check(&log).await.unwrap();
+        model.append(&log, Events, &[vec![5]]).await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn a_failed_write_leaves_nothing_behind() {
+    for fault in [Fault::Eio, Fault::ShortThenFull] {
+        for op in [Op::Write, Op::Create] {
+            let fs = SimFs::new();
+            let log = open(&fs, &small()).unwrap();
+            if op == Op::Write {
+                append(&log, "before").await.unwrap();
+            }
+            let first = u64::from(op == Op::Write);
+            fs.fail(0, Some(op), fault);
+            let result = append(&log, "fails").await;
+            match fault {
+                Fault::Eio => assert!(matches!(result, Err(LogError::Io(_)))),
+                _ => assert!(matches!(result, Err(LogError::Full))),
+            }
+            assert_eq!(log.bounds(Events).await.unwrap(), 0..first);
+            assert_eq!(append(&log, "after").await.unwrap(), first);
+            drop(log);
+            fs.crash(None);
+            let log = open(&fs, &small()).unwrap();
+            let batch = log.read(Events, 0, None, 1000).await.unwrap();
+            assert_eq!(batch.next, first + 1);
+            assert!(!format!("{batch:?}").contains("fails"));
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_write_that_cannot_be_undone_stops_writes() {
+    let fs = SimFs::new();
+    let log = open(&fs, &small()).unwrap();
+    append(&log, "before").await.unwrap();
+    fs.fail(0, Some(Op::Write), Fault::ShortThenFull);
+    fs.fail(0, Some(Op::SetLen), Fault::Eio);
+    for _ in 0..2 {
+        let result = append(&log, "fails").await;
+        assert!(matches!(result, Err(LogError::Unavailable(_))));
+    }
+    drop(log);
+    let log = open(&fs, &small()).unwrap();
+    assert_eq!(log.bounds(Events).await.unwrap(), 0..1);
+    assert_eq!(log.metrics().streams[0].lost_records, 0);
+}
+
+#[tokio::test]
+async fn a_failed_change_never_happens_later() {
+    // Each call of a change: write and sync of both copies.
+    for skip in 0..4 {
+        for fault in [Fault::Eio, Fault::ShortThenFull] {
+            let fs = SimFs::new();
+            let log = open(&fs, &small()).unwrap();
+            log.append(Events, vec![Bytes::new(); 9]).await.unwrap();
+            log.register(Events, Ingest, Start::Oldest).await.unwrap();
+            log.prepare(Events, Ingest, 5).await.unwrap();
+            fs.fail(skip, None, fault);
+            log.commit(Events, Ingest, 5).await.unwrap_err();
+            let told = log.position(Events, Ingest).await.unwrap();
+            assert_eq!(log.bounds(Events).await.unwrap(), 0..9, "nothing deleted");
+            fs.crash(None);
+            drop(log);
+            let log = open(&fs, &small()).unwrap();
+            assert_eq!(log.position(Events, Ingest).await.unwrap(), told, "{skip}");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn callers_share_syncs_and_may_give_up() {
+    let fs = SimFs::new();
+    let log = Arc::new(open(&fs, &small()).unwrap());
+    fs.hold_syncs(Some(".seg"));
+    let spawn = |text: &'static str| {
+        let log = Arc::clone(&log);
+        tokio::spawn(async move { append(&log, text).await })
+    };
+    let first = spawn("first");
+    fs.wait_for_held_sync();
+    // Not durable yet, so nobody can see it.
+    assert_eq!(log.bounds(Events).await.unwrap(), 0..0);
+    let early = timeout(Duration::from_millis(20), log.wait_for(Events, 0)).await;
+    assert!(early.is_err());
+    // The other stream does not wait for this one.
+    let events_only = fs.clone();
+    events_only.hold_syncs(Some("events/0"));
+    timeout(Duration::from_secs(9), log.append(Replay, vec![Bytes::from("r")]))
+        .await
+        .unwrap()
+        .unwrap();
+
+    let mut waiting = Vec::new();
+    for _ in 0..50 {
+        waiting.push(spawn("many"));
+    }
+    wait_for_queue(&log, 51 * 48).await;
+    // The one being written, and some that are waiting.
+    first.abort();
+    for waiting in waiting.iter().step_by(5) {
+        waiting.abort();
+    }
+    for waiting in waiting.iter_mut().step_by(5) {
+        assert!(waiting.await.unwrap_err().is_cancelled());
+    }
+    fs.hold_syncs(None);
+    let mut offsets = Vec::new();
+    for (n, waiting) in waiting.into_iter().enumerate() {
+        if n % 5 != 0 {
+            offsets.push(waiting.await.unwrap().unwrap());
+        }
+    }
+    offsets.sort_unstable();
+    // The first was already written. The others were not written for nothing.
+    assert_eq!(offsets, (1..41).collect::<Vec<_>>());
+    let metrics = log.metrics();
+    assert_eq!(metrics.streams[0].fsync.count, 2, "one sync for all of them");
+    assert_eq!(metrics.streams[0].queued_bytes, 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_queue_is_bounded() {
+    let fs = SimFs::new();
+    let mut config = small();
+    config.queue_bytes = 1000;
+    let log = Arc::new(open(&fs, &config).unwrap());
+    // A large record is fine if nothing waits.
+    let large = vec![Bytes::from(vec![1; 5000])];
+    log.append(Events, large.clone()).await.unwrap();
+    fs.hold_syncs(Some(".seg"));
+    let first = tokio::spawn({
+        let (log, large) = (Arc::clone(&log), large.clone());
+        async move { log.append(Events, large).await }
+    });
+    fs.wait_for_held_sync();
+    let refused = append(&log, "no room to wait").await;
+    assert!(matches!(refused, Err(LogError::Full)));
+    fs.hold_syncs(None);
+    first.await.unwrap().unwrap();
+    append(&log, "later").await.unwrap();
+    assert_eq!(log.metrics().streams[0].rejected_appends, 1);
+}
+
+/// A call that was given up is done before a later one, never after it.
+#[tokio::test(flavor = "multi_thread")]
+async fn abandoned_changes_keep_their_order() {
+    let fs = SimFs::new();
+    let log = Arc::new(open(&fs, &small()).unwrap());
+    log.append(Events, vec![Bytes::new(); 9]).await.unwrap();
+    log.register(Events, Ingest, Start::Oldest).await.unwrap();
+    fs.hold_syncs(Some("positions"));
+    for end in [3, 6] {
+        let late = log.commit(Events, Ingest, end);
+        timeout(Duration::from_millis(5), late).await.unwrap_err();
+    }
+    let position = tokio::spawn({
+        let log = Arc::clone(&log);
+        async move { log.position(Events, Ingest).await }
+    });
+    tokio::time::sleep(Duration::from_millis(20)).await;
+    assert!(!position.is_finished());
+    fs.hold_syncs(None);
+    assert_eq!(position.await.unwrap().unwrap().committed, 6);
+}
+
+#[tokio::test]
+async fn only_one_process_opens_a_log() {
+    let fs = SimFs::new();
+    let log = open(&fs, &small()).unwrap();
+    let second = open(&fs, &small()).err().unwrap();
+    assert!(second.to_string().contains("another process"));
+    drop(log);
+    open(&fs, &small()).unwrap();
+}

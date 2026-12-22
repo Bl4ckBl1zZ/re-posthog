@@ -12,7 +12,7 @@ use app_core::log::{Offset, Stream};
 use tokio::sync::watch;
 
 use super::Limits;
-use super::fs::{BLOCK, File, Fs, read_full, read_or_zero, write_all};
+use super::fs::{File, Fs, read_full, read_or_zero, until_next_block, write_all};
 use super::metrics::Counters;
 use super::positions::{EndFile, PositionsFile, Stored};
 use super::record::{Found, HEADER, Header, Scanner, UNKNOWN};
@@ -301,15 +301,20 @@ fn recover_tail(
 
 fn rewrite(file: &dyn File, mut from: u64, to: u64) -> io::Result<()> {
     let mut buffer = vec![0; 256 * 1024];
-    let mut size = buffer.len();
+    let mut careful = false;
     while from < to {
         let left = usize::try_from(to - from).unwrap_or(usize::MAX);
+        let size = if careful {
+            until_next_block(from)
+        } else {
+            buffer.len()
+        };
         let chunk = &mut buffer[..left.min(size)];
         match read_full(file, chunk, from) {
             Ok(()) => write_all(file, chunk, from)?,
             // Bad sectors: go around them, and leave them for a second try.
-            Err(_) if size > BLOCK => {
-                size = BLOCK;
+            Err(_) if !careful => {
+                careful = true;
                 continue;
             }
             Err(error) => tracing::warn!(from, %error, "cannot read a part of the log"),

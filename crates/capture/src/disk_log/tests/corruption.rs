@@ -1,0 +1,336 @@
+//! Damage at every byte: nothing else is lost, everything lost is reported, and no
+//! offset is used again.
+
+use app_core::log::{Consumer, DurableLog, Entry, LogError, Offset, Start, Stream};
+use bytes::Bytes;
+
+use super::super::record::HEADER;
+use super::super::{Config, DiskLog};
+use super::model::{open, small};
+use super::sim::SimFs;
+use Stream::Events;
+
+const CONFIG_SEGMENT: u64 = 1 << 20;
+
+fn config() -> Config {
+    Config {
+        segment_bytes: CONFIG_SEGMENT,
+        ..small()
+    }
+}
+
+fn record(n: u64) -> Bytes {
+    Bytes::from(format!("record {n} {}", "x".repeat(usize::try_from(n * 3).unwrap())))
+}
+
+fn segments(fs: &SimFs) -> Vec<String> {
+    let names = fs.names("events").into_iter();
+    let segments = names.filter(|name| name.ends_with(".seg"));
+    segments.map(|name| format!("events/{name}")).collect()
+}
+
+/// Appends the records of each group with one sync.
+async fn fill(fs: &SimFs, groups: &[(u64, u64)]) {
+    let log = open(fs, &config()).unwrap();
+    for &(start, end) in groups {
+        let records = (start..end).map(record).collect();
+        assert_eq!(log.append(Events, records).await.unwrap(), start);
+    }
+}
+
+/// Reads everything and returns the lost offsets. All other records must be right.
+async fn lost(log: &DiskLog) -> Vec<Offset> {
+    let bounds = log.bounds(Events).await.unwrap();
+    let mut lost = Vec::new();
+    let mut next = bounds.start;
+    while next < bounds.end {
+        let batch = log.read(Events, next, None, 200).await.unwrap();
+        for entry in batch.entries {
+            match entry {
+                Entry::Record(r) => {
+                    assert_eq!((r.offset, &r.payload), (next, &record(next)));
+                    next += 1;
+                }
+                Entry::Lost { offsets, .. } => {
+                    assert_eq!(offsets.start, next);
+                    lost.extend(offsets.clone());
+                    next = offsets.end;
+                }
+            }
+        }
+        assert_eq!(batch.next, next);
+    }
+    assert_eq!(next, bounds.end);
+    lost
+}
+
+/// Position of each record in the file, and the end.
+fn places(count: u64) -> Vec<usize> {
+    let sizes = (0..count).map(|n| HEADER + record(n).len());
+    let mut places = vec![0];
+    for size in sizes {
+        places.push(places.last().unwrap() + size);
+    }
+    places
+}
+
+/// Opens a damaged copy twice, with an append in between.
+async fn check_damaged(fs: &SimFs, end: Offset, expected: &[Offset], what: &str) {
+    let log = open(fs, &config()).unwrap();
+    assert_eq!(lost(&log).await, expected, "{what}");
+    assert_eq!(log.metrics().streams[0].lost_records, expected.len() as u64);
+    let offset = log.append(Events, vec![record(end)]).await.unwrap();
+    assert_eq!(offset, end, "{what}: the next offset");
+    drop(log);
+    let log = open(fs, &config()).unwrap();
+    assert_eq!(lost(&log).await, expected, "{what}: opened again");
+    assert_eq!(log.bounds(Events).await.unwrap(), 0..end + 1, "{what}");
+}
+
+#[tokio::test]
+async fn one_damaged_byte_costs_one_record() {
+    let original = SimFs::new();
+    fill(&original, &[(0, 2), (2, 3), (3, 7)]).await;
+    let places = places(7);
+    let last = segments(&original).remove(0);
+    assert_eq!(original.contents(&last).len(), places[7]);
+    // The same segment, but no longer the last one.
+    let sealed = original.copy();
+    fill(&sealed, &[(7, 8)]).await;
+    assert_eq!(segments(&sealed).len(), 2);
+
+    for at in 0..places[7] {
+        let hit = places.partition_point(|&place| place <= at) as u64 - 1;
+        for flip in [0x01, 0x80, 0xff] {
+            let what = format!("byte {at} ^ {flip}");
+            let fs = original.copy();
+            fs.edit(&last, |file| file[at] ^= flip);
+            check_damaged(&fs, 7, &[hit], &what).await;
+            let fs = sealed.copy();
+            fs.edit(&last, |file| file[at] ^= flip);
+            check_damaged(&fs, 8, &[hit], &format!("sealed, {what}")).await;
+        }
+    }
+}
+
+#[tokio::test]
+async fn missing_and_overwritten_parts_are_reported() {
+    let original = SimFs::new();
+    fill(&original, &[(0, 3), (3, 7)]).await;
+    let places = places(7);
+    let segment = segments(&original).remove(0);
+    for from in 0..places[7] {
+        let first = places.partition_point(|&place| place <= from) as u64 - 1;
+        let fs = original.copy();
+        fs.edit(&segment, |file| file.truncate(from));
+        let expected: Vec<_> = (first..7).collect();
+        check_damaged(&fs, 7, &expected, &format!("cut at {from}")).await;
+
+        let to = (from + 90).min(places[7]);
+        let end = places.partition_point(|&place| place < to) as u64;
+        let fs = original.copy();
+        fs.edit(&segment, |file| file[from..to].fill(0));
+        let expected: Vec<_> = (first..end).collect();
+        check_damaged(&fs, 7, &expected, &format!("zeros in {from}..{to}")).await;
+
+        // Bytes that vanish or appear move all the others.
+        let fs = original.copy();
+        fs.edit(&segment, |file| drop(file.drain(from..to)));
+        let log = open(&fs, &config()).unwrap();
+        assert!(lost(&log).await.iter().all(|n| (first..end + 1).contains(n)));
+        let fs = original.copy();
+        fs.edit(&segment, |file| file.insert(from, 7));
+        let inside = !places.contains(&from);
+        let expected: Vec<_> = inside.then_some(first).into_iter().collect();
+        check_damaged(&fs, 7, &expected, &format!("extra byte at {from}")).await;
+    }
+}
+
+/// The group that was being written when the power failed is cut without a report.
+#[tokio::test]
+async fn torn_tails_are_cut_silently() {
+    let fs = SimFs::new();
+    fill(&fs, &[(0, 2), (2, 3)]).await;
+    let end_before = fs.contents("events/end");
+    // Reopening would start a new segment, so do both in one run.
+    let fs = SimFs::new();
+    let log = open(&fs, &config()).unwrap();
+    log.append(Events, vec![record(0), record(1)]).await.unwrap();
+    log.append(Events, vec![record(2)]).await.unwrap();
+    assert_eq!(fs.contents("events/end"), end_before);
+    let all = (3..7).map(record).collect();
+    log.append(Events, all).await.unwrap();
+    drop(log);
+    fs.edit("events/end", |file| *file = end_before);
+    let segment = segments(&fs).remove(0);
+    let places = places(7);
+    let check = async |fs: &SimFs, end: u64, what: &str| {
+        for _ in 0..2 {
+            let log = open(fs, &config()).unwrap();
+            assert_eq!(lost(&log).await, [0; 0], "{what}");
+            assert_eq!(log.bounds(Events).await.unwrap(), 0..end, "{what}");
+        }
+        check_damaged(fs, end, &[], what).await;
+    };
+    for at in places[3]..places[7] {
+        let hit = places.partition_point(|&place| place <= at) as u64 - 1;
+        let cut = fs.copy();
+        cut.edit(&segment, |file| file.truncate(at));
+        check(&cut, hit, &format!("cut at {at}")).await;
+        let torn = fs.copy();
+        torn.edit(&segment, |file| file[at] ^= 0x10);
+        check(&torn, hit, &format!("byte {at}")).await;
+        // A consumer had seen the group, so it was durable.
+        let seen = fs.copy();
+        let log = open(&seen, &config()).unwrap();
+        log.register(Events, Consumer::Ingest, Start::At(4)).await.unwrap();
+        drop(log);
+        seen.edit("events/end", |file| *file = fs.contents("events/end"));
+        seen.edit(&segment, |file| file[at] ^= 0x10);
+        check_damaged(&seen, 7, &[hit], &format!("seen, byte {at}")).await;
+    }
+}
+
+#[tokio::test]
+async fn without_the_end_file_it_skips_enough() {
+    let original = SimFs::new();
+    fill(&original, &[(0, 2), (2, 3), (3, 7)]).await;
+    let segment = segments(&original).remove(0);
+    let places = places(7);
+    for damage_end in [true, false] {
+        for at in 0..places[7] {
+            let fs = original.copy();
+            if damage_end {
+                fs.edit("events/end", |file| file.fill(9));
+            } else {
+                fs.erase("events/end");
+            }
+            fs.edit(&segment, |file| file[at] ^= 0x40);
+            let hit = places.partition_point(|&place| place <= at) as u64 - 1;
+            let log = open(&fs, &config()).unwrap();
+            let lost = lost(&log).await;
+            assert_eq!(lost[0], hit, "byte {at}");
+            assert!(lost[1..].iter().all(|&n| n >= 7), "byte {at}: {lost:?}");
+            let next = log.append(Events, vec![Bytes::new()]).await.unwrap();
+            assert!((7..12).contains(&next), "byte {at}: {next}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn small_files_survive_damage_to_one_copy() {
+    let original = SimFs::new();
+    fill(&original, &[(0, 5)]).await;
+    let log = open(&original, &config()).unwrap();
+    log.register(Events, Consumer::Ingest, Start::At(2)).await.unwrap();
+    log.prepare(Events, Consumer::Ingest, 4).await.unwrap();
+    drop(log);
+    for file in ["events/positions", "events/end"] {
+        let len = original.contents(file).len();
+        // Every byte that means something, and some of the padding.
+        let used = |at: &usize| at % 4096 < 90 || at % 4096 > 4090 || at % 97 == 0;
+        for at in (0..len).filter(used) {
+            let fs = original.copy();
+            fs.edit(file, |file| file[at] ^= 0x04);
+            let log = open(&fs, &config()).unwrap();
+            let position = log.position(Events, Consumer::Ingest).await.unwrap();
+            assert_eq!((position.committed, position.prepared), (2, Some(4)));
+            assert_eq!(log.bounds(Events).await.unwrap(), 0..5);
+        }
+    }
+}
+
+fn refuses(fs: &SimFs, config: &Config) -> String {
+    match open(fs, config) {
+        Err(LogError::Io(error)) => error.to_string(),
+        Err(error) => panic!("{error}"),
+        Ok(_) => panic!("opened a log without its positions"),
+    }
+}
+
+#[tokio::test]
+async fn never_forgets_consumers() {
+    let original = SimFs::new();
+    fill(&original, &[(0, 5)]).await;
+    let fs = original.copy();
+    fs.edit("events/positions", |file| file.fill(0));
+    assert!(refuses(&fs, &config()).contains("damaged"));
+    let fs = original.copy();
+    fs.erase("events/positions");
+    assert!(refuses(&fs, &config()).contains("positions"));
+    let fs = original.copy();
+    fs.erase("events");
+    assert!(refuses(&fs, &config()).contains("is gone"));
+    for file in ["id", "streams"] {
+        for at in 0..original.contents(file).len() {
+            let fs = original.copy();
+            fs.edit(file, |file| file[at] ^= 0x04);
+            assert!(refuses(&fs, &config()).contains("damaged"), "{file} {at}");
+        }
+    }
+    let fs = original.copy();
+    fs.erase("events/end");
+    fs.erase("streams");
+    open(&fs, &config()).unwrap();
+}
+
+#[tokio::test]
+async fn missing_segments_are_lost_not_renumbered() {
+    let original = SimFs::new();
+    fill(&original, &[(0, 2)]).await;
+    fill(&original, &[(2, 5)]).await;
+    fill(&original, &[(5, 6)]).await;
+    let names = segments(&original);
+    for (n, gone) in [vec![0, 1], vec![2, 3, 4], vec![5]].into_iter().enumerate() {
+        let fs = original.copy();
+        let log = open(&fs, &config()).unwrap();
+        log.register(Events, Consumer::Ingest, Start::At(1)).await.unwrap();
+        drop(log);
+        fs.erase(&names[n]);
+        let log = open(&fs, &config()).unwrap();
+        // Nobody waits for record 0.
+        let gone: Vec<_> = gone.into_iter().filter(|&n| n > 0).collect();
+        assert_eq!(lost(&log).await, gone);
+        assert_eq!(log.append(Events, vec![record(6)]).await.unwrap(), 6);
+        assert_eq!(log.metrics().streams[0].lost_records, gone.len() as u64);
+
+        // A file that vanishes while the log is open.
+        let fs = original.copy();
+        let log = open(&fs, &config()).unwrap();
+        fs.erase(&names[n]);
+        let lost = lost(&log).await;
+        assert!(gone.iter().all(|n| lost.contains(n)));
+    }
+}
+
+#[tokio::test]
+async fn a_bad_sector_does_not_stop_the_reader() {
+    let fs = SimFs::new();
+    let log = open(&fs, &config()).unwrap();
+    let records: Vec<_> = (0..200).map(record).collect();
+    log.append(Events, records).await.unwrap();
+    let places = places(200);
+    let segment = segments(&fs).remove(0);
+    fs.break_block(&segment, 9000);
+    let hit = |at: usize| places.partition_point(|&place| place <= at) as u64 - 1;
+    let expected: Vec<_> = (hit(8192)..=hit(8192 + 4095)).collect();
+    assert_eq!(lost(&log).await, expected);
+    drop(log);
+    let log = open(&fs, &config()).unwrap();
+    assert_eq!(lost(&log).await, expected);
+}
+
+#[tokio::test]
+async fn a_payload_cannot_pretend_to_be_a_record() {
+    // A client sends a copy of a whole segment as its payload.
+    let other = SimFs::new();
+    fill(&other, &[(0, 7)]).await;
+    let forged = Bytes::from(other.contents(&segments(&other)[0]));
+    let fs = SimFs::new();
+    let log = open(&fs, &config()).unwrap();
+    log.append(Events, vec![forged, Bytes::from("real")]).await.unwrap();
+    fs.edit(&segments(&fs)[0], |file| file[33] ^= 1);
+    let batch = log.read(Events, 0, None, 10_000).await.unwrap();
+    assert!(matches!(&batch.entries[0], Entry::Lost { offsets, .. } if *offsets == (0..1)));
+    assert!(matches!(&batch.entries[1], Entry::Record(r) if r.payload == "real"));
+}

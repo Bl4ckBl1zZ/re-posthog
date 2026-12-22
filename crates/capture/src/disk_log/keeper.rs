@@ -26,6 +26,13 @@ pub(super) struct Keeper {
     pub uncertain: bool,
 }
 
+impl Drop for Keeper {
+    fn drop(&mut self) {
+        let what = "the thread for log positions has crashed";
+        self.shared.failure.set_if_panicking(what);
+    }
+}
+
 impl Keeper {
     pub fn run(mut self, jobs: &Receiver<Job>) {
         loop {
