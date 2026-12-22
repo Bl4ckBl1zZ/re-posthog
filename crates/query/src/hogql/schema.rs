@@ -1,0 +1,949 @@
+//! The tables that queries see, and how each of their columns is read.
+
+use std::collections::HashMap;
+
+use app_core::ids::TeamId;
+use chrono_tz::Tz;
+
+use super::error::{Error, Result, Span};
+use super::sql::*;
+use super::types::{Base, Type};
+
+/// What a query is compiled for.
+#[derive(Debug, Clone)]
+pub struct Environment {
+    pub team: TeamId,
+    pub timezone: Tz,
+    pub week_starts_monday: bool,
+    /// Person properties are the current ones, not those as of the event.
+    pub person_properties_current: bool,
+    /// Properties that are not text.
+    pub property_types: HashMap<(PropertyOwner, String), PropertyType>,
+    /// Names of group types and their index, such as `company`.
+    pub group_types: Vec<(String, u8)>,
+    /// Cohorts of the project that have been calculated for this team.
+    pub cohorts: Vec<Cohort>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+pub enum PropertyOwner {
+    Event,
+    Person,
+    Group(u8),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PropertyType {
+    Numeric,
+    Boolean,
+    DateTime,
+}
+
+#[derive(Debug, Clone)]
+pub struct Cohort {
+    pub id: i64,
+    pub name: String,
+    /// Members are read at this version. Never calculated: 0, and no members.
+    pub version: i64,
+}
+
+impl Environment {
+    pub fn new(team: TeamId) -> Self {
+        Self {
+            team,
+            timezone: Tz::UTC,
+            week_starts_monday: false,
+            person_properties_current: true,
+            property_types: HashMap::new(),
+            group_types: vec![],
+            cohorts: vec![],
+        }
+    }
+}
+
+/// A table by the name that queries use.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum View {
+    Events,
+    Persons,
+    /// All group types, or one of them when joined to events.
+    Groups(Option<u8>),
+    Sessions,
+    CohortPeople,
+    Replays,
+}
+
+pub(crate) struct ColumnInfo {
+    pub name: &'static str,
+    pub base: Base,
+    /// Part of `SELECT *`.
+    pub star: bool,
+    pub about: &'static str,
+}
+
+const fn column(name: &'static str, base: Base, about: &'static str) -> ColumnInfo {
+    let star = true;
+    ColumnInfo {
+        name,
+        base,
+        star,
+        about,
+    }
+}
+
+const fn hidden(name: &'static str, base: Base, about: &'static str) -> ColumnInfo {
+    let star = false;
+    ColumnInfo {
+        name,
+        base,
+        star,
+        about,
+    }
+}
+
+const EVENTS: &[ColumnInfo] = &[
+    column("uuid", Base::Uuid, "Id of the event"),
+    column(
+        "event",
+        Base::String,
+        "Name of the event, such as $pageview",
+    ),
+    column("properties", Base::Json, "Properties of the event"),
+    column("timestamp", Base::UtcTime, "When it happened"),
+    column("distinct_id", Base::String, "Id the SDK gave to the user"),
+    column(
+        "elements_chain",
+        Base::String,
+        "Clicked element and its parents",
+    ),
+    column("created_at", Base::UtcTime, "When it was received"),
+    column("person_id", Base::Uuid, "The person, after merges"),
+    column("$session_id", Base::String, "Session of the event"),
+    column("$window_id", Base::String, "Browser tab of the event"),
+    column("$group_0", Base::String, "Key of the group of type 0"),
+    column("$group_1", Base::String, "Key of the group of type 1"),
+    column("$group_2", Base::String, "Key of the group of type 2"),
+    column("$group_3", Base::String, "Key of the group of type 3"),
+    column("$group_4", Base::String, "Key of the group of type 4"),
+    hidden(
+        "person_mode",
+        Base::String,
+        "full, propertyless or force_upgrade",
+    ),
+    hidden(
+        "event_person_id",
+        Base::Uuid,
+        "The person at the time of the event",
+    ),
+    hidden(
+        "elements_chain_href",
+        Base::String,
+        "Link of the clicked element",
+    ),
+    hidden("elements_chain_texts", Base::Array, "Texts of the elements"),
+    hidden("elements_chain_ids", Base::Array, "Ids of the elements"),
+    hidden(
+        "elements_chain_elements",
+        Base::Array,
+        "Kinds of the elements",
+    ),
+];
+
+const PERSONS: &[ColumnInfo] = &[
+    column("id", Base::Uuid, "Id of the person"),
+    column(
+        "created_at",
+        Base::UtcTime,
+        "When the person was first seen",
+    ),
+    column("properties", Base::Json, "Current properties"),
+    column(
+        "is_identified",
+        Base::Bool,
+        "Whether the person was identified",
+    ),
+];
+
+const GROUPS: &[ColumnInfo] = &[
+    column("index", Base::Int, "Index of the group type"),
+    column("key", Base::String, "Key of the group"),
+    column("created_at", Base::UtcTime, "When the group was first seen"),
+    column("properties", Base::Json, "Current properties"),
+];
+
+const COHORT_PEOPLE: &[ColumnInfo] = &[
+    column("person_id", Base::Uuid, "Member of the cohort"),
+    column("cohort_id", Base::Int, "Id of the cohort"),
+];
+
+const SESSIONS: &[ColumnInfo] = &[
+    column("session_id", Base::String, "Same as events.$session_id"),
+    hidden("id", Base::String, "Same as session_id"),
+    column("distinct_id", Base::String, "Last distinct id"),
+    column("$start_timestamp", Base::UtcTime, "First event"),
+    column("$end_timestamp", Base::UtcTime, "Last event"),
+    column(
+        "$session_duration",
+        Base::Int,
+        "Seconds from first to last event",
+    ),
+    hidden("duration", Base::Int, "Same as $session_duration"),
+    column("$urls", Base::Array, "All URLs"),
+    column("$num_uniq_urls", Base::Int, "Number of URLs"),
+    column("$pageview_count", Base::Int, "Number of $pageview events"),
+    column(
+        "$autocapture_count",
+        Base::Int,
+        "Number of $autocapture events",
+    ),
+    column("$screen_count", Base::Int, "Number of $screen events"),
+    column(
+        "$is_bounce",
+        Base::Bool,
+        "One page, no clicks, under 10 seconds",
+    ),
+    column("$entry_current_url", Base::String, "First URL"),
+    column("$entry_pathname", Base::String, "Path of the first URL"),
+    column("$entry_hostname", Base::String, "Host of the first URL"),
+    column("$end_current_url", Base::String, "Last URL"),
+    column("$end_pathname", Base::String, "Path of the last URL"),
+    column("$end_hostname", Base::String, "Host of the last URL"),
+    hidden(
+        "$exit_current_url",
+        Base::String,
+        "Same as $end_current_url",
+    ),
+    hidden("$exit_pathname", Base::String, "Same as $end_pathname"),
+    column(
+        "$entry_referring_domain",
+        Base::String,
+        "First referring domain",
+    ),
+    column("$entry_utm_source", Base::String, "First utm_source"),
+    column("$entry_utm_campaign", Base::String, "First utm_campaign"),
+    column("$entry_utm_medium", Base::String, "First utm_medium"),
+    column("$entry_utm_term", Base::String, "First utm_term"),
+    column("$entry_utm_content", Base::String, "First utm_content"),
+    column("$entry_gclid", Base::String, "First gclid"),
+    column("$entry_gad_source", Base::String, "First gad_source"),
+    column("$entry_fbclid", Base::String, "First fbclid"),
+];
+
+const REPLAYS: &[ColumnInfo] = &[
+    column("session_id", Base::String, "Same as events.$session_id"),
+    column("distinct_id", Base::String, "Id the SDK gave to the user"),
+    column("start_time", Base::UtcTime, "Start of the recording"),
+    column("end_time", Base::UtcTime, "End of the recording"),
+    hidden("min_first_timestamp", Base::UtcTime, "Same as start_time"),
+    hidden("max_last_timestamp", Base::UtcTime, "Same as end_time"),
+    column("first_url", Base::String, "First URL"),
+    column("click_count", Base::Int, "Number of clicks"),
+    column("keypress_count", Base::Int, "Number of key presses"),
+    column("mouse_activity_count", Base::Int, "Number of mouse events"),
+    column("active_milliseconds", Base::Int, "Time with activity"),
+    column("console_log_count", Base::Int, "Number of console messages"),
+    column(
+        "console_warn_count",
+        Base::Int,
+        "Number of console warnings",
+    ),
+    column("console_error_count", Base::Int, "Number of console errors"),
+    column("size", Base::Int, "Bytes stored"),
+    column("event_count", Base::Int, "Number of recorded events"),
+    column("message_count", Base::Int, "Number of uploads"),
+    column("snapshot_source", Base::String, "web or mobile"),
+];
+
+/// Names for `FROM`.
+pub(crate) const TABLES: [(&str, View, &str); 6] = [
+    ("events", View::Events, "All events"),
+    ("persons", View::Persons, "All persons"),
+    ("groups", View::Groups(None), "All groups"),
+    ("sessions", View::Sessions, "Events by session"),
+    ("cohort_people", View::CohortPeople, "Members of cohorts"),
+    (
+        "session_replay_events",
+        View::Replays,
+        "One row for each recording",
+    ),
+];
+
+impl View {
+    pub(crate) fn columns(self) -> &'static [ColumnInfo] {
+        match self {
+            Self::Events => EVENTS,
+            Self::Persons => PERSONS,
+            Self::Groups(_) => GROUPS,
+            Self::Sessions => SESSIONS,
+            Self::CohortPeople => COHORT_PEOPLE,
+            Self::Replays => REPLAYS,
+        }
+    }
+}
+
+/// One step into JSON: a name, or the number of an element from 1.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum Key {
+    Name(String),
+    Index(i64),
+    /// A value that is only known in ClickHouse.
+    Value(Sql),
+}
+
+/// What compiling adds to while it goes on.
+pub(crate) struct Shared<'a> {
+    pub env: &'a Environment,
+    pub params: Params,
+    pub made: u32,
+    /// What generated columns are called in the query, for error messages.
+    pub labels: Vec<(Name, String)>,
+}
+
+impl Shared<'_> {
+    pub(crate) fn name(&mut self, kind: char) -> Name {
+        self.made += 1;
+        Name::Made(kind, self.made - 1)
+    }
+
+    pub(crate) fn text(&mut self, text: &str) -> Sql {
+        self.params.add("String", ParamValue::Text(text.to_owned()))
+    }
+
+    pub(crate) fn timezone(&mut self) -> Sql {
+        let name = self.env.timezone.name();
+        self.text(name)
+    }
+}
+
+/// Reads a value out of JSON as text: strings without quotes, other values as JSON.
+/// NULL if it is missing or null.
+pub(crate) fn json_value(shared: &mut Shared, json: Sql, path: &[Key]) -> Sql {
+    let keys = path.iter().map(|key| match key {
+        Key::Name(name) => shared.text(name),
+        Key::Index(index) => Sql::Int(*index),
+        Key::Value(value) => value.clone(),
+    });
+    let mut args = vec![json];
+    args.extend(keys);
+    args.push(Sql::Text("Nullable(String)"));
+    func("JSONExtract", args)
+}
+
+/// One place in a query where a table is used. Collects the columns that the query
+/// needs, and then becomes a subquery with only those.
+pub(crate) struct TableUse {
+    pub view: View,
+    pub name: Name,
+    columns: Vec<(Sql, Name)>,
+    overrides: bool,
+    person: Option<Box<TableUse>>,
+    groups: [Option<Box<TableUse>>; 5],
+    session: Option<Box<TableUse>>,
+    /// Limits on the time of events, as operator and constant.
+    bounds: Vec<(&'static str, Sql)>,
+}
+
+/// Names inside the subquery of a table.
+const ROW: Name = Name::Fixed("r");
+const OVERRIDE: Name = Name::Fixed("o");
+const PERSON: Name = Name::Fixed("p");
+const SESSION: Name = Name::Fixed("s");
+const GROUP: [Name; 5] = [
+    Name::Fixed("g0"),
+    Name::Fixed("g1"),
+    Name::Fixed("g2"),
+    Name::Fixed("g3"),
+    Name::Fixed("g4"),
+];
+
+/// Longer sessions than this are not found by a filter on time.
+const SESSION_DAYS: i64 = 3;
+
+fn row(column: &'static str) -> Sql {
+    Sql::Column(ROW, Name::Fixed(column))
+}
+
+fn equals(left: Sql, right: Sql) -> Sql {
+    infix("=", left, right)
+}
+
+impl TableUse {
+    pub(crate) fn new(view: View, name: Name) -> Self {
+        Self {
+            view,
+            name,
+            columns: vec![],
+            overrides: false,
+            person: None,
+            groups: Default::default(),
+            session: None,
+            bounds: vec![],
+        }
+    }
+
+    /// The columns of `SELECT *`.
+    pub(crate) fn star(&self) -> impl Iterator<Item = &'static str> + use<> {
+        let columns = self.view.columns().iter();
+        columns
+            .filter(|column| column.star)
+            .map(|column| column.name)
+    }
+
+    /// Whether `name` can be the first part of a field.
+    pub(crate) fn has(&self, name: &str, env: &Environment) -> bool {
+        let own = self.view.columns().iter().any(|column| column.name == name);
+        let joined =
+            ["person", "session", "poe", "pdi"].contains(&name) || group_index(name, env).is_some();
+        own || (self.view == View::Events && joined)
+    }
+
+    /// A column by its path, such as `["person", "properties", "email"]`.
+    pub(crate) fn column(
+        &mut self,
+        shared: &mut Shared,
+        path: &[Key],
+        span: Span,
+    ) -> Result<(Sql, Type)> {
+        let (sql, kind) = self.read(shared, path, span)?;
+        let known = self.columns.iter().find(|(other, _)| *other == sql);
+        let name = match known {
+            Some((_, name)) => *name,
+            None => {
+                let name = shared.name('c');
+                let label = path.iter().map(|key| match key {
+                    Key::Name(name) => name.clone(),
+                    Key::Index(index) => index.to_string(),
+                    Key::Value(_) => "?".to_owned(),
+                });
+                let label = label.collect::<Vec<_>>().join(".");
+                shared.labels.push((name, label));
+                self.columns.push((sql, name));
+                name
+            }
+        };
+        Ok((Sql::Column(self.name, name), kind))
+    }
+
+    /// The generated name of a time column, if the query uses it.
+    pub(crate) fn time_columns(&self) -> Vec<Sql> {
+        let columns = self.columns.iter().filter(|(sql, _)| match self.view {
+            View::Events => *sql == row("timestamp"),
+            View::Sessions => *sql == session_start() || *sql == session_end(),
+            View::Replays => *sql == replay_start() || *sql == replay_end(),
+            _ => false,
+        });
+        columns
+            .map(|(_, name)| Sql::Column(self.name, *name))
+            .collect()
+    }
+
+    /// Limits what is read, when the query filters on a time column.
+    pub(crate) fn limit_time(&mut self, bounds: &[(&'static str, Sql)]) {
+        match self.view {
+            View::Events => {
+                if let Some(session) = &mut self.session {
+                    session.limit_time(bounds);
+                }
+            }
+            View::Sessions | View::Replays => {
+                let days = || func("toIntervalDay", [Sql::Int(SESSION_DAYS)]);
+                self.bounds.extend(bounds.iter().map(|(operator, limit)| {
+                    let limit = limit.clone();
+                    match *operator {
+                        ">" | ">=" => (">=", infix("-", limit, days())),
+                        _ => ("<=", infix("+", limit, days())),
+                    }
+                }));
+            }
+            _ => {}
+        }
+    }
+
+    fn unknown(&self, name: &str, span: Span, env: &Environment) -> Error {
+        let table = match self.view {
+            View::Events => "events",
+            View::Persons => "persons",
+            View::Groups(_) => "groups",
+            View::Sessions => "sessions",
+            View::CohortPeople => "cohort_people",
+            View::Replays => "session_replay_events",
+        };
+        let error = Error::new(format!("Table `{table}` has no column `{name}`."), span);
+        if name == "$channel_type" {
+            return error.suggest("Use `$entry_utm_medium` and `$entry_referring_domain`.");
+        }
+        if name.starts_with('$') && self.view == View::Events {
+            return error.suggest(format!("Did you mean `properties.{name}`?"));
+        }
+        error.did_you_mean(name, self.names(env))
+    }
+
+    /// All names that can be the first part of a field.
+    pub(crate) fn names<'e>(
+        &self,
+        env: &'e Environment,
+    ) -> impl Iterator<Item = &'e str> + use<'e> {
+        let events = self.view == View::Events;
+        let own = self.view.columns().iter().map(|column| column.name);
+        let groups = ["group_0", "group_1", "group_2", "group_3", "group_4"];
+        let named = env.group_types.iter().map(|(name, _)| name.as_str());
+        let joined = ["person", "session"].into_iter().chain(groups).chain(named);
+        own.chain(joined.filter(move |_| events))
+    }
+
+    fn property(
+        &self,
+        shared: &mut Shared,
+        owner: PropertyOwner,
+        json: Sql,
+        path: &[Key],
+    ) -> (Sql, Type) {
+        if path.is_empty() {
+            return (json, Type::new(Base::Json));
+        }
+        let value = json_value(shared, json, path);
+        let known = match path {
+            [Key::Name(name)] => {
+                let types = &shared.env.property_types;
+                types.get(&(owner, name.clone())).copied()
+            }
+            _ => None,
+        };
+        match known {
+            None => (value, Type::nullable(Base::String)),
+            Some(PropertyType::Numeric) => (
+                func("accurateCastOrNull", [value, Sql::Text("Float64")]),
+                Type::nullable(Base::Float),
+            ),
+            Some(PropertyType::Boolean) => {
+                let texts = Sql::Array(vec![Sql::Text("true"), Sql::Text("false")]);
+                let values = Sql::Array(vec![Sql::Bool(true), Sql::Bool(false)]);
+                (
+                    func("transform", [value, texts, values, Sql::Null]),
+                    Type::nullable(Base::Bool),
+                )
+            }
+            Some(PropertyType::DateTime) => (
+                func(
+                    "parseDateTime64BestEffortOrNull",
+                    [value, Sql::Int(6), shared.timezone()],
+                ),
+                Type::nullable(Base::Time),
+            ),
+        }
+    }
+
+    /// The expression for a column, in terms of the tables inside the subquery.
+    fn read(&mut self, shared: &mut Shared, path: &[Key], span: Span) -> Result<(Sql, Type)> {
+        let env = shared.env;
+        let Some((Key::Name(first), rest)) = path.split_first() else {
+            return Err(Error::new("A column has no name.", span));
+        };
+        let first = first.as_str();
+        if self.view == View::Events {
+            if let Some(index) = group_index(first, env) {
+                return self.group_column(shared, index, rest, span);
+            }
+            match first {
+                "person" | "poe" => return self.person_column(shared, rest, span),
+                "session" if !rest.is_empty() => {
+                    let session = || Box::new(TableUse::new(View::Sessions, SESSION));
+                    let session = self.session.get_or_insert_with(session);
+                    return session.column(shared, rest, span);
+                }
+                "pdi" => {
+                    let message = "`pdi` is not supported.";
+                    return Err(Error::new(message, span)
+                        .suggest("Use `person_id` or `person.properties`."));
+                }
+                _ => {}
+            }
+        }
+        let info = self
+            .view
+            .columns()
+            .iter()
+            .find(|column| column.name == first);
+        let Some(info) = info else {
+            return Err(match (first, self.view) {
+                ("person" | "session", View::Events) => {
+                    let message = format!("`{first}` is not a column.");
+                    Error::new(message, span)
+                        .suggest(format!("Name a column of it, such as `{first}.id`."))
+                }
+                ("team_id", _) => Error::new("`team_id` cannot be used.", span)
+                    .suggest("Remove it: queries only see their own project."),
+                _ => self.unknown(first, span, env),
+            });
+        };
+        if info.base == Base::Json {
+            let owner = match self.view {
+                View::Persons => PropertyOwner::Person,
+                View::Groups(Some(index)) => PropertyOwner::Group(index),
+                _ => PropertyOwner::Event,
+            };
+            return Ok(self.property(shared, owner, row("properties"), rest));
+        }
+        let kind = Type {
+            base: info.base,
+            nullable: info.base == Base::String
+                && self.view == View::Sessions
+                && first.starts_with('$'),
+        };
+        let sql = match self.view {
+            View::Events => self.event_column(shared, first),
+            View::Persons | View::CohortPeople => match first {
+                "is_identified" => row("is_identified"),
+                "id" => row("id"),
+                "person_id" => row("person_id"),
+                "cohort_id" => row("cohort_id"),
+                _ => row("created_at"),
+            },
+            View::Groups(_) => match first {
+                "index" => row("type_index"),
+                "key" => row("group_key"),
+                _ => row("created_at"),
+            },
+            View::Sessions => session_column(shared, first),
+            View::Replays => replay_column(first),
+        };
+        let kind = match first {
+            "$is_bounce" => Type::nullable(Base::Bool),
+            _ => kind,
+        };
+        match rest {
+            [] => Ok((sql, kind)),
+            _ => Err(Error::new(format!("`{first}` has no parts."), span)),
+        }
+    }
+
+    fn event_column(&mut self, shared: &mut Shared, name: &str) -> Sql {
+        // From PostHog's columns of the same names.
+        let elements = |pattern| func("extractAll", [row("elements_chain"), Sql::Text(pattern)]);
+        match name {
+            "uuid" => row("uuid"),
+            "event" => row("event"),
+            "distinct_id" => row("distinct_id"),
+            "elements_chain" => row("elements_chain"),
+            "created_at" => row("created_at"),
+            "person_id" => self.person_id(),
+            "event_person_id" => row("person_id"),
+            "person_mode" => func("toString", [row("person_mode")]),
+            "$session_id" => row("session_id"),
+            "$window_id" => {
+                let window = json_value(shared, row("properties"), &[Key::Name(name.to_owned())]);
+                func("ifNull", [window, Sql::Text("")])
+            }
+            "$group_0" => row("group_0"),
+            "$group_1" => row("group_1"),
+            "$group_2" => row("group_2"),
+            "$group_3" => row("group_3"),
+            "$group_4" => row("group_4"),
+            "elements_chain_href" => {
+                let pattern = Sql::Text("(?::|\")href=\"(.*?)\"");
+                func("extract", [row("elements_chain"), pattern])
+            }
+            "elements_chain_texts" => func("arrayDistinct", [elements("(?::|\")text=\"(.*?)\"")]),
+            "elements_chain_ids" => func("arrayDistinct", [elements("(?::|\")attr_id=\"(.*?)\"")]),
+            "elements_chain_elements" => {
+                let pattern = "(?:^|;)(a|button|form|input|select|textarea|label)(?:\\.|$|:)";
+                func("arrayDistinct", [elements(pattern)])
+            }
+            _ => row("timestamp"),
+        }
+    }
+
+    /// The person of an event after merges.
+    fn person_id(&mut self) -> Sql {
+        self.overrides = true;
+        let found = |column| Sql::Column(OVERRIDE, Name::Fixed(column));
+        let merged = func("notEmpty", [found("distinct_id")]);
+        func("if", [merged, found("person_id"), row("person_id")])
+    }
+
+    fn person_column(
+        &mut self,
+        shared: &mut Shared,
+        path: &[Key],
+        span: Span,
+    ) -> Result<(Sql, Type)> {
+        let current = shared.env.person_properties_current;
+        match path {
+            [Key::Name(name)] if name == "id" => {
+                return Ok((self.person_id(), Type::new(Base::Uuid)));
+            }
+            [Key::Name(name), rest @ ..] if name == "properties" && !current => {
+                let json = row("person_properties");
+                return Ok(self.property(shared, PropertyOwner::Person, json, rest));
+            }
+            [Key::Name(name)] if name == "created_at" && !current => {
+                return Ok((row("person_created_at"), Type::new(Base::UtcTime)));
+            }
+            [] => {
+                return Err(Error::new("`person` is not a column.", span)
+                    .suggest("Use `person_id` or `person.properties`."));
+            }
+            _ => {}
+        }
+        self.overrides = true;
+        let person = || Box::new(TableUse::new(View::Persons, PERSON));
+        let person = self.person.get_or_insert_with(person);
+        person.column(shared, path, span)
+    }
+
+    fn group_column(
+        &mut self,
+        shared: &mut Shared,
+        index: u8,
+        path: &[Key],
+        span: Span,
+    ) -> Result<(Sql, Type)> {
+        let at = usize::from(index);
+        if path.is_empty() {
+            let message = "A group is not a column.";
+            return Err(
+                Error::new(message, span).suggest(format!("Use `$group_{index}` for its key."))
+            );
+        }
+        let group = || Box::new(TableUse::new(View::Groups(Some(index)), GROUP[at]));
+        let group = self.groups[at].get_or_insert_with(group);
+        group.column(shared, path, span)
+    }
+
+    /// The subquery for this table.
+    pub(crate) fn finish(mut self, env: &Environment) -> Source {
+        let team = env.team;
+        let scan = |table| {
+            Source::Table(Scan {
+                table,
+                team,
+                name: ROW,
+            })
+        };
+        let live = || equals(row("is_deleted"), Sql::Int(0));
+        // Joins need a key even if the query does not.
+        let key = |column| (row(column), Name::Fixed("key"));
+        let mut select = Select::default();
+        let mut filters = Vec::new();
+        match self.view {
+            View::Events => {
+                select.from = Some(scan(Table::Events));
+                let person_id = self.overrides.then(|| self.person_id());
+                if self.overrides {
+                    let overrides = Select {
+                        columns: vec![
+                            (row("distinct_id"), Name::Fixed("distinct_id")),
+                            (row("person_id"), Name::Fixed("person_id")),
+                        ],
+                        from: Some(scan(Table::PersonOverrides)),
+                        filter: Some(live()),
+                        ..Select::default()
+                    };
+                    let id = Sql::Column(OVERRIDE, Name::Fixed("distinct_id"));
+                    select.joins.push(Join {
+                        kind: "LEFT",
+                        source: Source::Query(Box::new(query(overrides)), OVERRIDE),
+                        on: Some(equals(id, row("distinct_id"))),
+                    });
+                }
+                let mut join = |joined: Option<Box<TableUse>>, on: Option<Sql>| {
+                    if let (Some(joined), Some(on)) = (joined, on) {
+                        let key = Sql::Column(joined.name, Name::Fixed("key"));
+                        select.joins.push(Join {
+                            kind: "LEFT",
+                            source: joined.finish(env),
+                            on: Some(equals(key, on)),
+                        });
+                    }
+                };
+                join(self.person, person_id);
+                let keys = ["group_0", "group_1", "group_2", "group_3", "group_4"];
+                for (group, key) in self.groups.into_iter().zip(keys) {
+                    join(group, Some(row(key)));
+                }
+                join(self.session, Some(row("session_id")));
+            }
+            View::Persons => {
+                select.from = Some(scan(Table::Persons));
+                filters.push(live());
+                self.columns.push(key("id"));
+            }
+            View::Groups(index) => {
+                select.from = Some(scan(Table::Groups));
+                filters.push(live());
+                if let Some(index) = index {
+                    filters.push(equals(row("type_index"), Sql::Int(index.into())));
+                }
+                self.columns.push(key("group_key"));
+            }
+            View::CohortPeople => {
+                select.from = Some(scan(Table::CohortMembers));
+                let versions = env.cohorts.iter();
+                let versions = versions
+                    .map(|cohort| Sql::Tuple(vec![Sql::Int(cohort.id), Sql::Int(cohort.version)]));
+                let versions: Vec<Sql> = versions.collect();
+                filters.push(match versions.is_empty() {
+                    true => Sql::Bool(false),
+                    false => {
+                        let member = Sql::Tuple(vec![row("cohort_id"), row("version")]);
+                        infix("IN", member, Sql::Array(versions))
+                    }
+                });
+            }
+            View::Sessions => {
+                select.from = Some(scan(Table::Events));
+                filters.push(func("notEmpty", [row("session_id")]));
+                let bounds = self.bounds.into_iter();
+                filters.extend(bounds.map(|(op, limit)| infix(op, row("timestamp"), limit)));
+                select.group_by = vec![row("session_id")];
+                self.columns.push(key("session_id"));
+            }
+            View::Replays => {
+                select.from = Some(scan(Table::ReplayBlocks));
+                filters.push(live());
+                filters.push(infix(">", row("expires_at"), func("now", [])));
+                let bounds = self.bounds.into_iter();
+                filters.extend(bounds.map(|(op, limit)| infix(op, row("first_timestamp"), limit)));
+                select.group_by = vec![row("session_id")];
+                self.columns.push(key("session_id"));
+            }
+        }
+        if self.columns.is_empty() {
+            // `SELECT count() FROM events`
+            self.columns.push((Sql::Int(1), Name::Fixed("one")));
+        }
+        select.columns = self.columns;
+        select.filter = all(filters);
+        Source::Query(Box::new(query(select)), self.name)
+    }
+}
+
+pub(crate) fn query(select: Select) -> Query {
+    Query {
+        body: Body::Select(Box::new(select)),
+        ..Query::default()
+    }
+}
+
+/// Members of a cohort, for `person_id IN COHORT 1`.
+pub(crate) fn cohort_members(env: &Environment, cohort: &Cohort) -> Query {
+    let id = equals(row("cohort_id"), Sql::Int(cohort.id));
+    let version = equals(row("version"), Sql::Int(cohort.version));
+    query(Select {
+        columns: vec![(row("person_id"), Name::Fixed("person_id"))],
+        from: Some(Source::Table(Scan {
+            table: Table::CohortMembers,
+            team: env.team,
+            name: ROW,
+        })),
+        filter: all(vec![id, version]),
+        ..Select::default()
+    })
+}
+
+/// `group_0` or the name of a group type, such as `company`.
+fn group_index(name: &str, env: &Environment) -> Option<u8> {
+    let number = name.strip_prefix("group_").and_then(|n| n.parse().ok());
+    let number = number.filter(|index| *index < 5);
+    let named = || env.group_types.iter().find(|(other, _)| other == name);
+    number.or_else(|| named().map(|(_, index)| *index).filter(|index| *index < 5))
+}
+
+fn session_start() -> Sql {
+    func("min", [row("timestamp")])
+}
+
+fn session_end() -> Sql {
+    func("max", [row("timestamp")])
+}
+
+/// Sessions are not stored: every column is an aggregate of the events.
+fn session_column(shared: &mut Shared, name: &str) -> Sql {
+    let count = |event| func("countIf", [equals(row("event"), Sql::Text(event))]);
+    let duration = || {
+        func(
+            "dateDiff",
+            [Sql::Text("second"), session_start(), session_end()],
+        )
+    };
+    let mut property =
+        |name: &str| json_value(shared, row("properties"), &[Key::Name(name.to_owned())]);
+    // Rows without the property are left out by these functions.
+    let first = |value| func("argMin", [value, row("timestamp")]);
+    let last = |value| func("argMax", [value, row("timestamp")]);
+    if let Some(name) = name.strip_prefix("$entry_") {
+        let url = |value: Sql| value;
+        return match name {
+            "current_url" => first(url(property("$current_url"))),
+            "pathname" => func("path", [first(property("$current_url"))]),
+            "hostname" => func("domain", [first(property("$current_url"))]),
+            "referring_domain" => first(property("$referring_domain")),
+            other => first(property(other)),
+        };
+    }
+    match name {
+        "session_id" | "id" => row("session_id"),
+        "distinct_id" => last(row("distinct_id")),
+        "$start_timestamp" => session_start(),
+        "$end_timestamp" => session_end(),
+        "$session_duration" | "duration" => duration(),
+        "$urls" => func("groupUniqArray", [property("$current_url")]),
+        "$num_uniq_urls" => func("uniqExact", [property("$current_url")]),
+        "$pageview_count" => count("$pageview"),
+        "$autocapture_count" => count("$autocapture"),
+        "$screen_count" => count("$screen"),
+        "$is_bounce" => {
+            let pages = infix("+", count("$pageview"), count("$screen"));
+            let stayed = Sql::Infix(
+                "OR",
+                vec![
+                    infix(">=", pages.clone(), Sql::Int(2)),
+                    infix(">", count("$autocapture"), Sql::Int(0)),
+                    infix(">=", duration(), Sql::Int(10)),
+                ],
+            );
+            // Without a page, a session counts neither way.
+            let bounced = func("toBool", [func("not", [stayed])]);
+            func("if", [equals(pages, Sql::Int(0)), Sql::Null, bounced])
+        }
+        "$end_pathname" | "$exit_pathname" => func("path", [last(property("$current_url"))]),
+        "$end_hostname" => func("domain", [last(property("$current_url"))]),
+        _ => last(property("$current_url")),
+    }
+}
+
+fn replay_start() -> Sql {
+    func("min", [row("first_timestamp")])
+}
+
+fn replay_end() -> Sql {
+    func("max", [row("last_timestamp")])
+}
+
+fn replay_column(name: &str) -> Sql {
+    let sum = |column| func("sum", [row(column)]);
+    match name {
+        "session_id" => row("session_id"),
+        "distinct_id" => func("any", [row("distinct_id")]),
+        "start_time" | "min_first_timestamp" => replay_start(),
+        "end_time" | "max_last_timestamp" => replay_end(),
+        "first_url" => {
+            let known = func("notEmpty", [row("first_url")]);
+            func(
+                "argMinIf",
+                [row("first_url"), row("first_timestamp"), known],
+            )
+        }
+        "click_count" => sum("click_count"),
+        "keypress_count" => sum("keypress_count"),
+        "mouse_activity_count" => sum("mouse_activity_count"),
+        "active_milliseconds" => sum("active_milliseconds"),
+        "console_log_count" => sum("console_log_count"),
+        "console_warn_count" => sum("console_warn_count"),
+        "console_error_count" => sum("console_error_count"),
+        "size" => sum("length"),
+        "event_count" => sum("event_count"),
+        "message_count" => func("count", []),
+        _ => func("any", [row("snapshot_source")]),
+    }
+}
