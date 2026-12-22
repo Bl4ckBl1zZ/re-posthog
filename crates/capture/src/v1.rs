@@ -92,7 +92,10 @@ impl Error {
     }
 
     fn header(text: impl fmt::Display) -> Self {
-        Self::bad("invalid_header_value", format!("invalid header value: {text}"))
+        Self::bad(
+            "invalid_header_value",
+            format!("invalid header value: {text}"),
+        )
     }
 
     fn unavailable() -> Self {
@@ -110,7 +113,11 @@ impl Error {
 
     fn too_large(text: impl fmt::Display) -> Self {
         let status = StatusCode::PAYLOAD_TOO_LARGE;
-        Self::new(status, "payload_too_large", format!("payload too large: {text}"))
+        Self::new(
+            status,
+            "payload_too_large",
+            format!("payload too large: {text}"),
+        )
     }
 }
 
@@ -212,7 +219,8 @@ impl Head {
         }
         let text = |name: &str| {
             let value = headers.get(name).and_then(|value| value.to_str().ok());
-            let wrong = || Error::header(format_args!("{name} contains non-visible ASCII characters"));
+            let wrong =
+                || Error::header(format_args!("{name} contains non-visible ASCII characters"));
             value.ok_or_else(wrong)
         };
 
@@ -711,7 +719,11 @@ fn captured(
         name if name.len() > MAX_NAME_BYTES => return Err("event_name_too_long"),
         _ => {}
     }
-    let id = event.distinct_id.required("distinct_id").map_err(missing)?.trim();
+    let id = event
+        .distinct_id
+        .required("distinct_id")
+        .map_err(missing)?
+        .trim();
     if id.is_empty() {
         return Err("missing_distinct_id");
     }
@@ -768,7 +780,10 @@ fn restored(
         ("$cookieless_mode", flag(options.cookieless_mode)),
         ("$ignore_sent_at", flag(options.disable_skew_correction)),
         ("$product_tour_id", tour),
-        ("$process_person_profile", flag(options.process_person_profile)),
+        (
+            "$process_person_profile",
+            flag(options.process_person_profile),
+        ),
     ];
     if let Some((name, version)) = &head.library {
         let sent = Properties::read(Some(event.properties));
@@ -789,7 +804,9 @@ fn restored(
     if added.is_empty() {
         return Ok(event.properties.to_owned());
     }
-    let more = added.iter().flat_map(|(key, value)| [Some(key.len() + 4), value.as_ref().map(String::len)]);
+    let more = added
+        .iter()
+        .flat_map(|(key, value)| [Some(key.len() + 4), value.as_ref().map(String::len)]);
     let more = more.flatten().sum();
     let mut object = Object::copy(event.properties, more, |key| {
         added.iter().any(|(name, _)| *name == key)

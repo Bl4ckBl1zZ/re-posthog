@@ -38,7 +38,8 @@ async fn main() -> anyhow::Result<()> {
 async fn serve(port: u16) -> anyhow::Result<()> {
     let log = MemoryLog::default();
     for stream in [Stream::Events, Stream::Replay] {
-        log.register(stream, Consumer::Ingest, Start::Oldest).await?;
+        log.register(stream, Consumer::Ingest, Start::Oldest)
+            .await?;
         tokio::spawn(consume(log.clone(), stream));
     }
     let mut context = testing::context();
@@ -143,7 +144,9 @@ fn recording(bytes: usize) -> String {
     let mut index: u64 = 1;
     while text.len() < bytes {
         // Not random, but not repeated either.
-        index = index.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+        index = index
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
         text.push_str(&format!("<div class=\"c{index:x}\">text</div>"));
     }
     let data = json!([{"type": 2, "timestamp": 1_751_371_140_000_u64, "data": {"html": text}}]);
@@ -177,9 +180,30 @@ fn loads() -> anyhow::Result<Vec<Load>> {
     let large = gzip(recording(15 << 20).as_bytes())?;
     Ok(vec![
         load("/e, 1 event, gzip", "/e", None, one, 1, 64),
-        load("/batch, 100 events", "/batch", None, v0.clone().into(), 100, 64),
-        load("/batch, 100 events, gzip", "/batch", None, gzip(v0.as_bytes())?, 100, 64),
-        load("v1, 100 events, zstd", v1_path, Some("zstd"), v1_zstd, 100, 64),
+        load(
+            "/batch, 100 events",
+            "/batch",
+            None,
+            v0.clone().into(),
+            100,
+            64,
+        ),
+        load(
+            "/batch, 100 events, gzip",
+            "/batch",
+            None,
+            gzip(v0.as_bytes())?,
+            100,
+            64,
+        ),
+        load(
+            "v1, 100 events, zstd",
+            v1_path,
+            Some("zstd"),
+            v1_zstd,
+            100,
+            64,
+        ),
         load("/s, 1 MiB, gzip", "/s", None, recordings, 1, 64),
         Load {
             may_refuse: true,

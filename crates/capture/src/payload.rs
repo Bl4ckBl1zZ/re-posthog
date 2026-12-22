@@ -292,13 +292,18 @@ mod tests {
 
     #[test]
     fn queries() {
-        let query = Query::parse(Some("compression=GZIP-js&_=1751371210000&beacon=1&data=a%2Bb+c"));
+        let query = Query::parse(Some(
+            "compression=GZIP-js&_=1751371210000&beacon=1&data=a%2Bb+c",
+        ));
         assert_eq!(query.compression, Some(Compression::Gzip));
         assert_eq!(query.sent_at.unwrap().timestamp(), 1_751_371_210);
         assert_eq!((query.beacon, query.data.as_deref()), (true, Some("a+b c")));
         let query = Query::parse(Some("compression=x&_=yesterday&beacon=true&data="));
         assert!(query.compression.is_none() && query.sent_at.is_none());
         assert!(!query.beacon && query.data.is_none());
-        assert!(Query::parse(Some("_=1751371210")).sent_at.is_none(), "seconds");
+        assert!(
+            Query::parse(Some("_=1751371210")).sent_at.is_none(),
+            "seconds"
+        );
     }
 }

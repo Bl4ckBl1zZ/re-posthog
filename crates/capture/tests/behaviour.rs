@@ -1,5 +1,7 @@
 //! What the fixtures cannot show: failures of the log, bad connections and limits.
 
+#![allow(clippy::unwrap_used, reason = "tests may panic")]
+
 mod common;
 
 use std::convert::Infallible;
@@ -74,7 +76,11 @@ async fn every_path_works_with_and_without_a_slash() {
     for path in V0_PATHS {
         for path in [path.to_owned(), format!("{path}/")] {
             let answer = text(send(&server, post(&path, event("a"))).await).await;
-            assert_eq!(answer, (StatusCode::OK, r#"{"status":"Ok"}"#.into()), "{path}");
+            assert_eq!(
+                answer,
+                (StatusCode::OK, r#"{"status":"Ok"}"#.into()),
+                "{path}"
+            );
             sent += 1;
             assert_eq!(events(&*log).await.len(), sent);
         }
@@ -125,7 +131,13 @@ async fn a_log_that_fails_makes_clients_retry() {
             assert_eq!(text(answer).await, expected);
         }
         let answer = send(&server, post("/s?beacon=1", recording("[]"))).await;
-        assert_eq!((answer.status().as_u16(), &answer.headers()["retry-after"] == "30"), (503, true));
+        assert_eq!(
+            (
+                answer.status().as_u16(),
+                &answer.headers()["retry-after"] == "30"
+            ),
+            (503, true)
+        );
 
         let answer = send(&server, post_v1(batch_v1(&["a", "b", ""]))).await;
         assert_eq!(answer.headers()["retry-after"], *seconds);
@@ -133,7 +145,11 @@ async fn a_log_that_fails_makes_clients_retry() {
         assert_eq!(status, 200);
         let results = &serde_json::from_str::<Value>(&body).unwrap()["results"];
         let retry = json!({"result": "retry", "details": "not_persisted"});
-        assert_eq!(results.as_object().unwrap().len(), 3, "every event is listed");
+        assert_eq!(
+            results.as_object().unwrap().len(),
+            3,
+            "every event is listed"
+        );
         assert_eq!(results[Uuid::from_u128(1).to_string()], retry);
         assert_eq!(results[Uuid::from_u128(2).to_string()], retry);
         assert_eq!(results[Uuid::from_u128(3).to_string()]["result"], "drop");
@@ -145,7 +161,10 @@ async fn a_request_is_one_append() {
     let log = Arc::new(TestLog::default());
     let server = server(&log);
     let names: Vec<String> = (0..500).map(|n| format!("event {n}")).collect();
-    let all = format!("[{}]", names.iter().map(|n| event(n)).collect::<Vec<_>>().join(","));
+    let all = format!(
+        "[{}]",
+        names.iter().map(|n| event(n)).collect::<Vec<_>>().join(",")
+    );
     assert_eq!(send(&server, post("/batch", all)).await.status(), 200);
     let names: Vec<&str> = names.iter().map(String::as_str).collect();
     assert_eq!(send(&server, post_v1(batch_v1(&names))).await.status(), 200);
@@ -158,10 +177,10 @@ async fn a_request_is_one_append() {
 async fn properties_keep_their_bytes() {
     let log = Arc::new(TestLog::default());
     let server = server(&log);
-    let sent = r#"{ "b" : 12345678901234567890.10,"a":"\u0000\u001f\u008b\/", "b":[1.0 , 1e2],"c":{}}"#;
-    let body = format!(
-        r#"{{"token":"{TOKEN}","event":"a","distinct_id":"d","properties":{sent}}}"#
-    );
+    let sent =
+        r#"{ "b" : 12345678901234567890.10,"a":"\u0000\u001f\u008b\/", "b":[1.0 , 1e2],"c":{}}"#;
+    let body =
+        format!(r#"{{"token":"{TOKEN}","event":"a","distinct_id":"d","properties":{sent}}}"#);
     assert_eq!(send(&server, post("/e", body)).await.status(), 200);
     assert_eq!(events(&*log).await[0].properties.get(), sent);
 
@@ -179,7 +198,10 @@ async fn recordings_keep_binary_strings() {
     let log = Arc::new(TestLog::default());
     let server = server(&log);
     // Compressed by the recorder, one character per byte: escaped and as it is.
-    let binary: String = gzip(b"[{\"id\":1}]").iter().map(|&b| char::from(b)).collect();
+    let binary: String = gzip(b"[{\"id\":1}]")
+        .iter()
+        .map(|&b| char::from(b))
+        .collect();
     let escaped = serde_json::to_string(&binary).unwrap();
     let nested = format!("{}1{}", "[".repeat(200), "]".repeat(200));
     let items = format!(
@@ -204,10 +226,16 @@ async fn a_retry_has_the_same_event_keys() {
         assert_eq!(send(&server, post("/e", body.clone())).await.status(), 200);
     }
     let stored = events(&*log).await;
-    let keys: Vec<_> = stored.iter().map(|e| (&e.event, e.uuid, e.timestamp)).collect();
+    let keys: Vec<_> = stored
+        .iter()
+        .map(|e| (&e.event, e.uuid, e.timestamp))
+        .collect();
     assert_eq!(keys.len(), 4);
     assert_eq!(keys[0..2], keys[2..4]);
-    assert_eq!((keys[0].0.as_str(), keys[1].0.as_str()), ("$pageview", "$$heatmap"));
+    assert_eq!(
+        (keys[0].0.as_str(), keys[1].0.as_str()),
+        ("$pageview", "$$heatmap")
+    );
     assert_ne!(keys[0].1, keys[1].1);
 }
 
@@ -216,7 +244,10 @@ async fn a_client_that_leaves_while_sending_stores_nothing() {
     let log = Arc::new(TestLog::default());
     let server = server(&log);
     for path in ["/e", "/s", "/i/v1/analytics/events"] {
-        let parts = [Ok(Bytes::from("{\"event\":")), Err(std::io::Error::other("reset"))];
+        let parts = [
+            Ok(Bytes::from("{\"event\":")),
+            Err(std::io::Error::other("reset")),
+        ];
         let mut request = post_v1(Body::from_stream(futures::stream::iter(parts)));
         *request.uri_mut() = path.parse().unwrap();
         let status = send(&server, request).await.status();
@@ -244,7 +275,11 @@ async fn an_append_goes_on_when_the_client_leaves() {
 async fn slow_bodies() {
     let log = Arc::new(TestLog::default());
     let server = server(&log);
-    let whole = vec![r#"{"event":"a","dis"#, r#"tinct_id":"d","tok"#, r#"en":"phc_test"}"#];
+    let whole = vec![
+        r#"{"event":"a","dis"#,
+        r#"tinct_id":"d","tok"#,
+        r#"en":"phc_test"}"#,
+    ];
     let steady = slow(whole.clone(), Duration::from_secs(20));
     assert_eq!(send(&server, post("/e", steady)).await.status(), 200);
     assert_eq!(events(&*log).await.len(), 1);
@@ -252,7 +287,11 @@ async fn slow_bodies() {
     let stalled = slow(whole.clone(), Duration::from_secs(31));
     let answer = send(&server, post("/e", stalled)).await;
     assert_eq!(answer.headers()["retry-after"], "30");
-    assert_eq!(answer.status(), 503, "a 4xx would make browsers drop the events");
+    assert_eq!(
+        answer.status(),
+        503,
+        "a 4xx would make browsers drop the events"
+    );
 
     let stalled = slow(whole, Duration::from_secs(31));
     let answer = send(&server, post_v1(stalled)).await;
@@ -264,7 +303,10 @@ async fn slow_bodies() {
     let start = Instant::now();
     let dripping = slow(vec![" "; 1000], Duration::from_secs(1));
     assert_eq!(send(&server, post("/e", dripping)).await.status(), 503);
-    assert!(start.elapsed() < Duration::from_secs(130), "there is a limit for the whole body");
+    assert!(
+        start.elapsed() < Duration::from_secs(130),
+        "there is a limit for the whole body"
+    );
     assert_eq!(events(&*log).await.len(), 1);
 }
 
@@ -272,7 +314,8 @@ async fn slow_bodies() {
 async fn bodies_in_flight_are_limited() {
     let log = Arc::new(TestLog::closed());
     let settings = Settings {
-        in_flight_bytes: 1024 * 1024,
+        // Enough for one of them, but not for what two need together.
+        in_flight_bytes: 700_000,
         ..Settings::default()
     };
     let server = server_with(&log, settings);
@@ -291,7 +334,10 @@ async fn bodies_in_flight_are_limited() {
         assert_eq!(answer.headers()["retry-after"], "30");
     }
     let answer = send(&server, post_v1(large("second"))).await;
-    assert_eq!((answer.status(), &answer.headers()["retry-after"] == "30"), (StatusCode::SERVICE_UNAVAILABLE, true));
+    assert_eq!(
+        (answer.status(), &answer.headers()["retry-after"] == "30"),
+        (StatusCode::SERVICE_UNAVAILABLE, true)
+    );
 
     log.gate.add_permits(100);
     assert_eq!(first.await.unwrap(), 200);
@@ -309,9 +355,15 @@ async fn bombs_are_refused() {
     let bomb = gzip(&zeros);
     let base64 = base64::engine::general_purpose::STANDARD.encode(&bomb);
     let too_large = StatusCode::PAYLOAD_TOO_LARGE;
-    assert_eq!(send(&server, post("/e", bomb.clone())).await.status(), too_large);
+    assert_eq!(
+        send(&server, post("/e", bomb.clone())).await.status(),
+        too_large
+    );
     assert_eq!(send(&server, post("/e", base64)).await.status(), too_large);
-    assert_eq!(send(&server, post("/s", bomb.clone())).await.status(), too_large);
+    assert_eq!(
+        send(&server, post("/s", bomb.clone())).await.status(),
+        too_large
+    );
 
     let mut zlib = flate2::write::ZlibEncoder::new(Vec::new(), Compression::fast());
     zlib.write_all(&zeros).unwrap();
@@ -324,15 +376,27 @@ async fn bombs_are_refused() {
         ("zstd", zstd::encode_all(&zeros[..], 1).unwrap()),
     ] {
         let mut request: Request<Body> = post_v1(body);
-        request.headers_mut().insert("content-encoding", encoding.parse().unwrap());
-        assert_eq!(send(&server, request).await.status(), too_large, "{encoding}");
+        request
+            .headers_mut()
+            .insert("content-encoding", encoding.parse().unwrap());
+        assert_eq!(
+            send(&server, request).await.status(),
+            too_large,
+            "{encoding}"
+        );
     }
 
     let long = post("/batch", vec![b' '; 21 * 1024 * 1024]);
     assert_eq!(send(&server, long).await.status(), too_large);
     let many = format!("[{}{{}}]", "{},".repeat(200_000));
-    assert_eq!(send(&server, post("/batch", many)).await.status(), too_large);
-    let many = format!(r#"{{"created_at":"","batch":[{}{{}}]}}"#, "{},".repeat(200_000));
+    assert_eq!(
+        send(&server, post("/batch", many)).await.status(),
+        too_large
+    );
+    let many = format!(
+        r#"{{"created_at":"","batch":[{}{{}}]}}"#,
+        "{},".repeat(200_000)
+    );
     assert_eq!(send(&server, post_v1(many)).await.status(), too_large);
 
     let deep = format!("{}{}", "[".repeat(100_000), "]".repeat(100_000));
@@ -340,7 +404,10 @@ async fn bombs_are_refused() {
     assert_eq!(send(&server, post("/e", nested)).await.status(), 400);
     let nested = post("/s", recording(&deep));
     assert_eq!(send(&server, nested).await.status(), 400);
-    let nested = batch_v1(&["a"]).replace("\"event\"", &format!("\"properties\":{{\"a\":{deep}}},\"event\""));
+    let nested = batch_v1(&["a"]).replace(
+        "\"event\"",
+        &format!("\"properties\":{{\"a\":{deep}}},\"event\""),
+    );
     let (_, body) = text(send(&server, post_v1(nested)).await).await;
     assert!(body.contains("malformed_event_properties"), "{body}");
     assert_eq!(log.appends.load(Ordering::SeqCst), 0);

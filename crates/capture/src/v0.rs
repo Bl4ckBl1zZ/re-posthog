@@ -40,7 +40,12 @@ pub struct Path {
     pub engage: bool,
 }
 
-pub async fn handle(context: Context, intake: Arc<Intake>, path: Path, request: Request) -> Response {
+pub async fn handle(
+    context: Context,
+    intake: Arc<Intake>,
+    path: Path,
+    request: Request,
+) -> Response {
     let (head, body) = request.into_parts();
     let query = Query::parse(head.uri.query());
     let beacon = query.beacon;
@@ -60,7 +65,11 @@ pub async fn handle(context: Context, intake: Arc<Intake>, path: Path, request: 
         let work = move || {
             let twice = path.unwrap_twice;
             let text = payload::decode(received, &head.headers, &query, DECODED_BYTES, twice)?;
-            let source = Source { now, ip, sent_at: query.sent_at };
+            let source = Source {
+                now,
+                ip,
+                sent_at: query.sent_at,
+            };
             records(text, &source, path)
         };
         let done = store::compute(&intake, long, work).await;
@@ -93,7 +102,8 @@ type Records = Option<(Vec<Bytes>, Hold)>;
 fn records(text: Buffer, source: &Source, path: Path) -> Result<Records, Reject> {
     let mut hold = text.hold().another();
     // For the copies in the records, which can have twice the capacity they need.
-    hold.grow(text.as_slice().len() * 2).map_err(|_| Reject::unavailable())?;
+    hold.grow(text.as_slice().len() * 2)
+        .map_err(|_| Reject::unavailable())?;
     let json = std::str::from_utf8(text.as_slice())
         .map_err(|_| Reject::decode("invalid UTF8 in request payload"))?;
     json::check(json, MAX_DEPTH)?;
@@ -104,7 +114,8 @@ fn records(text: Buffer, source: &Source, path: Path) -> Result<Records, Reject>
     let Some(batch) = read_batch(&root, source, path)? else {
         return Ok(None);
     };
-    hold.grow(batch.events.len() * EVENT_BYTES).map_err(|_| Reject::unavailable())?;
+    hold.grow(batch.events.len() * EVENT_BYTES)
+        .map_err(|_| Reject::unavailable())?;
 
     let mut records = Vec::with_capacity(batch.events.len());
     for event in &batch.events {
@@ -141,7 +152,11 @@ fn read_batch<'a>(
             if let Ok(sent) = object.batch() {
                 token = Some(sent.token.into_owned());
                 batch.historical_migration = sent.historical_migration;
-                batch.sent_at = sent.sent_at.as_deref().and_then(parse_sent_at).or(batch.sent_at);
+                batch.sent_at = sent
+                    .sent_at
+                    .as_deref()
+                    .and_then(parse_sent_at)
+                    .or(batch.sent_at);
                 batch.events = sent.events;
             } else if let Ok(event) = object.event() {
                 batch.events.push(event);
@@ -162,7 +177,9 @@ fn read_batch<'a>(
     if batch.events.is_empty() {
         return Err(Reject::bad("request holds no event"));
     }
-    batch.events.retain(|event| event.name.as_deref() != Some("$performance_event"));
+    batch
+        .events
+        .retain(|event| event.name.as_deref() != Some("$performance_event"));
     if batch.events.is_empty() {
         return Ok(None);
     }
@@ -181,7 +198,10 @@ fn common_token(events: &[Event<'_>]) -> Result<String, Reject> {
     for event in events {
         let token = event.token.as_deref().map(str::to_owned).or_else(|| {
             let properties = Properties::read(event.properties);
-            properties.token.and_then(json::string).map(|token| token.into_owned())
+            properties
+                .token
+                .and_then(json::string)
+                .map(|token| token.into_owned())
         });
         tokens.extend(token);
         if tokens.len() > 1 {
@@ -238,7 +258,11 @@ fn captured(
         timestamp,
         received_at: source.now,
         sent_at: batch.sent_at,
-        ip: if properties.capture_internal { Some(local) } else { source.ip },
+        ip: if properties.capture_internal {
+            Some(local)
+        } else {
+            source.ip
+        },
         historical_migration: batch.historical_migration,
         skip_person_processing: false,
         properties: merged(event, &properties, heatmap).map_err(invalid)?,

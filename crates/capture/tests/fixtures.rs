@@ -1,8 +1,11 @@
 //! Every recorded request to these endpoints gets PostHog's answer, and the stored
 //! records mean the same as what PostHog published.
 
+#![allow(clippy::unwrap_used, reason = "tests may panic")]
+
 mod common;
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -16,6 +19,7 @@ use base64::engine::general_purpose::STANDARD;
 use bytes::Bytes;
 use chrono::{DateTime, Utc};
 use common::TestLog;
+use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
 
 /// Not satisfied, with the reason. These must fail: remove a line once it passes.
@@ -69,8 +73,13 @@ fn fixtures() -> Vec<(String, Value)> {
         files.sort();
         for file in files {
             let name = file.file_stem().unwrap().to_str().unwrap();
-            let fixture = serde_json::from_slice(&std::fs::read(&file).unwrap()).unwrap();
-            all.push((format!("{folder}/{name}"), fixture));
+            // A decoded body can hold what serde_json refuses. It is not needed here.
+            let text = std::fs::read_to_string(&file).unwrap();
+            let mut fields: BTreeMap<String, Box<RawValue>> = serde_json::from_str(&text).unwrap();
+            fields.remove("decoded_body");
+            let parse = |raw: Box<RawValue>| serde_json::from_str::<Value>(raw.get()).unwrap();
+            let fixture = fields.into_iter().map(|(key, raw)| (key, parse(raw)));
+            all.push((format!("{folder}/{name}"), fixture.collect()));
         }
     }
     all
@@ -86,7 +95,11 @@ fn request(fixture: &Value) -> Request<Body> {
     let path = request["path"].as_str().unwrap();
     let mut builder = Request::builder()
         .method(request["method"].as_str().unwrap())
-        .uri(if query.is_empty() { path.to_owned() } else { format!("{path}?{query}") });
+        .uri(if query.is_empty() {
+            path.to_owned()
+        } else {
+            format!("{path}?{query}")
+        });
     for (name, value) in request["headers"].as_object().unwrap() {
         builder = builder.header(name, value.as_str().unwrap());
     }
@@ -142,7 +155,11 @@ fn expected_properties(event: &Value) -> Value {
         }
     }
     let empty = |properties: &Map<String, Value>, key| {
-        properties.get(key).and_then(Value::as_str).unwrap_or_default().is_empty()
+        properties
+            .get(key)
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .is_empty()
     };
     if let Some(name) = options.get("req_lib") {
         if empty(&properties, "$lib") {
@@ -158,8 +175,12 @@ fn expected_properties(event: &Value) -> Value {
 /// Fields that differ, with both values.
 fn differences(expected: &Value, stored: &Value) -> Vec<String> {
     let fields = expected.as_object().unwrap();
-    let differ = fields.iter().filter(|(key, value)| !same(value, &stored[*key]));
-    differ.map(|(key, value)| format!("{key}: {value} but got {}", stored[key])).collect()
+    let differ = fields
+        .iter()
+        .filter(|(key, value)| !same(value, &stored[*key]));
+    differ
+        .map(|(key, value)| format!("{key}: {value} but got {}", stored[key]))
+        .collect()
 }
 
 /// The id and time in the form of the fixture, where that depends on the server.
@@ -201,7 +222,10 @@ async fn check(name: &str, fixture: &Value) -> Vec<String> {
     }
     let v1 = name.starts_with("i-v1");
     let status = response.status();
-    if !v1 && !["OPTIONS"].contains(&fixture["request"]["method"].as_str().unwrap()) && status != 404 {
+    if !v1
+        && !["OPTIONS"].contains(&fixture["request"]["method"].as_str().unwrap())
+        && status != 404
+    {
         // Ours, so that browsers can read when to try again.
         let exposed = headers.remove("access-control-expose-headers");
         assert_eq!(exposed, Some(json!("retry-after")), "{name}");
@@ -219,7 +243,10 @@ async fn check(name: &str, fixture: &Value) -> Vec<String> {
         problems.push(format!("status {} but got {status}", expected["status"]));
     }
     if !same(&expected["headers"], &Value::from(headers.clone())) {
-        problems.push(format!("headers {} but got {headers:?}", expected["headers"]));
+        problems.push(format!(
+            "headers {} but got {headers:?}",
+            expected["headers"]
+        ));
     }
     let wanted = expected["body"].as_str().unwrap();
     // The end of this text was written by the tools behind the fixtures.
@@ -300,11 +327,23 @@ async fn answers_and_records_are_those_of_posthog() {
         let problems = check(name, fixture).await;
         let known = DIFFERENT.iter().any(|(different, _)| different == name);
         if problems.is_empty() == known {
-            failed.push(format!("{name}: known {known}, {}", problems.join("\n    ")));
+            failed.push(format!(
+                "{name}: known {known}, {}",
+                problems.join("\n    ")
+            ));
         }
     }
     let passed = all.len() - failed.len() - DIFFERENT.len();
-    println!("{passed} of {} fixtures pass, {} are different by design", all.len(), DIFFERENT.len());
+    println!(
+        "{passed} of {} fixtures pass, {} are different by design",
+        all.len(),
+        DIFFERENT.len()
+    );
     assert!(all.len() > 300, "the fixtures are gone");
-    assert!(failed.is_empty(), "{} failed:\n{}", failed.len(), failed.join("\n"));
+    assert!(
+        failed.is_empty(),
+        "{} failed:\n{}",
+        failed.len(),
+        failed.join("\n")
+    );
 }

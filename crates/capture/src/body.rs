@@ -417,9 +417,7 @@ async fn read(
     }
     let (decoder, gunzipped) = match (decoder, waiting) {
         (Some(started), _) => started,
-        (None, Some(hold)) if head.is_empty() => {
-            (Decoder::Done(Buffer::new(hold, decoded)), false)
-        }
+        (None, Some(hold)) if head.is_empty() => (Decoder::Done(Buffer::new(hold, decoded)), false),
         (None, Some(hold)) => {
             let (mut new, gunzipped) = start(&head, hold)?;
             new.push(&head)?;
@@ -516,7 +514,11 @@ mod tests {
         for encoding in [Encoding::Gzip, Encoding::Deflate, Encoding::Zstd] {
             let mut data = encode(encoding, b"[1]");
             data.extend_from_slice(b"more");
-            assert_eq!(decode(encoding, &data, 1, 99).unwrap(), b"[1]", "{encoding:?}");
+            assert_eq!(
+                decode(encoding, &data, 1, 99).unwrap(),
+                b"[1]",
+                "{encoding:?}"
+            );
         }
     }
 
@@ -526,7 +528,10 @@ mod tests {
         let head = [0x28, 0xb5, 0x2f, 0xfd, 0x00, 17 << 3];
         assert_eq!(decode(Encoding::Zstd, &head, 6, 99), Err(BodyError::Busy));
         let head = [0x28, 0xb5, 0x2f, 0xfd, 0x00, 0xff];
-        assert_eq!(decode(Encoding::Zstd, &head, 6, 99), Err(BodyError::Corrupt));
+        assert_eq!(
+            decode(Encoding::Zstd, &head, 6, 99),
+            Err(BodyError::Corrupt)
+        );
     }
 
     proptest! {
@@ -539,7 +544,7 @@ mod tests {
             for encoding in ENCODINGS {
                 let sent = encode(encoding, &data);
                 let limit = data.len().max(1);
-                prop_assert_eq!(decode(encoding, &sent, piece, limit).as_ref(), Ok(&data));
+                prop_assert_eq!(&decode(encoding, &sent, piece, limit), &Ok(data.clone()));
                 if data.len() > 1 {
                     let small = decode(encoding, &sent, piece, data.len() - 1);
                     prop_assert_eq!(small, Err(BodyError::TooLarge(data.len() - 1)));

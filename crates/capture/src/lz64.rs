@@ -153,7 +153,7 @@ fn expand(bits: &mut Bits<'_>, text: &mut Output) -> Result<(), BodyError> {
     }
     let mut width = 3;
     let mut left = 4_u64;
-    let mut added = |left: &mut u64, width: &mut u32| {
+    let added = |left: &mut u64, width: &mut u32| {
         *left -= 1;
         if *left == 0 {
             *left = 1 << *width;
@@ -221,9 +221,31 @@ mod tests {
 
     #[test]
     fn a_bomb_is_refused() {
-        let units = vec![u16::from(b'a'); 50_000_000];
-        let bomb = lz_str::compress_to_base64(&units);
+        // An `a`, then 10,000 times the entry that is about to be made, which is one
+        // unit longer each time: 50 million units.
+        let mut bits = vec![false; 2];
+        let mut write = |number: u32, width: u32| {
+            bits.extend((0..width).map(|position| number >> position & 1 == 1));
+        };
+        write(u32::from(b'a'), 8);
+        for code in 4..10_004_u32 {
+            // The reader's dictionary has `code` entries.
+            write(code, code.ilog2() + 1);
+        }
+        let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+        let letter = |bits: &[bool]| {
+            let index = (0..6).fold(0, |sum, n| {
+                sum * 2 + usize::from(bits.get(n) == Some(&true))
+            });
+            char::from(alphabet[index])
+        };
+        let bomb: String = bits.chunks(6).map(letter).collect();
         assert!(bomb.len() < 50_000);
+        assert_eq!(
+            run(&bomb, 100 << 20),
+            Err(BodyError::Corrupt),
+            "no end mark"
+        );
         assert_eq!(run(&bomb, 1 << 20), Err(BodyError::TooLarge(1 << 20)));
     }
 }

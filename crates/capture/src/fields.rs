@@ -120,7 +120,8 @@ impl<'de> Visitor<'de> for Seed<'_> {
         }
         let inner = Self { level: 1, ..self };
         while let Some(node) = seq.next_element_seed(inner)? {
-            self.left.set(self.left.get().and_then(|n| n.checked_sub(1)));
+            self.left
+                .set(self.left.get().and_then(|n| n.checked_sub(1)));
             if self.left.get().is_none() {
                 return Err(A::Error::custom("too many events"));
             }

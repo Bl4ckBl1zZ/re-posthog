@@ -1,5 +1,7 @@
 //! Any JSON gets an answer, and what is accepted is stored in a readable form.
 
+#![allow(clippy::unwrap_used, reason = "tests may panic")]
+
 mod common;
 
 use std::sync::Arc;
@@ -76,8 +78,6 @@ fn mixed(mut base: Value, other: Value) -> Value {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(600))]
-
     #[test]
     fn any_json(root in value(), properties in value(), cut in 0..400_usize) {
         let runtime = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();

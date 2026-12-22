@@ -73,7 +73,10 @@ pub async fn handle(context: Context, intake: Arc<Intake>, request: Request) -> 
         };
         let received = receive(&intake, body, format, SENT_BYTES, DECODED_BYTES).await?;
         let agent = http::user_agent(&head.headers).unwrap_or_default();
-        let name = agent.split('/').next().filter(|name| name.contains("posthog"));
+        let name = agent
+            .split('/')
+            .next()
+            .filter(|name| name.contains("posthog"));
         let source = Source {
             now: intake.now(),
             sent_at: query.sent_at,
@@ -97,7 +100,8 @@ pub async fn handle(context: Context, intake: Arc<Intake>, request: Request) -> 
 fn record(text: Buffer, source: &Source) -> Result<(Bytes, Hold), Reject> {
     let mut hold = text.hold().another();
     // For the items, and for the record, which can have twice the capacity it needs.
-    hold.grow(text.as_slice().len() * 3).map_err(|_| Reject::unavailable())?;
+    hold.grow(text.as_slice().len() * 3)
+        .map_err(|_| Reject::unavailable())?;
     let json = std::str::from_utf8(text.as_slice())
         .map_err(|_| Reject::decode("invalid UTF8 in request payload"))?;
     json::check(json, MAX_DEPTH)?;
@@ -155,7 +159,8 @@ fn captured(root: &Node<'_>, source: &Source) -> Result<CapturedReplay, Reject> 
         id.len() <= 70 && id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
     };
     let session_id = json::string(session_id).filter(is_valid);
-    let session_id = session_id.ok_or_else(|| Reject::bad("replay event has invalid session id"))?;
+    let session_id =
+        session_id.ok_or_else(|| Reject::bad("replay event has invalid session id"))?;
     let session_id = if session_id.len() == 36 && Uuid::parse_str(&session_id).is_ok() {
         session_id.to_ascii_lowercase()
     } else {

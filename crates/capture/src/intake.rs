@@ -84,6 +84,7 @@ impl Budget {
         }
     }
 
+    #[cfg(test)]
     pub fn used(&self) -> usize {
         self.used.load(Ordering::Relaxed)
     }

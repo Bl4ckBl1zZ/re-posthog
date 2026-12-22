@@ -26,6 +26,11 @@ pub fn cors(methods: impl Into<tower_http::cors::AllowMethods>) -> CorsLayer {
         .allow_origin(AllowOrigin::mirror_request())
         .allow_credentials(true)
         .expose_headers([header::RETRY_AFTER])
+        .vary([
+            header::ORIGIN,
+            header::ACCESS_CONTROL_REQUEST_METHOD,
+            header::ACCESS_CONTROL_REQUEST_HEADERS,
+        ])
 }
 
 pub const V0_METHODS: [Method; 3] = [Method::GET, Method::POST, Method::OPTIONS];
@@ -192,7 +197,11 @@ mod tests {
         let chain = ["6.6.6.6, 203.0.113.7", "10.0.0.1"];
         assert_eq!(of(&chain, 0), None, "the header is not trusted");
         assert_eq!(of(&chain, 1), ip("10.0.0.1"));
-        assert_eq!(of(&chain, 2), ip("203.0.113.7"), "not what the client claims");
+        assert_eq!(
+            of(&chain, 2),
+            ip("203.0.113.7"),
+            "not what the client claims"
+        );
         assert_eq!(of(&["203.0.113.7"], 5), ip("203.0.113.7"));
         assert_eq!(of(&["203.0.113.7:81"], 1), ip("203.0.113.7"));
         assert_eq!(of(&["[2001:db8::7]:81"], 1), ip("2001:db8::7"));
