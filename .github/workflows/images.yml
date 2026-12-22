@@ -1,7 +1,8 @@
 # Builds the image on a machine of each architecture and tests it. Only a version
 # tag pushes it. arm64 runners have worked in private repositories since January
 # 2026 and use the included minutes. Per architecture, a run takes about 10 minutes
-# when dependencies changed. The script tests take 3 more.
+# when dependencies changed, and 30 seconds when nothing did. The script tests take
+# 2 to 3 minutes.
 name: Images
 on:
   pull_request:
@@ -9,7 +10,7 @@ on:
   push:
     tags: ['v*']
     # Fills the cache that pull requests and tags read.
-    branches: [master, t3/deploy-packaging-backup-restore]
+    branches: [master]
     paths: [Dockerfile, .dockerignore, .github/workflows/images.yml, 'deploy/**', Cargo.lock]
 permissions:
   contents: read
