@@ -5,7 +5,9 @@
 # Images from Docker Hub come from its public mirror at Google: Docker Hub limits
 # anonymous downloads. The digest decides what is accepted.
 x-common: &common
-  restart: "no" # a reboot or a killed job must never bring the stack back
+  # Several services exit until the ones they need are up. Unlike PostHog's
+  # unless-stopped, this does not bring the stack back after a reboot.
+  restart: on-failure:20
   labels: &labels { job: rewrite, lane: h, reference: "${REFERENCE_SET}" }
 
 x-app: &app-env
@@ -89,8 +91,14 @@ services:
       kafka: { condition: service_healthy }
       personhog-tables-ready: { condition: service_completed_successfully }
 
-  capture: { <<: *common, image: *capture, mem_limit: 256m }
-  replay-capture: { <<: *common, image: *capture, mem_limit: 256m }
+  capture:
+    <<: *common
+    image: *capture
+    mem_limit: 256m
+    depends_on: &capture-needs
+      redis7: { condition: service_healthy }
+      kafka-init: { condition: service_completed_successfully }
+  replay-capture: { <<: *common, image: *capture, mem_limit: 256m, depends_on: *capture-needs }
   ingestion-analytics-processor: { <<: *common, image: *node, mem_limit: 1g }
   ingestion-analytics-main-consumer: { <<: *common, image: *consumer, mem_limit: 256m }
   ingestion-analytics-historical-consumer: { <<: *common, image: *consumer, mem_limit: 256m }

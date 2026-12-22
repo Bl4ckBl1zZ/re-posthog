@@ -7,11 +7,13 @@
 #   down                                    stop whatever reference runs
 #   status                                  containers, RAM per service
 #   pull                                    download the images
+#   prepare                                 make the empty installation, once, half an hour
 #   wipe [--set NAME]                       delete the set's data (default: all sets)
 #
 # A set is one installation's data. --fresh puts it back to the empty, already
 # migrated installation. The command gets REFERENCE_CREDENTIALS, a JSON file with
-# the address, project token and API key. Holds a 14 GB `dev slot` while it runs.
+# the address, project token and API key. Holds a 14 GB `dev slot` while it runs,
+# so other lanes wait: do not keep it up while you write code.
 { # bash reads all of this before it runs it, so an edit cannot break a running job
 set -euo pipefail
 export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
@@ -19,6 +21,7 @@ export PATH=/usr/local/bin:/usr/bin:/bin:/usr/sbin:/sbin
 here=$(dirname "$(readlink -f "$0")")
 repo=$(readlink -f "$here/../../..")
 SOURCE=${POSTHOG_SOURCE:-/mnt/c/Users/user/rewrite/ref/posthog}
+EXPORT=2   # raise it when the export below changes
 COMMIT=91bf421c3992a75773e7b2a5194978f76b57fa22
 HOME_DIR=/home/dev/reference
 STACK=/home/dev/reference/stack
@@ -42,14 +45,19 @@ labels=(--filter label=job=rewrite --filter label=reference)
 # Files from PostHog's repository, straight from git: the Windows checkout has
 # CRLF line ends and no execute bits. Only the paths named here, never ee/.
 prepare() {
-  mkdir -p "$STACK"/{posthog,compose,share}
-  if [[ $(cat "$STACK/commit" 2>/dev/null) != "$COMMIT" ]]; then
+  mkdir -p "$STACK"/{compose,share}
+  if [[ $(cat "$STACK/commit" 2>/dev/null) != "$COMMIT $EXPORT" ]]; then
+    rm -rf /home/dev/reference/stack/posthog
+    mkdir -p "$STACK/posthog"
+    # Left out: a policy for a role that no self-hosted installation has. It stops
+    # the first start of ClickHouse.
     git -c "safe.directory=*" -c core.autocrlf=false -c core.eol=lf -C "$SOURCE" archive "$COMMIT" \
       LICENSE .env.services docker-compose.base.yml docker-compose.hobby.yml \
-      docker posthog/idl posthog/user_scripts | tar -x -C "$STACK/posthog"
+      docker posthog/idl posthog/user_scripts \
+      ":(exclude)docker/clickhouse/docker-entrypoint-initdb.d/autoresearch-row-policies.sql" | tar -x -C "$STACK/posthog"
     cp "$STACK/posthog/docker-compose.base.yml" "$STACK/posthog/.env.services" "$STACK/"
     cp "$STACK/posthog/docker-compose.hobby.yml" "$STACK/docker-compose.yml"
-    echo "$COMMIT" >"$STACK/commit"
+    echo "$COMMIT $EXPORT" >"$STACK/commit"
   fi
   cp "$repo/tests/reference/compose.override.yaml" "$STACK/override.yaml"
   printf '%s\n' '#!/bin/bash' 'set -e' 'until (</dev/tcp/clickhouse/9000 && </dev/tcp/db/5432) 2>/dev/null; do sleep 1; done' \
@@ -133,7 +141,7 @@ start_stack() {
   compose up -d --no-build --quiet-pull "${services[@]}" >"$HOME_DIR/up.log" 2>&1 ||
     { tail -30 "$HOME_DIR/up.log" >&2; return 1; }
   until curl -fsS -o /dev/null --max-time 5 "http://127.0.0.1:$REFERENCE_PORT/_health" 2>/dev/null; do
-    ((SECONDS - began < 1500)) || { say "PostHog did not start in 25 minutes"; return 1; }
+    ((SECONDS - began < 3600)) || { say "PostHog did not start in an hour"; return 1; }
     sleep 2
   done
   # A stopped service would only show up later as missing data.
@@ -164,11 +172,12 @@ inside() {
   prepare
   watchdog $$ &
   if [[ -z $(volumes_of template) || ! -f $HOME_DIR/template.json ]]; then
-    say "first use: creating the empty installation, this takes several minutes"
-    wipe_set template
+    say "first use: creating the empty installation, this takes about half an hour"
+    # Continues where an interrupted first use stopped: migrations can be repeated.
     start_stack template
     stop_all
   fi
+  if [[ $set == template ]]; then return; fi
   if ((fresh)) || [[ -z $(volumes_of "$set") ]]; then copy_set template "$set"; fi
   start_stack "$set"
   export REFERENCE_CREDENTIALS=$HOME_DIR/$set.json
@@ -181,7 +190,7 @@ inside() {
 
 command=${1:-}
 shift || true
-if [[ $command == inside ]]; then inside "$@"; fi
+if [[ $command == inside ]]; then inside "$@"; exit 0; fi
 fresh=0
 set=
 while (($#)); do
@@ -195,8 +204,9 @@ done
 mkdir -p "$HOME_DIR"
 
 case $command in
-  run | up)
+  run | up | prepare)
     if [[ $command == up ]]; then set -- sleep infinity; fi
+    if [[ $command == prepare ]]; then set=template; set -- true; fi
     (($#)) || die "no command"
     exec 5>"$LOCK"
     flock -n 5 || die "another reference is running, see: reference status"
@@ -241,7 +251,7 @@ case $command in
       say "deleted set $name"
     done
     ;;
-  *) sed -n '2,14s/^# \{0,1\}//p' "$0"; exit 2 ;;
+  *) sed -n '2,17s/^# \{0,1\}//p' "$0"; exit 2 ;;
 esac
 exit 0
 }

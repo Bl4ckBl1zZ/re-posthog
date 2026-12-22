@@ -9,6 +9,7 @@ migration rehearsals. It runs in the distro `rewrite` from PostHog's own
 | Command | |
 |---|---|
 | `pull` | download the images, about 10 GB, once |
+| `prepare` | make the empty installation, once, about half an hour |
 | `run [--set NAME] [--fresh] -- <cmd>` | start, run the command, stop, also when it fails |
 | `up [--set NAME] [--fresh]` / `down` | start and keep / stop |
 | `status` | RAM per service |
@@ -18,8 +19,9 @@ Prefer `run`: it cannot be forgotten. One reference runs at a time; it holds a
 14 GB slot, and stops by itself when Windows has less than 8 GB free. Do not wrap
 it in `dev run` or `dev slot`.
 
-The first start migrates the databases and signs up, then keeps a copy of that
-empty installation. `--fresh` starts from the copy. A set is one installation's
+`prepare` migrates the databases, signs up, and keeps that empty installation. If
+it is interrupted, the next one goes on from there. `--fresh` starts from a copy
+of it. A set is one installation's
 data, `main` by default, and stays on disk until `wipe`.
 
 | Port on 127.0.0.1 | |
