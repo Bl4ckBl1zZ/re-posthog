@@ -300,11 +300,11 @@ async fn ingestion_can_go_back_to_a_copy() {
         log.register(Events, consumer, Start::Oldest).await.unwrap();
     }
     log.commit(Events, Ingest, 2).await.unwrap();
-    log.prepare(Events, Ingest, 4).await.unwrap();
+    let token = log.prepare(Events, Ingest, 4).await.unwrap();
     copy(&live, &backup);
-    std::fs::remove_file(backup.join("id")).unwrap();
+    std::fs::rename(backup.join("id"), backup.join("copy-of")).unwrap();
     assert_eq!(read_id(&live).unwrap().unwrap(), log.log_id());
-    assert_eq!(read_id(&backup).unwrap(), None);
+    assert_eq!(read_id(&backup).unwrap().unwrap(), log.log_id());
 
     log.commit(Events, Ingest, 4).await.unwrap();
     log.append(Events, vec![Bytes::from("after")])
@@ -326,6 +326,8 @@ async fn ingestion_can_go_back_to_a_copy() {
     let expected = [(Events, at(2, Some(4))), (Replay, at(0, None))];
     assert_eq!(done, expected);
     let log = DiskLog::open(keep(hour)).await.unwrap();
+    let again = log.prepare(Events, Ingest, 4).await.unwrap();
+    assert_eq!(again, token, "the batch keeps its token");
     for (stream, position) in expected {
         assert_eq!(log.position(stream, Ingest).await.unwrap(), position);
     }
@@ -350,6 +352,70 @@ async fn ingestion_can_go_back_to_a_copy() {
     let log = DiskLog::open(keep(hour)).await.unwrap();
     assert_eq!(log.position(Events, Ingest).await.unwrap(), at(4, None));
     assert_eq!(log.position(Replay, Ingest).await.unwrap(), at(5, None));
+}
+
+#[tokio::test]
+async fn a_batch_keeps_its_token_when_the_log_gets_a_new_id() {
+    let dir = tempfile::tempdir().unwrap();
+    let log = DiskLog::open(small(dir.path())).await.unwrap();
+    let old_id = log.log_id().to_owned();
+    log.append(Events, vec![Bytes::new(); 5]).await.unwrap();
+    log.register(Events, Ingest, Start::Oldest).await.unwrap();
+    log.register(Events, Mirror, Start::Oldest).await.unwrap();
+    let old = log.prepare(Events, Ingest, 3).await.unwrap();
+    assert_eq!(old, format!("{old_id}:events:0-3"));
+    drop(log);
+    // As in a copy.
+    std::fs::rename(dir.path().join("id"), dir.path().join("copy-of")).unwrap();
+    for _ in 0..2 {
+        let log = DiskLog::open(small(dir.path())).await.unwrap();
+        assert_ne!(log.log_id(), old_id);
+        assert_eq!(log.prepare(Events, Ingest, 3).await.unwrap(), old);
+    }
+    let log = DiskLog::open(small(dir.path())).await.unwrap();
+    // Changes to another consumer do not touch it.
+    let mirror = log.prepare(Events, Mirror, 5).await.unwrap();
+    assert_eq!(mirror, format!("{}:events:0-5", log.log_id()));
+    assert_eq!(log.prepare(Events, Ingest, 3).await.unwrap(), old);
+    log.commit(Events, Ingest, 3).await.unwrap();
+    let new = log.prepare(Events, Ingest, 5).await.unwrap();
+    assert_eq!(new, format!("{}:events:3-5", log.log_id()));
+}
+
+#[tokio::test]
+async fn a_copy_of_another_log_is_refused() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = |name| dir.path().join(name);
+    for name in ["log", "other"] {
+        let log = DiskLog::open(small(&path(name))).await.unwrap();
+        log.append(Events, vec![Bytes::new(); 5]).await.unwrap();
+        log.register(Events, Ingest, Start::At(3)).await.unwrap();
+    }
+    let backup = |from: &str, to: &str| {
+        copy(&path(from), &path(to));
+        std::fs::rename(path(to).join("id"), path(to).join("copy-of")).unwrap();
+    };
+    backup("log", "backup");
+    backup("other", "other-backup");
+    let refused = async |log: &str, copy: &str| {
+        let error = reset_to_copy(path(log), path(copy)).await.unwrap_err();
+        assert!(error.to_string().contains("not a copy"), "{error}");
+    };
+    refused("log", "other-backup").await;
+    reset_to_copy(path("log"), path("backup")).await.unwrap();
+
+    // Once a copy has replaced a log and goes on, it is a log of its own.
+    copy(&path("backup"), &path("restored"));
+    drop(DiskLog::open(small(&path("restored"))).await.unwrap());
+    refused("restored", "backup").await;
+    backup("restored", "restored-backup");
+    refused("log", "restored-backup").await;
+    reset_to_copy(path("restored"), path("restored-backup")).await.unwrap();
+
+    std::fs::remove_file(path("backup").join("copy-of")).unwrap();
+    refused("log", "backup").await;
+    let log = DiskLog::open(small(&path("log"))).await.unwrap();
+    assert_eq!(log.position(Events, Ingest).await.unwrap(), at(3, None));
 }
 
 /// Fills a real file system up to the last block.

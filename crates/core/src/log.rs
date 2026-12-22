@@ -16,8 +16,9 @@
 //! - When the log is full, or refuses writes after a failed fsync, everything
 //!   except `append` still works, so consumers can drain it. Space for positions
 //!   is reserved in advance.
-//! - The id is in a file of its own that backups leave out. `open` makes a new id
-//!   if there is none, so a restored copy never reuses a token.
+//! - The id is in a file of its own, which a copy of the log must not have under the
+//!   same name. `open` makes a new id if there is none. A restored copy gives its
+//!   next offsets to other records, so it must not use the old id for new batches.
 //! - If a call that changes something fails or is dropped, the change has happened
 //!   completely or not at all, and never takes effect after a later call. `append`
 //!   is the exception described there. Ask `position` before going on.
@@ -25,11 +26,13 @@
 //! # Processing a batch exactly once
 //! 1. `position`. If a batch is prepared, a crash interrupted it: process exactly
 //!    that range again, reading repeatedly until `next` is the prepared end.
-//!    Otherwise read, choose an end, and `prepare` it.
-//! 2. Insert with the token from [`batch_token`], with one insert per table for the
-//!    whole batch. The target drops a second insert with the same token, so two
-//!    different inserts into one table must never share one.
-//! 3. `commit` the end.
+//!    Otherwise read and choose an end.
+//! 2. `prepare` the end, also if it was prepared already. This returns the token of
+//!    the batch. Do not build it from the id: the batch may be older than the id.
+//! 3. Insert with the token, with one insert per table for the whole batch. The
+//!    target drops a second insert with the same token, so two different inserts
+//!    into one table must never share one.
+//! 4. `commit` the end.
 //!
 //! Stop the task of a consumer before `unregister` or `reset`.
 
@@ -212,14 +215,17 @@ pub trait DurableLog: Send + Sync {
 
     async fn position(&self, stream: Stream, consumer: Consumer) -> Result<Position, LogError>;
 
-    /// Durably fixes the next batch as `committed..end`. Repeating it is fine;
-    /// another end is an error until the batch is committed.
+    /// Durably fixes the next batch as `committed..end` and returns its
+    /// deduplication token, `{id}:{stream}:{committed}-{end}`, with the id that the
+    /// log has now. Repeating it returns the same token, also if the log was opened
+    /// again or got a new id since. Another end is an error until the batch is
+    /// committed.
     async fn prepare(
         &self,
         stream: Stream,
         consumer: Consumer,
         end: Offset,
-    ) -> Result<(), LogError>;
+    ) -> Result<String, LogError>;
 
     /// Durably marks everything before `next` as done. If a batch is prepared,
     /// `next` must be its end.
@@ -229,15 +235,4 @@ pub trait DurableLog: Send + Sync {
         consumer: Consumer,
         next: Offset,
     ) -> Result<(), LogError>;
-}
-
-/// Deduplication token for the insert of one prepared batch.
-pub fn batch_token(log: &dyn DurableLog, stream: Stream, batch: Range<Offset>) -> String {
-    format!(
-        "{}:{}:{}-{}",
-        log.log_id(),
-        stream.name(),
-        batch.start,
-        batch.end
-    )
 }

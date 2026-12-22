@@ -18,6 +18,8 @@ struct StreamState {
     /// `None` is a lost record.
     records: VecDeque<Option<Bytes>>,
     consumers: HashMap<Consumer, Position>,
+    /// Of the prepared batches.
+    tokens: HashMap<Consumer, String>,
 }
 
 impl StreamState {
@@ -107,6 +109,14 @@ impl MemoryLog {
     /// Makes `append` fail with [`LogError::Full`].
     pub fn set_full(&self, full: bool) {
         self.state.lock().unwrap().full = full;
+    }
+
+    /// The same log with another id, as after restoring a copy of it.
+    pub fn with_new_id(&self) -> Self {
+        Self {
+            id: Self::default().id,
+            ..self.clone()
+        }
     }
 
     /// Turns a stored record into a lost one.
@@ -264,7 +274,7 @@ impl DurableLog for MemoryLog {
         stream: Stream,
         consumer: Consumer,
         requested: Offset,
-    ) -> Result<(), LogError> {
+    ) -> Result<String, LogError> {
         self.with(stream, |s| {
             let (position, end) = (s.position(consumer)?, s.end());
             let other = position
@@ -277,6 +287,12 @@ impl DurableLog for MemoryLog {
                     end,
                 });
             }
+            if position.prepared.is_some() {
+                return Ok(s.tokens[&consumer].clone());
+            }
+            let range = format!("{}-{requested}", position.committed);
+            let token = format!("{}:{}:{range}", self.id, stream.name());
+            s.tokens.insert(consumer, token.clone());
             let prepared = Some(requested);
             s.consumers.insert(
                 consumer,
@@ -285,7 +301,7 @@ impl DurableLog for MemoryLog {
                     ..position
                 },
             );
-            Ok(())
+            Ok(token)
         })
     }
 
@@ -343,6 +359,22 @@ mod tests {
         assert!(matches!(full, Err(LogError::Full)));
     }
 
+    #[tokio::test]
+    async fn a_prepared_batch_keeps_its_token() {
+        let log = MemoryLog::default();
+        let (stream, consumer) = (Stream::Events, Consumer::Ingest);
+        log.append(stream, vec![Bytes::new(); 3]).await.unwrap();
+        log.register(stream, consumer, Start::Oldest).await.unwrap();
+        let old = log.prepare(stream, consumer, 2).await.unwrap();
+        assert_eq!(old, format!("{}:events:0-2", log.log_id()));
+        let restored = log.with_new_id();
+        assert_ne!(restored.log_id(), log.log_id());
+        assert_eq!(restored.prepare(stream, consumer, 2).await.unwrap(), old);
+        restored.commit(stream, consumer, 2).await.unwrap();
+        let new = restored.prepare(stream, consumer, 3).await.unwrap();
+        assert_eq!(new, format!("{}:events:2-3", restored.log_id()));
+    }
+
     /// Runs the check on a log that `damage` breaks each time it is opened.
     async fn is_rejected(damage: fn(&mut State)) -> bool {
         let log = MemoryLog::default();
@@ -382,6 +414,13 @@ mod tests {
             }
         };
         assert!(is_rejected(forgets_prepared_batches).await);
+        let changes_tokens: fn(&mut State) = |state| {
+            let streams = state.streams.values_mut();
+            for token in streams.flat_map(|s| s.tokens.values_mut()) {
+                token.push('x');
+            }
+        };
+        assert!(is_rejected(changes_tokens).await);
         let forgets_the_last_commit: fn(&mut State) = |state| {
             let streams = state.streams.values_mut();
             let mut positions = streams.flat_map(|s| s.consumers.values_mut());

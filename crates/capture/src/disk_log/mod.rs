@@ -2,7 +2,8 @@
 //!
 //! # Files
 //!     lock                    held while a process has the log open
-//!     id                      the log id; leave this one out of backups
+//!     id                      the log id
+//!     copy-of                 only in a copy: the id of the log it was made from
 //!     streams                 format version, and the streams that exist, so that
 //!                             a missing one is noticed
 //!     events/positions        consumer positions, twice
@@ -20,7 +21,12 @@
 //! # Backups
 //! Segments are only appended to, and the other files are small. So a copy is good
 //! if the process stood still meanwhile, or if all files are from one snapshot.
-//! Leave out `id`. A copied segment may have more records than the copied `end`.
+//! A copied segment may have more records than the copied `end`.
+//!
+//! In the copy, rename `id` to `copy-of`. A copy that is opened as a log then gets a
+//! new id. It must, since it gives its next offsets to other records, and ClickHouse
+//! may know the old tokens for them. [`reset_to_copy`] uses `copy-of` to refuse the
+//! copy of another log. A log that stays in place keeps its id.
 //!
 //! # Threads
 //! Each stream has a writer, which owns the end of the log, and a keeper, which
@@ -184,7 +190,7 @@ impl DiskLog {
         for &(stream, limits) in &config.streams {
             let failure = Arc::clone(&failure);
             let opened = recovery::open_stream(Arc::clone(&fs), root, stream, limits, failure)?;
-            streams.push(StreamLog::start(opened, config)?);
+            streams.push(StreamLog::start(opened, config, &id)?);
         }
         Ok(Self {
             id,
@@ -219,7 +225,7 @@ impl DiskLog {
 }
 
 impl StreamLog {
-    fn start(opened: recovery::Opened, config: &Config) -> io::Result<Self> {
+    fn start(opened: recovery::Opened, config: &Config, id: &str) -> io::Result<Self> {
         let recovery::Opened {
             shared,
             positions,
@@ -245,6 +251,7 @@ impl StreamLog {
         };
         let keeper = Keeper {
             shared,
+            id: id.to_owned(),
             file: positions,
             consumers: stored.consumers,
             uncertain: false,
@@ -373,7 +380,7 @@ impl DurableLog for DiskLog {
         stream: Stream,
         consumer: Consumer,
         end: Offset,
-    ) -> Result<(), LogError> {
+    ) -> Result<String, LogError> {
         let log = self.stream(stream)?;
         log.ask(move |keeper| keeper.prepare(consumer, end)).await
     }
@@ -414,6 +421,7 @@ fn create_root(dir: &Path) -> io::Result<()> {
 
 const STREAMS: &str = "streams";
 const ID: &str = "id";
+const COPY_OF: &str = "copy-of";
 /// First line of the streams file.
 const FORMAT: &str = "disk-log-1";
 

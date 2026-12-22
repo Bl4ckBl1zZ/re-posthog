@@ -101,7 +101,10 @@ pub(super) fn open_stream(
 
     // The highest offset that is known to be in use, whatever the segments say.
     let consumers = stored.consumers.values();
-    let used = consumers.map(|p| p.committed.max(p.prepared.unwrap_or(0)));
+    let used = consumers.map(|saved| {
+        let position = saved.position;
+        position.committed.max(position.prepared.unwrap_or(0))
+    });
     let used = used.max().unwrap_or(0).max(stored.end);
     let mut torn = 0;
     let mut lost = Vec::new();
@@ -166,7 +169,7 @@ pub(super) fn open_stream(
         last_time = first_time.unwrap_or(last_time);
     }
     let kept = segments.front().map_or(next, |segment| segment.base);
-    let waiting = stored.consumers.values().map(|p| p.committed).min();
+    let waiting = stored.consumers.values().map(|s| s.position.committed).min();
     let first = kept.min(waiting.unwrap_or(kept));
     if first > stored.first {
         stored.first = first;

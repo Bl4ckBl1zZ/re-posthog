@@ -9,18 +9,21 @@ use std::time::Duration;
 use app_core::log::{Consumer, LogError, Position, Stream};
 
 use super::fs::{Disk, Fs};
-use super::positions::PositionsFile;
+use super::positions::{PositionsFile, Saved};
 use super::recovery::{POSITIONS, open_stream};
 use super::stream::Failure;
-use super::{ID, Limits, STREAMS, blocking, parse_line, read_streams};
+use super::{COPY_OF, ID, Limits, STREAMS, blocking, parse_line, read_streams};
 
 /// All streams that this version knows.
 const KNOWN: [Stream; 2] = [Stream::Events, Stream::Replay];
 
-/// The id of a log or a copy, also while it is in use. `None` if it has none, as
-/// a backup.
+/// The id of a log, also while it is in use, or for a copy the id of the log that it
+/// was made from. `None` if there is neither `id` nor `copy-of`.
 pub fn read_id(log: &Path) -> io::Result<Option<String>> {
-    read_only(&log.join(ID))
+    match read_only(&log.join(ID))? {
+        None => read_only(&log.join(COPY_OF)),
+        id => Ok(id),
+    }
 }
 
 /// Does not need write access.
@@ -32,13 +35,15 @@ fn read_only(path: &Path) -> io::Result<Option<String>> {
 }
 
 /// Moves the ingest consumer of every stream to its position in `copy`, which is
-/// an earlier copy of the log in `log`. Includes a batch that was prepared then.
+/// an earlier copy of the log in `log`. A batch that was prepared then is prepared
+/// again, with the same token.
 /// Other consumers stay where they are. Nobody may have the log open.
 ///
 /// All positions are checked before the first one is changed, so it fails without a
 /// change if the log no longer has all records since then. If it is interrupted, run
-/// it again: the result is the same. Offsets of an unrelated log mean nothing here,
-/// and this cannot tell, since a copy has no id.
+/// it again: the result is the same. It refuses a copy of another log, and also one
+/// from before this log was itself replaced by a copy, since offsets after that copy
+/// belong to other records now.
 ///
 /// Returns the new positions.
 pub async fn reset_to_copy(
@@ -69,6 +74,13 @@ fn reset(log: &Path, copy: &Path) -> Result<Vec<(Stream, Position)>, LogError> {
         let message = format!("cannot lock the log in {log:?}, stop the app first: {error}");
         io::Error::new(error.kind(), message)
     })?;
+    let (id, copied_id) = (read_id(log)?, read_id(copy)?);
+    if id.is_none() || id != copied_id {
+        let name = |id: Option<String>| id.unwrap_or_else(|| "without an id".into());
+        let (id, copied_id) = (name(id), name(copied_id));
+        let message = format!("{copy:?} is not a copy of this log: {copied_id}, not {id}");
+        return Err(invalid(message));
+    }
     // Nothing is written or deleted here, so the limits have no effect.
     let limits = Limits {
         max_bytes: u64::MAX,
@@ -90,21 +102,19 @@ fn reset(log: &Path, copy: &Path) -> Result<Vec<(Stream, Position)>, LogError> {
         let before = if exists(&copied) {
             let path = copy.join(stream.name()).join(POSITIONS);
             let stored = PositionsFile::read(&std::fs::File::open(path)?)?;
-            stored.consumers.get(name).copied()
+            stored.consumers.get(name).cloned()
         } else {
             None
         };
         let to = match before {
-            Some(position) => position,
+            Some(saved) => saved,
             None if !opened.stored.consumers.contains_key(name) => continue,
             // It was added after the copy, so nothing had been processed.
-            None => Position {
-                committed: 0,
-                prepared: None,
-            },
+            None => Saved::committed(0),
         };
         let end = opened.shared.state().end;
-        for requested in [Some(to.committed), to.prepared].into_iter().flatten() {
+        for requested in [Some(to.position.committed), to.position.prepared]
+            .into_iter().flatten() {
             if requested < opened.kept || requested > end {
                 return Err(LogError::OutOfRange {
                     requested,
@@ -118,12 +128,13 @@ fn reset(log: &Path, copy: &Path) -> Result<Vec<(Stream, Position)>, LogError> {
     let mut done = Vec::new();
     for (stream, to, mut opened) in changes {
         let consumers = &mut opened.stored.consumers;
+        let position = to.position;
         consumers.insert(name.to_owned(), to);
         opened
             .positions
             .save(&opened.stored)
             .map_err(io::Error::from)?;
-        done.push((stream, to));
+        done.push((stream, position));
     }
     Ok(done)
 }

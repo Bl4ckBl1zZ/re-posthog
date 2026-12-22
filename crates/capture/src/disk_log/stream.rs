@@ -119,7 +119,7 @@ pub(super) struct State {
 
 impl State {
     pub fn new(first: Offset, end: Offset, segments: VecDeque<Segment>, on: Consumers) -> Self {
-        let floors = on.iter().map(|(name, p)| (name.clone(), p.committed));
+        let floors = on.iter().map(|(name, s)| (name.clone(), s.position.committed));
         Self {
             first,
             end,
@@ -510,7 +510,8 @@ impl Shared {
     pub fn metrics(&self) -> StreamMetrics {
         let state = self.state();
         let (size_bytes, consumed_bytes) = (state.size(), state.consumed_bytes());
-        let consumers = state.positions.iter().map(|(name, &position)| {
+        let consumers = state.positions.iter().map(|(name, saved)| {
+            let position = saved.position;
             let next = position.committed;
             let index = state.segments.partition_point(|s| s.end <= next);
             let time = state.segments.get(index).and_then(|segment| {

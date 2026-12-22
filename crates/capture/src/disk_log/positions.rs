@@ -23,7 +23,27 @@ const STRIDE: usize = 16 * 1024;
 const MAGIC: &[u8; 8] = b"logpos01";
 
 /// Keyed by name, so that a consumer from another version is kept, not dropped.
-pub(super) type Consumers = BTreeMap<String, Position>;
+pub(super) type Consumers = BTreeMap<String, Saved>;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Saved {
+    pub position: Position,
+    /// The log id when the batch was prepared; empty if there is no batch.
+    pub prepared_under: String,
+}
+
+impl Saved {
+    pub fn committed(committed: Offset) -> Self {
+        let prepared = None;
+        Self {
+            position: Position {
+                committed,
+                prepared,
+            },
+            prepared_under: String::new(),
+        }
+    }
+}
 
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub(super) struct Stored {
@@ -50,12 +70,16 @@ impl Copy {
         out.extend(self.stored.end.to_le_bytes());
         out.extend(self.stored.first.to_le_bytes());
         out.push(self.stored.consumers.len().try_into().map_err(too_many)?);
-        for (name, position) in &self.stored.consumers {
+        for (name, saved) in &self.stored.consumers {
+            let position = saved.position;
             out.push(name.len().try_into().map_err(too_many)?);
             out.extend(name.as_bytes());
             out.extend(position.committed.to_le_bytes());
             out.push(position.prepared.is_some().into());
             out.extend(position.prepared.unwrap_or(0).to_le_bytes());
+            let id = &saved.prepared_under;
+            out.push(id.len().try_into().map_err(too_many)?);
+            out.extend(id.as_bytes());
         }
         if out.len() > SLOT - 4 {
             return Err(too_many(()));
@@ -74,13 +98,19 @@ impl Copy {
         let mut consumers = Consumers::new();
         for _ in 0..body[33] {
             let name = at + 1..at + 1 + usize::from(body[at]);
-            at = name.end + 17;
+            let id = name.end + 18..name.end + 18 + usize::from(body[name.end + 17]);
+            at = id.end;
             let position = Position {
                 committed: u64_at(body, name.end),
                 prepared: (body[name.end + 8] == 1).then(|| u64_at(body, name.end + 9)),
             };
             let name = std::str::from_utf8(&body[name]).ok()?;
-            consumers.insert(name.to_owned(), position);
+            let prepared_under = std::str::from_utf8(&body[id]).ok()?.to_owned();
+            let saved = Saved {
+                position,
+                prepared_under,
+            };
+            consumers.insert(name.to_owned(), saved);
         }
         Some(Self {
             sequence: u64_at(body, 8),

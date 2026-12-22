@@ -94,4 +94,17 @@ mutant acknowledges_before_writing writer.rs 'test(kill_loses)' \
         }
         std::thread::sleep(Duration::from_millis(1));
         match self.store(&accepted) {'
+mutant builds_the_token_from_the_new_id keeper.rs 'binary(disk_log)' \
+    'return Ok(self.token(id, position.committed, requested));' \
+    'let _ = id; return Ok(self.token(&self.id, position.committed, requested));'
+mutant does_not_store_the_id_of_a_batch positions.rs 'binary(disk_log)' \
+    'let id = &saved.prepared_under;' 'let id = "";'
+mutant uses_the_old_id_for_new_batches mod.rs 'binary(disk_log)' \
+    'if let Some(id) = read_line(fs, &root.join(ID))? {' \
+    'if let Some(id) = read_line(fs, &root.join(COPY_OF))?.or(read_line(fs, &root.join(ID))?) {'
+mutant reset_drops_the_token copy.rs 'binary(disk_log)' \
+    'consumers.insert(name.to_owned(), to);' \
+    'consumers.insert(name.to_owned(), Saved { prepared_under: "x".into(), ..to });'
+mutant accepts_a_foreign_copy copy.rs 'binary(disk_log)' \
+    'id.is_none() || id != copied_id' 'false'
 exit $missed

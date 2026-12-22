@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use app_core::log::{Consumer, LogError, Offset, Position, Start};
 
-use super::positions::{Consumers, PositionsFile, SaveError, Stored};
+use super::positions::{Consumers, PositionsFile, SaveError, Saved, Stored};
 use super::stream::Shared;
 
 /// How often segments are deleted whose retention ended.
@@ -20,6 +20,7 @@ pub(super) type Job = Box<dyn FnOnce(&mut Keeper) + Send>;
 
 pub(super) struct Keeper {
     pub shared: Arc<Shared>,
+    pub id: String,
     pub file: PositionsFile,
     pub consumers: Consumers,
     /// A change failed, so the disk may have it or not.
@@ -66,7 +67,7 @@ impl Keeper {
         self.uncertain = false;
         self.consumers = stored.consumers;
         let floors = self.consumers.iter();
-        let floors = floors.map(|(name, p)| (name.clone(), p.committed));
+        let floors = floors.map(|(name, s)| (name.clone(), s.position.committed));
         let mut state = self.shared.state();
         state.floors = floors.collect();
         state.positions = self.consumers.clone();
@@ -81,10 +82,10 @@ impl Keeper {
         Ok(())
     }
 
-    fn change(&mut self, consumer: Consumer, to: Option<Position>) -> io::Result<()> {
+    fn change(&mut self, consumer: Consumer, to: Option<Saved>) -> io::Result<()> {
         let mut consumers = self.consumers.clone();
         match to {
-            Some(position) => consumers.insert(consumer.name().to_owned(), position),
+            Some(saved) => consumers.insert(consumer.name().to_owned(), saved),
             None => consumers.remove(consumer.name()),
         };
         self.save(consumers)
@@ -92,8 +93,8 @@ impl Keeper {
 
     pub fn position(&mut self, consumer: Consumer) -> Result<Position, LogError> {
         self.settle()?;
-        let position = self.consumers.get(consumer.name()).copied();
-        position.ok_or(LogError::NotRegistered)
+        let saved = self.consumers.get(consumer.name());
+        saved.map(|s| s.position).ok_or(LogError::NotRegistered)
     }
 
     pub fn register(&mut self, consumer: Consumer, start: Start) -> Result<Position, LogError> {
@@ -136,11 +137,9 @@ impl Keeper {
             }
             requested
         };
-        let position = Position {
-            committed,
-            prepared: None,
-        };
-        self.change(consumer, Some(position))?;
+        let saved = Saved::committed(committed);
+        let position = saved.position;
+        self.change(consumer, Some(saved))?;
         Ok(position)
     }
 
@@ -152,10 +151,13 @@ impl Keeper {
         }
     }
 
-    pub fn prepare(&mut self, consumer: Consumer, requested: Offset) -> Result<(), LogError> {
+    pub fn prepare(&mut self, consumer: Consumer, requested: Offset) -> Result<String, LogError> {
         let position = self.position(consumer)?;
         if position.prepared == Some(requested) {
-            return Ok(());
+            // The id may have been replaced since.
+            let saved = self.consumers.get(consumer.name());
+            let id = saved.map_or("", |saved| saved.prepared_under.as_str());
+            return Ok(self.token(id, position.committed, requested));
         }
         let end = self.shared.state().end;
         if position.prepared.is_some() || requested <= position.committed || requested > end {
@@ -166,11 +168,19 @@ impl Keeper {
             });
         }
         let prepared = Some(requested);
-        let to = Position {
-            prepared,
-            ..position
+        let to = Saved {
+            position: Position {
+                prepared,
+                ..position
+            },
+            prepared_under: self.id.clone(),
         };
-        Ok(self.change(consumer, Some(to))?)
+        self.change(consumer, Some(to))?;
+        Ok(self.token(&self.id, position.committed, requested))
+    }
+
+    fn token(&self, id: &str, start: Offset, end: Offset) -> String {
+        format!("{id}:{}:{start}-{end}", self.shared.stream.name())
     }
 
     pub fn commit(&mut self, consumer: Consumer, requested: Offset) -> Result<(), LogError> {
@@ -184,11 +194,8 @@ impl Keeper {
                 end,
             });
         }
-        let to = Position {
-            committed: requested,
-            prepared: None,
-        };
-        if to == position {
+        let to = Saved::committed(requested);
+        if to.position == position {
             return Ok(());
         }
         Ok(self.change(consumer, Some(to))?)
