@@ -9,3 +9,34 @@ publish.workspace = true
 
 [lints]
 workspace = true
+
+[dependencies]
+app-core.workspace = true
+anyhow.workspace = true
+async-trait.workspace = true
+axum.workspace = true
+bytes.workspace = true
+chrono-tz.workspace = true
+chrono.workspace = true
+futures.workspace = true
+moka.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sha2.workspace = true
+sqlx.workspace = true
+thiserror.workspace = true
+tokio-util.workspace = true
+tokio.workspace = true
+tracing.workspace = true
+utoipa-axum.workspace = true
+utoipa.workspace = true
+uuid.workspace = true
+
+[dev-dependencies]
+app-core = { workspace = true, features = ["testing"] }
+http-body-util.workspace = true
+proptest.workspace = true
+tempfile.workspace = true
+tower.workspace = true
+wiremock.workspace = true

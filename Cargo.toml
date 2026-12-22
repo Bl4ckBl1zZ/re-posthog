@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*"]
+members = ["crates/*", "tests"]
 
 [workspace.package]
 version = "0.1.0"
@@ -13,6 +13,8 @@ publish = false
 unsafe_code = "forbid"
 
 [workspace.lints.cargo]
+# Lanes start with the dependencies they will need.
+unused_dependencies = "allow"
 unused_workspace_dependencies = "allow"
 
 [workspace.lints.clippy]
@@ -22,8 +24,8 @@ dbg_macro = "deny"
 todo = "deny"
 
 [workspace.dependencies]
-app-core = { path = "crates/core" }
 app-capture = { path = "crates/capture" }
+app-core = { path = "crates/core" }
 app-flags = { path = "crates/flags" }
 app-ingest = { path = "crates/ingest" }
 app-jobs = { path = "crates/jobs" }
@@ -31,6 +33,59 @@ app-migrate = { path = "crates/migrate" }
 app-persons = { path = "crates/persons" }
 app-query = { path = "crates/query" }
 app-replay = { path = "crates/replay" }
+
+anyhow = "1.0.105"
+argon2 = "0.6.0"
+async-trait = "0.1.92"
+axum = "0.8.9"
+base64 = "0.23.1"
+bcrypt = "0.19.3"
+brotli = "9.1.6"
+bytes = { version = "1.12.2", features = ["serde"] }
+chacha20poly1305 = "0.11.0"
+chrono = { version = "0.4.46", default-features = false, features = ["clock", "serde", "std"] }
+chrono-tz = "0.10.4"
+clap = { version = "4.6.10", features = ["derive", "env"] }
+crc32c = "0.6.9"
+fancy-regex = "0.22.0"
+fernet = { version = "0.2.2", default-features = false, features = ["rustcrypto"] }
+flate2 = "1.1.11"
+futures = "0.3.34"
+hmac = "0.13.0"
+http-body-util = "0.1.5"
+maxminddb = "0.34.0"
+moka = { version = "0.12.16", features = ["future"] }
+object_store = { version = "0.14.3", features = ["aws"] }
+pbkdf2 = "0.13.0"
+proptest = "1.12.0"
+rand = "0.10.5"
+reqwest = { version = "0.13.5", default-features = false, features = ["http2", "json", "query", "rustls", "stream"] }
+rust-embed = { version = "8.14.0", features = ["mime-guess"] }
+rustix = { version = "1.1.7", features = ["fs"] }
+scrypt = "0.12.0"
+semver = "1.0.28"
+serde = { version = "1.0.230", features = ["derive", "rc"] }
+serde_json = { version = "1.0.157", features = ["raw_value"] }
+sha1 = "0.11.0"
+sha2 = "0.11.3"
+siphasher = "1.0.5"
+snap = "1.1.2"
+sqlx = { version = "0.9.1", default-features = false, features = ["chrono", "json", "macros", "migrate", "postgres", "runtime-tokio", "tls-rustls-ring-webpki", "uuid"] }
+subtle = "2.6.1"
+tempfile = "3.27.0"
+thiserror = "2.0.21"
+tokio = { version = "1.55.0", features = ["fs", "io-util", "macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-util = { version = "0.7.20", features = ["io", "rt"] }
+totp-rs = "6.0.0"
+tower = { version = "0.5.3", features = ["util"] }
+tower-http = { version = "0.7.1", features = ["compression-gzip", "cors", "limit", "timeout", "trace"] }
+tracing = "0.1.45"
+tracing-subscriber = { version = "0.3.24", features = ["env-filter"] }
+utoipa = { version = "6.0.0", features = ["axum_extras", "chrono", "uuid"] }
+utoipa-axum = "0.3.0"
+uuid = { version = "1.29.3", features = ["serde", "v4", "v5", "v7"] }
+wiremock = "0.6.5"
+zstd = "0.14.5"
 
 [profile.release]
 lto = "thin"

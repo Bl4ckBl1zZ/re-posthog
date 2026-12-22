@@ -13,7 +13,10 @@ async fn send(method: &str, path: &str) -> (StatusCode, Vec<u8>) {
         .header("accept", "text/html,*/*;q=0.8")
         .body(Body::empty())
         .unwrap();
-    let response = app_api::router().oneshot(request).await.unwrap();
+    let response = app_api::router(Some(app_core::testing::context()))
+        .oneshot(request)
+        .await
+        .unwrap();
     let status = response.status();
     let body = response.into_body().collect().await.unwrap().to_bytes();
     (status, body.to_vec())

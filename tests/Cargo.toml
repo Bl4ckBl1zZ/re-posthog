@@ -1,0 +1,30 @@
+[package]
+name = "app-tests"
+description = "Tests of the whole system: SDKs, load, crashes."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+app-core = { workspace = true, features = ["testing"] }
+bytes.workspace = true
+chrono.workspace = true
+clap.workspace = true
+futures.workspace = true
+proptest.workspace = true
+rand.workspace = true
+reqwest.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+sqlx.workspace = true
+tempfile.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+uuid.workspace = true
+wiremock.workspace = true

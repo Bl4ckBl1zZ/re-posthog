@@ -3,6 +3,22 @@
 //! The `testing` feature adds a fake for each contract, and checks that every
 //! real implementation has to pass.
 
+pub mod auth;
+pub mod blob;
+pub mod clickhouse;
+pub mod config;
+pub mod context;
+pub mod error;
+pub mod event;
+pub mod geoip;
+pub mod ids;
+pub mod jobs;
+pub mod live;
 pub mod log;
+pub mod persons;
+pub mod query;
+pub mod schema;
+pub mod secrets;
+pub mod teams;
 #[cfg(any(test, feature = "testing"))]
 pub mod testing;

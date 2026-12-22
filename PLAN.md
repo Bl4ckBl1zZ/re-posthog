@@ -4,16 +4,33 @@ Owned by the orchestrator. Enough to resume from after an interruption.
 Shared rules for agents: [docs/agent-rules.md](docs/agent-rules.md).
 
 ## State
-Phase 0 in progress. Started 2026-12-22.
+Phase 1 is running. Started 2026-12-22. The limit of 8 agents was lifted by the user on
+2026-12-22; the machine limits and the boat cap still apply. All run on the PC.
 
-| Task | Owner | Status | Depends on | Runs on |
-|---|---|---|---|---|
-| P0.1 Machine setup and dev tools | agent | running (resumed after a stop) | - | the PC |
-| P0.2 SDK wire formats and fixtures | agent | running (resumed after a stop) | - | the PC |
-| P0.3 Migration inventory | agent | running (resumed after a stop) | - | the PC |
-| P0.4 Current stack measurements | orchestrator | volume done; RAM/CPU per container missing | user | Dokploy CLI |
-| P0.5 Architecture, skeleton, traits, schemas, CI | orchestrator | docs/architecture.md drafted; rest waits | P0.1-P0.3 | the PC |
-| Phase 1 lanes A-H | - | waiting | P0.5 green | - |
+| Task | Status | Lane:ports | Owns |
+|---|---|---|---|
+| P0.1 Machine setup and dev tools | merged (PR 2) | | |
+| P0.2 SDK wire formats and fixtures | merged (PR 6) | | |
+| P0.3 Migration inventory | merged (PR 5) | | |
+| P0.5a Skeleton and log contract | merged (PR 1) | | |
+| P0.5b Schemas, contracts, fakes | PR 3, review findings fixed, second check next | main:21500 | |
+| A1 On-disk log | running | a | crates/capture/src/disk_log |
+| C1 Accounts | running | c | crates/api/src/accounts |
+| C2 Jobs | running | jobs:22000 | crates/jobs |
+| E1 HogQL | running | e | crates/query except insights |
+| F1 Web shell | running | f | web except charts |
+| F2 Charts | running | charts:22100 | web/src/charts |
+| G1 Migration base and check | running | g | crates/migrate except convert |
+| G2 Format converters | running | convert:22200 | crates/migrate/src/convert |
+| H1 Reference PostHog, differential tests | running | h | tests/reference, tests/differential, tools/test/reference |
+| H2 SDK, load, crash and browser tests | running | sdke2e:22300 | tests/{sdk,load,crash,e2e}, tools/test |
+| P1 Images, install, backup | running | pack:22400 | deploy, Dockerfile, docs/install.md, docs/operations.md |
+| A2 Capture endpoints | running | cap:22500 | crates/capture except disk_log |
+| A3 Ingestion, writer, GeoIP, mirror | running | ingest:22600 | crates/ingest |
+| B1 Persons, groups, merges | running | b | crates/persons |
+| D1 Flags and remote config | running | d | crates/flags |
+| G3 Copy of app data | after G1, G2 | | crates/migrate/src/copy |
+| Start-up wiring in `main` | orchestrator, once A, B, C, E are merged | | |
 
 ## Machine facts (measured 2026-12-22)
 - WSL distro `rewrite` (Ubuntu 24.04, systemd), disk in `C:\Users\user\rewrite\wsl`
@@ -30,6 +47,28 @@ Phase 0 in progress. Started 2026-12-22.
 
    the slot tool admits heavy jobs by free Windows RAM instead.
 
+5. TypeScript 5.x: openapi-typescript crashes on 7.
+6. Several environments per project, person property mode per project, no
+   per-resource access rules in v1. Reasons in docs/architecture.md.
+
+## Open decision
+Lane E: whether common event properties get their own ClickHouse columns. Measured on
+3M events: a breakdown by a JSON property takes 743 ms and reads 1.94 GB; a plain
+trend 22 ms, with `FINAL` 263 ms.
+
+## Rules learned from reviews
+- Person uuids are reused when a distinct id returns, so every deletion is
+  bounded by its request time.
+- Events that we forward to the old instance carry a marker. Keys can differ
+  there (cookieless ids, transformations), so the copy skips marked events.
+- Compare mirrored timestamps at millisecond precision.
+- Lane B: versions of copied distinct ids continue from the copied value, or later
+  merges on our side lose.
+- Lane G and copy: insert tokens contain the pass number. Copying a day again with
+  the same token is dropped by ClickHouse without an error.
+- Lane A and mirror: never forward a missing or null `$ip`. Send `0.0.0.0` with
+  `$geoip_disable: true`.
+
 ## Release and cutover
 - The user relies on logs, traces and AI features (v3). Production cutover waits
   until v3 covers them. v1 and v2 can still be released and run in mirror mode.
@@ -39,6 +78,11 @@ Phase 0 in progress. Started 2026-12-22.
   explicit approval, each separately: mirror, copy and cutover against
   production, any change to production, passing the boat cap.
 - Production is arm64: test on real arm64 before cutover, not only emulation.
+
+## Time-sensitive
+PostHog deletes AI prompts and answers after 30 days, logs and traces after 14
+(defaults; the real settings are not checked). Older content than that will not
+exist when v3 is ready, unless it is archived or retention is raised first.
 
 ## Waiting on the user
 

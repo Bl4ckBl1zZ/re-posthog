@@ -17,10 +17,33 @@ Read this before starting. Your brief wins where it is more specific.
 - Never run a dev server (`vite dev` etc.). Test built output.
 - Do not start sub-agents.
 
+## Working in the workspace
+- Contracts are traits in `crates/core`, with fakes in `app_core::testing`.
+  `testing::context()` gives a context of fakes with teams 1, 2 and 3; team 3 is a
+  second environment of team 1's project. `testing::seed(&context)` applies the
+  schemas and adds rows for them, `testing::new_team(&context)` adds a team that no
+  other test uses. After a schema change on master: `dev lane-db <lane> reset`.
+- Your crate exports `routes()`, `jobs()` and `run()`, which the server calls. See
+  `core::context`. Routes must not set a fallback. SDK paths need a version with
+  and without a trailing slash.
+- Environment variables are read in `core::config` only. Need another one? Report it.
+- Encrypt stored secrets with `context.secrets`. Queries that users write or shape
+  go through `context.clickhouse_read`.
+- Dependencies are in the root `Cargo.toml` and most are already in your crate. If
+  you need another one, add it locally, go on, and list it in your report.
+- Do not commit changes to `Cargo.lock`, `web/openapi.json` or `schema.d.ts`; the
+  orchestrator regenerates them.
+- SQL: bind every value. `sqlx::query` with runtime checks, no compile-time macros,
+  since those need a database to build.
+- Every query on team data filters by team. Tests cover success, invalid input,
+  missing credentials, and another team's id.
+- Never log tokens, keys, e-mail addresses or event properties.
+
 ## Machine
 - Source of truth: your git worktree on Windows. Build in the WSL distro
   `rewrite`, as user `dev`, in a Linux copy under `/home/dev/lanes/<lane>`.
-  Never build under `/mnt/c`. Sync before each build. Tools are in `tools/dev`.
+  Never build under `/mnt/c`. The command that syncs, takes a slot and runs is in
+  [dev-machine.md](dev-machine.md). Read that page first.
 - Heavy jobs (Rust builds, full suites, browser tests, reference PostHog) must
   hold one of 4 slots, run at low priority, and use `CARGO_BUILD_JOBS=7`.
   Release the slot as soon as the job ends.

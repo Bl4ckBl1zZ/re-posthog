@@ -1,7 +1,6 @@
 # Architecture
 
-Status: DRAFT. Items marked OPEN are settled from the P0.2 and P0.3 reports
-before any phase 1 lane starts.
+Items marked OPEN are settled by the lane that is named there.
 
 ## Shape
 One Rust binary, Postgres, single-node ClickHouse. The binary serves the API,
@@ -42,8 +41,11 @@ Rules, in order of importance:
 2. Records are length-prefixed with a checksum. After a crash a torn tail is
    cut off; a bad record elsewhere is quarantined and reported, not skipped
    silently.
-3. When the disk is nearly full, or the log is at its limit, answer with a
-   status that SDKs retry. OPEN: exact status per SDK (P0.2).
+3. The log keeps reserve space, so a ClickHouse outage or a full disk is noticed
+   long before intake stops. Status codes cannot prevent loss: under a constant
+   503, Node and Python SDKs drop a batch after 4 attempts. When the log is full:
+   503 with `Retry-After: 30`. Never 429 or another 4xx, which browsers drop at
+   once, and never a 2xx other than 200.
 4. A segment is deleted only when every consumer has passed it. Each consumer
    (ingest, mirror) has its own durable position, so an unreachable old
    instance cannot block ingestion.
@@ -53,6 +55,15 @@ Rules, in order of importance:
 The log sits behind a trait: append, read from position, commit position. Kafka
 can implement it later.
 
+## Contracts
+`crates/core` has the record formats, one trait per module, and a fake for each.
+Every module gets a `Context` with all of them, and has `routes()`, `jobs()` and
+`run()`, which the server calls.
+
+Capture does not look up the token, so an unknown token still gets 200, as in
+PostHog. Ingestion finds the team. If the lookup fails, it waits; if no team has
+the token, it counts and drops the event.
+
 ## No visible duplicates
 Three layers, because each covers a gap in the others:
 1. Crash between insert and commit: the batch's log range is written durably
@@ -60,16 +71,41 @@ Three layers, because each covers a gap in the others:
    the same range with the same token.
 2. SDK retry with the same UUID: a recent-UUID window in the writer, rebuilt
    from the log and ClickHouse at start.
-3. Late retries outside the window: the events table collapses by UUID, and
-   queries that must be exact deduplicate on read. OPEN: cost of this at 100M
-   events; the overlap of copied and mirrored events depends on it (P0.3).
+3. Everything else, however late: the events table collapses rows with the same
+   key, and queries that must be exact deduplicate on read. OPEN: cost of this at
+   100M events, to be measured in lane A.
+
+**Event key: (team, UTC day, event name, distinct id, uuid).** This is PostHog's
+key. The uuid alone is not unique in existing data, so the recent window in 2
+uses the whole key too. Copied history and mirrored events can overlap: the live
+row wins, so rows carry a version and copied rows get a lower one.
+
+Distinct ids are normalised at intake as PostHog does (NUL replaced, cut at 200
+characters), and future times are clamped the same way. Otherwise keys differ
+between the two systems.
 
 ## Persons
 Postgres is authoritative. Merges are transactional and idempotent. Events keep
 the person id from ingestion; merges write an override that queries apply and a
-job folds in later. PostHog projects can read person properties either as of the
+job folds in later. A batch is applied once: Postgres
+keeps the last batch and its results per team, because applying a merge twice can
+give another result. PostHog projects can read person properties either as of the
 event or as of now, and results differ, so the mode is stored per project and
-kept by the migration.
+kept by the migration. New projects read current values, PostHog's self-hosted
+default.
+
+The uuid of a new person is derived from team id and distinct id with PostHog's
+formula, so both systems give a new person the same uuid while mirroring.
+
+## Projects and environments
+A project can have several environments. An environment is what PostHog calls a
+team: it has the token, and all data belongs to it. Both ids are kept by the
+migration. New projects get one environment, and the UI shows a switcher only
+where there are more.
+
+Access is by organisation role plus private projects. PostHog's finer rules per
+dashboard, flag or role are not in v1. `migrate check` stops if they are in use,
+because leaving them out would silently widen access.
 
 ## Queries
 HogQL is parsed to a typed tree, resolved against an allowlist, then printed as
@@ -87,11 +123,27 @@ In-process caches count against one size limit.
 
 ## Security
 - Tenant isolation is tested per endpoint: another project's id gives 404.
-- Secrets are encrypted with a key from the environment, never stored in the
-  database. API keys are stored hashed.
+- Secrets are encrypted with `SECRET_KEY` from the environment, which is never
+  stored in the database. API keys are stored hashed.
 - Webhooks and other outgoing requests block private addresses by default.
 
 ## Data beyond v1
 Logs, traces and AI data use the same log trait and ClickHouse writer with their
 own streams, tables and retention. The v1 contracts must not assume that every
 record is an event.
+
+## Ownership in phase 1
+| Lane | Owns | Implements |
+|---|---|---|
+| A capture, log, writer, mirror | `crates/capture`, `crates/ingest`; tables of cookieless state, ingestion warnings, event and property definitions | `DurableLog`, `GeoIp` |
+| B persons and groups | `crates/persons` | `PersonStore` |
+| C accounts and jobs | `crates/api/src/accounts`, `crates/jobs` | `Authorizer`, `TeamDirectory`, `JobQueue` |
+| D flags and remote config | `crates/flags` | - |
+| E HogQL | `crates/query` | `QueryEngine` |
+| F web app | `web` except generated files | - |
+| G migration | `crates/migrate`; moves the id sequences past the copied ids | - |
+| H test platform | `tests`, `tools/test` | - |
+
+The orchestrator owns everything else: `crates/core`, `migrations`, the server
+start-up in `crates/api`, root files, CI and generated files. `BlobStore` is built
+with replay in phase 2.

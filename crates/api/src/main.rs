@@ -20,7 +20,8 @@ async fn main() -> anyhow::Result<()> {
             writeln!(std::io::stdout(), "{doc}")?;
             Ok(())
         }
-        Some(other) => bail!("unknown command `{other}`; use `serve` or `openapi`"),
+        Some("migrate") => app_migrate::cli(std::env::args().skip(2).collect()).await,
+        Some(other) => bail!("unknown command `{other}`; use `serve`, `migrate` or `openapi`"),
     }
 }
 
@@ -39,7 +40,7 @@ async fn serve() -> anyhow::Result<()> {
             stop.cancel();
         }
     });
-    let server = axum::serve(listener, app_api::router())
+    let server = axum::serve(listener, app_api::router(None))
         .with_graceful_shutdown(stop.clone().cancelled_owned());
     // A client that never finishes its request must not hold up the shutdown:
     // container runtimes kill the process after 10 seconds.

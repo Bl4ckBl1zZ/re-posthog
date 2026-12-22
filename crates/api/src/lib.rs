@@ -1,10 +1,12 @@
 //! HTTP server, OpenAPI document and the embedded web app.
 
+use app_core::context::Context;
 use axum::{Json, Router, routing::get};
 use serde::Serialize;
 use utoipa::{OpenApi, ToSchema};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
+mod accounts;
 mod web;
 
 #[derive(OpenApi)]
@@ -29,17 +31,37 @@ async fn health() -> Json<Health> {
     })
 }
 
-fn documented() -> OpenApiRouter {
+fn base() -> OpenApiRouter {
     OpenApiRouter::with_openapi(ApiDoc::openapi()).routes(routes!(health))
+}
+
+fn modules() -> OpenApiRouter<Context> {
+    OpenApiRouter::new()
+        .merge(accounts::routes())
+        .merge(app_capture::routes())
+        .merge(app_flags::routes())
+        .merge(app_ingest::routes())
+        .merge(app_jobs::routes())
+        .merge(app_persons::routes())
+        .merge(app_query::routes())
+        .merge(app_replay::routes())
 }
 
 /// The API description the web client is generated from.
 pub fn openapi() -> utoipa::openapi::OpenApi {
-    documented().into_openapi()
+    let mut doc = base().into_openapi();
+    doc.merge(modules().into_openapi());
+    doc
 }
 
-pub fn router() -> Router {
-    let (router, doc) = documented().split_for_parts();
+/// The whole server. Without a context it only has the health check and the web
+/// app: `main` runs it that way until the modules are merged.
+pub fn router(context: Option<Context>) -> Router {
+    let mut router = base().split_for_parts().0;
+    if let Some(context) = context {
+        router = router.merge(modules().split_for_parts().0.with_state(context));
+    }
+    let doc = openapi();
     router
         .route("/_health/", get(health))
         .route("/api/openapi.json", get(move || async { Json(doc) }))

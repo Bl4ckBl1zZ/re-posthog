@@ -14,6 +14,29 @@ jobs:
   rust:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
+    services:
+      postgres:
+        image: postgres@sha256:5bf055c7e002b432aea71501b03b09c53097f68e4456a87529efb48637fae579
+        env:
+          POSTGRES_USER: dev
+          POSTGRES_PASSWORD: dev
+          POSTGRES_DB: lane_ci
+        ports: ['15432:5432']
+        options: --health-cmd "pg_isready -U dev" --health-interval 2s --health-retries 30
+      clickhouse:
+        image: clickhouse/clickhouse-server@sha256:6275ea735c8f48351064f4eb0e043f1ab7a7ce5b13fec2c6bdecc8b500391820
+        env:
+          CLICKHOUSE_USER: dev
+          CLICKHOUSE_PASSWORD: dev
+          CLICKHOUSE_DB: lane_ci
+        ports: ['18123:8123']
+        options: --health-cmd "wget -q -O - http://127.0.0.1:8123/ping" --health-interval 2s --health-retries 30
+    env:
+      DATABASE_URL: postgres://dev:dev@127.0.0.1:15432/lane_ci
+      CLICKHOUSE_URL: http://127.0.0.1:18123
+      CLICKHOUSE_DATABASE: lane_ci
+      CLICKHOUSE_USER: dev
+      CLICKHOUSE_PASSWORD: dev
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4

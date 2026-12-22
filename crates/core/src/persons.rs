@@ -1,0 +1,208 @@
+//! Persons and groups, as ingestion and flags see them.
+
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use uuid::Uuid;
+
+use crate::error::ApiError;
+use crate::ids::{ProjectId, TeamId};
+
+pub type Properties = Map<String, Value>;
+
+/// Uuid of a new person, by PostHog's formula, so that both systems give the same
+/// one. The distinct id is the first one seen, and also the one of an event
+/// without a person. Copied persons can have another uuid.
+pub fn person_uuid(team: TeamId, distinct_id: &str) -> Uuid {
+    const NAMESPACE: Uuid = Uuid::from_u128(0x932979b4_65c3_4424_8467_0b66ec27bc22);
+    Uuid::new_v5(&NAMESPACE, format!("{team}:{distinct_id}").as_bytes())
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MergeKind {
+    /// `$identify` and `$create_alias`: refused if the source is identified.
+    Safe,
+    /// `$merge_dangerously`.
+    Force,
+}
+
+/// Merges the person of `source` into the person of the event's distinct id.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Merge {
+    pub source: String,
+    pub kind: MergeKind,
+}
+
+/// As in PostHog. Longer ids, group keys and group types are not stored. They would
+/// not fit in an index.
+pub const MAX_ID_CHARS: usize = 400;
+
+/// Limit for the properties of a person or a group, as JSON text. As in PostHog.
+pub const MAX_PROPERTIES_BYTES: usize = 655_360;
+
+/// What one event does to its person. The caller has worked out the changes from
+/// the event, including the `$initial_*` properties.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PersonChange {
+    /// At most 200 characters, cut by capture.
+    pub distinct_id: String,
+    /// A person that this event creates gets it as `$creator_event_uuid`.
+    pub event_uuid: Uuid,
+    pub timestamp: DateTime<Utc>,
+    /// False for `$process_person_profile: false`: nothing is created or changed.
+    pub process: bool,
+    pub merge: Option<Merge>,
+    /// The event marks the person as identified, also if there is nothing to merge.
+    pub identify: bool,
+    /// Applied as in PostHog: first `set_once` for keys that are missing, then
+    /// `set`, then `unset` for keys that the person had before this event.
+    pub set: Properties,
+    pub set_once: Properties,
+    pub unset: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PersonMode {
+    Full,
+    Propertyless,
+    /// Processing was off, but the id belongs to a known person.
+    ForceUpgrade,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum MergeRefusal {
+    /// One of the ids stands for many people, such as `anonymous`, or the source is
+    /// longer than [`MAX_ID_CHARS`].
+    IllegalId,
+    SourceIdentified,
+}
+
+/// The person after one event, to be stored with that event.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct PersonResult {
+    pub person_id: Uuid,
+    pub created_at: DateTime<Utc>,
+    /// Empty unless the mode is `Full`. Events that change nothing share one copy.
+    pub properties: Arc<Properties>,
+    pub mode: PersonMode,
+    pub refused: Option<MergeRefusal>,
+    /// The new properties were over [`MAX_PROPERTIES_BYTES`], so the old ones stay.
+    pub too_large: bool,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Person {
+    /// Key in Postgres.
+    pub id: i64,
+    pub uuid: Uuid,
+    pub created_at: DateTime<Utc>,
+    pub is_identified: bool,
+    pub properties: Properties,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct GroupChange {
+    pub type_index: u8,
+    pub key: String,
+    pub set: Properties,
+    pub timestamp: DateTime<Utc>,
+}
+
+/// A person copied from PostHog.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ImportedPerson {
+    pub uuid: Uuid,
+    pub created_at: DateTime<Utc>,
+    pub is_identified: bool,
+    pub version: i64,
+    pub properties: Properties,
+    /// With their versions.
+    pub distinct_ids: Vec<(String, i64)>,
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ImportReport {
+    pub created: u64,
+    /// Existed already. Also counts those that did not change.
+    pub updated: u64,
+    /// Existing persons that were merged into an imported one.
+    pub merged: u64,
+    /// Deleted here, so not imported.
+    pub skipped: u64,
+}
+
+/// Passes [`check_person_store_contract`](crate::testing::check_person_store_contract).
+///
+/// Content never makes a call fail: NUL becomes U+FFFD in keys, values, distinct
+/// ids, group keys and group types, as in PostHog; what is too long or too large is
+/// left out as described below; times are limited to what Postgres can store. So an
+/// error is always temporary. It means that nothing was changed, and the caller
+/// tries again.
+#[async_trait]
+pub trait PersonStore: Send + Sync {
+    /// Applies the changes in order, in one transaction, and returns one result
+    /// for each.
+    ///
+    /// There is exactly one call per team and prepared log batch, and `batch` is
+    /// its token. If it was the last one applied for this team, nothing is changed
+    /// and the stored results are returned: applying a merge twice can give another
+    /// result. All teams in a log batch share its token, so it counts per team.
+    ///
+    /// On such a repeat the changes can differ, because a setting of the team changed
+    /// in between. There is still one result for each: the stored one for the same
+    /// event uuid, or else the person as it is now.
+    ///
+    /// Properties are per event, but one call holds at most about 64 MB of them. After
+    /// that, the remaining events of a person can share its last properties.
+    ///
+    /// A merge also moves `flag_hash_key_overrides` and `static_cohort_members` in
+    /// the same transaction. Where both persons have a row, the target's stays.
+    async fn apply(
+        &self,
+        team: TeamId,
+        batch: &str,
+        changes: Vec<PersonChange>,
+    ) -> Result<Vec<PersonResult>, ApiError>;
+
+    /// Adds copied persons, also while events arrive. Can be repeated.
+    ///
+    /// If a person exists, it keeps its properties and gets those it lacks;
+    /// `$initial_*` properties come from the import, and the earlier `created_at`
+    /// stays. An imported uuid that was merged away here means the person it was
+    /// merged into, which keeps its uuid. Any other person that owns one of the
+    /// distinct ids is merged into the imported one, and its newer values win.
+    /// Persons in `person_deletions` are skipped.
+    async fn import(
+        &self,
+        team: TeamId,
+        persons: Vec<ImportedPerson>,
+    ) -> Result<ImportReport, ApiError>;
+
+    /// Setting the same properties again is harmless, so there is no batch. Changes
+    /// with a key over [`MAX_ID_CHARS`], or that make the properties too large, are
+    /// left out.
+    async fn apply_groups(&self, team: TeamId, changes: Vec<GroupChange>) -> Result<(), ApiError>;
+
+    /// Index of a group type, made if there is room. `None`: all five are taken, or
+    /// the name is over [`MAX_ID_CHARS`].
+    async fn group_index(
+        &self,
+        project: ProjectId,
+        group_type: &str,
+    ) -> Result<Option<u8>, ApiError>;
+
+    /// Known group types with their index.
+    async fn group_types(&self, project: ProjectId) -> Result<Vec<(String, u8)>, ApiError>;
+
+    async fn person(&self, team: TeamId, distinct_id: &str) -> Result<Option<Person>, ApiError>;
+
+    async fn group_properties(
+        &self,
+        team: TeamId,
+        type_index: u8,
+        key: &str,
+    ) -> Result<Option<Properties>, ApiError>;
+}
