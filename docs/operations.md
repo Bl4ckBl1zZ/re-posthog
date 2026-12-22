@@ -50,7 +50,8 @@ Backups are not encrypted. They hold personal data.
 
 It checks all files, loads both databases next to the current ones, stops the app,
 switches, and starts it. If something fails before the switch, the current data is
-untouched. If the backup is not here, it comes from S3.
+untouched. The disk needs room for a second copy of the databases until it is done.
+If the backup is not here, it comes from S3.
 
 | Option | |
 |---|---|

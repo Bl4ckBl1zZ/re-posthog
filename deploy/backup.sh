@@ -74,6 +74,7 @@ backup() {
 rm -rf /data/.backup-* /backups/.partial-* /backups/.recordings /backups/.clickhouse/*
 mkdir -p /backups/recordings "/backups/.partial-$1"
 chown "$2" /backups/.clickhouse
+chmod 700 /backups/.clickhouse
 data=$(du -scB1 /data/log /data/blobs 2>/dev/null | tail -1 | cut -f1)
 stored=$(du -sB1 /backups/recordings | cut -f1)
 free=$(df -PB1 /backups | awk 'NR == 2 { print $4 }')
@@ -120,9 +121,10 @@ END
   cleanup
 }
 
-# Copies the log and opens a Postgres snapshot, both of one moment. The app is paused for that, usually for
-# less than half a second; requests wait. Files that can still change (small ones,
-# and the newest in each folder) are copied, the others get a second name.
+# Copies the log and opens a Postgres snapshot, both of one moment. The app is
+# paused for that, usually for less than half a second; requests wait. Files that
+# can still change (small ones, and the newest in each folder) are copied, the
+# others get a second name.
 backup_log() {
   local paused='' _
   say "log"
@@ -288,6 +290,7 @@ restore() {
   helper "$id" "$(docker exec "$CLICKHOUSE" id -u clickhouse)" <<'END'
 rm -rf /backups/.clickhouse/*
 chown "$2" /backups/.clickhouse
+chmod 700 /backups/.clickhouse
 ln "/backups/$1/clickhouse.tar" /backups/.clickhouse/restore.tar
 chmod o+r /backups/.clickhouse/restore.tar
 END
