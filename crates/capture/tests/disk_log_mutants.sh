@@ -40,6 +40,7 @@ fast='test(unsynced) + test(faults::) + test(torn_tails) + test(cut_tail) + test
 
 if ! cargo nextest run -p app-capture --no-fail-fast >"$backup/out" 2>&1; then
     echo "The tests fail without a change, so this would prove nothing."
+    grep -E 'FAIL|panicked' -A4 "$backup/out"
     exit 1
 fi
 

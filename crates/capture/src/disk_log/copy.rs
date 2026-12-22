@@ -114,7 +114,9 @@ fn reset(log: &Path, copy: &Path) -> Result<Vec<(Stream, Position)>, LogError> {
         };
         let end = opened.shared.state().end;
         for requested in [Some(to.position.committed), to.position.prepared]
-            .into_iter().flatten() {
+            .into_iter()
+            .flatten()
+        {
             if requested < opened.kept || requested > end {
                 return Err(LogError::OutOfRange {
                     requested,

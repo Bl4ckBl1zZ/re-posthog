@@ -385,7 +385,7 @@ async fn a_batch_keeps_its_token_when_the_log_gets_a_new_id() {
 #[tokio::test]
 async fn a_copy_of_another_log_is_refused() {
     let dir = tempfile::tempdir().unwrap();
-    let path = |name| dir.path().join(name);
+    let path = |name: &str| dir.path().join(name);
     for name in ["log", "other"] {
         let log = DiskLog::open(small(&path(name))).await.unwrap();
         log.append(Events, vec![Bytes::new(); 5]).await.unwrap();
@@ -410,7 +410,9 @@ async fn a_copy_of_another_log_is_refused() {
     refused("restored", "backup").await;
     backup("restored", "restored-backup");
     refused("log", "restored-backup").await;
-    reset_to_copy(path("restored"), path("restored-backup")).await.unwrap();
+    reset_to_copy(path("restored"), path("restored-backup"))
+        .await
+        .unwrap();
 
     std::fs::remove_file(path("backup").join("copy-of")).unwrap();
     refused("log", "backup").await;

@@ -169,7 +169,11 @@ pub(super) fn open_stream(
         last_time = first_time.unwrap_or(last_time);
     }
     let kept = segments.front().map_or(next, |segment| segment.base);
-    let waiting = stored.consumers.values().map(|s| s.position.committed).min();
+    let waiting = stored
+        .consumers
+        .values()
+        .map(|s| s.position.committed)
+        .min();
     let first = kept.min(waiting.unwrap_or(kept));
     if first > stored.first {
         stored.first = first;

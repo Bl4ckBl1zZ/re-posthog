@@ -1,11 +1,11 @@
 use std::collections::{HashMap, VecDeque};
 use std::ops::Range;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
 use bytes::Bytes;
 use tokio::sync::Notify;
+use uuid::Uuid;
 
 use crate::log::{
     Batch, Consumer, DurableLog, Entry, LogError, MAX_RECORD_BYTES, Offset, Position,
@@ -85,10 +85,9 @@ pub struct MemoryLog {
 
 impl Default for MemoryLog {
     fn default() -> Self {
-        static CREATED: AtomicU64 = AtomicU64::new(0);
-        let number = CREATED.fetch_add(1, Ordering::Relaxed);
+        // Not a counter: tests in other processes may use the same ClickHouse.
         Self {
-            id: format!("memory-{number}").into(),
+            id: format!("memory-{}", Uuid::new_v4().simple()).into(),
             state: Arc::default(),
             appended: Arc::default(),
         }
@@ -357,6 +356,17 @@ mod tests {
         log.set_full(true);
         let full = log.append(Stream::Events, records).await;
         assert!(matches!(full, Err(LogError::Full)));
+    }
+
+    /// Two processes must not make the same ids, so a counter is not enough.
+    #[test]
+    fn ids_are_random() {
+        let ids = [(); 2].map(|()| MemoryLog::default().log_id().to_owned());
+        assert_ne!(ids[0], ids[1]);
+        for id in ids {
+            let uuid = Uuid::parse_str(id.strip_prefix("memory-").unwrap()).unwrap();
+            assert_eq!(uuid.get_version_num(), 4);
+        }
     }
 
     #[tokio::test]

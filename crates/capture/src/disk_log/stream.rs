@@ -119,7 +119,9 @@ pub(super) struct State {
 
 impl State {
     pub fn new(first: Offset, end: Offset, segments: VecDeque<Segment>, on: Consumers) -> Self {
-        let floors = on.iter().map(|(name, s)| (name.clone(), s.position.committed));
+        let floors = on
+            .iter()
+            .map(|(name, s)| (name.clone(), s.position.committed));
         Self {
             first,
             end,
@@ -454,8 +456,12 @@ impl Shared {
     pub fn make_room(&self, wanted: u64) -> u64 {
         loop {
             let room = self.room(self.state().size());
-            if room >= wanted || !self.delete_oldest(false) {
+            if room >= wanted {
                 return room;
+            }
+            if !self.delete_oldest(false) {
+                // The keeper may have deleted some while this waited for it.
+                return self.room(self.state().size());
             }
         }
     }
