@@ -30,7 +30,7 @@ Phase 1 is running. Started 2026-12-22. The limit of 8 agents was lifted by the 
 | B1 Persons, groups, merges | PR 16, fixing review findings (3 high); migration 0007 | b | crates/persons |
 | D1 Flags and remote config | PR 15, last fixes after re-check, then merge | d | crates/flags |
 | R1 Recording storage and API | fixing review findings (2 critical); may use migration 0008 | replay:22700 | crates/replay |
-| O1, O2 Overflow builds on boat.dev | merged (PR 10, 22); O2 again: skip VMs with a full disk, delete nothing | - | tools/dev/boat-run |
+| O1, O2 Overflow builds on boat.dev | merged (PR 10, 22); PR 26 (skip VMs with a full disk, delete nothing), review running. Until merged: a job on a VM counts only with the line `boat-run: started` and a test summary | - | tools/dev/boat-run |
 | G3 Copy of app data | after G1, G2 | | crates/migrate/src/copy |
 | Start-up wiring in `main` | orchestrator, once A, B, C, E are merged | | |
 
