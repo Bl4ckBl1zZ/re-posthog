@@ -8,6 +8,7 @@ mod geoip;
 mod json;
 mod metrics;
 mod mirror;
+mod parked;
 mod plan;
 mod retry;
 mod rows;

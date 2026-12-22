@@ -1,0 +1,228 @@
+//! What happens when the team directory does not know a team, or cannot say.
+#![allow(clippy::unwrap_used)]
+
+mod support;
+
+use std::collections::{BTreeMap, HashSet};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use app_core::context::Context;
+use app_core::error::ApiError;
+use app_core::ids::TeamId;
+use app_core::teams::{Team, TeamDirectory};
+use app_ingest::{Consumer, Options};
+use async_trait::async_trait;
+use chrono::Utc;
+use serde_json::json;
+use support::disk::DiskPersons;
+use support::{World, append, drain, drain_until_crash, event, fast, is_drained, stored, world};
+use tokio::time::Instant;
+
+struct Teams {
+    inner: Arc<dyn TeamDirectory>,
+    /// Tokens whose lookup fails.
+    broken: Mutex<HashSet<String>>,
+    /// Until then all are unknown, as in a cache that is out of date.
+    stale_until: Instant,
+}
+
+#[async_trait]
+impl TeamDirectory for Teams {
+    async fn by_token(&self, token: &str) -> Result<Option<Arc<Team>>, ApiError> {
+        if self.broken.lock().unwrap().contains(token) {
+            return Err(ApiError::internal("broken on purpose"));
+        }
+        if Instant::now() < self.stale_until {
+            return Ok(None);
+        }
+        self.inner.by_token(token).await
+    }
+
+    async fn by_id(&self, id: TeamId) -> Result<Option<Arc<Team>>, ApiError> {
+        self.inner.by_id(id).await
+    }
+}
+
+fn teams(world: &mut World, stale: Duration) -> Arc<Teams> {
+    let teams = Arc::new(Teams {
+        inner: world.context.teams.clone(),
+        broken: Mutex::default(),
+        stale_until: Instant::now() + stale,
+    });
+    world.context.teams = teams.clone();
+    teams
+}
+
+fn impatient() -> Options {
+    Options {
+        patience: Duration::from_millis(100),
+        ..fast()
+    }
+}
+
+fn parked_files(world: &World) -> usize {
+    let directory = world.directory.path().join("ingest/parked");
+    std::fs::read_dir(directory).map_or(0, Iterator::count)
+}
+
+/// Until the parked events are stored too.
+async fn settle(world: &World) {
+    let work = async {
+        let mut consumer = Consumer::open(world.context.clone(), impatient()).await;
+        while !is_drained(&*world.context.log).await || parked_files(world) > 0 {
+            consumer.step().await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(60), work)
+        .await
+        .expect("parked events are not worked off");
+}
+
+/// Both teams get events with the numbers `n`, whose person keeps the last one.
+async fn send(world: &World, n: std::ops::Range<u32>) {
+    let events: Vec<_> = n
+        .flat_map(|n| {
+            let properties = json!({"$set": {"last": n}, "n": n});
+            [&world.team, &world.other].map(|team| event(team, "e", "d", n, &properties))
+        })
+        .collect();
+    append(&*world.context.log, &events).await;
+}
+
+async fn numbers(context: &Context, team: &Team) -> Vec<u64> {
+    let rows = stored(context, team).await;
+    let number = |row: &support::Stored| {
+        // In order: each event sees the person as it was then.
+        let person: serde_json::Value = serde_json::from_str(&row.person_properties).unwrap();
+        let n = row.properties()["n"].as_u64().unwrap();
+        assert_eq!(person["last"], n);
+        n
+    };
+    rows.iter().map(number).collect()
+}
+
+async fn broken_world() -> (World, Arc<Teams>, Arc<DiskPersons>) {
+    let mut world = world(|_| {}).await;
+    let persons = Arc::new(DiskPersons::open(&world.directory.path().join("persons")).await);
+    world.context.persons = persons.clone();
+    let teams = teams(&mut world, Duration::ZERO);
+    let token = world.team.api_token.clone();
+    teams.broken.lock().unwrap().insert(token);
+    (world, teams, persons)
+}
+
+#[tokio::test]
+async fn a_team_that_cannot_be_looked_up_holds_up_nobody_else() {
+    let (world, teams, persons) = broken_world().await;
+    send(&world, 0..10).await;
+    drain(&world.context, impatient()).await;
+    // Also after a restart, and with events that were sent again.
+    send(&world, 5..20).await;
+    drain(&world.context, impatient()).await;
+    let all: Vec<_> = (0..20).collect();
+    assert_eq!(numbers(&world.context, &world.other).await, all);
+    assert!(stored(&world.context, &world.team).await.is_empty());
+    assert_eq!(parked_files(&world), 2);
+    let metrics = app_ingest::metrics(&*world.context.log).await;
+    assert_eq!(metrics.events_parked, 25);
+    assert!(metrics.errors["teams"] > 0);
+    assert_eq!(metrics.events_skipped.get("unknown_token"), None);
+
+    teams.broken.lock().unwrap().clear();
+    // These come after the parked ones, though they could be looked up at once.
+    send(&world, 20..30).await;
+    settle(&world).await;
+    let all: Vec<_> = (0..30).collect();
+    assert_eq!(numbers(&world.context, &world.team).await, all);
+    assert_eq!(numbers(&world.context, &world.other).await, all);
+    assert_eq!(persons.changes(), 60, "each event once");
+    let metrics = app_ingest::metrics(&*world.context.log).await;
+    assert_eq!(metrics.events_parked, 0);
+}
+
+/// Dies while events are set aside, and again while they are worked off.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn parked_events_survive_crashes() {
+    let mut crashes = BTreeMap::new();
+    let first = rand::random_range(1..6);
+    for point in (first..120).step_by(6) {
+        let (world, teams, persons) = broken_world().await;
+        send(&world, 0..10).await;
+        let is_done = drain_until_crash(&world.context, impatient(), point).await;
+        *crashes.entry(is_done).or_insert(0) += 1;
+        drain(&world.context, impatient()).await;
+        assert_eq!(parked_files(&world), 1);
+        teams.broken.lock().unwrap().clear();
+        for _ in 0..2 {
+            let options = Options {
+                batch_events: 4,
+                ..impatient()
+            };
+            // Something in the log, so that it does not end at once.
+            send(&world, 10..12).await;
+            drain_until_crash(&world.context, options, rand::random_range(5..100)).await;
+        }
+        settle(&world).await;
+        let all: Vec<_> = (0..12).collect();
+        assert_eq!(numbers(&world.context, &world.team).await, all, "{point}");
+        assert_eq!(numbers(&world.context, &world.other).await, all, "{point}");
+        assert_eq!(persons.changes(), 24, "point {point}");
+    }
+    println!("{crashes:?}");
+    assert!(crashes.get(&false).is_some_and(|crashes| *crashes > 5));
+}
+
+/// The directory can miss a new team for a second.
+#[tokio::test]
+async fn the_first_events_of_a_new_team_are_not_dropped() {
+    let mut world = world(|_| {}).await;
+    teams(&mut world, Duration::from_secs(1));
+    let mut first = event(&world.team, "first", "d", 0, &json!({}));
+    first.received_at = Utc::now();
+    append(&*world.context.log, &[first]).await;
+    drain(&world.context, fast()).await;
+    assert_eq!(stored(&world.context, &world.team).await.len(), 1);
+}
+
+#[tokio::test]
+async fn wrong_tokens_do_not_slow_the_others_down() {
+    let world = world(|_| {}).await;
+    let mut consumer = Consumer::open(world.context.clone(), fast()).await;
+    let mut times = vec![];
+    for n in 0..4 {
+        let mut wrong = event(&world.team, "wrong", "d", n, &json!({}));
+        wrong.token = "phc_wrong".into();
+        wrong.received_at = Utc::now();
+        if n == 3 {
+            // Old events of any wrong token need no second look.
+            wrong.token = "phc_other".into();
+            wrong.received_at -= chrono::Duration::hours(1);
+        }
+        let good = event(&world.team, "good", "d", 10 + n, &json!({}));
+        append(&*world.context.log, &[wrong, good]).await;
+        let started = Instant::now();
+        consumer.step().await;
+        times.push(started.elapsed());
+    }
+    assert!(times[0] >= Duration::from_millis(1500), "{times:?}");
+    let rest: Duration = times[1..].iter().sum();
+    assert!(rest < Duration::from_millis(1400), "{times:?}");
+    assert_eq!(stored(&world.context, &world.team).await.len(), 4);
+}
+
+/// If all of Postgres is away, the log is the place to wait.
+#[tokio::test]
+async fn nothing_is_parked_while_postgres_is_away() {
+    let (world, ..) = broken_world().await;
+    send(&world, 0..5).await;
+    let mut context = world.context.clone();
+    context.postgres = sqlx::postgres::PgPoolOptions::new()
+        .acquire_timeout(Duration::from_millis(200))
+        .connect_lazy("postgres://nobody@127.0.0.1:9/none")
+        .unwrap();
+    let run = tokio::time::timeout(Duration::from_secs(2), drain(&context, impatient()));
+    assert!(run.await.is_err());
+    assert_eq!(parked_files(&world), 0);
+    assert!(!is_drained(&*context.log).await);
+}

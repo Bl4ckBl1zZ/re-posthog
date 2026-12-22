@@ -5,7 +5,7 @@
 //! later steps can be repeated: persons and ClickHouse know the batch by its token,
 //! and the rest sets values that do not depend on what was there. `commit` comes last.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::ops::Range;
 use std::sync::Arc;
 use std::sync::atomic::Ordering::Relaxed;
@@ -19,6 +19,7 @@ use app_core::log::{Consumer as Name, Entry, LogError, Offset, Start, Stream, ba
 use app_core::persons::{
     GroupChange, MergeRefusal, PersonChange, PersonMode, PersonResult, Properties, person_uuid,
 };
+use app_core::teams::Team;
 use chrono::{DateTime, Utc};
 use serde_json::json;
 use tokio::time::Instant;
@@ -27,8 +28,9 @@ use crate::cookieless::{self, Visit};
 use crate::definitions::Definitions;
 use crate::json::{Object, clean};
 use crate::metrics::COUNTERS;
+use crate::parked::{self, Parked};
 use crate::plan::{Plan, PlanFile, PlannedTeam};
-use crate::retry::until_done;
+use crate::retry::{Backoff, until_done};
 use crate::rows::{self, Row, Rows};
 use crate::rules::{self, Built, Rules, Skip, Surroundings};
 use crate::warnings::Warnings;
@@ -51,6 +53,9 @@ pub struct Options {
     pub retry: Duration,
     /// Time for one insert. Grows with each attempt.
     pub insert_timeout: Duration,
+    /// How long the lookup of a project may fail, while Postgres answers, before its
+    /// events are set aside so that the others go on.
+    pub patience: Duration,
 }
 
 impl Default for Options {
@@ -63,12 +68,22 @@ impl Default for Options {
             insert_bytes: 32 << 20,
             retry: Duration::from_secs(30),
             insert_timeout: Duration::from_secs(60),
+            patience: Duration::from_secs(30),
         }
     }
 }
 
 /// Work without a pause before other tasks get a turn.
 const EVENTS_PER_TURN: usize = 100;
+/// The team directory can miss a new team for up to a second.
+const ASK_AGAIN: Duration = Duration::from_millis(1500);
+/// If an event is older than this, its team was there long before the directory was
+/// asked. More than `ASK_AGAIN`, because clocks can be set back.
+const LONG_AGO: chrono::Duration = chrono::Duration::seconds(10);
+/// How long a token stays confirmed as unknown, and how many are kept. Without this,
+/// clients with a wrong token would make every batch wait.
+const REMEMBER_UNKNOWN: Duration = Duration::from_secs(60);
+const MOST_UNKNOWN: usize = 10_000;
 
 pub struct Consumer {
     context: Context,
@@ -80,11 +95,46 @@ pub struct Consumer {
     group_types: HashMap<ProjectId, HashMap<String, Option<u8>>>,
     /// Start of the last batch.
     last: Option<Instant>,
+    /// Tokens that no team has, and when that was confirmed.
+    unknown: HashMap<String, Instant>,
+    parked: Parked,
+    /// Parked events that were being worked off when the process ended.
+    unfinished: Option<parked::File>,
+    /// When to look up the projects with parked events again.
+    parked_due: Instant,
+}
+
+/// Events that are stored together.
+struct Batch {
+    token: String,
+    entries: Vec<Entry>,
+    /// It may have been started before.
+    is_repeat: bool,
+    origin: Origin,
+}
+
+enum Origin {
+    Log,
+    /// Parked events, whose project was just looked up.
+    Parked(Found),
+    /// Parked events that were being worked off when the process ended.
+    Unfinished,
+}
+
+/// By API token. `None`: no team has it.
+type Found = BTreeMap<String, Option<PlannedTeam>>;
+
+/// What a finished batch had.
+struct Done {
+    stored: u64,
+    /// When its last event was received.
+    last: Option<DateTime<Utc>>,
 }
 
 /// A readable record of the batch.
 struct Event {
     index: usize,
+    offset: Offset,
     captured: CapturedEvent,
 }
 
@@ -121,15 +171,27 @@ impl Consumer {
             window.load(&context.clickhouse).await
         })
         .await;
+        let directory = context.config.data_dir.join("ingest");
+        let plan_file = PlanFile::new(&directory);
+        let parked = until_done("parked", retry, async |_| {
+            Parked::open(directory.join("parked"))
+        })
+        .await;
+        let plan = until_done("plan", retry, async |_| plan_file.last().await).await;
+        let unfinished = plan.and_then(|(batch, _)| parked.named(&batch).cloned());
         tracing::info!(events = window.len(), "ingestion starts");
         Self {
-            plan_file: PlanFile::new(&context.config.data_dir.join("ingest")),
+            plan_file,
             context,
             options,
             window,
             definitions: Definitions::default(),
             group_types: HashMap::new(),
             last: None,
+            unknown: HashMap::new(),
+            parked,
+            unfinished,
+            parked_due: Instant::now(),
         }
     }
 
@@ -151,23 +213,93 @@ impl Consumer {
         let start = position.committed;
         let (range, entries) = match position.prepared {
             Some(end) => (start..end, self.read(start..end).await),
-            None => match self.next(start).await {
-                Ok(next) => next,
-                Err(error) => {
-                    COUNTERS.error("read");
-                    tracing::warn!(%error, "cannot prepare a batch");
-                    tokio::time::sleep(retry / 30).await;
-                    return;
+            None => {
+                // One batch is finished before the next begins, since there is one plan.
+                if let Some(file) = self.unfinished.take() {
+                    return self.work_off(file, Origin::Unfinished).await;
                 }
-            },
+                if let Some((file, found)) = self.parked_and_found().await {
+                    return self.work_off(file, Origin::Parked(found)).await;
+                }
+                let has_parked = !self.parked.is_empty();
+                let due = self.parked_due;
+                let next = tokio::select! {
+                    next = self.next(start) => next,
+                    () = tokio::time::sleep_until(due), if has_parked => return,
+                };
+                match next {
+                    Ok(next) => next,
+                    Err(error) => {
+                        COUNTERS.error("read");
+                        tracing::warn!(%error, "cannot prepare a batch");
+                        tokio::time::sleep(retry / 30).await;
+                        return;
+                    }
+                }
+            }
         };
         let started = Instant::now();
-        self.process(range, entries, position.prepared.is_some())
-            .await;
+        let is_repeat = position.prepared.is_some();
+        if is_repeat {
+            tracing::info!(?range, "finishing a batch from before the restart");
+        }
+        let batch = Batch {
+            token: batch_token(&*log, Stream::Events, range.clone()),
+            entries,
+            is_repeat,
+            origin: Origin::Log,
+        };
+        let done = self.process(batch).await;
+        until_done("commit", retry, async |_| {
+            log.commit(Stream::Events, Name::Ingest, range.end).await
+        })
+        .await;
+        COUNTERS.last_batch_events.store(done.stored, Relaxed);
+        if let Some(last) = done.last {
+            COUNTERS.finished_at.store(last.timestamp_millis(), Relaxed);
+        }
         COUNTERS
             .last_batch_ms
             .store(started.elapsed().as_millis() as u64, Relaxed);
         COUNTERS.batches.fetch_add(1, Relaxed);
+    }
+
+    /// Parked events whose project can be looked up now. All of them come before the
+    /// next batch of the log, which can have later events of the same project.
+    async fn parked_and_found(&mut self) -> Option<(parked::File, Found)> {
+        if self.parked.is_empty() || Instant::now() < self.parked_due {
+            return None;
+        }
+        for token in self.parked.tokens() {
+            match self.context.teams.by_token(&token).await {
+                Ok(team) => {
+                    let file = self.parked.first(&token)?.clone();
+                    let team = team.as_deref().map(planned);
+                    return Some((file, BTreeMap::from([(token, team)])));
+                }
+                Err(error) => {
+                    COUNTERS.error("teams");
+                    tracing::warn!(%error, "the project of parked events cannot be looked up");
+                }
+            }
+        }
+        self.parked_due = Instant::now() + self.options.retry;
+        None
+    }
+
+    /// Stores parked events, as a batch of their own.
+    async fn work_off(&mut self, file: parked::File, origin: Origin) {
+        let retry = self.options.retry;
+        let records = until_done("parked", retry, async |_| Parked::records(&file)).await;
+        let batch = Batch {
+            token: file.batch.clone(),
+            entries: records.into_iter().map(Entry::Record).collect(),
+            is_repeat: matches!(origin, Origin::Unfinished),
+            origin,
+        };
+        self.process(batch).await;
+        // As the commit: from here on it is done.
+        until_done("parked", retry, async |_| self.parked.remove(&file)).await;
     }
 
     /// Waits for records and prepares a batch of them.
@@ -222,10 +354,16 @@ impl Consumer {
         entries
     }
 
-    async fn process(&mut self, range: Range<Offset>, entries: Vec<Entry>, is_repeat: bool) {
+    /// Everything but the commit.
+    async fn process(&mut self, batch: Batch) -> Done {
+        let Batch {
+            token,
+            entries,
+            is_repeat,
+            origin,
+        } = batch;
         let context = self.context.clone();
         let retry = self.options.retry;
-        let token = batch_token(&*context.log, Stream::Events, range.clone());
         let mut warnings = Warnings::default();
         let mut events = vec![];
         let mut unreadable = vec![];
@@ -233,7 +371,11 @@ impl Consumer {
         for (index, entry) in entries.into_iter().enumerate() {
             match entry {
                 Entry::Record(record) => match CapturedEvent::decode(&record.payload) {
-                    Ok(captured) => events.push(Event { index, captured }),
+                    Ok(captured) => events.push(Event {
+                        index,
+                        offset: record.offset,
+                        captured,
+                    }),
                     Err(error) => {
                         tracing::error!(offset = record.offset, %error, "unreadable record");
                         unreadable.push(record);
@@ -249,7 +391,6 @@ impl Consumer {
         // 1. Decide, and keep the decisions.
         let mut plan = None;
         if is_repeat {
-            tracing::info!(?range, "finishing a batch from before the restart");
             let load = async |_| self.plan_file.load(&token).await;
             plan = until_done("plan", retry, load).await;
         }
@@ -259,7 +400,7 @@ impl Consumer {
                 plan
             }
             None => {
-                let plan = self.decide(&events).await;
+                let plan = self.decide(&events, origin).await;
                 until_done("plan", retry, async |_| {
                     self.plan_file.save(&token, &plan).await
                 })
@@ -267,6 +408,8 @@ impl Consumer {
                 plan
             }
         };
+        // After the plan, so that a repeat does not store them as well.
+        self.park(&token, &events, &plan).await;
         // All times come from the records, so that a repeat has the same.
         let last = events.last().map(|event| event.captured.received_at);
         let day = last.unwrap_or(DateTime::UNIX_EPOCH);
@@ -287,10 +430,13 @@ impl Consumer {
         let mut pending: Vec<Pending> = vec![];
         let mut changes: BTreeMap<TeamId, Vec<PersonChange>> = BTreeMap::new();
         let mut groups: BTreeMap<TeamId, Vec<GroupChange>> = BTreeMap::new();
-        for (n, Event { index, captured }) in events.into_iter().enumerate() {
+        for (n, event) in events.into_iter().enumerate() {
             if n % EVENTS_PER_TURN == EVENTS_PER_TURN - 1 {
                 tokio::task::yield_now().await;
             }
+            let Event {
+                index, captured, ..
+            } = event;
             let team = plan.teams.get(&captured.token).and_then(Option::as_ref);
             if let Some(skip) = plan.skipped.get(&index) {
                 COUNTERS.skipped(skip.name());
@@ -386,47 +532,149 @@ impl Consumer {
             cookieless::save(postgres, &token, &plan.visitors).await
         })
         .await;
-        until_done("commit", retry, async |_| {
-            context
-                .log
-                .commit(Stream::Events, Name::Ingest, range.end)
-                .await
-        })
-        .await;
         COUNTERS.events_stored.fetch_add(stored, Relaxed);
-        COUNTERS.last_batch_events.store(stored, Relaxed);
-        if let Some(last) = last {
-            COUNTERS.finished_at.store(last.timestamp_millis(), Relaxed);
+        Done { stored, last }
+    }
+
+    /// Sets the events aside whose project cannot be looked up.
+    async fn park(&mut self, batch: &str, events: &[Event], plan: &Plan) {
+        let mut by_token: BTreeMap<&str, Vec<&Event>> = BTreeMap::new();
+        for event in events {
+            if plan.parked.contains(&event.index) {
+                by_token
+                    .entry(&event.captured.token)
+                    .or_default()
+                    .push(event);
+            }
+        }
+        for (token, events) in by_token {
+            until_done("parked", self.options.retry, async |_| {
+                let records = events.iter().map(|event| {
+                    let record = event.captured.encode().map_err(std::io::Error::other)?;
+                    Ok((event.offset, record))
+                });
+                let records = records.collect::<std::io::Result<Vec<_>>>()?;
+                self.parked.add(token, batch, &records)
+            })
+            .await;
         }
     }
 
+    /// Asks for each token until there is an answer. Also returns the tokens whose
+    /// events have to be parked.
+    async fn find_teams(&mut self, events: &[Event], may_park: bool) -> (Found, HashSet<String>) {
+        let mut newest: BTreeMap<&str, DateTime<Utc>> = BTreeMap::new();
+        for Event { captured, .. } in events {
+            let newest = newest.entry(&captured.token).or_default();
+            *newest = captured.received_at.max(*newest);
+        }
+        let mut found = Found::new();
+        let mut failing = HashSet::new();
+        // Until all of its files are worked off, so that events stay in order.
+        let (parked, ask): (Vec<&str>, Vec<&str>) = newest
+            .keys()
+            .copied()
+            .partition(|token| may_park && self.parked.has(token));
+        failing.extend(parked.into_iter().map(str::to_owned));
+
+        self.unknown
+            .retain(|_, confirmed| confirmed.elapsed() < REMEMBER_UNKNOWN);
+        let long_ago = Utc::now() - LONG_AGO;
+        self.ask(ask, may_park, &mut found, &mut failing).await;
+        let unsure = found.iter().filter(|(token, team)| {
+            team.is_none()
+                && !self.unknown.contains_key(*token)
+                && newest
+                    .get(token.as_str())
+                    .is_some_and(|newest| *newest > long_ago)
+        });
+        let unsure: Vec<String> = unsure.map(|(token, _)| token.clone()).collect();
+        if !unsure.is_empty() {
+            tokio::time::sleep(ASK_AGAIN).await;
+            let again = unsure.iter().map(String::as_str).collect();
+            self.ask(again, may_park, &mut found, &mut failing).await;
+            for token in unsure {
+                if self.unknown.len() < MOST_UNKNOWN && found.get(&token) == Some(&None) {
+                    self.unknown.insert(token, Instant::now());
+                }
+            }
+        }
+        (found, failing)
+    }
+
+    async fn ask(
+        &self,
+        mut tokens: Vec<&str>,
+        may_park: bool,
+        found: &mut Found,
+        failing: &mut HashSet<String>,
+    ) {
+        let started = Instant::now();
+        let most = self.options.retry.min(self.options.patience / 3);
+        let mut backoff = Backoff::new(most / 100, most);
+        loop {
+            let mut open = vec![];
+            for token in tokens {
+                match self.context.teams.by_token(token).await {
+                    Ok(team) => {
+                        found.insert(token.to_owned(), team.as_deref().map(planned));
+                    }
+                    Err(error) => {
+                        COUNTERS.error("teams");
+                        tracing::warn!(%error, "cannot look up a project, trying again");
+                        open.push(token);
+                    }
+                }
+            }
+            if open.is_empty() {
+                return;
+            }
+            if may_park && started.elapsed() >= self.options.patience && self.can_park().await {
+                tracing::error!(
+                    projects = open.len(),
+                    "events are set aside, because their project cannot be looked up"
+                );
+                for token in open {
+                    found.remove(token);
+                    failing.insert(token.to_owned());
+                }
+                return;
+            }
+            tokio::time::sleep(backoff.delay()).await;
+            tokens = open;
+        }
+    }
+
+    /// Not if all of Postgres is away: then the log is the better place to wait. And
+    /// not without limit, since the files are not part of the log's.
+    async fn can_park(&self) -> bool {
+        let has_room = self.parked.bytes() < self.context.config.log_max_bytes / 10;
+        let postgres = sqlx::query("SELECT 1").execute(&self.context.postgres);
+        has_room && postgres.await.is_ok()
+    }
+
     /// Finds the teams, and which events are not stored.
-    async fn decide(&mut self, events: &[Event]) -> Plan {
+    async fn decide(&mut self, events: &[Event], origin: Origin) -> Plan {
         let mut plan = Plan::default();
+        let (found, failing) = match origin {
+            Origin::Log => self.find_teams(events, true).await,
+            Origin::Parked(found) => (found, HashSet::new()),
+            // They stay where they are until there is an answer.
+            Origin::Unfinished => self.find_teams(events, false).await,
+        };
+        plan.teams = found;
         let mut visits = vec![];
         let retry = self.options.retry;
-        for (n, Event { index, captured }) in events.iter().enumerate() {
+        for (n, event) in events.iter().enumerate() {
+            let Event {
+                index, captured, ..
+            } = event;
             if n % EVENTS_PER_TURN == EVENTS_PER_TURN - 1 {
                 tokio::task::yield_now().await;
             }
-            if !plan.teams.contains_key(&captured.token) {
-                let teams = &self.context.teams;
-                let team = until_done("teams", retry, async |_| {
-                    teams.by_token(&captured.token).await
-                })
-                .await;
-                let team = team.map(|team| PlannedTeam {
-                    id: team.id,
-                    project_id: team.project_id,
-                    rules: Rules {
-                        anonymize_ips: team.anonymize_ips,
-                        person_processing_opt_out: team.person_processing_opt_out,
-                        cookieless_enabled: team.cookieless_enabled,
-                        drop_events_older_than_seconds: team.drop_events_older_than_seconds,
-                        timezone: team.timezone.clone(),
-                    },
-                });
-                plan.teams.insert(captured.token.clone(), team);
+            if failing.contains(&captured.token) {
+                plan.parked.insert(*index);
+                continue;
             }
             let Some(team) = plan.teams.get(&captured.token).and_then(Option::as_ref) else {
                 plan.skipped.insert(*index, Skip::UnknownToken);
@@ -461,7 +709,10 @@ impl Consumer {
 
     /// The window does not have the events of a batch that was planned before.
     fn remember(&mut self, events: &[Event], plan: &Plan) {
-        for Event { index, captured } in events {
+        for event in events {
+            let Event {
+                index, captured, ..
+            } = event;
             if let Some(Some(team)) = plan.teams.get(&captured.token)
                 && !plan.skipped.contains_key(index)
             {
@@ -647,6 +898,20 @@ impl Consumer {
             rows::insert(&self.context.clickhouse, data.clone(), token, timeout).await
         })
         .await;
+    }
+}
+
+fn planned(team: &Team) -> PlannedTeam {
+    PlannedTeam {
+        id: team.id,
+        project_id: team.project_id,
+        rules: Rules {
+            anonymize_ips: team.anonymize_ips,
+            person_processing_opt_out: team.person_processing_opt_out,
+            cookieless_enabled: team.cookieless_enabled,
+            drop_events_older_than_seconds: team.drop_events_older_than_seconds,
+            timezone: team.timezone.clone(),
+        },
     }
 }
 

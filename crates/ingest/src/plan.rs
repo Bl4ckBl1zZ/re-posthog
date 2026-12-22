@@ -4,7 +4,7 @@
 //! records, but the rest can be different by then: a team's settings, the window of
 //! recent events, and the cookieless visitors, whose counts the batch itself changes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::hash::Hasher;
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -31,6 +31,10 @@ pub struct Plan {
     pub teams: BTreeMap<String, Option<PlannedTeam>>,
     /// By index in the batch. All other events are stored.
     pub skipped: BTreeMap<usize, Skip>,
+    /// By index in the batch: events whose project cannot be looked up. They are set
+    /// aside instead of stored.
+    #[serde(default)]
+    pub parked: BTreeSet<usize>,
     /// By index in the batch.
     pub cookieless: BTreeMap<usize, Ids>,
     /// Their state after the batch.
@@ -87,6 +91,12 @@ impl PlanFile {
     /// The plan of this batch. `None` if there is none, or only a part of it: then
     /// nothing of the batch has happened yet.
     pub async fn load(&self, batch: &str) -> std::io::Result<Option<Plan>> {
+        let last = self.last().await?;
+        Ok(last.and_then(|(of, plan)| (of == batch).then_some(plan)))
+    }
+
+    /// The plan that was saved last, with its batch.
+    pub async fn last(&self) -> std::io::Result<Option<(String, Plan)>> {
         let bytes = self.blocking(|path| std::fs::read(path)).await;
         let bytes = match bytes {
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
@@ -99,7 +109,7 @@ impl PlanFile {
             return Ok(None);
         }
         let stored: Stored<Plan> = serde_json::from_slice(json)?;
-        Ok((stored.batch == batch).then_some(stored.plan))
+        Ok(Some((stored.batch, stored.plan)))
     }
 
     async fn blocking<T: Send + 'static>(

@@ -14,6 +14,9 @@ pub struct Metrics {
     pub events_stored: u64,
     /// By reason. `duplicate` is normal: SDKs send again when they get no answer.
     pub events_skipped: BTreeMap<&'static str, u64>,
+    /// Events set aside on disk because the lookup of their project keeps failing.
+    /// Other projects go on. These are stored as soon as the lookup works.
+    pub events_parked: u64,
     pub records_lost: u64,
     pub batches: u64,
     pub last_batch_events: u64,
@@ -47,6 +50,7 @@ pub struct Mirror {
 #[derive(Default)]
 pub struct Counters {
     pub events_stored: AtomicU64,
+    pub events_parked: AtomicU64,
     pub records_lost: AtomicU64,
     pub batches: AtomicU64,
     pub last_batch_events: AtomicU64,
@@ -115,6 +119,7 @@ pub async fn metrics(log: &dyn DurableLog) -> Metrics {
     Metrics {
         events_stored: c.events_stored.load(Relaxed),
         events_skipped,
+        events_parked: c.events_parked.load(Relaxed),
         records_lost: c.records_lost.load(Relaxed),
         batches: c.batches.load(Relaxed),
         last_batch_events: c.last_batch_events.load(Relaxed),
