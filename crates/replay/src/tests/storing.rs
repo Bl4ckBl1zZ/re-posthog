@@ -52,7 +52,7 @@ async fn an_upload_becomes_a_recording() {
     assert_eq!(s.played(&session).await, all);
     // Both uploads share a file, and the log row is there.
     assert_eq!(
-        (s.blobs.0.lock().unwrap().len(), s.log_count().await),
+        (s.log_count().await, s.blobs.0.lock().unwrap().len()),
         (1, 1)
     );
     assert_eq!(metrics(&s.context).await.unwrap().lag_records, 0);
@@ -162,7 +162,7 @@ async fn deleted_recordings_stay_deleted() {
 async fn lost_and_unreadable_records_do_not_block() {
     let s = setup().await;
     let good = upload(&s.team, "good", &json!([click(now())]));
-    s.append(&[good.clone()]).await;
+    s.append(std::slice::from_ref(&good)).await;
     let bad = Bytes::from("\u{1}{not json");
     let future = Bytes::from("\u{9}later version");
     let records = vec![bad.clone(), future];

@@ -1,4 +1,4 @@
-//! A log on disk, for tests that kill the process. The real one is in another crate.
+//! Logs for the tests. The real one is in another crate.
 
 use std::fs;
 use std::io::Write;
@@ -10,14 +10,24 @@ use app_core::testing::MemoryLog;
 use async_trait::async_trait;
 use bytes::Bytes;
 
-/// Only for [`Stream::Replay`] and [`Consumer::Ingest`]. Reads everything into memory.
-pub struct FileLog {
-    directory: PathBuf,
+/// [`MemoryLog`] with an id that no other test process has. Otherwise ClickHouse takes
+/// the rows of one test for those of another. For [`Stream::Replay`] and
+/// [`Consumer::Ingest`], it can also be on disk, for tests that kill the process.
+pub struct TestLog {
+    directory: Option<PathBuf>,
     id: String,
     memory: MemoryLog,
 }
 
-impl FileLog {
+impl TestLog {
+    pub fn in_memory(memory: MemoryLog) -> Self {
+        Self {
+            directory: None,
+            id: uuid::Uuid::new_v4().to_string(),
+            memory,
+        }
+    }
+
     pub async fn create(directory: &Path, records: Vec<Bytes>) {
         fs::write(directory.join("id"), uuid::Uuid::new_v4().to_string()).unwrap();
         let mut file = fs::File::create_new(directory.join("records")).unwrap();
@@ -53,32 +63,38 @@ impl FileLog {
             }
         }
         Self {
-            directory: directory.into(),
+            directory: Some(directory.into()),
             id: fs::read_to_string(directory.join("id")).unwrap(),
             memory,
         }
     }
 
     async fn save(&self, stream: Stream, consumer: Consumer) -> Result<(), LogError> {
+        let Some(directory) = &self.directory else {
+            return Ok(());
+        };
         let position = self.memory.position(stream, consumer).await?;
         let prepared = position.prepared.map_or("-".into(), |end| end.to_string());
-        let new = self.directory.join("position.new");
+        let new = directory.join("position.new");
         let mut file = fs::File::create(&new)?;
         write!(file, "{} {prepared}", position.committed)?;
         file.sync_all()?;
-        fs::rename(new, self.directory.join("position"))?;
+        fs::rename(new, directory.join("position"))?;
         Ok(())
     }
 }
 
 #[async_trait]
-impl DurableLog for FileLog {
+impl DurableLog for TestLog {
     fn log_id(&self) -> &str {
         &self.id
     }
 
-    async fn append(&self, _: Stream, _: Vec<Bytes>) -> Result<Offset, LogError> {
-        Err(LogError::Unavailable("only made with `create`".into()))
+    async fn append(&self, stream: Stream, records: Vec<Bytes>) -> Result<Offset, LogError> {
+        if self.directory.is_some() {
+            return Err(LogError::Unavailable("only made with `create`".into()));
+        }
+        self.memory.append(stream, records).await
     }
 
     async fn read(

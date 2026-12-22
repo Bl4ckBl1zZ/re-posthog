@@ -115,17 +115,21 @@ mod tests {
     use super::*;
     use app_core::config::Hidden;
 
-    /// Needs `tools/s3.sh`, which starts a store. See the crate documentation.
+    /// Needs `tools/s3.sh`, which starts a store. It has only this bucket.
     #[tokio::test]
     async fn meets_the_contract() {
         let store = S3Blobs::new(&S3 {
-            bucket: format!("test-{}", uuid::Uuid::new_v4().simple()),
+            bucket: "replay-test".into(),
             region: "us-east-1".into(),
             endpoint: Some("http://127.0.0.1:22710".into()),
             access_key_id: Hidden("any".into()),
             secret_access_key: Hidden("any".into()),
         })
         .unwrap();
+        // What an earlier run left.
+        for key in store.list("", "", 1000).await.unwrap() {
+            store.delete(&key).await.unwrap();
+        }
         crate::blob::contract::check(&store).await;
     }
 }

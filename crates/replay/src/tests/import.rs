@@ -92,7 +92,7 @@ async fn a_live_block_wins() {
         import(&s.context, vec![old.clone()]).await.unwrap(),
         report(1, 0, 0)
     );
-    s.store(&[live.clone()]).await;
+    s.store(std::slice::from_ref(&live)).await;
     assert_eq!(
         import(&s.context, vec![old]).await.unwrap(),
         report(0, 1, 0)

@@ -15,7 +15,6 @@ mod storing;
 use std::sync::Arc;
 use std::time::Duration;
 
-use app_core::blob::BlobStore;
 use app_core::context::Context;
 use app_core::event::{CapturedReplay, LogRecord};
 use app_core::log::{Consumer, Stream};
@@ -64,7 +63,7 @@ pub async fn setup_with(change: impl FnOnce(&mut Team)) -> Setup {
     context.auth = Arc::new(FakeAuth(teams.clone()));
     context.teams = Arc::new(teams);
     let (log, blobs, jobs) = <(MemoryLog, MemoryBlobs, RecordedJobs)>::default();
-    context.log = Arc::new(log.clone());
+    context.log = Arc::new(file_log::TestLog::in_memory(log.clone()));
     context.blobs = Arc::new(blobs.clone());
     context.jobs = Arc::new(jobs.clone());
     Setup {
@@ -164,8 +163,6 @@ pub struct Row {
     pub location: String,
     pub offset: u64,
     pub length: u64,
-    pub event_count: u32,
-    pub expires: i64,
 }
 
 impl Setup {

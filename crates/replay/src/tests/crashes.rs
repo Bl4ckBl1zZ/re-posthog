@@ -9,7 +9,7 @@ use std::task::Poll;
 
 use futures::StreamExt;
 
-use super::file_log::FileLog;
+use super::file_log::TestLog;
 use super::*;
 use crate::blob::DiskBlobs;
 
@@ -27,10 +27,10 @@ pub async fn poll_times<T>(work: impl Future<Output = T>, mut count: usize) -> O
     .await
 }
 
-fn some_uploads(team: &Team) -> Vec<CapturedReplay> {
+fn some_uploads(team: &Team, round: i64) -> Vec<CapturedReplay> {
     let part = |session, n: i64| {
         let time = now() + n;
-        let text = format!("message {n}");
+        let text = format!("message {round} {n}");
         upload(
             team,
             session,
@@ -75,7 +75,7 @@ async fn check(s: &Setup, uploads: &[CapturedReplay], place: &str) {
 async fn dropped_at_every_await() {
     let one = async |count: usize| {
         let s = setup().await;
-        let uploads = some_uploads(&s.team);
+        let uploads = some_uploads(&s.team, 0);
         s.append(&uploads).await;
         let work = async {
             let _ = poll_times(consumer::run(&s.context, FAST), count).await;
@@ -149,7 +149,7 @@ async fn child() {
 
 async fn on_disk(directory: &Path, team: Team) -> Context {
     let mut context = testing::context_with(vec![team]);
-    context.log = Arc::new(FileLog::open(directory).await);
+    context.log = Arc::new(TestLog::open(directory).await);
     context.blobs = Arc::new(DiskBlobs::open(directory.join("blobs")).unwrap());
     context
 }
@@ -179,7 +179,7 @@ async fn killed_setup(
         .iter()
         .map(|upload| upload.encode().unwrap())
         .collect();
-    FileLog::create(directory.path(), records).await;
+    TestLog::create(directory.path(), records).await;
     s.context.blobs = Arc::new(DiskBlobs::open(directory.path().join("blobs")).unwrap());
     (s, directory, uploads)
 }
@@ -188,7 +188,7 @@ async fn killed_setup(
 #[tokio::test(flavor = "multi_thread")]
 async fn killed_at_every_step() {
     let one = async |step: &'static str| {
-        let (mut s, directory, uploads) = killed_setup(some_uploads).await;
+        let (mut s, directory, uploads) = killed_setup(|team| some_uploads(team, 0)).await;
         let mut child = start_child(directory.path(), &s.team, step);
         let line = if step == "nothing" {
             "started".into()
@@ -198,7 +198,7 @@ async fn killed_at_every_step() {
         wait_for_line(&mut child, line).await;
         child.kill().unwrap();
         child.wait().unwrap();
-        s.context.log = Arc::new(FileLog::open(directory.path()).await);
+        s.context.log = Arc::new(TestLog::open(directory.path()).await);
         drain(
             &s.context,
             Settings {
@@ -217,14 +217,18 @@ async fn killed_at_every_step() {
 /// `kill -9` at random times, many times, during hundreds of batches.
 #[tokio::test(flavor = "multi_thread")]
 async fn killed_again_and_again() {
-    let (mut s, directory, uploads) =
-        killed_setup(|team| (0..100).flat_map(|_| some_uploads(team)).collect()).await;
+    let (mut s, directory, uploads) = killed_setup(|team| {
+        (0..100)
+            .flat_map(|round| some_uploads(team, round))
+            .collect()
+    })
+    .await;
     let mut kills = 0;
     for round in 0..25_u64 {
         let mut child = start_child(directory.path(), &s.team, "nothing");
         wait_for_line(&mut child, "started".into()).await;
         // Different in each round, and spread evenly.
-        tokio::time::sleep(Duration::from_micros(3000 + round * 7919 % 60_000)).await;
+        tokio::time::sleep(Duration::from_micros(30_000 + round * 79_190 % 300_000)).await;
         child.kill().unwrap();
         child.wait().unwrap();
         kills += 1;
@@ -233,7 +237,7 @@ async fn killed_again_and_again() {
             break;
         }
     }
-    s.context.log = Arc::new(FileLog::open(directory.path()).await);
+    s.context.log = Arc::new(TestLog::open(directory.path()).await);
     let left = s
         .context
         .log
@@ -245,6 +249,7 @@ async fn killed_again_and_again() {
         left.committed,
         uploads.len()
     );
+    assert!(kills > 10 && left.committed > 50);
     drain(
         &s.context,
         Settings {
