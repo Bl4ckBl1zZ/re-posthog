@@ -148,7 +148,7 @@ async fn a_failed_change_never_happens_later() {
 #[tokio::test]
 async fn deleted_segments_never_come_back() {
     let fs = SimFs::new();
-    let config = small();
+    let mut config = small();
     let mut model = Model::default();
     let log = open(&fs, &config).unwrap();
     model
@@ -170,6 +170,8 @@ async fn deleted_segments_never_come_back() {
     model.check(&log).await.unwrap();
     drop(log);
     fs.crash(None);
+    // Otherwise it would be deleted again right away.
+    config.streams[0].1.retention = Duration::from_secs(3600);
     let log = open(&fs, &config).unwrap();
     model.check(&log).await.unwrap();
 }
