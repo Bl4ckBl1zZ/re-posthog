@@ -112,7 +112,10 @@ docker ps -q --filter "volume=${COMPOSE_PROJECT_NAME}_app-data" --filter "ancest
 check 'the app goes on when a backup is killed'
 
 # --- retention, damage, another key
+# Without .env, as when a panel started the stack.
+mv "$DIR/.env" "$WORK/env"
 BACKUP_KEEP=2 analytics backup > "$WORK/out" 2>&1 || { cat "$WORK/out"; fail 'third backup'; }
+mv "$WORK/env" "$DIR/.env"
 [[ $(analytics backups | wc -l) == 2 ]] || fail 'retention'
 if inside "ls -A /b | grep -v -e '^2.*Z$' -e '^recordings$' -e '^.clickhouse$'"; then fail 'left-over files'; fi
 inside "cd /b/recordings && find . -type f -printf '%P\n' | sort > /tmp/a; cat /b/2*Z/recordings.sha256 | cut -c 67- | sort -u | cmp - /tmp/a" ||

@@ -81,11 +81,14 @@ volume (`docker volume rm analytics_clickhouse-data`), then the same: `install` 
 
 ## Memory
 Measured with 2 CPUs on x86-64, in MB, as `docker stats` shows it. "Loaded" is after
-inserting 3 million events and running seven typical queries.
+3 million events (245 MB on disk) and seven typical queries. The last columns are
+the same images with their default settings. Repeat it with `test/measure.sh`.
 
-| | Limit | Idle, empty | Idle, loaded | Peak | Same images, default settings: idle / loaded |
-|---|---|---|---|---|---|
-RAMTABLE
+| | Limit | Idle, empty | Idle, loaded | Peak with page cache | Default, empty | Default, loaded |
+|---|---|---|---|---|---|---|
+| ClickHouse | 2048 | 92 | 164 | 1121 | 146 | 224 |
+| Postgres | 512 | 26 | 30 | not measured | 30 | 33 |
+| App, still without its modules | 768 | 2 | - | - | - | - |
 
 To give ClickHouse more, put this in `compose.override.yml`, set
 `max_server_memory_usage` in `compose.yml` to 80 % of it, and run `install`:
