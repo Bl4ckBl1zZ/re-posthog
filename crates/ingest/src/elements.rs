@@ -21,16 +21,25 @@ pub fn take_chain(properties: &mut Object<'_>) -> String {
 }
 
 fn from_elements(raw: &str) -> String {
-    let elements: Vec<&serde_json::value::RawValue> =
-        serde_json::from_str(raw).unwrap_or_default();
-    let elements = elements.iter().filter_map(|raw| Object::parse(raw.get()).ok());
+    let elements: Vec<&serde_json::value::RawValue> = serde_json::from_str(raw).unwrap_or_default();
+    let elements = elements
+        .iter()
+        .filter_map(|raw| Object::parse(raw.get()).ok());
     elements.map(|e| element(&e)).collect::<Vec<_>>().join(";")
 }
 
 fn element(element: &Object<'_>) -> String {
-    let text = |key: &str| element.get(key).filter(|raw| is_truthy(Some(raw))).map(js_string);
+    let text = |key: &str| {
+        element
+            .get(key)
+            .filter(|raw| is_truthy(Some(raw)))
+            .map(js_string)
+    };
     let mut out = text("tag_name").unwrap_or_default();
-    if let Some(class) = element.get("attr__class").filter(|raw| is_truthy(Some(raw))) {
+    if let Some(class) = element
+        .get("attr__class")
+        .filter(|raw| is_truthy(Some(raw)))
+    {
         let mut classes: Vec<String> = serde_json::from_str(class)
             .unwrap_or_else(|_| js_string(class).split(' ').map(str::to_owned).collect());
         classes.sort();
@@ -49,7 +58,10 @@ fn element(element: &Object<'_>) -> String {
     ];
     let own = [
         ("text", text("$el_text").map(|text| cut(&text, 400).into())),
-        ("href", text("attr__href").map(|href| cut(&href, 2048).into())),
+        (
+            "href",
+            text("attr__href").map(|href| cut(&href, 2048).into()),
+        ),
         ("attr_id", text("attr__id")),
     ];
     for (key, value) in own {
@@ -93,7 +105,11 @@ fn compare(a: &str, b: &str) -> Ordering {
         None => (2, character.to_ascii_lowercase() as u32),
     };
     let weights = a.chars().map(weight).cmp(b.chars().map(weight));
-    let case = |text: &str| text.chars().map(|c| c.is_ascii_uppercase()).collect::<Vec<_>>();
+    let case = |text: &str| {
+        text.chars()
+            .map(|c| c.is_ascii_uppercase())
+            .collect::<Vec<_>>()
+    };
     weights.then_with(|| case(a).cmp(&case(b)))
 }
 
@@ -125,12 +141,18 @@ mod tests {
                     "attr__prop":"value","attr__data-attr":"one \" two; three","nth_child":1,"nth_of_type":0}"#,
                 r#"a.small:attr__class="small"attr__data-attr="one \" two; three"attr__href="/go"attr__prop="value"href="/go"nth-child="1"nth-of-type="0"text="hello you""#,
             ),
-            (r#"{"tag_name":"div","attr__id":"nested"}"#, r#"div:attr__id="nested"attr_id="nested"nth-child="0"nth-of-type="0""#),
+            (
+                r#"{"tag_name":"div","attr__id":"nested"}"#,
+                r#"div:attr__id="nested"attr_id="nested"nth-child="0"nth-of-type="0""#,
+            ),
             (
                 r#"{"attr__class":["wide","blue\"","x:y"]}"#,
                 r#".blue.wide.x:y:attr__class="wide,blue\",x:y"nth-child="0"nth-of-type="0""#,
             ),
-            (r#"{"tag_name":"div","$el_text":"","attr__empty":""}"#, r#"div:attr__empty=""nth-child="0"nth-of-type="0""#),
+            (
+                r#"{"tag_name":"div","$el_text":"","attr__empty":""}"#,
+                r#"div:attr__empty=""nth-child="0"nth-of-type="0""#,
+            ),
         ] {
             let (built, _) = chain(&format!(r#"{{"$elements":[{element}]}}"#));
             assert_eq!(built, expected);

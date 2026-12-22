@@ -7,6 +7,7 @@ use std::borrow::Cow;
 use std::collections::HashMap;
 use std::fmt;
 
+use app_core::event::read_properties;
 use app_core::persons::Properties;
 use serde::de::{Deserializer, MapAccess, Visitor};
 use serde_json::Value;
@@ -109,11 +110,22 @@ impl<'a> Object<'a> {
         out
     }
 
-    /// Parsed. Leaves out what nests too deeply for the parser.
     pub fn to_properties(&self) -> Properties {
-        let parse = |(key, raw): (&str, &str)| Some((key.into(), serde_json::from_str(raw).ok()?));
-        self.iter().filter_map(parse).collect()
+        let parse = |(key, raw): (&str, &str)| (key.to_owned(), parse(raw));
+        self.iter().map(parse).collect()
     }
+}
+
+/// Never fails, see [`read_properties`].
+fn parse(raw: &str) -> Value {
+    serde_json::from_str(raw).unwrap_or_else(|_| {
+        let object = RawValue::from_string(format!("{{\"value\":{raw}}}"));
+        let object = object.map(|object| read_properties(&object));
+        object
+            .unwrap_or_default()
+            .remove("value")
+            .unwrap_or_default()
+    })
 }
 
 struct Key<'a>(Cow<'a, str>);
@@ -305,12 +317,16 @@ mod tests {
     #[test]
     fn too_deep_values_go_and_the_rest_stays() {
         let deep = format!(r#"{{"a":{}{},"b":1}}"#, "[".repeat(2000), "]".repeat(2000));
-        assert_eq!(Object::parse(&deep).unwrap().to_json(), r#"{"a":null,"b":1}"#);
+        assert_eq!(
+            Object::parse(&deep).unwrap().to_json(),
+            r#"{"a":null,"b":1}"#
+        );
         // Too deep for the parser, but not for ClickHouse.
         let deep = format!(r#"{{"a":{}{},"b":1}}"#, "[".repeat(200), "]".repeat(200));
         let object = Object::parse(&deep).unwrap();
         assert_eq!(object.to_json(), deep);
-        assert_eq!(object.to_properties().len(), 1);
+        let properties = object.to_properties();
+        assert!(properties["a"].is_array() && properties["b"] == 1);
     }
 
     #[test]
