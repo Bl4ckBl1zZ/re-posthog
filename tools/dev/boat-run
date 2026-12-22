@@ -1,0 +1,297 @@
+#!/usr/bin/env bash
+# Run a lane's command on the one shared boat.dev VM instead of a local slot.
+#   boat-run [--start] <lane> <worktree> -- <cmd...>
+#   boat-run --start     create and set up the VM, if there is none
+#   boat-run --status    the VM, its end time, the hours used, who holds it
+#   boat-run --stop      delete the VM; refused while a job runs or waits
+# Runs inside the distro `rewrite`, needs no slot. See docs/dev-machine.md.
+source "$(dirname "$(readlink -f "$0")")/lib.sh"
+here=$(dirname "$(readlink -f "$0")")
+
+BOAT=/mnt/c/Users/user/.ascii/bin/boat.exe
+WINTAR=/mnt/c/Windows/System32/tar.exe
+GIT="/mnt/c/Program Files/Git/cmd/git.exe"
+MAX_HOURS=6          # all VMs of this script together; raise only with the user's consent
+MIN_PLAN_HOURS=300   # never start a VM below this
+TTL=3600
+MIN_LEFT=1200        # a job starts with at least this many seconds left
+# One place for every caller, whatever REWRITE_STATE says: the lock and the hours
+# only work if all share them. A test replaces the directory and `boat` together.
+DIR=/home/dev/state/boat
+if [[ -n ${BOAT_RUN_TEST:-} ]]; then DIR=$BOAT_RUN_TEST BOAT=$BOAT_RUN_TEST/boat; fi
+LEDGER=$DIR/vms      # "<id> <seconds>", or "<id> -" while its use still grows
+
+say() { echo "boat-run: $*" >&2; }
+fail() { say "$*"; exit 3; }
+boat() { timeout -k 5 120 "$BOAT" --no-update --json "$@" </dev/null; }
+
+# Never made again here: an empty ledger would forget the hours used.
+[[ -f $LEDGER ]] || fail "the list of our VMs is missing: $LEDGER. Tell the orchestrator"
+
+# find_vm sets VM (empty if there is none), VM_STATE and VM_LEFT in seconds.
+# Everything below acts on $VM only, so only on a VM that has the label
+# job=rewrite and that this script made.
+find_vm() {
+  local json count ends
+  json=$(boat list --all --label job=rewrite) || fail "cannot list VMs: $json"
+  json=$(jq -ce '[.sandboxes[] | select(.labels.job == "rewrite")]' <<<"$json") || fail "unexpected answer of boat list"
+  count=$(jq length <<<"$json")
+  ((count <= 1)) || fail "$count VMs have the label job=rewrite, there must be one at most. Tell the orchestrator"
+  VM='' VM_STATE=none VM_LEFT=0
+  ((count)) || return 0
+  read -r VM VM_STATE ends < <(jq -r '.[0] | "\(.id) \(.state) \(.archiveAfter)"' <<<"$json")
+  grep -q "^$VM " "$LEDGER" ||
+    fail "VM $VM has the label job=rewrite but is not in $LEDGER: not ours, or its creation was interrupted. Not touching it, tell the orchestrator"
+  VM_LEFT=$(($(date -d "$ends" +%s 2>/dev/null || echo 0) - $(date +%s)))
+}
+need_vm() {
+  find_vm
+  case $VM_STATE in
+    none) fail "there is no VM (deleted, or its time was over). Create one with: boat-run --start" ;;
+    ready | idle | running) ;;
+    *) fail "VM $VM is '$VM_STATE', not running. Remove it with: boat-run --stop" ;;
+  esac
+}
+
+used_seconds() {
+  local id seconds total=0
+  while read -r id seconds || [[ -n $id ]]; do
+    if [[ $seconds == - ]]; then
+      seconds=$(boat usage "$id" | jq -e '.seconds | floor') || fail "cannot read the hours of $id"
+    fi
+    [[ $seconds =~ ^[0-9]+$ ]] || fail "bad line in $LEDGER: $id $seconds"
+    total=$((total + seconds))
+  done <"$LEDGER"
+  echo "$total"
+}
+hours() { awk -v s="$1" 'BEGIN { printf "%.2f", s / 3600 }'; }
+# Before every start and extension: one more hour must fit in our limit, and the
+# plan must have enough left. Sets limits.
+check_limits() {
+  local used
+  used=$(used_seconds) || exit
+  ((used + TTL <= MAX_HOURS * 3600)) || fail "$(hours "$used") of $MAX_HOURS VM hours used, one more hour does not fit. Ask the orchestrator"
+  limits=$(boat limits --all) || fail "cannot read the plan limits"
+  jq -e ".planIncluded.vmHoursRemaining > $MIN_PLAN_HOURS" <<<"$limits" >/dev/null ||
+    fail "the plan has $MIN_PLAN_HOURS VM hours or less left, not starting or extending"
+}
+
+# vm_exec <bash script> [seconds]: run it on the VM as root with live output, for
+# 120 seconds at most, 0 is no limit. Exits with its code, or 3 if the connection
+# ended without one.
+vm_exec() {
+  local code
+  code=$(base64 -w0 <<<"$1")
+  timeout -k 5 "${2:-120}" "$BOAT" --no-update --json exec "$VM" --timeout 0 -- sudo env BOAT_VM=1 bash -c "echo $code | base64 -d >/tmp/boat-run.\$\$; exec bash /tmp/boat-run.\$\$" </dev/null |
+    python3 -u -c '
+import json, sys
+code = None
+for line in sys.stdin:
+    try: event = json.loads(line)
+    except ValueError: event = {"type": "stderr", "data": line}
+    kind = event.get("type")
+    if kind in ("stdout", "stderr"):
+        out = getattr(sys, kind)
+        out.write(event["data"]); out.flush()
+    elif kind == "exit":
+        code = event["exitCode"] if event.get("exitCode") is not None else 137
+    elif event.get("error"):
+        print("boat-run: boat says:", event.get("code"), event["error"], file=sys.stderr)
+if code is None:
+    print("boat-run: lost the VM, the command gave no exit code. See: boat-run --status", file=sys.stderr)
+    code = 3
+sys.exit(code)'
+}
+
+# send <file> <path on the VM>. With --inbound boat-only `boat push` and `boat
+# files` are refused, since they connect to the VM directly. So the file goes in
+# the arguments of `boat exec`, 22 KB at a time, 8 at once.
+send() {
+  local sum parts=$DIR/parts
+  sum=$(sha256sum <"$1" | cut -d' ' -f1)
+  rm -rf "${parts:?}"
+  mkdir "$parts"
+  split -b 22000 -d -a 4 "$1" "$parts/"
+  # shellcheck disable=SC2016
+  find "$parts" -type f -print0 | BOAT=$BOAT VM=$VM TO=$2.$sum xargs -0 -P 8 -n 1 bash -c '
+    for try in 1 2 3; do
+      timeout -k 5 120 "$BOAT" --no-update --json exec "$VM" --timeout 30 -- bash -c \
+        "mkdir -p $TO && echo $(base64 -w0 "$1") | base64 -d >$TO/${1##*/}" </dev/null >"$1.out" 2>&1 && exit
+      sleep "$try"
+    done
+    cat "$1.out" >&2; exit 1' _ || return 1
+  vm_exec "set -e; cat $2.$sum/* >$2; rm -r $2.$sum; echo '$sum  $2' | sha256sum -c --quiet"
+}
+
+start_vm() {
+  local id line
+  find_vm
+  if [[ -n $VM ]]; then need_vm; else
+    check_limits
+    jq -e '.canStart and .nextStartDollars == 0' <<<"$limits" >/dev/null ||
+      fail "a start is not possible or would cost extra, not starting"
+    # Fixed on purpose. --no-snapshots: when its time is over nothing is kept.
+    # The id goes into the ledger the moment it is known.
+    id=$(boat new --type default --no-env --ttl "$TTL" --name rewrite-build --label job=rewrite \
+      --inbound boat-only --no-snapshots | while read -r line; do
+        line=$(jq -r 'select(.event == "created") | .id' <<<"$line")
+        if [[ $line == bx_* ]]; then echo "$line -" >>"$LEDGER"; echo "$line"; fi
+      done) || true
+    [[ $id == bx_* ]] || fail "boat new failed. See: boat-run --status"
+    say "created VM $id for $((TTL / 60)) minutes"
+    need_vm
+  fi
+  if vm_exec 'test -e /opt/rewrite/ready'; then return; fi
+  # What boat-setup and a job use there, and nothing else that may lie around here.
+  tar -C "$here" -cz boat-setup provision.sh dev lib.sh lane-env lane-db shared compose.yaml >"$DIR/tools.tgz"
+  send "$DIR/tools.tgz" /tmp/tools.tgz || fail "cannot send tools/dev"
+  vm_exec 'set -e; rm -rf /opt/rewrite/tools; mkdir -p /opt/rewrite/tools; cd /opt/rewrite/tools
+    tar --no-same-owner -xzf /tmp/tools.tgz; chmod -R a+rX,a+x .; exec ./boat-setup' 600 ||
+    fail "setup failed. Fix it and repeat --start, or delete the VM with --stop"
+}
+
+# Refuse what looks like a credential, unless git tracks it.
+check_names() {
+  local bad
+  bad=$("$GIT" -C "$(wslpath -w "$FROM")" ls-files -z --others --exclude-standard | tr '\n\0' ' \n' |
+    { grep -iE '(^|/)(\.env[^/]*|[^/]*\.pem|[^/]*\.key|credentials[^/]*\.json|id_[^/]*)$' || true; })
+  [[ -z $bad ]] || fail "not sending files named like credentials that git does not track. Ignore or remove them, or git add them if they are harmless: ${bad//$'\n'/, }"
+}
+
+# Send what git tracks or does not ignore, without .git, the rule of `boat push`.
+send_source() {
+  check_names
+  cd "$FROM"
+  # The index still lists deleted files.
+  "$GIT" ls-files -z --deleted | sort -zu >"$DIR/files.gone"
+  "$GIT" ls-files -z --cached --others --exclude-standard | sort -zu |
+    comm -z -23 - "$DIR/files.gone" >"$DIR/files"
+  [[ -s $DIR/files ]] || fail "git lists no files in $FROM"
+  # Git lists a nested repository as a directory: -n and --no-recursion keep its
+  # content out. The tar of Windows reads its own drive in 1 s instead of 6, but
+  # fails on file names that are not ASCII.
+  "$WINTAR" -n --null -T - -cf - <"$DIR/files" 2>/dev/null | xz -T4 -2 >"$DIR/src.tar.xz" ||
+    tar --null --no-recursion -T "$DIR/files" -c | xz -T4 -2 >"$DIR/src.tar.xz" ||
+    fail "cannot pack $FROM"
+  send "$DIR/src.tar.xz" /tmp/src.tar.xz || fail "cannot send the source, is the VM gone? See: boat-run --status"
+}
+
+# On the VM. $num, $spec and $cmd are set in front of it. All of a job runs in one
+# systemd scope, from unpacking on, so stopping the scope ends all of it.
+# /run/boat-job.now holds the number of the job that may run. Numbers only grow, so
+# a job whose start arrives after its cancel, or after the next job, does nothing.
+# shellcheck disable=SC2016
+job='
+set -euo pipefail
+stop() { systemctl stop boat-job.scope 2>/dev/null || true; }
+if [[ ${1:-} != in-scope ]]; then
+  exec 9>/run/boat-job.lock
+  flock 9
+  ((num > $(cat /run/boat-job.now 2>/dev/null || echo 0))) || exit 130
+  echo "$num" >/run/boat-job.now
+  stop   # what an earlier job left, if its caller died
+  exec 9>&-
+  code=0
+  systemd-run --quiet --scope --collect --unit=boat-job bash "$0" in-scope </dev/null || code=$?
+  exec 9>/run/boat-job.lock
+  flock 9
+  if [[ $(cat /run/boat-job.now) == "$num" ]]; then stop; fi   # background processes the job left
+  exit "$code"
+fi
+[[ $(cat /run/boat-job.now) == "$num" ]] || exit 130
+[[ -e /opt/rewrite/ready ]] || { echo "boat-run: the VM is not set up, run boat-run --start" >&2; exit 3; }
+as_dev() { sudo -H -u dev env -i HOME=/home/dev USER=dev LANG=C.UTF-8 PATH=/usr/local/bin:/usr/bin:/bin "$@"; }
+exports=$(as_dev dev lane-env "$spec")
+eval "$(grep "^export LANE" <<<"$exports")"
+new=$LANE_DIR/incoming
+rm -rf "${new:?}"
+as_dev mkdir -p "$new" "$LANE_DIR/src"
+chmod 644 /tmp/src.tar.xz
+as_dev tar -xJf /tmp/src.tar.xz -C "$new"
+# Same options as tools/dev/sync.
+as_dev rsync -rl --checksum --delete-delay --chmod=D755,F755 --exclude=/.git --exclude=/target/ \
+  --exclude=node_modules/ "$new/" "$LANE_DIR/src/"
+rm -rf "${new:?}"
+as_dev dev shared status >/dev/null || as_dev dev shared up
+as_dev dev lane-db "$spec" create
+echo "boat-run: started" >&2
+sudo -H -u dev env -i HOME=/home/dev USER=dev LANG=C.UTF-8 TERM=dumb bash -c "$exports
+cd \"\$LANE_DIR/src\" && exec $cmd"'
+
+mode=run
+case ${1:-} in
+  --status | --stop) mode=${1#--}; shift; (($# == 0)) || die "--$mode takes no arguments" ;;
+  --start) mode=start; shift ;;
+esac
+
+if [[ $mode == status ]]; then
+  find_vm
+  echo "vm: ${VM:-none}  state: $VM_STATE  minutes left: $((VM_LEFT / 60))"
+  used=$(used_seconds)
+  echo "VM hours used by this script: $(hours "$used") of $MAX_HOURS"
+  if (flock -n 8) 8>"$DIR/job.lock"; then echo "job: none"; else echo "job: $(cat "$DIR/holder" 2>/dev/null)"; fi
+  exit
+fi
+
+exec 8>>"$DIR/job.lock"
+if [[ $mode == stop ]]; then
+  flock -n 8 || fail "a job runs or waits, not deleting: $(cat "$DIR/holder")"
+  find_vm
+  [[ -n $VM ]] || { say "there is no VM"; exit 0; }
+  seconds=$(boat usage "$VM" | jq -e '.seconds | floor') || fail "cannot read the hours of $VM"
+  boat delete --yes "$VM" >/dev/null || fail "could not delete $VM"
+  id=$VM
+  find_vm
+  [[ -z $VM ]] || fail "$VM is still listed as '$VM_STATE'. Check again with --status"
+  sed -i "s/^$id -\$/$id $seconds/" "$LEDGER"
+  say "deleted $id after $(hours "$seconds") VM hours"
+  exit 0
+fi
+
+if [[ $mode == run || $# -gt 0 ]]; then
+  [[ $# -ge 3 ]] || die "usage: boat-run [--start] <lane> <worktree> -- <cmd...> | --start | --status | --stop"
+  spec=$1
+  "$here/lane-env" "$spec" >/dev/null
+  resolve_worktree "$2"
+  shift 2
+  if [[ $1 == -- ]]; then shift; fi
+  [[ $# -ge 1 ]] || die "no command"
+  check_names
+fi
+if [[ $mode == run ]]; then need_vm; fi   # do not queue for a VM that is not there
+
+began=$SECONDS
+if ! flock -n 8; then
+  say "another job holds the VM, waiting: $(cat "$DIR/holder" 2>/dev/null)"
+  flock 8
+fi
+echo "${spec:-setup} since $(date +%T): $*" | cut -c1-160 >"$DIR/holder"
+if [[ $mode == start ]]; then start_vm; else need_vm; fi
+if (($# == 0)); then say "VM $VM is ready, $((VM_LEFT / 60)) minutes left"; exit 0; fi
+if ((VM_LEFT < MIN_LEFT)); then
+  check_limits
+  boat extend "$VM" --ttl "$TTL" >/dev/null || fail "cannot extend $VM"
+  say "$((VM_LEFT / 60)) minutes were left, extended to $((TTL / 60))"
+fi
+waited=$((SECONDS - began))
+send_source
+sent=$((SECONDS - began - waited))
+num=$(date +%s%N)
+printf -v head 'num=%s\nspec=%q\ncmd=%q\n' "$num" "$spec" "$(printf '%q ' "$@")"
+
+# In the background, so that a signal is handled at once and ends the job there.
+vm_exec "$head$job" 0 8>&- &
+child=$!
+# shellcheck disable=SC2317
+cancel() {
+  trap '' INT TERM HUP
+  say "stopping the job on the VM"
+  vm_exec "exec 9>/run/boat-job.lock; flock 9; echo $((num + 1)) >/run/boat-job.now
+    systemctl stop boat-job.scope 2>/dev/null; true" || say "could not stop it, the next job will"
+  exit 130
+}
+trap cancel INT TERM HUP
+code=0
+wait "$child" || code=$?
+say "exit $code; waited ${waited}s, sent the source in ${sent}s, ran $((SECONDS - began - waited - sent))s, on $VM"
+exit "$code"

@@ -75,6 +75,53 @@ uses WSL's own free memory and logs that to `/home/dev/state/slot/slot.log`.
 - a job has waited over 15 minutes for a slot
 - C: has under 150 GB free
 
+## Overflow on boat.dev
+When all slots are busy, a job can run on one shared, rented Linux VM (4 vCPU,
+8 GB) instead. Only if the orchestrator allows it. It needs no slot:
+
+    wsl -d rewrite -e tools/dev/boat-run a . -- cargo nextest run --workspace
+
+Lane, path and command are as in `dev run`; the exit code comes back. The VM has
+the same Rust, sccache, nextest, Node and pnpm, the same database images and
+ports, and each lane has its own directory, target and databases. One job runs at
+a time; the next one waits. There are no browsers and no arm64 emulation.
+
+| Command | What it does |
+|---|---|
+| `boat-run <lane> <worktree> -- <cmd>` | run on the VM; fails with exit 3 if there is none |
+| `boat-run --start [<lane> <worktree> -- <cmd>]` | create and set up the VM if there is none, then run |
+| `boat-run --status` | the VM, minutes left, VM hours used, who holds it |
+| `boat-run --stop` | delete it; refused while a job runs or waits |
+
+Measured on master, 2026-12-22, without the wait for the VM:
+
+| Whole workspace | clippy | nextest |
+|---|---|---|
+| Nothing built on the VM yet | 219 s | 171 s |
+| New lane, crates in sccache | 76 s | 129 s |
+| After an edit in `crates/core` | 8 s | 50 s |
+| Nothing changed | 7 s | 23 s |
+
+Add about 3 s to send the source, and about 30 s for `--start`. A free local
+slot is faster. The VM pays off when the wait for a slot is longer than a minute
+or two and your lane was built there before. Do not use it for release builds,
+load tests or timings.
+
+- The VM is made for 60 minutes. A job that finds under 20 minutes left sets them
+  back to 60. A job that outlasts the VM fails with exit 3. When its time is over,
+  everything on it is gone.
+- Run `--stop` as soon as nobody needs it. The script refuses to start or extend
+- It sends only what git tracks or does not ignore, without `.git` and without
+  nested repositories. It refuses untracked files named like credentials: `.env*`,
+  `*.pem`, `*.key`, `credentials*.json`, `id_*`. `git add` a harmless one.
+- `/home/dev/state/boat/vms` lists the VMs it made and their hours. If the file is
+  missing, or a VM has our label but is not in it, the script refuses to do
+  anything; tell the orchestrator. `provision.sh` makes the file on a new machine.
+- Files made on the VM do not come back. Print what you need.
+- The VM accepts connections from boat only. That also blocks `boat push` and
+  `boat files`, so the script sends files through `boat exec`.
+- Never use `boat` by hand on a VM without the label `job=rewrite`.
+
 ## Shared databases
 | | Address | Login | Image |
 |---|---|---|---|

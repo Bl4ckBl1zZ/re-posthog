@@ -51,6 +51,12 @@ id dev >/dev/null 2>&1 || useradd -m -s /bin/bash dev
 echo 'dev ALL=(ALL) NOPASSWD:ALL' >/etc/sudoers.d/dev
 chmod 440 /etc/sudoers.d/dev
 install -d -o dev -g dev /home/dev/lanes /home/dev/state /home/dev/.cache /home/dev/.cache/sccache
+# The VMs made by boat-run and their hours. Only on a new machine: if the file is
+# lost later, someone has to look up what was used.
+if [[ ! -e /home/dev/state/boat ]]; then
+  install -d -o dev -g dev /home/dev/state/boat
+  install -o dev -g dev -m 644 /dev/null /home/dev/state/boat/vms
+fi
 
 # All WSL distros share one network. Another distro's Docker owns docker0 and
 # the DOCKER firewall chains, so ours gets its own bridge and address range and

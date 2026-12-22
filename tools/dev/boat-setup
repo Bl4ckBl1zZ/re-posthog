@@ -1,0 +1,89 @@
+#!/usr/bin/env bash
+# Runs as root on the boat VM, once, called by `boat-run --start`: makes a boat
+# VM look like the distro `rewrite`. Versions come from provision.sh.
+set -euo pipefail
+[[ $(id -u) == 0 && -n ${BOAT_VM:-} ]] || { echo "boat-setup: only boat-run --start calls this, on the VM" >&2; exit 2; }
+here=$(dirname "$(readlink -f "$0")")
+# shellcheck disable=SC1090
+source <(grep -E '^(RUST|RUSTUP|NODE|PNPM|SCCACHE|NEXTEST)(_SHA)?=[0-9a-z.]+$' "$here/provision.sh")
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin DEBIAN_FRONTEND=noninteractive
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+fetch() { # url sha256 file
+  curl -fsSL --retry 3 -o "$3" "$1"
+  echo "$2  $3" | sha256sum -c --quiet
+}
+# env -i: the image points RUSTUP_HOME at a toolchain of its own.
+as_dev() { sudo -H -u dev env -i -C /home/dev HOME=/home/dev USER=dev PATH="/home/dev/.cargo/bin:$PATH" "$@"; }
+
+id dev >/dev/null 2>&1 || useradd -m -s /bin/bash -G docker dev
+echo 'dev ALL=(ALL) NOPASSWD:ALL' >/etc/sudoers.d/dev
+chmod 440 /etc/sudoers.d/dev
+install -d -o dev -g dev /home/dev/lanes /home/dev/state /home/dev/.cache /home/dev/.cache/sccache
+mkdir -p /opt/rewrite
+ln -sfn "$here" /opt/rewrite/dev
+ln -sf /opt/rewrite/dev/dev /usr/local/bin/dev
+
+databases() { as_dev dev shared up 2>&1 | grep -vE 'Pull|Extract|Download|Wait|Verif' || true; as_dev dev shared status; }
+packages() {
+  apt-get update -qq
+  apt-get install -y -qq --no-upgrade build-essential pkg-config libssl-dev clang lld mold \
+    cmake protobuf-compiler jq rsync git python3 xz-utils >/dev/null
+}
+rust() {
+  local url=https://static.rust-lang.org/rustup/archive/$RUSTUP/x86_64-unknown-linux-gnu/rustup-init
+  curl -fsSL --retry 3 -o "$tmp/rustup-init" "$url"
+  (cd "$tmp" && curl -fsSL "$url.sha256" | sed 's# .*# rustup-init#' | sha256sum -c --quiet)
+  chmod 755 "$tmp" "$tmp/rustup-init"
+  as_dev "$tmp/rustup-init" -y --quiet --profile minimal --default-toolchain none
+  as_dev rustup toolchain install "$RUST" --profile minimal -c clippy -c rustfmt --no-self-update
+  as_dev rustup default "$RUST"
+}
+tools() {
+  local name=sccache-v$SCCACHE-x86_64-unknown-linux-musl
+  fetch "https://github.com/mozilla/sccache/releases/download/v$SCCACHE/$name.tar.gz" "$SCCACHE_SHA" "$tmp/sccache.tgz"
+  tar -xzf "$tmp/sccache.tgz" -C "$tmp"
+  install "$tmp/$name/sccache" /usr/local/bin/
+  fetch "https://github.com/nextest-rs/nextest/releases/download/cargo-nextest-$NEXTEST/cargo-nextest-$NEXTEST-x86_64-unknown-linux-gnu.tar.gz" "$NEXTEST_SHA" "$tmp/nextest.tgz"
+  tar -xzf "$tmp/nextest.tgz" -C /usr/local/bin cargo-nextest
+  fetch "https://nodejs.org/dist/v$NODE/node-v$NODE-linux-x64.tar.xz" "$NODE_SHA" "$tmp/node.tar.xz"
+  tar -xJf "$tmp/node.tar.xz" -C /usr/local --strip-components=1 --exclude='*.md' --exclude=LICENSE
+  npm install -g --silent --force "pnpm@$PNPM"
+}
+pids=()
+for part in databases packages rust tools; do
+  # A repeated setup skips what is done.
+  ( set -e; [[ -e /opt/rewrite/$part.done ]] || $part; touch "/opt/rewrite/$part.done" ) >"$tmp/$part.log" 2>&1 &
+  pids+=($!)
+done
+failed=
+for part in databases packages rust tools; do
+  if wait "${pids[0]}"; then echo "boat-setup: $part ready after ${SECONDS}s"
+  else echo "boat-setup: $part FAILED" >&2; cat "$tmp/$part.log" >&2; failed=1; fi
+  pids=("${pids[@]:1}")
+done
+[[ -z $failed ]] || exit 1
+
+# As in provision.sh: one cache for all lanes, not tied to any job.
+cat >/etc/systemd/system/rewrite-sccache.service <<'END'
+[Unit]
+Description=Shared sccache server
+[Service]
+User=dev
+RuntimeDirectory=rewrite-sccache
+Environment=SCCACHE_SERVER_UDS=/run/rewrite-sccache/server.sock
+Environment=SCCACHE_DIR=/home/dev/.cache/sccache
+Environment=SCCACHE_CACHE_SIZE=15G
+Environment=SCCACHE_IDLE_TIMEOUT=0
+Environment=SCCACHE_START_SERVER=1
+Environment=SCCACHE_NO_DAEMON=1
+Environment=PATH=/home/dev/.cargo/bin:/usr/local/bin:/usr/bin:/bin
+ExecStart=/usr/local/bin/sccache
+Restart=always
+END
+systemctl daemon-reload
+systemctl start rewrite-sccache
+# shellcheck disable=SC2016  # expanded by the inner shell
+as_dev bash -c 'rustc --version; sccache --version; cargo nextest --version | head -1; echo "node $(node -v), pnpm $(pnpm -v)"'
+touch /opt/rewrite/ready
+echo "boat-setup: done after ${SECONDS}s"
