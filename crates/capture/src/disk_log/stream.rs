@@ -256,7 +256,13 @@ impl Shared {
                 }
                 Err(end) => {
                     let lost = batch.next..end;
-                    self.push_lost(lost, "a segment file is missing", max_bytes, &mut size, &mut batch)
+                    self.push_lost(
+                        lost,
+                        "a segment file is missing",
+                        max_bytes,
+                        &mut size,
+                        &mut batch,
+                    )
                 }
             };
             if done {
@@ -295,7 +301,13 @@ impl Shared {
                     return Ok(false);
                 }
                 let lost = batch.next..place.end.min(stop);
-                return Ok(self.push_lost(lost, "a segment file is missing", max_bytes, size, batch));
+                return Ok(self.push_lost(
+                    lost,
+                    "a segment file is missing",
+                    max_bytes,
+                    size,
+                    batch,
+                ));
             }
             file => file?,
         };
@@ -331,7 +343,9 @@ impl Shared {
                     let offset = header.offset;
                     if let Some(payload) = scanner.load(&header)? {
                         *size += cost;
-                        batch.entries.push(Entry::Record(Record { offset, payload }));
+                        batch
+                            .entries
+                            .push(Entry::Record(Record { offset, payload }));
                         batch.next = offset + 1;
                     } else {
                         let reason = "the checksum of the record is wrong";
@@ -349,7 +363,9 @@ impl Shared {
                 segment.hint(offset, pos, time);
             }
         }
-        state.cursors.retain(|c| (c.0, c.1) != (place.base, place.from.0));
+        state
+            .cursors
+            .retain(|c| (c.0, c.1) != (place.base, place.from.0));
         state.cursors.push_back((place.base, cursor.0, cursor.1));
         if state.cursors.len() > CURSORS {
             state.cursors.pop_front();

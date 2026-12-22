@@ -85,7 +85,9 @@ impl Writer {
                 }
                 Err(stop) => {
                     if !end_synced && let Err(error) = self.end_file.sync() {
-                        self.shared.failure.set("sync of the end file failed", &error);
+                        self.shared
+                            .failure
+                            .set("sync of the end file failed", &error);
                     }
                     end_synced = true;
                     if stop == RecvTimeoutError::Disconnected {
@@ -241,7 +243,9 @@ impl Writer {
         self.shared.end.send_replace(end);
         // These records are durable, so they are acknowledged in any case.
         if let Err(error) = self.end_file.write(end) {
-            self.shared.failure.set("write of the end file failed", &error);
+            self.shared
+                .failure
+                .set("write of the end file failed", &error);
         }
         Ok(first)
     }

@@ -160,9 +160,7 @@ impl<'a> Scanner<'a> {
     }
 
     fn fits(&self, header: &Header, pos: u64) -> bool {
-        header.offset >= self.next
-            && header.offset < self.end
-            && pos + header.size() <= self.len
+        header.offset >= self.next && header.offset < self.end && pos + header.size() <= self.len
     }
 
     pub fn find(&mut self) -> io::Result<Found> {

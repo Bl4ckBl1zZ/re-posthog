@@ -473,11 +473,7 @@ fn write_line(fs: &dyn Fs, root: &Path, name: &str, line: &str) -> io::Result<()
         _ => {}
     }
     let file = fs.create(&temporary)?;
-    write_all(
-        &*file,
-        format!("{} {line}\n", checksum(line)).as_bytes(),
-        0,
-    )?;
+    write_all(&*file, format!("{} {line}\n", checksum(line)).as_bytes(), 0)?;
     file.sync()?;
     fs.rename(&temporary, &root.join(name))?;
     fs.open_dir(root)?.sync()
