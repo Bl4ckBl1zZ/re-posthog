@@ -135,12 +135,6 @@ export const test = base.extend<Fixtures, WorkerFixtures>({
       await page.evaluate(() => document.fonts.ready)
       await settle(page)
       await page.screenshot({ path: `e2e/screenshots/${name}-${project.name}.png`, animations: 'disabled' })
-      // Text that is still fading in has too little contrast. Spinners never end.
-      await page.waitForFunction(() =>
-        document.getAnimations().every(
-          ({ playState, effect }) => playState !== 'running' || effect?.getTiming().iterations === Infinity,
-        ),
-      )
       const { violations } = await new AxeBuilder({ page }).analyze()
       const found = violations.flatMap(({ id, help, nodes }) =>
         nodes
@@ -158,16 +152,21 @@ export const test = base.extend<Fixtures, WorkerFixtures>({
   },
 })
 
-/** Fades change contrast while they run. Loading shapes pulse forever, so those are skipped. */
+/**
+ * Fades change contrast while they run. A popup starts its fade a few frames after the click, so this waits
+ * for several quiet frames. Loading shapes pulse forever and do not count.
+ */
 async function settle(page: Page) {
-  await page.evaluate(() =>
-    Promise.all(
+  await page.evaluate(async () => {
+    const isMoving = () =>
+      document.querySelector('[data-starting-style]') !== null ||
       document
         .getAnimations()
-        .filter((animation) => animation.effect?.getComputedTiming().iterations !== Infinity)
-        .map((animation) => animation.finished.catch(() => undefined)),
-    ),
-  )
+        .some(({ playState, effect }) => playState === 'running' && effect?.getTiming().iterations !== Infinity)
+    for (let quiet = 0; quiet < 5; quiet = isMoving() ? 0 : quiet + 1) {
+      await new Promise((resolve) => requestAnimationFrame(resolve))
+    }
+  })
 }
 
 export { expect }
