@@ -25,7 +25,7 @@ Phase 1 is running. Started 2026-12-22. The limit of 8 agents was lifted by the 
 | H1 Reference PostHog, differential tests | running | h | tests/reference, tests/differential, tools/test/reference |
 | H2 SDK, load, crash and browser tests | running | sdke2e:22300 | tests/{sdk,load,crash,e2e}, tools/test |
 | P1 Images, install, backup | PR 12, fixed (1892bcb), re-check running | pack:22400 | deploy, Dockerfile, docs/install.md, docs/operations.md |
-| A2 Capture endpoints | PR 18, review running | cap:22500 | crates/capture except disk_log |
+| A2 Capture endpoints | PR 18, fixing review findings | cap:22500 | crates/capture except disk_log |
 | A3 Ingestion, writer, GeoIP, mirror | PR 24, review running; then `prepare` and `ingested_event` | ingest:22600 | crates/ingest |
 | B1 Persons, groups, merges | PR 16, review running | b | crates/persons |
 | D1 Flags and remote config | PR 15, fixed (c7e8648), re-check running | d | crates/flags |
@@ -72,7 +72,8 @@ trend 22 ms, with `FINAL` 263 ms.
   ClickHouse 0003 own columns for common properties (E1).
 - Migration copies whether an e-mail address was confirmed. Otherwise users lose their
   keys and second factor at the first password reset.
-- Allocator: glibc keeps up to 1.5 GB after many large recordings. Decide after A2's review.
+- Allocator: jemalloc in the binary (after nine attacks 149 MiB stay, glibc 523 MiB). Server
+  start-up: half-close and a header read timeout.
 - Wiring: the shared Postgres pool needs a time limit for sqlx's ping on release, as the
   jobs worker has. Without it, connections that go silent use up the pool for good.
 - Local checks only regenerate files (`rewrite/tmp/regen.sh`); CI runs the full suite.
