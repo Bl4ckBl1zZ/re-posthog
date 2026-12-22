@@ -78,6 +78,8 @@ test('dialogs, menu and toasts', async ({ page, checkPage }) => {
   await page.getByRole('button', { name: 'Menu', exact: true }).click()
   await checkPage('menu')
   await page.getByRole('menuitem', { name: 'Delete' }).click()
-  await expect(page.getByRole('heading', { name: 'Could not delete' })).toBeVisible()
+  // An error is announced through an alert, and the toast itself is hidden from screen readers until it has focus.
+  await expect(page.getByRole('alert').filter({ hasText: 'Could not delete' })).toBeAttached()
+  await expect(page.locator('h2', { hasText: 'Could not delete' })).toBeVisible()
   await checkPage('toast')
 })

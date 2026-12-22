@@ -3,7 +3,8 @@
 @import '@fontsource/ibm-plex-mono';
 
 /* Colours are tokens. Components use these names, never raw colours. */
-@theme {
+/* `static` keeps tokens that only canvas code or a feature style sheet uses. */
+@theme static {
   /* Surfaces, from back to front. */
   --color-page: light-dark(#f6f6f8, #131316);
   --color-surface: light-dark(#ffffff, #1b1b1f);
