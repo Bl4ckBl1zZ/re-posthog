@@ -15,21 +15,21 @@ Phase 1 is running. Started 2026-12-22. The limit of 8 agents was lifted by the 
 | P0.5a Skeleton and log contract | merged (PR 1) | | |
 | P0.5b Schemas, contracts, fakes | merged (PR 3) | main:21500 | |
 | A1 On-disk log | done (85422b6), adding stable tokens after a restore; then PR and review | a | crates/capture/src/disk_log |
-| C1 Accounts | PR 8, fixing security findings | c | crates/api/src/accounts |
+| C1 Accounts | PR 8, security fixes done (7a50f01), re-check running; adding migration 0006 | c | crates/api/src/accounts |
 | C2 Jobs | reviewed, fixing findings | jobs:22000 | crates/jobs |
-| E1 HogQL | running | e | crates/query except insights |
-| F1 Web shell | running | f | web except charts |
+| E1 HogQL | done (3ff7282), review; then property columns | e | crates/query except insights |
+| F1 Web shell | PR 17, review | f | web except charts |
 | F2 Charts | merged (PR 7) | charts:22100 | web/src/charts |
 | G1 Migration base and check | PR 11, fixing review findings | g | crates/migrate except convert |
 | G2 Format converters | PR 14, fixing review findings | convert:22200 | crates/migrate/src/convert |
 | H1 Reference PostHog, differential tests | running | h | tests/reference, tests/differential, tools/test/reference |
 | H2 SDK, load, crash and browser tests | running | sdke2e:22300 | tests/{sdk,load,crash,e2e}, tools/test |
 | P1 Images, install, backup | PR 12, fixing review findings | pack:22400 | deploy, Dockerfile, docs/install.md, docs/operations.md |
-| A2 Capture endpoints | running | cap:22500 | crates/capture except disk_log |
+| A2 Capture endpoints | done (b276450 + lock file), review | cap:22500 | crates/capture except disk_log |
 | A3 Ingestion, writer, GeoIP, mirror | running | ingest:22600 | crates/ingest |
-| B1 Persons, groups, merges | running | b | crates/persons |
-| D1 Flags and remote config | PR 15, review | d | crates/flags |
-| R1 Recording storage and API | running | replay:22700 | crates/replay |
+| B1 Persons, groups, merges | PR 16, review | b | crates/persons |
+| D1 Flags and remote config | PR 15, fixing review findings | d | crates/flags |
+| R1 Recording storage and API | done (db723b4), review; adapts to `prepare` later | replay:22700 | crates/replay |
 | G3 Copy of app data | after G1, G2 | | crates/migrate/src/copy |
 | Start-up wiring in `main` | orchestrator, once A, B, C, E are merged | | |
 
@@ -67,6 +67,13 @@ trend 22 ms, with `FINAL` 263 ms.
 - Contract change (on A1's branch): `prepare` returns the insert token, `batch_token` goes.
   The log stores with a prepared batch the id it was prepared under, so a restored log
   with a new id finishes that batch with its original token. A3 and R1 adapt after the merge.
+- Migration numbers: Postgres 0006 `teams.ingested_event` (C1; set by A3, copied by G3).
+  Planned: 0007 persons (drop `personless_distinct_ids`, `person_deletions.distinct_ids`),
+  ClickHouse 0003 own columns for common properties (E1).
+- Migration copies whether an e-mail address was confirmed. Otherwise users lose their
+  keys and second factor at the first password reset.
+- Allocator: glibc keeps up to 1.5 GB after many large recordings. Decide after A2's review.
+- CI: run the browser tests through `web/e2e/run.sh`.
 - `analytics log reset` must be wired in `main` (`DiskLog::open`, `reset_to_copy`).
 - `from_legacy_groups` counts for `/flags` only; `/flags/definitions` sends the conditions.
 - `TRUSTED_PROXIES` is only a count: add an optional list of proxy addresses
