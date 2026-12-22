@@ -6,11 +6,11 @@ use serde_json::{Value, json};
 
 use super::{CheckError, Ctx, answer};
 use crate::hashes::{ApiKey, Password};
-use crate::report::Section;
+use crate::report::{Found, Section};
 
-fn many(count: usize) -> i64 {
-    i64::try_from(count).unwrap_or(i64::MAX)
-}
+/// Lists are read up to these numbers. If one is full, the question stays open.
+const MOST_TEAMS: usize = 10_000;
+const MOST: usize = 100_000;
 
 /// `"name"` if the table has the column, else `instead`.
 fn column(ctx: &Ctx<'_>, table: &str, name: &str, instead: &str) -> String {
@@ -40,17 +40,20 @@ pub async fn tenancy(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckEr
         .has("posthog_organization", "is_pending_deletion")
     {
         let leaving = ctx
-            .count("posthog_organization", "is_pending_deletion")
-            .await?
-            .rows;
+            .found("posthog_organization", "is_pending_deletion")
+            .await?;
         let reason = "is being deleted at the source and is not copied";
         section.warn("organisations", "", reason, leaving);
-        section.skip("organisations", "being deleted at the source", leaving);
+        section.skip(
+            "organisations",
+            "being deleted at the source",
+            leaving.count,
+        );
     }
     let has = |name: &str, instead: &str| column(ctx, "posthog_team", name, instead);
     let sql = format!(
         "SELECT id::bigint, {}::bigint, {}::text, {}, {}::text, left(api_token, 4) = 'phc_', \
-         {} IS NOT NULL OR {} IS NOT NULL FROM posthog_team ORDER BY id LIMIT 10000",
+         {} IS NOT NULL OR {} IS NOT NULL FROM posthog_team ORDER BY id LIMIT {MOST_TEAMS}",
         has("project_id", "id"),
         if ctx.schema.has("posthog_team", "modifiers") {
             "modifiers->>'personsOnEventsMode'"
@@ -64,6 +67,7 @@ pub async fn tenancy(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckEr
     );
     type Team = (i64, i64, Option<String>, bool, Option<String>, bool, bool);
     let teams: Vec<Team> = ctx.pg("posthog_team", sql).all().await?;
+    section.whole_list("environments", &teams, MOST_TEAMS);
     let mut projects: BTreeMap<i64, Vec<i64>> = BTreeMap::new();
     for (id, project, ..) in &teams {
         projects.entry(*project).or_default().push(*id);
@@ -78,16 +82,16 @@ pub async fn tenancy(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckEr
             "projects",
             &format!("project {project}"),
             reason,
-            many(teams.len()),
+            Found::of(teams),
         );
         section.fact(format!("environments of project {project}"), teams.clone());
     }
-    let old = teams.iter().filter(|team| !team.5).count();
+    let old = Found::of(teams.iter().filter(|team| !team.5).map(|team| team.0));
     let reason = "old project tokens without prefix. They are copied as they are";
-    section.info("projects", "", reason, many(old));
-    let plain = teams.iter().filter(|team| team.6).count();
+    section.info("projects", "", reason, old);
+    let plain = Found::of(teams.iter().filter(|team| team.6).map(|team| team.0));
     let reason = "secret project tokens in plain text. Only their hash is copied";
-    section.info("projects", "", reason, many(plain));
+    section.info("projects", "", reason, plain);
     let anonymous: Vec<i64> = teams.iter().filter(|team| team.3).map(|t| t.0).collect();
     if !anonymous.is_empty() {
         let reason =
@@ -96,7 +100,7 @@ pub async fn tenancy(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckEr
             "projects",
             &format!("environments {}", ids(&anonymous)),
             reason,
-            many(anonymous.len()),
+            Found::of(&anonymous),
         );
     }
     let dropping: Vec<i64> = teams
@@ -111,7 +115,7 @@ pub async fn tenancy(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckEr
             "projects",
             &format!("environments {}", ids(&dropping)),
             reason,
-            many(dropping.len()),
+            Found::of(&dropping),
         );
     }
     modes(
@@ -205,6 +209,7 @@ async fn modes(
 /// A row of `ee_accesscontrol`.
 #[derive(Debug, Clone)]
 struct Rule {
+    id: String,
     team: i64,
     resource: String,
     resource_id: Option<String>,
@@ -326,15 +331,13 @@ fn widened(
 /// anybody noticing, so each kind stops the migration.
 pub async fn access(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckError> {
     let unknown = "level NOT IN (1, 8, 15)";
-    let unknown = ctx
-        .count("posthog_organizationmembership", unknown)
-        .await?
-        .rows;
+    let unknown = ctx.found("posthog_organizationmembership", unknown).await?;
     section.block("access", "", "memberships with an unknown level", unknown);
 
     let mut rules = Vec::new();
     if ctx.has_table("ee_accesscontrol") {
         type Row = (
+            String,
             i64,
             String,
             Option<String>,
@@ -345,22 +348,28 @@ pub async fn access(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckErr
         let rows: Vec<Row> = ctx
             .pg(
                 "ee_accesscontrol",
-                "SELECT team_id::bigint, resource::text, resource_id::text, access_level::text, \
-                 organization_member_id::text, role_id::text FROM ee_accesscontrol \
-                 ORDER BY id LIMIT 100000",
+                format!(
+                    "SELECT id::text, team_id::bigint, resource::text, resource_id::text, \
+                     access_level::text, organization_member_id::text, role_id::text \
+                     FROM ee_accesscontrol ORDER BY id LIMIT {MOST}"
+                ),
             )
             .all()
             .await?;
+        section.whole_list("access rules", &rows, MOST);
         rules = rows
             .into_iter()
-            .map(|(team, resource, resource_id, level, member, role)| Rule {
-                team,
-                resource,
-                resource_id,
-                level,
-                member,
-                role,
-            })
+            .map(
+                |(id, team, resource, resource_id, level, member, role)| Rule {
+                    id,
+                    team,
+                    resource,
+                    resource_id,
+                    level,
+                    member,
+                    role,
+                },
+            )
             .collect();
     }
     section.fact("access rules", rules.len());
@@ -374,9 +383,10 @@ pub async fn access(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckErr
     let sql = format!(
         "SELECT t.id::bigint, t.{project_column}::bigint, t.organization_id::text, \
          coalesce((SELECT {specific} FROM posthog_organization o WHERE o.id = t.organization_id), \
-         false) FROM posthog_team t ORDER BY t.id LIMIT 10000"
+         false) FROM posthog_team t ORDER BY t.id LIMIT {MOST_TEAMS}"
     );
     let teams: Vec<(i64, i64, String, bool)> = ctx.pg("posthog_team", sql).all().await?;
+    section.whole_list("environments", &teams, MOST_TEAMS);
     let teams: Vec<Team> = teams
         .into_iter()
         .map(|(id, project, organisation, most_specific)| Team {
@@ -389,11 +399,14 @@ pub async fn access(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckErr
     let members: Vec<(String, String, i64, i64)> = ctx
         .pg(
             "posthog_organizationmembership",
-            "SELECT m.id::text, m.organization_id::text, m.user_id::bigint, m.level::bigint \
-             FROM posthog_organizationmembership m ORDER BY m.id LIMIT 100000",
+            format!(
+                "SELECT m.id::text, m.organization_id::text, m.user_id::bigint, m.level::bigint \
+                 FROM posthog_organizationmembership m ORDER BY m.id LIMIT {MOST}"
+            ),
         )
         .all()
         .await?;
+    section.whole_list("memberships", &members, MOST);
     let members: Vec<Member> = members
         .into_iter()
         .map(|(id, organisation, user, level)| Member {
@@ -405,24 +418,32 @@ pub async fn access(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckErr
         .collect();
     let mut roles = BTreeSet::new();
     if ctx.has_table("ee_rolemembership") {
-        let sql = "SELECT r.role_id::text, coalesce(r.organization_member_id::text, \
+        let sql = format!(
+            "SELECT r.role_id::text, coalesce(r.organization_member_id::text, \
              (SELECT m.id::text FROM posthog_organizationmembership m, ee_role e \
               WHERE e.id = r.role_id AND m.organization_id = e.organization_id \
-              AND m.user_id = r.user_id)) FROM ee_rolemembership r LIMIT 100000";
+              AND m.user_id = r.user_id)) FROM ee_rolemembership r LIMIT {MOST}"
+        );
         let sql = if ctx
             .schema
             .has("ee_rolemembership", "organization_member_id")
         {
-            sql.to_owned()
+            sql
         } else {
             sql.replace("r.organization_member_id::text", "NULL")
         };
         let rows: Vec<(String, Option<String>)> = ctx.pg("ee_rolemembership", sql).all().await?;
+        section.whole_list("members of roles", &rows, MOST);
         roles.extend(
             rows.into_iter()
                 .filter_map(|(role, member)| Some((role, member?))),
         );
-        section.info("access", "", "members with a role", many(roles.len()));
+        let found = Found::of(
+            roles
+                .iter()
+                .map(|(role, member)| format!("{role}/{member}")),
+        );
+        section.info("access", "", "members with a role", found);
     }
     judge_rules(section, &rules);
     let wider = widened(&teams, &members, &roles, &rules);
@@ -437,7 +458,7 @@ pub async fn access(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckErr
             "access",
             &format!("environment {team}"),
             reason,
-            many(users.len()),
+            Found::of(users),
         );
         section.fact(
             format!("users who would newly see environment {team}"),
@@ -463,7 +484,7 @@ pub async fn access(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckErr
             "access",
             &format!("environments {}", ids(&closed)),
             reason,
-            many(closed.len()),
+            Found::of(&closed),
         );
     }
     old_rules(ctx, section).await?;
@@ -472,20 +493,23 @@ pub async fn access(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckErr
 
 fn judge_rules(section: &mut Section, rules: &[Rule]) {
     for rule in rules {
+        // The whole rule: a change makes it another one, which nobody has accepted.
+        let this = Found::of([format!("{} {rule:?}", rule.id)]);
+        let environment = format!("environment {}", rule.team);
         if rule.resource == "project" {
             if project_level(&rule.level).is_none() {
-                let item = format!("project, level {}", rule.level);
-                section.block("access", &item, "unknown access level", 1);
+                let item = format!("{environment}, project, level {}", rule.level);
+                section.block("access", &item, "unknown access level", this);
             }
             if rule.role.is_some() {
                 let reason = "roles give access to projects. The new instance has no roles: their \
                               members of today would be copied, and later changes to a role have no effect";
-                section.block("access", &format!("environment {}", rule.team), reason, 1);
+                section.block("access", &environment, reason, this);
             }
             if rule.member.is_some() && rule.level == "none" {
                 let reason = "single members are shut out of a project. The new instance can only \
                               list who may enter";
-                section.block("access", &format!("environment {}", rule.team), reason, 1);
+                section.block("access", &environment, reason, this);
             }
             continue;
         }
@@ -494,20 +518,20 @@ fn judge_rules(section: &mut Section, rules: &[Rule]) {
         } else {
             "all "
         };
-        let item = format!("{whole}{}, {}", rule.resource, rule.level);
+        let item = format!("{environment}, {whole}{}, {}", rule.resource, rule.level);
         match rule.level.as_str() {
             // What every member of a project may do at the new instance anyway.
             "editor" | "manager" => {
                 let reason =
                     "rules that give more than the default. Everybody may edit there anyway";
-                section.info("access", &item, reason, 1);
+                section.info("access", &item, reason, this);
             }
             "none" | "viewer" => {
                 let reason = "rules that keep people from seeing or changing something. The new \
                               instance has no such rules, so access would widen";
-                section.block("access", &item, reason, 1);
+                section.block("access", &item, reason, this);
             }
-            _ => section.block("access", &item, "unknown access level", 1),
+            _ => section.block("access", &item, "unknown access level", this),
         }
     }
 }
@@ -558,10 +582,15 @@ async fn old_rules(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckErro
             _ => ctx.has_table(table),
         };
         if exists {
-            let rows = answer(section, table, ctx.count(table, condition).await)?;
+            let rows = if table.starts_with("posthog_") {
+                ctx.found(table, condition).await
+            } else {
+                ctx.found_rules(table, condition).await
+            };
+            let rows = answer(section, table, rows)?;
             let reason =
                 format!("{what}. The new instance has no such rules, so access could widen");
-            section.block("access", table, &reason, rows.map_or(0, |count| count.rows));
+            section.block("access", table, &reason, rows.unwrap_or(Found::from(0)));
         }
     }
     Ok(())
@@ -603,7 +632,7 @@ async fn organisation_limits(ctx: &Ctx<'_>, section: &mut Section) -> Result<(),
         ),
     ] {
         if ctx.schema.has(TABLE, column) {
-            let count = ctx.count(TABLE, condition).await?.rows;
+            let count = ctx.found(TABLE, condition).await?;
             let reason = format!("{what}. The new instance has no such switch");
             section.block("access", TABLE, &reason, count);
         }
@@ -615,12 +644,15 @@ pub async fn sign_in(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckEr
     let users: Vec<(i64, String, bool, bool)> = ctx
         .pg(
             "posthog_user",
-            "SELECT id::bigint, password::text, is_active, \
-             count(*) OVER (PARTITION BY lower(email)) > 1 \
-             FROM posthog_user ORDER BY id LIMIT 100000",
+            format!(
+                "SELECT id::bigint, password::text, is_active, \
+                 count(*) OVER (PARTITION BY lower(email)) > 1 \
+                 FROM posthog_user ORDER BY id LIMIT {MOST}"
+            ),
         )
         .all()
         .await?;
+    section.whole_list("users", &users, MOST);
     section.fact("users", users.len());
     let active = users.iter().filter(|user| user.2).count();
     section.fact("active users", active);
@@ -636,7 +668,7 @@ pub async fn sign_in(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckEr
             "users",
             &format!("users {}", ids(&twins)),
             reason,
-            many(twins.len()),
+            Found::of(&twins),
         );
     }
     let mut formats: BTreeMap<Password, usize> = BTreeMap::new();
@@ -658,7 +690,7 @@ pub async fn sign_in(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckEr
             "users",
             &format!("users {}", ids(&broken)),
             reason,
-            many(broken.len()),
+            Found::of(&broken),
         );
     }
 
@@ -692,20 +724,22 @@ pub async fn sign_in(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckEr
             Some(false) => {
                 let reason =
                     "passkeys do not work under another host name; these users must add a new one";
-                section.warn("users", "", reason, many(passkeys.len()));
+                section.warn("users", "", reason, Found::of(&passkeys));
             }
             None => {
                 let reason = "passkeys work only if the host name stays the same. Set PUBLIC_URL \
                               and the source's SITE_URL to check it";
-                section.warn("users", "", reason, many(passkeys.len()));
+                section.warn("users", "", reason, Found::of(&passkeys));
             }
         }
     }
     let mut social: BTreeMap<String, BTreeSet<i64>> = BTreeMap::new();
     if ctx.has_table("social_auth_usersocialauth") {
-        let sql =
-            "SELECT provider::text, user_id::bigint FROM social_auth_usersocialauth LIMIT 100000";
+        let sql = format!(
+            "SELECT provider::text, user_id::bigint FROM social_auth_usersocialauth LIMIT {MOST}"
+        );
         let rows: Vec<(String, i64)> = ctx.pg("social_auth_usersocialauth", sql).all().await?;
+        section.whole_list("social logins", &rows, MOST);
         for (provider, user) in rows {
             social.entry(provider).or_default().insert(user);
         }
@@ -720,12 +754,13 @@ pub async fn sign_in(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckEr
         .has("posthog_organizationdomain", "sso_enforcement")
     {
         let forced = "coalesce(sso_enforcement, '') <> ''";
-        let forced = ctx.count("posthog_organizationdomain", forced).await?.rows;
+        let forced = ctx.found("posthog_organizationdomain", forced).await?;
         let reason = "domains whose users must sign in with SSO. It is not enforced there, so a \
                       password would be enough";
         section.block("access", "posthog_organizationdomain", reason, forced);
     }
     second_factor(ctx, section).await?;
+    must_have_second_factor(ctx, section).await?;
     api_keys(ctx, section).await
 }
 
@@ -773,7 +808,7 @@ fn without_password(
     let reason = "have no password that works at the new instance, and it has no social login, \
                   SAML or passkeys yet. Each of them needs a link to set a password";
     let item = format!("users {}", ids(&locked));
-    section.warn("users", &item, reason, many(locked.len()));
+    section.warn("users", &item, reason, Found::of(&locked));
     // All of them: the lists above are cut.
     section.fact("users who need a link to set a password", locked);
 }
@@ -789,7 +824,7 @@ async fn second_factor(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), Check
         section.skip("second factors", "never confirmed", open);
         let odd = "confirmed AND (step <> 30 OR digits <> 6 OR t0 <> 0)";
         if ctx.schema.has("otp_totp_totpdevice", "digits") {
-            let odd = ctx.count("otp_totp_totpdevice", odd).await?.rows;
+            let odd = ctx.found("otp_totp_totpdevice", odd).await?;
             let reason =
                 "second factors with unusual settings, which the new instance does not know";
             section.block("users", "otp_totp_totpdevice", reason, odd);
@@ -799,18 +834,21 @@ async fn second_factor(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), Check
             let users: Vec<(i64,)> = ctx
                 .pg(
                     "otp_totp_totpdevice",
-                    "SELECT DISTINCT user_id::bigint FROM otp_totp_totpdevice \
-                     WHERE confirmed AND abs(drift::int) > 1 ORDER BY 1 LIMIT 100000",
+                    format!(
+                        "SELECT DISTINCT user_id::bigint FROM otp_totp_totpdevice \
+                         WHERE confirmed AND abs(drift::int) > 1 ORDER BY 1 LIMIT {MOST}"
+                    ),
                 )
                 .all()
                 .await?;
+            section.whole_list("users with a clock that is off", &users, MOST);
             let users: Vec<i64> = users.into_iter().map(|row| row.0).collect();
             if !users.is_empty() {
                 let reason = "have a second factor whose clock is off by more than 30 seconds. \
                               The new instance does not know by how much, so their codes may be \
                               refused: they may need a backup code, or must set their clock";
                 let item = format!("users {}", ids(&users));
-                section.warn("users", &item, reason, many(users.len()));
+                section.warn("users", &item, reason, Found::of(&users));
             }
         }
         let several = ctx
@@ -825,6 +863,96 @@ async fn second_factor(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), Check
         section.warn("users", "otp_totp_totpdevice", reason, several);
     }
     Ok(())
+}
+
+/// The new instance knows `enforce_2fa` too. It counts only a confirmed device for codes,
+/// and refuses everything of the organisation to a member without one.
+async fn must_have_second_factor(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckError> {
+    const TABLE: &str = "posthog_organization";
+    if !ctx.schema.has(TABLE, "enforce_2fa") {
+        return Ok(());
+    }
+    let forced = ctx.count(TABLE, "enforce_2fa").await?;
+    section.fact("organisations that need a second factor", forced);
+    let has_device = if ctx.has_table("otp_totp_totpdevice") {
+        "EXISTS (SELECT 1 FROM otp_totp_totpdevice d WHERE d.user_id = u.id AND d.confirmed)"
+    } else {
+        "false"
+    };
+    let sql = format!(
+        "SELECT DISTINCT u.id::bigint FROM posthog_user u \
+         JOIN posthog_organizationmembership m ON m.user_id = u.id \
+         JOIN {TABLE} o ON o.id = m.organization_id \
+         WHERE u.is_active AND o.enforce_2fa AND NOT {has_device} ORDER BY 1 LIMIT {MOST}"
+    );
+    let users: Vec<(i64,)> = ctx.pg("posthog_user", sql).all().await?;
+    section.whole_list("users without a second factor", &users, MOST);
+    let users: Vec<i64> = users.into_iter().map(|row| row.0).collect();
+    if !users.is_empty() {
+        let reason = "are in an organisation that requires a second factor, and have no confirmed \
+                      device for codes. The new instance refuses them that organisation until \
+                      they set one up. A passkey does not count";
+        section.warn(
+            "users",
+            &format!("users {}", ids(&users)),
+            reason,
+            Found::of(&users),
+        );
+    }
+    Ok(())
+}
+
+/// Objects of scopes at the new instance (`accounts/keys.rs` of the server). A key is
+/// refused for anything else.
+const SCOPE_OBJECTS: &[&str] = &[
+    "action",
+    "activity_log",
+    "annotation",
+    "batch_export",
+    "cohort",
+    "comment",
+    "dashboard",
+    "early_access_feature",
+    "error_tracking",
+    "event_definition",
+    "experiment",
+    "export",
+    "feature_flag",
+    "group",
+    "heatmap",
+    "hog_function",
+    "ingestion_warning",
+    "insight",
+    "llm_analytics",
+    "logs",
+    "notebook",
+    "organization",
+    "organization_member",
+    "person",
+    "project",
+    "property_definition",
+    "query",
+    "session_recording",
+    "session_recording_playlist",
+    "sharing_configuration",
+    "survey",
+    "tracing",
+    "user",
+];
+
+fn is_known_scope(scope: &str) -> bool {
+    scope == "*"
+        || scope.split_once(':').is_some_and(|(object, action)| {
+            SCOPE_OBJECTS.contains(&object) && matches!(action, "read" | "write")
+        })
+}
+
+fn unknown_scopes(section: &mut Section, entity: &str, scopes: &BTreeMap<String, Vec<String>>) {
+    for (scope, keys) in scopes.iter().filter(|(scope, _)| !is_known_scope(scope)) {
+        let reason = "keys with a scope that the new instance does not know. They are refused for \
+                      it";
+        section.warn(entity, scope, reason, Found::of(keys));
+    }
 }
 
 async fn api_keys(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckError> {
@@ -842,7 +970,7 @@ async fn api_keys(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckError
     for name in ["scoped_teams", "scoped_organizations"] {
         if ctx.schema.has(TABLE, name) {
             let empty = format!("cardinality({name}) = 0");
-            let empty = ctx.count(TABLE, &empty).await?.rows;
+            let empty = ctx.found(TABLE, &empty).await?;
             let reason = "an empty list means no limit at the source. It is copied as no list, \
                           since an empty one allows nothing at the new instance";
             section.info("api keys", name, reason, empty);
@@ -851,14 +979,15 @@ async fn api_keys(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckError
     let sql = format!(
         "SELECT k.id::text, k.{secure}::text, k.{plain}::text IS NOT NULL, \
          coalesce((SELECT u.is_active FROM posthog_user u WHERE u.id = k.user_id), false), \
-         {scopes} FROM {TABLE} k ORDER BY k.id LIMIT 100000"
+         {scopes} FROM {TABLE} k ORDER BY k.id LIMIT {MOST}"
     )
     .replace("k.NULL", "NULL");
     type Key = (String, Option<String>, bool, bool, Option<Vec<String>>);
     let keys: Vec<Key> = ctx.pg(TABLE, sql).all().await?;
+    section.whole_list("personal API keys", &keys, MOST);
     let mut formats: BTreeMap<&str, usize> = BTreeMap::new();
-    let (mut lost, mut full, mut inactive) = (Vec::new(), 0, 0);
-    let mut scopes_used: BTreeMap<String, usize> = BTreeMap::new();
+    let (mut lost, mut full, mut inactive) = (Vec::new(), Vec::new(), Vec::new());
+    let mut scopes_used: BTreeMap<String, Vec<String>> = BTreeMap::new();
     for (id, stored, plain, active, scopes) in keys {
         let format = match stored.as_deref().map(ApiKey::of) {
             Some(ApiKey::Unknown) | None if plain => "plain text",
@@ -867,15 +996,17 @@ async fn api_keys(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckError
         };
         *formats.entry(format).or_default() += 1;
         if matches!(format, "empty" | "unknown format") {
-            lost.push(id);
+            lost.push(id.clone());
         }
-        inactive += i64::from(!active);
+        if !active {
+            inactive.push(id.clone());
+        }
         let scopes = scopes.unwrap_or_default();
         if scopes.is_empty() || scopes.iter().any(|scope| scope == "*") {
-            full += 1;
+            full.push(id.clone());
         }
         for scope in scopes {
-            *scopes_used.entry(scope).or_default() += 1;
+            scopes_used.entry(scope).or_default().push(id.clone());
         }
     }
     let rows = formats
@@ -884,16 +1015,31 @@ async fn api_keys(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckError
     section.table("Personal API keys", &["format", "keys"], rows.collect());
     if !lost.is_empty() {
         let reason = "API keys in an unknown format. They stop working and must be made again";
-        section.warn("api keys", "", reason, many(lost.len()));
+        section.warn("api keys", "", reason, Found::of(lost));
     }
     let reason = "API keys with full access, also those from before there were scopes";
-    section.info("api keys", "", reason, full);
+    section.info("api keys", "", reason, Found::of(full));
     let reason = "API keys of users who are not active. They do not work, there or here";
-    section.info("api keys", "", reason, inactive);
+    section.info("api keys", "", reason, Found::of(inactive));
+    unknown_scopes(section, "api keys", &scopes_used);
     let rows = scopes_used
         .into_iter()
-        .map(|(scope, count)| vec![Value::from(scope), json!(count)]);
+        .map(|(scope, keys)| vec![Value::from(scope), json!(keys.len())]);
     section.table("Scopes of API keys", &["scope", "keys"], rows.collect());
+    const PROJECT: &str = "posthog_projectsecretapikey";
+    if ctx.schema.has(PROJECT, "scopes") {
+        let sql =
+            format!("SELECT id::text, scopes::text[] FROM {PROJECT} ORDER BY id LIMIT {MOST}");
+        let keys: Vec<(String, Option<Vec<String>>)> = ctx.pg(PROJECT, sql).all().await?;
+        section.whole_list("secret keys of projects", &keys, MOST);
+        let mut scopes: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for (id, list) in keys {
+            for scope in list.unwrap_or_default() {
+                scopes.entry(scope).or_default().push(id.clone());
+            }
+        }
+        unknown_scopes(section, "secret keys of projects", &scopes);
+    }
     Ok(())
 }
 
@@ -921,6 +1067,7 @@ mod tests {
 
     fn rule(team: i64, level: &str, member: Option<&str>, role: Option<&str>) -> Rule {
         Rule {
+            id: "x".into(),
             team,
             resource: "project".into(),
             resource_id: Some(team.to_string()),

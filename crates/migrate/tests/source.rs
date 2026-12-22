@@ -263,6 +263,7 @@ async fn progress_is_kept_the_same_way_in_both_stores() {
             item: String::new(),
             reason: "is late".into(),
             count: 2,
+            ids: None,
         };
         let unit = Unit {
             cursor: Some(serde_json::json!({"event": "x"})),
@@ -320,7 +321,7 @@ async fn progress_is_kept_the_same_way_in_both_stores() {
 async fn reads_from_an_s3_server() {
     common::start_s3();
     let mut fixture = Fixture::new("s3").await;
-    let endpoint = format!("http://127.0.0.1:{}", common::S3_PORT);
+    let endpoint = format!("http://127.0.0.1:{}", common::s3_port());
     let bucket = "migrate-test";
     let http = reqwest::Client::new();
     let made = http

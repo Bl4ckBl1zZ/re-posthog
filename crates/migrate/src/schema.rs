@@ -83,8 +83,8 @@ impl Table {
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct PostgresSchema {
     pub tables: BTreeMap<String, Table>,
-    /// `schema.table` of all others.
-    pub elsewhere: Vec<String>,
+    /// Schema and name of all others.
+    pub elsewhere: Vec<(String, String)>,
 }
 
 impl PostgresSchema {
@@ -135,7 +135,7 @@ impl PostgresSchema {
         let mut schema = Self::default();
         for (namespace, name, visible, relkind, rows, bytes, primary_key) in relations {
             if !visible {
-                schema.elsewhere.push(format!("{namespace}.{name}"));
+                schema.elsewhere.push((namespace, name));
                 continue;
             }
             #[allow(clippy::cast_possible_truncation)]
@@ -241,6 +241,71 @@ pub struct ClickHouseSchema {
     pub tables: Vec<ChTable>,
     /// Shards per cluster.
     pub shards: BTreeMap<String, u64>,
+    pub rights: Rights,
+}
+
+/// What a login may see. ClickHouse leaves tables without a grant out of its catalog,
+/// so they look as if they did not exist.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Rights {
+    /// Every table of the database of the source.
+    pub database: bool,
+    /// Every table of the server.
+    pub server: bool,
+}
+
+impl Rights {
+    /// From the lines of `SHOW GRANTS`. Everything that is not understood counts as a
+    /// missing right.
+    fn of(grants: &[String], database: &str) -> Self {
+        let mut rights = Self::default();
+        let mut taken = Vec::new();
+        for line in grants {
+            let (is_grant, rest) = if let Some(rest) = line.strip_prefix("GRANT ") {
+                (true, rest)
+            } else if let Some(rest) = line.strip_prefix("REVOKE ") {
+                (false, rest)
+            } else {
+                continue;
+            };
+            // Without `ON` it is a role, whose rights we cannot see here.
+            let Some((privileges, rest)) = rest.split_once(" ON ") else {
+                continue;
+            };
+            let end = if is_grant { " TO " } else { " FROM " };
+            let target = rest.split(end).next().unwrap_or_default();
+            // `SELECT(column)` shows a part of a table only.
+            let shows = privileges.split(',').map(str::trim).any(|privilege| {
+                matches!(privilege, "ALL" | "SELECT" | "SHOW" | "SHOW TABLES")
+                    || !is_grant && privilege.starts_with("SELECT(")
+            });
+            if !shows {
+                continue;
+            }
+            let (on, table) = target.split_once('.').unwrap_or((target, ""));
+            let on = on.trim_matches('`');
+            let table = table.trim_matches('`');
+            let everywhere = on == "*";
+            let here = everywhere
+                || on == database
+                || on
+                    .strip_suffix('*')
+                    .is_some_and(|start| database.starts_with(start));
+            if is_grant {
+                if table == "*" {
+                    rights.server |= everywhere;
+                    rights.database |= here;
+                }
+            } else {
+                taken.push((here, on == "system"));
+            }
+        }
+        for (here, system) in taken {
+            rights.database &= !here;
+            rights.server &= system && !here;
+        }
+        rights
+    }
 }
 
 impl ClickHouseSchema {
@@ -287,7 +352,13 @@ impl ClickHouseSchema {
             "SELECT cluster, uniqExact(shard_num) AS shards FROM system.clusters GROUP BY cluster",
         );
         let clusters: Vec<Cluster> = clusters.all().await?;
+        let grants = match source.grants().await {
+            Err(error) if error.is_fatal() => return Err(error),
+            // Rights that are not known count as missing.
+            grants => grants.unwrap_or_default(),
+        };
         Ok(Self {
+            rights: Rights::of(&grants, source.database()),
             database: source.database().to_owned(),
             tables,
             shards: clusters
@@ -461,6 +532,44 @@ mod tests {
     use super::*;
 
     #[test]
+    fn reads_the_rights_of_a_login() {
+        let of = |lines: &[&str]| {
+            let lines: Vec<String> = lines.iter().map(|line| (*line).to_owned()).collect();
+            let rights = Rights::of(&lines, "posthog");
+            (rights.database, rights.server)
+        };
+        assert_eq!(of(&[]), (false, false));
+        assert_eq!(of(&["GRANT SELECT ON posthog.* TO m"]), (true, false));
+        let names = "GRANT SHOW TABLES, SHOW COLUMNS ON *.* TO m";
+        assert_eq!(of(&[names]), (true, true));
+        assert_eq!(
+            of(&["GRANT ALL ON *.* TO m WITH GRANT OPTION"]),
+            (true, true)
+        );
+        assert_eq!(of(&["GRANT SELECT, INSERT ON post*.* TO m"]), (true, false));
+        // One table, one column, another database, another right, a role.
+        for few in [
+            "GRANT SELECT ON posthog.events TO m",
+            "GRANT SELECT(uuid) ON posthog.* TO m",
+            "GRANT SELECT ON `other`.* TO m",
+            "GRANT INSERT ON *.* TO m",
+            "GRANT reader TO m",
+        ] {
+            assert_eq!(of(&[few]), (false, false), "{few}");
+        }
+        let all = "GRANT SELECT ON *.* TO m";
+        let hidden = "REVOKE SELECT ON posthog.logs34 FROM m";
+        assert_eq!(of(&[all, hidden]), (false, false));
+        let column = "REVOKE SELECT(body) ON posthog.logs34 FROM m";
+        assert_eq!(of(&[all, column]), (false, false));
+        assert_eq!(of(&[all, "REVOKE SELECT ON other.x FROM m"]), (true, false));
+        assert_eq!(
+            of(&[all, "REVOKE SELECT ON system.users FROM m"]),
+            (true, true)
+        );
+    }
+
+    #[test]
     fn the_map_is_there() {
         assert!(KNOWN.len() > 100);
         assert!(KNOWN["posthog_team"].columns.contains_key("api_token"));
@@ -512,6 +621,7 @@ mod tests {
                 table("kafka_x", "Kafka", ""),
             ],
             shards: BTreeMap::from([("main".into(), 1)]),
+            rights: Rights::default(),
         };
         assert_eq!(schema.data("events").unwrap().name, "other_events");
         assert_eq!(schema.data("person").unwrap().name, "person");

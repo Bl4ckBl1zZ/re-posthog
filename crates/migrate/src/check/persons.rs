@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde_json::json;
 
 use super::{CheckError, Ctx, answer};
-use crate::report::Section;
+use crate::report::{Found, Section};
 use crate::source::ident;
 
 pub async fn persons(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckError> {
@@ -38,25 +38,31 @@ pub async fn persons(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckEr
         "SELECT team_id::bigint, count(*) FILTER (WHERE {live}), count(*) FILTER (WHERE {gone}) \
          FROM {person} GROUP BY 1 ORDER BY 1"
     );
-    let mut postgres: BTreeMap<i64, (i64, i64)> = BTreeMap::new();
-    match ctx.pg(name, sql).all::<(i64, i64, i64)>().await {
-        Ok(rows) => {
-            postgres.extend(
-                rows.into_iter()
-                    .map(|(team, live, gone)| (team, (live, gone))),
-            );
-            section.skip(
-                "persons",
-                "deleted at the source",
-                postgres.values().map(|c| c.1).sum(),
-            );
-        }
-        Err(error) if error.is_limit() => {
-            section.fact("persons (estimate)", table.rows_estimate);
-        }
-        Err(error) => return Err(error.into()),
-    }
-    clickhouse_persons(ctx, section, &postgres).await?;
+    // None: they could not be counted, which is not the same as none.
+    let postgres: Option<BTreeMap<i64, (i64, i64)>> =
+        match ctx.pg(name, sql).all::<(i64, i64, i64)>().await {
+            Ok(rows) => {
+                section.skip(
+                    "persons",
+                    "deleted at the source",
+                    rows.iter().map(|row| row.2).sum(),
+                );
+                let rows = rows.into_iter();
+                Some(
+                    rows.map(|(team, live, gone)| (team, (live, gone)))
+                        .collect(),
+                )
+            }
+            Err(error) if error.is_limit() && table.rows_estimate > 0 => {
+                section.fact("persons (estimate)", table.rows_estimate);
+                None
+            }
+            Err(error) => {
+                answer::<(), _>(section, "persons per environment", Err(error))?;
+                None
+            }
+        };
+    clickhouse_persons(ctx, section, postgres.as_ref()).await?;
 
     // In the order of the index on (team_id, uuid), so nothing is sorted on disk.
     let sql = format!(
@@ -79,7 +85,7 @@ pub async fn persons(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckEr
 async fn clickhouse_persons(
     ctx: &Ctx<'_>,
     section: &mut Section,
-    postgres: &BTreeMap<i64, (i64, i64)>,
+    postgres: Option<&BTreeMap<i64, (i64, i64)>>,
 ) -> Result<(), CheckError> {
     #[derive(Deserialize)]
     struct Row {
@@ -100,14 +106,16 @@ async fn clickhouse_persons(
             clickhouse.extend(rows.into_iter().map(|row| (row.team, row.persons)));
         }
     }
-    let teams = postgres.keys().chain(clickhouse.keys());
+    let teams = postgres.into_iter().flat_map(BTreeMap::keys);
+    let teams = teams.chain(clickhouse.keys());
     let teams: std::collections::BTreeSet<i64> = teams.copied().collect();
     let rows = teams.into_iter().map(|team| {
-        let (live, gone) = postgres.get(&team).copied().unwrap_or_default();
+        let counts = postgres.map(|counts| counts.get(&team).copied().unwrap_or_default());
+        let known = |count: Option<i64>| count.map_or(json!("not known"), |count| json!(count));
         vec![
             json!(team),
-            json!(live),
-            json!(gone),
+            known(counts.map(|counts| counts.0)),
+            known(counts.map(|counts| counts.1)),
             json!(clickhouse.get(&team)),
         ]
     });
@@ -202,12 +210,7 @@ async fn waiting(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckError>
         ),
     ] {
         if ctx.has_table(table) {
-            section.warn(
-                "persons",
-                table,
-                reason,
-                ctx.count(table, condition).await?.rows,
-            );
+            section.warn("persons", table, reason, ctx.found(table, condition).await?);
         }
     }
     Ok(())
@@ -221,10 +224,10 @@ async fn groups(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckError> 
     if ctx.has_table(TYPES) {
         section.fact("group types", ctx.count(TYPES, "true").await?);
         let odd = ctx
-            .count(TYPES, "group_type_index NOT BETWEEN 0 AND 4")
+            .found(TYPES, "group_type_index NOT BETWEEN 0 AND 4")
             .await?;
         let reason = "group types with an index above 4, which the new instance cannot hold";
-        section.block("groups", TYPES, reason, odd.rows);
+        section.block("groups", TYPES, reason, odd);
     }
     Ok(())
 }
@@ -242,6 +245,7 @@ async fn static_cohorts(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), Chec
         )
         .all()
         .await?;
+    section.whole_list("static cohorts", &cohorts, 10_000);
     if cohorts.is_empty() {
         return Ok(());
     }
@@ -273,11 +277,13 @@ async fn static_cohorts(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), Chec
         let rows = rows.unwrap_or_default().into_iter();
         clickhouse.extend(rows.map(|row| (row.cohort, row.members)));
     }
-    let mut differ = 0;
+    let mut differ = Vec::new();
     let rows = cohorts.iter().map(|(id, count)| {
         let (a, b) = (postgres.get(id).copied(), clickhouse.get(id).copied());
         let (a, b) = (a.unwrap_or(0), b.unwrap_or(0));
-        differ += i64::from(a != b);
+        if a != b {
+            differ.push(*id);
+        }
         vec![json!(id), json!(a), json!(b), json!(count)]
     });
     let columns = [
@@ -290,7 +296,7 @@ async fn static_cohorts(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), Chec
     section.table("Members of static cohorts", &columns, rows);
     let reason = "static cohorts with other members in Postgres than in ClickHouse. The copy takes \
                   all of both";
-    section.info("cohorts", "", reason, differ);
+    section.info("cohorts", "", reason, Found::of(differ));
     Ok(())
 }
 
@@ -298,7 +304,7 @@ async fn static_cohorts(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), Chec
 async fn overrides(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckError> {
     let reason = "rows in an older table of merged persons, which must be applied too";
     if let Some(table) = ctx.schema.clickhouse.data("person_overrides") {
-        let rows = i64::try_from(table.rows.unwrap_or(0)).unwrap_or(i64::MAX);
+        let rows = ctx.rows(section, table);
         section.warn("persons", "person_overrides", reason, rows);
     }
     for table in [
@@ -307,12 +313,7 @@ async fn overrides(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckErro
         "posthog_pendingpersonoverride",
     ] {
         if ctx.has_table(table) {
-            section.warn(
-                "persons",
-                table,
-                reason,
-                ctx.count(table, "true").await?.rows,
-            );
+            section.warn("persons", table, reason, ctx.found(table, "true").await?);
         }
     }
     let Some(table) = ctx.schema.clickhouse.data("person_distinct_id_overrides") else {

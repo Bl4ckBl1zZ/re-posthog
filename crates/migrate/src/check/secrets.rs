@@ -6,10 +6,9 @@ use std::collections::BTreeMap;
 use serde_json::{Value, json};
 
 use super::accounts::ids;
-use super::{CheckError, Ctx, answer};
-use crate::crypto::{KeyKind, KeyRing, Opened, tokens};
-use crate::report::Section;
-use crate::schema::Table;
+use super::{CheckError, Ctx, answer, row_id};
+use crate::crypto::{KeyKind, KeyRing, OpenError, Opened, tokens};
+use crate::report::{Found, Section};
 use crate::source::ident;
 
 /// Encrypted columns that PostHog is known to have. Always looked at in full.
@@ -28,14 +27,18 @@ const KNOWN_COLUMNS: &[(&str, &str)] = &[
 /// Rows of each table in which we look for encrypted values of a fork.
 const SAMPLE: usize = 20;
 /// Values that are opened per column.
-const MOST: usize = 2000;
+const MOST: usize = 5000;
+const MOST_FLAGS: usize = 10_000;
 
 #[derive(Default)]
 struct Tally {
     values: i64,
     opened: BTreeMap<KeyKind, i64>,
     nested: i64,
+    /// Rows with values that no key opens.
     failed: Vec<String>,
+    /// Rows with values that are not whole.
+    damaged: Vec<String>,
 }
 
 impl Tally {
@@ -47,12 +50,28 @@ impl Tally {
                 self.nested += i64::from(layers > 1);
             }
             Ok(Opened::Plaintext) => {}
-            Err(_) => self.failed.push(id.to_owned()),
+            Err(OpenError::NoKey) => self.failed.push(id.to_owned()),
+            Err(OpenError::Damaged) => self.damaged.push(id.to_owned()),
         }
     }
 
-    fn failures(&self) -> i64 {
-        i64::try_from(self.failed.len()).unwrap_or(i64::MAX)
+    fn failures(&self) -> usize {
+        self.failed.len() + self.damaged.len()
+    }
+
+    /// Why values do not open. If the keys open others of the same column, they are the
+    /// right ones.
+    fn reasons(&self) -> [(&'static str, &Vec<String>); 2] {
+        let no_key = if self.opened.is_empty() {
+            "values that no given key opens. What needs them must be set up again, or give the \
+             right key"
+        } else {
+            "values that no given key opens, while others of the same column do open. They are \
+             damaged, or a former key is missing"
+        };
+        let damaged = "encrypted values that are not whole, such as cut ones. They are lost at \
+                       the source too";
+        [(no_key, &self.failed), (damaged, &self.damaged)]
     }
 }
 
@@ -73,6 +92,11 @@ pub async fn secrets(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckEr
         section.unanswered("keys", &"cannot derive the keys");
         return Ok(());
     };
+    for key in fields.unusable() {
+        let reason = "cannot be used: it must have exactly 32 characters. What it has encrypted \
+                      does not open";
+        section.warn("secrets", &key.to_string(), reason, 1);
+    }
 
     let mut columns: BTreeMap<(String, String), bool> = BTreeMap::new();
     for (table, column) in KNOWN_COLUMNS {
@@ -87,21 +111,26 @@ pub async fn secrets(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckEr
     let mut rows = Vec::new();
     for ((table, column), known) in &columns {
         let question = format!("{table}.{column}");
-        let result = open_column(ctx, &fields, table, column).await;
+        let result = open_column(ctx, &fields, table, column, *known).await;
         let Some((tally, cut)) = answer(section, &question, result)? else {
             continue;
         };
+        if cut {
+            let problem = format!("only the first {MOST} rows with encrypted values were opened");
+            section.unanswered(&question, &problem);
+        }
         if tally.values == 0 {
             continue;
         }
         let reason = "holds encrypted values and is not on our list; a fork can have added it";
         section.warn("secrets", &question, reason, i64::from(!known));
-        let reason = "values that no given key opens. What needs them must be set up again";
-        section.warn("secrets", &question, reason, tally.failures());
-        if !tally.failed.is_empty() {
+        for (reason, list) in tally.reasons() {
+            section.warn("secrets", &question, reason, Found::of(list));
+        }
+        if tally.failures() > 0 {
             section.fact(
                 format!("{question}, ids that do not open"),
-                ids(&tally.failed),
+                ids(tally.failed.iter().chain(&tally.damaged)),
             );
         }
         report(section, &mut rows, &question, &tally, cut);
@@ -164,7 +193,10 @@ async fn find_columns(
         let more = ctx.schema.persons.tables.keys();
         names.extend(more.filter(|name| !ctx.schema.main.tables.contains_key(*name)));
     }
-    let mut refused = 0;
+    section.fact(
+        "rows of each table in which other columns with encrypted values are looked for",
+        SAMPLE,
+    );
     for name in names {
         let database = if ctx.schema.main.tables.contains_key(name) {
             &ctx.source.postgres
@@ -206,7 +238,7 @@ async fn find_columns(
         );
         match database
             .query(sql)
-            .time(super::COUNT_TIME)
+            .time(ctx.config.limits.count_time)
             .scalar::<Vec<bool>>()
             .await
         {
@@ -219,24 +251,10 @@ async fn find_columns(
                 );
             }
             Err(error) if error.is_fatal() => return Err(error.into()),
-            Err(_) => refused += 1,
+            Err(error) => section.unanswered(&format!("encrypted values in {name}"), &error),
         }
     }
-    let reason = "tables that this login may not read, so encrypted values in them are not known";
-    section.warn("secrets", "", reason, refused);
     Ok(found)
-}
-
-/// SQL that gives the primary key of a row as text.
-fn row_id(table: &Table) -> String {
-    if table.primary_key.is_empty() {
-        return "ctid::text".into();
-    }
-    let parts = table
-        .primary_key
-        .iter()
-        .map(|name| format!("{}::text", ident(name)));
-    format!("concat_ws('/', {})", parts.collect::<Vec<_>>().join(", "))
 }
 
 async fn open_column(
@@ -244,6 +262,7 @@ async fn open_column(
     ring: &KeyRing,
     table: &str,
     column: &str,
+    known: bool,
 ) -> Result<(Tally, bool), CheckError> {
     let mut tally = Tally::default();
     let Some(shape) = ctx.schema.postgres(table) else {
@@ -259,7 +278,13 @@ async fn open_column(
     for (id, text) in &rows {
         // One token, or JSON with tokens as leaves.
         let value = serde_json::from_str(text).unwrap_or_else(|_| Value::from(text.as_str()));
-        for token in tokens(&value) {
+        let tokens = tokens(&value);
+        if tokens.is_empty() && known {
+            // Something of a token is in there, but not where it belongs.
+            tally.values += 1;
+            tally.damaged.push(id.clone());
+        }
+        for token in tokens {
             tally.add(ring, id, token);
         }
     }
@@ -279,11 +304,12 @@ async fn flag_payloads(
     }
     let sql = format!(
         "SELECT id::text, coalesce(filters->'payloads', 'null') FROM {TABLE} \
-         WHERE has_encrypted_payloads AND NOT coalesce(deleted, false) ORDER BY id LIMIT 10000"
+         WHERE has_encrypted_payloads AND NOT coalesce(deleted, false) ORDER BY id LIMIT {MOST_FLAGS}"
     );
     let flags: Vec<(String, Value)> = ctx.pg(TABLE, sql).all().await?;
+    section.whole_list("flags with encrypted payloads", &flags, MOST_FLAGS);
     let mut tally = Tally::default();
-    let (mut plain, mut placeholder, mut odd) = (0, 0, 0);
+    let (mut plain, mut placeholder, mut odd) = (Vec::new(), Vec::new(), Vec::new());
     for (id, payloads) in &flags {
         let payloads = payloads
             .as_object()
@@ -291,18 +317,20 @@ async fn flag_payloads(
             .flat_map(|map| map.values());
         for payload in payloads {
             let Some(text) = payload.as_str() else {
-                plain += 1;
+                plain.push(id);
                 continue;
             };
             if text.starts_with("*****") {
-                placeholder += 1;
+                placeholder.push(id);
                 continue;
             }
             match ring.open(text) {
-                Ok(Opened::Plaintext) => plain += 1,
+                Ok(Opened::Plaintext) => plain.push(id),
                 opened => {
-                    if let Ok(Opened::Decrypted { plain, .. }) = opened {
-                        odd += i64::from(serde_json::from_str::<Value>(plain.expose()).is_err());
+                    if let Ok(Opened::Decrypted { plain, .. }) = opened
+                        && serde_json::from_str::<Value>(plain.expose()).is_err()
+                    {
+                        odd.push(id);
                     }
                     tally.add(ring, id, text);
                 }
@@ -311,19 +339,22 @@ async fn flag_payloads(
     }
     let reason =
         "encrypted flag payloads that no given key opens. Apps would lose this configuration";
-    section.block("secrets", ITEM, reason, tally.failures());
-    if !tally.failed.is_empty() {
-        section.fact("flags whose payload does not open", ids(&tally.failed));
+    section.block("secrets", ITEM, reason, Found::of(&tally.failed));
+    let reason = "encrypted flag payloads that are not whole. Apps would lose this configuration";
+    section.block("secrets", ITEM, reason, Found::of(&tally.damaged));
+    if tally.failures() > 0 {
+        let list = tally.failed.iter().chain(&tally.damaged);
+        section.fact("flags whose payload does not open", ids(list));
     }
     let reason = "payloads of encrypted flags are stored in plain text";
-    section.warn("secrets", ITEM, reason, plain);
+    section.warn("secrets", ITEM, reason, Found::of(plain));
     let reason = "payloads were overwritten with the placeholder for hidden values and are lost";
-    section.warn("secrets", ITEM, reason, placeholder);
+    section.warn("secrets", ITEM, reason, Found::of(placeholder));
     section.warn(
         "secrets",
         ITEM,
         "decrypted payloads are not valid JSON",
-        odd,
+        Found::of(odd),
     );
     if tally.values > 0 {
         report(section, rows, ITEM, &tally, false);

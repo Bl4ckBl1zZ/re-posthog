@@ -1,25 +1,28 @@
 //! What the new instance does not have: other products with their data, things that
 //! act on their own, and changes made to events at intake. Pages 08 and 10.
 
+use std::collections::BTreeSet;
+
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::{CheckError, Ctx, answer};
-use crate::report::{Section, bytes};
+use crate::report::{Found, Section, bytes};
 use crate::schema::ChTable;
-use crate::source::ident;
+use crate::source::{SourceError, ident};
 
 /// Something with rows in the last this many days is in use.
 const IN_USE_DAYS: i64 = 7;
 
-struct Product {
-    name: &'static str,
+pub struct Product {
+    pub name: &'static str,
     since: &'static str,
     /// Which ClickHouse tables hold its data.
     tables: fn(&str) -> bool,
     /// SQL condition on `event`, for the part in the events table.
     events: Option<&'static str>,
-    postgres: &'static [&'static str],
+    /// Which Postgres tables hold its settings and its other rows.
+    pub postgres: fn(&str) -> bool,
     left_behind: &'static str,
 }
 
@@ -28,16 +31,13 @@ fn numbered(name: &str, prefix: &str) -> bool {
     rest.is_some_and(|rest| !rest.is_empty() && rest.bytes().all(|byte| byte.is_ascii_digit()))
 }
 
-const PRODUCTS: &[Product] = &[
+pub const PRODUCTS: &[Product] = &[
     Product {
         name: "error tracking",
         since: "v2",
         tables: |_| false,
         events: Some("event = '$exception'"),
-        postgres: &[
-            "posthog_errortrackingissue",
-            "posthog_errortrackingsymbolset",
-        ],
+        postgres: |name| name.starts_with("posthog_errortracking"),
         left_behind: "its events are copied, its issues, rules and source maps are not",
     },
     Product {
@@ -45,11 +45,17 @@ const PRODUCTS: &[Product] = &[
         since: "v3",
         tables: |name| matches!(name, "sharded_ai_events" | "ai_events"),
         events: Some("startsWith(event, '$ai_')"),
-        postgres: &[
-            "posthog_llmprompt",
-            "llm_analytics_evaluation",
-            "llm_analytics_dataset",
-        ],
+        postgres: |name| {
+            [
+                "posthog_llm",
+                "llm_analytics_",
+                "ai_observability_",
+                "ee_conversation",
+                "ee_llm",
+            ]
+            .iter()
+            .any(|start| name.starts_with(start))
+        },
         left_behind: "its events are copied without prompts and answers, which are deleted at the \
                       source when they expire",
     },
@@ -58,7 +64,7 @@ const PRODUCTS: &[Product] = &[
         since: "v3",
         tables: |name| name == "logs" || numbered(name, "logs"),
         events: None,
-        postgres: &["logs_logsview", "logs_logsalertconfiguration"],
+        postgres: |name| name.starts_with("logs_"),
         left_behind: "nothing of it is copied",
     },
     Product {
@@ -66,7 +72,7 @@ const PRODUCTS: &[Product] = &[
         since: "v3",
         tables: |name| name == "trace_spans" || numbered(name, "trace_spans"),
         events: None,
-        postgres: &["tracing_tracingview"],
+        postgres: |name| name.starts_with("tracing_"),
         left_behind: "nothing of it is copied",
     },
     Product {
@@ -77,7 +83,7 @@ const PRODUCTS: &[Product] = &[
                 || matches!(name, "metrics1" | "metrics2" | "metric_samples1")
         },
         events: None,
-        postgres: &["metrics_metricrecordingrule"],
+        postgres: |name| name.starts_with("metrics_"),
         left_behind: "nothing of it is copied",
     },
 ];
@@ -110,7 +116,7 @@ async fn usage(
     let sql = format!(
         "SELECT count() AS rows, countIf({time} > now() - INTERVAL {IN_USE_DAYS} DAY \
          AND {time} < now() + INTERVAL 1 DAY) AS recent, toString(min({time})) AS first, \
-         toString(max({time})) AS last, arraySort(groupUniqArray(100)(toInt64(team_id))) AS teams \
+         toString(max({time})) AS last, arraySort(groupUniqArray(10000)(toInt64(team_id))) AS teams \
          FROM {} WHERE {condition}",
         table.path()
     );
@@ -120,9 +126,12 @@ async fn usage(
 
 pub async fn left_behind(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckError> {
     let mut rows: Vec<Vec<Value>> = Vec::new();
+    let mut settings_left: Vec<Vec<Value>> = Vec::new();
     for product in PRODUCTS {
         let (mut all, mut recent) = (0, 0);
-        let mut known = true;
+        // Tables that this login does not see could be there.
+        let mut known = ctx.schema.clickhouse.rights.database;
+        let (mut users, mut leftover) = (BTreeSet::new(), Vec::new());
         let tables = ctx.schema.clickhouse.tables.iter();
         let tables = tables.filter(|table| {
             table.stores_rows() && (product.tables)(&table.name) && table.rows != Some(0)
@@ -140,6 +149,7 @@ pub async fn left_behind(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), Che
             }
             all += found.rows;
             recent += found.recent;
+            users.extend(found.teams.iter().copied());
             let own = condition == "true";
             rows.push(vec![
                 json!(product.name),
@@ -157,9 +167,16 @@ pub async fn left_behind(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), Che
             ]);
         }
         let mut objects = 0;
-        for table in product.postgres {
-            if ctx.has_table(table) {
-                objects += ctx.count(table, "true").await?.rows;
+        let settings = ctx.schema.main.tables.iter();
+        for (table, _) in settings.filter(|(name, _)| (product.postgres)(name)) {
+            let count = answer(section, table, ctx.count(table, "true").await)?;
+            let Some(count) = count else {
+                known = false;
+                continue;
+            };
+            if count.rows > 0 {
+                objects += count.rows;
+                leftover.push(vec![json!(product.name), json!(table), count.into()]);
             }
         }
         if recent > 0 {
@@ -167,16 +184,26 @@ pub async fn left_behind(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), Che
                 "is in use and comes in {}: {}. Keep the old instance for it, or accept that it stops",
                 product.since, product.left_behind
             );
-            section.block("products", product.name, &reason, recent);
+            // Accepting it is about these environments, not about each new row.
+            section.block(
+                "products",
+                product.name,
+                &reason,
+                Found::about(recent, &users),
+            );
         } else if all > 0 || objects > 0 {
             let reason = format!(
                 "has data but none from the last {IN_USE_DAYS} days, and comes in {}: {}",
                 product.since, product.left_behind
             );
-            section.warn("products", product.name, &reason, all + objects);
+            let tables = leftover.iter().map(|row| row[1].to_string());
+            let about = users.iter().map(i64::to_string).chain(tables);
+            let found = Found::about(all + objects, about);
+            section.warn("products", product.name, &reason, found);
         }
+        settings_left.extend(leftover);
         let state = match (recent, all + objects) {
-            _ if !known => "not known",
+            (0, 0) if !known => "not known",
             (0, 0) => "empty",
             (0, _) => "has old data",
             _ => "in use",
@@ -200,8 +227,14 @@ pub async fn left_behind(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), Che
         "oldest expires",
     ];
     section.table("Other products", &columns, rows);
+    let columns = ["product", "table", "rows"];
+    section.table(
+        "Rows of other products in Postgres",
+        &columns,
+        settings_left,
+    );
     if let Some(table) = ctx.schema.clickhouse.data("heatmaps") {
-        let rows = i64::try_from(table.rows.unwrap_or(0)).unwrap_or(i64::MAX);
+        let rows = ctx.rows(section, table);
         section.warn(
             "products",
             "heatmaps",
@@ -237,7 +270,7 @@ async fn expiry(
 
 /// Postgres tables of things that the new instance does not have: table, condition
 /// for a live row, name, and whether it acts on its own.
-const OTHERS: &[(&str, &str, &str, bool)] = &[
+pub const OTHERS: &[(&str, &str, &str, bool)] = &[
     (
         "posthog_hogfunction",
         "enabled AND NOT deleted AND coalesce(type, '') <> 'transformation'",
@@ -321,6 +354,10 @@ const OTHERS: &[(&str, &str, &str, bool)] = &[
     ("posthog_proxyrecord", "true", "managed proxies", false),
 ];
 
+fn is_unknown_column(error: &SourceError) -> bool {
+    matches!(error, SourceError::Refused { code, .. } if code == "42703")
+}
+
 pub async fn others(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckError> {
     let mut rows = Vec::new();
     for (table, live, what, acts) in OTHERS {
@@ -335,27 +372,27 @@ pub async fn others(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckErr
         let sql = format!("SELECT count(*), {changed} FROM {table} WHERE {live}");
         let row: Result<(i64, Option<String>), _> = ctx.pg(table, sql).one().await;
         let row = match row {
-            Err(error) if error.is_limit() => Ok((shape.rows_estimate.max(0), None)),
-            // A version without one of the columns: count all rows instead.
-            Err(crate::source::SourceError::Refused { ref code, .. }) if code == "42703" => {
+            // Too many to count, or a version without one of the columns: all rows
+            // instead, as an estimate if there is one.
+            Err(error) if error.is_limit() || is_unknown_column(&error) => {
                 let count = ctx.count(table, "true").await;
-                count.map(|count| (count.rows, None))
+                count.map(|count| (count.rows, None, count.into()))
             }
-            row => row,
+            row => row.map(|(count, changed)| (count, changed, json!(count))),
         };
-        let Some((count, changed)) = answer(section, table, row)? else {
+        let Some((count, changed, shown)) = answer(section, table, row)? else {
             continue;
         };
         if count == 0 {
             continue;
         }
-        rows.push(vec![json!(what), json!(count), json!(changed)]);
+        rows.push(vec![json!(what), shown, json!(changed)]);
         section.skip(table, "the new instance does not have them", count);
         if *acts {
             let reason = "run by themselves at the old instance and stop when it is turned off";
             section.warn("products", what, reason, count);
         } else {
-            section.info("products", what, "are not copied", count);
+            section.warn("products", what, "are not copied and are lost", count);
         }
     }
     let columns = ["what", "live rows", "last change"];
@@ -384,14 +421,13 @@ pub async fn transformations(ctx: &Ctx<'_>, section: &mut Section) -> Result<(),
              WHERE type = 'transformation' AND enabled AND NOT deleted ORDER BY team_id, id LIMIT 1000"
         );
         let rows: Vec<(String, i64, Option<String>)> = ctx.pg(TABLE, sql).all().await?;
-        let mut custom = 0;
-        for (_, _, template) in &rows {
-            custom += i64::from(
-                !template
-                    .as_deref()
-                    .is_some_and(|name| HARMLESS.contains(&name)),
-            );
-        }
+        section.whole_list("active transformations", &rows, 1000);
+        let custom = rows.iter().filter(|(_, _, template)| {
+            !template
+                .as_deref()
+                .is_some_and(|name| HARMLESS.contains(&name))
+        });
+        let custom = Found::of(custom.map(|row| &row.0));
         let reason = "active transformations that can change events when they arrive. New events \
                       will look different here, and while mirroring an event can lose its marker \
                       and be copied twice. Turn them off or check what they do";
@@ -408,7 +444,7 @@ pub async fn transformations(ctx: &Ctx<'_>, section: &mut Section) -> Result<(),
     }
     const PLUGINS: &str = "posthog_pluginconfig";
     if ctx.schema.has(PLUGINS, "enabled") {
-        let count = ctx.count(PLUGINS, "enabled").await?.rows;
+        let count = ctx.found(PLUGINS, "enabled").await?;
         let reason = "active plugins, which may change events when they arrive";
         section.warn("transformations", PLUGINS, reason, count);
     }
@@ -474,6 +510,19 @@ pub async fn volumes(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckEr
     struct Row {
         size: u64,
     }
+    // They travel as text, so the speed limit counts them unpacked.
+    let mut events_unpacked = None;
+    if let Some(table) = ctx.schema.clickhouse.data("events") {
+        let query = ctx
+            .ch(
+                "SELECT sum(data_uncompressed_bytes) AS size FROM system.parts WHERE active \
+                 AND database = {database:String} AND table = {table:String}",
+            )
+            .param("database", &table.database)
+            .param("table", &table.name);
+        let row = answer(section, "unpacked size of events", query.one::<Row>().await)?;
+        events_unpacked = row.map(|row| row.size);
+    }
     let recordings = match ctx.schema.clickhouse.data("session_replay_events") {
         Some(index) if index.has("size") => {
             let sql = format!(
@@ -493,7 +542,7 @@ pub async fn volumes(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckEr
     for (what, size) in [
         ("Postgres, all tables", Some(postgres)),
         ("persons and distinct ids", Some(person + ids)),
-        ("events (compressed)", Some(events)),
+        ("events, unpacked", events_unpacked),
         ("recordings, as the index says", recordings),
     ] {
         rows.push(vec![
@@ -505,6 +554,7 @@ pub async fn volumes(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckEr
     let title = format!("Time to copy at {} per second", bytes(rate));
     section.table(&title, &["what", "size", "time"], rows);
     let need = events + person + ids + recordings.unwrap_or(0);
+    section.fact("events, compressed", bytes(events));
     section.fact("disk space needed, about", bytes(need));
     let Some(target) = &ctx.config.target else {
         section.fact(

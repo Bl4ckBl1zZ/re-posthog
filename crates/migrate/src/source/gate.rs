@@ -1,6 +1,7 @@
 //! Keeps the source healthy: pauses while it is under load, limits the speed of
 //! reading, and stops everything when the operator interrupts.
 
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -30,14 +31,18 @@ struct State {
     probe: Option<Probe>,
     checked: Option<Instant>,
     paused: Duration,
+    /// What the source does not tell.
+    unknown: BTreeSet<&'static str>,
     /// When the bytes taken so far are paid for.
     bytes_until: Option<Instant>,
 }
 
-/// Load of the machine that ClickHouse runs on.
+/// Load of the machine that ClickHouse runs on. Queries to Postgres wait for it too.
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
 pub struct Load {
     pub per_core: Option<f64>,
+    /// `OSMemoryAvailable`: free, or used only as a cache.
+    pub free_memory: Option<u64>,
     pub merges: u64,
 }
 
@@ -45,6 +50,13 @@ impl Load {
     fn too_high(&self, limits: &Limits) -> Option<String> {
         if let Some(load) = self.per_core.filter(|load| *load > limits.max_load) {
             return Some(format!("load per core is {load:.2}"));
+        }
+        let free = self.free_memory;
+        if let Some(free) = free.filter(|free| *free < limits.min_free_memory_bytes) {
+            return Some(format!(
+                "only {} of memory are left",
+                crate::report::bytes(free)
+            ));
         }
         (self.merges > limits.max_merges).then(|| format!("{} merges are running", self.merges))
     }
@@ -93,6 +105,7 @@ impl Gate {
             // Load that cannot be read does not stop the run: the limits of each
             // query still hold.
             let load = self.run(async { Ok(probe.load().await) }).await?;
+            self.note_unknown(load.as_ref());
             let Some(reason) = load.and_then(|load| load.too_high(&self.0.limits)) else {
                 self.state().checked = Some(Instant::now());
                 return Ok(());
@@ -107,6 +120,27 @@ impl Gate {
             self.sleep(nap).await?;
             paused += nap;
             self.state().paused += nap;
+        }
+    }
+
+    /// What the source does not tell about itself: `load`, `free memory`.
+    pub fn unknown(&self) -> Vec<&'static str> {
+        self.state().unknown.iter().copied().collect()
+    }
+
+    /// Says once that something cannot be read, since we do not pause for it then.
+    fn note_unknown(&self, load: Option<&Load>) {
+        let load = load.copied().unwrap_or_default();
+        for (what, missing) in [
+            ("load", load.per_core.is_none()),
+            ("free memory", load.free_memory.is_none()),
+        ] {
+            if missing && self.state().unknown.insert(what) {
+                (self.0.notify)(&format!(
+                    "the source does not tell its {what}, so there is no pause for it; \
+                     only the limits of each query protect it"
+                ));
+            }
         }
     }
 
@@ -154,11 +188,19 @@ mod tests {
     #[test]
     fn tells_a_busy_source_from_a_quiet_one() {
         let limits = Limits::default();
-        let load = |per_core, merges| Load { per_core, merges }.too_high(&limits).is_some();
-        assert!(!load(Some(0.9), 3));
-        assert!(!load(None, 0));
-        assert!(load(Some(1.1), 0));
-        assert!(load(Some(0.1), 21));
+        let load = |per_core, gigabytes: Option<u64>, merges| {
+            let load = Load {
+                per_core,
+                free_memory: gigabytes.map(|size| size << 30),
+                merges,
+            };
+            load.too_high(&limits).is_some()
+        };
+        assert!(!load(Some(0.9), Some(4), 3));
+        assert!(!load(None, None, 0));
+        assert!(load(Some(1.1), Some(4), 0));
+        assert!(load(Some(0.1), Some(4), 21));
+        assert!(load(Some(0.1), Some(2), 0));
     }
 
     #[tokio::test]

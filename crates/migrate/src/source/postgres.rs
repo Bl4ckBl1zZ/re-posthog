@@ -4,7 +4,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use sqlx::postgres::{PgArguments, PgConnectOptions, PgPoolOptions, PgRow};
-use sqlx::{Arguments as _, AssertSqlSafe, ConnectOptions as _, FromRow, PgPool, Postgres};
+use sqlx::{
+    Arguments as _, AssertSqlSafe, ConnectOptions as _, FromRow, PgPool, Postgres, Row as _,
+};
 
 use super::{Gate, SourceError, reads, without_values};
 use crate::config::Limits;
@@ -106,8 +108,10 @@ impl ReadOnlyPostgres {
             sqlx::Error::Database(database) => {
                 let code = database.code().unwrap_or_default().into_owned();
                 match code.as_str() {
-                    // Cancelled by statement_timeout, or waited too long for a lock.
-                    "57014" | "55P03" => SourceError::TimedOut { server },
+                    // Waited longer than lock_timeout.
+                    "55P03" => SourceError::Locked { server },
+                    // Cancelled by statement_timeout.
+                    "57014" => SourceError::TimedOut { server },
                     // Out of memory, disk full, too large.
                     "53200" | "53100" | "54000" | "53400" => SourceError::TooLarge { server },
                     _ => {
@@ -177,8 +181,17 @@ impl ReadOnlyPostgres {
             Ok(rows)
         };
         let request = async { request.await.map_err(|error| self.error(&error)) };
-        inner.gate.run(request).await
+        let rows = inner.gate.run(request).await?;
+        inner.gate.pay(rows.iter().map(size).sum()).await?;
+        Ok(rows)
     }
+}
+
+/// Bytes of the values of a row.
+fn size(row: &PgRow) -> u64 {
+    let columns = (0..row.len()).filter_map(|n| row.try_get_raw(n).ok());
+    let sizes = columns.map(|value| value.as_bytes().map_or(0, <[u8]>::len));
+    sizes.sum::<usize>() as u64
 }
 
 impl<'a> PgQuery<'a> {

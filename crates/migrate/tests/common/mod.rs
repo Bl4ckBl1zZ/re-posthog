@@ -2,7 +2,7 @@
 //! in containers of our own, with the fixtures loaded into a database per test.
 //!
 //! Needs Docker, and the lane's Postgres (`DATABASE_URL`) as target. The containers
-//! have no volumes and stay for the next run; `dev lane-clean g` removes them.
+//! have no volumes and stay for the next run; `dev lane-clean` removes those of a lane.
 #![allow(clippy::unwrap_used, dead_code)]
 
 use std::fs::File;
@@ -16,9 +16,39 @@ use app_migrate::cli::{self, Say};
 use sqlx::{AssertSqlSafe, PgPool};
 use tokio_util::sync::CancellationToken;
 
-pub const PG_PORT: u16 = 20600;
-pub const CH_PORT: u16 = 20601;
-pub const S3_PORT: u16 = 20602;
+/// The versions of the source. Never a tag, which can become something else.
+const PG_IMAGE: &str =
+    "postgres@sha256:8f6fbd24a12304d2adc332a2162ee9ff9d6044045a0b07f94d6e53e73125e11c";
+const CH_IMAGE: &str = "clickhouse/clickhouse-server@sha256:14fd78f6c843ad07e4c889829590e0ce4f9f9cf29ddb92d74452d5d2450e0e91";
+const S3_IMAGE: &str =
+    "chrislusf/seaweedfs@sha256:99e4fa17c0e5e449e75faa67957a6216b4c342f9c5ab868474c25d5f028c3aef";
+
+/// Names and ports belong to the lane, so that several can work on one machine.
+fn lane() -> String {
+    std::env::var("LANE").unwrap_or_else(|_| "test".into())
+}
+
+fn port(n: u16) -> u16 {
+    let first = std::env::var("LANE_PORT_FIRST").ok();
+    first.map_or(20600, |port| port.parse::<u16>().unwrap()) + n
+}
+
+pub fn pg_port() -> u16 {
+    port(0)
+}
+
+pub fn ch_port() -> u16 {
+    port(1)
+}
+
+pub fn s3_port() -> u16 {
+    port(2)
+}
+
+fn name_of(what: &str) -> String {
+    format!("rewrite-{}-source-{what}", lane())
+}
+
 /// Superusers, so that nothing but the tool itself keeps the source as it is.
 pub const PASSWORD: &str = "fixtures-password";
 
@@ -48,7 +78,8 @@ fn container(name: &str, memory: &str, ready: &[&str], args: &[&str]) {
     let running = docker(&["inspect", "-f", "{{.State.Running}}", name]);
     if running.stdout.trim_ascii() != b"true" {
         docker(&["rm", "-f", name]);
-        let labels = ["--label", "job=rewrite", "--label", "lane=g"];
+        let lane = format!("lane={}", lane());
+        let labels = ["--label", "job=rewrite", "--label", &lane];
         let start = [
             "run", "-d", "--name", name, "--memory", memory, "--cpus", "2",
         ];
@@ -66,16 +97,12 @@ fn container(name: &str, memory: &str, ready: &[&str], args: &[&str]) {
     }
 }
 
-const PG: &str = "rewrite-g-source-pg";
-const CH: &str = "rewrite-g-source-ch";
-const S3: &str = "rewrite-g-source-s3";
-
 pub fn start_postgres() {
-    let port = format!("127.0.0.1:{PG_PORT}:5432");
+    let port = format!("127.0.0.1:{}:5432", pg_port());
     let password = format!("POSTGRES_PASSWORD={PASSWORD}");
     let ready = ["psql", "-h", "127.0.0.1", "-U", "posthog", "-c", "select 1"];
     container(
-        PG,
+        &name_of("pg"),
         "768m",
         &ready,
         &[
@@ -87,13 +114,13 @@ pub fn start_postgres() {
             "POSTGRES_USER=posthog",
             "-e",
             &password,
-            "postgres:15.12",
+            PG_IMAGE,
         ],
     );
 }
 
 pub fn start_clickhouse() {
-    let port = format!("127.0.0.1:{CH_PORT}:8123");
+    let port = format!("127.0.0.1:{}:8123", ch_port());
     let password = format!("CLICKHOUSE_PASSWORD={PASSWORD}");
     let ready = [
         "clickhouse-client",
@@ -105,7 +132,7 @@ pub fn start_clickhouse() {
         "select 1",
     ];
     container(
-        CH,
+        &name_of("ch"),
         "2g",
         &ready,
         &[
@@ -119,16 +146,16 @@ pub fn start_clickhouse() {
             &password,
             "-e",
             "CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1",
-            "clickhouse/clickhouse-server:26.3",
+            CH_IMAGE,
         ],
     );
 }
 
 pub fn start_s3() {
-    let port = format!("127.0.0.1:{S3_PORT}:8333");
+    let port = format!("127.0.0.1:{}:8333", s3_port());
     let ready = ["sh", "-c", "wget -q -O - http://127.0.0.1:8333/ >/dev/null"];
     container(
-        S3,
+        &name_of("s3"),
         "512m",
         &ready,
         &[
@@ -136,7 +163,7 @@ pub fn start_s3() {
             &port,
             "--tmpfs",
             "/data",
-            "chrislusf/seaweedfs:latest",
+            S3_IMAGE,
             "server",
             "-s3",
             "-dir=/data",
@@ -148,10 +175,11 @@ pub fn start_s3() {
 /// Runs SQL in the source ClickHouse. The client splits statements, also with `;`
 /// inside of strings.
 pub fn clickhouse(database: &str, sql: &str) -> String {
+    let name = name_of("ch");
     let args = [
         "exec",
         "-i",
-        CH,
+        &name,
         "clickhouse-client",
         "-u",
         "posthog",
@@ -243,7 +271,7 @@ impl Fixture {
         start_postgres();
         start_clickhouse();
         let name = format!("t_{name}");
-        let server = format!("postgres://posthog:{PASSWORD}@127.0.0.1:{PG_PORT}");
+        let server = format!("postgres://posthog:{PASSWORD}@127.0.0.1:{}", pg_port());
         let admin = pool(&format!("{server}/posthog")).await;
         for sql in [
             format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"),
@@ -325,7 +353,7 @@ impl Fixture {
         fixture.set("MIGRATE_SOURCE_POSTGRES_URL", &format!("{server}/{name}"));
         fixture.set(
             "MIGRATE_SOURCE_CLICKHOUSE_URL",
-            &format!("http://127.0.0.1:{CH_PORT}"),
+            &format!("http://127.0.0.1:{}", ch_port()),
         );
         fixture.set("MIGRATE_SOURCE_CLICKHOUSE_USER", &name);
         fixture.set("MIGRATE_SOURCE_CLICKHOUSE_PASSWORD", PASSWORD);
@@ -349,12 +377,18 @@ impl Fixture {
         // Other lanes work on this machine too, and its load says nothing here.
         fixture.set("MIGRATE_MAX_LOAD", "1000");
         fixture.set("MIGRATE_MAX_MERGES", "1000");
+        fixture.set("MIGRATE_MIN_FREE_MEMORY_MB", "1");
         fixture
     }
 
     pub fn set(&mut self, name: &str, value: &str) {
         self.unset(name);
         self.environment.push((name.into(), value.into()));
+    }
+
+    pub fn get(&self, name: &str) -> &str {
+        let found = self.environment.iter().find(|(old, _)| old == name);
+        &found.unwrap().1
     }
 
     pub fn unset(&mut self, name: &str) {

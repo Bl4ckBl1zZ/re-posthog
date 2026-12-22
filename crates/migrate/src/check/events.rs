@@ -7,7 +7,7 @@ use serde_json::json;
 
 use super::instance::EVENT_KEY;
 use super::{CheckError, Ctx, answer};
-use crate::report::Section;
+use crate::report::{Found, Section};
 use crate::schema::ChTable;
 use crate::source::SourceError;
 
@@ -16,6 +16,7 @@ use crate::source::SourceError;
 pub const ROWS_PER_QUERY: u64 = 5_000_000;
 /// Rows whose JSON is read, per environment and month.
 const JSON_SAMPLE: u32 = 5000;
+const ESTIMATE: &str = "The number is an estimate from a sample";
 
 /// Partitions that one query reads.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -170,6 +171,11 @@ pub async fn events(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckErr
         return Ok(());
     };
     let sum = |get: fn(&Month) -> i64| months.iter().map(get).sum::<i64>();
+    // Which events they are is not known, but where: others elsewhere are a new question.
+    let found = |get: fn(&Month) -> i64| {
+        let places = months.iter().filter(|m| get(m) > 0);
+        Found::about(sum(get), places.map(|m| format!("{}/{}", m.team, m.month)))
+    };
     section.fact("rows", sum(|m| m.rows));
     section.fact("events without persons (personless)", sum(|m| m.personless));
     section.fact(
@@ -182,14 +188,14 @@ pub async fn events(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckErr
     section.table("Events", &["environment", "month", "rows"], rows.collect());
     let reason =
         "events from before 2010, from clocks that were wrong. They are copied as they are";
-    section.info("events", "", reason, sum(|m| m.too_old));
+    section.info("events", "", reason, found(|m| m.too_old));
     let reason = "events dated more than a day after they arrived. They are copied as they are";
-    section.info("events", "", reason, sum(|m| m.future));
+    section.info("events", "", reason, found(|m| m.future));
     let reason = "events outside 1970 to 2149, whose day wraps around in the key. They are copied \
                   by that day";
-    section.info("events", "", reason, sum(|m| m.wraps));
+    section.info("events", "", reason, found(|m| m.wraps));
     let reason = "events without a stored person. It is looked up by distinct id";
-    section.info("events", "", reason, sum(|m| m.no_person));
+    section.info("events", "", reason, found(|m| m.no_person));
     let deleted = sum(|m| m.deleted);
     section.skip("events", "marked as deleted at the source", deleted);
     strangers(ctx, section, &months).await?;
@@ -349,7 +355,7 @@ async fn duplicates(
     section.skip("events", "older versions of the same event", older);
 
     // One look at a part of all uuids, so that events of different months meet.
-    let part = (total / 2_000_000).max(1);
+    let part = (total / 1_000_000).max(1);
     #[derive(Deserialize)]
     struct Row {
         uuids: i64,
@@ -363,16 +369,17 @@ async fn duplicates(
     );
     let row = ctx.ch(sql).param("part", part).one::<Row>().await;
     if let Some(row) = answer(section, "uuids used by several events", row)? {
-        if part > 1 {
-            section.fact(
-                "part of all uuids looked at for this",
-                format!("1 of {part}"),
-            );
-        }
-        section.fact("uuids used by several events", row.uuids);
         let reason = "events that share their uuid with another event of another day, name or \
                       distinct id. They count as events of their own, and all are copied";
-        section.info("events", "", reason, row.extra);
+        if part > 1 {
+            let sample = format!("about {} (from 1 of {part} uuids)", row.uuids * part);
+            section.fact("uuids used by several events", sample);
+            let reason = format!("{reason}. {ESTIMATE}");
+            section.info("events", "", &reason, row.extra * part);
+        } else {
+            section.fact("uuids used by several events", row.uuids);
+            section.info("events", "", reason, row.extra);
+        }
     }
     Ok(())
 }
@@ -417,6 +424,12 @@ async fn count_keys_in(
     Ok(all)
 }
 
+/// What `found` in a sample of `looked_at` rows means for all rows.
+fn scaled(found: i64, looked_at: i64, all: i64) -> i64 {
+    let share = i128::from(found) * i128::from(all) / i128::from(looked_at.max(1));
+    i64::try_from(share).unwrap_or(i64::MAX).max(found)
+}
+
 /// JSON is the largest part of the events, so this reads only a sample: the last day
 /// of the newest months of each environment. The copy keeps such rows as they are.
 async fn invalid_json(
@@ -436,7 +449,7 @@ async fn invalid_json(
     }
     let mut teams: Vec<_> = by_team.into_iter().collect();
     teams.sort_by_key(|(_, months)| std::cmp::Reverse(months.iter().map(|m| m.rows).sum::<i64>()));
-    let (mut rows, mut broken) = (0, 0);
+    let (mut rows, mut broken, mut looked_at, mut whole) = (0, 0, 0, true);
     for (team, mut months) in teams.into_iter().take(20) {
         months.reverse();
         for month in months.into_iter().take(6) {
@@ -454,19 +467,33 @@ async fn invalid_json(
                 return Ok(());
             };
             rows += row.rows;
-            broken += row.broken;
+            looked_at += 1;
+            whole &= row.rows >= month.rows;
+            broken += scaled(row.broken, row.rows, month.rows);
         }
     }
     section.fact("events whose JSON was looked at (sample)", rows);
-    let reason =
-        "events in the sample whose properties are not valid JSON. They are kept as they are";
-    section.info("events", "", reason, broken);
+    let seen = format!("{looked_at} of {}", months.len());
+    section.fact("environments and months of this sample", seen);
+    let reason = "events whose properties are not valid JSON. They are kept as they are";
+    if whole && looked_at == months.len() {
+        section.info("events", "", reason, broken);
+    } else {
+        section.info("events", "", &format!("{reason}. {ESTIMATE}"), broken);
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_sample_stands_for_all_rows() {
+        assert_eq!(scaled(5, 5000, 1_000_000), 1000);
+        assert_eq!(scaled(1, 5000, 100), 1, "never less than was found");
+        assert_eq!(scaled(0, 0, 100), 0);
+    }
 
     #[test]
     fn a_query_reads_a_limited_number_of_rows() {

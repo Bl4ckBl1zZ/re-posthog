@@ -1,20 +1,20 @@
 //! Recordings: the index in ClickHouse, and in which store their blocks are. 5.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
-use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::events::partitions;
 use super::{CheckError, Ctx, answer};
-use crate::report::{Section, bytes};
+use crate::report::{Found, Section, bytes};
 use crate::schema::ChTable;
 use crate::source::objects::Listing;
 
-/// Limits of one listing.
-const MOST_OBJECTS: usize = 2_000_000;
-const LISTING_TIME: Duration = Duration::from_secs(180);
+/// Sessions without blocks that are looked for in the older format.
+const MOST_SESSIONS: usize = 500_000;
+/// Of those that are not found there, how many are looked up once more.
+const MOST_LOOKUPS: usize = 20_000;
 /// Blocks that are fetched and decoded, per month and store.
 const SAMPLES: usize = 2;
 const LARGEST_SAMPLE: u64 = 8 << 20;
@@ -42,6 +42,22 @@ struct Sessions {
     broken: i64,
     deleted: i64,
     expired: i64,
+}
+
+/// A session whose entry names no block.
+#[derive(Debug, Clone, PartialEq, Eq, Hash, Serialize, Deserialize)]
+struct Bare {
+    team: i64,
+    session: String,
+}
+
+/// What the index in ClickHouse says.
+#[derive(Default)]
+struct Index {
+    sessions: Vec<Sessions>,
+    objects: Vec<Referenced>,
+    /// Not deleted and not expired.
+    bare: Vec<Bare>,
 }
 
 /// Splits `s3://<bucket>/<key>?range=bytes=<start>-<end>`.
@@ -90,7 +106,11 @@ pub async fn recordings(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), Chec
     if !v2 {
         section.fact("recordings", "from before the format v2: no block urls");
     }
-    let (sessions, objects) = read_index(ctx, section, index).await?;
+    let Index {
+        sessions,
+        objects,
+        bare,
+    } = read_index(ctx, section, index).await?;
     let total: i64 = sessions.iter().map(|month| month.sessions).sum();
     section.fact("sessions", total);
     let mut by_month: BTreeMap<(i64, u32), [i64; 5]> = BTreeMap::new();
@@ -139,7 +159,7 @@ pub async fn recordings(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), Chec
         return Ok(());
     }
     let listings = list_stores(ctx, section).await?;
-    without_blocks(section, &listings, sum(1));
+    without_blocks(ctx, section, index, &listings, bare).await?;
     find_blocks(ctx, section, &objects, &listings).await
 }
 
@@ -148,7 +168,7 @@ async fn read_index(
     ctx: &Ctx<'_>,
     section: &mut Section,
     index: &ChTable,
-) -> Result<(Vec<Sessions>, Vec<Referenced>), CheckError> {
+) -> Result<Index, CheckError> {
     let path = index.path();
     // A delete is a row of its own, often weeks later: never limit it to a date.
     let deleted = if index.has("is_deleted") {
@@ -170,29 +190,45 @@ async fn read_index(
     } else {
         ("toUInt64(0)", "toUInt8(0)")
     };
-    let mut sessions = Vec::new();
-    let mut objects = Vec::new();
+    let mut out = Index::default();
     for batch in partitions(ctx, index).await? {
         // A session that crosses the border of a batch counts in both. That is a day
         // in months, so it does not matter for an overview.
+        let by_session = format!(
+            "(SELECT team_id, session_id, min(min_first_timestamp) AS start, \
+               {blocks} AS blocks, {lists} AS broken, {retention} AS days, \
+               max(distinct_id) = '' AND blocks = 0 AS only_delete, \
+               (team_id, session_id) IN ({deleted}) AS gone \
+               FROM {path} WHERE _partition_id IN {{partitions:Array(String)}} \
+               GROUP BY team_id, session_id)"
+        );
         let sql = format!(
             "SELECT team_id AS team, toYYYYMM(start) AS month, countIf(NOT only_delete) AS sessions, \
              countIf(NOT only_delete AND blocks = 0 AND NOT gone) AS without_blocks, \
              countIf(broken AND NOT gone) AS broken, countIf(gone AND NOT only_delete) AS deleted, \
              countIf(NOT gone AND toDate(start) + days < today()) AS expired \
-             FROM (SELECT team_id, session_id, min(min_first_timestamp) AS start, \
-               {blocks} AS blocks, {lists} AS broken, {retention} AS days, \
-               max(distinct_id) = '' AND blocks = 0 AS only_delete, \
-               (team_id, session_id) IN ({deleted}) AS gone \
-               FROM {path} WHERE _partition_id IN {{partitions:Array(String)}} \
-               GROUP BY team_id, session_id) GROUP BY team, month ORDER BY team, month"
+             FROM {by_session} GROUP BY team, month ORDER BY team, month"
         );
         let query = ctx
             .ch(sql)
             .param_array("partitions", batch.partitions.clone());
         let name = format!("recordings/{}", batch.name());
         let rows = ctx.part::<Vec<Sessions>>(&name, query.all()).await;
-        sessions.extend(answer(section, &name, rows)?.unwrap_or_default());
+        out.sessions
+            .extend(answer(section, &name, rows)?.unwrap_or_default());
+        let left = MOST_SESSIONS.saturating_sub(out.bare.len());
+        let sql = format!(
+            "SELECT team_id AS team, session_id AS session FROM {by_session} \
+             WHERE blocks = 0 AND NOT only_delete AND NOT gone \
+             AND toDate(start) + days >= today() LIMIT {left}"
+        );
+        let query = ctx
+            .ch(sql)
+            .param_array("partitions", batch.partitions.clone())
+            .max_rows(MOST_SESSIONS as u64);
+        let name = format!("sessions without blocks/{}", batch.name());
+        let rows = answer(section, &name, query.all::<Bare>().await)?;
+        out.bare.extend(rows.unwrap_or_default());
         if !index.has("block_urls") {
             continue;
         }
@@ -209,12 +245,13 @@ async fn read_index(
         let query = ctx
             .ch(sql)
             .param_array("partitions", batch.partitions.clone())
-            .max_rows(MOST_OBJECTS as u64);
+            .max_rows(ctx.config.limits.max_objects as u64);
         let name = format!("blocks/{}", batch.name());
-        objects
-            .extend(answer(section, &name, query.all::<Referenced>().await)?.unwrap_or_default());
+        let rows = answer(section, &name, query.all::<Referenced>().await)?;
+        out.objects.extend(rows.unwrap_or_default());
     }
-    Ok((sessions, objects))
+    section.whole_list("sessions without blocks", &out.bare, MOST_SESSIONS);
+    Ok(out)
 }
 
 /// What one store has: `<bucket>/<key>` and size, by prefix.
@@ -240,7 +277,9 @@ async fn list_stores(
         for bucket in store.buckets() {
             for prefix in PREFIXES {
                 ctx.say(&format!("  listing {prefix} in {}/{bucket}", store.name()));
-                let listing = store.list(bucket, prefix, MOST_OBJECTS, LISTING_TIME).await;
+                let limits = &ctx.config.limits;
+                let (most, time) = (limits.max_objects, limits.listing_time);
+                let listing = store.list(bucket, prefix, most, time).await;
                 let question = format!("{prefix} in {}/{bucket}", store.name());
                 let Some(Listing { objects, cut }) = answer(section, &question, listing)? else {
                     all.cut = true;
@@ -248,9 +287,9 @@ async fn list_stores(
                 };
                 if cut {
                     all.cut = true;
-                    let reason =
-                        "too many objects to list all, so shares are at least what is shown";
-                    section.warn("recordings", &question, reason, 1);
+                    let problem = "too many objects to list all of them. Raise MIGRATE_MAX_OBJECTS \
+                                   and MIGRATE_LISTING_SECONDS";
+                    section.unanswered(&question, &problem);
                 }
                 // Number, size, first and last time.
                 type Sum = (i64, u64, Option<i64>, Option<i64>);
@@ -318,23 +357,73 @@ fn classify<'a>(prefix: &str, key: &str) -> (&'a str, Option<i64>) {
 }
 
 /// Sessions without blocks are in the format v1, or their data is gone.
-fn without_blocks(section: &mut Section, listings: &[StoreListing], sessions: i64) {
-    let mut v1: HashSet<(&str, &str)> = HashSet::new();
-    for listing in listings {
-        for key in listing.objects.keys() {
-            let parts: Vec<&str> = key.split('/').collect();
-            if let [_, _, "team_id", team, "session_id", session, ..] = parts[..] {
-                v1.insert((team, session));
+async fn without_blocks(
+    ctx: &Ctx<'_>,
+    section: &mut Section,
+    index: &ChTable,
+    listings: &[StoreListing],
+    bare: Vec<Bare>,
+) -> Result<(), CheckError> {
+    let mut v1: HashSet<Bare> = HashSet::new();
+    for key in listings.iter().flat_map(|listing| listing.objects.keys()) {
+        v1.extend(session_of(key));
+    }
+    if !v1.is_empty() {
+        section.fact("sessions with files in the format v1", v1.len());
+    }
+    let mut lost: HashSet<Bare> = bare.into_iter().filter(|one| !v1.contains(one)).collect();
+    if lost.is_empty() {
+        return Ok(());
+    }
+    if listings.iter().any(|listing| listing.cut) {
+        let problem = "not all objects could be listed, so it is not known whether they have files";
+        let question = format!("{} sessions without blocks", lost.len());
+        section.unanswered(&question, &problem);
+        return Ok(());
+    }
+    // Their blocks can be in another partition than the one that was looked at.
+    if index.has("block_urls") {
+        let mut all: Vec<Bare> = lost.iter().cloned().collect();
+        section.whole_list("sessions without blocks and files", &all, MOST_LOOKUPS);
+        all.truncate(MOST_LOOKUPS);
+        for chunk in all.chunks(1000) {
+            let sql = format!(
+                "SELECT DISTINCT team_id AS team, session_id AS session FROM {} \
+                 WHERE session_id IN (SELECT arrayJoin({{sessions:Array(String)}})) \
+                 AND notEmpty(arrayFilter(url -> url != '', block_urls))",
+                index.path()
+            );
+            let sessions = chunk.iter().map(|one| one.session.clone());
+            let query = ctx.ch(sql).param_array("sessions", sessions);
+            let rows = answer(
+                section,
+                "sessions without blocks",
+                query.all::<Bare>().await,
+            )?;
+            for one in rows.into_iter().flatten() {
+                lost.remove(&one);
             }
         }
     }
-    let v1 = i64::try_from(v1.len()).unwrap_or(i64::MAX);
-    if v1 > 0 {
-        section.fact("sessions with files in the format v1", v1);
-    }
     let reason = "sessions that have neither blocks nor files. Their recording is already lost \
                   at the source; only the entry in the list is left";
-    section.warn("recordings", "", reason, (sessions - v1).max(0));
+    let ids = lost
+        .iter()
+        .map(|one| format!("{}/{}", one.team, one.session));
+    section.warn("recordings", "", reason, Found::of(ids));
+    Ok(())
+}
+
+/// The session of a file in the format v1, from `<bucket>/<key>`.
+fn session_of(key: &str) -> Option<Bare> {
+    let parts: Vec<&str> = key.split('/').collect();
+    match parts[..] {
+        [_, _, "team_id", team, "session_id", session, ..] => Some(Bare {
+            team: team.parse().ok()?,
+            session: session.to_owned(),
+        }),
+        _ => None,
+    }
 }
 
 /// Looks every referenced object up in every store. A url does not name its server.
@@ -349,6 +438,7 @@ async fn find_blocks(
     let mut in_store = vec![0_i64; listings.len()];
     let mut only_here = vec![0_i64; listings.len()];
     let (mut nowhere, mut cut_short, mut differ) = (0, 0, 0);
+    let (mut missing, mut short) = (Vec::new(), Vec::new());
     let mut samples: BTreeMap<(usize, u32), Vec<&str>> = BTreeMap::new();
     for object in objects {
         let copies: Vec<(usize, &(u64, Option<String>))> = listings
@@ -368,8 +458,14 @@ async fn find_blocks(
             }
         }
         match (&whole[..], copies.len()) {
-            ([], 0) => nowhere += object.blocks,
-            ([], _) => cut_short += object.blocks,
+            ([], 0) => {
+                nowhere += object.blocks;
+                missing.push(&object.object);
+            }
+            ([], _) => {
+                cut_short += object.blocks;
+                short.push(&object.object);
+            }
             ([(n, _)], _) => only_here[*n] += object.blocks,
             _ => {}
         }
@@ -410,14 +506,14 @@ async fn find_blocks(
     let incomplete = listings.iter().any(|listing| listing.cut);
     if incomplete {
         let reason = "blocks that were not found, but not all objects could be listed";
-        section.warn("recordings", "", reason, nowhere);
+        section.warn("recordings", "", reason, Found::about(nowhere, missing));
     } else {
         let reason = "blocks that are in none of the stores. Is there another store, or an old \
                       volume that is not mounted? Otherwise these parts of recordings are lost";
-        section.block("recordings", "", reason, nowhere);
+        section.block("recordings", "", reason, Found::about(nowhere, missing));
     }
     let reason = "blocks in objects that are cut short in every store that has them";
-    section.block("recordings", "", reason, cut_short);
+    section.block("recordings", "", reason, Found::about(cut_short, short));
     let reason = "objects with another size in each store. The copy takes the one that is complete";
     section.info("recordings", "", reason, differ);
     if !incomplete {
@@ -448,7 +544,7 @@ async fn decode_samples(
     section: &mut Section,
     samples: BTreeMap<(usize, u32), Vec<&str>>,
 ) -> Result<(), CheckError> {
-    let (mut good, mut large) = (0, 0);
+    let (mut good, mut bad, mut large) = (0, 0, 0);
     for ((n, _), urls) in samples {
         let store = &ctx.source.stores[n];
         for url in urls {
@@ -468,6 +564,7 @@ async fn decode_samples(
             match decode_block(&data) {
                 Ok(_) => good += 1,
                 Err(problem) => {
+                    bad += 1;
                     let reason = format!("a block of the sample {problem}, so it cannot be copied");
                     section.block("recordings", store.name(), &reason, 1);
                 }
@@ -477,6 +574,10 @@ async fn decode_samples(
     section.fact("blocks fetched and decoded (sample)", good);
     if large > 0 {
         section.fact("blocks of the sample too large to fetch here", large);
+        if good + bad == 0 {
+            let problem = "every block of the sample is too large to fetch here";
+            section.unanswered("whether blocks can be read", &problem);
+        }
     }
     Ok(())
 }
@@ -484,6 +585,7 @@ async fn decode_samples(
 /// Formats that need Postgres or the old ClickHouse table. 5.5.
 async fn pinned(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckError> {
     const TABLE: &str = "posthog_sessionrecording";
+    const VERSIONS: usize = 50;
     if ctx.schema.has(TABLE, "storage_version") {
         let path = if ctx.schema.has(TABLE, "object_storage_path") {
             "object_storage_path IS NOT NULL"
@@ -493,9 +595,10 @@ async fn pinned(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckError> 
         let sql = format!(
             "SELECT coalesce(storage_version::text, 'none'), count(*), \
              count(*) FILTER (WHERE {path}) FROM {TABLE} WHERE NOT coalesce(deleted, false) \
-             GROUP BY 1 ORDER BY 1 LIMIT 50"
+             GROUP BY 1 ORDER BY 1 LIMIT {VERSIONS}"
         );
         let rows: Vec<(String, i64, i64)> = ctx.pg(TABLE, sql).all().await?;
+        section.whole_list("formats of pinned recordings", &rows, VERSIONS);
         for (version, _, files) in &rows {
             if !matches!(version.as_str(), "none" | "2022-12-22" | "2023-08-01") {
                 let reason = "pinned recordings in an unknown format";
@@ -509,7 +612,7 @@ async fn pinned(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckError> 
         section.table("Pinned and opened recordings", &columns, rows.collect());
     }
     if let Some(table) = ctx.schema.clickhouse.data("session_recording_events") {
-        let rows = i64::try_from(table.rows.unwrap_or(0)).unwrap_or(i64::MAX);
+        let rows = ctx.rows(section, table);
         let reason = "rows of recordings in an old format in ClickHouse";
         section.warn("recordings", &table.name, reason, rows);
     }
@@ -556,6 +659,17 @@ mod tests {
         assert!(decode_block(&data[298..700]).is_err());
         assert!(decode_block(&data[299..787]).is_err());
         assert!(decode_block(b"").is_err());
+    }
+
+    #[test]
+    fn finds_the_session_of_a_file() {
+        let found = session_of("posthog/session_recordings/team_id/2/session_id/s1/data/1-2");
+        let want = Bare {
+            team: 2,
+            session: "s1".into(),
+        };
+        assert_eq!(found, Some(want));
+        assert_eq!(session_of("posthog/session_recordings/30d/1-aa"), None);
     }
 
     #[test]

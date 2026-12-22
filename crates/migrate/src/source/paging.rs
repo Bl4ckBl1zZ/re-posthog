@@ -1,27 +1,38 @@
 //! Reads large tables page by page, with a cursor that can be saved. See 1.10 and
 //! 3.4 of `docs/compat/migration`.
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use sqlx::Row as _;
 use sqlx::postgres::PgRow;
+use tokio::sync::OnceCell;
 
+use super::clickhouse::ChQuery;
 use super::{ReadOnlyClickHouse, ReadOnlyPostgres, SourceError, ident};
 
 /// Position after the last row that was read. Save it with the unit
 /// ([`crate::progress`]) once the page is stored at the target.
 pub type Cursor = Vec<String>;
 
-/// Pages of a Postgres table in the order of a unique key.
+/// Result of one page. A page that is larger is read in smaller parts.
+const PAGE_BYTES: u64 = 64 << 20;
+
+/// Pages of a Postgres table in the order of a unique key. The first page checks that
+/// the key is unique and never null: otherwise rows would be left out.
 #[derive(Debug, Clone)]
 pub struct Keyset {
     table: String,
     columns: String,
     key: Vec<(String, String)>,
     equal: Vec<(String, String, String)>,
+    /// Names of the columns of `key` and `equal`, not quoted.
+    names: (Vec<String>, Vec<String>),
     size: usize,
+    checked: OnceCell<()>,
 }
 
 pub struct Page {
@@ -40,7 +51,12 @@ impl Keyset {
             columns: columns.join(", "),
             key: key.iter().map(|(a, b)| (ident(a), (*b).into())).collect(),
             equal: Vec::new(),
+            names: (
+                key.iter().map(|(name, _)| (*name).into()).collect(),
+                Vec::new(),
+            ),
             size: size.max(1),
+            checked: OnceCell::new(),
         }
     }
 
@@ -48,7 +64,48 @@ impl Keyset {
     pub fn only(mut self, column: &str, sql_type: &str, value: impl ToString) -> Self {
         let filter = (ident(column), sql_type.into(), value.to_string());
         self.equal.push(filter);
+        self.names.1.push(column.to_owned());
         self
+    }
+
+    /// Together with the columns of [`Keyset::only`], the key must hold a whole unique
+    /// index, and none of its columns may be null.
+    async fn check_key(&self, source: &ReadOnlyPostgres) -> Result<(), SourceError> {
+        let (key, equal) = &self.names;
+        let all: Vec<String> = key.iter().chain(equal).cloned().collect();
+        let (unique, filled): (bool, bool) = source
+            .query(
+                "SELECT EXISTS (SELECT 1 FROM pg_index i WHERE i.indrelid = to_regclass($1) \
+                 AND i.indisunique AND i.indisvalid AND i.indpred IS NULL \
+                 AND i.indexprs IS NULL AND NOT EXISTS \
+                   (SELECT 1 FROM unnest(i.indkey::int[]) WITH ORDINALITY k (attnum, n) \
+                    JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = k.attnum \
+                    WHERE k.n <= i.indnkeyatts AND a.attname::text <> ALL($2))), \
+                 (SELECT count(*) = cardinality($3::text[]) FROM pg_attribute a \
+                  WHERE a.attrelid = to_regclass($1) AND a.attnotnull \
+                  AND a.attname::text = ANY($3))",
+            )
+            .bind(self.table.clone())
+            .bind(all)
+            .bind(key.clone())
+            .one()
+            .await?;
+        if unique && filled {
+            return Ok(());
+        }
+        let problem = if unique {
+            "can be null"
+        } else {
+            "is not unique"
+        };
+        Err(SourceError::Answer {
+            server: source.name().into(),
+            detail: format!(
+                "the key ({}) of {} {problem}, so pages would leave rows out",
+                key.join(", "),
+                self.table
+            ),
+        })
     }
 
     fn sql(&self, after: Option<&Cursor>, size: usize) -> String {
@@ -82,6 +139,9 @@ impl Keyset {
         source: &ReadOnlyPostgres,
         after: Option<&Cursor>,
     ) -> Result<Page, SourceError> {
+        self.checked
+            .get_or_try_init(|| self.check_key(source))
+            .await?;
         let mut size = self.size;
         let rows = loop {
             let mut query = source.query(self.sql(after, size));
@@ -127,7 +187,8 @@ pub struct EventCursor {
 pub struct EventPages {
     /// Database and table with the rows, such as `sharded_events`.
     pub table: String,
-    /// What to select. Write expressions as `expression AS name`.
+    /// What to select. Write expressions as `expression AS name`. A name may be the one
+    /// of a column: everything else in the query still means the column.
     pub columns: String,
     pub size: usize,
 }
@@ -137,13 +198,44 @@ struct Keyed<T> {
     __event: String,
     __h1: u64,
     __h2: u64,
+    __version: i64,
     #[serde(flatten)]
     row: T,
 }
 
+impl<T> Keyed<T> {
+    fn cursor(&self) -> EventCursor {
+        EventCursor {
+            event: self.__event.clone(),
+            distinct_id_hash: self.__h1,
+            uuid_hash: self.__h2,
+        }
+    }
+
+    fn map<U, E>(self, change: impl FnOnce(T) -> Result<U, E>) -> Result<Keyed<U>, E> {
+        Ok(Keyed {
+            __event: self.__event,
+            __h1: self.__h1,
+            __h2: self.__h2,
+            __version: self.__version,
+            row: change(self.row)?,
+        })
+    }
+}
+
+/// An event with bytes that are not UTF-8, so it does not fit into JSON. It must be
+/// reported: it is not in the rows of the page.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnreadableEvent {
+    pub key: EventCursor,
+    /// Every selected column as text, in hex.
+    pub columns: BTreeMap<String, String>,
+}
+
 pub struct EventPage<T> {
     pub rows: Vec<T>,
-    /// Rows left out because the same page has a newer version of the event.
+    pub unreadable: Vec<UnreadableEvent>,
+    /// Rows left out because there is a newer version of the event.
     pub older_versions: usize,
     /// `None`: the day is complete.
     pub next: Option<EventCursor>,
@@ -151,6 +243,51 @@ pub struct EventPage<T> {
 
 const EVENT_ORDER: &str =
     "team_id, toDate(timestamp), event, cityHash64(distinct_id), cityHash64(uuid)";
+
+/// Splits a list of columns at its commas into expression and name.
+fn split_columns(list: &str) -> Vec<(String, String)> {
+    let mut parts = vec![String::new()];
+    let (mut depth, mut quote, mut escaped) = (0_i32, None, false);
+    for c in list.chars() {
+        let is_split = c == ',' && depth == 0 && quote.is_none();
+        match quote {
+            Some(_) if escaped => escaped = false,
+            Some(_) if c == '\\' => escaped = true,
+            Some(open) if c == open => quote = None,
+            Some(_) => {}
+            None => match c {
+                '\'' | '"' | '`' => quote = Some(c),
+                '(' | '[' | '{' => depth += 1,
+                ')' | ']' | '}' => depth -= 1,
+                _ => {}
+            },
+        }
+        if is_split {
+            parts.push(String::new());
+        } else if let Some(part) = parts.last_mut() {
+            part.push(c);
+        }
+    }
+    let parts = parts.iter().map(|part| part.trim());
+    let split = parts.filter(|part| !part.is_empty()).map(|part| {
+        let name = |text: &str| text.trim().trim_matches(['`', '"']).to_owned();
+        // `CAST(x AS String)` has its `AS` inside of brackets.
+        match part.to_ascii_uppercase().rfind(" AS ") {
+            Some(at) if !part[at..].contains(')') => {
+                (part[..at].trim().to_owned(), name(&part[at + 4..]))
+            }
+            _ => (part.to_owned(), name(part)),
+        }
+    });
+    split.collect()
+}
+
+/// One day of one team.
+struct Day<'a> {
+    source: &'a ReadOnlyClickHouse,
+    team: i64,
+    day: &'a str,
+}
 
 impl EventPages {
     /// Days with events, as `toDate(timestamp)`. That wraps outside 1970 to 2149,
@@ -173,6 +310,95 @@ impl EventPages {
         Ok(days.into_iter().map(|row| row.day).collect())
     }
 
+    fn query<'a>(
+        &self,
+        day: &Day<'a>,
+        columns: &str,
+        rest: &str,
+        key: &EventCursor,
+    ) -> ChQuery<'a> {
+        let sql = format!(
+            "SELECT hex(event) AS __event, cityHash64(distinct_id) AS __h1, \
+             cityHash64(uuid) AS __h2, toInt64(toUnixTimestamp(_timestamp)) AS __version, \
+             {columns} FROM {} \
+             WHERE team_id = {{team:Int64}} AND toDate(timestamp) = {{day:Date}} {rest}",
+            self.table
+        );
+        day.source
+            .query(sql)
+            .param("team", day.team)
+            .param("day", day.day)
+            .param("e", &key.event)
+            .param("h1", key.distinct_id_hash)
+            .param("h2", key.uuid_hash)
+            .max_bytes(PAGE_BYTES)
+            .setting("optimize_read_in_order", 1)
+            .setting("max_block_size", 2000)
+            // `toString(uuid) AS uuid` must not change what the sort key means here:
+            // the table could no longer be read in its own order.
+            .setting("prefer_column_name_to_alias", 1)
+    }
+
+    /// Rows of one query. If one of them is not UTF-8, they are read again, that row
+    /// with its columns in hex.
+    async fn rows<T: DeserializeOwned>(
+        &self,
+        day: &Day<'_>,
+        rest: &str,
+        key: &EventCursor,
+        size: usize,
+    ) -> Result<Vec<Keyed<Result<T, BTreeMap<String, String>>>>, SourceError> {
+        let query = self.query(day, &self.columns, rest, key);
+        let error = match query.max_rows(size as u64).all::<Keyed<T>>().await {
+            Ok(rows) => {
+                let rows = rows.into_iter().map(|row| row.map(|row| Ok(Ok(row))));
+                return rows.collect();
+            }
+            Err(error @ SourceError::Answer { .. }) => error,
+            Err(error) => return Err(error),
+        };
+        let columns = split_columns(&self.columns);
+        let good: Vec<String> = columns
+            .iter()
+            .map(|(value, _)| format!("isValidUTF8(toString({value}))"))
+            .collect();
+        let good = format!("({})", good.join(" AND "));
+        let mut select = vec![format!("toUInt8({good}) AS __good")];
+        select.extend(columns.iter().map(|(value, name)| {
+            let empty = format!("defaultValueOfTypeName(toTypeName({value}))");
+            format!("if({good}, {value}, {empty}) AS {}", ident(name))
+        }));
+        let hex: Vec<String> = columns
+            .iter()
+            .map(|(value, _)| format!("hex(toString({value}))"))
+            .collect();
+        let hex = hex.join(", ");
+        select.push(format!(
+            "if({good}, CAST([] AS Array(String)), [{hex}]) AS __hex"
+        ));
+        #[derive(Deserialize)]
+        struct Checked {
+            __good: u8,
+            __hex: Vec<String>,
+            #[serde(flatten)]
+            row: Map<String, Value>,
+        }
+        let query = self.query(day, &select.join(", "), rest, key);
+        let rows = query.max_rows(size as u64).all::<Keyed<Checked>>().await?;
+        let rows = rows.into_iter().map(|row| {
+            row.map(|row| {
+                if row.__good == 0 {
+                    let names = columns.iter().map(|(_, name)| name.clone());
+                    return Ok(Err(names.zip(row.__hex).collect()));
+                }
+                // If this fails too, the caller asked for another type.
+                let row = serde_json::from_value(Value::Object(row.row));
+                row.map(Ok).map_err(|_| error.clone())
+            })
+        });
+        rows.collect()
+    }
+
     pub async fn page<T: DeserializeOwned>(
         &self,
         source: &ReadOnlyClickHouse,
@@ -180,71 +406,123 @@ impl EventPages {
         day: &str,
         after: &EventCursor,
     ) -> Result<EventPage<T>, SourceError> {
-        let select = format!(
-            "SELECT hex(event) AS __event, cityHash64(distinct_id) AS __h1, \
-             cityHash64(uuid) AS __h2, {} FROM {} \
-             WHERE team_id = {{team:Int64}} AND toDate(timestamp) = {{day:Date}}",
-            self.columns, self.table
-        );
-        let query = |rest: &str, key: &EventCursor| {
-            source
-                .query(format!("{select} {rest}"))
-                .param("team", team)
-                .param("day", day)
-                .param("e", &key.event)
-                .param("h1", key.distinct_id_hash)
-                .param("h2", key.uuid_hash)
-                .setting("optimize_read_in_order", 1)
-                .setting("max_block_size", 2000)
-        };
-        let key = "(event, cityHash64(distinct_id), cityHash64(uuid))";
+        let day = Day { source, team, day };
         // ClickHouse does not use the comparison of tuples for its index. The
-        // condition on `event` is what keeps a page from reading the whole day.
+        // condition on `event` is what keeps a page from reading the whole day. More
+        // than the sort key in ORDER BY would do that too.
         let next = format!(
             "AND event >= unhex({{e:String}}) \
              AND (event > unhex({{e:String}}) OR cityHash64(distinct_id) >= {{h1:UInt64}}) \
-             AND {key} > (unhex({{e:String}}), {{h1:UInt64}}, {{h2:UInt64}}) \
-             ORDER BY {EVENT_ORDER}, _timestamp DESC LIMIT "
+             AND (event, cityHash64(distinct_id), cityHash64(uuid)) \
+               > (unhex({{e:String}}), {{h1:UInt64}}, {{h2:UInt64}}) \
+             ORDER BY {EVENT_ORDER} LIMIT "
         );
         let mut size = self.size.max(2);
         let mut rows = loop {
-            let page = query(&format!("{next}{size}"), after).max_rows(size as u64);
-            match page.all::<Keyed<T>>().await {
+            match self
+                .rows::<T>(&day, &format!("{next}{size}"), after, size)
+                .await
+            {
                 Err(error) if error.is_limit() && size > 2 => size = (size / 4).max(2),
                 result => break result?,
             }
         };
-        let full = rows.len() == size;
-        let cursor = |row: &Keyed<T>| EventCursor {
-            event: row.__event.clone(),
-            distinct_id_hash: row.__h1,
-            uuid_hash: row.__h2,
-        };
+        let mut read = rows.len();
         let mut next = None;
-        if full && let Some(last) = rows.last().map(cursor) {
-            // Older versions of the last key can follow in the next page. If other
-            // keys come before it, leave it for that page. Otherwise the page holds
-            // this key only. Its first row is the newest version, so go on behind it.
-            let mut other_keys = rows.iter().map(cursor);
-            if other_keys.any(|key| key != last) {
-                rows.retain(|row| cursor(row) != last);
+        if rows.len() == size
+            && let Some(last) = rows.last().map(Keyed::cursor)
+        {
+            // More versions of the last key can follow. If other keys come before it,
+            // leave it for the next page. Otherwise the page holds this key only.
+            if rows.iter().any(|row| row.cursor() != last) {
+                rows.retain(|row| row.cursor() != last);
+                read = rows.len();
+                next = rows.last().map(Keyed::cursor);
+            } else {
+                (rows, read) = self.newest(&day, &last).await?;
+                next = Some(last);
             }
-            next = rows.last().map(cursor);
         }
-        let read = rows.len();
-        // Newest version first within a key.
-        rows.dedup_by(|b, a| cursor(a) == cursor(b));
-        Ok(EventPage {
-            older_versions: read - rows.len(),
-            rows: rows.into_iter().map(|row| row.row).collect(),
+        let mut newest: Vec<Keyed<_>> = Vec::with_capacity(rows.len());
+        for row in rows {
+            match newest.last_mut() {
+                Some(old) if old.cursor() == row.cursor() => {
+                    // Of equal versions ClickHouse also keeps the last one.
+                    if row.__version >= old.__version {
+                        *old = row;
+                    }
+                }
+                _ => newest.push(row),
+            }
+        }
+        let mut page = EventPage {
+            older_versions: read - newest.len(),
+            rows: Vec::with_capacity(newest.len()),
+            unreadable: Vec::new(),
             next,
-        })
+        };
+        for row in newest {
+            let key = row.cursor();
+            match row.row {
+                Ok(row) => page.rows.push(row),
+                Err(columns) => page.unreadable.push(UnreadableEvent { key, columns }),
+            }
+        }
+        Ok(page)
+    }
+
+    /// The newest version of one event that has more versions than fit in a page, and
+    /// how many there are.
+    #[allow(clippy::type_complexity)]
+    async fn newest<T: DeserializeOwned>(
+        &self,
+        day: &Day<'_>,
+        key: &EventCursor,
+    ) -> Result<(Vec<Keyed<Result<T, BTreeMap<String, String>>>>, usize), SourceError> {
+        const KEY: &str = "AND event = unhex({e:String}) \
+             AND cityHash64(distinct_id) = {h1:UInt64} AND cityHash64(uuid) = {h2:UInt64}";
+        #[derive(Deserialize)]
+        struct Versions {
+            count: usize,
+            newest: i64,
+        }
+        let sql = format!(
+            "SELECT count() AS count, toInt64(toUnixTimestamp(max(_timestamp))) AS newest \
+             FROM {} WHERE team_id = {{team:Int64}} AND toDate(timestamp) = {{day:Date}} {KEY}",
+            self.table
+        );
+        let query = day.source.query(sql).param("team", day.team);
+        let query = query.param("day", day.day).param("e", &key.event);
+        let query = query.param("h1", key.distinct_id_hash);
+        let versions: Versions = query.param("h2", key.uuid_hash).one().await?;
+        let rest = format!(
+            "{KEY} AND toUnixTimestamp(_timestamp) = {} LIMIT 1",
+            versions.newest
+        );
+        Ok((self.rows(day, &rest, key, 1).await?, versions.count))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn splits_columns() {
+        let list = "uuid, toString(a, 'x, y') AS `b`, CAST(c AS String), if(d, [1, 2], []) as e";
+        let columns = split_columns(list);
+        let columns: Vec<(&str, &str)> = columns
+            .iter()
+            .map(|(a, b)| (a.as_str(), b.as_str()))
+            .collect();
+        let expected = [
+            ("uuid", "uuid"),
+            ("toString(a, 'x, y')", "b"),
+            ("CAST(c AS String)", "CAST(c AS String)"),
+            ("if(d, [1, 2], [])", "e"),
+        ];
+        assert_eq!(columns, expected);
+    }
 
     #[test]
     fn builds_keyset_queries() {

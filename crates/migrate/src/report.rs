@@ -6,7 +6,7 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::progress::{Finding, Severity, StoredFinding};
+use crate::progress::{Finding, Fingerprint, Severity, StoredFinding};
 use crate::secret::Redactor;
 
 /// Exit codes of the program.
@@ -43,6 +43,41 @@ pub struct Skipped {
     pub count: i64,
 }
 
+/// How many things a finding is about, and which ones if that is known. Give the ids
+/// whenever there are any: only then does an acceptance end when others take their
+/// place.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Found {
+    pub count: i64,
+    pub ids: Option<Fingerprint>,
+}
+
+impl Found {
+    pub fn of(ids: impl IntoIterator<Item = impl ToString>) -> Self {
+        let mut count = 0;
+        let ids = ids.into_iter().inspect(|_| count += 1);
+        let ids = Fingerprint::of(ids);
+        Self {
+            count,
+            ids: Some(ids),
+        }
+    }
+
+    /// A number that is about `ids`, such as rows of these environments.
+    pub fn about(count: i64, ids: impl IntoIterator<Item = impl ToString>) -> Self {
+        Self {
+            count,
+            ids: Some(Fingerprint::of(ids)),
+        }
+    }
+}
+
+impl From<i64> for Found {
+    fn from(count: i64) -> Self {
+        Self { count, ids: None }
+    }
+}
+
 /// One part of a report, such as one check.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct Section {
@@ -74,11 +109,20 @@ impl Section {
 
     /// Adds a table, unless it has no rows.
     pub fn table(&mut self, title: &str, columns: &[&str], mut rows: Vec<Vec<Value>>) {
+        let more = rows.len().saturating_sub(LONGEST_TABLE);
+        rows.truncate(LONGEST_TABLE);
+        self.add_table(title, columns, rows, more);
+    }
+
+    /// A table that must not be cut, since any row of it can be the one that matters.
+    pub fn whole_table(&mut self, title: &str, columns: &[&str], rows: Vec<Vec<Value>>) {
+        self.add_table(title, columns, rows, 0);
+    }
+
+    fn add_table(&mut self, title: &str, columns: &[&str], rows: Vec<Vec<Value>>, more: usize) {
         if rows.is_empty() {
             return;
         }
-        let more = rows.len().saturating_sub(LONGEST_TABLE);
-        rows.truncate(LONGEST_TABLE);
         self.tables.push(Table {
             title: title.into(),
             columns: columns.iter().map(|&name| name.into()).collect(),
@@ -87,7 +131,8 @@ impl Section {
         });
     }
 
-    fn find(&mut self, severity: Severity, entity: &str, item: &str, reason: &str, count: i64) {
+    fn find(&mut self, severity: Severity, entity: &str, item: &str, reason: &str, found: Found) {
+        let Found { count, ids } = found;
         if count == 0 {
             return;
         }
@@ -95,6 +140,7 @@ impl Section {
             |old: &&mut Finding| old.entity == entity && old.item == item && old.reason == reason;
         if let Some(old) = self.findings.iter_mut().find(same) {
             old.count += count;
+            old.ids = old.ids.zip(ids).map(|(a, b)| a.and(b));
             old.severity = old.severity.max(severity);
             return;
         }
@@ -104,22 +150,23 @@ impl Section {
             item: item.into(),
             reason: reason.into(),
             count,
+            ids,
         });
     }
 
     /// The operator should know it. Nothing is added when `count` is 0.
-    pub fn info(&mut self, entity: &str, item: &str, reason: &str, count: i64) {
-        self.find(Severity::Info, entity, item, reason, count);
+    pub fn info(&mut self, entity: &str, item: &str, reason: &str, found: impl Into<Found>) {
+        self.find(Severity::Info, entity, item, reason, found.into());
     }
 
     /// Something will be different or missing at the target.
-    pub fn warn(&mut self, entity: &str, item: &str, reason: &str, count: i64) {
-        self.find(Severity::Warning, entity, item, reason, count);
+    pub fn warn(&mut self, entity: &str, item: &str, reason: &str, found: impl Into<Found>) {
+        self.find(Severity::Warning, entity, item, reason, found.into());
     }
 
     /// Data would be lost or access would widen.
-    pub fn block(&mut self, entity: &str, item: &str, reason: &str, count: i64) {
-        self.find(Severity::Blocker, entity, item, reason, count);
+    pub fn block(&mut self, entity: &str, item: &str, reason: &str, found: impl Into<Found>) {
+        self.find(Severity::Blocker, entity, item, reason, found.into());
     }
 
     /// Rows that the copy will leave out.
@@ -130,6 +177,14 @@ impl Section {
                 reason: reason.into(),
                 count,
             });
+        }
+    }
+
+    /// A list that was read with `LIMIT`: if it is full, the rest was not looked at.
+    pub fn whole_list<T>(&mut self, what: &str, rows: &[T], limit: usize) {
+        if rows.len() >= limit {
+            let problem = format!("there are {limit} or more; the rest was not looked at");
+            self.unanswered(what, &problem);
         }
     }
 
@@ -430,6 +485,7 @@ mod tests {
                 item: String::new(),
                 reason: "y".into(),
                 count: 1,
+                ids: None,
             },
             accepted_at: None,
         };

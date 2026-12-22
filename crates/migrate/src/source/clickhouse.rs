@@ -1,6 +1,6 @@
 //! Reads from the ClickHouse of the source.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -43,6 +43,7 @@ pub struct ChQuery<'a> {
     arrays: Vec<(String, Vec<String>)>,
     settings: Vec<(&'static str, String)>,
     rows: u64,
+    bytes: u64,
     time: Duration,
 }
 
@@ -92,6 +93,7 @@ impl ReadOnlyClickHouse {
             .client
             .statement("SELECT name FROM system.settings WHERE has({names:Array(String)}, name)")
             .param_array("names", OPTIONAL)
+            .setting("buffer_size", SMALL)
             .timeout(Duration::from_secs(20))
             .rows::<Name>();
         let known = inner
@@ -118,14 +120,49 @@ impl ReadOnlyClickHouse {
             arrays: Vec::new(),
             settings: Vec::new(),
             rows: 1_000_000,
+            bytes: 1 << 30,
             time: self.0.limits.query_time,
         }
+    }
+
+    /// The rights of this login, as ClickHouse prints them. With those of its roles
+    /// if the server can tell.
+    pub async fn grants(&self) -> Result<Vec<String>, SourceError> {
+        let inner = &self.0;
+        let mut last = None;
+        for sql in ["SHOW GRANTS FINAL", "SHOW GRANTS"] {
+            inner.gate.wait().await?;
+            let request = inner
+                .client
+                .statement(sql)
+                .setting("buffer_size", SMALL)
+                .timeout(Duration::from_secs(20))
+                .rows::<BTreeMap<String, String>>();
+            let request = async {
+                request
+                    .await
+                    .map_err(|error| convert(&inner.redactor, &error))
+            };
+            match inner.gate.run(request).await {
+                Ok(rows) => {
+                    return Ok(rows.into_iter().flat_map(BTreeMap::into_values).collect());
+                }
+                Err(error @ (SourceError::Refused { .. } | SourceError::Answer { .. })) => {
+                    last = Some(error);
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Err(last.unwrap_or(SourceError::NotARead))
     }
 
     pub(super) fn probe(&self) -> Probe {
         Probe(self.0.client.clone())
     }
 }
+
+/// Answers up to this size stay in memory, for requests that return a few lines.
+const SMALL: u32 = 1 << 20;
 
 /// Reads the load, without the gate.
 #[derive(Clone)]
@@ -138,22 +175,30 @@ impl Probe {
         struct Row {
             load: Option<f64>,
             cores: f64,
+            memory: Option<f64>,
             merges: f64,
         }
         let sql = "SELECT (SELECT max(value) FROM system.asynchronous_metrics \
              WHERE metric = 'LoadAverage1') AS load, \
              (SELECT toFloat64(countIf(match(metric, '^OSIdleTimeCPU[0-9]+$'))) \
               FROM system.asynchronous_metrics) AS cores, \
+             (SELECT max(value) FROM system.asynchronous_metrics \
+              WHERE metric = 'OSMemoryAvailable') AS memory, \
              (SELECT toFloat64(sum(value)) FROM system.metrics WHERE metric = 'Merge') AS merges";
-        let query = self.0.statement(sql);
+        let query = self.0.statement(sql).setting("buffer_size", SMALL);
         let rows = query.timeout(Duration::from_secs(10)).rows::<Row>().await;
         let row = rows.ok()?.pop()?;
         #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
         Some(Load {
             per_core: row
                 .load
-                .filter(|_| row.cores > 0.0)
+                .filter(|load| *load > 0.0 && row.cores > 0.0)
                 .map(|load| load / row.cores),
+            // The maximum of no rows is 0.
+            free_memory: row
+                .memory
+                .filter(|size| *size > 0.0)
+                .map(|size| size as u64),
             merges: row.merges as u64,
         })
     }
@@ -239,6 +284,12 @@ impl ChQuery<'_> {
         self
     }
 
+    /// The query fails if its result is larger. The default is 1 GB.
+    pub fn max_bytes(mut self, bytes: u64) -> Self {
+        self.bytes = bytes;
+        self
+    }
+
     pub fn time(mut self, time: Duration) -> Self {
         self.time = time.min(self.time);
         self
@@ -256,7 +307,7 @@ impl ChQuery<'_> {
                 .gate
                 .run(async { Ok(inner.one_at_a_time.lock().await) })
                 .await?;
-            let request = self.statement().rows::<T>();
+            let request = self.statement().execute();
             let request = async {
                 request
                     .await
@@ -265,7 +316,16 @@ impl ChQuery<'_> {
             match inner.gate.run(request).await {
                 // Reading again is harmless.
                 Err(SourceError::Unreachable { .. }) if attempt < ATTEMPTS => {}
-                result => return result,
+                result => {
+                    let body = result?;
+                    inner.gate.pay(body.len() as u64).await?;
+                    let lines = body.split(|&byte| byte == b'\n');
+                    let rows = lines.filter(|line| !line.is_empty()).map(|line| {
+                        serde_json::from_slice(line)
+                            .map_err(|error| convert(&inner.redactor, &error.into()))
+                    });
+                    return rows.collect();
+                }
             }
             let nap = async {
                 tokio::time::sleep(Duration::from_secs(1 << attempt)).await;
@@ -287,7 +347,9 @@ impl ChQuery<'_> {
     fn statement(&self) -> clickhouse::Statement<'_> {
         let inner = &self.source.0;
         let limits = &inner.limits;
-        let mut statement = inner.client.statement(&*self.sql);
+        let mut statement = inner
+            .client
+            .statement(format!("{}\nFORMAT JSONEachRow", self.sql));
         for (name, value) in &self.params {
             statement = statement.param(name, value);
         }
@@ -299,7 +361,10 @@ impl ChQuery<'_> {
             ("max_memory_usage", limits.max_memory_bytes),
             ("max_execution_time", self.time.as_secs().max(1)),
             ("max_result_rows", self.rows),
-            ("max_result_bytes", 1 << 30),
+            ("max_result_bytes", self.bytes),
+            // The answer is held back until it is whole. Beyond this size that happens on
+            // the disk of the source, and without it always.
+            ("buffer_size", limits.max_memory_bytes),
             ("priority", 10),
             // Reads one shard only if that shard has everything, and fails if it
             // is not there.

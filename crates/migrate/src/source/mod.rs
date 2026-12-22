@@ -32,6 +32,9 @@ pub enum SourceError {
     /// The query ran into its time limit. Ask for less at once.
     #[error("{server} needed longer than the time limit of a query")]
     TimedOut { server: String },
+    /// Somebody else holds a lock on the table. Asking for less does not help.
+    #[error("{server} did not get the table in time, since something else has locked it")]
+    Locked { server: String },
     /// The query ran into its limit for memory or result size.
     #[error("{server} needed more than the limit for memory or result size")]
     TooLarge { server: String },

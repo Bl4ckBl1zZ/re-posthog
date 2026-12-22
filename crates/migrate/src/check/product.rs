@@ -8,7 +8,7 @@ use sqlx::Row as _;
 
 use super::accounts::ids;
 use super::{CheckError, Ctx};
-use crate::report::Section;
+use crate::report::{Found, Section};
 use crate::source::paging::Keyset;
 
 /// What is counted, and the ids of the things it is in.
@@ -143,7 +143,7 @@ pub async fn insights(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckE
                  WHERE insight_id IS NOT NULL AND NOT coalesce(deleted, false)";
     let tiles: Vec<(i64,)> = ctx.pg("posthog_dashboardtile", tiles).all().await?;
     let tiles: BTreeSet<i64> = tiles.into_iter().map(|row| row.0).collect();
-    let warehouse = warehouse_tables(ctx).await?;
+    let warehouse = warehouse_tables(ctx, section).await?;
 
     let columns = ["id", "filters", "query", "saved", "deleted"];
     let old_link = ctx.schema.has(TABLE, "dashboard_id");
@@ -153,7 +153,8 @@ pub async fn insights(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckE
     }
     let pages = Keyset::new(TABLE, &columns, &[("id", "bigint")], 500);
     let mut after = None;
-    let (mut live, mut deleted, mut history, mut both, mut empty) = (0, 0, 0, 0, Vec::new());
+    let (mut live, mut deleted, mut history) = (0, 0, 0);
+    let (mut both, mut empty) = (Vec::new(), Vec::new());
     let mut kinds = Tally::default();
     let mut unsupported = Tally::default();
     let mut legacy = Tally::default();
@@ -205,7 +206,9 @@ pub async fn insights(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckE
                 }
                 continue;
             };
-            both += i64::from(has_old);
+            if has_old {
+                both.push(id);
+            }
             kinds.add(kind, id);
             let inner = unwrap(&query);
             match KINDS.iter().find(|(name, _)| *name == kind) {
@@ -244,31 +247,31 @@ pub async fn insights(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckE
     let columns = ["kind", "insights", "ids"];
     for (kind, list) in &unsupported.0 {
         let reason = "insights of a kind that the new instance does not show yet. They are kept";
-        section.warn("insights", kind, reason, many(list.len()));
+        section.warn("insights", kind, reason, Found::of(list));
     }
     for (kind, list) in &newer.0 {
         let reason = "insights in a newer version of the query format than we know";
-        section.block("insights", kind, reason, many(list.len()));
+        section.block("insights", kind, reason, Found::of(list));
     }
     for (kind, list) in &legacy.0 {
         let reason = "insights only in the old filter format. They are converted, and may be blank \
                       at the source";
         if matches!(kind.as_str(), "TRENDS" | "FUNNELS" | "RETENTION" | "PATHS") {
-            section.info("insights", kind, reason, many(list.len()));
+            section.info("insights", kind, reason, Found::of(list));
         } else {
             let reason = "insights only in the old filter format, of a kind that is not shown yet";
-            section.warn("insights", kind, reason, many(list.len()));
+            section.warn("insights", kind, reason, Found::of(list));
         }
     }
     section.info(
         "insights",
         "",
         "insights in both formats. The new one is used",
-        both,
+        Found::of(both),
     );
     if !empty.is_empty() {
         let reason = "insights without any query. They are copied empty";
-        section.warn("insights", &ids(&empty), reason, many(empty.len()));
+        section.warn("insights", &ids(&empty), reason, Found::of(&empty));
     }
     let reason = "insights that read data warehouse tables, which the new instance does not have. \
                   They will fail";
@@ -276,14 +279,14 @@ pub async fn insights(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckE
         "insights",
         &ids(&warehouse_users),
         reason,
-        many(warehouse_users.len()),
+        Found::of(&warehouse_users),
     );
     let reason = "insights that query another database. They will fail";
     section.warn(
         "insights",
         &ids(&other_databases),
         reason,
-        many(other_databases.len()),
+        Found::of(&other_databases),
     );
     unknown(section, "insights", &operators, OPERATORS, "operator");
     unknown(section, "insights", &types, FILTER_TYPES, "filter type");
@@ -295,10 +298,6 @@ pub async fn insights(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckE
         ["operator", "insights", "ids"],
     );
     dashboards(ctx, section).await
-}
-
-fn many(count: usize) -> i64 {
-    i64::try_from(count).unwrap_or(i64::MAX)
 }
 
 fn note_filters(value: &Value, id: i64, operators: &mut Tally, types: &mut Tally) {
@@ -322,12 +321,13 @@ fn unknown(section: &mut Section, entity: &str, used: &Tally, known: &[&str], wh
         .filter(|(value, _)| !known.contains(&value.as_str()))
     {
         let reason = format!("unknown {what}. What uses it will not work");
-        section.warn(entity, value, &reason, many(list.len()));
+        section.warn(entity, value, &reason, Found::of(list));
     }
 }
 
 /// Names of tables that only the data warehouse has.
-async fn warehouse_tables(ctx: &Ctx<'_>) -> Result<Vec<String>, CheckError> {
+async fn warehouse_tables(ctx: &Ctx<'_>, section: &mut Section) -> Result<Vec<String>, CheckError> {
+    const MOST: usize = 5000;
     let mut names = Vec::new();
     for table in [
         "posthog_datawarehousesavedquery",
@@ -339,8 +339,9 @@ async fn warehouse_tables(ctx: &Ctx<'_>) -> Result<Vec<String>, CheckError> {
             } else {
                 "true"
             };
-            let sql = format!("SELECT DISTINCT name::text FROM {table} WHERE {live} LIMIT 5000");
+            let sql = format!("SELECT DISTINCT name::text FROM {table} WHERE {live} LIMIT {MOST}");
             let rows: Vec<(String,)> = ctx.pg(table, sql).all().await?;
+            section.whole_list(table, &rows, MOST);
             names.extend(rows.into_iter().map(|row| row.0));
         }
     }
@@ -360,21 +361,21 @@ async fn dashboards(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckErr
     for (column, what) in [("widget_id", "widgets"), ("button_tile_id", "buttons")] {
         if ctx.schema.has(TILES, column) {
             let condition = format!("{column} IS NOT NULL AND NOT coalesce(deleted, false)");
-            let count = ctx.count(TILES, &condition).await?.rows;
+            let count = ctx.found(TILES, &condition).await?;
             let reason = "dashboard tiles of a kind that the new instance does not have";
             section.warn("dashboards", what, reason, count);
-            section.skip("dashboard tiles", what, count);
+            section.skip("dashboard tiles", what, count.count);
         }
     }
     if ctx.schema.has("posthog_dashboard", "is_shared") {
         let count = ctx
-            .count("posthog_dashboard", "is_shared AND share_token IS NOT NULL")
+            .found("posthog_dashboard", "is_shared AND share_token IS NOT NULL")
             .await?;
         section.warn(
             "dashboards",
             "",
             "dashboards shared in the oldest way",
-            count.rows,
+            count,
         );
     }
     const LINKS: &str = "posthog_sharingconfiguration";
@@ -387,7 +388,7 @@ async fn dashboards(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckErr
         let kinds: Vec<&str> = kinds.collect();
         if !kinds.is_empty() {
             let other = format!("enabled AND num_nonnulls({}) = 0", kinds.join(", "));
-            let count = ctx.count(LINKS, &other).await?.rows;
+            let count = ctx.found(LINKS, &other).await?;
             let reason =
                 "public links to things that the new instance does not have. They stop working";
             section.warn("dashboards", LINKS, reason, count);
@@ -395,6 +396,9 @@ async fn dashboards(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckErr
     }
     Ok(())
 }
+
+/// Flags and cohorts are read up to this number.
+const MOST: usize = 20_000;
 
 type Flag = (i64, Value, Option<i64>, bool, String, String, bool);
 
@@ -413,13 +417,14 @@ pub async fn flags(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckErro
     let sql = format!(
         "SELECT id::bigint, coalesce(filters, 'null'), {}::bigint, active, \
          coalesce({}::text, 'all'), coalesce({}::text, 'distinct_id'), coalesce({}, false) \
-         FROM {TABLE} WHERE {live} ORDER BY id LIMIT 20000",
+         FROM {TABLE} WHERE {live} ORDER BY id LIMIT {MOST}",
         has("rollout_percentage", "NULL"),
         has("evaluation_runtime", "'all'"),
         has("bucketing_identifier", "'distinct_id'"),
         has("ensure_experience_continuity", "false"),
     );
     let flags: Vec<Flag> = ctx.pg(TABLE, sql).all().await?;
+    section.whole_list("flags", &flags, MOST);
     section.fact("flags", flags.len());
     section.fact("active flags", flags.iter().filter(|flag| flag.3).count());
     section.fact(
@@ -458,9 +463,9 @@ pub async fn flags(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckErro
     ] {
         if let Some(list) = forms.0.get(form) {
             if severity_is_stop {
-                section.block("flags", &ids(list), reason, many(list.len()));
+                section.block("flags", &ids(list), reason, Found::of(list));
             } else {
-                section.warn("flags", &ids(list), reason, many(list.len()));
+                section.warn("flags", &ids(list), reason, Found::of(list));
             }
         }
     }
@@ -486,14 +491,15 @@ pub async fn flags(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckErro
             "flags",
             &format!("{what}: {}", ids(list)),
             reason,
-            many(list.len()),
+            Found::of(list),
         );
     }
+    behavioural(ctx, section, &flags).await?;
     forms.table(section, "Forms of flags", ["form", "flags", "ids"]);
     operators.table(section, "Operators in flags", ["operator", "flags", "ids"]);
     if ctx.has_table("posthog_scheduledchange") {
         let waiting = "executed_at IS NULL";
-        let count = ctx.count("posthog_scheduledchange", waiting).await?.rows;
+        let count = ctx.found("posthog_scheduledchange", waiting).await?;
         let reason = "planned changes that are not done yet. After the copy they happen on both \
                       sides, or only on one if the copy is older than the plan";
         section.warn("flags", "posthog_scheduledchange", reason, count);
@@ -507,6 +513,103 @@ pub async fn flags(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckErro
             count,
         );
     }
+    Ok(())
+}
+
+/// Cohorts that a value names anywhere.
+fn cohorts_in(value: &Value) -> Vec<i64> {
+    let mut found = Vec::new();
+    match value {
+        Value::Array(items) => found.extend(items.iter().flat_map(cohorts_in)),
+        Value::Object(map) => {
+            let kind = text(map, "type").unwrap_or_default();
+            if matches!(kind, "cohort" | "static-cohort" | "precalculated-cohort") {
+                found.extend(map.get("value").and_then(cohort_id));
+            }
+            found.extend(map.values().flat_map(cohorts_in));
+        }
+        _ => {}
+    }
+    found
+}
+
+fn cohort_id(value: &Value) -> Option<i64> {
+    value.as_i64().or_else(|| value.as_str()?.parse().ok())
+}
+
+/// Whether the members of a cohort depend on events.
+fn is_behavioural(filters: &Value, groups: &Value) -> bool {
+    fn within(value: &Value) -> bool {
+        match value {
+            Value::Array(items) => items.iter().any(within),
+            Value::Object(map) => {
+                matches!(text(map, "type"), Some("behavioral" | "lifecycle"))
+                    || map.values().any(within)
+            }
+            _ => false,
+        }
+    }
+    if !filters["properties"].is_null() {
+        return within(&filters["properties"]);
+    }
+    let set = |value: &Value| !value.is_null() && value != "";
+    let mut groups = groups.as_array().into_iter().flatten();
+    groups.any(|group| set(&group["action_id"]) || set(&group["event_id"]))
+}
+
+/// The new instance cannot use such cohorts in flags, also not through other cohorts.
+async fn behavioural(
+    ctx: &Ctx<'_>,
+    section: &mut Section,
+    flags: &[Flag],
+) -> Result<(), CheckError> {
+    const TABLE: &str = "posthog_cohort";
+    let groups = if ctx.schema.has(TABLE, "groups") {
+        "groups"
+    } else {
+        "NULL::jsonb"
+    };
+    // Members of a static one are a list, whatever its filters say.
+    let sql = format!(
+        "SELECT id::bigint, coalesce(filters, 'null'), coalesce({groups}, 'null') \
+         FROM {TABLE} WHERE NOT is_static ORDER BY id LIMIT {MOST}"
+    );
+    let rows: Vec<(i64, Value, Value)> = ctx.pg(TABLE, sql).all().await?;
+    section.whole_list("cohorts in flags", &rows, MOST);
+    let cohorts: BTreeMap<i64, (bool, Vec<i64>)> = rows
+        .into_iter()
+        .map(|(id, filters, groups)| {
+            let mut refers = cohorts_in(&filters);
+            refers.extend(cohorts_in(&groups));
+            (id, (is_behavioural(&filters, &groups), refers))
+        })
+        .collect();
+    let mut users = Tally::default();
+    let mut all = BTreeSet::new();
+    for flag in flags {
+        let mut next = cohorts_in(&flag.1);
+        let mut seen = BTreeSet::new();
+        while let Some(id) = next.pop() {
+            if !seen.insert(id) {
+                continue;
+            }
+            if let Some((is_behavioural, refers)) = cohorts.get(&id) {
+                if *is_behavioural {
+                    users.add(id.to_string(), flag.0);
+                    all.insert(flag.0);
+                }
+                next.extend(refers);
+            }
+        }
+    }
+    if !all.is_empty() {
+        let reason = "flags with a cohort whose members depend on events, also through another \
+                      cohort. The new instance cannot use those in flags. Change the flags, or \
+                      make static copies of the cohorts";
+        section.block("flags", &ids(&all), reason, Found::of(&all));
+    }
+    let title = "Cohorts in flags whose members depend on events";
+    users.table(section, title, ["cohort", "flags", "ids"]);
     Ok(())
 }
 
@@ -584,9 +687,7 @@ fn conditions(value: &Value, found: &mut Vec<Result<String, String>>, refers: &m
             found.push(match kind {
                 "person" | "person_metadata" => Ok(kind.to_owned()),
                 "cohort" | "static-cohort" | "precalculated-cohort" => {
-                    let id = &map.get("value").cloned().unwrap_or_default();
-                    let id = id.as_i64().or_else(|| id.as_str()?.parse().ok());
-                    refers.extend(id);
+                    refers.extend(map.get("value").and_then(cohort_id));
                     Ok("cohort".into())
                 }
                 "behavioral" => {
@@ -654,13 +755,14 @@ pub async fn cohorts(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckEr
     let sql = format!(
         "SELECT id::bigint, coalesce(filters, 'null'), coalesce({}, 'null'), \
          coalesce({}, 'null'), is_static, coalesce({}, 0)::bigint FROM {TABLE} \
-         WHERE NOT coalesce(deleted, false) ORDER BY id LIMIT 20000",
+         WHERE NOT coalesce(deleted, false) ORDER BY id LIMIT {MOST}",
         has("groups", "NULL::jsonb"),
         has("query", "NULL::jsonb"),
         has("errors_calculating", "0"),
     );
     type Cohort = (i64, Value, Value, Value, bool, i64);
     let cohorts: Vec<Cohort> = ctx.pg(TABLE, sql).all().await?;
+    section.whole_list("cohorts", &cohorts, MOST);
     section.fact("cohorts", cohorts.len());
     let mut forms = Tally::default();
     let mut kinds = Tally::default();
@@ -709,27 +811,27 @@ pub async fn cohorts(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckEr
             "cohorts",
             &format!("{kind}: {}", ids(list)),
             reason,
-            many(list.len()),
+            Found::of(list),
         );
     }
     if !hopeless.is_empty() {
         let reason = "cohorts in the oldest form with a group that means nothing. They cannot be \
                       converted, and flags that use them would change: repair or delete them";
-        section.block("cohorts", &ids(&hopeless), reason, many(hopeless.len()));
+        section.block("cohorts", &ids(&hopeless), reason, Found::of(&hopeless));
     }
     if let Some(list) = forms.0.get("SQL") {
         let reason = "cohorts made with SQL. They work only if the new instance can run that SQL";
-        section.warn("cohorts", &ids(list), reason, many(list.len()));
+        section.warn("cohorts", &ids(list), reason, Found::of(list));
     }
     let circle = cycles(&refers);
     if !circle.is_empty() {
         let reason = "cohorts that refer to themselves";
-        section.warn("cohorts", &ids(&circle), reason, many(circle.len()));
+        section.warn("cohorts", &ids(&circle), reason, Found::of(&circle));
     }
     if !failing.is_empty() {
         let reason = "cohorts whose calculation fails at the source. Their members there are old, \
                       so counts will differ";
-        section.info("cohorts", &ids(&failing), reason, many(failing.len()));
+        section.info("cohorts", &ids(&failing), reason, Found::of(&failing));
     }
     forms.table(section, "Forms of cohorts", ["form", "cohorts", "ids"]);
     kinds.table(
@@ -745,7 +847,7 @@ pub async fn cohorts(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckEr
                 .await?,
         );
         let old = "steps_json IS NULL AND NOT coalesce(deleted, false)";
-        let old = ctx.count("posthog_action", old).await?.rows;
+        let old = ctx.found("posthog_action", old).await?;
         let reason = "actions with steps only in posthog_actionstep, which are read from there";
         section.info("actions", "", reason, old);
     }
@@ -787,6 +889,23 @@ mod tests {
         assert_eq!((found.len(), refers), (3, vec![7]));
         let graph = BTreeMap::from([(1, vec![2]), (2, vec![1, 3]), (3, vec![]), (4, vec![4])]);
         assert_eq!(cycles(&graph), [1, 2, 4]);
+    }
+
+    #[test]
+    fn knows_cohorts_that_depend_on_events() {
+        let none = Value::Null;
+        let nested = json!({"properties": {"type": "OR", "values": [{"type": "AND", "values": [
+            {"type": "behavioral", "key": "x", "value": "performed_event"}]}]}});
+        assert!(is_behavioural(&nested, &none));
+        assert!(is_behavioural(
+            &none,
+            &json!([{"properties": []}, {"action_id": 5}])
+        ));
+        assert!(is_behavioural(&none, &json!([{"event_id": "$pageview"}])));
+        assert!(!is_behavioural(&none, &json!([{"properties": {"a": 1}}])));
+        let person = json!({"properties": {"type": "AND", "values": [{"type": "person"}]}});
+        // The old form counts only where there is no new one.
+        assert!(!is_behavioural(&person, &json!([{"event_id": "x"}])));
     }
 
     #[test]

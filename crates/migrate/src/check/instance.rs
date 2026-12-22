@@ -8,7 +8,7 @@ use serde_json::json;
 
 use super::{CheckError, Ctx, answer};
 use crate::report::Section;
-use crate::schema::{Column, KNOWN, Table, TypeChange, compare_type};
+use crate::schema::{Column, KNOWN, TypeChange, compare_type};
 use crate::source::{ident, postgres::ReadOnlyPostgres};
 
 /// Can we read everything, and does the server treat us as a reader?
@@ -58,6 +58,35 @@ pub async fn connections(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), Che
             reason,
             i64::try_from(shards).unwrap_or(2),
         );
+    }
+    for what in ctx.source.gate.unknown() {
+        let reason = "is not told by the source, so nothing pauses when it runs short. Watch the \
+                      source while this runs";
+        section.warn("clickhouse", what, reason, 1);
+    }
+    let rights = ctx.schema.clickhouse.rights;
+    if rights.database && !rights.server {
+        let reason = "this login does not see the other databases of the server. PostHog has all \
+                      its tables in one, unless its settings name another one for logs";
+        section.info("clickhouse", "other databases", reason, 1);
+    }
+    for name in [
+        "CLICKHOUSE_LOGS_CLUSTER_HOST",
+        "CLICKHOUSE_LOGS_CLUSTER_DATABASE",
+    ] {
+        // Compared with the usual values of the settings of PostHog itself.
+        let main = match name {
+            "CLICKHOUSE_LOGS_CLUSTER_HOST" => ctx.config.posthog_setting("CLICKHOUSE_HOST"),
+            _ => Some(ctx.schema.clickhouse.database.as_str()),
+        };
+        let other = ctx.config.posthog_setting(name).filter(|value| {
+            Some(*value) != main && !matches!(*value, "localhost" | "clickhouse" | "default")
+        });
+        let seen = name.ends_with("DATABASE") && rights.server;
+        if other.is_some() && !seen {
+            let problem = "the logs of the source are in another place, which is not looked at";
+            section.unanswered(name, &problem);
+        }
     }
     if ctx.source.stores.is_empty() {
         let reason = "no object store is configured, so recordings and files are not checked";
@@ -150,7 +179,7 @@ async fn persons_location(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), Ch
 }
 
 /// Tables that are copied. A column that we do not know is only looked at here.
-const COPIED: &[&str] = &[
+pub const COPIED: &[&str] = &[
     "posthog_organization",
     "posthog_project",
     "posthog_team",
@@ -367,13 +396,14 @@ pub async fn shape(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckErro
         });
         let unknown: BTreeMap<&String, &Column> = unknown.collect();
         if !unknown.is_empty() {
-            unknown_columns(ctx, section, &name, &unknown).await?;
+            let result = unknown_columns(ctx, section, &name, &unknown).await;
+            answer(section, &format!("unknown columns of {name}"), result)?;
         }
     }
     if !missing.is_empty() {
         section.fact("tables the source does not have", missing);
     }
-    unknown_tables(ctx, section);
+    super::assigned::postgres(ctx, section).await?;
     clickhouse_shape(ctx, section).await?;
     migrations(ctx, section).await
 }
@@ -421,8 +451,8 @@ async fn unknown_columns(
                 );
             }
             None => {
-                let reason = "unknown column that is not copied; too large to look for data in it";
-                section.warn("schema", &item, reason, 1);
+                let problem = "unknown column; the table is too large to look for data in it";
+                section.unanswered(&item, &problem);
             }
         }
     }
@@ -440,38 +470,6 @@ fn literal(default: &str) -> Option<String> {
     let number = default.trim_matches(['(', ')']).parse::<f64>().is_ok();
     (number || matches!(default, "true" | "false"))
         .then(|| default.trim_matches(['(', ')']).to_owned())
-}
-
-/// PostHog and its packages have many more tables than those we map.
-fn unknown_tables(ctx: &Ctx<'_>, section: &mut Section) {
-    let main = ctx.schema.main.tables.iter();
-    let mut tables: BTreeMap<&String, &Table> = main.collect();
-    tables.extend(ctx.schema.persons.tables.iter());
-    tables.retain(|name, _| !KNOWN.contains_key(*name) && **name != ctx.schema.person_table);
-    let mut rows: Vec<_> = tables
-        .iter()
-        .map(|(name, table)| {
-            // Postgres does not know it before the first ANALYZE.
-            let rows = match table.rows_estimate {
-                rows if rows < 0 => json!("not known"),
-                rows => json!(rows),
-            };
-            (table.bytes, vec![json!(name), rows, json!(table.bytes)])
-        })
-        .collect();
-    rows.sort_by_key(|(bytes, _)| std::cmp::Reverse(*bytes));
-    let count = i64::try_from(rows.len()).unwrap_or(i64::MAX);
-    let reason = "tables outside our map, listed below. They are not copied";
-    section.info("schema", "postgres", reason, count);
-    section.table(
-        "Postgres tables outside our map",
-        &["table", "rows (estimate)", "bytes"],
-        rows.into_iter().map(|(_, row)| row).collect(),
-    );
-    let elsewhere = &ctx.schema.main.elsewhere;
-    if !elsewhere.is_empty() {
-        section.fact("tables in other schemas, not read", elsewhere.clone());
-    }
 }
 
 /// Columns of `events` that are copied or known to be useless. 3.2.
@@ -579,27 +577,7 @@ async fn clickhouse_shape(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), Ch
     }
     let materialised = events.columns.values().filter(|c| c.is_materialised());
     section.fact("materialised columns, not copied", materialised.count());
-    let others = ctx
-        .schema
-        .clickhouse
-        .tables
-        .iter()
-        .filter(|table| table.stores_rows() && table.rows.unwrap_or(0) > 0);
-    let mut others: Vec<_> = others.collect();
-    others.sort_by_key(|table| std::cmp::Reverse(table.bytes));
-    let rows = others.into_iter().map(|table| {
-        let name = if table.database == ctx.schema.clickhouse.database {
-            table.name.clone()
-        } else {
-            format!("{}.{}", table.database, table.name)
-        };
-        vec![json!(name), json!(table.rows), json!(table.bytes)]
-    });
-    section.table(
-        "ClickHouse tables with rows",
-        &["table", "rows", "bytes"],
-        rows.collect(),
-    );
+    super::assigned::clickhouse(ctx, section);
     Ok(())
 }
 
@@ -639,6 +617,7 @@ async fn migrations(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckErr
             )
             .all()
             .await?;
+        section.whole_list("async migrations", &rows, 100);
         for (name, status, _) in &rows {
             if *status != 2 {
                 let reason =

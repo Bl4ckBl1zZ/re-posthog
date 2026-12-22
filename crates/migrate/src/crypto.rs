@@ -59,10 +59,17 @@ pub enum Opened {
     },
 }
 
-/// The value is encrypted and none of the keys opens it, or not all of its layers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-#[error("no key opens this value")]
-pub struct NoKey;
+pub enum OpenError {
+    /// The value is encrypted and none of the keys opens it, or not all of its layers.
+    /// One changed byte in it looks the same.
+    #[error("no key opens this value")]
+    NoKey,
+    /// Starts like an encrypted value and is not whole, for example cut short. Never
+    /// take it for plain text.
+    #[error("this encrypted value is damaged")]
+    Damaged,
+}
 
 /// Encrypts for the target, with the target's own key. Values are never carried
 /// over in their old encryption.
@@ -93,6 +100,7 @@ struct Key {
 /// tried last.
 pub struct KeyRing {
     keys: Vec<Key>,
+    unusable: Vec<KeyKind>,
 }
 
 impl std::fmt::Debug for KeyRing {
@@ -105,11 +113,19 @@ impl KeyRing {
     /// Keys for encrypted model fields. Slow: about 50 ms per legacy key.
     pub fn fields(source: &SourceKeys) -> Self {
         let mut keys = Vec::new();
-        let mut add = |kind, bytes: &[u8]| {
-            keys.extend(Fernet::new(&URL_SAFE.encode(bytes)).map(|fernet| Key { kind, fernet }));
+        let mut unusable = Vec::new();
+        let mut add = |kind, bytes: &[u8]| match Fernet::new(&URL_SAFE.encode(bytes)) {
+            Some(fernet) => keys.push(Key { kind, fernet }),
+            None => unusable.push(kind),
         };
         for (n, salt) in source.encryption_salt_keys.iter().enumerate() {
-            add(KeyKind::Current(n + 1), salt.expose().as_bytes());
+            // As public when somebody has written it into the settings.
+            let kind = if salt.expose() == DEFAULT_ENCRYPTION_SALT_KEY {
+                KeyKind::PublicDefault
+            } else {
+                KeyKind::Current(n + 1)
+            };
+            add(kind, salt.expose().as_bytes());
         }
         let secrets = source.secret_keys.iter().enumerate();
         for (secret, password) in secrets.clone() {
@@ -133,7 +149,7 @@ impl KeyRing {
             };
             add(kind, &legacy_key(password.expose(), DEFAULT_SALT_KEY));
         }
-        Self { keys }
+        Self { keys, unusable }
     }
 
     /// Keys for `filters.payloads` of flags with `has_encrypted_payloads`.
@@ -154,7 +170,13 @@ impl KeyRing {
         });
         Self {
             keys: keys.collect(),
+            unusable: Vec::new(),
         }
+    }
+
+    /// Given keys that cannot be used: a salt key must have exactly 32 characters.
+    pub fn unusable(&self) -> &[KeyKind] {
+        &self.unusable
     }
 
     pub fn is_empty(&self) -> bool {
@@ -162,17 +184,20 @@ impl KeyRing {
     }
 
     /// Removes all layers of encryption from one text.
-    pub fn open(&self, stored: &str) -> Result<Opened, NoKey> {
+    pub fn open(&self, stored: &str) -> Result<Opened, OpenError> {
         let mut text = stored.to_owned();
         let mut first = None;
         let mut layers = 0;
-        while is_token(&text) {
+        while looks_encrypted(&text) {
+            if !is_token(&text) {
+                return Err(OpenError::Damaged);
+            }
             let mut opened = self.keys.iter().filter_map(|key| {
                 let plain = key.fernet.decrypt(&text).ok()?;
                 Some((key.kind, String::from_utf8(plain).ok()?))
             });
             let Some((kind, plain)) = opened.next().filter(|_| layers < MAX_LAYERS) else {
-                return Err(NoKey);
+                return Err(OpenError::NoKey);
             };
             first.get_or_insert(kind);
             layers += 1;
@@ -187,7 +212,7 @@ impl KeyRing {
 
     /// Opens a JSON value whose leaves are encrypted one by one. Its keys are
     /// readable. Types are gone: `true` comes back as `"True"`.
-    pub fn open_json(&self, stored: &Value) -> Result<Value, NoKey> {
+    pub fn open_json(&self, stored: &Value) -> Result<Value, OpenError> {
         Ok(match stored {
             Value::String(text) => match self.open(text)? {
                 Opened::Plaintext => Value::String(text.clone()),
@@ -224,7 +249,7 @@ impl KeyRing {
 #[derive(Debug, thiserror::Error)]
 pub enum ReencryptError {
     #[error(transparent)]
-    NoKey(#[from] NoKey),
+    Open(#[from] OpenError),
     #[error(transparent)]
     Encrypt(#[from] EncryptError),
 }
@@ -237,20 +262,26 @@ fn legacy_key(secret: &str, salt: &str) -> [u8; 32] {
     )
 }
 
+/// Every token starts like this: version 0x80 and a time before the year 2106.
+/// Nothing else that PostHog stores in these places does.
+pub fn looks_encrypted(text: &str) -> bool {
+    text.starts_with("gAAAAA")
+}
+
 /// Has the shape of a Fernet token: version 0x80, then 8 bytes of time, 16 of IV,
 /// whole AES blocks and 32 bytes of HMAC.
 pub fn is_token(text: &str) -> bool {
-    if !text.starts_with("gAAAA") {
+    if !looks_encrypted(text) {
         return false;
     }
     let bytes = URL_SAFE_NO_PAD.decode(text.trim_end_matches('='));
     bytes.is_ok_and(|bytes| bytes.len() >= 73 && (bytes.len() - 57).is_multiple_of(16))
 }
 
-/// All texts in a JSON value that look like tokens.
+/// All texts in a JSON value that look like tokens, also damaged ones.
 pub fn tokens(value: &Value) -> Vec<&str> {
     match value {
-        Value::String(text) if is_token(text) => vec![text],
+        Value::String(text) if looks_encrypted(text) => vec![text],
         Value::Array(items) => items.iter().flat_map(tokens).collect(),
         Value::Object(map) => map.values().flat_map(tokens).collect(),
         _ => Vec::new(),
@@ -301,7 +332,7 @@ mod tests {
                     let stored = case["stored"].as_str().unwrap();
                     let opened = ring.open(stored);
                     if case["plain"].is_null() {
-                        assert_eq!(opened, Err(NoKey), "{name}");
+                        assert_eq!(opened, Err(OpenError::NoKey), "{name}");
                         assert!(ring.reencrypt(stored, &Reverse).is_err());
                     } else if case["layers"] == 0 {
                         assert_eq!(opened, Ok(Opened::Plaintext), "{name}");
@@ -364,7 +395,7 @@ mod tests {
             assert_eq!(plain.expose(), case["plain"]);
             let empty = KeyRing::flag_payloads(&SourceKeys::default());
             assert!(empty.is_empty());
-            assert_eq!(empty.open(stored), Err(NoKey));
+            assert_eq!(empty.open(stored), Err(OpenError::NoKey));
         }
     }
 
@@ -386,7 +417,50 @@ mod tests {
             .unwrap()
             .encrypt(b"x");
         let outer = Fernet::new(&URL_SAFE.encode(DEFAULT_ENCRYPTION_SALT_KEY)).unwrap();
-        assert_eq!(ring.open(&outer.encrypt(lost.as_bytes())), Err(NoKey));
-        assert!(!is_token("gAAAAA is how tokens start"));
+        assert_eq!(
+            ring.open(&outer.encrypt(lost.as_bytes())),
+            Err(OpenError::NoKey)
+        );
+    }
+
+    #[test]
+    fn damage_is_never_plain_text() {
+        let key = URL_SAFE.encode([7; 32]);
+        let source = SourceKeys {
+            encryption_salt_keys: vec![Secret::new("a".repeat(32))],
+            ..SourceKeys::default()
+        };
+        let ring = KeyRing::fields(&source);
+        let token = Fernet::new(&key).unwrap().encrypt(b"x");
+        let cut = &token[..token.len() - 9];
+        assert_eq!(ring.open(cut), Err(OpenError::Damaged));
+        assert_eq!(ring.open(&token[..12]), Err(OpenError::Damaged));
+        assert!(ring.open_json(&serde_json::json!({"a": [cut]})).is_err());
+        assert!(ring.reencrypt(cut, &Reverse).is_err());
+        assert_eq!(tokens(&serde_json::json!({"a": cut})), [cut]);
+        // Inside of a layer that opens.
+        let outer = Fernet::new(&URL_SAFE.encode("a".repeat(32))).unwrap();
+        assert_eq!(
+            ring.open(&outer.encrypt(cut.as_bytes())),
+            Err(OpenError::Damaged)
+        );
+        assert_eq!(ring.open("plain"), Ok(Opened::Plaintext));
+    }
+
+    #[test]
+    fn says_which_salt_keys_are_unusable_or_public() {
+        let source = SourceKeys {
+            encryption_salt_keys: ["too short", DEFAULT_ENCRYPTION_SALT_KEY]
+                .map(Secret::new)
+                .to_vec(),
+            ..SourceKeys::default()
+        };
+        let ring = KeyRing::fields(&source);
+        assert_eq!(ring.unusable(), [KeyKind::Current(1)]);
+        let outer = Fernet::new(&URL_SAFE.encode(DEFAULT_ENCRYPTION_SALT_KEY)).unwrap();
+        let Ok(Opened::Decrypted { key, .. }) = ring.open(&outer.encrypt(b"x")) else {
+            panic!();
+        };
+        assert_eq!(key, KeyKind::PublicDefault);
     }
 }

@@ -173,7 +173,7 @@ async fn a_fork() {
             &["info api keys [scoped_teams]", "no limit", "(3)"],
             &["blocker access [environment 2]", "would see it", "(1)"],
             &[
-                "blocker access [single dashboard, owner]",
+                "blocker access [environment 1, single dashboard, owner]",
                 "unknown access level",
             ],
             &[

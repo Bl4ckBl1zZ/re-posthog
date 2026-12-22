@@ -8,13 +8,13 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::{CheckError, Ctx, answer};
-use crate::report::Section;
+use crate::report::{Found, Section};
 use crate::schema::ChTable;
 
 /// Requests that one query looks for, and how many queries at most: each one reads
 /// one column of all events.
 const PER_QUERY: usize = 500;
-const MOST_QUERIES: usize = 10;
+const MOST_QUERIES: usize = 40;
 
 /// Open requests of one environment: key and time in microseconds.
 type Requests = BTreeMap<i64, Vec<(String, i64)>>;
@@ -35,7 +35,7 @@ pub async fn deletes(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckEr
             "deletes",
             REQUESTS,
             reason,
-            ctx.count(REQUESTS, open).await?.rows,
+            ctx.found(REQUESTS, open).await?,
         );
     }
     Ok(())
@@ -62,17 +62,17 @@ async fn async_deletions(
         5 => "event",
         _ => "unknown",
     };
-    for (kind, count, _) in &kinds {
-        match kind {
-            0 | 1 | 3 | 4 | 5 => {}
-            2 => {
-                let reason = "open deletes of groups, which newer versions ignore. Decide whether \
-                              the events of these groups should go";
-                section.block("deletes", TABLE, reason, *count);
-            }
-            _ => section.block("deletes", TABLE, "open deletes of an unknown kind", *count),
-        }
-    }
+    let open = |kinds: &str| format!("delete_verified_at IS NULL AND deletion_type {kinds}");
+    let reason = "open deletes of groups, which newer versions ignore. Decide whether the events \
+                  of these groups should go";
+    section.block(
+        "deletes",
+        TABLE,
+        reason,
+        ctx.found(TABLE, &open("= 2")).await?,
+    );
+    let odd = ctx.found(TABLE, &open("NOT IN (0, 1, 2, 3, 4, 5)")).await?;
+    section.block("deletes", TABLE, "open deletes of an unknown kind", odd);
     let rows = kinds
         .iter()
         .map(|(kind, count, oldest)| vec![json!(name(*kind)), json!(count), json!(oldest)]);
@@ -104,25 +104,21 @@ async fn async_deletions(
              GROUP BY 1, 2 ORDER BY at DESC LIMIT {limit}"
         );
         let rows: Vec<(i64, String, i64)> = ctx.pg(TABLE, sql).bind(kind).all().await?;
-        let mut invalid = 0;
-        if rows.len() == limit {
-            let what = if kind == 1 { "persons" } else { "events" };
-            let reason = "more open deletes than are looked up here, so the number of events \
-                          that they concern is higher";
-            section.info("deletes", what, reason, 1);
-        }
+        let mut invalid = Vec::new();
+        let what = if kind == 1 { "persons" } else { "events" };
+        section.whole_list(&format!("open deletes of {what}"), &rows, limit);
         for (team, key, at) in rows {
             if Uuid::parse_str(&key).is_ok() {
                 requests.entry(team).or_default().push((key, at));
             } else {
-                invalid += 1;
+                invalid.push(key);
             }
         }
         section.block(
             "deletes",
             TABLE,
             "open deletes whose key is not a uuid",
-            invalid,
+            Found::of(invalid),
         );
     }
     Ok((persons, events))

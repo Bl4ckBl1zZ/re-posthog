@@ -10,6 +10,9 @@ use std::collections::HashMap;
 use std::path::Path;
 use std::time::Duration;
 
+use hmac::{Hmac, Mac as _};
+use sha2::Sha256;
+
 use crate::secret::{Redactor, Secret, percent_decode};
 
 /// All settings, for `migrate --help`.
@@ -28,12 +31,29 @@ Settings, from the environment or a file given with --config (the environment wi
                  _FLAGS_SECRET_KEYS, _SITE_URL, ...
                                       settings of PostHog by their own name; or give its
                                       .env file with --source-env
-  MIGRATE_MAX_THREADS [2], MIGRATE_MAX_MEMORY_MB [2048], MIGRATE_QUERY_SECONDS [120]
+  MIGRATE_MAX_THREADS [2], MIGRATE_MAX_MEMORY_MB [1024], MIGRATE_QUERY_SECONDS [120]
                                       limits of each query at the source
+  MIGRATE_COUNT_SECONDS [20]          limit of one count in Postgres, up to 60
+  MIGRATE_MAX_OBJECTS [2000000], MIGRATE_LISTING_SECONDS [180]
+                                      limits of one listing of an object store
   MIGRATE_MAX_LOAD [1.0]              pause while the load per core of the source is higher
   MIGRATE_MAX_MERGES [20]             pause while ClickHouse runs more merges than this
+  MIGRATE_MIN_FREE_MEMORY_MB [3072]   pause while the ClickHouse machine has less memory left
   MIGRATE_MAX_PAUSE_MINUTES [15]      give up after pausing this long
   MIGRATE_COPY_MB_PER_SECOND [15]     speed limit for reading
+
+Logins that can read everything and write nothing:
+  Postgres, in each database:
+    CREATE ROLE migrate LOGIN PASSWORD '...';
+    GRANT USAGE ON SCHEMA public TO migrate;
+    GRANT SELECT ON ALL TABLES IN SCHEMA public TO migrate;
+  ClickHouse (posthog is MIGRATE_SOURCE_CLICKHOUSE_DATABASE):
+    CREATE USER migrate IDENTIFIED BY '...' SETTINGS readonly = 2;
+    GRANT SELECT ON posthog.* TO migrate;
+    GRANT SELECT ON system.* TO migrate;
+    GRANT SHOW TABLES, SHOW COLUMNS ON *.* TO migrate;
+  ClickHouse hides tables from a login that may not read them, so `check` calls a question
+  unanswered if a right is missing.
 
 The new instance is found by its own settings (DATABASE_URL, CLICKHOUSE_URL, PUBLIC_URL and
 so on, see docs/configuration.md). Run this command where the server runs. Without them,
@@ -83,6 +103,13 @@ pub struct Limits {
     pub max_threads: u32,
     pub max_memory_bytes: u64,
     pub query_time: Duration,
+    /// Longest time for one count in Postgres.
+    pub count_time: Duration,
+    /// Of one listing of an object store.
+    pub max_objects: usize,
+    pub listing_time: Duration,
+    /// Memory that the machine of ClickHouse must have left, or we pause.
+    pub min_free_memory_bytes: u64,
     /// Load average per core above which we pause.
     pub max_load: f64,
     pub max_merges: u64,
@@ -94,8 +121,12 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             max_threads: 2,
-            max_memory_bytes: 2048 << 20,
+            max_memory_bytes: 1024 << 20,
             query_time: Duration::from_secs(120),
+            count_time: Duration::from_secs(20),
+            max_objects: 2_000_000,
+            listing_time: Duration::from_secs(180),
+            min_free_memory_bytes: 3072 << 20,
             max_load: 1.0,
             max_merges: 20,
             max_pause: Duration::from_secs(15 * 60),
@@ -358,6 +389,11 @@ impl Config {
         if !max_load.is_finite() || max_load <= 0.0 {
             return Err(invalid("MIGRATE_MAX_LOAD", "must be above 0"));
         }
+        let count_seconds =
+            settings.number("MIGRATE_COUNT_SECONDS", default.count_time.as_secs())?;
+        if !(1..=60).contains(&count_seconds) {
+            return Err(invalid("MIGRATE_COUNT_SECONDS", "must be from 1 to 60"));
+        }
         let limits = Limits {
             max_threads: settings
                 .number("MIGRATE_MAX_THREADS", default.max_threads)?
@@ -368,6 +404,17 @@ impl Config {
                     .number("MIGRATE_QUERY_SECONDS", default.query_time.as_secs())?
                     .max(1),
             ),
+            count_time: Duration::from_secs(count_seconds),
+            max_objects: settings
+                .number("MIGRATE_MAX_OBJECTS", default.max_objects)?
+                .max(1),
+            listing_time: Duration::from_secs(
+                settings.number("MIGRATE_LISTING_SECONDS", default.listing_time.as_secs())?,
+            ),
+            min_free_memory_bytes: settings.number(
+                "MIGRATE_MIN_FREE_MEMORY_MB",
+                default.min_free_memory_bytes >> 20,
+            )? << 20,
             max_load,
             max_merges: settings.number("MIGRATE_MAX_MERGES", default.max_merges)?,
             max_pause: Duration::from_secs(
@@ -403,6 +450,53 @@ impl Config {
     /// A setting of PostHog that is not a secret, such as `PERSON_TABLE_NAME`.
     pub fn posthog_setting(&self, name: &str) -> Option<&str> {
         self.settings.posthog(name)
+    }
+
+    /// Changes with every setting that can change an answer, secrets included. It can
+    /// be stored: without the target's `SECRET_KEY` nobody can test a guess with it.
+    pub fn fingerprint(&self) -> String {
+        let key = self.target.as_ref().map(|target| &target.secret_key.0);
+        let key = key.map_or(&[][..], |key| key.as_bytes());
+        let mut mac = <Hmac<Sha256> as hmac::KeyInit>::new_from_slice(key)
+            .unwrap_or_else(|_| unreachable!("HMAC takes keys of any length"));
+        // Limits change how fast an answer comes, not what it is.
+        let limits = [
+            "MIGRATE_MAX_",
+            "MIGRATE_MIN_",
+            "MIGRATE_QUERY_SECONDS",
+            "MIGRATE_COUNT_SECONDS",
+            "MIGRATE_LISTING_SECONDS",
+            "MIGRATE_COPY_",
+        ];
+        let ours = self.settings.ours.iter();
+        let ours = ours.filter(|(name, _)| !limits.iter().any(|limit| name.starts_with(limit)));
+        let mut parts: Vec<(&str, &str, &str)> = ours
+            .map(|(name, value)| ("ours", name.as_str(), value.as_str()))
+            .collect();
+        let posthog = self.settings.posthog.iter();
+        parts.extend(posthog.map(|(name, value)| ("posthog", name.as_str(), value.as_str())));
+        if let Some(target) = &self.target {
+            parts.extend([
+                ("target", "DATABASE_URL", target.database_url.0.as_str()),
+                ("target", "CLICKHOUSE_URL", target.clickhouse.url.as_str()),
+                (
+                    "target",
+                    "CLICKHOUSE_DATABASE",
+                    target.clickhouse.database.as_str(),
+                ),
+                ("target", "PUBLIC_URL", target.public_url.as_str()),
+            ]);
+        }
+        parts.sort_unstable();
+        parts.push(("tool", "version", env!("CARGO_PKG_VERSION")));
+        for (kind, name, value) in parts {
+            for text in [kind, name, value] {
+                mac.update(&(text.len() as u64).to_le_bytes());
+                mac.update(text.as_bytes());
+            }
+        }
+        let hash = mac.finalize().into_bytes();
+        hash.iter().map(|byte| format!("{byte:02x}")).collect()
     }
 
     /// Knows every secret of this configuration.

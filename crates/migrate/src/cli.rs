@@ -72,6 +72,8 @@ enum CliError {
     Config(#[from] ConfigError),
     #[error(transparent)]
     Check(#[from] CheckError),
+    #[error("cannot write the file given with --json: {0}")]
+    Report(std::io::ErrorKind),
     #[error("cannot write the output: {0}")]
     Output(std::io::ErrorKind),
     #[error("{0}")]
@@ -93,7 +95,7 @@ impl From<std::io::Error> for CliError {
 impl CliError {
     fn code(&self) -> u8 {
         match self {
-            Self::Config(_) | Self::Usage(_) => exit::USAGE,
+            Self::Config(_) | Self::Usage(_) | Self::Report(_) => exit::USAGE,
             Self::Check(CheckError::Progress(ProgressError::WrongTarget(_))) => exit::USAGE,
             Self::Check(CheckError::Source(SourceError::Cancelled)) => exit::INTERRUPTED,
             _ => exit::FAILED,
@@ -194,6 +196,26 @@ async fn execute(
     cancel: CancellationToken,
 ) -> Result<u8, CliError> {
     let target = TargetProgress::connect(config).await?;
+    // Reading the list does not disturb a run.
+    let lock = match (&target, &command) {
+        (None, _) | (_, Command::Findings) => None,
+        (Some(target), _) => Some(target.lock().await?),
+    };
+    let result = work(command, config, target, out, say, cancel).await;
+    if let Some(lock) = lock {
+        lock.release().await;
+    }
+    result
+}
+
+async fn work(
+    command: Command,
+    config: &Config,
+    target: Option<TargetProgress>,
+    out: &mut (dyn Write + Send),
+    say: &Say,
+    cancel: CancellationToken,
+) -> Result<u8, CliError> {
     let need = "there is no target: set DATABASE_URL and the other settings of the new instance";
     match command {
         Command::Check {
@@ -201,6 +223,14 @@ async fn execute(
             format,
             json,
         } => {
+            // Now, not after an hour of work. An old report stays until there is a new one.
+            if let Some(path) = &json {
+                let file = std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(path);
+                file.map_err(|error| CliError::Report(error.kind()))?;
+            }
             let progress: Box<dyn Progress> = match target {
                 Some(target) => Box::new(target),
                 None => {

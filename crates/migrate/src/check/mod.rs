@@ -4,8 +4,8 @@
 //! How it stays light on a live server, for each kind of question:
 //! - Schema, sizes: catalogs only.
 //! - Counts in Postgres: one statement in a read-only transaction, at most
-//!   [`COUNT_TIME`] each, one at a time. If that is too long, the estimate of the
-//!   statistics is shown as such.
+//!   `MIGRATE_COUNT_SECONDS` each, one at a time. If a table is too long to count,
+//!   the estimate of the statistics is shown as such, never for access rules.
 //! - Lists of rows: with `LIMIT`, or page by page.
 //! - ClickHouse: one query at a time with the limits of [`crate::source`], over a few
 //!   partitions with up to [`events::ROWS_PER_QUERY`] rows, and only the columns
@@ -13,11 +13,13 @@
 //! - Object stores: one listing per prefix with limits for number and time, and a few
 //!   blocks per month and store.
 //!
-//! A question without an answer is a blocker of its own, never a pass.
+//! A question without an answer is a blocker of its own, never a pass. That holds for
+//! tables that are locked or that the login may not see, and for lists that were cut.
 
-use std::time::{Duration, Instant};
+use std::time::Instant;
 
 mod accounts;
+mod assigned;
 mod deletes;
 pub mod events;
 mod instance;
@@ -32,20 +34,16 @@ use futures::future::BoxFuture;
 use serde::Serialize;
 use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
-use sha2::{Digest as _, Sha256};
 
 use crate::cli::Say;
 use crate::config::Config;
-use crate::progress::{Progress, ProgressError, Unit, UnitId};
-use crate::report::{Report, Section};
-use crate::schema::SourceSchema;
+use crate::progress::{Fingerprint, Progress, ProgressError, Unit, UnitId};
+use crate::report::{Found, Report, Section};
+use crate::schema::{ChTable, SourceSchema, Table};
 use crate::secret::Redactor;
 use crate::source::clickhouse::ChQuery;
 use crate::source::postgres::PgQuery;
 use crate::source::{Source, SourceError, ident};
-
-/// Longest time for one count in Postgres.
-pub const COUNT_TIME: Duration = Duration::from_secs(20);
 
 /// Step name in `migration_findings`.
 pub const STEP: &str = "check";
@@ -141,6 +139,18 @@ pub const ALL: &[Check] = &[
     check!("volumes", "Sizes and times", products::volumes),
 ];
 
+/// Checks that look for tables in ClickHouse, where a table that is not there means
+/// "nothing in use".
+const CLICKHOUSE: [&str; 7] = [
+    "schema",
+    "persons",
+    "events",
+    "deletes",
+    "recordings",
+    "products",
+    "volumes",
+];
+
 /// Runs all checks, or the rest of an interrupted run.
 pub async fn run(
     config: &Config,
@@ -151,16 +161,7 @@ pub async fn run(
 ) -> Result<Report, CheckError> {
     let this_run = UnitId::new(CHECKS, "run");
     // Another version or configuration could answer differently.
-    let keys = &config.keys;
-    let counts = (
-        keys.secret_keys.len(),
-        keys.encryption_salt_keys.len(),
-        keys.salt_keys.len(),
-        keys.flags_secret_keys.len(),
-    );
-    let settings = format!("{}{config:?}{counts:?}", env!("CARGO_PKG_VERSION"));
-    let settings = Sha256::digest(settings.as_bytes());
-    let settings: String = settings.iter().map(|byte| format!("{byte:02x}")).collect();
+    let settings = config.fingerprint();
     let old = progress.unit(&this_run).await?;
     let old = old.filter(|unit| unit.completed_at.is_none() && !fresh);
     let started = old.and_then(|unit| {
@@ -170,7 +171,10 @@ pub async fn run(
         (recent && cursor["settings"] == settings.as_str()).then_some(started)
     });
     let started = if let Some(started) = started {
-        say("going on with the run that was interrupted");
+        say(&format!(
+            "going on with the run of {} that was interrupted; what it has answered is from then",
+            started.format("%Y-%m-%d %H:%M UTC")
+        ));
         started
     } else {
         progress.forget(&[CHECKS, PARTS]).await?;
@@ -212,6 +216,11 @@ pub async fn run(
             }
             result => result?,
         }
+        if CLICKHOUSE.contains(&check.id) && !ctx.schema.clickhouse.rights.database {
+            let missing = "this login may not see every table of the database, and hidden tables \
+                           look as if they were not there. See the rights in `migrate --help`";
+            section.unanswered("tables in ClickHouse", &missing);
+        }
         section.seconds = start.elapsed().as_secs_f64();
         section.clean(&ctx.redactor);
         let unit = Unit {
@@ -224,14 +233,14 @@ pub async fn run(
     }
     let found: Vec<_> = sections.iter().flat_map(|s| s.findings.clone()).collect();
     progress.retain_findings(STEP, &found).await?;
-    if sections.iter().all(|section| section.unanswered.is_empty()) {
-        let unit = Unit {
-            cursor: Some(json!({"started_at": started, "settings": settings})),
-            completed_at: Some(Utc::now()),
-            ..Unit::default()
-        };
-        progress.save(&this_run, &unit, STEP, &[]).await?;
-    }
+    // Done, also with open questions: the next run asks everything again. Only a run
+    // that was cut off is gone on with.
+    let unit = Unit {
+        cursor: Some(json!({"started_at": started, "settings": settings})),
+        completed_at: Some(Utc::now()),
+        ..Unit::default()
+    };
+    progress.save(&this_run, &unit, STEP, &[]).await?;
     let mut findings = progress.findings().await?;
     findings.retain(|finding| finding.step == STEP);
     let mut report = Report::new(STEP, &config.source_name, started, sections, findings);
@@ -266,14 +275,16 @@ impl<'a> Ctx<'a> {
         self.schema
             .connection(self.source, table)
             .query(sql)
-            .time(COUNT_TIME)
+            .time(self.config.limits.count_time)
     }
 
     pub fn ch(&self, sql: impl Into<String>) -> ChQuery<'a> {
         self.source.clickhouse.query(sql)
     }
 
-    /// Rows of a table that match a condition, 0 if there is no such table.
+    /// Rows of a table that match a condition, 0 if there is no such table. For all
+    /// rows of a large table it can be an estimate, so use [`Ctx::found`] for
+    /// everything that stops the migration.
     /// `condition` must be constant text of this program.
     pub async fn count(&self, table: &str, condition: &str) -> Result<Count, SourceError> {
         let Some(shape) = self.schema.postgres(table) else {
@@ -284,15 +295,60 @@ impl<'a> Ctx<'a> {
         };
         let sql = format!("SELECT count(*) FROM {} WHERE {condition}", ident(table));
         match self.pg(table, sql).scalar::<i64>().await {
-            Err(SourceError::TimedOut { .. }) if condition == "true" => Ok(Count {
-                rows: shape.rows_estimate.max(0),
-                estimated: true,
-            }),
+            // Without statistics the estimate is -1, or 0 for a table that is not empty.
+            Err(error) if error.is_limit() && condition == "true" && shape.rows_estimate > 0 => {
+                Ok(Count {
+                    rows: shape.rows_estimate,
+                    estimated: true,
+                })
+            }
             result => Ok(Count {
                 rows: result?,
                 estimated: false,
             }),
         }
+    }
+
+    /// Counts exactly, and notes which rows they are: by primary key.
+    pub async fn found(&self, table: &str, condition: &str) -> Result<Found, SourceError> {
+        let id = self.schema.postgres(table).map(row_id).unwrap_or_default();
+        self.found_by(table, &id, condition).await
+    }
+
+    /// The same for access rules: a changed rule is another one, with the same key too.
+    pub async fn found_rules(&self, table: &str, condition: &str) -> Result<Found, SourceError> {
+        self.found_by(table, "t::text", condition).await
+    }
+
+    async fn found_by(&self, table: &str, id: &str, condition: &str) -> Result<Found, SourceError> {
+        if !self.has_table(table) {
+            return Ok(0.into());
+        }
+        let hash = if self.schema.connection(self.source, table).version() >= 110_000 {
+            format!("hashtextextended({id}, 0)")
+        } else {
+            format!("hashtext({id})")
+        };
+        let sql = format!(
+            "SELECT count(*), coalesce(sum({hash}::numeric), 0)::text FROM {} t WHERE {condition}",
+            ident(table)
+        );
+        let (count, sum): (i64, String) = self.pg(table, sql).one().await?;
+        #[allow(clippy::cast_possible_truncation, clippy::cast_sign_loss)]
+        let sum = sum.parse::<i128>().unwrap_or_default() as u64;
+        Ok(Found {
+            count,
+            ids: Some(Fingerprint(sum)),
+        })
+    }
+
+    /// Rows of a ClickHouse table by its catalog.
+    pub fn rows(&self, section: &mut Section, table: &ChTable) -> i64 {
+        let Some(rows) = table.rows else {
+            section.unanswered(&table.name, &"ClickHouse does not tell its number of rows");
+            return 0;
+        };
+        i64::try_from(rows).unwrap_or(i64::MAX)
     }
 
     /// Runs a part of a long check and saves its answer, so that an interrupted run
@@ -323,6 +379,20 @@ impl<'a> Ctx<'a> {
     pub fn say(&self, text: &str) {
         (self.say)(text);
     }
+}
+
+/// SQL that gives the primary key of a row as text.
+fn row_id(table: &Table) -> String {
+    if table.primary_key.is_empty() {
+        // Views and foreign tables have no `ctid`; every row of a table can be told by it.
+        let has_ctid = matches!(table.relkind.as_str(), "r" | "p" | "m");
+        return if has_ctid { "ctid::text" } else { "t::text" }.into();
+    }
+    let parts = table
+        .primary_key
+        .iter()
+        .map(|name| format!("{}::text", ident(name)));
+    format!("concat_ws('/', {})", parts.collect::<Vec<_>>().join(", "))
 }
 
 /// Notes a question that failed and goes on, unless the error ends the run.

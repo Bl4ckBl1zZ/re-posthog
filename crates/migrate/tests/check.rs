@@ -71,7 +71,7 @@ async fn finds_everything_in_the_fixtures() {
         &[
             // Access: a role and a read-only dashboard.
             &["blocker access [environment 2]", "roles give access"],
-            &["blocker access [single dashboard, viewer]"],
+            &["blocker access [environment 1, single dashboard, viewer]"],
             &["blocker users [users 2, 5]", "e-mail"],
             &["blocker flags [7]", "format 2"],
             &["blocker cohorts [5]", "cannot be converted"],
@@ -101,8 +101,9 @@ async fn finds_everything_in_the_fixtures() {
             &["warning events [environment 4]", "no longer exists", "(3)"],
             &["info events", "before 2010", "(2)"],
             &["info events", "wraps around", "(2)"],
-            // One is cut off, one holds half a surrogate pair.
-            &["info events", "not valid JSON", "(2)"],
+            // Two of them: one is cut off, one holds half a surrogate pair. Only the last
+            // day of a month is read, so the number for the whole month is an estimate.
+            &["info events", "not valid JSON", "an estimate", "(3)"],
             &["info events", "share their uuid", "(2)"],
             &[
                 "info deletes [persons]",
@@ -367,7 +368,7 @@ async fn shows_no_secret_anywhere() {
             format!(
                 "postgres://posthog:{}@127.0.0.1:{}/none",
                 common::PASSWORD,
-                common::PG_PORT
+                common::pg_port()
             ),
         ),
         (
@@ -428,7 +429,7 @@ async fn goes_on_after_an_interruption() {
     let run = fixture.run(&["check", "--format", "json"]).await;
     assert!(
         run.said
-            .contains("going on with the run that was interrupted")
+            .contains("that was interrupted; what it has answered is from then")
     );
     assert!(!run.said.contains("Encrypted values"), "{}", run.said);
     assert!(run.said.contains("Cohorts and actions"), "{}", run.said);
@@ -557,7 +558,7 @@ async fn the_source_is_never_taken_for_the_target() {
     let url = format!(
         "postgresql://posthog:{}@localhost:{}/{}",
         common::PASSWORD,
-        common::PG_PORT,
+        common::pg_port(),
         fixture.name
     );
     fixture.set("DATABASE_URL", &url);
