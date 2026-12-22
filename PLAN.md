@@ -29,7 +29,7 @@ Phase 1 is running. Started 2026-12-22. The limit of 8 agents was lifted by the 
 | A3 Ingestion, writer, GeoIP, mirror | PR 24, fixing review findings (4 high); then `prepare` and `ingested_event` | ingest:22600 | crates/ingest |
 | B1 Persons, groups, merges | PR 16, fixing review findings (3 high); migration 0007 | b | crates/persons |
 | D1 Flags and remote config | PR 15, last fixes after re-check, then merge | d | crates/flags |
-| R1 Recording storage and API | fixing review findings (2 critical); may use migration 0008 | replay:22700 | crates/replay |
+| R1 Recording storage and API | fixes done (ec76ab3, migration 0008), re-check running (rev30); PR after regeneration; then `prepare` | replay:22700 | crates/replay |
 | O1, O2 Overflow builds on boat.dev | merged (PR 10, 22); PR 26 (skip VMs with a full disk, delete nothing), review running. Until merged: a job on a VM counts only with the line `boat-run: started` and a test summary | - | tools/dev/boat-run |
 | G3 Copy of app data | after G1, G2 | | crates/migrate/src/copy |
 | Start-up wiring in `main` | orchestrator, once A, B, C, E are merged | | |
@@ -91,6 +91,9 @@ trend 22 ms, with `FINAL` 263 ms.
   TCP user timeout, with a test that silences the network (untested so far).
 - Local checks only regenerate files (`rewrite/tmp/regen.sh`); CI runs the full suite.
 - O2 merged (PR 22): up to 3 overflow VMs, 40 hours together; checked with 3 real VMs.
+- Recordings: the unused end of a file may be cut off; expiry follows the clock by at most
+  6 h per hourly run (28 h to catch up after a week off). Restore guide: if only Postgres is
+  lost, cleaning stops until the file `replay-installation` is removed.
 - Rule: bytes of a deleted recording are wiped from shared files within 7 days.
 - The ClickHouse client sets `wait_end_of_query=1`, so ClickHouse writes every result to
   its own disk. Give the read client a `buffer_size` (lane E, after its review).
