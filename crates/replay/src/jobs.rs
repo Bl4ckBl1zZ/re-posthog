@@ -108,8 +108,8 @@ impl JobHandler for Delete {
         payload: Value,
         _stop: CancellationToken,
     ) -> Result<(), JobError> {
-        let payload: DeletePayload =
-            serde_json::from_value(payload).map_err(|error| JobError::Fatal(error.to_string()))?;
+        let payload: DeletePayload = serde_json::from_value(payload)
+            .map_err(|_| JobError::Fatal("the payload is not a list of recordings".into()))?;
         let ids = payload.session_ids.into_iter().collect();
         let sessions = Sessions::from([(payload.team_id, ids)]);
         // Reads the list of deletions again: only those are ever removed.
