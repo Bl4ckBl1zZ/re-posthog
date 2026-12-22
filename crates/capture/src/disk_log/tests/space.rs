@@ -67,6 +67,29 @@ async fn a_full_log_works_again_after_draining() {
     assert!(fs.used() < 300 * KB as u64);
 }
 
+/// An append that needs the space of a segment waits while that is being deleted.
+#[tokio::test(flavor = "multi_thread")]
+async fn space_that_is_being_freed_counts() {
+    let mut config = limited(|limits| limits.max_bytes = 200 * KB as u64);
+    config.segment_bytes = 150 * KB as u64;
+    let fs = SimFs::new();
+    let log = std::sync::Arc::new(open(&fs, &config).unwrap());
+    log.register(Events, Ingest, Start::Oldest).await.unwrap();
+    fill(&log).await;
+    assert_eq!(log.metrics().streams[0].segments, 2);
+    fs.hold_syncs(Some(".seg"));
+    // The first segment has 37 records.
+    log.commit(Events, Ingest, 37).await.unwrap();
+    fs.wait_for_held_sync();
+    let waiting = tokio::spawn({
+        let log = std::sync::Arc::clone(&log);
+        async move { append(&log, Events, 4 * KB).await }
+    });
+    tokio::time::sleep(Duration::from_millis(50)).await;
+    fs.hold_syncs(None);
+    waiting.await.unwrap().unwrap();
+}
+
 #[tokio::test]
 async fn a_full_disk_stops_only_appends() {
     let config = limited(|_| {});

@@ -108,4 +108,6 @@ mutant reset_drops_the_token copy.rs 'binary(disk_log)' \
     'consumers.insert(name.to_owned(), Saved { prepared_under: "x".into(), ..to });'
 mutant accepts_a_foreign_copy copy.rs 'binary(disk_log)' \
     'id.is_none() || id != copied_id' 'false'
+mutant full_while_space_is_freed stream.rs 'test(space::)' \
+    'return self.room(self.state().size());' 'return room;'
 exit $missed

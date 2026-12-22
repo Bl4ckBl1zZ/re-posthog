@@ -8,7 +8,7 @@
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Condvar, Mutex};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
 
 use super::super::fs::{File, Fs};
 
@@ -157,7 +157,7 @@ struct Sim {
     capacity: Option<u64>,
     locks: HashSet<PathBuf>,
     bad: BTreeSet<(PathBuf, u64)>,
-    /// Syncs of files whose path contains this wait.
+    /// Syncs and removals of files whose path contains this wait.
     hold: Option<String>,
     waiting: usize,
     lie_about_files: bool,
@@ -258,6 +258,20 @@ impl SimFs {
     /// Syncs claim to work but do nothing, like a log that forgets them.
     pub fn lie(&self, files: bool, dirs: bool) {
         self.with(|sim| (sim.lie_about_files, sim.lie_about_dirs) = (files, dirs));
+    }
+
+    /// Waits while `hold_syncs` holds this path.
+    fn enter(&self, path: &Path) -> MutexGuard<'_, Sim> {
+        let (mutex, changed) = &*self.0;
+        let mut sim = mutex.lock().unwrap();
+        let path = path.to_str().unwrap();
+        while sim.hold.as_ref().is_some_and(|held| path.contains(held)) {
+            sim.waiting += 1;
+            changed.notify_all();
+            sim = changed.wait(sim).unwrap();
+            sim.waiting -= 1;
+        }
+        sim
     }
 
     pub fn hold_syncs(&self, path: Option<&str>) {
@@ -465,13 +479,12 @@ impl Fs for SimFs {
     }
 
     fn remove(&self, path: &Path) -> io::Result<()> {
-        self.with(|sim| {
-            sim.file(path)?;
-            sim.simple(Op::Remove)?;
-            let (dir, name) = sim.parent(path)?;
-            sim.change(dir, Change::Remove(name));
-            Ok(())
-        })
+        let mut sim = self.enter(path);
+        sim.file(path)?;
+        sim.simple(Op::Remove)?;
+        let (dir, name) = sim.parent(path)?;
+        sim.change(dir, Change::Remove(name));
+        Ok(())
     }
 
     fn free(&self, _dir: &Path) -> io::Result<u64> {
@@ -593,15 +606,7 @@ impl File for Handle {
     }
 
     fn sync(&self) -> io::Result<()> {
-        let (mutex, changed) = &*self.fs.0;
-        let mut sim = mutex.lock().unwrap();
-        let path = self.path.to_str().unwrap();
-        while sim.hold.as_ref().is_some_and(|held| path.contains(held)) {
-            sim.waiting += 1;
-            changed.notify_all();
-            sim = changed.wait(sim).unwrap();
-            sim.waiting -= 1;
-        }
+        let mut sim = self.fs.enter(&self.path);
         let is_dir = sim.dirs.contains_key(&self.id);
         let op = if is_dir { Op::SyncDir } else { Op::Sync };
         let fault = sim.call(op)?;
