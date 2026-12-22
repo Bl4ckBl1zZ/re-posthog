@@ -1,5 +1,7 @@
 //! SDK endpoints, body decoding and the on-disk log.
 
+pub mod disk_log;
+
 use std::sync::Arc;
 
 use app_core::context::Context;
