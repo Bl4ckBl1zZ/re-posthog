@@ -1,0 +1,46 @@
+// Arguments that every suite has. tools/test/run builds the binaries.
+import { existsSync } from "node:fs";
+import { join } from "node:path";
+import { parseArgs } from "node:util";
+
+const { values, positionals } = parseArgs({
+  allowPositionals: true,
+  options: {
+    quick: { type: "boolean", default: false },
+    standin: { type: "boolean", default: false },
+    faults: { type: "string", default: "" },
+    seed: { type: "string" },
+    minutes: { type: "string" },
+    only: { type: "string" },
+  },
+});
+
+export const quick = values.quick;
+export const standin = values.standin || values.faults !== "";
+export const faults = values.faults;
+export const only = values.only;
+export const minutes = values.minutes ? Number(values.minutes) : undefined;
+export const profile = positionals[0];
+/** Printed at the start of a run. Give it again to repeat the run. */
+export const seed = values.seed ? Number(values.seed) : Date.now() % 1_000_000;
+
+const target = join(process.env.CARGO_TARGET_DIR ?? "target", "release");
+export const binary = join(target, standin ? "standin" : "analytics");
+if (!existsSync(binary)) throw new Error(`${binary} is missing: start this with tools/test/run`);
+
+const scripts = "tests/sdk/node_modules/posthog-js/dist";
+/** For Stack.start. */
+export const app = {
+  binary,
+  env: standin ? { FAULTS: faults } : {},
+  assets: standin && existsSync(scripts) ? scripts : undefined,
+};
+
+/** Ends the process: 0 passed, 1 failed, 3 the product cannot do this yet. */
+export function finish(suite: string, problems: string[], directory: string): never {
+  const server = standin ? `stand-in${faults && `, faults: ${faults}`}` : "product";
+  console.log(`\n${suite}: ${problems.length ? "FAILED" : "passed"} (${server}, seed ${seed})`);
+  for (const problem of problems) console.log(`  - ${problem}`);
+  console.log(`  results: ${directory}`);
+  process.exit(problems.length ? 1 : 0);
+}

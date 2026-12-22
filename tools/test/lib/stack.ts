@@ -230,8 +230,7 @@ export class Stack {
     await run("sudo", ["sh", "-c", `rm -f "${mount}"/filler* "${mount}"/rest*`]);
   }
 
-  sql = (text: string) =>
-    run("docker", ["exec", "-i", name("postgres"), "psql", "-qAt", "-v", "ON_ERROR_STOP=1", "-U", "dev", "-d", "analytics"], text);
+  sql = sql;
 
   async logs(service: Service, lines = 200): Promise<string> {
     return new Promise((resolve) => {
@@ -289,6 +288,10 @@ export class Stack {
     return Number(text.split("\t")[0] || 0);
   }
 }
+
+/** Also works in another process than the one that started the stack. */
+export const sql = (text: string) =>
+  run("docker", ["exec", "-i", name("postgres"), "psql", "-qAt", "-v", "ON_ERROR_STOP=1", "-U", "dev", "-d", "analytics"], text);
 
 async function unmount() {
   for (let attempt = 0; attempt < 100; attempt++) {

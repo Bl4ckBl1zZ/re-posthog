@@ -1,8 +1,12 @@
 // Accounts, keys and flags, written with SQL into the schema of `migrations/`.
 // That needs no API, so it works for the stand-in and for any state of the product.
 import { argon2Sync, createHash, randomBytes, randomUUID } from "node:crypto";
-import type { Stack } from "./stack.ts";
 import { sleepUntilFresh } from "./wait.ts";
+
+/** Runs SQL in the Postgres of the stack. */
+export interface Sql {
+  sql(text: string): Promise<string>;
+}
 
 export interface Team {
   id: number;
@@ -65,48 +69,55 @@ export function hashPassword(password: string): string {
   return `$argon2id$v=19$m=${memory},t=${passes},p=1$${short(salt)}$${short(hash)}`;
 }
 
-export async function seedAccounts(stack: Stack, names: string[]): Promise<Accounts> {
-  const accounts: Accounts = {
-    email: "tester@example.test", password: "correct horse battery staple", userId: 1, apiKey: key("phx_"), teams: [],
-  };
+// Argon2 is slow on purpose, so all test users share one hash.
+const PASSWORD = "correct horse battery staple";
+let passwordHash: string | undefined;
+
+/** A new organisation with one owner and a project for each name. */
+export async function seedAccounts(stack: Sql, names: string[]): Promise<Accounts> {
+  // Far above the ids that the product gives, so they never meet.
+  await stack.sql("CREATE SEQUENCE IF NOT EXISTS test_ids START 1000000;");
+  const ids = await stack.sql(`SELECT nextval('test_ids') FROM generate_series(0, ${names.length});`);
+  const [userId, ...teamIds] = ids.trim().split("\n").map(Number);
   const organization = randomUUID();
+  passwordHash ??= hashPassword(PASSWORD);
+  const accounts: Accounts = {
+    email: `tester-${userId}@example.test`, password: PASSWORD, userId, apiKey: key("phx_"), teams: [],
+  };
   const sql = [
     "BEGIN;",
-    `INSERT INTO organizations (id, name, slug) VALUES ('${organization}', 'Test organisation', 'test');`,
+    `INSERT INTO organizations (id, name, slug) VALUES ('${organization}', 'Test organisation', 'test-${userId}');`,
     `INSERT INTO users (id, email, name, password_hash, email_verified_at, last_organization_id)
-     VALUES (1, ${text(accounts.email)}, 'Test User', ${text(hashPassword(accounts.password))}, now(), '${organization}');`,
-    `INSERT INTO organization_members (organization_id, user_id, level) VALUES ('${organization}', 1, 15);`,
+     VALUES (${userId}, ${text(accounts.email)}, 'Test User', ${text(passwordHash)}, now(), '${organization}');`,
+    `INSERT INTO organization_members (organization_id, user_id, level) VALUES ('${organization}', ${userId}, 15);`,
     `INSERT INTO personal_api_keys (user_id, label, secure_value, scopes)
-     VALUES (1, 'tests', ${text(hashKey(accounts.apiKey))}, '{*}');`,
+     VALUES (${userId}, 'tests', ${text(hashKey(accounts.apiKey))}, '{*}');`,
   ];
   names.forEach((name, index) => {
-    const team = { id: index + 1, name, token: key("phc_").slice(0, 47), secretKey: key("phs_") };
+    const team = { id: teamIds[index], name, token: key("phc_").slice(0, 47), secretKey: key("phs_") };
     accounts.teams.push(team);
     sql.push(
+      // The main environment of a project has the project's id.
       `INSERT INTO projects (id, organization_id, name) VALUES (${team.id}, '${organization}', ${text(name)});`,
-      `INSERT INTO teams (id, project_id, name, api_token, replay_enabled, settings)
-       VALUES (${team.id}, ${team.id}, ${text(name)}, ${text(team.token)}, true, '{}');`,
+      `INSERT INTO teams (id, project_id, name, api_token, replay_enabled)
+       VALUES (${team.id}, ${team.id}, ${text(name)}, ${text(team.token)}, true);`,
       `INSERT INTO team_secret_keys (team_id, label, secure_value, scopes)
        VALUES (${team.id}, 'tests', ${text(hashKey(team.secretKey))}, '{feature_flag:read}');`,
     );
   });
-  sql.push(
-    "UPDATE users SET last_team_id = 1;",
-    ...["projects", "teams", "users"].map((table) => `SELECT setval(pg_get_serial_sequence('${table}', 'id'), 1000);`),
-    "COMMIT;",
-  );
+  sql.push(`UPDATE users SET last_team_id = ${teamIds[0]} WHERE id = ${userId};`, "COMMIT;");
   await stack.sql(sql.join("\n"));
   return accounts;
 }
 
-export async function seedFlags(stack: Stack, team: Team, flags: Flag[]) {
+export async function seedFlags(stack: Sql, team: Team, flags: Flag[]) {
   const rows = flags.map((flag) => `(${team.id}, ${text(flag.key)}, ${json(flag.filters)}, ${flag.active ?? true})`);
   await stack.sql(`INSERT INTO feature_flags (team_id, key, filters, active) VALUES ${rows.join(",\n")};`);
   await sleepUntilFresh();
 }
 
 /** A signed-in session without the sign-in page. Returns the cookie's value. */
-export async function seedSession(stack: Stack, userId: number): Promise<string> {
+export async function seedSession(stack: Sql, userId: number): Promise<string> {
   const secret = randomBytes(32).toString("hex");
   const hash = createHash("sha256").update(secret).digest("hex");
   await stack.sql(
