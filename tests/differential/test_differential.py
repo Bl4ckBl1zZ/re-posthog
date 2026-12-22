@@ -67,6 +67,16 @@ class TrafficTest(unittest.TestCase):
         for part in ("$process_person_profile", "$unset", "$set_once", "🦔", "日本語", "x" * 220):
             self.assertIn(part, text)
 
+    def test_a_group_changes_once_between_barriers(self):
+        seen = collections.Counter()
+        part = 0
+        for item in Traffic(1, 5000).requests():
+            if isinstance(item, Barrier):
+                part += 1
+                continue
+            seen.update((part, event["properties"]["$group_key"]) for event in item.events if event["event"] == "$groupidentify")
+        self.assertEqual(set(seen.values()), {1})
+
     def test_a_merged_person_has_one_active_id(self):
         traffic = Traffic(1, 5000)
         gone, seen = set(), []

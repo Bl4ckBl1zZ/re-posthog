@@ -242,17 +242,24 @@ class Traffic:
         # person at the same time give a random winner, also in PostHog.
         merged = {user.id for user in pairs["merge"][1::2]}
 
+        companies = []
+
         def changes(user):
             if user.kind in ("anonymous", "personless") or user.id in merged:
                 return []
             current = user.id
-            return [
+            events = [
                 self.web(user, "plan changed", current, {"$set": {"plan": user.rng.choice(PLANS), "bio": user.rng.choice(TEXTS)}}),
                 self.web(user, "$set", current, {"$set": {"seats": user.rng.randrange(100, 200)}, "$unset": ["ratio"]}),
                 self.web(user, "$set", current, {"$set_once": {"first_plan": "must not replace", "vip": user.number % 7 == 0}}),
-                self.group("company", user.company, {"name": f"Company {user.number}", "size": user.rng.randrange(1000),
-                                                     "industry": user.rng.choice(["tech", "farming", "médias"])}, user.next_time()),
             ]
+            # Once per group: of several changes in one batch PostHog keeps a random one.
+            if user.company not in companies:
+                companies.append(user.company)
+                events.append(self.group("company", user.company, {
+                    "name": f"Company {user.number}", "size": user.rng.randrange(1000),
+                    "industry": user.rng.choice(["tech", "farming", "médias"])}, user.next_time()))
+            return events
 
         yield from self.per_user(users, changes)
         yield Barrier()
@@ -261,6 +268,8 @@ class Traffic:
         # Late: happened before everything else, arrives now. Its $set still wins.
         yield Batch(0, [self.web(user, "late", user.id, {"$set": {"last_arrival": "late"}}, time_ms=START_MS - 40 * DAY_MS + user.number)
                         for user in sample])
+        # Replaces one property of a group and keeps the others.
+        yield Batch(3, [self.group("company", company, {"size": 5000 + number}, START_MS + DAY_MS) for number, company in enumerate(companies[:20])])
         # A retry of a batch, twice, with the same uuids. PostHog shows both until
         # ClickHouse merges them, so no query below counts this event name.
         repeated = [self.web(user, "sent twice", user.id) for user in sample]

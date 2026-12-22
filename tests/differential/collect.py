@@ -229,6 +229,8 @@ class Run:
                 for key in ("$session_id", "$window_id"):
                     if key in properties:
                         properties[key] = str(properties[key])[:13]   # the time; the rest depends on the namespace
+                if not str(properties.get("$ip", "203.0.113.")).startswith("203.0.113."):
+                    properties["$ip"] = "address of the sender"
                 if "$sent_at" in properties:
                     properties["$sent_at"] = self.moment(properties["$sent_at"], n)
                 key = f"{n} {name}"
@@ -329,11 +331,15 @@ class Run:
 
         users = self.traffic.users[:: max(1, len(self.traffic.users) // self.users)]
         # New definitions reach the flag service through a cache.
-        deadline = time.monotonic() + 120
-        while len(ask(users[0].id, users[0].company)) < len(wanted):
+        # It answers with errors while it does not know the cohort, see flag_cohort.
+        deadline = time.monotonic() + 330
+        while True:
+            first = attempt(lambda: ask(users[0].id, users[0].company))
+            if len(first) == len(wanted):
+                break
             if time.monotonic() > deadline:
-                raise RuntimeError("the flag service does not know the new flags after 2 minutes")
-            time.sleep(1)
+                raise RuntimeError(f"the flag service does not know the new flags: {first.get('error', len(first))}")
+            time.sleep(2)
         asked = [(name, user.company) for user in users for name in (user.id, user.anon)] + [(f"{self.ns}stranger", "nowhere")]
         with concurrent.futures.ThreadPoolExecutor(8) as pool:
             return dict(zip([name for name, _ in asked], pool.map(lambda pair: ask(*pair), asked)))
