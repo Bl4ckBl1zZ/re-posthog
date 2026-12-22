@@ -23,9 +23,9 @@ Phase 1 is running. Started 2026-12-22. The limit of 8 agents was lifted by the 
 | G1 Migration base and check | PR 11, fixing re-check findings (6 before copy); migration 0009 | g | crates/migrate except convert |
 | G2 Format converters | merged (PR 14) | convert:22200 | crates/migrate/src/convert |
 | H1 Reference PostHog, differential tests | running | h | tests/reference, tests/differential, tools/test/reference |
-| H2 SDK, load, crash and browser tests | done (19f386b), PR next, review running | sdke2e:22300 | tests/{sdk,load,crash,e2e}, tools/test |
+| H2 SDK, load, crash and browser tests | PR 25, review running | sdke2e:22300 | tests/{sdk,load,crash,e2e}, tools/test |
 | P1 Images, install, backup | PR 12, fixed (1892bcb), re-check running | pack:22400 | deploy, Dockerfile, docs/install.md, docs/operations.md |
-| A2 Capture endpoints | PR 18, fixing review findings | cap:22500 | crates/capture except disk_log |
+| A2 Capture endpoints | PR 18, fixed (9f2f600), short re-check, then merge | cap:22500 | crates/capture except disk_log |
 | A3 Ingestion, writer, GeoIP, mirror | PR 24, fixing review findings (4 high); then `prepare` and `ingested_event` | ingest:22600 | crates/ingest |
 | B1 Persons, groups, merges | PR 16, fixing review findings (3 high); migration 0007 | b | crates/persons |
 | D1 Flags and remote config | PR 15, last fixes after re-check, then merge | d | crates/flags |
@@ -79,7 +79,9 @@ trend 22 ms, with `FINAL` 263 ms.
 - Migration copies `is_email_verified`: null counts as confirmed, only `false` as not.
   Otherwise users lose their keys and second factor at the first password reset.
 - Allocator: jemalloc in the binary (after nine attacks 149 MiB stay, glibc 523 MiB). Server
-  start-up: half-close and a header read timeout.
+  start-up: HTTP/1 half-close with hyper-util's `auto::Builder` (`axum::serve` cannot: 8
+  of 200 beacons of closing pages were stored, 200 with it), with a permanent test over a
+  real socket; a header read timeout.
 - Wiring: a panic hook that logs only the location, since panic texts can hold customer data.
 - Wiring: the shared Postgres pool needs a time limit for sqlx's ping on release, as the
   jobs worker has. Without it, connections that go silent use up the pool for good.
