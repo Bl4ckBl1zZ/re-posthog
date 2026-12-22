@@ -1,0 +1,181 @@
+#!/usr/bin/env bash
+# Installs, updates, backs up and restores the stack in this folder.
+set -euo pipefail
+umask 077
+export LC_ALL=C
+HERE=$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" && pwd)
+# shellcheck source=lib.sh
+source "$HERE/lib.sh"
+# shellcheck source=backup.sh
+source "$HERE/backup.sh"
+
+REPOSITORY=ghcr.io/bl4ckbl1zz/re-posthog
+
+usage() {
+  cat <<'END'
+Usage: ./analytics <command>
+  install [--image REF] [--url URL] [--bind ADDRESS:PORT]
+                       check this server, create secrets, start; safe to repeat
+  update <version|image>
+                       back up, then switch to another version
+  backup               back up everything while it runs
+  backups              list the backups
+  verify <backup>      check the files of a backup
+  restore <backup> [--keep-log] [--with-version] [--new-key] [--yes]
+                       replace all data with a backup
+  status               containers, readiness and the last backup
+END
+}
+
+# --- install -----------------------------------------------------------------
+
+check_docker() {
+  command -v docker > /dev/null || die "Docker is not installed: https://docs.docker.com/engine/install/"
+  local engine compose
+  engine=$(docker version --format '{{.Server.Version}}' 2>/dev/null) ||
+    die "cannot talk to Docker. Is it running, and may this user use it? Try with sudo."
+  compose=$(docker compose version --short 2>/dev/null) || die "the Docker Compose plugin is missing"
+  at_least "$engine" 25.0 || die "Docker $engine is too old, 25.0 or newer is needed"
+  at_least "${compose#v}" 2.24 || die "Docker Compose $compose is too old, 2.24 or newer is needed"
+}
+
+at_least() { [[ $(printf '%s\n%s\n' "$2" "$1" | sort -V | head -1) == "$2" ]]; }
+
+check_server() {
+  local memory root free address host port
+  case $(uname -m) in
+    x86_64) grep -qw sse4_2 /proc/cpuinfo || die "ClickHouse needs a CPU with SSE 4.2" ;;
+    aarch64) grep -qw atomics /proc/cpuinfo || die "ClickHouse needs an ARMv8.2 CPU" ;;
+    *) die "$(uname -m) is not supported, only x86_64 and aarch64" ;;
+  esac
+  memory=$(free -m | awk '$1 == "Mem:" { print $2 }')
+  # A server sold with 4 GB shows a little less.
+  if ((memory < 3500)); then die "this server has $memory MB of RAM, 4 GB is needed"; fi
+  root=$(docker info --format '{{.DockerRootDir}}')
+  free=$(df -Pm "$root" 2>/dev/null | awk 'NR == 2 { print $4 }')
+  if [[ -z $free ]]; then
+    warn "cannot see the disk that Docker uses ($root)"
+  elif ((free < 10240)); then
+    die "only $free MB free on the disk of $root, 10 GB is needed to start"
+  elif ((free < 20480)); then
+    warn "only $free MB free on the disk of $root"
+  fi
+  address=$(setting HTTP_BIND 127.0.0.1:8000) host=${address%:*} port=${address##*:}
+  [[ $address == *:* && $port =~ ^[0-9]+$ ]] || die "HTTP_BIND must look like 127.0.0.1:8000, not '$address'"
+  if [[ -z $(docker ps -q --filter "label=com.docker.compose.project=$PROJECT" --filter label=com.docker.compose.service=app) ]] &&
+    [[ -n $(ss -Hltn "sport = :$port") ]]; then
+    die "port $port is in use. Choose another one: --bind $host:PORT"
+  fi
+  # Event times come from this clock, and TOTP logins depend on it.
+  if [[ $(timedatectl show -p NTPSynchronized --value 2>/dev/null) != yes ]] &&
+    ! chronyc -n tracking 2>/dev/null | grep -q '^Leap status *: Normal'; then
+    warn "cannot confirm that the clock is synchronised. Check it: timedatectl"
+  fi
+}
+
+random() { head -c 32 /dev/urandom | od -An -tx1 | tr -d ' \n'; }
+
+install_stack() {
+  local image='' name
+  while (($#)); do
+    [[ -n ${2:-} ]] || die "$1 needs a value"
+    case $1 in
+      --image) image=$2 ;;
+      --url) set_setting SITE_URL "$2" ;;
+      --bind) set_setting HTTP_BIND "$2" ;;
+      *) die "unknown option $1" ;;
+    esac
+    shift 2
+  done
+  if [[ -z $image && -z $(setting ANALYTICS_IMAGE) ]]; then
+    name=$(git -C "$HERE" describe --tags --exact-match 2>/dev/null) ||
+      die "this folder is not at a released version. Name the image: --image $REPOSITORY:VERSION"
+    image=$REPOSITORY:$name
+  fi
+  say "checking this server"
+  check_docker
+  check_server
+  if [[ -z $(setting POSTGRES_PASSWORD) && -n $(docker volume ls -q --filter "label=com.docker.compose.project=$PROJECT") ]]; then
+    die "there is data of an earlier installation, but .env with its passwords is gone. Put .env back, or remove the volumes."
+  fi
+  if [[ -n $image ]]; then set_setting ANALYTICS_IMAGE "$image"; fi
+  for name in SECRET_KEY POSTGRES_PASSWORD CLICKHOUSE_PASSWORD CLICKHOUSE_READER_PASSWORD; do
+    if [[ -z $(setting "$name") ]]; then set_setting "$name" "$(random)"; fi
+  done
+  say "starting"
+  pull "$(setting ANALYTICS_IMAGE)"
+  compose up -d --wait --wait-timeout 300 || { compose ps -a; compose logs --tail 20; die "not all services are healthy"; }
+  wait_ready || die "installed, but not working"
+  say "running at $(setting HTTP_BIND 127.0.0.1:8000)"
+  echo "Next:"
+  echo "  - Copy $HERE/.env to a safe place. Backups cannot be used fully without its SECRET_KEY."
+  echo "  - Put a reverse proxy with TLS in front, and schedule backups: docs/install.md"
+}
+
+# Images built on this server are not in a registry.
+pull() {
+  docker image inspect "$1" > /dev/null 2>&1 || docker pull -q "$1" > /dev/null ||
+    die "cannot get the image $1. A private registry needs: docker login ${1%%/*}"
+}
+
+# --- update ------------------------------------------------------------------
+
+update() {
+  local target=${1:-} old image back='' id
+  [[ -n $target ]] || die "which version? ./analytics update v1.2.3"
+  old=$(setting ANALYTICS_IMAGE)
+  [[ -n $old ]] || die "not installed: there is no .env"
+  if [[ $target == *[:/]* ]]; then image=$target; else image=$REPOSITORY:$target; fi
+  pull "$image"
+  # A version is also a tag of these files: compose.yml changes with the app.
+  if [[ $image != "$target" ]] && git -C "$HERE" rev-parse --git-dir > /dev/null 2>&1; then
+    git -C "$HERE" fetch -q --tags || die "cannot fetch the new version of the files"
+    git -C "$HERE" rev-parse -q --verify "refs/tags/$target" > /dev/null || die "there is no version $target"
+    git -C "$HERE" diff --quiet HEAD || die "files here were changed. Use compose.override.yml, and undo with git."
+    back="git -C $HERE checkout -q $(git -C "$HERE" rev-parse HEAD) && "
+  fi
+  backup
+  id=$BACKUP_ID
+  if [[ -n $back ]]; then git -C "$HERE" checkout -q "refs/tags/$target"; fi
+  set_setting ANALYTICS_IMAGE "$image"
+  say "starting $image"
+  # A new process, because these scripts may just have changed.
+  if ! "$HERE/analytics" start-updated; then
+    echo "The update failed. To go back to $old with all events since the backup:" >&2
+    echo "  $back$HERE/analytics restore $id --with-version --keep-log --yes" >&2
+    exit 1
+  fi
+  say "updated. To go back later:"
+  echo "  $back$HERE/analytics restore $id --with-version --keep-log"
+}
+
+start_updated() {
+  compose up -d --wait --wait-timeout 300 || { compose ps -a; return 1; }
+  wait_ready
+}
+
+status() {
+  docker ps -a --filter "label=com.docker.compose.project=$PROJECT" \
+    --format 'table {{.Label "com.docker.compose.service"}}\t{{.Status}}\t{{.Image}}'
+  echo "ready: $(http_status /_ready)"
+  echo "last backup: $(list_backups | tail -1)"
+}
+
+# --- main --------------------------------------------------------------------
+
+command=${1:-help}
+shift || true
+if [[ $command != help && $command != --help && $command != install ]]; then check_docker; fi
+PROJECT=$(setting COMPOSE_PROJECT_NAME analytics)
+case $command in
+  install) lock; install_stack "$@" ;;
+  update) lock; update "$@" ;;
+  start-updated) start_updated ;;
+  backup) lock; backup ;;
+  backups) list_backups ;;
+  verify) verify "${1:-}" ;;
+  restore) lock; restore "$@" ;;
+  status) status ;;
+  help | --help) usage ;;
+  *) usage >&2; exit 2 ;;
+esac

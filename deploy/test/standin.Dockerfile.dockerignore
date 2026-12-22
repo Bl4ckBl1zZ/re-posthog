@@ -1,0 +1,3 @@
+*
+!migrations
+!deploy/test/standin.py
