@@ -21,7 +21,7 @@ def client():
     jar = http.cookiejar.CookieJar()
     opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
 
-    def call(method, url, body=None, key=None):
+    def call(method, url, body=None, key=None, refused=None):
         headers = {"Content-Type": "application/json", "Referer": url}
         if key:
             headers["Authorization"] = f"Bearer {key}"
@@ -34,6 +34,8 @@ def client():
             with opener.open(request, timeout=120) as response:
                 return json.loads(response.read() or b"null")
         except urllib.error.HTTPError as error:
+            if error.code == refused:
+                return None
             raise SystemExit(f"setup: {method} {url}: {error.code} {error.read()[:600]!r}") from error
 
     return call
@@ -48,13 +50,15 @@ def main(base, path, env_file):
     with open(env_file) as file:
         env = dict(line.rstrip("\n").split("=", 1) for line in file)
     call = client()
-    call("POST", f"{base}/api/signup/", {
-        "first_name": "Reference",
-        "email": EMAIL,
-        "password": PASSWORD,
-        "organization_name": "Reference",
-        "role_at_organization": "engineering",
-    })
+    # The account exists already when an earlier set-up stopped halfway.
+    if not call("POST", f"{base}/api/login/", {"email": EMAIL, "password": PASSWORD}, refused=400):
+        call("POST", f"{base}/api/signup/", {
+            "first_name": "Reference",
+            "email": EMAIL,
+            "password": PASSWORD,
+            "organization_name": "Reference",
+            "role_at_organization": "engineering",
+        })
     team = call("GET", f"{base}/api/users/@me/")["team"]
     key = call("POST", f"{base}/api/personal_api_keys/", {"label": "differential", "scopes": ["*"]})
     credentials = {

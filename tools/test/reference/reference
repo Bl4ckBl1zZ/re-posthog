@@ -103,8 +103,10 @@ stop_all() {
   mapfile -t ids < <(docker ps -aq "${labels[@]}")
   if ((${#ids[@]})); then
     say "stopping ${#ids[@]} containers"
-    docker stop -t 30 "${ids[@]}" >/dev/null
-    docker rm -v "${ids[@]}" >/dev/null
+    # Restarts off first, or a service that fails while the others stop comes back.
+    docker update --restart=no "${ids[@]}" >/dev/null || true
+    docker stop -t 30 "${ids[@]}" >/dev/null || say "some containers did not stop in time"
+    docker rm -f -v "${ids[@]}" >/dev/null
   fi
   while read -r name; do docker network rm "$name" >/dev/null; done \
     < <(docker network ls --format '{{.Name}}' "${labels[@]}")

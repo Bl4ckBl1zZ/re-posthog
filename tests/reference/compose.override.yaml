@@ -12,6 +12,7 @@ x-common: &common
 
 x-app: &app-env
   SITE_URL: http://127.0.0.1:${REFERENCE_PORT}
+  SECURE_COOKIES: "false" # plain HTTP on loopback
   OPT_OUT_CAPTURE: "true"
   OBJECT_STORAGE_PUBLIC_ENDPOINT: http://127.0.0.1:${REFERENCE_PORT}
   BROWSERLESS_CDP_URL: ""
