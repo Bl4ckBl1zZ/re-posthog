@@ -5,8 +5,8 @@
 # Images from Docker Hub come from its public mirror at Google: Docker Hub limits
 # anonymous downloads. The digest decides what is accepted.
 x-common: &common
-  # Several services exit until the ones they need are up. Unlike PostHog's
-  # unless-stopped, this does not bring the stack back after a reboot.
+  # Several services exit until the ones they need are up. The start script turns
+  # this off once all run, or Docker would revive them after a restart of WSL.
   restart: on-failure:20
   labels: &labels { job: rewrite, lane: h, reference: "${REFERENCE_SET}" }
 
