@@ -1,0 +1,54 @@
+import { expect, test } from './fixtures'
+
+const url = '/project/1/activity/live'
+
+test('events arrive and can be opened', async ({ page, checkPage }) => {
+  await page.goto(url)
+  await expect(page.getByText('Live', { exact: true })).toBeVisible()
+  const counter = page.getByText(/events since/)
+  await expect(counter).toHaveText(/^4\d events/)
+  await checkPage('live')
+  const before = await counter.textContent()
+  await expect(counter).not.toHaveText(before ?? '')
+
+  await page.getByRole('button', { name: 'Pause' }).click()
+  await expect(page.getByText('Paused', { exact: true })).toBeVisible()
+  // What had arrived already is drawn a moment later.
+  await page.waitForTimeout(400)
+  const paused = await counter.textContent()
+  await page.waitForTimeout(1200)
+  await expect(counter).toHaveText(paused ?? '')
+
+  await page.getByRole('button', { name: 'order placed' }).first().click()
+  const details = page.getByRole('region', { name: 'Details of order placed' })
+  await expect(details).toContainText('"$browser": "Chrome"')
+  await details.scrollIntoViewIfNeeded()
+  await checkPage('live-details')
+  await details.getByRole('button', { name: 'Close details' }).click()
+  await expect(details).toHaveCount(0)
+})
+
+test('filters are in the address', async ({ page }) => {
+  await page.goto(url)
+  await page.getByRole('textbox', { name: 'Event name' }).fill('order placed')
+  await expect(page).toHaveURL(/event=order/)
+  await expect(page.getByRole('button', { name: 'order placed' }).first()).toBeVisible()
+  await expect(page.getByRole('button', { name: '$pageview' })).toHaveCount(0)
+  await page.reload()
+  await expect(page.getByRole('textbox', { name: 'Event name' })).toHaveValue('order placed')
+})
+
+test('waiting for the first event', async ({ page, checkPage }) => {
+  await page.goto(`${url}?event=never`)
+  await expect(page.getByText('Waiting for events')).toBeVisible()
+  await checkPage('live-empty')
+})
+
+test('a stream that is refused', async ({ page, checkPage }) => {
+  await page.route('**/live_events/**', (route) =>
+    route.fulfill({ status: 403, json: { code: 'permission_denied', detail: 'You do not have permission to do this.' } }),
+  )
+  await page.goto(url)
+  await expect(page.getByRole('alert')).toContainText('You do not have permission to do this.')
+  await checkPage('live-refused')
+})

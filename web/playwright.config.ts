@@ -7,6 +7,7 @@ const narrow = { ...chrome, viewport: { width: 390, height: 844 }, hasTouch: tru
 /** Runs against `dist`, so build first. Each worker serves it on its own port: see e2e/fixtures.ts. */
 export default defineConfig({
   testDir: 'e2e',
+  testMatch: '*.spec.ts',
   fullyParallel: true,
   forbidOnly: !!process.env.CI,
   workers: 6,

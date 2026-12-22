@@ -13,6 +13,8 @@ import { createMockServer, type MockServer } from '@/testing/mock'
 import { createWorld, type World } from '@/testing/world'
 
 const DIST = fileURLToPath(new URL('../dist', import.meta.url))
+/** A page with every component, only for these tests. */
+const GALLERY = fileURLToPath(new URL('gallery/dist', import.meta.url))
 const TYPES: Record<string, string> = {
   '.css': 'text/css',
   '.html': 'text/html; charset=utf-8',
@@ -24,14 +26,16 @@ const TYPES: Record<string, string> = {
 const BASE_PORT = Number(process.env.E2E_PORT ?? 20500)
 
 /** Serves the built app the way the real server does: files, and `index.html` for pages. */
-function sendFile(request: IncomingMessage, response: ServerResponse, path: string) {
-  const file = join(DIST, normalize(path))
-  const found = file.startsWith(DIST) && existsSync(file) && statSync(file).isFile()
+function sendFile(request: IncomingMessage, response: ServerResponse, url: string) {
+  const isGallery = url.startsWith('/gallery/')
+  const root = isGallery ? GALLERY : DIST
+  const file = join(root, normalize(isGallery ? url.slice('/gallery'.length) : url))
+  const found = file.startsWith(root) && existsSync(file) && statSync(file).isFile()
   if (!found && !request.headers.accept?.includes('text/html')) {
     response.writeHead(404).end()
     return
   }
-  const target = found ? file : join(DIST, 'index.html')
+  const target = found ? file : join(root, 'index.html')
   response.writeHead(200, { 'Content-Type': TYPES[extname(target)] ?? 'application/octet-stream' })
   createReadStream(target).pipe(response)
 }
