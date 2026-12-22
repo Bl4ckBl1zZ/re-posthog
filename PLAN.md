@@ -87,6 +87,11 @@ exist when v3 is ready, unless it is archived or retention is raised first.
 
 ## Waiting on the user
 
+## Overload log
+- 2026-12-22, about 21:10: a job waited 16 minutes for a slot. Memory and CPU were
+  fine. Three slots were held by long jobs. They were told to split or stop them,
+  and boat.dev overflow was started (O1). No new heavy lanes until this is better.
+
 ## boat.dev
 `boat create`. Extra starts are off; keep them off.
 At 2026-12-22 the account had 1,233 h left until 2027-01-08, and other work had

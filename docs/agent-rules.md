@@ -47,6 +47,10 @@ Read this before starting. Your brief wins where it is more specific.
 - Heavy jobs (Rust builds, full suites, browser tests, reference PostHog) must
   hold one of 4 slots, run at low priority, and use `CARGO_BUILD_JOBS=7`.
   Release the slot as soon as the job ends.
+- Keep a slot job under about 4 minutes, since many lanes share 4 slots. Split long
+  ones: few random cases while you work and the full number once at the end, one or
+  two planted bugs per job. Waiting and idle measurements need no slot.
+- No emulated arm64 runs. The orchestrator tests arm64 for all lanes together.
 - One target directory per lane, shared sccache.
 - Shared test Postgres and ClickHouse: use only your lane's database. Crash and
   migration tests use their own containers.
