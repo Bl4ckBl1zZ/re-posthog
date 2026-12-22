@@ -128,6 +128,7 @@ function Members() {
     },
     {
       id: 'level',
+      belowOnPhone: true,
       header: 'Role',
       sortValue: (member) => member.level,
       cell: (member) =>

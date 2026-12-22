@@ -241,12 +241,12 @@ export function DataTable<Row>({
                 'px-3 align-middle',
                 isVirtual ? 'truncate' : !phone && 'py-1.5',
                 phone && 'min-w-0 self-center',
-                isMoved && 'flex items-baseline gap-1.5 pt-0.5 pl-4 text-xs',
+                isMoved && 'flex items-baseline gap-1.5 pt-0.5 pl-4 text-xs wrap-anywhere',
                 column.align === 'right' && 'text-right tabular-nums',
               )}
             >
               {isMoved && (
-                <span aria-hidden className="text-muted">
+                <span aria-hidden className="shrink-0 text-muted">
                   {column.header}
                 </span>
               )}

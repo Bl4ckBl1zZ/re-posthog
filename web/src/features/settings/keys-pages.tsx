@@ -119,6 +119,7 @@ function KeyList({ title, queryKey, load, onCreate, onDelete, initialScopes, ren
     { id: 'mask', header: 'Key', belowOnPhone: true, cell: (key) => <code className="font-mono text-xs">{key.mask_value}</code> },
     {
       id: 'scopes',
+      belowOnPhone: true,
       header: 'Access',
       cell: (key) => <span className="line-clamp-2 min-w-40">{describeScopes(key.scopes)}</span>,
     },
