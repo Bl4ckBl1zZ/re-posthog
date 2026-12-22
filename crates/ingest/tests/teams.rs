@@ -271,7 +271,10 @@ async fn parked_events_survive_a_restore() {
 
     // The backup.
     let backup = tempfile::tempdir().unwrap();
-    copy(&data.join("ingest/parked"), &backup.path().join("ingest/parked"));
+    copy(
+        &data.join("ingest/parked"),
+        &backup.path().join("ingest/parked"),
+    );
     std::fs::copy(data.join("persons"), backup.path().join("persons")).unwrap();
     let position = log.position(Stream::Events, Name::Ingest).await.unwrap();
     let mut restored = vec![];

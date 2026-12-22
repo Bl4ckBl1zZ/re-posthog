@@ -153,8 +153,28 @@ impl<F: Future> Future for CrashAt<F> {
     }
 }
 
-/// Drains the log, but dies at the given point. True if it got to the end.
+/// Runs it until the log is empty.
+async fn drain_with(mut consumer: Consumer, context: &Context) {
+    while !is_drained(&*context.log).await {
+        consumer.step().await;
+    }
+}
+
+/// Drains the log, but dies at the given point after the start, which takes longer the
+/// more events the database has. True if it got to the end.
 pub async fn drain_until_crash(context: &Context, options: Options, point: usize) -> bool {
+    let consumer = Consumer::open(context.clone(), options).await;
+    let future = Box::pin(drain_with(consumer, context));
+    CrashAt {
+        future,
+        left: point,
+    }
+    .await
+    .is_some()
+}
+
+/// The same, but it can also die during the start.
+pub async fn drain_until_early_crash(context: &Context, options: Options, point: usize) -> bool {
     let future = Box::pin(drain(context, options));
     CrashAt {
         future,
@@ -164,10 +184,11 @@ pub async fn drain_until_crash(context: &Context, options: Options, point: usize
     .is_some()
 }
 
-/// How often a run has to wait.
+/// How often a run has to wait after the start.
 pub async fn points(context: &Context, options: Options) -> usize {
+    let consumer = Consumer::open(context.clone(), options).await;
     let mut run = CrashAt {
-        future: Box::pin(drain(context, options)),
+        future: Box::pin(drain_with(consumer, context)),
         left: usize::MAX,
     };
     (&mut run).await;

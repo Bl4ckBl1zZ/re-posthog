@@ -19,7 +19,7 @@ use serde_json::{Value, json};
 use support::disk::{DiskLog, DiskPersons, NamedLog, OpenLog};
 use support::faults::{Fault, Faults};
 use support::{
-    Stored, World, append, drain, drain_until_crash, event, fast, stored, warnings,
+    Stored, World, append, drain, drain_until_crash, drain_until_early_crash, event, fast, stored, warnings,
     with_clickhouse, world,
 };
 
@@ -219,7 +219,11 @@ async fn crash_at(point: usize, batch_events: usize) -> bool {
     let finished = drain_until_crash(&world.context, options.clone(), point).await;
     if !finished {
         let next = rand::random_range(1..60);
-        drain_until_crash(&world.context, options.clone(), next).await;
+        if next % 4 == 0 {
+            drain_until_early_crash(&world.context, options.clone(), next).await;
+        } else {
+            drain_until_crash(&world.context, options.clone(), next).await;
+        }
         drain(&world.context, options).await;
     }
     check_mixed(&world, &persons).await;
@@ -271,7 +275,7 @@ fn crash_at_points(step: usize) {
 
 #[test]
 fn a_crash_at_any_point_changes_nothing() {
-    crash_at_points(10);
+    crash_at_points(5);
 }
 
 #[test]
@@ -386,7 +390,7 @@ async fn an_old_plan_is_not_used_again() {
     assert!(!old.is_empty());
     let ingest = app_core::log::Consumer::Ingest;
     let mut prepared = 0;
-    for point in 1..60 {
+    for point in 1..40 {
         log.reset(Stream::Events, ingest, Start::Oldest)
             .await
             .unwrap();

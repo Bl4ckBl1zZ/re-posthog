@@ -182,7 +182,11 @@ impl Consumer {
         // The log still has these: the process ended before the commit, or the position
         // was moved back after a restore. They come again from there, in order.
         for file in parked.since(position.committed) {
-            if until_done("parked", retry, async |_| is_in_log(&*context.log, &file).await).await {
+            if until_done("parked", retry, async |_| {
+                is_in_log(&*context.log, &file).await
+            })
+            .await
+            {
                 until_done("parked", retry, async |_| parked.remove(&file)).await;
             }
         }
@@ -940,7 +944,9 @@ async fn is_in_log(log: &dyn DurableLog, file: &parked::File) -> Result<bool, Lo
         if !log.bounds(Stream::Events).await?.contains(&offset) {
             return Ok(false);
         }
-        let batch = log.read(Stream::Events, offset, Some(offset + 1), 1).await?;
+        let batch = log
+            .read(Stream::Events, offset, Some(offset + 1), 1)
+            .await?;
         let same = batch.entries.first().is_some_and(|entry| {
             let Entry::Record(found) = entry else {
                 return false;
