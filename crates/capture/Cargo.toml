@@ -21,11 +21,11 @@ bytes.workspace = true
 chrono.workspace = true
 crc32c.workspace = true
 # These three decide how PostHog reads timestamps, which are part of the event key.
-dateparser = "0.2.1"
+dateparser.workspace = true
 flate2.workspace = true
-form_urlencoded = "1.2.3"
+form_urlencoded.workspace = true
 futures.workspace = true
-jiff = { version = "0.1.29", default-features = false, features = ["std"] }
+jiff.workspace = true
 rand.workspace = true
 reqwest.workspace = true
 rustix.workspace = true
@@ -33,7 +33,7 @@ serde.workspace = true
 serde_json = { workspace = true, features = ["unbounded_depth"] }
 sqlx.workspace = true
 thiserror.workspace = true
-time = { version = "0.3.55", default-features = false, features = ["parsing", "std"] }
+time.workspace = true
 tokio-util.workspace = true
 tokio.workspace = true
 tower-http.workspace = true
@@ -47,7 +47,7 @@ zstd.workspace = true
 app-core = { workspace = true, features = ["testing"] }
 http-body-util.workspace = true
 proptest.workspace = true
-lz-str = "0.2.1"
+lz-str.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["test-util"] }
 tower.workspace = true
