@@ -1,0 +1,165 @@
+# Applied on top of PostHog's own docker-compose.hobby.yml (MIT) by
+# tools/test/reference/reference. It pins images, adds labels and memory limits,
+# publishes loopback ports only and cuts dependencies on services we leave out.
+# The services that start are listed in services.txt.
+# Images from Docker Hub come from its public mirror at Google: Docker Hub limits
+# anonymous downloads. The digest decides what is accepted.
+x-common: &common
+  restart: "no" # a reboot or a killed job must never bring the stack back
+  labels: &labels { job: rewrite, lane: h, reference: "${REFERENCE_SET}" }
+
+x-app: &app-env
+  SITE_URL: http://127.0.0.1:${REFERENCE_PORT}
+  OPT_OUT_CAPTURE: "true"
+  OBJECT_STORAGE_PUBLIC_ENDPOINT: http://127.0.0.1:${REFERENCE_PORT}
+  BROWSERLESS_CDP_URL: ""
+  HEATMAP_BROWSERLESS_URL: ""
+
+x-node: &node ghcr.io/posthog/posthog-node:latest@sha256:815a6699555bf8fb2cd71db688b14a6942da2ad51f3ea44813c08a6279781007
+x-posthog: &posthog ghcr.io/posthog/posthog:91bf421c3992a75773e7b2a5194978f76b57fa22@sha256:0ac82b6b0ade642cb2cc4716db58d28934d33cfc6205abdbe513cbd11cbc642d
+x-capture: &capture ghcr.io/posthog/posthog/capture:master@sha256:03bc2a9b467d3c2848214174e2b4b0308c88ecb9eceb7eb6513aa18c9347fb9e
+x-consumer: &consumer ghcr.io/posthog/posthog/ingestion-consumer:master@sha256:733675f361f61de5da54de68bf4efd9c7071d11223fc6120a900c9a95419d1b4
+x-router: &router ghcr.io/posthog/posthog/personhog-router:master@sha256:e2a625c6c4068b49041e93441ea527f819e012414214d03605e43881973461ff
+x-postgres: &postgres mirror.gcr.io/library/postgres:15.12-alpine@sha256:ef9d1517df69c4d27dbb9ddcec14f431a2442628603f4e9daa429b92ae6c3cd1
+x-redpanda: &redpanda mirror.gcr.io/redpandadata/redpanda:v25.1.9@sha256:8f7e9e4c1422baaa1a5e2a6c6c668cfe05442cb3cb476542c7dff61725e6fe31
+x-etcd: &etcd quay.io/coreos/etcd:v3.6.8@sha256:b88bf32c663e2599bd3742ded6cd9106431288528c0d2c9425fb03f348f59419
+
+services:
+  db:
+    <<: *common
+    image: *postgres
+    mem_limit: 1g
+    ports: !override ["127.0.0.1:20701:5432"]
+  redis7:
+    <<: *common
+    image: mirror.gcr.io/library/redis:7.2-alpine@sha256:2f66de68111e64c3927859f158f8e666066dae2b97d9f82770a6f37a5aa1c335
+    mem_limit: 300m
+  zookeeper:
+    <<: *common
+    image: mirror.gcr.io/library/zookeeper:3.7.0@sha256:341cf7411329fd5a3ea37640073e7b8f063175168c0f0d99179e9606e035a80c
+    environment: { JVMFLAGS: "-Xmx256m" }
+    mem_limit: 512m
+  clickhouse:
+    <<: *common
+    image: ghcr.io/posthog/clickhouse-posthog:26.9.5.2-posthog-c73aad4ad67d@sha256:feac30bb98c5e66f70c88ecfa2669018ac96d251c1ac54960177500970543138
+    mem_limit: 5g
+    ports: !override ["127.0.0.1:20702:8123"]
+  kafka:
+    <<: *common
+    image: *redpanda
+    mem_limit: 1536m
+    volumes: !override ["redpanda-data:/var/lib/redpanda/data"]
+    command: !override
+      - redpanda
+      - start
+      - --kafka-addr internal://0.0.0.0:9092
+      - --advertise-kafka-addr internal://kafka:9092
+      - --rpc-addr kafka:33145
+      - --advertise-rpc-addr kafka:33145
+      - --mode dev-container
+      - --smp 1
+      - --memory 1G
+      - --reserve-memory 0M
+      - --overprovisioned
+      - --set redpanda.empty_seed_starts_cluster=false
+      - --seeds kafka:33145
+      - --set redpanda.auto_create_topics_enabled=true
+  kafka-init: { <<: *common, image: *redpanda, mem_limit: 256m }
+  objectstorage:
+    <<: *common
+    image: mirror.gcr.io/chrislusf/seaweedfs:4.54@sha256:4b42c212543a0acd4c0e675215ecdcaf62a186ef98def76c7e12701871222d15
+    container_name: !reset null
+    mem_limit: 512m
+    ports: !override ["127.0.0.1:20703:19000"]
+
+  web:
+    <<: *common
+    image: *posthog
+    mem_limit: 4g
+    environment: { <<: *app-env, GRANIAN_WORKERS: "1" }
+  worker:
+    <<: *common
+    image: *posthog
+    mem_limit: 3g
+    environment: { <<: *app-env, WEB_CONCURRENCY: "1" }
+    networks: !override [default]
+    depends_on: !override
+      db: { condition: service_healthy }
+      redis7: { condition: service_healthy }
+      kafka: { condition: service_healthy }
+      personhog-tables-ready: { condition: service_completed_successfully }
+
+  capture: { <<: *common, image: *capture, mem_limit: 256m }
+  replay-capture: { <<: *common, image: *capture, mem_limit: 256m }
+  ingestion-analytics-processor: { <<: *common, image: *node, mem_limit: 1g }
+  ingestion-analytics-main-consumer: { <<: *common, image: *consumer, mem_limit: 256m }
+  ingestion-analytics-historical-consumer: { <<: *common, image: *consumer, mem_limit: 256m }
+  ingestion-analytics-overflow-consumer: { <<: *common, image: *consumer, mem_limit: 256m }
+  ingestion-sessionreplay: { <<: *common, image: *node, mem_limit: 768m }
+  recording-api: { <<: *common, image: *node, mem_limit: 768m }
+  property-defs-rs:
+    <<: *common
+    image: ghcr.io/posthog/posthog/property-defs-rs:master@sha256:e4c5b7d8e7ea2af79732ddda362f6471c9b649d52730d604e5c189675726cf6b
+    mem_limit: 256m
+
+  personhog-replica:
+    <<: *common
+    image: ghcr.io/posthog/posthog/personhog-replica:master@sha256:997f7c73ed89d4b0438ac3bb6cea9bc0ea81a7021abb8d8e1067692d90744f59
+    mem_limit: 256m
+  personhog-router: { <<: *common, image: *router, mem_limit: 128m }
+  personhog-router-leader: { <<: *common, image: *router, mem_limit: 128m }
+  personhog-leader:
+    <<: *common
+    image: ghcr.io/posthog/posthog/personhog-leader:master@sha256:ad704ed4059d9bf9335afacebb8b5fbb9587bddf58d0f1bd29029030a0770d52
+    mem_limit: 512m
+  personhog-writer:
+    <<: *common
+    image: ghcr.io/posthog/posthog/personhog-writer:master@sha256:3b8d8b8635e65c8961eb0e61813be7e25dce274757b74f7e0999714eb9354964
+    mem_limit: 256m
+  personhog-identity:
+    <<: *common
+    image: ghcr.io/posthog/posthog/personhog-identity:master@sha256:8661f805c5856755ec0e9e0fd175266a930e0fc821b034d7976a104a430afd41
+    mem_limit: 256m
+  personhog-publisher:
+    <<: *common
+    image: ghcr.io/posthog/posthog/personhog-publisher:master@sha256:125cc3332868790c3cf1f7c3fdc272e87e1c71cae87e79981a21c9701e2f7cd0
+    mem_limit: 256m
+  personhog-changelog-relay:
+    <<: *common
+    image: ghcr.io/posthog/posthog/personhog-changelog-relay:master@sha256:567c04fd4bcb2231b5e1dfd1b99c703a3e58df78847b9bce504165356357e082
+    mem_limit: 256m
+  etcd: { <<: *common, image: *etcd, mem_limit: 256m }
+  personhog-etcd-init: { <<: *common, image: *etcd, mem_limit: 64m }
+  personhog-tables-ready: { <<: *common, image: *postgres, mem_limit: 64m }
+
+  feature-flags:
+    <<: *common
+    image: ghcr.io/posthog/posthog/feature-flags:master@sha256:41247ff870545c79a6d34dfc560d94c1f06ff6a342795dc73cbcb4fd8a92720a
+    mem_limit: 512m
+  hypercache-server:
+    <<: *common
+    image: ghcr.io/posthog/posthog/hypercache-server:master@sha256:343dec54c121c7b536bda7a72ac27619d19d50280761f8277cfe7f746dd7765e
+    mem_limit: 128m
+  proxy:
+    <<: *common
+    image: mirror.gcr.io/library/caddy:2.11.9@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7
+    mem_limit: 128m
+    ports: !override ["127.0.0.1:${REFERENCE_PORT}:80"]
+    volumes: !override ["caddy-data:/data", "caddy-config:/config"]
+    depends_on: !override []
+
+networks:
+  default: { labels: *labels }
+
+volumes:
+  zookeeper-data: { labels: *labels }
+  zookeeper-datalog: { labels: *labels }
+  zookeeper-logs: { labels: *labels }
+  seaweedfs: { labels: *labels }
+  postgres-data: { labels: *labels }
+  clickhouse-data: { labels: *labels }
+  caddy-data: { labels: *labels }
+  caddy-config: { labels: *labels }
+  redis7-data: { labels: *labels }
+  redpanda-data: { labels: *labels }
+  etcd-data: { labels: *labels }

@@ -1,0 +1,10 @@
+# Differences between PostHog (a) and our app (b) that are intended. A change here
+# needs a review. Each entry:
+#
+#   [[accept]]
+#   path = "events/*/properties/$example"   # * and ? match anything, also "/"
+#   a = "old"                               # optional: only for these exact values
+#   b = "new"
+#   reason = "Why users do not lose anything by it, with a link to the decision."
+#
+# Empty: our app has no endpoints to compare yet, and PostHog equals itself.
