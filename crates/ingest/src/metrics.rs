@@ -110,15 +110,17 @@ pub async fn metrics(log: &dyn DurableLog) -> Metrics {
             given_up: counters.given_up.load(Relaxed),
         })
     };
+    let events_skipped = lock(&c.skipped).clone();
+    let errors = lock(&c.errors).clone();
     Metrics {
         events_stored: c.events_stored.load(Relaxed),
-        events_skipped: lock(&c.skipped).clone(),
+        events_skipped,
         records_lost: c.records_lost.load(Relaxed),
         batches: c.batches.load(Relaxed),
         last_batch_events: c.last_batch_events.load(Relaxed),
         last_batch_bytes: c.last_batch_bytes.load(Relaxed),
         last_batch_ms: c.last_batch_ms.load(Relaxed),
-        errors: lock(&c.errors).clone(),
+        errors,
         ingest: lag(Stream::Events, Consumer::Ingest, &c.finished_at)
             .await
             .unwrap_or_default(),

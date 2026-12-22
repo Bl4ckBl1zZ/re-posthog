@@ -451,32 +451,38 @@ async fn kill_9_at_any_time_changes_nothing() {
         let directory = world.directory.path();
         DiskLog::create(&directory.join("log"), &records);
         let start = || {
-            tokio::process::Command::new(std::env::current_exe().unwrap())
+            std::process::Command::new(std::env::current_exe().unwrap())
                 .args(["--exact", "child", "--ignored", "--nocapture"])
                 .env("CHILD_DIRECTORY", directory)
                 .env("CHILD_TEAM", world.team.id.to_string())
                 .stdout(std::process::Stdio::null())
-                .kill_on_drop(true)
                 .spawn()
                 .unwrap()
         };
         let mut kills = 0;
         loop {
             let mut child = start();
-            let time = Duration::from_millis(rand::random_range(40..400));
-            match tokio::time::timeout(time, child.wait()).await {
-                Ok(status) => {
-                    assert!(status.unwrap().success());
-                    break;
-                }
-                // SIGKILL
-                Err(_) => child.kill().await.unwrap(),
+            // The last one may finish, so that the test ends.
+            let time = if kills < 40 {
+                rand::random_range(40..400)
+            } else {
+                60_000
+            };
+            let end = tokio::time::Instant::now() + Duration::from_millis(time);
+            let mut status = child.try_wait().unwrap();
+            while status.is_none() && tokio::time::Instant::now() < end {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+                status = child.try_wait().unwrap();
             }
-            kills += 1;
-            if kills == 40 {
-                assert!(start().wait().await.unwrap().success());
+            if let Some(status) = status {
+                assert!(status.success());
                 break;
             }
+            // SIGKILL
+            child.kill().unwrap();
+            child.wait().unwrap();
+            assert!(kills < 40, "it does not finish");
+            kills += 1;
         }
         println!("killed {kills} times");
         assert!(kills > 3);

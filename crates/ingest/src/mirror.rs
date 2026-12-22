@@ -18,7 +18,7 @@ use flate2::Compression;
 use flate2::write::GzEncoder;
 use futures::StreamExt;
 use reqwest::StatusCode;
-use reqwest::header::{CONTENT_ENCODING, CONTENT_TYPE, RETRY_AFTER};
+use reqwest::header::{CONTENT_ENCODING, CONTENT_TYPE, HeaderValue, RETRY_AFTER};
 use serde_json::json;
 use tokio::time::Instant;
 use uuid::Uuid;
@@ -81,6 +81,9 @@ pub async fn run(context: Context, options: MirrorOptions) {
     let http = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(10))
         .timeout(options.timeout)
+        // Shorter than what servers use. A request on a connection that they close just
+        // then has no answer, and a recording would not be sent again.
+        .pool_idle_timeout(Duration::from_secs(10))
         // A redirect would turn the request into a GET. The address must be right.
         .redirect(reqwest::redirect::Policy::none())
         .build();
@@ -263,11 +266,11 @@ impl Mirror {
     ) -> Vec<Refusal> {
         let mut refused = vec![];
         // Parts still to send, the next one last.
-        let mut parts = vec![0..events.len()];
+        let mut parts = Vec::from([(0, events.len())]);
         let url = format!("{}/batch/", self.url);
-        while let Some(part) = parts.pop() {
+        while let Some((from, to)) = parts.pop() {
             let mut body = format!("{{\"api_key\":{},\"batch\":[", quoted(&token));
-            for (n, (_, json)) in events[part.clone()].iter().enumerate() {
+            for (n, (_, json)) in events[from..to].iter().enumerate() {
                 if n > 0 {
                     body.push(',');
                 }
@@ -287,11 +290,11 @@ impl Mirror {
                 continue;
             };
             // One bad event makes it refuse the whole request.
-            if part.len() > 1 {
-                let middle = part.start + part.len() / 2;
-                parts.push(middle..part.end);
-                parts.push(part.start..middle);
-            } else if let Some((event, _)) = events.get(part.start) {
+            if to - from > 1 {
+                let middle = from.midpoint(to);
+                parts.push((middle, to));
+                parts.push((from, middle));
+            } else if let Some((event, _)) = events.get(from) {
                 refused.push(Refusal {
                     uuid: event.uuid,
                     status,
@@ -443,12 +446,15 @@ impl Mirror {
         let Ok(body) = encoder.write_all(body).and_then(|()| encoder.finish()) else {
             return Answer::Refused(0);
         };
+        // Not every marker can be a header.
+        let marker = HeaderValue::from_str(&self.marker);
+        let marker = marker.unwrap_or(HeaderValue::from_static("yes"));
         let request = self
             .http
             .post(url)
             .header(CONTENT_TYPE, "application/json")
             .header(CONTENT_ENCODING, "gzip")
-            .header(HEADER, &self.marker)
+            .header(HEADER, marker)
             .body(body);
         match request.send().await {
             Ok(response) => {
@@ -457,11 +463,11 @@ impl Mirror {
                 answer(response.status(), seconds.map(Duration::from_secs))
             }
             Err(error) if error.is_connect() => {
-                tracing::debug!(error = %error.without_url(), "no connection to the old PostHog");
+                tracing::warn!(error = %error.without_url(), "no connection to the old PostHog");
                 Answer::Later(None)
             }
             Err(error) => {
-                tracing::debug!(error = %error.without_url(), "no answer from the old PostHog");
+                tracing::warn!(error = %error.without_url(), "no answer from the old PostHog");
                 Answer::Unknown
             }
         }
