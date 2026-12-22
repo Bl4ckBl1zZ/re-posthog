@@ -353,7 +353,10 @@ pub async fn receive(
     let result = if announced > sent as u64 {
         Err(BodyError::TooLarge(sent))
     } else {
-        read(intake, &mut stream, format, sent, decoded).await
+        match intake.admit(announced) {
+            Ok(hold) => read(intake, hold, &mut stream, format, sent, decoded).await,
+            Err(busy) => Err(busy.into()),
+        }
     };
     if let Err(BodyError::TooLarge(_) | BodyError::Busy | BodyError::Corrupt) = result {
         drain(&mut stream, sent).await;
@@ -363,12 +366,12 @@ pub async fn receive(
 
 async fn read(
     intake: &Intake,
+    hold: Hold,
     stream: &mut BodyDataStream,
     format: Format,
     sent: usize,
     decoded: usize,
 ) -> Result<Received, BodyError> {
-    let hold = intake.admit()?;
     let start = |head: &[u8], hold: Hold| {
         let encoding = match format {
             Format::Is(encoding) => encoding,

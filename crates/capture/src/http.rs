@@ -40,15 +40,15 @@ pub const V1_METHODS: [Method; 2] = [Method::POST, Method::OPTIONS];
 /// proxies, and only those can be trusted.
 pub fn client_ip(config: &Config, request: &Parts) -> Option<IpAddr> {
     let forwarded = forwarded_for(&request.headers, config.trusted_proxies);
-    let ip = forwarded.unwrap_or_else(|| {
+    let ip = forwarded.or_else(|| {
         let connection = request.extensions.get::<ConnectInfo<SocketAddr>>();
         connection.map(|ConnectInfo(address)| address.ip())
     });
     ip.map(|ip| ip.to_canonical())
 }
 
-/// `None` if the header does not count, and `Some(None)` if it is not readable.
-fn forwarded_for(headers: &HeaderMap, proxies: usize) -> Option<Option<IpAddr>> {
+/// `None` if the header does not count or has no address there, such as `unknown`.
+fn forwarded_for(headers: &HeaderMap, proxies: usize) -> Option<IpAddr> {
     if proxies == 0 {
         return None;
     }
@@ -60,7 +60,7 @@ fn forwarded_for(headers: &HeaderMap, proxies: usize) -> Option<Option<IpAddr>> 
     let entry = entries.get(entries.len().saturating_sub(proxies))?;
     let with_port = || entry.parse::<SocketAddr>().ok().map(|a| a.ip());
     let bare = entry.trim_start_matches('[').trim_end_matches(']');
-    Some(bare.parse().ok().or_else(with_port))
+    bare.parse().ok().or_else(with_port)
 }
 
 pub fn user_agent(headers: &HeaderMap) -> Option<&str> {
@@ -189,11 +189,14 @@ mod tests {
         let of = |lines: &[&'static str], proxies| {
             let mut headers = HeaderMap::new();
             for line in lines {
-                headers.append("x-forwarded-for", HeaderValue::from_static(line));
+                headers.append(
+                    "x-forwarded-for",
+                    HeaderValue::from_bytes(line.as_bytes()).unwrap(),
+                );
             }
-            forwarded_for(&headers, proxies).map(|ip| ip.map(|ip| ip.to_string()))
+            forwarded_for(&headers, proxies).map(|ip| ip.to_string())
         };
-        let ip = |ip: &str| Some(Some(ip.to_owned()));
+        let ip = |ip: &str| Some(ip.to_owned());
         let chain = ["6.6.6.6, 203.0.113.7", "10.0.0.1"];
         assert_eq!(of(&chain, 0), None, "the header is not trusted");
         assert_eq!(of(&chain, 1), ip("10.0.0.1"));
@@ -206,7 +209,10 @@ mod tests {
         assert_eq!(of(&["203.0.113.7:81"], 1), ip("203.0.113.7"));
         assert_eq!(of(&["[2001:db8::7]:81"], 1), ip("2001:db8::7"));
         assert_eq!(of(&["[2001:db8::7]"], 1), ip("2001:db8::7"));
-        assert_eq!(of(&["unknown"], 1), Some(None), "never a proxy's address");
+        for bad in ["unknown", "", "_hidden:81", "1.2.3.4:99999", "\u{e9}"] {
+            assert_eq!(of(&[bad], 1), None, "{bad}");
+        }
+        assert_eq!(of(&["203.0.113.7, unknown"], 1), None, "not another entry");
         assert_eq!(of(&[], 1), None);
     }
 }

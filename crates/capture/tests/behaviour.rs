@@ -412,3 +412,26 @@ async fn bombs_are_refused() {
     assert!(body.contains("malformed_event_properties"), "{body}");
     assert_eq!(log.appends.load(Ordering::SeqCst), 0);
 }
+
+#[tokio::test]
+async fn a_strange_forwarded_address_is_not_an_error() {
+    let log = Arc::new(TestLog::default());
+    let server = common::router(&common::context(log.clone(), 1), Settings::default());
+    let chains = [
+        ("192.0.2.8:4711", "192.0.2.8"),
+        ("1.1.1.1, [2001:db8::1]:443", "2001:db8::1"),
+        ("192.0.2.8, unknown", "127.0.0.1"),
+        ("", "127.0.0.1"),
+    ];
+    for (chain, _) in chains {
+        for mut request in [post("/e", event("a")), post_v1(batch_v1(&["a"]))] {
+            let headers = request.headers_mut();
+            headers.insert("x-forwarded-for", chain.parse().unwrap());
+            assert_eq!(send(&server, request).await.status(), 200, "{chain}");
+        }
+    }
+    let stored = events(&*log).await;
+    let ips: Vec<_> = stored.iter().map(|e| e.ip.unwrap().to_string()).collect();
+    let expected: Vec<_> = chains.iter().flat_map(|(_, ip)| [*ip, *ip]).collect();
+    assert_eq!(ips, expected);
+}

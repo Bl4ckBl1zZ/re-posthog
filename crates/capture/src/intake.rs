@@ -13,6 +13,10 @@ pub const MAX_EVENTS: usize = 100_000;
 /// Held by every request, for its headers and small buffers.
 const REQUEST_BYTES: usize = 8 * 1024;
 
+/// How much memory a request probably needs for each byte of its body, which is often
+/// compressed.
+const EXPECTED_FACTOR: usize = 8;
+
 /// Above this size, or if the body needs decoding, the work leaves the async threads.
 pub const INLINE_BYTES: usize = 256 * 1024;
 
@@ -61,8 +65,11 @@ impl Intake {
         (self.settings.clock)()
     }
 
-    pub fn admit(&self) -> Result<Hold, Busy> {
-        self.budget.hold(REQUEST_BYTES)
+    /// `announced` is the size of the body, if the client tells it.
+    pub fn admit(&self, announced: u64) -> Result<Hold, Busy> {
+        let mut hold = self.budget.hold(REQUEST_BYTES)?;
+        hold.place = Some(self.budget.place(announced)?);
+        Ok(hold)
     }
 }
 
@@ -73,6 +80,8 @@ pub struct Busy;
 #[derive(Debug)]
 pub struct Budget {
     used: AtomicUsize,
+    /// What the admitted requests will probably need.
+    expected: AtomicUsize,
     max: usize,
 }
 
@@ -80,6 +89,7 @@ impl Budget {
     pub fn new(max: usize) -> Self {
         Self {
             used: AtomicUsize::new(0),
+            expected: AtomicUsize::new(0),
             max,
         }
     }
@@ -93,9 +103,41 @@ impl Budget {
         let mut hold = Hold {
             budget: Arc::clone(self),
             bytes: 0,
+            place: None,
         };
         hold.grow(bytes)?;
         Ok(hold)
+    }
+
+    /// Refuses a request before it is read if those before it will need the memory.
+    /// Without this, many large requests would all start, and all fail half-way.
+    fn place(self: &Arc<Self>, announced: u64) -> Result<Arc<Place>, Busy> {
+        let announced = usize::try_from(announced).unwrap_or(usize::MAX);
+        // Even the largest request gets in when there are few others.
+        let bytes = announced.saturating_mul(EXPECTED_FACTOR).min(self.max / 4);
+        add(&self.expected, bytes, self.max)?;
+        let budget = Arc::clone(self);
+        Ok(Arc::new(Place { budget, bytes }))
+    }
+}
+
+fn add(sum: &AtomicUsize, bytes: usize, max: usize) -> Result<(), Busy> {
+    let fits = |old: usize| old.checked_add(bytes).filter(|&new| new <= max);
+    let result = sum.try_update(Ordering::Relaxed, Ordering::Relaxed, fits);
+    result.map(|_| ()).map_err(|_| Busy)
+}
+
+/// Kept until the last hold of a request is gone.
+#[derive(Debug)]
+struct Place {
+    budget: Arc<Budget>,
+    bytes: usize,
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let expected = &self.budget.expected;
+        expected.fetch_sub(self.bytes, Ordering::Relaxed);
     }
 }
 
@@ -104,16 +146,13 @@ impl Budget {
 pub struct Hold {
     budget: Arc<Budget>,
     bytes: usize,
+    place: Option<Arc<Place>>,
 }
 
 impl Hold {
     /// Never waits: a request that waits keeps what it already has.
     pub fn grow(&mut self, bytes: usize) -> Result<(), Busy> {
-        let max = self.budget.max;
-        let fits = |used: usize| used.checked_add(bytes).filter(|&sum| sum <= max);
-        let used = &self.budget.used;
-        used.try_update(Ordering::Relaxed, Ordering::Relaxed, fits)
-            .map_err(|_| Busy)?;
+        add(&self.budget.used, bytes, self.budget.max)?;
         self.bytes += bytes;
         Ok(())
     }
@@ -129,6 +168,7 @@ impl Hold {
         Self {
             budget: Arc::clone(&self.budget),
             bytes: 0,
+            place: self.place.clone(),
         }
     }
 }
@@ -136,5 +176,30 @@ impl Hold {
 impl Drop for Hold {
     fn drop(&mut self) {
         self.shrink_to(0);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn large_requests_get_a_place_first() {
+        let settings = Settings {
+            in_flight_bytes: 1 << 20,
+            ..Settings::default()
+        };
+        let intake = Intake::new(settings);
+        let large = |_| intake.admit(u64::MAX);
+        let mut first: Vec<_> = (0..4).map(large).collect::<Result<_, _>>().unwrap();
+        assert_eq!(intake.admit(1000).unwrap_err(), Busy);
+        // The place belongs to all holds of a request.
+        let another = first[0].another();
+        first.clear();
+        assert_eq!(intake.budget.expected.load(Ordering::Relaxed), 1 << 18);
+        drop(another);
+        assert_eq!(intake.budget.expected.load(Ordering::Relaxed), 0);
+        assert_eq!(intake.budget.used(), 0);
+        intake.admit(1000).unwrap();
     }
 }

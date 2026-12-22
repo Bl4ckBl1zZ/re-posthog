@@ -222,10 +222,7 @@ async fn check(name: &str, fixture: &Value) -> Vec<String> {
     }
     let v1 = name.starts_with("i-v1");
     let status = response.status();
-    if !v1
-        && !["OPTIONS"].contains(&fixture["request"]["method"].as_str().unwrap())
-        && status != 404
-    {
+    if !v1 && fixture["request"]["method"] != "OPTIONS" {
         // Ours, so that browsers can read when to try again.
         let exposed = headers.remove("access-control-expose-headers");
         assert_eq!(exposed, Some(json!("retry-after")), "{name}");
