@@ -210,7 +210,14 @@ fn loads() -> anyhow::Result<Vec<Load>> {
         load("/s, 1 MiB, gzip", "/s", None, recordings, 1, 64),
         Load {
             may_refuse: true,
-            ..load("/batch, 100,000 tiny events", "/batch", None, tiny, 100_000, 32)
+            ..load(
+                "/batch, 100,000 tiny events",
+                "/batch",
+                None,
+                tiny,
+                100_000,
+                32,
+            )
         },
         Load {
             may_refuse: true,

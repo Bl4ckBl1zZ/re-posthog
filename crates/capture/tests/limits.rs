@@ -4,6 +4,7 @@
 
 mod common;
 
+use std::io::Write as _;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
@@ -17,6 +18,8 @@ use common::{
     TOKEN, TestLog, batch_v1, connect, event, events, listen, post, post_v1, recording, replays,
     send, text,
 };
+use flate2::Compression;
+use flate2::write::GzEncoder;
 use futures::StreamExt as _;
 use futures::future::join_all;
 use serde_json::{Value, json};
@@ -72,6 +75,31 @@ async fn slow_uploads_do_not_keep_others_out() {
     let answer = client.post(url("/s")).body(large).send().await;
     assert_eq!(answer.unwrap().status(), 200, "large ones get in as well");
     assert_eq!(slow.len(), 72);
+}
+
+#[tokio::test]
+async fn large_recordings_do_not_make_each_other_fail() {
+    let log = Arc::new(TestLog::default());
+    let server = server(&log, DEFAULT);
+    let mut number = 1_u64;
+    let mut text = String::new();
+    while text.len() < 15 * MIB {
+        number = number
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1);
+        text.push_str(&format!("<div class=c{number:x}>text</div>"));
+    }
+    let body = recording(&format!(r#"["{text}"]"#));
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::fast());
+    encoder.write_all(body.as_bytes()).unwrap();
+    let body = Bytes::from(encoder.finish().unwrap());
+    let sent = (0..4).map(|_| {
+        let (server, request) = (server.clone(), post("/s", body.clone()));
+        tokio::spawn(async move { send(&server, request).await.status() })
+    });
+    for status in join_all(sent).await {
+        assert_eq!(status.unwrap(), 200, "{} bytes", body.len());
+    }
 }
 
 #[tokio::test]

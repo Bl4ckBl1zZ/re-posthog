@@ -25,6 +25,9 @@ const SMALL_BYTES: usize = 1024 * 1024;
 /// Bodies above it need a [`Place`].
 pub const INLINE_BYTES: usize = 256 * 1024;
 
+/// Not the number of cores: small servers must cope with it.
+pub const DECODERS: u32 = 4;
+
 /// How much memory a request probably needs for each byte of its body, which is often
 /// compressed.
 const EXPECTED_FACTOR: usize = 8;
@@ -35,7 +38,7 @@ pub struct Settings {
     /// records that are not stored yet. Over it, requests get 503.
     pub in_flight_bytes: usize,
     /// How many large or wrapped bodies are decoded and parsed at once. Each uses a
-    /// thread, and some memory that is not counted.
+    /// thread, and some memory that is not counted. The largest bodies need 4 permits.
     pub decoding: Arc<Semaphore>,
     /// Longest pause of a client that is sending its body.
     pub idle_timeout: Duration,
@@ -48,7 +51,7 @@ impl Default for Settings {
     fn default() -> Self {
         Self {
             in_flight_bytes: 256 * 1024 * 1024,
-            decoding: Arc::new(Semaphore::new(4)),
+            decoding: Arc::new(Semaphore::new(DECODERS as usize)),
             idle_timeout: Duration::from_secs(30),
             body_timeout: Duration::from_secs(120),
             clock: Arc::new(Utc::now),

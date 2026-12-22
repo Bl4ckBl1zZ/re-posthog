@@ -6,7 +6,7 @@ use app_core::context::Context;
 use app_core::log::{LogError, Stream};
 use bytes::Bytes;
 
-use crate::intake::{INLINE_BYTES, Intake};
+use crate::intake::{DECODERS, INLINE_BYTES, Intake};
 
 /// Runs `work` to its end, even if the client leaves: page unloads do that right after
 /// sending, and the request is complete. `None` if it panicked.
@@ -59,6 +59,13 @@ pub async fn compute<T: Send + 'static>(
     if body <= INLINE_BYTES && !wrapped {
         return Some(work());
     }
-    let _permit = intake.settings.decoding.acquire().await.ok()?;
+    // The work needs up to 4 times the memory of the body. Large ones run alone, since
+    // together they would take it from each other, and all fail.
+    let turns = match body.div_ceil(1024 * 1024) {
+        0..=2 => 1,
+        3..=8 => 2,
+        _ => DECODERS,
+    };
+    let _permits = intake.settings.decoding.acquire_many(turns).await.ok()?;
     tokio::task::spawn_blocking(work).await.ok()
 }
