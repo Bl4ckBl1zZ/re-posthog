@@ -1,0 +1,306 @@
+import {
+  INCOMPLETE_DASH,
+  PREVIOUS_ALPHA,
+  PREVIOUS_DASH,
+  slotDash,
+  slotMarker,
+  slotTexture,
+} from '../core/slots'
+import type { Theme } from '../core/theme'
+import type { ChartSeries, Display, Layout } from './layout'
+
+export interface DrawInput {
+  layout: Layout
+  series: readonly ChartSeries[]
+  count: number
+  display: Display
+  stacked: boolean
+  incompleteFrom: number
+  highlight: string | null
+}
+
+const paths = new Map<string, Path2D>()
+
+function path(data: string): Path2D {
+  let made = paths.get(data)
+  if (!made) paths.set(data, (made = new Path2D(data)))
+  return made
+}
+
+export function drawSeries(
+  canvas: HTMLCanvasElement,
+  width: number,
+  height: number,
+  theme: Theme,
+  input: DrawInput,
+  scale = Math.max(1, devicePixelRatio),
+) {
+  const context = canvas.getContext('2d')
+  if (!context) return
+  canvas.width = Math.round(width * scale)
+  canvas.height = Math.round(height * scale)
+  context.scale(scale, scale)
+  context.font = theme.font
+
+  const { layout, series, display } = input
+  drawGrid(context, theme, layout)
+  context.save()
+  context.beginPath()
+  // A little room, so that lines and markers at the edges are not cut.
+  context.rect(layout.left - 6, layout.top - 6, layout.right - layout.left + 12, layout.bottom - layout.top + 12)
+  context.clip()
+  if (display === 'bar') drawGoals(context, theme, layout, false)
+  // Previous periods first, so they stay behind.
+  for (const previous of [true, false]) {
+    series.forEach((one, s) => {
+      if (one.previous !== previous) return
+      const dim = input.highlight !== null && input.highlight !== one.key ? 0.15 : 1
+      context.globalAlpha = dim * (previous ? PREVIOUS_ALPHA : 1)
+      if (display === 'bar') drawBars(context, theme, input, s)
+      else drawLine(context, theme, input, s)
+    })
+  }
+  context.restore()
+  if (display !== 'bar') drawGoals(context, theme, layout, false)
+  drawGoals(context, theme, layout, true)
+  context.textAlign = 'left'
+  context.textBaseline = 'middle'
+  context.fillStyle = theme.text
+  layout.ends.forEach(({ text, y }) => context.fillText(text, layout.right + 8, y))
+}
+
+function drawGrid(context: CanvasRenderingContext2D, theme: Theme, layout: Layout) {
+  const { left, right, bottom } = layout
+  context.lineWidth = 1
+  context.textAlign = 'right'
+  context.textBaseline = 'middle'
+  layout.y.ticks.forEach((tick, index) => {
+    const y = Math.round(layout.y.at(tick)) + 0.5
+    context.strokeStyle = tick === 0 ? theme.axis : theme.grid
+    context.beginPath()
+    context.moveTo(left, y)
+    context.lineTo(right, y)
+    context.stroke()
+    context.fillStyle = theme.muted
+    context.fillText(layout.yLabels[index]!, left - 8, y)
+  })
+  context.textAlign = 'center'
+  context.textBaseline = 'top'
+  layout.xTicks.forEach(({ index, label }) => {
+    const half = context.measureText(label).width / 2
+    const x = Math.min(Math.max(layout.x(index), half), Math.max(half, right + 12 - half))
+    context.fillText(label, x, bottom + 8)
+  })
+}
+
+function drawGoals(context: CanvasRenderingContext2D, theme: Theme, layout: Layout, names: boolean) {
+  context.save()
+  context.globalAlpha = 1
+  for (const { y, label } of layout.goals) {
+    if (names) {
+      context.textAlign = 'right'
+      const below = y - layout.top < 14
+      context.textBaseline = below ? 'top' : 'bottom'
+      context.lineWidth = 4
+      context.lineJoin = 'round'
+      context.strokeStyle = theme.surface
+      context.strokeText(label, layout.right, y + (below ? 4 : -3))
+      context.fillStyle = theme.text
+      context.fillText(label, layout.right, y + (below ? 4 : -3))
+    } else {
+      context.strokeStyle = theme.muted
+      context.lineWidth = 1.5
+      context.setLineDash([6, 4])
+      context.beginPath()
+      context.moveTo(layout.left, y)
+      context.lineTo(layout.right, y)
+      context.stroke()
+    }
+  }
+  context.restore()
+}
+
+/** Adds the points from `from` to `to`, with a break at each gap. */
+function trace(context: CanvasRenderingContext2D, layout: Layout, values: Float64Array, from: number, to: number) {
+  const count = to - from
+  const pixels = Math.max(1, layout.right - layout.left)
+  let open = false
+  if (count > pixels * 3) {
+    // More points than pixels: the lowest and highest per column look the same.
+    const size = count / Math.floor(pixels)
+    for (let start = from; start < to; start += size) {
+      let min = Infinity
+      let max = -Infinity
+      const end = Math.min(to, start + size)
+      for (let index = Math.floor(start); index < end; index++) {
+        const y = values[index]!
+        if (y < min) min = y
+        if (y > max) max = y
+      }
+      if (min > max) {
+        open = false
+        continue
+      }
+      const x = layout.x(Math.floor(start))
+      if (open) context.lineTo(x, max)
+      else context.moveTo(x, max)
+      context.lineTo(x, min)
+      open = true
+    }
+    return
+  }
+  for (let index = from; index < to; index++) {
+    const y = values[index]!
+    if (Number.isNaN(y)) {
+      open = false
+      continue
+    }
+    if (open) context.lineTo(layout.x(index), y)
+    else context.moveTo(layout.x(index), y)
+    open = true
+  }
+}
+
+function drawLine(context: CanvasRenderingContext2D, theme: Theme, input: DrawInput, s: number) {
+  const { layout, series, count, display, stacked } = input
+  const { slot, previous } = series[s]!
+  const high = layout.high[s]!
+  const color = theme.series[slot % theme.series.length]!
+  const alpha = context.globalAlpha
+  context.strokeStyle = color
+  context.fillStyle = color
+  context.lineJoin = 'round'
+  context.lineCap = 'butt'
+  context.lineWidth = previous ? 1.5 : series.length > 60 ? 1 : 2
+
+  if (display === 'area') {
+    context.globalAlpha = alpha * (stacked ? 0.35 : 0.12)
+    let start = 0
+    while (start < count) {
+      if (Number.isNaN(high[start]!)) {
+        start++
+        continue
+      }
+      let end = start
+      while (end < count && !Number.isNaN(high[end]!)) end++
+      context.beginPath()
+      trace(context, layout, high, start, end)
+      for (let index = end - 1; index >= start; index--) context.lineTo(layout.x(index), layout.low[s]![index]!)
+      context.fill()
+      start = end
+    }
+    context.globalAlpha = alpha
+  }
+
+  // The previous period is over, so none of it is in progress.
+  const solid = previous ? count : input.incompleteFrom
+  context.setLineDash(previous ? PREVIOUS_DASH : slotDash(slot))
+  context.beginPath()
+  trace(context, layout, high, 0, solid)
+  context.stroke()
+  if (solid < count) {
+    context.setLineDash(INCOMPLETE_DASH)
+    context.beginPath()
+    trace(context, layout, high, Math.max(0, solid - 1), count)
+    context.stroke()
+  }
+  context.setLineDash([])
+
+  // A value between two gaps has no line, so it needs a dot.
+  const alone = (index: number) =>
+    !Number.isNaN(high[index]!) && !(high[index - 1]! >= -Infinity) && !(high[index + 1]! >= -Infinity)
+  const marked = !previous && !stacked && series.length <= 12
+  const every = Math.max(1, Math.ceil(count / 8))
+  const first = count <= 14 ? 0 : Math.floor(((slot % 8) / 8) * every)
+  for (let index = 0; index < count; index++) {
+    const isMarked = marked && (count <= 14 || index % every === first)
+    if (Number.isNaN(high[index]!) || !(isMarked || alone(index))) continue
+    context.save()
+    context.translate(layout.x(index), high[index]!)
+    const shape = path(slotMarker(slot))
+    context.globalAlpha = Math.min(1, alpha * 2) * (alpha < 0.5 ? 0.15 : 1)
+    context.strokeStyle = theme.surface
+    context.lineWidth = 3
+    context.stroke(shape)
+    context.globalAlpha = alpha
+    if (index >= input.incompleteFrom && !previous) {
+      // Hollow, like the dotted line that leads to it.
+      context.fillStyle = theme.surface
+      context.fill(shape)
+      context.strokeStyle = color
+      context.lineWidth = 1.5
+      context.stroke(shape)
+    } else context.fill(shape)
+    context.restore()
+  }
+}
+
+function texture(context: CanvasRenderingContext2D, color: string, lines: string, surface: string): CanvasPattern | string {
+  const tile = document.createElement('canvas')
+  tile.width = tile.height = 8
+  const paint = tile.getContext('2d')
+  if (!paint) return color
+  paint.fillStyle = color
+  paint.fillRect(0, 0, 8, 8)
+  paint.strokeStyle = surface
+  paint.lineWidth = 1.5
+  paint.stroke(path(lines))
+  return context.createPattern(tile, 'repeat') ?? color
+}
+
+function drawBars(context: CanvasRenderingContext2D, theme: Theme, input: DrawInput, s: number) {
+  const { layout, series, count, stacked } = input
+  const { slot, previous } = series[s]!
+  const color = theme.series[slot % theme.series.length]!
+  // On bars of a few pixels a texture is only noise.
+  const lines = layout.barWidth >= 6 ? slotTexture(slot, theme.textures) : ''
+  const fill = lines ? texture(context, color, lines, theme.surface) : color
+  const alpha = context.globalAlpha
+  const width = layout.barWidth
+  const rounded = width >= 6
+  const outermost = stacked ? stackEnds(input, s) : null
+  context.fillStyle = fill
+  context.strokeStyle = color
+  for (let index = 0; index < count; index++) {
+    const to = layout.high[s]![index]!
+    const from = layout.low[s]![index]!
+    if (Number.isNaN(to) || to === from) continue
+    const up = to < from
+    let size = Math.abs(from - to)
+    // The gap between stacked bars, unless it would swallow the bar.
+    const gap = stacked && from !== layout.y.base && size > 4 ? 2 : 0
+    size = Math.max(size - gap, 1)
+    const x = layout.barX(s, index)
+    const y = up ? to : to - size
+    const end = rounded && (!outermost || outermost[index]) ? Math.min(4, size, width / 2) : 0
+    context.beginPath()
+    if (end) context.roundRect(x, y, width, size, up ? [end, end, 0, 0] : [0, 0, end, end])
+    else context.rect(x, y, width, size)
+    if (index >= input.incompleteFrom && !previous) {
+      context.globalAlpha = alpha * 0.3
+      context.fill()
+      context.globalAlpha = alpha
+      if (width >= 4 && size >= 4) {
+        context.save()
+        context.clip()
+        context.lineWidth = 3
+        context.setLineDash([3, 3])
+        context.stroke()
+        context.restore()
+      }
+    } else context.fill()
+  }
+}
+
+/** Only the outer end of a stack is rounded. */
+function stackEnds({ layout, series, count }: DrawInput, s: number): boolean[] {
+  return Array.from({ length: count }, (_, index) => {
+    const own = layout.high[s]![index]!
+    const up = own < layout.low[s]![index]!
+    return !layout.high.some((high, other) => {
+      const end = high[index]!
+      if (series[other]!.previous !== series[s]!.previous || end === layout.low[other]![index]!) return false
+      return up ? end < own - 0.01 : end > own + 0.01 && end > layout.y.base
+    })
+  })
+}

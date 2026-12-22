@@ -1,0 +1,12 @@
+@import '../../styles.css';
+/* The app scans all of web/; this page only its own folder without this. */
+@source '..';
+
+/* A rule and not a style attribute: the build turns light-dark() into code that only sees rules. */
+:root[data-theme='light'] {
+  color-scheme: light;
+}
+
+:root[data-theme='dark'] {
+  color-scheme: dark;
+}

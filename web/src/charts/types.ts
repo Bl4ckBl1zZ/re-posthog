@@ -1,0 +1,221 @@
+/**
+ * Results that queries produce and charts draw.
+ *
+ * The shapes follow PostHog's query results for trends, funnels, retention and
+ * paths, so a saved insight can be drawn from either. Fields PostHog has but
+ * charts do not use are left out; extra fields are ignored.
+ */
+
+export type Interval = 'second' | 'minute' | 'hour' | 'day' | 'week' | 'month' | 'quarter' | 'year'
+
+export type BreakdownValue = string | number | null | (string | number | null)[]
+
+/** PostHog's marker for the row that groups the remaining breakdown values. */
+export const BREAKDOWN_OTHER = '$$_posthog_breakdown_other_$$'
+/** PostHog's marker for events without the breakdown property. */
+export const BREAKDOWN_NULL = '$$_posthog_breakdown_null_$$'
+
+/**
+ * One line or bar set of a trends query.
+ *
+ * `days` holds the start of each period, one per value in `data`:
+ * - `2024-11-03` for day and longer periods
+ * - `2024-11-03 14:00:00` for shorter ones, in the project's time zone. When the
+ *   clock goes back, the repeated hour appears twice in a row.
+ * - or an instant with offset, such as `2024-11-03T06:00:00Z`
+ */
+export interface TrendResult {
+  /** With a breakdown, PostHog puts the value in it: "Chrome", or "$pageview - Chrome" with several series. */
+  label: string
+  /** The name somebody gave the series. Wins over the event name. */
+  custom_name?: string | null
+  /** null means no value, which is drawn as a gap. Use 0 for "nothing happened". */
+  data: (number | null)[]
+  days: string[]
+  /** Total over all periods. */
+  count: number
+  /** One value for the whole range; used by bars, pie, number, map and table. */
+  aggregated_value?: number | null
+  /** The value, or the id when the breakdown is by cohort. */
+  breakdown_value?: BreakdownValue
+  /** 'previous' marks the comparison period. It is matched to the current series by order and breakdown. */
+  compare_label?: 'current' | 'previous'
+  /** Position of the series in the query. Decides the colour, so keep it stable. */
+  order?: number
+}
+
+export interface TrendsResponse {
+  results: TrendResult[]
+  interval: Interval
+  timezone: string
+}
+
+/** Counts per lifecycle state. Dormant values are negative. */
+export interface LifecycleResult extends TrendResult {
+  status: 'new' | 'returning' | 'resurrecting' | 'dormant'
+}
+
+/** `days` are the numbers of active periods, starting at 1. */
+export interface StickinessResult {
+  label: string
+  custom_name?: string | null
+  /** All persons in the series; what percentages are of. */
+  count: number
+  /** Persons per number of days, or in cumulative mode those with that many days or more. */
+  data: number[]
+  /** "2 days", or "2 days or more" in cumulative mode. */
+  labels?: string[]
+  days: number[]
+  breakdown_value?: BreakdownValue
+  compare_label?: 'current' | 'previous'
+  order?: number
+}
+
+/** One step of a funnel, or of one breakdown value of a funnel. */
+export interface FunnelStep {
+  name: string
+  custom_name?: string | null
+  /** Zero-based position. */
+  order: number
+  /** Persons or groups that reached this step. */
+  count: number
+  /** Seconds since the previous step; null on the first. */
+  average_conversion_time: number | null
+  median_conversion_time: number | null
+  /** Name to show for `breakdown_value`, which is an id for cohorts. */
+  breakdown?: BreakdownValue
+  breakdown_value?: BreakdownValue
+  /** Set on every step when periods are compared. */
+  compare_label?: 'current' | 'previous'
+}
+
+/**
+ * One list of steps, or one list per breakdown value. When periods are compared,
+ * the flat list holds the steps of both, and the nested one a list for each.
+ */
+export type FunnelStepsResult = FunnelStep[] | FunnelStep[][]
+
+/** Time to convert. Each bin is [start in seconds, count]. */
+export interface FunnelTimeToConvertResult {
+  bins: [number, number][]
+  average_conversion_time: number | null
+  median_conversion_time: number | null
+  compare_label?: 'current' | 'previous'
+}
+
+/** Conversion over time. `data` holds percentages, 0 to 100. PostHog sends no label or order. */
+export interface FunnelTrendResult extends Omit<TrendResult, 'label'> {
+  label?: string
+  reached_from_step_count?: number[]
+  reached_to_step_count?: number[]
+}
+
+export interface RetentionValue {
+  count: number
+  /** Set when the query sums or averages a property instead of counting. */
+  aggregation_value?: number | null
+  /** "Day 1", or "Day 1-3" for a custom bracket, which also tells when it ends. */
+  label?: string
+}
+
+/** One cohort. `values[0]` is the cohort's size. */
+export interface RetentionResult {
+  /** Start of the cohort's period, as an instant with offset. */
+  date: string
+  label: string
+  values: RetentionValue[]
+  /** null on every cohort when there is no breakdown. */
+  breakdown_value?: string | number | null
+}
+
+/** Names start with their step: `1_/home`, `2_/pricing`. */
+export interface PathsLink {
+  source: string
+  target: string
+  value: number
+  /** Milliseconds between the two. */
+  average_conversion_time: number
+}
+
+/** PostHog's axis formats. `percentage` is 0 to 100, `percentage_scaled` 0 to 1, `duration` seconds. */
+export type ValueFormatKind =
+  | 'numeric'
+  | 'short'
+  | 'duration'
+  | 'duration_ms'
+  | 'percentage'
+  | 'percentage_scaled'
+  | 'currency'
+
+export interface ValueFormat {
+  kind: ValueFormatKind
+  /** ISO 4217 code for `currency`. Default USD. */
+  currency?: string
+  prefix?: string
+  postfix?: string
+  decimals?: number
+}
+
+export interface GoalLine {
+  label: string
+  value: number
+  /** Leave the line out while the data stays below it. */
+  displayIfCrossed?: boolean
+}
+
+export interface Annotation {
+  id: string | number
+  /** Instant with offset, or a date in the project's time zone. */
+  date: string
+  content: string
+}
+
+/** Props every chart takes. */
+export interface ChartProps {
+  /** Accessible name and file name of exports. Not drawn; the card shows it. */
+  title: string
+  /** Height in pixels of the drawing without legend. Default 300. */
+  height?: number
+  locale?: string
+  /** Keeps the current drawing, faded, while new data loads. */
+  loading?: boolean
+  /** Buttons for table view and export. Default true. */
+  toolbar?: boolean
+}
+
+export interface TimeProps {
+  /** IANA name of the project's time zone. */
+  timezone: string
+  /** 0 is Sunday, 1 is Monday, as in PostHog. Without it a week starts on the date of its period. */
+  weekStart?: 0 | 1
+  /** When the result was computed. Periods ending later are shown as in progress. Default now. */
+  computedAt?: string
+}
+
+export interface LegendProps {
+  /** Default: shown for two or more series. */
+  legend?: boolean
+  /** Hidden series, if the parent keeps them. Keys come from `seriesKey`. */
+  hidden?: readonly string[]
+  onHiddenChange?: (hidden: string[]) => void
+}
+
+/** The value a reader picked, for the list of persons behind it. */
+export interface TrendPoint {
+  result: TrendResult
+  /** Position in `results`. */
+  resultIndex: number
+  /** Position in `data`, or null when the point is the whole range. */
+  index: number | null
+  day: string | null
+  value: number | null
+}
+
+export interface FunnelPoint {
+  step: number
+  breakdown_value: BreakdownValue | undefined
+  compare_label: 'current' | 'previous'
+  /** False for those who reached the previous step but not this one. */
+  converted: boolean
+  count: number
+}

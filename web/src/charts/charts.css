@@ -1,0 +1,340 @@
+/*
+ * Chart tokens. Colours for text, lines and surfaces come from styles.css.
+ *
+ * --chart-1..8 are for series, in this order. The order was checked for
+ * neighbours that stay apart with protanopia, deuteranopia and normal sight:
+ * worst pair 11.8 light and 10.1 dark (OKLab distance x100, 8 is the target).
+ * Changing a value or the order means checking again.
+ */
+:root {
+  --chart-1: light-dark(#257de0, #338ced);
+  --chart-2: light-dark(#f47230, #e76624);
+  --chart-3: light-dark(#00b894, #00a888);
+  --chart-4: light-dark(#f2a600, #d28e05);
+  --chart-5: light-dark(#ee7fac, #e24d8b);
+  --chart-6: light-dark(#008a17, #0aac23);
+  --chart-7: light-dark(#6a4ce2, #9887ef);
+  --chart-8: light-dark(#ec4647, #eb6263);
+
+  /* Amounts, low to high, and the text colour to use on each. */
+  --chart-heat-1: light-dark(#cce3fd, #0e3d7e);
+  --chart-heat-2: light-dark(#9dc8f7, #1757ac);
+  --chart-heat-3: light-dark(#6aabf1, #2370cd);
+  --chart-heat-4: light-dark(#338ced, #338ced);
+  --chart-heat-5: light-dark(#2370cd, #6aabf1);
+  --chart-heat-6: light-dark(#0f4a96, #b6d5f8);
+  --chart-heat-ink-1: light-dark(#0b0b0b, #ffffff);
+  --chart-heat-ink-2: light-dark(#0b0b0b, #ffffff);
+  --chart-heat-ink-3: light-dark(#0b0b0b, #ffffff);
+  --chart-heat-ink-4: #0b0b0b;
+  --chart-heat-ink-5: light-dark(#ffffff, #0b0b0b);
+  --chart-heat-ink-6: light-dark(#ffffff, #0b0b0b);
+  /* Amounts below zero. */
+  --chart-cold-1: light-dark(#fbd5d3, #5c2022);
+  --chart-cold-2: light-dark(#f09a98, #8f3335);
+  --chart-cold-3: light-dark(#dc5a5a, #e07b7b);
+  --chart-cold-ink-1: light-dark(#0b0b0b, #ffffff);
+  --chart-cold-ink-2: light-dark(#0b0b0b, #ffffff);
+  --chart-cold-ink-3: #0b0b0b;
+
+  --chart-grid: light-dark(#ececef, #29292e);
+  --chart-axis: light-dark(#c2c2c8, #4a4a52);
+  --chart-empty: light-dark(#ececef, #2a2a2f);
+  --chart-good: light-dark(#006c10, #53c556);
+}
+
+.chart {
+  position: relative;
+  min-width: 0;
+  margin: 0;
+  color: var(--color-text);
+  font-size: 12px;
+  line-height: 1.4;
+}
+
+.chart button {
+  font: inherit;
+  color: inherit;
+  background: none;
+  border: 0;
+  border-radius: 4px;
+  padding: 2px 6px;
+  cursor: pointer;
+}
+
+.chart button:hover {
+  background: var(--chart-grid);
+}
+
+.chart :focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 1px;
+}
+
+.chart-head {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.chart-tools {
+  display: flex;
+  flex: none;
+  margin-left: auto;
+  color: var(--color-muted);
+}
+
+.chart-legend {
+  display: flex;
+  flex-wrap: wrap;
+  min-width: 0;
+  /* Lines the first swatch up with the chart, past the padding of its button. */
+  margin: 0 0 0 -6px;
+  padding: 0;
+  list-style: none;
+}
+
+.chart-legend li {
+  min-width: 0;
+  max-width: 100%;
+}
+
+.chart .chart-legend button {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 240px;
+}
+
+.chart-legend button[aria-pressed='false'] {
+  color: var(--color-muted);
+  text-decoration: line-through;
+}
+
+.chart-legend button[aria-pressed='false'] svg {
+  opacity: 0.35;
+}
+
+.chart-clip {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chart svg {
+  display: block;
+  flex: none;
+}
+
+.chart-body {
+  position: relative;
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+
+.chart-body[data-loading='true'] {
+  opacity: 0.45;
+}
+
+.chart-empty {
+  display: grid;
+  place-items: center;
+  height: 100%;
+  color: var(--color-muted);
+}
+
+.chart-notes {
+  margin: 6px 0 0;
+  color: var(--color-muted);
+}
+
+.chart-plot {
+  position: relative;
+  touch-action: pan-y;
+}
+
+.chart-plot[data-pick='true'][data-focus='true'] {
+  cursor: pointer;
+}
+
+.chart-plot > canvas,
+.chart-plot > svg {
+  position: absolute;
+  inset: 0;
+}
+
+.chart-overlay {
+  pointer-events: none;
+}
+
+.chart text {
+  fill: var(--color-text);
+  font-size: 12px;
+}
+
+.chart text.muted {
+  fill: var(--color-muted);
+}
+
+.chart-tip {
+  position: fixed;
+  z-index: 1000;
+  top: 0;
+  left: 0;
+  max-width: 340px;
+  padding: 8px 10px;
+  border: 1px solid var(--color-line);
+  border-radius: 6px;
+  background: var(--color-surface);
+  box-shadow: 0 4px 16px rgb(0 0 0 / 0.16);
+  color: var(--color-text);
+  font-size: 12px;
+  line-height: 1.5;
+  pointer-events: none;
+}
+
+.chart-tip p {
+  margin: 0;
+  color: var(--color-muted);
+}
+
+.chart-tip .chart-tip-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.chart-tip-row strong {
+  margin-left: auto;
+  padding-left: 12px;
+  font-variant-numeric: tabular-nums;
+}
+
+.chart-tip-row[data-active='true'] .chart-clip {
+  font-weight: 600;
+}
+
+.chart-table {
+  border-collapse: separate;
+  border-spacing: 0;
+  width: 100%;
+  font-variant-numeric: tabular-nums;
+}
+
+.chart-table th,
+.chart-table td {
+  padding: 5px 8px;
+  border-bottom: 1px solid var(--color-line);
+  text-align: right;
+  white-space: nowrap;
+  font-weight: 400;
+}
+
+.chart-table thead th {
+  position: sticky;
+  top: 0;
+  z-index: 1;
+  background: var(--color-surface);
+  color: var(--color-muted);
+}
+
+.chart-table th:first-child {
+  position: sticky;
+  left: 0;
+  z-index: 1;
+  background: var(--color-surface);
+  text-align: left;
+}
+
+.chart-table thead th:first-child {
+  z-index: 2;
+}
+
+.chart-table .chart-clip {
+  display: block;
+  max-width: 260px;
+}
+
+.chart .chart-table th button {
+  padding: 0;
+}
+
+.chart-heat tbody th {
+  border-bottom-color: transparent;
+}
+
+/* Heat cells are separated by the surface showing through, not by lines. */
+.chart-heat td {
+  border: 1px solid var(--color-surface);
+  border-radius: 4px;
+}
+
+.chart-heat td button {
+  width: 100%;
+  text-align: right;
+  padding: 0;
+}
+
+.chart-heat td button:hover {
+  background: none;
+  text-decoration: underline;
+}
+
+.chart-number {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 4px;
+  height: 100%;
+}
+
+.chart .chart-number-value {
+  align-self: flex-start;
+  max-width: 100%;
+  padding: 0;
+  font-weight: 600;
+  line-height: 1.1;
+}
+
+.chart-hidden {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
+}
+
+.chart-annotation {
+  position: absolute;
+  transform: translateX(-50%);
+}
+
+.chart .chart-annotation {
+  min-width: 18px;
+  height: 18px;
+  padding: 0 4px;
+  border: 1px solid var(--color-line);
+  border-radius: 9px;
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: 11px;
+  line-height: 16px;
+  text-align: center;
+}
+
+.chart-note {
+  position: absolute;
+  bottom: 14px;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  width: max-content;
+  max-width: 220px;
+  padding: 6px 8px;
+  border: 1px solid var(--color-line);
+  border-radius: 6px;
+  background: var(--color-surface);
+  pointer-events: none;
+}

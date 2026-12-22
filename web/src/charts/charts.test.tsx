@@ -1,0 +1,324 @@
+import { act, cleanup, fireEvent, render, screen, within } from '@testing-library/react'
+import type { ReactElement } from 'react'
+import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
+import {
+  BarChart,
+  FunnelChart,
+  HeatTable,
+  LifecycleChart,
+  PathsChart,
+  PieChart,
+  RetentionCurves,
+  RetentionTable,
+  SingleNumber,
+  Sparkline,
+  StickinessChart,
+  TimeSeriesChart,
+  TimeToConvertChart,
+  WorldMap,
+  type TrendResult,
+} from '.'
+import { readFunnel } from './funnel'
+import { byBrowser, countries, days, funnel, lifecycle, paths, retention, stickiness, trend } from './gallery/data'
+import { meanRetention, readRetention } from './retention'
+import { layoutPaths } from './sankey'
+import { layoutSeries, nearestSeries, type ChartSeries, type LayoutInput } from './series/layout'
+import { cumulate, toSeries } from './series/trends'
+
+let onScreen: (() => void)[] = []
+
+beforeEach(() => {
+  onScreen = []
+  vi.stubGlobal(
+    'IntersectionObserver',
+    class {
+      constructor(callback: (entries: { isIntersecting: boolean }[]) => void) {
+        onScreen.push(() => callback([{ isIntersecting: true }]))
+      }
+      observe() {}
+      disconnect() {}
+    },
+  )
+  vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(800)
+})
+
+afterEach(() => {
+  cleanup()
+  vi.unstubAllGlobals()
+  vi.restoreAllMocks()
+})
+
+/** Renders and brings everything on screen. */
+function show(chart: ReactElement) {
+  const result = render(chart)
+  act(() => onScreen.forEach((run) => run()))
+  return result
+}
+
+const time = { timezone: 'UTC', computedAt: '2026-12-22T11:00:00Z', interval: 'day' } as const
+const week = days(7, '2026-12-16')
+
+describe('layout', () => {
+  const series = (...data: (number | null)[][]): ChartSeries[] =>
+    data.map((values, slot) => ({ key: String(slot), label: `S${slot}`, slot, data: values, previous: false }))
+  const layout = (input: Partial<LayoutInput> & { series: readonly ChartSeries[] }) =>
+    layoutSeries({
+      count: input.series[0]?.data.length ?? 0,
+      display: 'line',
+      stacked: false,
+      percent: false,
+      log: false,
+      goals: [],
+      format: { kind: 'numeric' },
+      locale: undefined,
+      width: 800,
+      height: 300,
+      footer: 0,
+      measure: (text) => text.length * 6,
+      ticks: () => [],
+      ...input,
+    })
+
+  test('gaps stay gaps', () => {
+    const { high } = layout({ series: series([1, null, 3]) })
+    expect([...high[0]!].map(Number.isNaN)).toEqual([false, true, false])
+  })
+  test('one point stands in the middle', () => {
+    const { x, left, right } = layout({ series: series([5]) })
+    expect(x(0)).toBe((left + right) / 2)
+  })
+  test('positive and negative values stack away from zero', () => {
+    const { high, low, y } = layout({ series: series([3], [-2], [4]), display: 'bar', stacked: true })
+    expect(low[2]![0]).toBeCloseTo(y.at(3))
+    expect(high[2]![0]).toBeCloseTo(y.at(7))
+    expect(low[1]![0]).toBeCloseTo(y.at(0))
+    expect(high[1]![0]).toBeCloseTo(y.at(-2))
+  })
+  test('percent adds up to 100, also when a period is all zero', () => {
+    const { high, y } = layout({ series: series([1, 0], [3, 0]), percent: true })
+    expect(high[1]![0]).toBeCloseTo(y.at(100))
+    expect(high[1]![1]).toBeCloseTo(y.at(0))
+  })
+  test('log leaves a gap for what it cannot show', () => {
+    const { high } = layout({ series: series([0, 5, -1, 100]), log: true })
+    expect([...high[0]!].map(Number.isNaN)).toEqual([true, false, true, false])
+  })
+  test('a goal widens the axis, unless it only shows when crossed', () => {
+    const goal = { label: 'Target', value: 500 }
+    expect(layout({ series: series([10, 20]), goals: [goal] }).y.ticks.at(-1)).toBeGreaterThanOrEqual(500)
+    expect(layout({ series: series([10, 20]), goals: [{ ...goal, displayIfCrossed: true }] }).goals).toEqual([])
+  })
+  test('the pointer finds the closest line and the bar it is on', () => {
+    const lines = layout({ series: series([10, 10], [90, 90]) })
+    expect(nearestSeries(lines, 'line', 0, 0, lines.y.at(80))).toBe(1)
+    const bars = layout({ series: series([10, 10], [90, 90]), display: 'bar' })
+    expect(nearestSeries(bars, 'bar', 0, bars.barX(0, 0) + 1, bars.y.at(80))).toBe(0)
+  })
+  test.each([
+    ['empty', []],
+    ['all null', series([null, null])],
+    ['all zero', series([0, 0, 0])],
+    ['negative', series([-5, -1])],
+    ['huge', series([1e300, 9e299])],
+    ['500 series', series(...Array.from({ length: 500 }, (_, i) => [i, i * 2, null]))],
+  ])('%s gives finite positions in every form', (_, input) => {
+    for (const display of ['line', 'area', 'bar'] as const) {
+      for (const mode of [{}, { stacked: true }, { percent: true }, { log: true }]) {
+        const { y, high, left, right, barWidth } = layout({ series: input, display, ...mode })
+        expect(y.ticks.length).toBeGreaterThan(1)
+        expect(right).toBeGreaterThan(left)
+        expect(Number.isFinite(barWidth)).toBe(true)
+        for (const values of high) for (const value of values) expect(Math.abs(value)).not.toBe(Infinity)
+      }
+    }
+  })
+})
+
+test('a series keeps its look and shares it with its previous period', () => {
+  const results: TrendResult[] = [
+    trend('A', 1, week, 10, { compare_label: 'current' }),
+    trend('B', 2, week, 10, { order: 1, compare_label: 'current' }),
+    trend('A', 3, week, 10, { compare_label: 'previous' }),
+  ]
+  expect(toSeries(results).map(({ slot, previous }) => [slot, previous])).toEqual([[0, false], [1, false], [0, true]])
+})
+
+test('running total skips gaps', () => expect(cumulate([1, null, 2, -1])).toEqual([1, null, 3, 2]))
+
+describe('funnel', () => {
+  test('rates and drop-off', () => {
+    const [group] = readFunnel(funnel([200, 50, 40])).groups
+    expect(group!.steps.map(({ dropped, fromFirst, fromPrevious }) => [dropped, fromFirst, fromPrevious])).toEqual([
+      [0, 1, 1],
+      [150, 0.25, 0.25],
+      [10, 0.2, 0.8],
+    ])
+  })
+  test('nobody entered', () => {
+    expect(readFunnel(funnel([0, 0])).groups[0]!.steps[1]).toMatchObject({ dropped: 0, fromFirst: 0, fromPrevious: 0 })
+    expect(readFunnel([]).groups).toEqual([])
+  })
+})
+
+describe('retention', () => {
+  const results = retention(4)
+  const read = (computedAt: string) => readRetention(results, 'day', 'total', { timezone: 'Europe/Berlin', computedAt })
+  test('the future is empty and the current period is marked', () => {
+    // Cohorts start on December 1 to 4; it is the 4th.
+    const { cohorts } = read('2026-12-04T12:00:00Z')
+    expect(cohorts.map(({ incompleteFrom }) => incompleteFrom)).toEqual([3, 2, 1, 0])
+    expect(cohorts[2]!.counts.map((count) => count === null)).toEqual([false, false, true, true])
+  })
+  test('the average is weighted and leaves unfinished periods out', () => {
+    const data = read('2026-12-04T12:00:00Z')
+    const mean = meanRetention(data, 'weighted')
+    const [first, second] = data.cohorts
+    expect(mean[0]).toBe(100)
+    expect(mean[1]).toBeCloseTo(((first!.counts[1]! + second!.counts[1]!) / (first!.size + second!.size)) * 100)
+    expect(mean[3]).toBeNull()
+  })
+})
+
+test('paths keep amounts, and skip links that do not go forward', () => {
+  const box = { left: 0, right: 100, top: 0, bottom: 100, gap: 4 }
+  const { nodes, links, steps } = layoutPaths(paths, box)
+  expect(steps).toBe(5)
+  expect(links).toHaveLength(paths.length)
+  for (const { y, height } of nodes) {
+    expect(y).toBeGreaterThanOrEqual(0)
+    expect(y + height).toBeLessThanOrEqual(100.5)
+  }
+  const bad = { value: 1, average_conversion_time: 0 }
+  expect(
+    layoutPaths([{ source: '2_/a', target: '1_/b', ...bad }, { source: '/a', target: '/b', ...bad }], box),
+  ).toMatchObject({ nodes: [], skipped: 2 })
+})
+
+describe('components', () => {
+  test('nothing is drawn before it is on screen', () => {
+    const { container } = render(<TimeSeriesChart {...time} title="Visits" results={byBrowser(3, week)} />)
+    expect(container.querySelector('canvas')).toBeNull()
+    act(() => onScreen.forEach((run) => run()))
+    expect(container.querySelector('canvas')).not.toBeNull()
+  })
+
+  test('keyboard reads values and picks one', () => {
+    const pick = vi.fn()
+    const results = byBrowser(2, week)
+    show(<TimeSeriesChart {...time} title="Visits" results={results} onPointClick={pick} />)
+    const plot = screen.getByRole('application')
+    fireEvent.keyDown(plot, { key: 'End' })
+    expect(within(plot).getByRole('status').textContent).toContain('Tue, Dec 22, 2026 (in progress), Chrome')
+    fireEvent.keyDown(plot, { key: 'ArrowDown' })
+    fireEvent.keyDown(plot, { key: 'ArrowLeft' })
+    fireEvent.keyDown(plot, { key: 'Enter' })
+    expect(pick).toHaveBeenCalledWith({
+      result: results[1],
+      resultIndex: 1,
+      index: 5,
+      day: '2026-12-21',
+      value: results[1]!.data[5],
+    })
+  })
+
+  test('the legend hides, and Shift shows only one', () => {
+    const change = vi.fn()
+    show(<TimeSeriesChart {...time} title="Visits" results={byBrowser(3, week)} onHiddenChange={change} />)
+    const button = (name: string) => screen.getByRole('button', { name })
+    fireEvent.click(button('Chrome'))
+    expect(button('Chrome').getAttribute('aria-pressed')).toBe('false')
+    fireEvent.click(button('Safari'), { shiftKey: true })
+    expect(change.mock.lastCall![0]).toHaveLength(2)
+    expect(button('Safari').getAttribute('aria-pressed')).toBe('true')
+  })
+
+  test('table shows every value, with the previous period', () => {
+    const results = [
+      trend('Visits', 1, week, 100, { compare_label: 'current' }),
+      trend('Visits', 2, days(7, '2026-12-09'), 100, { compare_label: 'previous' }),
+    ]
+    show(<TimeSeriesChart {...time} title="Visits" results={results} />)
+    fireEvent.click(screen.getByRole('button', { name: 'Table' }))
+    expect(screen.getAllByRole('columnheader').map((head) => head.textContent)).toEqual([
+      'Period', 'Status', 'Previous period', 'Visits', 'Visits (previous)',
+    ])
+    expect(screen.getAllByRole('row')).toHaveLength(8)
+    expect(screen.getByText('Wed, Dec 9, 2026')).toBeTruthy()
+  })
+
+  test('500 series give a short legend and a table that says what is left out', () => {
+    show(<TimeSeriesChart {...time} title="Visits" results={byBrowser(500, week)} />)
+    expect(screen.getByRole('button', { name: 'Show all 500' })).toBeTruthy()
+    fireEvent.click(screen.getByRole('button', { name: 'Table' }))
+    expect(screen.getByText('452 more columns are in the CSV.')).toBeTruthy()
+  })
+
+  const LONG = 'long '.repeat(400)
+  const empty = [
+    <TimeSeriesChart {...time} key="a" title="x" results={[]} />,
+    <BarChart key="b" title="x" results={[]} />,
+    <PieChart key="c" title="x" results={[]} />,
+    <SingleNumber key="d" title="x" value={null} />,
+    <WorldMap key="e" title="x" results={[]} />,
+    <HeatTable key="f" title="x" name="x" columns={[]} rows={[]} />,
+    <FunnelChart key="g" title="x" results={[]} />,
+    <TimeToConvertChart
+      key="h"
+      title="x"
+      results={{ bins: [], average_conversion_time: null, median_conversion_time: null }}
+    />,
+    <RetentionTable {...time} key="i" title="x" results={[]} />,
+    <RetentionCurves {...time} key="j" title="x" results={[]} />,
+    <PathsChart key="k" title="x" results={[]} />,
+    <StickinessChart key="l" title="x" interval="day" results={[]} />,
+    <LifecycleChart {...time} key="m" title="x" results={[]} />,
+  ]
+  test.each(empty.map((chart) => [(chart.type as { name: string }).name, chart]))('%s without data says so', (_, chart) => {
+    show(chart)
+    expect(screen.getByText('No data for this period')).toBeTruthy()
+  })
+
+  test('every chart renders data, and names itself', () => {
+    const odd = [0, -5, 1e18, 3].map((value, i) =>
+      trend(LONG, i, week, 1, { aggregated_value: value, breakdown_value: `${i} ${LONG}` }),
+    )
+    const charts = [
+      <BarChart key="a" title="x" results={odd} />,
+      <BarChart key="b" title="x" results={odd} orientation="vertical" />,
+      <PieChart key="c" title="x" results={odd} donut />,
+      <WorldMap key="d" title="x" results={countries} />,
+      <FunnelChart key="e" title="x" results={[funnel([9, 3], LONG), funnel([5, 0], 'b')]} direction="down" />,
+      <FunnelChart key="f" title="x" results={funnel([9, 3, 0])} />,
+      <RetentionTable {...time} key="g" title="x" results={retention(5)} />,
+      <RetentionCurves {...time} key="h" title="x" results={retention(5)} />,
+      <PathsChart key="i" title="x" results={paths} />,
+      <StickinessChart key="j" title="x" interval="week" results={[stickiness(LONG, 0)]} />,
+      <LifecycleChart {...time} key="k" title="x" results={lifecycle(week)} />,
+    ]
+    for (const chart of charts) {
+      const { container, unmount } = show(chart)
+      expect(screen.getByRole('figure', { name: 'x' })).toBeTruthy()
+      expect(container.innerHTML).not.toMatch(/NaN|Infinity|undefined/)
+      unmount()
+      onScreen = []
+    }
+  })
+
+  test('retention cells pick a cohort and period', () => {
+    const pick = vi.fn()
+    const results = retention(4)
+    show(<RetentionTable {...time} title="x" results={results} onPointClick={pick} />)
+    fireEvent.click(screen.getAllByRole('button', { name: /Day 2: / })[1]!)
+    expect(pick).toHaveBeenCalledWith(expect.objectContaining({ cohort: 1, period: 2 }))
+  })
+
+  test('a number says the direction in words', () => {
+    show(<SingleNumber title="Load" value={3} previous={2} upIsGood={false} />)
+    expect(screen.getByText(/Up 50%/)).toBeTruthy()
+  })
+
+  test('sparkline reads out its range', () => {
+    render(<Sparkline title="Visits" data={[3, null, 9, 1]} />)
+    expect(screen.getByRole('img').getAttribute('aria-label')).toBe('Visits: from 3 to 1, lowest 1, highest 9')
+  })
+})
