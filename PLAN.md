@@ -15,20 +15,20 @@ Phase 1 is running. Started 2026-12-22. The limit of 8 agents was lifted by the 
 | P0.5a Skeleton and log contract | merged (PR 1) | | |
 | P0.5b Schemas, contracts, fakes | merged (PR 3) | main:21500 | |
 | A1 On-disk log | running | a | crates/capture/src/disk_log |
-| C1 Accounts | PR 8, security review | c | crates/api/src/accounts |
+| C1 Accounts | PR 8, fixing security findings | c | crates/api/src/accounts |
 | C2 Jobs | reviewed, fixing findings | jobs:22000 | crates/jobs |
 | E1 HogQL | running | e | crates/query except insights |
 | F1 Web shell | running | f | web except charts |
-| F2 Charts | PR 7, fixing review findings | charts:22100 | web/src/charts |
+| F2 Charts | PR 7, merging | charts:22100 | web/src/charts |
 | G1 Migration base and check | PR 11, review | g | crates/migrate except convert |
-| G2 Format converters | built, last change, then review | convert:22200 | crates/migrate/src/convert |
+| G2 Format converters | PR 14, review | convert:22200 | crates/migrate/src/convert |
 | H1 Reference PostHog, differential tests | running | h | tests/reference, tests/differential, tools/test/reference |
 | H2 SDK, load, crash and browser tests | running | sdke2e:22300 | tests/{sdk,load,crash,e2e}, tools/test |
 | P1 Images, install, backup | PR 12, review | pack:22400 | deploy, Dockerfile, docs/install.md, docs/operations.md |
 | A2 Capture endpoints | running | cap:22500 | crates/capture except disk_log |
 | A3 Ingestion, writer, GeoIP, mirror | running | ingest:22600 | crates/ingest |
 | B1 Persons, groups, merges | running | b | crates/persons |
-| D1 Flags and remote config | running | d | crates/flags |
+| D1 Flags and remote config | PR 15, review | d | crates/flags |
 | R1 Recording storage and API | running | replay:22700 | crates/replay |
 | G3 Copy of app data | after G1, G2 | | crates/migrate/src/copy |
 | Start-up wiring in `main` | orchestrator, once A, B, C, E are merged | | |
