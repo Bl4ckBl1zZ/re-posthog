@@ -130,6 +130,33 @@ killed_halfway() {
   quietly analytics restore --finish
 }
 
+# Killed at each step, before it and after it, and continued.
+killed_at_each_step() {
+  local step when id number=0
+  quietly analytics backup
+  id=$(last_backup)
+  for step in 'stop ' ' log reset ' 'RENAME TO analytics_before' 'RENAME DATABASE analytics TO' 'RENAME DATABASE analytics_new' switch-files ' up -d'; do
+    for when in before after; do
+      number=$((number + 1))
+      load_for 1 "$WORK/steps"
+      # shellcheck disable=SC2016
+      wrap_docker 'case "$*" in *"'"$step"'"*)
+          if [[ '$when' == after ]]; then PATH=${PATH#*:} docker "$@"; fi
+          kill -9 -- -$(ps -o pgid= -p $$ | tr -d " ");; esac'
+      if setsid -w env PATH="$WORK/fake:$PATH" "$DIR/analytics" restore "$id" --keep-log --yes > "$WORK/out" 2>&1; then
+        fail "was not killed $when '$step'"
+      fi 2> /dev/null
+      [[ -s $DIR/.restore ]] || { cat "$WORK/out"; fail "killed $when '$step': it is not known that a restore is not finished"; }
+      refuses 'restore --continue' "$DIR/analytics" install
+      quietly analytics restore --continue
+      intact
+      stored "$WORK/steps"
+      quietly analytics restore --finish
+    done
+  done
+  echo "killed and continued $number times"
+}
+
 open_sessions_do_not_stop_it() {
   docker exec -d "$(service postgres)" psql -U analytics -d analytics -c 'SELECT pg_sleep(600)'
   sleep 1
@@ -175,6 +202,6 @@ another_log_is_refused() {
   stored "$WORK/later"
 }
 
-run_cases the_original_data_survives_a_second_restore not_ready_keeps_the_old_data stopped_halfway killed_halfway \
+run_cases the_original_data_survives_a_second_restore not_ready_keeps_the_old_data stopped_halfway killed_halfway killed_at_each_step \
   a_database_that_is_down_stops_it killed_after_the_switch leftovers_and_damaged_recordings \
   open_sessions_do_not_stop_it problems_are_found_before_the_app_stops another_log_is_refused

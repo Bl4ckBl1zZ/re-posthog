@@ -1,9 +1,10 @@
 #!/usr/bin/env bash
-# Each disk gets full in turn, under load, during backups and during restores. Nothing
-# that was accepted may be lost. Each part of the data has a small disk of its own, a
+# Each disk gets full in turn, under load, during backups and during restores. Then the
+# disk of the app breaks. Nothing that was accepted may be lost. Each part of the data has a small disk of its own, a
 # file that is mounted, so this needs sudo. Usage: full-disk.sh <image>
 source "$(dirname "$0")/lib.sh"
 begin full-disk 22498
+image=$1
 FULL_DISKS=$(mktemp -d "${LANE_DIR:-/tmp}/full-disk.XXXXXX")
 export FULL_DISKS
 export FULL_NOTE=$WORK/full
@@ -11,10 +12,14 @@ client() { python3 "$ROOT/deploy/test/real.py" "$URL" "$WORK/session" "$@"; }
 finish() {
   local code=$? name
   set +e
+  # First, or nothing that waits for the disk ends.
+  if sudo dmsetup status "$BREAKS" > /dev/null 2>&1; then disk_is good; fi
   destroy > /dev/null 2>&1
   for name in app postgres clickhouse backup; do
     if mountpoint -q "$FULL_DISKS/$name"; then sudo umount "$FULL_DISKS/$name" || sudo umount -l "$FULL_DISKS/$name"; fi
   done
+  if sudo dmsetup status "$BREAKS" > /dev/null 2>&1; then sudo dmsetup remove --retry "$BREAKS"; fi
+  if [[ -n ${LOOP:-} ]]; then sudo losetup -d "$LOOP"; fi
   # Never through a mounted disk.
   rm -f "$FULL_DISKS"/*.img
   rmdir "$FULL_DISKS"/* "$FULL_DISKS"
@@ -22,12 +27,29 @@ finish() {
   end
 }
 trap finish EXIT
+# The disk of the app is behind a device that can answer everything with an error.
+BREAKS=$COMPOSE_PROJECT_NAME-app
+disk_is() { # good | broken
+  local size table
+  size=$(sudo blockdev --getsz "$LOOP")
+  if [[ $1 == good ]]; then table="0 $size linear $LOOP 0"; else table="0 $size error"; fi
+  if ! sudo dmsetup status "$BREAKS" > /dev/null 2>&1; then sudo dmsetup create "$BREAKS" --table "$table"; return; fi
+  sudo dmsetup suspend --noflush --nolockfs "$BREAKS"
+  sudo dmsetup load "$BREAKS" --table "$table"
+  sudo dmsetup resume "$BREAKS"
+}
 for disk in app:1500 postgres:1500 clickhouse:2500 backup:2500; do
   name=${disk%:*}
   truncate -s "${disk#*:}M" "$FULL_DISKS/$name.img"
   mkfs.ext4 -q -m 0 "$FULL_DISKS/$name.img"
   mkdir "$FULL_DISKS/$name"
-  sudo mount -o loop "$FULL_DISKS/$name.img" "$FULL_DISKS/$name"
+  if [[ $name == app ]]; then
+    LOOP=$(sudo losetup --show -f "$FULL_DISKS/$name.img")
+    disk_is good
+    sudo mount "/dev/mapper/$BREAKS" "$FULL_DISKS/$name"
+  else
+    sudo mount -o loop "$FULL_DISKS/$name.img" "$FULL_DISKS/$name"
+  fi
   sudo mkdir "$FULL_DISKS/$name/data"
 done
 sudo chown 65532:65532 "$FULL_DISKS/app/data"
@@ -78,11 +100,16 @@ client load "$WORK/sent-0" 5
 quietly analytics backup
 good=$(last_backup)
 
+restarts() { docker inspect -f '{{.RestartCount}}' "$(service app)"; }
 for disk in app postgres clickhouse; do
+  before=$(restarts)
   start_load "$disk"
   fill "$disk"
   sleep 15
   cat "$FULL_NOTE"
+  # A full disk is no broken one.
+  if curl -s "$URL/_ready" | grep -q 'because of the disk'; then fail "a full disk of $disk counts as broken"; fi
+  [[ $(restarts) == "$before" ]] || fail "the app was started again because the disk of $disk is full"
   recovered "the disk of $disk was full"
 done
 
@@ -123,4 +150,57 @@ for step in 'postgres *pg_restore*' 'clickhouse *"RESTORE DATABASE"*' 'app *prep
   recovered "full during a restore, $step"
   if [[ -n $(sudo find "$FULL_DISKS/app/data" -maxdepth 1 -name '*.before-*') ]]; then quietly analytics restore --finish; fi
 done
-echo "full disk: all passed in $SECONDS s"
+# --- a broken disk
+status() { curl -s -m 10 -o /dev/null -w '%{http_code}' "$@"; }
+# It must not restart for ever, count as ready, or accept anything.
+stays_up_broken() {
+  local _ before
+  for _ in {1..90}; do if curl -s "$URL/_ready" | grep -q 'because of the disk'; then break; fi; sleep 1; done
+  curl -s "$URL/_ready" | grep -q 'because of the disk' || { docker logs --tail 30 "$(service app)"; fail 'no reason in /_ready'; }
+  sleep 5
+  before=$(restarts)
+  sleep 40
+  [[ $(restarts) == "$before" ]] || fail 'the app is started again and again'
+  [[ $(docker inspect -f '{{.State.Health.Status}}' "$(service app)") == healthy ]] || fail 'the container is not healthy, so a proxy hides the pages'
+  [[ $(status "$URL/_ready") == 503 && $(status "$URL/login") == 200 ]] || fail 'the wrong answers'
+  [[ $(status -X POST -H 'content-type: application/json' -d '{"api_key":"phc_x","batch":[{"event":"a","distinct_id":"b"}]}' "$URL/batch/") == 503 ]] ||
+    fail 'it accepts events'
+}
+new_disk() {
+  docker stop "$(service app)" > /dev/null
+  disk_is good
+  sudo umount "$FULL_DISKS/app"
+  sudo e2fsck -fy "/dev/mapper/$BREAKS" > /dev/null 2>&1 || (($? < 4))
+  sudo mount "/dev/mapper/$BREAKS" "$FULL_DISKS/app"
+  docker start "$(service app)" > /dev/null
+}
+printf 'FROM %s\nLABEL newer=1\n' "$image" | docker build -q --label job=rewrite --label lane=pack -t analytics:pack-newer - > /dev/null
+start_load broken
+disk_is broken
+stays_up_broken
+echo "up with 503 after $(restarts) restarts"
+if analytics update analytics:pack-newer > "$WORK/out" 2>&1; then cat "$WORK/out"; fail 'an update on a broken disk counts as done'; fi
+[[ $(docker inspect -f '{{.Config.Image}}' "$(service app)") == "$image" ]] || fail 'it changed the version without a backup'
+analytics status | grep 'because of the disk' || fail 'status does not name the disk'
+new_disk
+recovered 'the disk of the app was broken'
+
+start_load update
+# It breaks after the backup, when the new version starts.
+# shellcheck disable=SC2016
+wrap_docker 'case "$*" in *" up -d"*) if [[ ! -e $FULL_NOTE ]]; then touch "$FULL_NOTE"; breaks; fi;; esac'
+export -f disk_is
+breaks() { disk_is broken; }
+export -f breaks
+export LOOP BREAKS
+SECONDS=0
+if with_wrapped update analytics:pack-newer > "$WORK/out" 2>&1; then cat "$WORK/out"; fail 'it says updated on a broken disk'; fi
+if grep -q '==> updated' "$WORK/out"; then fail 'it says updated on a broken disk'; fi
+grep 'THE DISK OF THE APP FAILS' "$WORK/out" || { cat "$WORK/out"; fail 'does not name the disk'; }
+((SECONDS < 200)) || fail "it took $SECONDS s"
+stays_up_broken
+new_disk
+recovered 'the disk broke in an update'
+[[ $(docker inspect -f '{{.Config.Image}}' "$(service app)") == analytics:pack-newer ]] || fail 'not the new version'
+docker rmi analytics:pack-newer > /dev/null || true
+echo "full and broken disks: all passed"

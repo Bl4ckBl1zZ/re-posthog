@@ -64,8 +64,10 @@ lock() {
   flock -n 9 || die "another ./analytics command is running"
 }
 
-# HTTP status of a path of the app, asked through its published port.
-http_status() {
+http_status() { http_answer "$1" | head -1; }
+
+# HTTP status and text of a path of the app, asked through its published port.
+http_answer() {
   local address host port status
   address=$(docker port "$(container app)" 8000/tcp 2>/dev/null | grep -v '^\[' | head -1) || true
   if [[ -n $address ]]; then
@@ -78,7 +80,10 @@ http_status() {
   # shellcheck disable=SC2016  # expanded by the inner shell
   local ask='exec 3<> "/dev/tcp/$1/$2"
     printf "GET %s HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n" "$3" >&3
-    read -r _ status _ <&3; echo "$status"'
+    read -r _ status _ <&3; echo "$status"
+    end=$(printf "\r")
+    while read -r line <&3 && [[ $line != "$end" ]]; do :; done
+    cat <&3 || true'
   status=$(timeout 5 bash -c "$ask" _ "$host" "$port" "$1" 2>/dev/null) ||
     # In a container, such as a scheduled job of Dokploy, that port is another one.
     if [[ -e /.dockerenv ]]; then
@@ -90,12 +95,20 @@ http_status() {
 
 # Waits until the app says that its databases are reachable and up to date.
 wait_ready() {
-  local deadline=$((SECONDS + $(setting READY_TIMEOUT 600))) status='' started='' restarts
+  local deadline=$((SECONDS + $(setting READY_TIMEOUT 600))) answer='' status='' started='' refused='' restarts
   # It also starts again on purpose, after an error of the disk.
   restarts=$(inspect "$(container app)" '{{.RestartCount}}')
   while ((SECONDS < deadline)); do
-    status=$(http_status /_ready)
+    answer=$(http_answer /_ready)
+    status=${answer%%$'\n'*}
     if [[ $status == 200 ]]; then return 0; fi
+    # Then it stays up without accepting events, and tries again every 30 seconds.
+    if [[ $answer == *'because of the disk'* ]]; then
+      refused=${refused:-$SECONDS}
+      if ((SECONDS > refused + 45)); then warn "THE DISK OF THE APP FAILS, so no events are accepted. Look at the disk and the kernel log."; break; fi
+    else
+      refused=''
+    fi
     if (($(inspect "$(container app)" '{{.RestartCount}}') >= restarts + 5)); then
       warn "the app keeps crashing"
       break
@@ -108,6 +121,6 @@ wait_ready() {
     sleep 1
   done
   docker logs --tail 20 "$(container app)" >&2 || true
-  warn "the app is not ready (GET /_ready: $status)"
+  warn "the app is not ready (GET /_ready: ${answer//$'\n'/ })"
   return 1
 }
