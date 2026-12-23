@@ -8,6 +8,8 @@ use super::error::{Error, Result, Span};
 use super::lexer::{Spanned, Token, tokenize};
 use super::stack::with_stack;
 
+const GAP: &str = "If this is a gap of a template, put your value in its place.";
+
 /// Longer queries are refused.
 pub const MAX_LENGTH: usize = 200_000;
 /// Every pass over the tree is recursive, so its depth is limited. Lists,
@@ -297,6 +299,8 @@ impl Parser {
             Token::Symbol("|") => error.suggest("Write `OR`, or `||` to join strings."),
             Token::Symbol("!") => error.suggest("Write `NOT`."),
             Token::Symbol("#") => error.suggest("Comments start with `--`."),
+            // `<name>`, `%(name)s` and `{{name}}`.
+            Token::Symbol("<" | "%" | "{") => error.suggest(GAP),
             Token::Word(word) if is_reserved(word) => {
                 error.suggest(format!("If `{word}` is a column, put it in backticks."))
             }
@@ -1347,6 +1351,7 @@ impl Parser {
     /// `<a href={properties.$current_url}>Open</a>`. As in PostHog, it becomes a list with
     /// the names and values, which the web app draws: `('__hx_tag', 'a', 'href', ...)`.
     fn tag(&mut self) -> Result<ExprKind> {
+        let opened = self.span();
         self.expect("<")?;
         let name = self.name("the name of a tag")?;
         let mut parts: Vec<Expr> = vec!["__hx_tag".into(), name.as_str().into()];
@@ -1355,7 +1360,8 @@ impl Parser {
                 self.expect(">")?;
                 return Ok(ExprKind::Tuple(parts));
             }
-            parts.push(self.name("an attribute, `>` or `/>`")?.into());
+            let attribute = self.name("an attribute, `>` or `/>`");
+            parts.push(attribute.map_err(|error| error.suggest(GAP))?.into());
             parts.push(match self.symbol("=") {
                 false => true.into(),
                 true => match self.peek().clone() {
@@ -1386,7 +1392,10 @@ impl Parser {
                     Expr { kind, span }
                 }
                 Token::Symbol("{") => self.braces()?,
-                Token::End => return Err(self.unexpected(&format!("`</{name}>`"))),
+                Token::End => {
+                    let message = format!("The tag `<{name}>` is not closed.");
+                    return Err(Error::new(message, opened).suggest(GAP));
+                }
                 _ => self.tag_text().into(),
             });
         }

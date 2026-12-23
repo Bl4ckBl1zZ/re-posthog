@@ -9,7 +9,8 @@ in place of now(), only the events of this traffic, and an order without ties. F
     sql       the query. {payers} is the number of that cohort, {action} the name of an action
     empty     optional: why the right answer has no rows
     unordered optional: the rows are compared as a set
-    only_runs optional: as it was written. Only whether it has an answer is kept
+    only_runs optional: as it was written, except that gaps such as {days} may have a sample
+              value. Only whether it has an answer is kept
 
     python3 -I tests/differential/sql_questions.py --to FILE -o answers.json.gz
 

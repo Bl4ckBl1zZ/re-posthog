@@ -809,6 +809,10 @@
   "sql": "SELECT\n                    id,\n                    groupArray(101)(pdi2.distinct_id) as distinct_ids,\n                    properties,\n                    is_identified,\n                    created_at,\n                    last_seen_at\n                FROM persons\n                LEFT JOIN (\n                    SELECT\n                        pdi2.distinct_id,\n                        argMax(pdi2.person_id, pdi2.version) AS person_id\n                    FROM raw_person_distinct_ids pdi2\n                    WHERE pdi2.distinct_id IN (\n                            SELECT distinct_id\n                            FROM raw_person_distinct_ids\n                            WHERE person_id = '01890a5d-ac96-774b-bcce-b302099a8057'\n                        )\n                    GROUP BY pdi2.distinct_id\n                    HAVING argMax(pdi2.is_deleted, pdi2.version) = 0\n                        AND argMax(pdi2.person_id, pdi2.version) = '01890a5d-ac96-774b-bcce-b302099a8057'\n                ) AS pdi2 ON pdi2.person_id = persons.id\n                WHERE persons.id = '01890a5d-ac96-774b-bcce-b302099a8057'\n                GROUP BY id, properties, is_identified, created_at, last_seen_at",
   "only_runs": true
  },
+ "183a person-utils-ts": {
+  "from": "products/persons/frontend/person-utils.ts",
+  "sql": "SELECT\n    p.properties.email AS email,\n    arraySort(groupArray(d.distinct_id)) AS ids\nFROM person_distinct_ids d\nJOIN persons p ON p.id = d.person_id\nWHERE d.distinct_id LIKE 'u~%' AND p.properties.run = 'u~'\nGROUP BY email\nORDER BY email\nLIMIT 1000"
+ },
  "184 TurnSuggestionCard-stories-tsx": {
   "from": "products/posthog_ai/frontend/components/TurnSuggestionCard.stories.tsx",
   "sql": "SELECT\n    toStartOfDay(timestamp) AS day,\n    count() AS signups\nFROM events WHERE properties.run = 'u~' AND timestamp < '2026-11-10' AND ( event = '$identify' AND timestamp > toDateTime('2026-10-30 00:00:00') - INTERVAL 7 DAY )\nGROUP BY day\nORDER BY day, signups\nLIMIT 1000"
@@ -918,6 +922,10 @@
   "from": "products/posthog_ai/skills/querying-posthog-data/references/models-cohorts.md.j2",
   "sql": "SELECT\n    tuple(coalesce(toString(properties.email), toString(properties.name), toString(properties.username), toString(id)), toString(id)),\n    id,\n    created_at\nFROM\n    persons\nWHERE\n    in(id, (SELECT\n            person_id\n        FROM\n            raw_cohort_people\n        WHERE\n            and(equals(cohort_id, 212606), equals(version, 2))))\nORDER BY\n    id ASC\nLIMIT 101\nOFFSET 0",
   "only_runs": true
+ },
+ "208a models-cohorts-md-j2": {
+  "from": "products/posthog_ai/skills/querying-posthog-data/references/models-cohorts.md.j2",
+  "sql": "SELECT\n    count(DISTINCT person_id) AS people\nFROM raw_cohort_people\nWHERE cohort_id = {payers}\nLIMIT 1000"
  },
  "209 as written, models-error-tracking-md-j2": {
   "from": "products/posthog_ai/skills/querying-posthog-data/references/models-error-tracking.md.j2",
@@ -1110,6 +1118,10 @@
  "251a scheduled-precheck-md": {
   "from": "products/signals/skills/authoring-scouts/references/scheduled-precheck.md",
   "sql": "SELECT\n    count() > 0 OR toDateTime('2026-10-21') < toDateTime('2026-10-30 00:00:00') - INTERVAL 7 DAY AS is_due\nFROM events WHERE properties.run = 'u~' AND timestamp < '2026-11-10' AND ( event = '$rageclick' AND timestamp > '2026-10-14')\nLIMIT 1000"
+ },
+ "251b scheduled-precheck-md": {
+  "from": "products/signals/skills/authoring-scouts/references/scheduled-precheck.md",
+  "sql": "SELECT\n    event,\n    count() AS events\nFROM events\nWHERE properties.run = 'u~' AND timestamp >= '2026-10-30' - INTERVAL 7 DAY AND timestamp < '2026-10-29 12:00:00' + INTERVAL 1 DAY\nGROUP BY event\nORDER BY event\nLIMIT 1000"
  },
  "252 anomaly-methods-md": {
   "from": "products/signals/skills/signals-scout-anomaly-detection/references/anomaly-methods.md",

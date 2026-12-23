@@ -126,6 +126,8 @@ pub enum RunError {
 }
 
 const TOO_SLOW: &str = "The query took too long. Use a shorter time range or fewer columns.";
+const JOINED_BY_CONSTANT: &str =
+    "The `ON` of a join must compare a column of each table, not a fixed value.";
 const TOO_LARGE: &str = "The result is too large. Use a lower limit or fewer columns.";
 
 #[derive(Deserialize)]
@@ -467,6 +469,7 @@ fn explain(error: clickhouse::Error, query: &Compiled) -> RunError {
             "A column is neither in `GROUP BY` nor inside an aggregate function.".into(),
         ),
         153 => RunError::Query("A number is divided by zero.".into()),
+        403 => RunError::Query(JOINED_BY_CONSTANT.into()),
         427 => RunError::Query("A regular expression is not valid.".into()),
         6 | 26 | 27 | 32 | 38 | 41 | 72 | 117 | 376 | 675 | 676 => {
             RunError::Query("A text cannot be read as a number, date or id.".into())
