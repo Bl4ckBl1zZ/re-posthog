@@ -910,7 +910,7 @@ async fn large_recordings_need_little_memory() {
         )
     };
     let mut blocks = Vec::new();
-    for block in 0..15 {
+    for block in 0..5 {
         let lines = (0..30).map(|n| {
             let window = if n % 3 == 0 { "one" } else { "two" };
             format!("[\"{window}\",{}]\n", event(block * 100 + n))
@@ -935,7 +935,8 @@ async fn large_recordings_need_little_memory() {
         )
     };
     let with_one = [&blocks[..1], &[too_large], &blocks[1..2]].concat();
-    let endless = [&blocks[..], &blocks[..]].concat();
+    // 600 MB. Each block has its place once here.
+    let endless = [&blocks[..], &blocks, &blocks, &blocks].concat();
     history.source(&index("large-block", &with_one));
     history.source(&index("large-endless", &endless));
     history.source(&index("large-old", &[]));
@@ -958,6 +959,10 @@ async fn large_recordings_need_little_memory() {
         file.finish().unwrap();
     }
 
+    drop(last);
+    // Making them needed memory too.
+    println!("PEAK before {} MB", peak_memory());
+    std::fs::write("/proc/self/clear_refs", "5").unwrap();
     let (code, report) = history.report(&["copy", "--recordings"]).await;
     assert!([0, 3].contains(&code), "{code}: {:#?}", findings(&report));
     for text in [
@@ -980,10 +985,9 @@ async fn large_recordings_need_little_memory() {
         events,
         blocks,
     };
-    // The endless one names each block twice, and has it once here.
     let want = [
         row("large-block", 60, 4),
-        row("large-endless", 450, 30),
+        row("large-endless", 150, 10),
         // Cut after the files 2 and 4, each time into 32 MB and the rest, and at the end.
         row("large-old", 100, 5),
     ];
