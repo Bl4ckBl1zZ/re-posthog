@@ -267,6 +267,7 @@ export const removeFromPlaylist = (teamId: number, id: string, sessionId: string
 /** PostHog's names, which the SDKs get in their form through `/flags`. */
 export interface RecordingOptions {
   capture_console_log_opt_in?: boolean | null
+  capture_performance_opt_in?: boolean | null
   session_recording_sample_rate?: string | null
   session_recording_minimum_duration_milliseconds?: number | null
   session_recording_network_payload_capture_config?: { recordHeaders?: boolean; recordBody?: boolean } | null

@@ -14,7 +14,7 @@ test('filters go to the server and into the address', async () => {
   await within(table).findByText('visitor-1001')
   await user.click(screen.getByRole('button', { name: 'Filters' }))
   await user.type(screen.getByLabelText('At least (seconds)'), '90')
-  await user.click(screen.getByLabelText('With console errors'))
+  await user.click(screen.getByRole('checkbox', { name: 'With console errors' }))
   await user.click(screen.getByRole('button', { name: 'Apply filters' }))
   await waitFor(() => expect(within(table).queryByText('visitor-1001')).toBeNull())
   expect(router.state.location.search).toMatchObject({ min: 90, errors: true })
@@ -77,7 +77,7 @@ test('a fault of the server is shown', async () => {
 
 test('settings send only what was changed, and keep what they do not know', async () => {
   const { user, world } = renderApp(`${base}/settings`)
-  await user.click(await screen.findByLabelText('Record sessions'))
+  await user.click(await screen.findByRole('switch', { name: 'Record sessions' }))
   await user.click(screen.getByRole('button', { name: 'Save' }))
   await screen.findByText('Recording settings saved')
   expect(world.requests.findLast(({ method }) => method === 'PATCH')?.body).toEqual({ session_recording_opt_in: true })

@@ -27,7 +27,7 @@ export function createScreen(root: HTMLElement, events: RawEvent[], onSize: (siz
     play: (offset) => replayer.play(offset),
     pause: (offset) => replayer.pause(offset),
     setSpeed: (speed) => replayer.setConfig({ speed }),
-    add: (event) => replayer.addEvent({ ...event } as never),
+    add: (event) => forReplayer([{ ...event }]).forEach((copy) => replayer.addEvent(copy)),
     time: () => replayer.getCurrentTime(),
     destroy: () => replayer.destroy(),
   }

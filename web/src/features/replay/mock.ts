@@ -178,9 +178,8 @@ export const mock: MockFeature = (world) => {
     }
   }
 
-  const base = '/api/projects/:team/session_recordings' as const
   return {
-    [`GET ${base}`]: (request) => {
+    'GET /api/projects/:team/session_recordings': (request) => {
       const { query } = request
       const number = (name: string, fallback: number) => Number(query.get(name) ?? fallback)
       const order = query.get('order') ?? 'start_time'
@@ -203,9 +202,9 @@ export const mock: MockFeature = (world) => {
       const { results, next } = cursorPage(request, found, 25)
       return { results, next: next === null ? null : String(after + 25) }
     },
-    [`POST ${base}/bulk_delete`]: ({ body }) => ({ deleted_count: remove(body.session_recording_ids as string[]) }),
-    [`GET ${base}/playlists`]: () => ({ results: state.playlists.map(({ short_id }) => findPlaylist(short_id)) }),
-    [`POST ${base}/playlists`]: ({ body }) => {
+    'POST /api/projects/:team/session_recordings/bulk_delete': ({ body }) => ({ deleted_count: remove(body.session_recording_ids as string[]) }),
+    'GET /api/projects/:team/session_recordings/playlists': () => ({ results: state.playlists.map(({ short_id }) => findPlaylist(short_id)) }),
+    'POST /api/projects/:team/session_recordings/playlists': ({ body }) => {
       const playlist = {
         description: '',
         filters: {},
@@ -218,31 +217,31 @@ export const mock: MockFeature = (world) => {
       state.playlists.push(playlist)
       return playlist
     },
-    [`GET ${base}/playlists/:id`]: ({ params }) => findPlaylist(params.id),
-    [`PATCH ${base}/playlists/:id`]: ({ params, body }) => {
+    'GET /api/projects/:team/session_recordings/playlists/:id': ({ params }) => findPlaylist(params.id),
+    'PATCH /api/projects/:team/session_recordings/playlists/:id': ({ params, body }) => {
       findPlaylist(params.id)
       state.playlists = state.playlists.map((item) => (item.short_id === params.id ? { ...item, ...body } : item))
       return findPlaylist(params.id)
     },
-    [`DELETE ${base}/playlists/:id`]: ({ params }) => {
+    'DELETE /api/projects/:team/session_recordings/playlists/:id': ({ params }) => {
       findPlaylist(params.id)
       state.playlists = state.playlists.filter(({ short_id }) => short_id !== params.id)
     },
-    [`GET ${base}/playlists/:id/recordings`]: ({ params }) => ({
+    'GET /api/projects/:team/session_recordings/playlists/:id/recordings': ({ params }) => ({
       results: (state.items.get(params.id ?? '') ?? []).map(find),
       next: null,
     }),
-    [`PUT ${base}/playlists/:id/recordings/:session`]: ({ params }) => {
+    'PUT /api/projects/:team/session_recordings/playlists/:id/recordings/:session': ({ params }) => {
       const { short_id } = findPlaylist(params.id)
       state.items.set(short_id, [...new Set([...(state.items.get(short_id) ?? []), find(params.session).id])])
     },
-    [`DELETE ${base}/playlists/:id/recordings/:session`]: ({ params }) => {
+    'DELETE /api/projects/:team/session_recordings/playlists/:id/recordings/:session': ({ params }) => {
       const { short_id } = findPlaylist(params.id)
       state.items.set(short_id, (state.items.get(short_id) ?? []).filter((id) => id !== params.session))
     },
-    [`GET ${base}/:id`]: ({ params }) => find(params.id),
-    [`GET ${base}/:id/blocks`]: ({ params }) => ({ results: blocksOf(find(params.id)), next: null }),
-    [`GET ${base}/:id/snapshots`]: ({ params, query }) => {
+    'GET /api/projects/:team/session_recordings/:id': ({ params }) => find(params.id),
+    'GET /api/projects/:team/session_recordings/:id/blocks': ({ params }) => ({ results: blocksOf(find(params.id)), next: null }),
+    'GET /api/projects/:team/session_recordings/:id/snapshots': ({ params, query }) => {
       const start = Number(query.get('start') ?? 0)
       const end = Number(query.get('end') ?? Infinity)
       const lines = events(find(params.id)).filter(([, { timestamp }]) => timestamp >= start && timestamp < end)

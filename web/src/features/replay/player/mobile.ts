@@ -142,7 +142,7 @@ export function toDom(event: RawEvent): RawEvent {
   const [adds = [], updates = []] = lists
   if (![...adds, ...updates].some((item) => 'wireframe' in item)) return event
   const parentOf = (item: Fields) => (typeof item.parentId === 'number' ? item.parentId : BODY)
-  const removes = Array.isArray(data.removes) ? data.removes : []
+  const removes = Array.isArray(data.removes) ? (data.removes as unknown[]) : []
   return {
     ...event,
     data: {

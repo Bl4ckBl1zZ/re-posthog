@@ -65,6 +65,7 @@ const AHEAD = 6
 const LOAD_ALL = 24 * 1024 * 1024
 const MAX_DRIFT = 400
 const NOTIFY_EVERY = 100
+const HOLD = 5000
 
 /**
  * Plays one recording. It has its own clock, and tells rrweb, which plays one window from one
@@ -79,6 +80,8 @@ export class PlayerController {
   #screen: Shown | null = null
   #loading: { index: number; stop: AbortController } | null = null
   #notified = 0
+  /** Someone went here on purpose, so nothing is skipped before this time. */
+  #hold = 0
   #isClosed = false
 
   constructor(private readonly options: Options) {
@@ -159,6 +162,7 @@ export class PlayerController {
     const { start, end } = this.options
     const next = Math.min(Math.max(time, start), end)
     this.#set({ time: next, isEnded: false, isBlank: false })
+    this.#hold = next > start ? next + HOLD : 0
     this.#updateRun()
     this.#show(true)
     void this.#pump()
@@ -176,7 +180,7 @@ export class PlayerController {
     // After the browser has slept, it goes on where it was.
     let time = this.#state.time + Math.min(elapsed, 1000) * speed
     const segment = segmentAt(segments, time)
-    const isJump = skips && segment?.isActive === false && segment.end - time > 1000
+    const isJump = skips && time >= this.#hold && segment?.isActive === false && segment.end - time > 1000
     if (isJump) time = segment.end - 500
     const run = this.#run
     if (!run || time >= run.until) {

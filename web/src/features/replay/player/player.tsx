@@ -134,7 +134,7 @@ function Stage({ state, screen, controller, isFull }: StageProps) {
   return (
     <div
       ref={box}
-      className={cx('relative overflow-hidden bg-sunken', isFull ? 'min-h-0 flex-1' : 'h-[min(60dvh,40rem)]')}
+      className={cx('relative overflow-hidden bg-sunken', isFull ? 'min-h-0 flex-1' : 'h-64 sm:h-[min(60dvh,40rem)]')}
       onClick={controller.toggle}
     >
       <div

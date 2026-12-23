@@ -56,7 +56,7 @@ function Settings({ saved, disabled }: { saved: RecordingSettings; disabled: boo
       toast.success('Recording settings saved')
     },
   })
-  const box = (name: keyof typeof values & ('enabled' | 'console' | 'headers' | 'bodies' | 'maskInputs')) => ({
+  const box = (name: keyof typeof values & ('enabled' | 'console' | 'requests' | 'headers' | 'bodies' | 'maskInputs')) => ({
     checked: values[name],
     onChange: (next: boolean) => edit({ [name]: next }),
     disabled,
@@ -102,7 +102,8 @@ function Settings({ saved, disabled }: { saved: RecordingSettings; disabled: boo
               />
             </Field>
             <Switch label="Console messages" {...box('console')} />
-            <Switch label="Headers of requests" hint="They can hold keys. Addresses and times are always recorded." {...box('headers')} />
+            <Switch label="Requests" hint="Their addresses, times and results." {...box('requests')} />
+            <Switch label="Headers of requests" hint="They can hold keys." {...box('headers')} />
             <Switch label="Contents of requests and answers" hint="They can hold personal data." {...box('bodies')} />
           </div>
         </Panel>

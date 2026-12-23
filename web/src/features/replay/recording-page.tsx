@@ -40,17 +40,20 @@ export function RecordingPage() {
   const error = recording.error ?? blocks.error
   if (error instanceof ApiError && error.status === 404) {
     return (
-      <EmptyState
-        isPage
-        title="This recording does not exist"
-        action={
-          <LinkButton to="/project/$teamId/replay" params={{ teamId: team.id }}>
-            All recordings
-          </LinkButton>
-        }
-      >
-        It was deleted, has expired, or the session was not recorded.
-      </EmptyState>
+      <>
+        <title>Session replay · Analytics</title>
+        <EmptyState
+          isPage
+          title="This recording does not exist"
+          action={
+            <LinkButton to="/project/$teamId/replay" params={{ teamId: team.id }}>
+              All recordings
+            </LinkButton>
+          }
+        >
+          It was deleted, has expired, or the session was not recorded.
+        </EmptyState>
+      </>
     )
   }
   if (error && !(recording.data && blocks.data)) {

@@ -156,6 +156,18 @@ describe('playing', () => {
     expect(player.getState()).toMatchObject({ isEnded: false, isPlaying: true, time: 0 })
   })
 
+  test('shows what someone went to, even if nobody used it', async () => {
+    const { player } = setUp([full(0), move(500), move(80_000)])
+    player.open()
+    player.play()
+    await settle()
+    player.seek(30_000)
+    player.tick(1000)
+    expect(player.getState().time).toBe(31_000)
+    for (let n = 0; n < 5; n++) player.tick(1000)
+    expect(player.getState().time).toBeGreaterThan(79_000)
+  })
+
   test('changes the window', async () => {
     const { player, log } = setUp([full(0), full(100, 'b'), move(200), move(1000, 'b')])
     player.open()

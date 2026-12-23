@@ -25,6 +25,8 @@ export interface NetworkRequest {
 
 const number = (value: unknown) => (typeof value === 'number' && Number.isFinite(value) ? value : null)
 
+const string = (value: unknown, otherwise: string) => (typeof value === 'string' ? value : otherwise)
+
 function plugins(items: readonly Item[], name: string) {
   return items.flatMap(({ event }) => {
     if (event.type !== TYPE.Plugin) return []
@@ -68,12 +70,12 @@ export function networkRequests(items: readonly Item[]): NetworkRequest[] {
     .map(({ time, request }, id) => ({
       id,
       time: number(request.timestamp) ?? time,
-      method: String(request.method ?? 'GET').toUpperCase(),
+      method: string(request.method, 'GET').toUpperCase(),
       url: String(request.name),
       status: number(request.status) ?? number(request.responseStatus),
       duration: number(request.duration),
       bytes: number(request.transferSize),
-      kind: String(request.initiatorType ?? ''),
+      kind: string(request.initiatorType, ''),
       details: Object.fromEntries(DETAILS.flatMap((key) => (request[key] == null ? [] : [[key, request[key]]]))),
     }))
     .sort((a, b) => a.time - b.time)

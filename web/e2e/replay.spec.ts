@@ -10,28 +10,33 @@ test('list with filters', async ({ page, checkPage }) => {
   await checkPage('replay-filters')
 })
 
-test('plays, skips inactivity and follows', async ({ page, checkPage }) => {
-  await page.goto(`${url}/session-0`)
-  const frame = page.frameLocator('iframe[title="Recorded page"]')
-  await expect(frame.getByText('Beans of the month')).toBeVisible()
-  const position = page.getByRole('slider', { name: 'Position' })
-  await checkPage('replay-player')
-  await page.getByLabel('Speed').selectOption('4')
-  await page.getByRole('button', { name: 'Play', exact: true }).click()
-  // Half a minute without use is left out.
-  await expect(frame.getByText('Something went wrong')).toBeVisible({ timeout: 10_000 })
-  await expect.poll(async () => Number(await position.inputValue())).toBeGreaterThan(48_000)
+// The check for accessibility tries to run scripts in the recorded page, and the browser reports each.
+test.describe(() => {
+  test.use({ allowErrors: true })
 
-  await page.getByRole('tab', { name: /Console/ }).click()
-  await page.getByRole('button', { name: /Basket opened/ }).click()
-  await expect(frame.getByText('Order now')).toBeVisible()
-  await expect.poll(async () => Number(await position.inputValue())).toBeLessThan(40_000)
-  await checkPage('replay-console')
-  await page.getByRole('tab', { name: /Network/ }).click()
-  await expect(page.getByRole('button', { name: /POST \/api\/orders/ })).toBeVisible()
-  await page.getByRole('tab', { name: 'Person' }).click()
-  await expect(page.getByRole('link', { name: 'All recordings of this person' })).toBeVisible()
-  await checkPage('replay-person')
+  test('plays, skips inactivity and follows', async ({ page, checkPage }) => {
+    await page.goto(`${url}/session-0`)
+    const frame = page.frameLocator('iframe[title="Recorded page"]')
+    await expect(frame.getByText('Beans of the month')).toBeVisible()
+    const position = page.getByRole('slider', { name: 'Position' })
+    await checkPage('replay-player')
+    await page.getByLabel('Speed').selectOption('4')
+    await page.getByRole('button', { name: 'Play', exact: true }).click()
+    // Half a minute without use is left out.
+    await expect(frame.getByText('Something went wrong')).toBeVisible({ timeout: 10_000 })
+    await expect(page.getByRole('button', { name: 'Play again' })).toBeVisible({ timeout: 10_000 })
+
+    await page.getByRole('tab', { name: /Console/ }).click()
+    await page.getByRole('button', { name: /Basket opened/ }).click()
+    await expect(frame.getByText('Order now')).toBeVisible()
+    await expect.poll(async () => Number(await position.inputValue())).toBeLessThan(40_000)
+    await checkPage('replay-console')
+    await page.getByRole('tab', { name: /Network/ }).click()
+    await expect(page.getByRole('button', { name: /POST \/api\/orders/ })).toBeVisible()
+    await page.getByRole('tab', { name: 'Person' }).click()
+    await expect(page.getByRole('link', { name: 'All recordings of this person' })).toBeVisible()
+    await checkPage('replay-person')
+  })
 })
 
 test('a link opens at its time, and keys work', async ({ page }) => {
@@ -58,7 +63,7 @@ test('playlists and settings', async ({ page, checkPage }) => {
   await page.goto(`${url}/playlists`)
   await checkPage('replay-playlists')
   await page.goto(`${url}/settings`)
-  await expect(page.getByLabel('Record sessions')).toBeVisible()
+  await expect(page.getByRole('switch', { name: 'Record sessions' })).toBeVisible()
   await checkPage('replay-settings')
 })
 

@@ -4,6 +4,7 @@ import type { RecordingOptions, RecordingSettings } from './api'
 export function toValues({ session_recording_opt_in, replay_retention_days, settings }: Partial<RecordingSettings>) {
   const {
     capture_console_log_opt_in: console,
+    capture_performance_opt_in: requests,
     session_recording_sample_rate: rate,
     session_recording_minimum_duration_milliseconds: minimum,
     session_recording_network_payload_capture_config: network,
@@ -16,6 +17,7 @@ export function toValues({ session_recording_opt_in, replay_retention_days, sett
     sample: String(Math.round(Number(rate ?? 1) * 100)),
     minimum: String((minimum ?? 0) / 1000),
     console: console ?? false,
+    requests: requests ?? false,
     headers: network?.recordHeaders ?? false,
     bodies: network?.recordBody ?? false,
     maskInputs: masking?.maskAllInputs ?? true,
@@ -29,7 +31,7 @@ type Values = ReturnType<typeof toValues>
 /** Only what was changed. The two objects are replaced as a whole, so what else is in them goes along. */
 export function toBody(changed: Partial<Values>, saved: Partial<RecordingSettings>): Partial<RecordingSettings> {
   const settings: RecordingOptions = {}
-  const { sample, minimum, console, headers, bodies, maskInputs, maskText, domains } = changed
+  const { sample, minimum, console, requests, headers, bodies, maskInputs, maskText, domains } = changed
   if (sample !== undefined) {
     settings.session_recording_sample_rate = Number(sample) === 100 ? null : (Number(sample) / 100).toFixed(2)
   }
@@ -37,6 +39,7 @@ export function toBody(changed: Partial<Values>, saved: Partial<RecordingSetting
     settings.session_recording_minimum_duration_milliseconds = Number(minimum) === 0 ? null : Math.round(Number(minimum) * 1000)
   }
   if (console !== undefined) settings.capture_console_log_opt_in = console
+  if (requests !== undefined) settings.capture_performance_opt_in = requests
   if (domains !== undefined) {
     const list = domains.split('\n').map((line) => line.trim()).filter(Boolean)
     settings.recording_domains = list.length > 0 ? list : null
