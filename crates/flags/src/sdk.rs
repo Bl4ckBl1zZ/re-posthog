@@ -19,8 +19,8 @@ use axum::{Extension, Router};
 use bytes::Bytes;
 use chrono::{DateTime, Utc};
 use serde_json::{Map, Value, json};
-use sqlx::{PgPool, Row as _};
 use sqlx::types::Json as Stored;
+use sqlx::{PgPool, Row as _};
 use std::sync::Arc;
 use uuid::Uuid;
 
@@ -610,25 +610,29 @@ async fn web_experiments(postgres: &PgPool, team: TeamId) -> Result<Vec<Value>, 
     .bind(team)
     .fetch_all(postgres)
     .await?;
-    let shown = rows.into_iter().map(|(id, name, created_at, key, filters, changes)| {
-        let changes = changes.unwrap_or_default();
-        // The shares are those of the flag, which may have changed since.
-        let of_flag = filters["multivariate"]["variants"].as_array();
-        let variants = of_flag.filter(|variants| !variants.is_empty()).map(|variants| {
-            let variants = variants.iter().filter_map(|variant| {
-                let key = variant["key"].as_str()?;
-                let mut shown = changes[key].as_object().cloned().unwrap_or_default();
-                let share = variant["rollout_percentage"].clone();
-                shown.insert("rollout_percentage".into(), share);
-                Some((key.to_owned(), Value::Object(shown)))
-            });
-            Value::Object(variants.collect())
+    let shown = rows
+        .into_iter()
+        .map(|(id, name, created_at, key, filters, changes)| {
+            let changes = changes.unwrap_or_default();
+            // The shares are those of the flag, which may have changed since.
+            let of_flag = filters["multivariate"]["variants"].as_array();
+            let variants = of_flag
+                .filter(|variants| !variants.is_empty())
+                .map(|variants| {
+                    let variants = variants.iter().filter_map(|variant| {
+                        let key = variant["key"].as_str()?;
+                        let mut shown = changes[key].as_object().cloned().unwrap_or_default();
+                        let share = variant["rollout_percentage"].clone();
+                        shown.insert("rollout_percentage".into(), share);
+                        Some((key.to_owned(), Value::Object(shown)))
+                    });
+                    Value::Object(variants.collect())
+                });
+            json!({
+                "id": id, "name": name, "created_at": created_at, "feature_flag_key": key,
+                "variants": variants.unwrap_or(changes),
+            })
         });
-        json!({
-            "id": id, "name": name, "created_at": created_at, "feature_flag_key": key,
-            "variants": variants.unwrap_or(changes),
-        })
-    });
     Ok(shown.collect())
 }
 

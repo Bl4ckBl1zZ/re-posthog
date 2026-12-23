@@ -1113,7 +1113,9 @@ impl Work<'_> {
         Self::check_running(&experiment)?;
         let flag = self.flag(experiment.feature_flag_id).await?;
         if !flag.active {
-            return Err(refused("Cannot freeze a paused experiment. Resume it first."));
+            return Err(refused(
+                "Cannot freeze a paused experiment. Resume it first.",
+            ));
         }
         if is_frozen(&flag.filters) {
             return Err(refused("Experiment exposure is already frozen."));
@@ -1127,19 +1129,23 @@ impl Work<'_> {
     /// Nobody new comes in, and those who take part keep their variants: every condition
     /// of the flag also asks for a static cohort with them. The list is made before the
     /// flag is locked, since that takes a while.
-    pub async fn freeze(context: &Context, team: &Arc<Team>, user: Option<UserId>, id: i64) -> Result<()> {
+    pub async fn freeze(
+        context: &Context,
+        team: &Arc<Team>,
+        user: Option<UserId>,
+        id: i64,
+    ) -> Result<()> {
         let mut work = Work::start(context, team, user).await?;
         work.check_freezing(id).await?;
         drop(work);
         let mut subject = Subject::load(context, team, id).await?;
         let people = participants(context, &mut subject).await?;
-        let known: Vec<uuid::Uuid> = sqlx::query_scalar(
-            "SELECT uuid FROM persons WHERE team_id = $1 AND uuid = ANY($2)",
-        )
-        .bind(team.id)
-        .bind(&people)
-        .fetch_all(&context.postgres)
-        .await?;
+        let known: Vec<uuid::Uuid> =
+            sqlx::query_scalar("SELECT uuid FROM persons WHERE team_id = $1 AND uuid = ANY($2)")
+                .bind(team.id)
+                .bind(&people)
+                .fetch_all(&context.postgres)
+                .await?;
         if people.is_empty() {
             return Err(refused(
                 "No users have been exposed to this experiment yet, so freezing would stop it for \
@@ -1182,7 +1188,10 @@ impl Work<'_> {
         .execute(&mut *work.db)
         .await?;
         // Counts its members, for queries and for the list of cohorts.
-        let mut count = NewJob::new("cohort_calculate", json!({"cohort": cohort, "team": team.id}));
+        let mut count = NewJob::new(
+            "cohort_calculate",
+            json!({"cohort": cohort, "team": team.id}),
+        );
         count.unique_key = Some(format!("{cohort}:{}", team.id));
         count.max_attempts = 5;
         context.jobs.enqueue_in(&mut work.db, count).await?;
@@ -1240,9 +1249,8 @@ impl Work<'_> {
                 cohorts.push(cohort);
                 let properties = group.get_mut("properties").and_then(Value::as_array_mut);
                 if let Some(properties) = properties {
-                    properties.retain(|filter| {
-                        filter["type"] != "cohort" || filter["value"] != cohort
-                    });
+                    properties
+                        .retain(|filter| filter["type"] != "cohort" || filter["value"] != cohort);
                 }
             }
             let text = group.get("description").and_then(Value::as_str);

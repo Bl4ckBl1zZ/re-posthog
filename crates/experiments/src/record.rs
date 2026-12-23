@@ -339,7 +339,8 @@ pub async fn show(
             created_at: one.created_at,
             updated_at: one.updated_at,
             is_legacy: false,
-            can_freeze_exposure: status == "running" && cannot_freeze(one.holdout_id, flag).is_none(),
+            can_freeze_exposure: status == "running"
+                && cannot_freeze(one.holdout_id, flag).is_none(),
             user_access_level: "editor".into(),
         });
     }
@@ -360,7 +361,10 @@ pub fn cannot_freeze(holdout: Option<i64>, flag: &Flag) -> Option<&'static str> 
         Some("Experiment's feature flag has been deleted.")
     } else if for_groups(filters) || groups.is_some_and(|groups| groups.iter().any(for_groups)) {
         Some("Group-aggregated experiments cannot have their exposure frozen.")
-    } else if holdout.is_some() || !filters["holdout"].is_null() || !is_empty(&filters["holdout_groups"]) {
+    } else if holdout.is_some()
+        || !filters["holdout"].is_null()
+        || !is_empty(&filters["holdout_groups"])
+    {
         Some(
             "Experiments in a holdout cannot have their exposure frozen: holdout assignment is \
              evaluated before release conditions, so new users would keep entering the holdout.",

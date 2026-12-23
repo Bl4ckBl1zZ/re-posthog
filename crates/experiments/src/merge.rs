@@ -83,7 +83,9 @@ fn lists(
     let items = |list: &Value| list.as_array().cloned().unwrap_or_default();
     let [base, theirs, mine] = [items(base), items(theirs), items(mine)];
     let find = |list: &[Value], wanted: &str| {
-        let own = list.iter().find(|item| key(item).as_deref() == Some(wanted));
+        let own = list
+            .iter()
+            .find(|item| key(item).as_deref() == Some(wanted));
         own.cloned()
     };
     let mut keys: Vec<String> = Vec::new();
@@ -229,7 +231,10 @@ mod tests {
     #[test]
     fn views() {
         let time = |text: &str| view("start_date", &json!(text));
-        assert_eq!(time("2026-01-01T00:00:00Z"), time("2026-01-01T01:00:00+01:00"));
+        assert_eq!(
+            time("2026-01-01T00:00:00Z"),
+            time("2026-01-01T01:00:00+01:00")
+        );
         assert_eq!(view("end_date", &Value::Null), Value::Null);
         assert_eq!(
             view("parameters", &json!({"rollout_percentage": 5, "a": 1})),

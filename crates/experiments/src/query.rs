@@ -228,12 +228,7 @@ impl Plan<'_> {
 
     /// `exposures`, and what it needs. `window` is how long events of a person count.
     /// With a `breakdown`, it has one more column of this name, from the first exposure.
-    fn exposures(
-        &self,
-        window: i64,
-        reads_calls: bool,
-        breakdown: Option<&str>,
-    ) -> Result<String> {
+    fn exposures(&self, window: i64, reads_calls: bool, breakdown: Option<&str>) -> Result<String> {
         let by = breakdown.map_or(String::new(), |values| {
             format!(", argMin({values}, events.timestamp) AS breakdown")
         });
@@ -729,9 +724,7 @@ impl Plan<'_> {
                  AND events_of.time < exposures.first_time) AS before"
             ));
             since.push_str(&format!(" - toIntervalDay({days})"));
-            more.push_str(&format!(
-                ", sum(before), sum(before), sum({done} * before)"
-            ));
+            more.push_str(&format!(", sum(before), sum(before), sum({done} * before)"));
         }
         Ok(format!(
             "WITH {exposures}, marked AS (SELECT {person} AS entity_id, \

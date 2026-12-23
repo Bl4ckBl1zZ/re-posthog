@@ -12,8 +12,8 @@ use axum::body::Bytes;
 use axum::extract::{OriginalUri, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse as _, Response};
-use serde::{Deserialize, Serialize};
 use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
 use utoipa::{IntoParams, ToSchema};
@@ -21,8 +21,8 @@ use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
 use crate::change::{Copying, Ending, ExperimentChange, Shipping, Work};
-use crate::record::{COLUMNS, Experiment, ExperimentView, show};
 use crate::health::Health;
+use crate::record::{COLUMNS, Experiment, ExperimentView, show};
 use crate::results::Subject;
 use crate::{history, holdouts, planning, shared_metrics};
 
@@ -239,7 +239,10 @@ async fn list(
             return Err(ApiError::invalid("order", detail));
         }
     };
-    let count = format!("SELECT count(*) FROM experiments WHERE {}", chosen.condition);
+    let count = format!(
+        "SELECT count(*) FROM experiments WHERE {}",
+        chosen.condition
+    );
     // `created_by` in the rows is an object, and the condition is about the column.
     let rows = format!(
         "SELECT {COLUMNS} FROM experiments WHERE {} \
@@ -247,9 +250,13 @@ async fn list(
         chosen.condition
     );
     let mut db = context.postgres.acquire().await?;
-    let count: i64 = bind!(sqlx::query_scalar(sqlx::AssertSqlSafe(count)), access, chosen)
-        .fetch_one(&mut *db)
-        .await?;
+    let count: i64 = bind!(
+        sqlx::query_scalar(sqlx::AssertSqlSafe(count)),
+        access,
+        chosen
+    )
+    .fetch_one(&mut *db)
+    .await?;
     let rows: Vec<Experiment> = bind!(sqlx::query_as(sqlx::AssertSqlSafe(rows)), access, chosen)
         .bind(page.limit)
         .bind(page.offset)
@@ -334,7 +341,10 @@ async fn bulk_update_tags(
 ) -> Result<Json<TagsChanged>, ApiError> {
     let access = access(&context, &headers, team, true).await?;
     if change.ids.is_empty() || change.ids.len() > 500 {
-        return Err(ApiError::invalid("ids", "Between 1 and 500 ids are needed."));
+        return Err(ApiError::invalid(
+            "ids",
+            "Between 1 and 500 ids are needed.",
+        ));
     }
     let tags = crate::change::tags(&change.tags)?;
     if tags.is_empty() && change.action != TagAction::Set {

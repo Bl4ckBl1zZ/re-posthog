@@ -188,8 +188,7 @@ pub async fn participants(
     let Some(start) = subject.experiment.start_date else {
         return Ok(vec![]);
     };
-    subject.actions =
-        actions(context, subject.team().project_id, &criteria.action_ids()).await?;
+    subject.actions = actions(context, subject.team().project_id, &criteria.action_ids()).await?;
     let hogql = subject.plan(&criteria, start, None).exposed_people()?;
     let query = json!({"kind": "HogQLQuery", "query": hogql});
     let people = context.query.people(subject.team().id, &query).await?;
@@ -668,7 +667,10 @@ async fn exposures(context: &Context, subject: &mut Subject) -> Result<Value, Ap
                 ..criteria.clone()
             };
             let rows = subject
-                .run(context, &subject.plan(&all, start, None).exposures_by_day()?)
+                .run(
+                    context,
+                    &subject.plan(&all, start, None).exposures_by_day()?,
+                )
                 .await?;
             let rows = rows.results.as_array().into_iter().flatten();
             Some(rows.map(|row| number(&row[2])).sum())

@@ -348,7 +348,7 @@ function Breakdowns({ teamId, metric, onChange }: FieldsProps) {
   const breakdowns = metric.breakdownFilter?.breakdowns ?? []
   const set = (next: Breakdown[]) => {
     const { breakdownFilter: _before, ...rest } = metric
-    onChange((next.length === 0 ? rest : { ...rest, breakdownFilter: { breakdowns: next } }) as Metric)
+    onChange((next.length === 0 ? rest : { ...rest, breakdownFilter: { breakdowns: next } }))
   }
   return (
     <Group label="Results by (optional)">

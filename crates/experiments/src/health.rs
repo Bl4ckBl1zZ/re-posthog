@@ -167,10 +167,21 @@ struct Flag {
 fn flag_state(subject: &Subject, flag: &Flag, others_run: bool) -> Outcome {
     let filters = &subject.filters;
     let nobody = open_conditions(filters).is_empty();
-    let served = split(filters).iter().filter(|(_, share)| *share > 0.0).count();
+    let served = split(filters)
+        .iter()
+        .filter(|(_, share)| *share > 0.0)
+        .count();
     let wrong = |code, subcode, title: &str, detail: &str| {
         let actions = ["open_feature_flag", "end_experiment"];
-        finding("warning", code, Some(subcode), title, detail, json!({}), &actions)
+        finding(
+            "warning",
+            code,
+            Some(subcode),
+            title,
+            detail,
+            json!({}),
+            &actions,
+        )
     };
     match subject.experiment.state() {
         State::Running if flag.deleted => wrong(
@@ -197,7 +208,9 @@ fn flag_state(subject: &Subject, flag: &Flag, others_run: bool) -> Outcome {
                 "variant_shipped_while_running",
                 Some("running_but_single_variant_shipped"),
                 "The experiment runs, but everybody gets the same variant",
-                format!("The flag gives {key} to 100%, so there is nothing to compare. End the experiment, or change the shares of the variants."),
+                format!(
+                    "The flag gives {key} to 100%, so there is nothing to compare. End the experiment, or change the shares of the variants."
+                ),
                 json!({"variant_key": key}),
                 &["open_feature_flag", "end_experiment"],
             ),
@@ -287,7 +300,9 @@ fn variants(subject: &Subject) -> Outcome {
         "flag_variants_mismatch",
         Some("no_control_variant"),
         "The baseline is not a variant of the feature flag",
-        format!("The flag has no variant {baseline}, so there is nothing to compare with. Add it to the flag, or choose another baseline in the settings."),
+        format!(
+            "The flag has no variant {baseline}, so there is nothing to compare with. Add it to the flag, or choose another baseline in the settings."
+        ),
         json!({"baseline_variant_key": baseline}),
         &["open_feature_flag"],
     )
@@ -425,7 +440,9 @@ pub async fn settings(context: &Context, subject: &Subject) -> Result<Health, Ap
         no_metric,
     );
 
-    let parsed = metrics.iter().filter_map(|metric| Metric::parse(metric).ok());
+    let parsed = metrics
+        .iter()
+        .filter_map(|metric| Metric::parse(metric).ok());
     let mut events: Vec<String> = parsed
         .flat_map(|metric| {
             let names = metric.events().into_iter().map(str::to_owned);
@@ -613,8 +630,9 @@ pub fn exposures(subject: &Subject, seen: &Seen<'_>) -> Health {
 
     let off = seen.expected.map(|expected| {
         let expected = expected.as_object().into_iter().flatten();
-        let missing = expected
-            .map(|(key, wanted)| (number(wanted) - seen.totals.get(key).map_or(0.0, number)).max(0.0));
+        let missing = expected.map(|(key, wanted)| {
+            (number(wanted) - seen.totals.get(key).map_or(0.0, number)).max(0.0)
+        });
         missing.sum::<f64>() / (people - seen.several().0).max(1.0)
     });
     let ratio = match seen.p_value {
@@ -622,7 +640,11 @@ pub fn exposures(subject: &Subject, seen: &Seen<'_>) -> Health {
         Some(p_value) if p_value >= 0.001 => Passed,
         Some(p_value) => finding(
             // It moves too few people to change much.
-            if off.unwrap_or(1.0) < 0.01 { "info" } else { "warning" },
+            if off.unwrap_or(1.0) < 0.01 {
+                "info"
+            } else {
+                "warning"
+            },
             "srm",
             None,
             "The variants do not have the shares that the flag gives them",
@@ -638,14 +660,15 @@ pub fn exposures(subject: &Subject, seen: &Seen<'_>) -> Health {
             "Compares how many people saw each variant with the shares in the flag.",
         ),
         json!({"p_value": seen.p_value, "compared_count": people - seen.several().0}),
-        Some(json!({"value": "p_value", "threshold": 0.001, "warns": "below",
-            "test": "chi_squared", "minimum": {"value": "compared_count", "threshold": 100}})),
+        Some(
+            json!({"value": "p_value", "threshold": 0.001, "warns": "below",
+            "test": "chi_squared", "minimum": {"value": "compared_count", "threshold": 100}}),
+        ),
         ratio,
     );
 
     let (several, share) = seen.several();
-    let evidence =
-        json!({"multiple_variant_percentage": share, "multiple_variant_count": several});
+    let evidence = json!({"multiple_variant_percentage": share, "multiple_variant_count": several});
     let values = json!({"exposed_count": people, "multiple_variant_count": several,
         "multiple_variant_percentage": share,
         "multiple_variant_handling": if seen.first_seen { "first_seen" } else { "exclude" }});
@@ -657,7 +680,9 @@ pub fn exposures(subject: &Subject, seen: &Seen<'_>) -> Health {
             "multiple_variants_share",
             None,
             "Many people saw several variants",
-            format!("{share:.1}% are left out because of this. Mostly one person has several ids: before and after signing in, on several devices, or in the browser and on your server. Identify people before you ask for the flag, and use the same id everywhere."),
+            format!(
+                "{share:.1}% are left out because of this. Mostly one person has several ids: before and after signing in, on several devices, or in the browser and on your server. Identify people before you ask for the flag, and use the same id everywhere."
+            ),
             evidence.clone(),
             &["use_first_seen_variant"],
         ),
@@ -699,7 +724,9 @@ pub fn exposures(subject: &Subject, seen: &Seen<'_>) -> Health {
     );
 
     let filtered = match seen.unfiltered {
-        None => Skipped("Runs with few people, when filters for test accounts keep only those they match"),
+        None => Skipped(
+            "Runs with few people, when filters for test accounts keep only those they match",
+        ),
         Some(all) if all < 100.0 => Skipped("Runs once 100 people take part"),
         Some(all) if people * 10.0 >= all => Passed,
         Some(all) => finding(
@@ -707,7 +734,9 @@ pub fn exposures(subject: &Subject, seen: &Seen<'_>) -> Health {
             "test_account_filter_removes_exposures",
             None,
             "The filters for test accounts remove most people",
-            format!("They keep {people} of {all} people. Each filter is a condition that people must meet to count, so write it to leave out your team, for example with \"does not contain\". Or turn the filters off in the settings of this experiment."),
+            format!(
+                "They keep {people} of {all} people. Each filter is a condition that people must meet to count, so write it to leave out your team, for example with \"does not contain\". Or turn the filters off in the settings of this experiment."
+            ),
             json!({"exposed_with_test_account_filter": people, "exposed_without_test_account_filter": all}),
             &["edit_exposure_criteria"],
         ),

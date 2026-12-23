@@ -1,7 +1,9 @@
 //! The numbers of PostHog's own statistics, made with SciPy, for the same sums.
 #![allow(clippy::unwrap_used)]
 
-use app_experiments::statistics::{Before, Pair, Quantile, Statistic, Sums, Unusable, bayesian, frequentist};
+use app_experiments::statistics::{
+    Before, Pair, Quantile, Statistic, Sums, Unusable, bayesian, frequentist,
+};
 use serde_json::Value;
 
 fn number(value: &Value, name: &str) -> f64 {
