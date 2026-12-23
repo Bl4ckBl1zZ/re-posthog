@@ -69,6 +69,16 @@ impl Error {
 /// What fits in a URL, with some room for settings.
 const MAX_URL: usize = 64_000;
 
+/// The most that the user for reading may ask for in `deploy/compose.yml`. ClickHouse
+/// refuses a query that asks for more, so the client lowers the number.
+const READ_LIMITS: [(&str, u64); 5] = [
+    ("max_execution_time", 300),
+    ("max_memory_usage", 1 << 30),
+    ("max_threads", 2),
+    ("max_bytes_before_external_group_by", 384 << 20),
+    ("max_bytes_before_external_sort", 384 << 20),
+];
+
 #[derive(Clone)]
 pub struct ClickHouse {
     http: reqwest::Client,
@@ -360,6 +370,15 @@ impl ClickHouse {
         }
         if self.config.read_only {
             query.retain(|(name, _)| name != "readonly");
+            for (name, value) in &mut query {
+                let limit = READ_LIMITS.iter().find(|(limited, _)| limited == name);
+                if let Some((_, limit)) = limit
+                    && value.parse().is_ok_and(|value: u64| value > *limit)
+                {
+                    tracing::warn!(name, asked = %value, limit, "lowered a setting of a query");
+                    *value = limit.to_string();
+                }
+            }
             query.push(("readonly".into(), "2".into()));
         }
         let request = self
@@ -397,4 +416,47 @@ fn escape(value: &str) -> String {
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn url(read_only: bool, setting: (&str, u64)) -> String {
+        let client = ClickHouse::new(Config {
+            url: "http://127.0.0.1:1".into(),
+            database: "d".into(),
+            user: "u".into(),
+            password: Hidden(String::new()),
+            read_only,
+        });
+        let client = client.unwrap();
+        let query = client.statement("SELECT 1").setting(setting.0, setting.1);
+        let request = client.request(query.query, "".into(), Duration::from_secs(900), true);
+        request.unwrap().url().to_string()
+    }
+
+    /// The recordings, logs and AI traces asked for more, and only failed on a server
+    /// that was installed as we say.
+    #[test]
+    fn reading_never_asks_for_more_than_the_user_may() {
+        let threads = |read_only, value| url(read_only, ("max_threads", value));
+        assert!(threads(true, 4).contains("max_threads=2&"));
+        assert!(threads(true, 1).contains("max_threads=1&"));
+        assert!(threads(false, 4).contains("max_threads=4"));
+        assert!(threads(true, 1).contains("max_execution_time=300"));
+        assert!(threads(false, 1).contains("max_execution_time=900"));
+    }
+
+    #[test]
+    fn the_limits_are_those_of_the_compose_file() {
+        let file = include_str!("../../../deploy/compose.yml");
+        let (_, file) = file.split_once("<constraints>").unwrap();
+        let (constraints, _) = file.split_once("</constraints>").unwrap();
+        for (name, limit) in READ_LIMITS {
+            let line = format!("<{name}><min>1</min><max>{limit}</max></{name}>");
+            assert!(constraints.contains(&line), "{name}");
+        }
+        assert_eq!(constraints.matches("<max>").count(), READ_LIMITS.len());
+    }
 }
