@@ -293,8 +293,6 @@ async fn source_rows(ctx: &Ctx<'_>, team: i64, project: i64) -> Result<Rows, Cop
                 .to_owned(),
             evaluation_contexts: contexts.remove(&id).unwrap_or_default(),
             has_encrypted_payloads: row.is("has_encrypted_payloads"),
-            // Only told to SDKs: it decides nothing.
-            has_experiment: false,
             filters,
             undecodable: None,
         })
@@ -363,7 +361,6 @@ async fn target_rows(pool: &PgPool, team: i64, project: i64) -> Result<Rows, Cop
         bucketing_identifier: row.5,
         evaluation_contexts: row.6,
         has_encrypted_payloads: row.7,
-        has_experiment: false,
         filters: row.8,
         undecodable: None,
     });

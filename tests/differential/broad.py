@@ -305,6 +305,7 @@ class Broad:
 
     def experiments(self):
         ids, made = self.ids, self.experiment_ids
+        self.side.set_team(**wide.TEAM)   # also when no other section did
 
         def ask(item):
             name, query = item

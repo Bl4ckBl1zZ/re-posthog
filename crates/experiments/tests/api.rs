@@ -1401,7 +1401,7 @@ async fn frozen() {
     let people: Vec<Uuid> = people
         .map(|person| Uuid::from_u128(0xaaaa << 64 | u128::from(person)))
         .collect();
-    sqlx::query("INSERT INTO persons (team_id, uuid) SELECT $1, * FROM unnest($2::uuid[])")
+    sqlx::query("INSERT INTO persons (team_id, uuid, created_at) SELECT $1, *, now() FROM unnest($2::uuid[])")
         .bind(api.team.id)
         .bind(&people)
         .execute(&api.context.postgres)
