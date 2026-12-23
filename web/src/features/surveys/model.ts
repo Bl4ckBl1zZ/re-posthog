@@ -71,7 +71,8 @@ export interface TargetFilters {
   groups: TargetGroup[]
 }
 
-export type SurveyType = 'popover' | 'widget' | 'api'
+export type SurveyType = 'popover' | 'widget' | 'api' | 'external_survey'
+export type PaceUnit = 'day' | 'week' | 'month'
 export type Schedule = 'once' | 'recurring' | 'always'
 
 export interface FlagOfSurvey {
@@ -100,6 +101,11 @@ export interface Survey {
   current_iteration: number | null
   enable_partial_responses: boolean | null
   responses_limit: number | null
+  /** So many responses in each interval, an even share a day. */
+  response_sampling_limit: number | null
+  response_sampling_interval: number | null
+  response_sampling_interval_type: PaceUnit | null
+  enable_iframe_embedding: boolean
   start_date: string | null
   end_date: string | null
   archived: boolean
@@ -126,6 +132,11 @@ export interface Draft {
   repeat_until_stopped: boolean
   enable_partial_responses: boolean
   responses_limit: number | null
+  /** So many responses in each interval, an even share a day. */
+  response_sampling_limit: number | null
+  response_sampling_interval: number | null
+  response_sampling_interval_type: PaceUnit | null
+  enable_iframe_embedding: boolean
 }
 
 export const toDraft = (survey: Survey): Draft => ({
@@ -145,6 +156,10 @@ export const toDraft = (survey: Survey): Draft => ({
   repeat_until_stopped: survey.repeat_until_stopped,
   enable_partial_responses: survey.enable_partial_responses ?? false,
   responses_limit: survey.responses_limit,
+  response_sampling_limit: survey.response_sampling_limit,
+  response_sampling_interval: survey.response_sampling_interval,
+  response_sampling_interval_type: survey.response_sampling_interval_type,
+  enable_iframe_embedding: survey.enable_iframe_embedding,
 })
 
 /** The body of a request that saves these edits. */
@@ -154,6 +169,9 @@ export function toBody({ targeting, ...rest }: Partial<Draft>): Record<string, u
     ? { ...rest, remove_targeting_flag: true }
     : { ...rest, targeting_flag_filters: { groups: targeting.groups } }
 }
+
+/** The page of an `external_survey`, for anybody with the link. */
+export const publicUrl = (id: string) => `${window.location.origin}/external_surveys/${id}`
 
 export type Status = 'draft' | 'running' | 'complete'
 
@@ -366,6 +384,10 @@ const EMPTY: Draft = {
   repeat_until_stopped: false,
   enable_partial_responses: true,
   responses_limit: null,
+  response_sampling_limit: null,
+  response_sampling_interval: null,
+  response_sampling_interval_type: null,
+  enable_iframe_embedding: false,
 }
 
 export interface Template {

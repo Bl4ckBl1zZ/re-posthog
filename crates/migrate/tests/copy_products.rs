@@ -106,6 +106,15 @@ CREATE TABLE posthog_llmpromptlabel (id uuid PRIMARY KEY, team_id int, name varc
 INSERT INTO posthog_llmpromptlabel VALUES ('00000000-0000-4000-8000-000000000971', 1, 'production', 'greeting', '00000000-0000-4000-8000-000000000961', '2025-01-01Z', '2025-01-01Z');
 CREATE TABLE posthog_earlyaccessfeature (id uuid PRIMARY KEY, team_id int, name varchar(200), description text, stage varchar(40), documentation_url varchar(800), created_at timestamptz, feature_flag_id int, payload jsonb);
 INSERT INTO posthog_earlyaccessfeature VALUES ('00000000-0000-4000-8000-000000000981', 1, 'New editor', 'Faster', 'beta', 'https://example.test', '2025-01-01Z', 1, '{"a": 1}');
+CREATE TABLE posthog_survey (id uuid PRIMARY KEY, team_id int, name varchar(400), description text, type varchar(40), linked_flag_id int, targeting_flag_id int, internal_targeting_flag_id int, linked_insight_id int, conditions jsonb, questions jsonb, appearance jsonb, created_at timestamptz, created_by_id int, updated_at timestamptz, start_date timestamptz, end_date timestamptz, archived boolean, responses_limit int, response_sampling_start_date timestamptz, response_sampling_interval_type varchar(6), response_sampling_interval int, response_sampling_limit int, iteration_count int, iteration_frequency_days int, current_iteration int, current_iteration_start_date timestamptz, repeat_until_stopped boolean, schedule varchar(40), enable_partial_responses boolean, enable_iframe_embedding boolean, headline_summary text, base_language varchar(20), translations jsonb);
+INSERT INTO posthog_survey VALUES
+  ('00000000-0000-4000-8000-000000000b01', 1, 'Running', 'Notes', 'popover', NULL, NULL, 1, NULL, '{"url": "/a", "actions": {"values": [{"id": 77, "name": "Old", "created_by": {"email": "a@example.test"}}]}}', '[{"id": "q1", "type": "open", "question": "Why?"}]', '{"position": "right"}', '2025-01-01Z', 1, '2025-01-02Z', '2025-01-02Z', NULL, false, 0, '2025-01-02Z', 'week', 1, 70, NULL, NULL, NULL, NULL, false, 'once', true, false, 'People like it', 'en', '{"es": {"name": "Uno"}}'),
+  ('00000000-0000-4000-8000-000000000b02', 1, '', '', 'external_survey', 1, NULL, NULL, NULL, NULL, NULL, NULL, '2025-01-01Z', NULL, '2025-01-02Z', '2025-01-02Z', NULL, false, 9, NULL, 'week', NULL, NULL, 2, 30, 2, '2025-02-01Z', NULL, NULL, NULL, true, NULL, 'de', NULL);
+CREATE TABLE posthog_survey_actions (id int PRIMARY KEY, survey_id uuid, action_id int);
+CREATE TABLE posthog_surveyresponsearchive (id uuid PRIMARY KEY, team_id int, survey_id uuid, response_uuid uuid, archived_at timestamptz);
+INSERT INTO posthog_surveyresponsearchive VALUES
+  ('00000000-0000-4000-8000-000000000b11', 1, '00000000-0000-4000-8000-000000000b01', '00000000-0000-4000-8000-000000000b21', '2025-01-03Z'),
+  ('00000000-0000-4000-8000-000000000b12', 1, '00000000-0000-4000-8000-000000000b99', '00000000-0000-4000-8000-000000000b22', '2025-01-03Z');
 CREATE TABLE posthog_errortrackingissue (id uuid PRIMARY KEY, team_id int, name text, description text, status text, severity text, created_at timestamptz, state_updated_at timestamptz, resolved_at timestamptz);
 INSERT INTO posthog_errortrackingissue VALUES
   ('00000000-0000-4000-8000-000000000a01', 1, 'TypeError', NULL, 'active', 'high', '2025-01-05Z', NULL, NULL),
@@ -295,6 +304,28 @@ async fn newer_products_arrive_and_wait_for_the_cutover() {
     let expected = json!([{"name": "New editor", "stage": "beta", "flag_id": 1,
                            "payload": {"a": 1}}]);
     assert_eq!(rows(&fixture, features).await, expected);
+
+    let surveys = "SELECT name, type, internal_targeting_flag_id AS internal, linked_flag_id AS linked, \
+                   conditions, schedule, iteration_count AS repeats, current_iteration AS now, \
+                   responses_limit AS stop, response_sampling_limit AS pace, base_language AS lang, \
+                   enable_iframe_embedding AS embed, resumed_at::date AS resumed \
+                   FROM surveys ORDER BY id";
+    assert_eq!(
+        rows(&fixture, surveys).await,
+        json!([
+            {"name": "Running", "type": "popover", "internal": 1, "linked": null,
+             "conditions": {"url": "/a", "actions": {"values": [{"id": 77}]}},
+             "schedule": "once", "repeats": null, "now": null, "stop": null, "pace": 70,
+             "lang": "en", "embed": false, "resumed": null},
+            {"name": "Untitled 00000000", "type": "external_survey", "internal": null, "linked": null,
+             "conditions": null, "schedule": "recurring", "repeats": 2, "now": 2, "stop": 9,
+             "pace": null, "lang": "de", "embed": true, "resumed": "2025-03-03"},
+        ])
+    );
+    let left_out = "SELECT right(survey_id::text, 3) AS survey, \
+                    right(response_uuid::text, 3) AS response FROM survey_response_archives";
+    let expected = json!([{"survey": "b01", "response": "b21"}]);
+    assert_eq!(rows(&fixture, left_out).await, expected);
 
     let issues = "SELECT right(id::text, 3) AS id, name, status, assignee_id AS who, first_seen::date AS seen, \
                   resolved_at::date AS resolved FROM error_issues ORDER BY id";

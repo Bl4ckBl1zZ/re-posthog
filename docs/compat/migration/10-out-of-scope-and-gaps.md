@@ -23,7 +23,7 @@
 
 - v2: error tracking ([08](08-other-products.md)).
 - v3: AI, logs, traces; metrics later.
-- Experiments (`posthog_experiment` and related), surveys (`posthog_survey`; answers are `survey sent` events and are copied), early access features.
+- Experiments (`posthog_experiment` and related) and early access features.
 - Hog functions, workflows (`posthog_hogflow`), plugins, transformations. **Transformations change events at intake** (GeoIP, user agent, drop filters). An active custom one means that new events will look different: warn.
 - Batch exports, data warehouse sources, saved queries and materialised views (`posthog_datawarehousesavedquery`, `posthog_externaldatasource`). **SQL insights that use them break**: list those insights.
 - Subscriptions, alerts, exported assets (`posthog_exportedasset`), session playlists, heatmaps (`sharded_heatmaps`), saved heatmaps, toolbars, web analytics filters, product tours, support conversations, customer analytics, managed proxies, change requests (approvals), activity log (`posthog_activitylog`: an audit trail that some users must keep. Offer an export to a file).

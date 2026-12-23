@@ -10,9 +10,9 @@ use app_core::ids::TeamId;
 use app_core::teams::Team;
 use chrono::{DateTime, Utc};
 use moka::future::Cache;
+use serde_json::{Map, Value, json};
 use tokio::sync::Semaphore;
 use uuid::Uuid;
-use serde_json::{Map, Value, json};
 
 /// The keys of flags that belong to a survey. SDKs look for this.
 pub const FLAG_PREFIX: &str = "survey-targeting-";

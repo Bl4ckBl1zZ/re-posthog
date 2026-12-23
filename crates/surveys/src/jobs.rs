@@ -14,8 +14,8 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use crate::change::{SurveyChange, committed, update};
-use crate::record::{Survey, select};
 use crate::pace::Pace;
+use crate::record::{Survey, select};
 use crate::results::{self, Window};
 
 pub struct Upkeep;

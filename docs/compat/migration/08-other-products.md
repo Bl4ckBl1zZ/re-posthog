@@ -177,4 +177,5 @@ For each table above that exists: rows, bytes, first and last `timestamp`, newes
 | `posthog_batchexport`, `posthog_batchexportdestination` | `batch_exports`, for S3 and events. **They stay off after the cutover too**, since the folder and the format have to be looked at |
 | `posthog_llmprompt`, `posthog_llmpromptlabel` | `ai_prompts` with all versions, `ai_prompt_labels` |
 | `posthog_earlyaccessfeature` | `early_access_features` |
+| `posthog_survey`, `posthog_survey_actions`, `posthog_surveyresponsearchive` | `surveys`, `survey_response_archives`. Ids and flags stay, and who has answered is a property of the person, so a running survey does not ask anybody twice. Answers are events. Summaries by AI are not copied |
 | `posthog_errortracking...`: `issue`, `issuefingerprintv2`, `issueassignment`, the rules for grouping, suppression and assignment, `release`, `symbolset` | `error_issues`, `error_fingerprints`, `error_rules`, `error_releases`, `error_symbol_sets` with their files. Ids stay. An archived issue is resolved here. The rest is a finding |

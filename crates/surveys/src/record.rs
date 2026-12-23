@@ -160,11 +160,6 @@ impl Survey {
 
     /// Sets the iteration that `now` is in.
     pub fn update_iteration(&mut self, now: DateTime<Utc>) {
-        // PostHog has surveys with repeats that do not repeat. What people answered is
-        // stored with the number, so it stays.
-        if self.schedule.as_deref() != Some("recurring") && self.iteration_count.is_some() {
-            return;
-        }
         (self.current_iteration, self.current_iteration_start_date) = (None, None);
         if let (Some((every, last)), Some(start)) = (self.repeats(), self.start_date) {
             let passed = (now - start).num_seconds().max(0) / every.num_seconds();

@@ -141,3 +141,22 @@ test('deletes a survey', async () => {
   expect(await screen.findByRole('heading', { level: 1, name: 'Surveys' })).toBeTruthy()
   await waitFor(() => expect(screen.queryByText('Checkout feedback')).toBeNull())
 })
+
+test('a page of its own has a link and no conditions', async () => {
+  const { user, world } = renderApp(`${DRAFT}/edit`)
+  await user.type(await screen.findByPlaceholderText('/pricing'), '/done')
+  await user.click(screen.getByRole('radio', { name: /Page of its own/ }))
+  expect(screen.queryByPlaceholderText('/pricing')).toBeNull()
+  await user.click(screen.getByRole('switch', { name: /Other sites can show it/ }))
+  await user.click(screen.getByRole('switch', { name: /Spread the responses/ }))
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  expect(await screen.findByText(`${window.location.origin}/external_surveys/0190aaaa-0000-7000-8000-000000000002`)).toBeTruthy()
+  expect(world.requests.find(({ method }) => method === 'PATCH')?.body).toMatchObject({
+    type: 'external_survey',
+    conditions: {},
+    enable_iframe_embedding: true,
+    response_sampling_limit: 100,
+    response_sampling_interval: 1,
+    response_sampling_interval_type: 'week',
+  })
+}, 40_000)

@@ -78,6 +78,7 @@ const NEW: &[(&str, &str, &str)] = &[
         "created_at",
         "early access features",
     ),
+    ("surveys", "created_at", "surveys"),
     (
         "person_deletions",
         "requested_at",

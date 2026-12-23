@@ -22,7 +22,7 @@ import { statusOf, type Survey } from './model'
 import { StatusBadge, SurveyMenu } from './survey-actions'
 
 const route = getRouteApi('/signed-in/project/$teamId/surveys')
-const TYPES = { popover: 'Pop-up', widget: 'Feedback button', api: 'API' }
+const TYPES = { popover: 'Pop-up', widget: 'Feedback button', api: 'API', external_survey: 'Page of its own' }
 
 export function SurveysPage() {
   const { team } = useCurrentProject()

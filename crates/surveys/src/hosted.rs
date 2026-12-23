@@ -51,7 +51,8 @@ async fn show(State(context): State<Context>, Path(id): Path<String>) -> Respons
         Ok(Some(page)) if page.is_open => survey(&page),
         // The same for one that never was, so that nobody can find out which exist.
         Ok(_) | Err(ApiError::NotFound) => {
-            let text = "<h1>This survey is not open</h1><p>It has ended, or has not started yet.</p>";
+            let text =
+                "<h1>This survey is not open</h1><p>It has ended, or has not started yet.</p>";
             answer(StatusCode::NOT_FOUND, "Survey", "en", text, "", false)
         }
         Err(_) => {
@@ -73,7 +74,14 @@ fn survey(page: &Page) -> Response {
     );
     let title = page.survey["name"].as_str().unwrap_or("Survey");
     let text = "<p role=\"status\">Loading…</p>";
-    answer(StatusCode::OK, title, &page.language, text, &scripts, page.can_embed)
+    answer(
+        StatusCode::OK,
+        title,
+        &page.language,
+        text,
+        &scripts,
+        page.can_embed,
+    )
 }
 
 /// `title` and `language` are texts, the others HTML.
