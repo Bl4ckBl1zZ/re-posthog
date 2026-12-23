@@ -29,8 +29,8 @@ Phase 1 is running. Started 2026-12-22. The limit of 8 agents was lifted by the 
 | A3 Ingestion, writer, GeoIP, mirror | PR 24, fixing review findings (4 high); then `prepare` and `ingested_event` | ingest:22600 | crates/ingest |
 | B1 Persons, groups, merges | PR 16, fixing review findings (3 high); migration 0007 | b | crates/persons |
 | D1 Flags and remote config | PR 15, last fixes after re-check, then merge | d | crates/flags |
-| R1 Recording storage and API | fixes done (ec76ab3, migration 0008), re-check running (rev30); PR after regeneration; then `prepare` | replay:22700 | crates/replay |
-| O1, O2 Overflow builds on boat.dev | merged (PR 10, 22); PR 26 (skip VMs with a full disk, delete nothing), fixing 2 review findings. Until merged: a job on a VM counts only with the line `boat-run: started` and a test summary | - | tools/dev/boat-run |
+| R1 Recording storage and API | PR 27 (migration 0008), re-check running (rev30); then `prepare` | replay:22700 | crates/replay |
+| O1, O2 Overflow builds on boat.dev | merged (PR 10, 22); PR 26 (skip VMs with a full disk, delete nothing), fixed and read, merge when CI is green, then install (provision.sh) and try one real job. Until merged: a job on a VM counts only with the line `boat-run: started` and a test summary | - | tools/dev/boat-run |
 | G3 Copy of app data | after G1, G2 | | crates/migrate/src/copy |
 | Start-up wiring in `main` | orchestrator, once A, B, C, E are merged | | |
 
