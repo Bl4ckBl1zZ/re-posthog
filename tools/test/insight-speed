@@ -101,7 +101,7 @@ image=$(grep -o 'clickhouse/clickhouse-server:[^ ]*' deploy/compose.yml | head -
 case ${1:-} in
 fill)
   # What 90 million events need, with a month twice while it is merged.
-  need=$((3 + EVENTS / 4000000))
+  need=$((3 + EVENTS / 2800000))
   free=$(df --output=avail -BG / | tail -1 | tr -dc 0-9)
   ((free >= need)) || { echo "only $free GB of disk are free, it needs $need"; exit 3; }
   build
