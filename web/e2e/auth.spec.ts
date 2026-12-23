@@ -168,7 +168,10 @@ test('an invite for someone else', async ({ page, checkPage }) => {
   await checkPage('invite-other')
   await page.getByRole('button', { name: 'Sign out to use the invite' }).click()
   await expect(heading(page, 'Sign in')).toBeVisible()
-  await expect(page).toHaveURL(/next=/)
+  // The way back is kept, but not in the address, as the server would log the secret in it.
+  await expect(page).toHaveURL(/\/login$/)
+  await signIn(page)
+  await expect(page).toHaveURL(new RegExp(`/signup/${INVITE_TOKEN}$`))
 })
 
 test('a second factor that comes too late', async ({ page, world, checkPage }) => {
