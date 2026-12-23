@@ -157,7 +157,7 @@ time, memory and rows, and runs as a read-only ClickHouse user.
 ## Budgets
 | | Idle | Target load |
 |---|---|---|
-| App | 200 MB | 70 MB measured, see [operations.md](operations.md#memory-and-cpu) |
+| App | 200 MB | 67 MB measured, see [operations.md](operations.md#memory-and-cpu) |
 | Whole stack | 2 GB | 2 vCPU / 4 GB at 15M events/month, bursts of 500/s |
 
 In-process caches count against one size limit.
