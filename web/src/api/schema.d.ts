@@ -2841,6 +2841,75 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/projects/{team_id}/session_recordings/{session_id}/console": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The console messages of a recording, or those with a text. */
+        get: operations["listRecordingConsole"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/session_recordings/{session_id}/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The events of the session of a recording, up to a day before and after it. */
+        get: operations["listRecordingEvents"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/session_recordings/{session_id}/sharing": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Whether a recording is shared, and its link. */
+        get: operations["getRecordingSharing"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Shares a recording, or stops that. The link stays the same. */
+        patch: operations["shareRecording"];
+        trace?: never;
+    };
+    "/api/projects/{team_id}/session_recordings/{session_id}/sharing/refresh": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Shares a recording with a new link. The old ones stop working at once. */
+        post: operations["renewRecordingLink"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/projects/{team_id}/session_recordings/{session_id}/snapshots": {
         parameters: {
             query?: never;
@@ -2917,6 +2986,57 @@ export interface paths {
          *     otherwise.
          */
         post: operations["completePasswordReset"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/shared_recordings/{token}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The recording of a link. Needs no account. */
+        get: operations["getSharedRecording"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/shared_recordings/{token}/blocks": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The blocks of a shared recording, as `listRecordingBlocks`. */
+        get: operations["listSharedRecordingBlocks"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/shared_recordings/{token}/snapshots": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The events of a shared recording, as `getRecordingSnapshots`. */
+        get: operations["getSharedRecordingSnapshots"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -3662,6 +3782,19 @@ export interface components {
         };
         ConfirmPassword: {
             current_password: string;
+        };
+        ConsoleMessage: {
+            level: components["schemas"]["LogLevel"];
+            /** @description Cut at 3,000 characters for each part that was logged. */
+            message: string;
+            /** Format: date-time */
+            timestamp: string;
+        };
+        ConsoleMessageList: {
+            /** @description Pass it as `after` for the next page. */
+            next?: string | null;
+            /** @description From the first to the last. The same message is only once in each upload. */
+            results: components["schemas"]["ConsoleMessage"][];
         };
         Copied: {
             active: boolean;
@@ -4453,6 +4586,8 @@ export interface components {
             lag_seconds: number;
             name: string;
         };
+        /** @enum {string} */
+        LogLevel: "info" | "warn" | "error";
         LogStatus: {
             consumers: components["schemas"]["LogConsumer"][];
             /** @description `ok`, `warning`, `critical` or `full`. */
@@ -5568,6 +5703,16 @@ export interface components {
             next?: string | null;
             results: components["schemas"]["Recording"][];
         };
+        /** @description Who can open a recording with a link. */
+        RecordingSharing: {
+            /** @description The secret part of the link. Missing until it was shared for the first time. */
+            access_token?: string | null;
+            /** Format: date-time */
+            created_at?: string | null;
+            enabled: boolean;
+            /** @description The link has a password from PostHog, and does not open. Renew it. */
+            password_required: boolean;
+        };
         RecordingStatus: {
             /** Format: int64 */
             errors: number;
@@ -5782,6 +5927,25 @@ export interface components {
             last_seen_at: string;
             user_agent: string;
         };
+        /** @description An event that the SDK sent in the same session. */
+        SessionEvent: {
+            distinct_id: string;
+            event: string;
+            /** @description The text of what was pressed, or the message of an error. */
+            text: string;
+            /** Format: date-time */
+            timestamp: string;
+            /** @description The page, or the screen of an app. */
+            url: string;
+            /** Format: uuid */
+            uuid: string;
+        };
+        SessionEventList: {
+            /** @description Pass it as `after` for the next page. */
+            next?: string | null;
+            /** @description From the first to the last. */
+            results: components["schemas"]["SessionEvent"][];
+        };
         SessionPage: {
             has_more: boolean;
             results: components["schemas"]["Session"][];
@@ -5790,6 +5954,25 @@ export interface components {
             /** Format: int64 */
             count: number;
             value: string;
+        };
+        ShareRecording: {
+            enabled: boolean;
+        };
+        /** @description A recording as strangers see it: nothing about who it is, except what was recorded. */
+        SharedRecording: {
+            /** Format: double */
+            active_seconds: number;
+            /** Format: date-time */
+            end_time: string;
+            /**
+             * Format: double
+             * @description Seconds.
+             */
+            recording_duration: number;
+            /** @description `web` or `mobile`. */
+            snapshot_source: string;
+            /** Format: date-time */
+            start_time: string;
         };
         SignUp: {
             email: string;
@@ -15666,6 +15849,277 @@ export interface operations {
             };
         };
     };
+    listRecordingConsole: {
+        parameters: {
+            query?: {
+                /** @description Text in the message, in any case. */
+                search?: string;
+                level?: "info" | "warn" | "error";
+                /** @description 1 to 5,000, which is also the default. */
+                limit?: number;
+                /** @description `next` of the page before. */
+                after?: string;
+            };
+            header?: never;
+            path: {
+                team_id: number;
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ConsoleMessageList"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listRecordingEvents: {
+        parameters: {
+            query?: {
+                /** @description 1 to 5,000, which is also the default. */
+                limit?: number;
+                /** @description `next` of the page before. */
+                after?: string;
+            };
+            header?: never;
+            path: {
+                team_id: number;
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionEventList"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getRecordingSharing: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecordingSharing"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    shareRecording: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ShareRecording"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecordingSharing"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    renewRecordingLink: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                session_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RecordingSharing"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     getRecordingSnapshots: {
         parameters: {
             query?: {
@@ -15809,6 +16263,143 @@ export interface operations {
                 };
             };
             "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getSharedRecording: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                token: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SharedRecording"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listSharedRecordingBlocks: {
+        parameters: {
+            query?: {
+                /** @description 1 to 10,000, which is also the default. */
+                limit?: number;
+                /** @description `next` of the page before. */
+                after?: string;
+            };
+            header?: never;
+            path: {
+                token: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BlockList"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getSharedRecordingSnapshots: {
+        parameters: {
+            query?: {
+                /** @description Only blocks whose first event is at this time or later, in milliseconds. */
+                start?: number;
+                /** @description Only blocks whose first event is before this time. */
+                end?: number;
+            };
+            header?: never;
+            path: {
+                token: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/x-ndjson": string;
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
