@@ -24169,6 +24169,13 @@
             ],
             "format": "double"
           },
+          "moved_note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why an alert that was moved from PostHog is off, and what to do."
+          },
           "name": {
             "type": "string"
           },
@@ -24229,7 +24236,8 @@
           "hears_firing",
           "message_customized",
           "hog_function_ids",
-          "webhook_url"
+          "webhook_url",
+          "needs_address"
         ],
         "properties": {
           "enabled": {
@@ -24252,13 +24260,17 @@
           "message_customized": {
             "type": "boolean"
           },
+          "needs_address": {
+            "type": "boolean",
+            "description": "It was moved from PostHog and gets nothing until somebody enters an address: add a new\none that `replaces` it."
+          },
           "type": {
             "type": "string",
             "description": "`slack`, `discord`, `teams` or `webhook`."
           },
           "webhook_url": {
             "type": "string",
-            "description": "Only the scheme and the host."
+            "description": "Only the scheme and the host. Without an address, the channel at PostHog."
           }
         }
       },
@@ -26265,6 +26277,13 @@
           "last_day": {
             "$ref": "#/components/schemas/DeliveryCounts"
           },
+          "moved_note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why one that was moved from PostHog is off, and what to do."
+          },
           "name": {
             "type": "string"
           },
@@ -27947,6 +27966,7 @@
           "include_events",
           "exclude_events",
           "enabled",
+          "needs_key",
           "exported_until",
           "created_at",
           "updated_at"
@@ -28012,8 +28032,19 @@
               }
             ]
           },
+          "moved_note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why one that was moved from PostHog is off, and what to check."
+          },
           "name": {
             "type": "string"
+          },
+          "needs_key": {
+            "type": "boolean",
+            "description": "It was moved without its access key, so somebody has to enter one."
           },
           "prefix": {
             "type": "string"
@@ -30243,6 +30274,14 @@
           "webhook_url"
         ],
         "properties": {
+          "replaces": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Another one of this alert, which goes away."
+          },
           "type": {
             "type": "string",
             "description": "`slack`, `discord`, `teams` or `webhook`."
@@ -30956,6 +30995,13 @@
                     "null"
                   ],
                   "format": "double"
+                },
+                "moved_note": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Why an alert that was moved from PostHog is off, and what to do."
                 },
                 "name": {
                   "type": "string"
@@ -32794,7 +32840,8 @@
                 "summary",
                 "enabled",
                 "deleted",
-                "created_at"
+                "created_at",
+                "needs_address"
               ],
               "properties": {
                 "bysetpos": {
@@ -32880,6 +32927,17 @@
                 "interval": {
                   "type": "integer",
                   "format": "int32"
+                },
+                "moved_note": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Why a subscription that was moved from PostHog is off, and what to do."
+                },
+                "needs_address": {
+                  "type": "boolean",
+                  "description": "`target_value` is the channel at PostHog, and nothing is sent until somebody enters the\naddress of an incoming webhook for it."
                 },
                 "next_delivery_date": {
                   "type": [
@@ -36073,7 +36131,8 @@
           "summary",
           "enabled",
           "deleted",
-          "created_at"
+          "created_at",
+          "needs_address"
         ],
         "properties": {
           "bysetpos": {
@@ -36159,6 +36218,17 @@
           "interval": {
             "type": "integer",
             "format": "int32"
+          },
+          "moved_note": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why a subscription that was moved from PostHog is off, and what to do."
+          },
+          "needs_address": {
+            "type": "boolean",
+            "description": "`target_value` is the channel at PostHog, and nothing is sent until somebody enters the\naddress of an incoming webhook for it."
           },
           "next_delivery_date": {
             "type": [
