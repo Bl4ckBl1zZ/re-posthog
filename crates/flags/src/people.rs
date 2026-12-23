@@ -11,7 +11,6 @@ use app_core::teams::Team;
 use axum::Json;
 use axum::extract::State;
 use axum::http::HeaderMap;
-use axum::response::{IntoResponse, Response};
 use chrono::{DateTime, Utc};
 use futures::TryStreamExt;
 use serde::{Deserialize, Serialize};
@@ -23,11 +22,9 @@ use uuid::Uuid;
 use crate::api::{Input, Params, QueryOf, access};
 use crate::evaluate::{self, Evaluation, Outcome, Selection, Stored, Subject};
 use crate::model::{Definitions, FlagRow};
-use crate::properties::{self, Properties, unreadable};
 use crate::record::Record;
-use crate::request::Place;
 use crate::sdk::settings;
-use crate::store::{self, Deadline, store};
+use crate::store::{self, Deadline, object, store};
 use crate::{filters, matching, turns};
 
 const TAG: &str = "feature_flags";
@@ -162,7 +159,7 @@ async fn count(
     match group_type {
         None => {
             let rows = sqlx::query(
-                "SELECT p.properties::text, p.created_at, ARRAY(SELECT m.cohort_id \
+                "SELECT p.properties, p.created_at, ARRAY(SELECT m.cohort_id \
                    FROM static_cohort_members m WHERE m.team_id = $1 AND m.person_uuid = p.uuid \
                    AND m.cohort_id = ANY($2)) AS cohorts \
                  FROM persons p WHERE p.team_id = $1 AND p.id % $3 = 0",
@@ -174,13 +171,11 @@ async fn count(
             let mut rows = rows.fetch(postgres);
             while let Some(row) = rows.try_next().await? {
                 let created_at: DateTime<Utc> = row.try_get("created_at")?;
-                let (mut properties, place) =
-                    read_one(row.try_get("properties")?, &definitions.used_keys)?;
+                let mut properties = object(row.try_get("properties")?);
                 let key = matching::person_created_at_key();
                 properties.insert(key, created_at.to_rfc3339().into());
                 let stored = Stored {
                     person_properties: properties,
-                    place,
                     static_cohorts: row.try_get::<Vec<i64>, _>("cohorts")?.into_iter().collect(),
                     ..Stored::default()
                 };
@@ -194,7 +189,7 @@ async fn count(
                 ApiError::invalid("group_type_index", "There is no such group type.")
             })?;
             let rows = sqlx::query(
-                "SELECT group_key, properties::text FROM groups WHERE team_id = $1 AND type_index = $2 \
+                "SELECT group_key, properties FROM groups WHERE team_id = $1 AND type_index = $2 \
                  AND abs(hashtext(group_key)::bigint) % $3 = 0",
             );
             let mut rows = rows.bind(team.id).bind(index).bind(step).fetch(postgres);
@@ -205,11 +200,9 @@ async fn count(
                     ..Subject::default()
                 };
                 subject.complete();
-                let (properties, place) =
-                    read_one(row.try_get("properties")?, &definitions.used_keys)?;
+                let properties = object(row.try_get("properties")?);
                 let stored = Stored {
                     group_properties: HashMap::from([(index, properties)]),
-                    place,
                     ..Stored::default()
                 };
                 read += 1;
@@ -226,13 +219,6 @@ async fn count(
         affected: affected.min(total),
         total,
     })
-}
-
-/// The properties that are used, and the place for their memory.
-fn read_one(text: &str, used: &HashSet<String>) -> Result<(Map<String, Value>, Place), ApiError> {
-    let found = Properties::find(text, used).map_err(unreadable)?;
-    let place = properties::place([&found])?;
-    Ok((found.read().map_err(unreadable)?, place))
 }
 
 /// Evaluates enabled flags for someone, with what is stored about them. All flags
@@ -265,9 +251,6 @@ async fn evaluate_for(
     let postgres = &context.postgres;
     let stored =
         store::read_stored(postgres, team.id, &definitions, &subject, &needs, deadline).await;
-    if let Some(unread) = stored.unread {
-        return Err(unread.into());
-    }
     if stored.properties_failed || stored.ids_failed {
         let detail = "The person cannot be read. Please try again.";
         return Err(ApiError::Unavailable(detail.into()));
@@ -331,7 +314,7 @@ pub async fn test_evaluation(
     Params((team, id)): Params<(i64, i64)>,
     headers: HeaderMap,
     Input(request): Input<TestRequest>,
-) -> Result<Response, ApiError> {
+) -> Result<Json<TestResult>, ApiError> {
     let access = access(&context, &headers, team, false).await?;
     context
         .auth
@@ -347,7 +330,7 @@ pub async fn test_evaluation(
     let flag = Record::find(&context.postgres, team.id, id).await?;
     let distinct_id = request.distinct_id.filter(|id| !id.is_empty());
     let found = sqlx::query(
-        "SELECT d.distinct_id, p.properties::text FROM person_distinct_ids d \
+        "SELECT d.distinct_id, p.properties FROM person_distinct_ids d \
          JOIN persons p ON p.team_id = d.team_id AND p.id = d.person_id \
          WHERE d.team_id = $1 AND (d.distinct_id = $2 OR p.uuid = $3) \
          ORDER BY d.distinct_id LIMIT 1",
@@ -362,12 +345,20 @@ pub async fn test_evaluation(
     let (distinct_id, properties) = match (found, distinct_id) {
         (Some(row), _) => (
             row.try_get("distinct_id")?,
-            row.try_get::<String, _>("properties")?,
+            object(row.try_get("properties")?),
         ),
         // Somebody who is not known yet gets a result as well.
-        (None, Some(distinct_id)) => (distinct_id, "{}".to_owned()),
+        (None, Some(distinct_id)) => (distinct_id, Map::new()),
         (None, None) => return Err(ApiError::NotFound),
     };
+    let used: HashSet<&str> = filters::properties(&flag.filters)
+        .filter(|property| property["type"] == "person")
+        .filter_map(|property| property["key"].as_str())
+        .collect();
+    let person_properties = properties
+        .into_iter()
+        .filter(|(key, _)| used.contains(key.as_str()));
+
     let groups = request.groups.unwrap_or_default();
     let evaluated = evaluate_for(&context, team, distinct_id.clone(), groups, Some(&flag.key));
     let (definitions, evaluation) = evaluated.await?;
@@ -380,14 +371,7 @@ pub async fn test_evaluation(
         .as_ref()
         .and_then(|(index, outcome)| outcome.payload(&definitions.flags[*index]).cloned());
     let outcome = outcome.map(|(_, outcome)| outcome);
-    let used = filters::properties(&flag.filters)
-        .filter(|property| property["type"] == "person")
-        .filter_map(|property| Some(property["key"].as_str()?.to_owned()))
-        .collect();
-    // After the evaluation, which needs the memory for them too. It is free again when the
-    // answer is a text.
-    let (person_properties, _place) = read_one(&properties, &used)?;
-    let result = TestResult {
+    Ok(Json(TestResult {
         flag_key: flag.key,
         result: outcome.as_ref().map_or(Value::Bool(false), value_of),
         reason: outcome
@@ -397,10 +381,9 @@ pub async fn test_evaluation(
         condition_index: outcome.as_ref().and_then(|outcome| outcome.condition_index),
         reason_description: outcome.map(|outcome| outcome.description),
         payload,
-        person_properties,
+        person_properties: person_properties.collect(),
         evaluation_distinct_id: distinct_id,
-    };
-    Ok(Json(result).into_response())
+    }))
 }
 
 #[derive(Debug, Deserialize, IntoParams)]

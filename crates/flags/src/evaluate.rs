@@ -1,6 +1,7 @@
 //! Evaluation of all flags for one person. No input or output: what is stored
 //! comes in as [`Stored`].
 
+use std::cell::OnceCell;
 use std::collections::{HashMap, HashSet};
 
 use serde_json::{Map, Value};
@@ -8,8 +9,6 @@ use sha1::{Digest, Sha1};
 
 use crate::matching::{FilterKind, Operator, PropertyFilter, Settings};
 use crate::model::{CohortFailure, Condition, Definitions, Flag};
-use crate::properties::Unread;
-use crate::request::Place;
 
 /// Who asks, as in the request.
 #[derive(Debug, Clone, Default)]
@@ -106,7 +105,7 @@ pub struct Needs {
 }
 
 /// What was read. The default is right for what was not needed.
-#[derive(Debug, Default)]
+#[derive(Debug, Clone, Default)]
 pub struct Stored {
     pub person_properties: Map<String, Value>,
     pub group_properties: HashMap<i32, Map<String, Value>>,
@@ -115,10 +114,6 @@ pub struct Stored {
     pub ids: HashMap<String, String>,
     pub properties_failed: bool,
     pub ids_failed: bool,
-    /// Why, if the properties need too much memory. Then `properties_failed` is true as well.
-    pub unread: Option<Unread>,
-    /// For the memory of the properties.
-    pub place: Place,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -180,15 +175,6 @@ impl Outcome {
                 "database_error",
                 "Database connection error during evaluation",
             ),
-            // SDKs know the code, and what it means for them is the same.
-            Failure::Unread(Unread::Busy) => (
-                "database_error",
-                "The server has no memory for the stored properties now",
-            ),
-            Failure::Unread(Unread::TooLarge) => (
-                "database_error",
-                "The stored properties need too much memory",
-            ),
             Failure::StoredIds => (
                 "hash_key_override_error",
                 "Failed to fetch hash key override for experience continuity",
@@ -230,7 +216,6 @@ impl Outcome {
 
 enum Failure {
     Database,
-    Unread(Unread),
     StoredIds,
     Dependency,
     TooLarge,
@@ -336,6 +321,8 @@ pub fn evaluate(
         stored,
         settings,
         has_group_context: subject.has_group_context(),
+        person: OnceCell::new(),
+        groups: HashMap::new(),
         results: HashMap::new(),
         failed: HashSet::new(),
         cohorts: HashMap::new().into(),
@@ -350,6 +337,9 @@ struct Evaluator<'a> {
     stored: &'a Stored,
     settings: Settings,
     has_group_context: bool,
+    person: OnceCell<Map<String, Value>>,
+    /// Merged properties by group type.
+    groups: HashMap<i32, Map<String, Value>>,
     results: HashMap<i64, FlagValue<'a>>,
     failed: HashSet<i64>,
     cohorts: std::cell::RefCell<HashMap<i64, Result<bool, CohortFailure>>>,
@@ -376,6 +366,7 @@ impl<'a> Evaluator<'a> {
                 || self.stored.ids_failed,
             ..Evaluation::default()
         };
+        self.groups = self.group_properties();
         for &index in &selection.left_out {
             self.results
                 .insert(self.definitions.flags[index].id, FlagValue::Off);
@@ -389,10 +380,7 @@ impl<'a> Evaluator<'a> {
                 continue;
             }
             let result = if self.stored.properties_failed && self.needs.flags.contains(&index) {
-                Err(self
-                    .stored
-                    .unread
-                    .map_or(Failure::Database, Failure::Unread))
+                Err(Failure::Database)
             } else if self.stored.ids_failed && flag.continuity {
                 Err(Failure::StoredIds)
             } else if flag.unreadable_cohort {
@@ -428,7 +416,7 @@ impl<'a> Evaluator<'a> {
     fn flag(&self, flag: &Flag) -> Result<Outcome, Failure> {
         let filters = &flag.filters;
         if filters.feature_enrollment == Some(true)
-            && let Some(value) = self.person(&flag.enrollment_key())
+            && let Some(value) = self.person().get(&flag.enrollment_key())
         {
             return Ok(Outcome {
                 enabled: value == "true" || value == &Value::Bool(true),
@@ -547,7 +535,7 @@ impl<'a> Evaluator<'a> {
                         || value.is_some_and(|value| flag_matches(filter, value))
                 }
                 FilterKind::Person | FilterKind::PersonMetadata => {
-                    self.matches(filter, self.person(&filter.key))
+                    self.matches(filter, self.person())
                 }
                 FilterKind::Group => self.group_filter_matches(filter, aggregation),
             };
@@ -579,10 +567,8 @@ impl<'a> Evaluator<'a> {
         }
     }
 
-    fn matches(&self, filter: &PropertyFilter, property: Option<&Value>) -> bool {
-        filter
-            .matches_value(property, &self.settings)
-            .unwrap_or(false)
+    fn matches(&self, filter: &PropertyFilter, properties: &Map<String, Value>) -> bool {
+        filter.matches(properties, &self.settings).unwrap_or(false)
     }
 
     fn is_member(&self, filter: &PropertyFilter) -> Result<bool, Failure> {
@@ -590,7 +576,7 @@ impl<'a> Evaluator<'a> {
         let id = id.ok_or(Failure::Cohort(CohortFailure::Malformed))?;
         let known = self.cohorts.borrow().get(&id).copied();
         let result = known.unwrap_or_else(|| {
-            let matches = |filter: &PropertyFilter| self.matches(filter, self.person(&filter.key));
+            let matches = |filter: &PropertyFilter| self.matches(filter, self.person());
             let result = self
                 .definitions
                 .is_member(id, &self.stored.static_cohorts, &matches);
@@ -601,8 +587,11 @@ impl<'a> Evaluator<'a> {
     }
 
     fn group_filter_matches(&self, filter: &PropertyFilter, aggregation: Option<i32>) -> bool {
+        let nothing = Map::new();
         let index = filter.group_index(aggregation);
-        let property = index.and_then(|index| self.group(index, &filter.key));
+        let properties = index
+            .and_then(|index| self.groups.get(&index))
+            .unwrap_or(&nothing);
         // A property that the caller did not send and that was not looked up is
         // unknown, not missing: then not even `is_not` matches.
         let unknown = match index {
@@ -619,7 +608,7 @@ impl<'a> Evaluator<'a> {
             }
             _ => false,
         };
-        !(unknown && property.is_none()) && self.matches(filter, property)
+        !(unknown && !properties.contains_key(&filter.key)) && self.matches(filter, properties)
     }
 
     fn failed_dependency(&self, filter: &PropertyFilter) -> Option<i64> {
@@ -699,63 +688,59 @@ impl<'a> Evaluator<'a> {
         chosen.map(|variant| variant.key.clone())
     }
 
-    /// What the request says about the person, or else what is stored. Nothing is copied: a
-    /// property can be large.
-    fn person(&self, key: &str) -> Option<&Value> {
-        let subject = self.subject;
-        let is_absent = |key: &str| subject.absent_person_properties.contains(key);
-        let given = |key: &str| {
-            let given = subject.person_properties.get(key);
-            let stored = || self.stored.person_properties.get(key);
-            given.or_else(stored).filter(|_| !is_absent(key))
+    fn person(&self) -> &Map<String, Value> {
+        self.person.get_or_init(|| {
+            let subject = self.subject;
+            let mut properties = self.stored.person_properties.clone();
+            properties.extend(subject.person_properties.clone());
+            let remove_absent = |properties: &mut Map<String, Value>| {
+                for key in &subject.absent_person_properties {
+                    properties.remove(key);
+                }
+            };
+            remove_absent(&mut properties);
+            match (
+                properties.get("$os").cloned(),
+                properties.get("$os_name").cloned(),
+            ) {
+                (Some(os), None) => drop(properties.insert("$os_name".into(), os)),
+                (None, Some(os)) => drop(properties.insert("$os".into(), os)),
+                _ => {}
+            }
+            remove_absent(&mut properties);
+            for name in INITIAL_PROPERTIES {
+                let initial = format!("$initial_{}", name.trim_start_matches('$'));
+                if !properties.contains_key(&initial)
+                    && let Some(value) = properties.get(name).cloned()
+                {
+                    properties.insert(initial, value);
+                }
+            }
+            remove_absent(&mut properties);
+            properties
+        })
+    }
+
+    fn group_properties(&self) -> HashMap<i32, Map<String, Value>> {
+        let merged = |(name, index): (&String, &i32)| {
+            let stored = self.stored.group_properties.get(index);
+            let mut properties = stored.cloned().unwrap_or_default();
+            if let Some(given) = self.subject.group_properties.get(name) {
+                properties.extend(given.clone());
+            }
+            for key in self
+                .subject
+                .absent_group_properties
+                .get(name)
+                .into_iter()
+                .flatten()
+            {
+                properties.remove(key);
+            }
+            (*index, properties)
         };
-        if is_absent(key) {
-            return None;
-        }
-        // Each of the two system names stands for the other one.
-        let or_other = |key: &str| {
-            let other = || other_name(key).and_then(given);
-            given(key).or_else(other).filter(|_| !is_absent(key))
-        };
-        or_other(key).or_else(|| initial_of(key).and_then(or_other))
+        self.definitions.group_types.iter().map(merged).collect()
     }
-
-    fn group(&self, index: i32, key: &str) -> Option<&Value> {
-        let name = self.definitions.group_names.get(&index)?;
-        if self.subject.lacks_group_property(name, key) {
-            return None;
-        }
-        let given = self.subject.group_properties.get(name);
-        let stored = || self.stored.group_properties.get(&index)?.get(key);
-        given.and_then(|given| given.get(key)).or_else(stored)
-    }
-}
-
-fn other_name(key: &str) -> Option<&'static str> {
-    match key {
-        "$os" => Some("$os_name"),
-        "$os_name" => Some("$os"),
-        _ => None,
-    }
-}
-
-/// The property that fills this `$initial_*` one when it is missing.
-fn initial_of(key: &str) -> Option<&'static str> {
-    let rest = key.strip_prefix("$initial_")?;
-    let mut names = INITIAL_PROPERTIES.into_iter();
-    names.find(|name| name.trim_start_matches('$') == rest)
-}
-
-/// All stored properties that can decide what this one is.
-pub fn sources(key: &str) -> impl Iterator<Item = String> {
-    let current = initial_of(key);
-    let names = [
-        Some(key),
-        other_name(key),
-        current,
-        current.and_then(other_name),
-    ];
-    names.into_iter().flatten().map(str::to_owned)
 }
 
 const UNKNOWN_COHORT: &str = "This condition targets a behavioral or realtime cohort. Its \
@@ -835,116 +820,3 @@ const INITIAL_PROPERTIES: [&str; 44] = [
     "irclid",
     "_kx",
 ];
-
-#[cfg(test)]
-#[allow(clippy::unwrap_used)]
-mod tests {
-    use proptest::prelude::*;
-    use proptest::sample::select;
-
-    use super::*;
-
-    const KEYS: [&str; 11] = [
-        "$os",
-        "$os_name",
-        "$initial_os",
-        "$initial_os_name",
-        "$browser",
-        "$initial_browser",
-        "$initial_$browser",
-        "utm_source",
-        "$initial_utm_source",
-        "_kx",
-        "$initial__kx",
-    ];
-
-    /// All properties in one map, step by step as PostHog does it.
-    fn merged(stored: &Stored, subject: &Subject) -> Map<String, Value> {
-        let mut all = stored.person_properties.clone();
-        all.extend(subject.person_properties.clone());
-        let remove_absent = |all: &mut Map<String, Value>| {
-            all.retain(|key, _| !subject.absent_person_properties.contains(key));
-        };
-        remove_absent(&mut all);
-        match (all.get("$os").cloned(), all.get("$os_name").cloned()) {
-            (Some(os), None) => drop(all.insert("$os_name".into(), os)),
-            (None, Some(os)) => drop(all.insert("$os".into(), os)),
-            _ => {}
-        }
-        remove_absent(&mut all);
-        for name in INITIAL_PROPERTIES {
-            let initial = format!("$initial_{}", name.trim_start_matches('$'));
-            if !all.contains_key(&initial)
-                && let Some(value) = all.get(name).cloned()
-            {
-                all.insert(initial, value);
-            }
-        }
-        remove_absent(&mut all);
-        all
-    }
-
-    fn properties() -> impl Strategy<Value = Map<String, Value>> {
-        let value = prop_oneof![Just(Value::Null), (0..9).prop_map(Value::from)];
-        let all = prop::collection::hash_map(select(&KEYS[..]), value, 0..6);
-        all.prop_map(|all| {
-            { all.into_iter() }
-                .map(|(key, it)| (key.to_owned(), it))
-                .collect()
-        })
-    }
-
-    proptest! {
-        #![proptest_config(ProptestConfig::with_cases(4000))]
-
-        #[test]
-        fn a_property_is_that_of_the_merged_ones(
-            stored in properties(),
-            given in properties(),
-            absent in prop::collection::hash_set(select(&KEYS[..]), 0..4),
-        ) {
-            let subject = Subject {
-                person_properties: given,
-                absent_person_properties: absent.into_iter().map(str::to_owned).collect(),
-                ..Subject::default()
-            };
-            let stored = Stored { person_properties: stored, ..Stored::default() };
-            let expected = merged(&stored, &subject);
-            let definitions = Definitions::default();
-            let settings = Settings {
-                timezone: chrono_tz::UTC,
-                now: chrono::Utc::now(),
-                explicit_exact: false,
-                null_counts_as_not_set: false,
-            };
-            let evaluator = Evaluator {
-                definitions: &definitions,
-                subject: &subject,
-                needs: &Needs::default(),
-                stored: &stored,
-                settings,
-                has_group_context: false,
-                results: HashMap::new(),
-                failed: HashSet::new(),
-                cohorts: HashMap::new().into(),
-            };
-            for key in KEYS {
-                prop_assert_eq!(evaluator.person(key), expected.get(key), "{}", key);
-            }
-        }
-
-        #[test]
-        fn the_sources_of_a_property_are_enough(
-            all in properties(),
-            given in properties(),
-            key in select(&KEYS[..]),
-        ) {
-            let subject = Subject { person_properties: given, ..Subject::default() };
-            let mut stored = Stored { person_properties: all, ..Stored::default() };
-            let expected = merged(&stored, &subject).get(key).cloned();
-            let used: HashSet<String> = sources(key).collect();
-            stored.person_properties.retain(|key, _| used.contains(key));
-            prop_assert_eq!(merged(&stored, &subject).get(key).cloned(), expected);
-        }
-    }
-}

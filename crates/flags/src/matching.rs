@@ -445,17 +445,9 @@ impl PropertyFilter {
         properties: &Map<String, Value>,
         settings: &Settings,
     ) -> Result<bool, MatchError> {
-        self.matches_value(properties.get(&self.key), settings)
-    }
-
-    /// The same for the value of its property.
-    pub fn matches_value(
-        &self,
-        property: Option<&Value>,
-        settings: &Settings,
-    ) -> Result<bool, MatchError> {
         use Operator::*;
         let operator = self.operator.unwrap_or(Exact);
+        let property = properties.get(&self.key);
         if let IsSet | IsNotSet = operator {
             let set = match property {
                 Some(Value::Null) => !settings.null_counts_as_not_set,

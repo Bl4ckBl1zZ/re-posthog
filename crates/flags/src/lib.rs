@@ -12,7 +12,6 @@ pub mod local;
 pub mod matching;
 pub mod model;
 mod people;
-mod properties;
 pub mod record;
 mod repeat;
 pub mod request;

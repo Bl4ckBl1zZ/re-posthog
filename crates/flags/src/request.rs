@@ -28,24 +28,11 @@ const MAX_DEPTH: usize = 100;
 /// Values in the JSON. Each takes up to 64 bytes, and can be sent in 2.
 const MAX_VALUES: usize = 100_000;
 /// Requests that need less than this are never refused for the memory of others.
-pub const SMALL: usize = 256 * 1024;
+const SMALL: usize = 256 * 1024;
 /// In KB, for the others together.
 static MEMORY: Semaphore = Semaphore::const_new(MOST_MEMORY / 1024);
 /// The largest request gets in when there is no other.
-pub const MOST_MEMORY: usize = 64 * 1024 * 1024;
-
-/// A part of it, until it is dropped. None for what is small.
-pub type Place = Option<SemaphorePermit<'static>>;
-
-/// None if others have the memory now.
-pub fn take(bytes: usize) -> Option<Place> {
-    if bytes <= SMALL {
-        return Some(None);
-    }
-    let kilobytes = bytes.min(MOST_MEMORY) / 1024;
-    let place = MEMORY.try_acquire_many(u32::try_from(kilobytes).ok()?);
-    place.ok().map(Some)
-}
+const MOST_MEMORY: usize = 64 * 1024 * 1024;
 
 type Groups<T> = HashMap<String, T>;
 
@@ -146,8 +133,13 @@ impl FlagsRequest {
     }
 
     /// Keep it as long as the request. Anybody can send large ones, also many at once.
-    pub fn place(&self) -> Result<Place, SdkError> {
-        take(self.memory).ok_or(SdkError::NotReady)
+    pub fn place(&self) -> Result<Option<SemaphorePermit<'static>>, SdkError> {
+        if self.memory <= SMALL {
+            return Ok(None);
+        }
+        let kilobytes = u32::try_from(self.memory / 1024).unwrap_or(u32::MAX);
+        let place = MEMORY.try_acquire_many(kilobytes);
+        place.map(Some).map_err(|_| SdkError::NotReady)
     }
 
     pub fn token(&self) -> Result<&str, SdkError> {

@@ -245,10 +245,6 @@ async fn evaluate_flags(
     let postgres = &context.postgres;
     let stored =
         store::read_stored(postgres, team.id, &definitions, &subject, &needs, deadline).await;
-    // The older answers cannot say that a flag failed: it would just be off.
-    if stored.unread.is_some() && !matches!(shape, Shape::V2 | Shape::V4) {
-        return Err(SdkError::NotReady);
-    }
     let settings = settings(&team);
     let evaluation = evaluate::evaluate(
         &definitions,
