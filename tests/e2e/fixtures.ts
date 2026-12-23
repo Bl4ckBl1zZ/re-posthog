@@ -108,6 +108,22 @@ interface Fixtures {
 
 /** Without a user and without data, for pages that need no API. */
 export const bare = base.extend<Pictures>({
+  // Containers that start on this computer change its network, and Chromium then gives up what it is
+  // loading. That says nothing about the page: open it again. Every other error stays one.
+  page: async ({ page }, use) => {
+    const goto = page.goto.bind(page);
+    page.goto = async (url, options) => {
+      for (let attempt = 1; ; attempt++) {
+        try {
+          return await goto(url, options);
+        } catch (error) {
+          if (attempt === 4 || !String(error).includes("ERR_NETWORK_CHANGED")) throw error;
+        }
+      }
+    };
+    await use(page);
+  },
+
   shot: async ({ page: own }, use, info) => {
     const directory = join(process.env.E2E_RESULTS ?? info.outputDir, "screenshots");
     mkdirSync(directory, { recursive: true });
