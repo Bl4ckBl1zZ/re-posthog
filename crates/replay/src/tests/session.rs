@@ -209,4 +209,26 @@ async fn long_texts() {
     }
     assert_eq!(ids.len(), 3080);
     assert!(pages > 1);
+
+    // The same with messages.
+    let messages = format!(
+        "INSERT INTO replay_console_logs (team_id, session_id, timestamp, level, message, expires_at) \
+         SELECT {}, 's', fromUnixTimestamp64Milli(toInt64({start} + number), 'UTC'), 'info', \
+         concat(toString(number), repeat(char(1), 2900)), now() + 86400 FROM numbers(3000)",
+        s.team.id
+    );
+    let messages = s.context.clickhouse.statement(messages);
+    messages.execute().await.unwrap();
+    let (mut count, mut pages, mut after) = (0, 0, String::new());
+    loop {
+        let page = s.get(&format!("/s/console{after}")).await;
+        count += page["results"].as_array().unwrap().len();
+        pages += 1;
+        let Some(next) = page["next"].as_str() else {
+            break;
+        };
+        after = format!("?after={next}");
+    }
+    assert_eq!(count, 3000);
+    assert!(pages > 1);
 }

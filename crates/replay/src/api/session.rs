@@ -262,26 +262,33 @@ pub async fn console(
     if after.is_some() {
         sql.push_str(" AND (time_ms, cityHash64(level, message)) > ({after:Int64}, {hash:UInt64})");
     }
-    sql.push_str(&format!(
-        " ORDER BY time_ms, cityHash64(level, message) LIMIT {}",
-        limit + 1
-    ));
-    let mut statement = context
-        .clickhouse_read
-        .statement(sql)
-        .param("team", team)
-        .param("session", session_id)
-        .setting("output_format_json_quote_64bit_integers", 0);
-    if let Some(search) = search {
-        statement = statement.param("search", search);
-    }
-    if let Some(level) = page.level {
-        statement = statement.param("level", level.name());
-    }
-    if let Some((time, hash)) = after {
-        statement = statement.param("after", time).param("hash", hash);
-    }
-    let mut rows: Vec<Row> = super::rows(statement).await?;
+    // As for events: a page of long messages has fewer than asked for.
+    let mut limit = limit;
+    let mut rows: Vec<Row> = loop {
+        let order = "ORDER BY time_ms, cityHash64(level, message)";
+        let mut statement = context
+            .clickhouse_read
+            .statement(format!("{sql} {order} LIMIT {}", limit + 1))
+            .param("team", team)
+            .param("session", &session_id)
+            .setting("output_format_json_quote_64bit_integers", 0);
+        if let Some(search) = &search {
+            statement = statement.param("search", search);
+        }
+        if let Some(level) = page.level {
+            statement = statement.param("level", level.name());
+        }
+        if let Some((time, hash)) = after {
+            statement = statement.param("after", time).param("hash", hash);
+        }
+        match super::rows(statement).await {
+            Err(ApiError::Invalid {
+                code: super::TOO_LARGE,
+                ..
+            }) if limit > 1 => limit = (limit / 4).max(1),
+            rows => break rows?,
+        }
+    };
     let has_more = rows.len() > limit as usize;
     rows.truncate(limit as usize);
     let last = rows.last().filter(|_| has_more);
