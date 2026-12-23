@@ -18,7 +18,7 @@ migrations. The results below stay those of `1107cf16`; those of the new build a
 - **One serious security finding is open:** somebody who is signed in can use up the memory of the server.
 - Of the server tests, **one still fails**: large results take a little more memory than its limit. Six others failed first and passed when repeated.
   Parts of the attack suite failed on 4 CPUs.
-- **Most tests of install, backup and update ran on earlier versions only**, and it never ran on a real ARM server.
+- Install, backup, restore and update passed on x86. **On ARM it was only tried under emulation, and mostly in an earlier version.**
 - Large questions over 90 million events can take minutes or fail.
 
 ## What works
@@ -57,7 +57,7 @@ Found by reading code and tests at `7fc77b15`; [completeness.md](completeness.md
 | Changes of persons under load | **OPEN:** running |
 | 6 hours without a break | **OPEN:** still running, on the older `96e1db1b` |
 | The images for x86 and ARM start, answer and pass their self-test | Passed, ARM under emulation. Countries and cities: passed on x86, not run on ARM |
-| Install, backup, restore, update and Dokploy with the final image | Only run on earlier versions, [see below](#install-backup-and-update) |
+| Install, backup, restore, update, full disks and Dokploy | Passed on x86, not run on ARM, [see below](#install-backup-and-update) |
 | The whole [move runbook](move-runbook.md) beside a real PostHog, with made-up data | Passed, also the way back, a second copy and the closing. 16 of 16 kinds of exceptions stayed in their moved issue, one of them with a source map. 104 of 104 answers of web analytics were the same before and after. A first try was repeated for a fault in the test's own script |
 
 ### The 7 failed server tests
@@ -128,17 +128,23 @@ Open:
 
 ### Install, backup and update
 
-None of these ran on `1107cf16`. The scripts for backup and update changed after some of them. The last result of each:
+On the x86 image of `1107cf16`, with the scripts of the evening of 23 December. **None of these ran on the ARM image.**
+
+| Test | Result |
+|---|---|
+| The commands of the install page, behind Caddy, nginx and the gate | Passed, when repeated: the first time the test itself looked for an old heading of the page |
+| Install, backup under load, restore, a new server | Passed |
+| Update under load from two earlier versions, and back, also after a migration that failed | Passed |
+| Parts of the data that do not fit together | Passed |
+| Full disks during load, backup and restore, and a disk that breaks | Passed, all accepted events were there |
+| A real Dokploy: deployment, restarts, a crash, backup, restore, another version and back | Passed. SDKs lost nothing. The other version was the same program under another name |
+
+Only on earlier versions:
 
 | Test | Last result on 23 December |
 |---|---|
-| The commands of the install page | Passed, on `ef7bdcca`. The page has changed since |
-| Install, backup, restore on a new server | Passed, on `ef7bdcca` |
-| Update under load, and back | Passed on `ef7bdcca`, when repeated. Before that one check had failed: 150 of 196 persons had their properties |
-| Data that does not fit together | Passed, on `ef7bdcca` |
-| Full disks | Passed, on `ef7bdcca`. The part with broken disks last passed on an older image |
-| A real Dokploy, with and without the gate | Passed, on `51783009` |
-| Backup and update scripts, with a stand-in for the app | Passed in the evening, after failures that led to corrections of the tests |
+| Dokploy with the gate | Passed, on `51783009` |
+| What SDKs and closed pages lose during restarts | Measured on `ef7bdcca` and `51783009`, see [Limits](#known-limits) |
 | A whole ARM machine under emulation: install, kills, power cut, update, backup, restore | On `83b45b01`. No event lost, but the update command ended with an error and the backup was refused twice. Both were corrected. The backup then passed there, the corrected update did not run there again |
 
 ### On earlier versions only
@@ -268,10 +274,9 @@ The copy takes about 3.3 minutes for each million events, measured up to 6 milli
 - [ ] **OPEN** Changes of persons under load on `1107cf16`
 - [ ] **OPEN** The run over 90 million events
 - [ ] **OPEN** The end of the 6-hour run
-- [ ] **OPEN** Install, backup, restore, update and Dokploy with the final image
 - [ ] **OPEN, a condition:** a first run on a real ARM server. The [early check](move-early-check.md) can give it, if that server is
       ARM. It shows that the program runs there, not yet the whole stack with its databases and proxy
 - [ ] **OPEN** Freeze the migrations, build both images once more, and test them: [The final build](#the-final-build)
-- [ ] **OPEN** The files for both architectures and the branch `release-v0.1.0`
+- [ ] **OPEN** The files for both architectures with their sizes and checksums, and the branch `release-v0.1.0`, which does not exist yet
 - [ ] **OPEN** Clean-up: the rented machines and the saved one, containers, volumes and folders of the tests on the development
       machine, worktrees and branches. Volumes without a label of this project have an unknown owner and must stay
