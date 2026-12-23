@@ -2,27 +2,56 @@
 # Builds once, from one commit, what all suites of a final round use. In Git Bash on the PC:
 #   tools/round build <commit> [job...]   each job on a VM of its own, all at the same time:
 #       amd64, arm64   the release images with PLACES=yes, tested, and `analytics` out of the first
-#       programs       loadgen, loadcheck, standin, and the test program whole_move
+#       programs       loadgen, loadcheck, standin, and the test programs whole_move and rehearsal
 #       speed          insight_speed, web_speed and speed, see tools/test/insight-speed
 #       web            the web app as files
-#       tests          runs all server tests where they were built. Sending them to other VMs would
-#                      take longer than building them
+#       tests1 to 5    all server tests in four parts, and as the fourth the checks of the code. They
+#                      run where they were built: sending them would take longer than building them
 #     The files are then in /home/dev/round/<commit> of the distribution, with SHA256SUMS.
 #   tools/round take <commit> <file>...   checks files and copies them to round.tmp here. boat-run
 #                                         sends them along. Never commit that folder.
 set -euo pipefail
 cd "$(dirname "$0")/.."
-jobs=(amd64 arm64 programs speed web tests)
+jobs=(amd64 arm64 programs speed web tests1 tests2 tests3 tests4 tests5)
 # A lane for each, because each has its own VM.
-port() { case $1 in amd64) echo 27100 ;; arm64) echo 27200 ;; programs) echo 27300 ;; speed) echo 27400 ;; web) echo 27500 ;; tests) echo 27600 ;; *) echo "no such job: $1" >&2; return 2 ;; esac; }
+port() { case $1 in amd64) echo 27100 ;; arm64) echo 27200 ;; programs) echo 27300 ;; speed) echo 27400 ;; web) echo 27500 ;; tests1) echo 27600 ;; tests2) echo 27700 ;; tests3) echo 27800 ;; tests4) echo 28100 ;; tests5) echo 28200 ;; *) echo "no such job: $1" >&2; return 2 ;; esac; }
+lane() { if [[ $1 == tests5 ]]; then echo roundtests; else echo "round$1"; fi; }
 size() { if [[ $1 == web ]]; then echo small; else echo default; fi; }
+
+# A new crate gets into tests3 by itself.
+server_tests() { # part
+  local parts code=0 log failed id name
+  case $1 in
+    tests1) parts=(-p app-api) ;;
+    tests2) parts=(-p app-migrate -p app-ingest) ;;
+    tests3) parts=(--workspace --exclude app-api --exclude app-migrate --exclude app-ingest --exclude app-query) ;;
+    tests5) parts=(-p app-query) ;;
+  esac
+  log=$(mktemp)
+  cargo nextest run --locked --no-fail-fast --cargo-quiet --status-level all --final-status-level slow \
+    --success-output never --failure-output final "${parts[@]}" 2>&1 | tee "$log" || code=$?
+  # Each failed one again, alone. The part stays failed: this only says which depend on the load.
+  failed=$(sed -nE 's/^ +(FAIL|TIMEOUT|LEAK-FAIL|SIG[A-Z]+) +\[[^]]*\] +(\([^)]*\) +)?([^ ]+) ([^ ]+)$/\3 \4/p' "$log" | sort -u)
+  while read -r id name; do
+    if [[ -z $id ]]; then continue; fi
+    if cargo nextest run --locked --cargo-quiet -j1 "${parts[@]}" -E "binary_id($id) and test(=$name)" > "$log" 2>&1 < /dev/null; then echo "ALONE OK: $id $name"
+    else echo "ALONE FAILED TOO: $id $name"; tail -n 60 "$log"; fi
+  done <<< "$failed"
+  return "$code"
+}
+# The time that other guests of the host took from this VM, in percent of all.
+steal() { awk '/^cpu /{ all = 0; for (i = 2; i <= 9; i++) all += $i; print $9, all }' /proc/stat; }
 
 # On the VM.
 on_vm() { # job commit
-  local job=$1 commit=$2 out target=${CARGO_TARGET_DIR:-target}
+  local job=$1 commit=$2 code name out target=${CARGO_TARGET_DIR:-target}
   out=$(mktemp -d)
   export DOCKER_CONFIG=$out/docker
   mkdir -p "$DOCKER_CONFIG" "$out/files"
+  export CARGO_TERM_COLOR=never
+  # shellcheck disable=SC2034  # in the trap
+  read -r stolen before < <(steal)
+  trap 'read -r a b < <(steal); echo "$(date +%T): $SECONDS s, $(((a - stolen) * 100 / (b - before + 1))) % of the CPU time went to other guests of the host"' EXIT
   case $job in
     amd64 | arm64)
       [[ $job == amd64 || -e /proc/sys/fs/binfmt_misc/qemu-aarch64 ]] ||
@@ -42,8 +71,10 @@ on_vm() { # job commit
     programs)
       cargo build --quiet --release --locked -p app-tests --bins
       cp "$target"/release/{loadgen,loadcheck,standin} "$out/files/"
-      CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_DEV_STRIP=symbols cargo test --quiet --locked -p app-api --test whole_move --no-run --message-format json > "$out/log"
-      cp "$(jq -rs 'map(select(.target.name? == "whole_move" and .executable)) | last.executable' "$out/log")" "$out/files/whole_move"
+      CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_DEV_STRIP=symbols cargo test --quiet --locked -p app-api --test whole_move --test rehearsal --no-run --message-format json > "$out/log"
+      for name in whole_move rehearsal; do
+        cp "$(jq -rs --arg name "$name" 'map(select(.target.name? == $name and .executable)) | last.executable' "$out/log")" "$out/files/$name"
+      done
       ;;
     speed)
       tools/test/insight-speed binaries "$out/files"
@@ -54,10 +85,16 @@ on_vm() { # job commit
       pnpm --dir web build > "$out/log" 2>&1 || { tail -40 "$out/log"; return 1; }
       tar -czf "$out/files/web-dist.tar.gz" -C web dist
       ;;
-    tests)
-      cargo nextest run --workspace --locked --no-fail-fast --cargo-quiet --status-level fail --final-status-level fail
-      return
+    tests4)
+      code=0
+      cargo fmt --all --check || code=1
+      cargo clippy -q --workspace --all-targets --locked -- -D warnings || code=1
+      pnpm --dir web install --frozen-lockfile --silent
+      bash tools/generate-api --check || code=1
+      cargo test -q --workspace --locked --doc || code=1
+      return "$code"
       ;;
+    tests*) server_tests "$job"; return ;;
   esac
   (cd "$out/files" && sha256sum -- *) | tee "$out/files/SHA256SUMS.$job"
   echo 'BEGIN FILES'
@@ -75,15 +112,15 @@ unpack() { # job commit output
 
 one() { # job commit source
   local job=$1 commit=$2 source=$3 code=0
-  MSYS_NO_PATHCONV=1 wsl -d rewrite -e dev boat-run --size "$(size "$job")" "round$job:$(port "$job")" "$source" -- bash tools/round on-vm "$job" "$commit" > "$logs/$job.out" 2> "$logs/$job.err" || code=$?
+  MSYS_NO_PATHCONV=1 wsl -d rewrite -e dev boat-run --size "$(size "$job")" "$(lane "$job"):$(port "$job")" "$source" -- bash tools/round on-vm "$job" "$commit" > "$logs/$job.out" 2> "$logs/$job.err" || code=$?
   # All of it, or nothing.
-  if ((code == 0)) && [[ $job != tests ]]; then
+  if ((code == 0)) && [[ $job != tests* ]]; then
     unpack "$job" "$commit" "$logs/$job.out" || code=$?
   fi
   grep -avE '^([A-Za-z0-9+/=]{100,}|BEGIN FILES|END FILES)$' "$logs/$job.out" > "$logs/$job.log" || true
   cat "$logs/$job.err" >> "$logs/$job.log"
   if ((code)); then echo "FAILED: $job, exit $code"; else echo "ok: $job"; fi
-  tail -n 25 "$logs/$job.log"
+  if [[ $job == tests* ]]; then grep -E "^ +(Summary|FAIL|TIMEOUT|SIG)|^ALONE|error|other guests" "$logs/$job.log" | sort -u | tail -n 40; else tail -n 25 "$logs/$job.log"; fi
   return "$code"
 }
 
