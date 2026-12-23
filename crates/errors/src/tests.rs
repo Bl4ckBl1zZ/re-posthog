@@ -1850,7 +1850,10 @@ async fn merging_and_splitting() {
 
 #[tokio::test]
 async fn assigning_and_changing_many() {
-    let s = setup().await;
+    let mut s = setup().await;
+    s.team.organization_id = testing::own_organization(&s.context, &s.team).await;
+    let teams = FakeTeams(vec![Arc::new(s.team.clone())]);
+    s.context.auth = Arc::new(FakeAuth(teams));
     let user = s.member().await;
     let mut ids = vec![];
     for name in ["a", "b"] {
@@ -1867,6 +1870,61 @@ async fn assigning_and_changing_many() {
         .ask(Method::PATCH, &assign, json!({"assignee": null}))
         .await;
     assert_eq!(issue["assignee"], Value::Null);
+
+    // In a private project only who was added, and admins.
+    let rule = json!({"filters": filters("$lib", "posthog-python"), "assignee": assignee});
+    s.ask(Method::POST, "rules/assignment_rules", rule).await;
+    let run = async |sql: &'static str, user: UserId| {
+        let query = sqlx::query(sql).bind(s.team.project_id).bind(user);
+        query.execute(&s.context.postgres).await.unwrap();
+    };
+    run(
+        "UPDATE projects SET is_private = true WHERE id = $1 AND $2 > 0",
+        user,
+    )
+    .await;
+    let caller = s.team.id.0.to_string();
+    let change = json!({ "assignee": assignee });
+    let answer = s.request(Method::PATCH, &assign, &caller, change).await;
+    assert_eq!(answer.status, 400, "{}", answer.body);
+    let new = s.process(&python("later"), Utc::now()).await.unwrap();
+    let new = format!("issues/{}", new["$exception_issue_id"].as_str().unwrap());
+    let new = s.ask(Method::GET, &new, Value::Null).await;
+    assert_eq!(new["assignee"], Value::Null, "the rule names nobody now");
+    let admin = s.member().await;
+    run(
+        "UPDATE organization_members SET level = 8 WHERE $1 > 0 AND user_id = $2",
+        admin,
+    )
+    .await;
+    run(
+        "INSERT INTO project_members (project_id, organization_id, user_id)
+         SELECT $1, organization_id, user_id FROM organization_members WHERE user_id = $2",
+        user,
+    )
+    .await;
+    for user in [user, admin] {
+        let assignee = json!({"type": "user", "id": user});
+        let change = json!({ "assignee": assignee });
+        assert_eq!(
+            s.ask(Method::PATCH, &assign, change).await["assignee"],
+            assignee
+        );
+    }
+    // Those whom the settings of the organisation keep out.
+    for rule in ["allowed_domains = '{nobody.example}'", "enforce_2fa = true"] {
+        let from = "FROM projects p WHERE p.id = $1 AND $2 > 0 AND o.id = p.organization_id";
+        let set = format!("UPDATE organizations o SET {rule} {from}");
+        let query = sqlx::query(sqlx::AssertSqlSafe(set)).bind(s.team.project_id);
+        query.bind(user).execute(&s.context.postgres).await.unwrap();
+        let change = json!({ "assignee": assignee });
+        let answer = s.request(Method::PATCH, &assign, &caller, change).await;
+        assert_eq!(answer.status, 400, "{rule}: {}", answer.body);
+        let back = "UPDATE organizations o SET allowed_domains = NULL, enforce_2fa = false \
+            FROM projects p WHERE p.id = $1 AND $2 > 0 AND o.id = p.organization_id";
+        run(back, user).await;
+    }
+
     let many = json!({"action": "set_status", "ids": ids, "status": "resolved"});
     s.ask(Method::POST, "issues/bulk", many).await;
     for id in &ids {

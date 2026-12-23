@@ -14,7 +14,7 @@ export type Level = (typeof LEVELS)[keyof typeof LEVELS]
 export type TeamSummary = Pick<Schemas['EnvironmentBasic'], 'id' | 'project_id' | 'name' | 'api_token' | 'timezone' | 'test_account_filters_default_checked'>
 
 /** The level is admin for project admins as well, who may be plain members of the organisation. */
-export type ProjectSummary = Pick<Schemas['Project'], 'id' | 'name' | 'effective_membership_level'> & {
+export type ProjectSummary = Pick<Schemas['Project'], 'id' | 'name' | 'is_private' | 'effective_membership_level'> & {
   environments: TeamSummary[]
 }
 

@@ -111,7 +111,7 @@ test('the project switcher finds projects by name', async () => {
     if (!first) return
     for (let id = 100; id < 160; id++) {
       const team = { id, project_id: id, name: 'Default', api_token: `phc_${id}`, timezone: 'UTC', test_account_filters_default_checked: false }
-      first.projects.push({ id, name: `Project number ${id}`, effective_membership_level: 15, environments: [team] })
+      first.projects.push({ id, name: `Project number ${id}`, is_private: false, effective_membership_level: 15, environments: [team] })
       first.teams.push(team)
     }
   })

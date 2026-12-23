@@ -156,7 +156,7 @@ export const mock: MockFeature = (world) => ({
         ...ORGANIZATION_RULES,
         created_at: new Date().toISOString(),
         projects: [
-          { id: 1, name: String(body.project_name), effective_membership_level: LEVELS.owner, environments: [team] },
+          { id: 1, name: String(body.project_name), is_private: false, effective_membership_level: LEVELS.owner, environments: [team] },
         ],
         teams: [team],
       },

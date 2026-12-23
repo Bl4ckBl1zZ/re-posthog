@@ -67,6 +67,7 @@ export function createWorld(): World {
     projects: projects.map(({ id, name, teams }) => ({
       id,
       name,
+      is_private: false,
       effective_membership_level: level,
       environments: teams,
     })),

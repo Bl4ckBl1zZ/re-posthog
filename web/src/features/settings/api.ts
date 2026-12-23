@@ -138,6 +138,16 @@ export type NewInvite = Schemas['NewInvite']
 
 const PEOPLE = { limit: 500 }
 
+/** Who was added to a private project. Admins of the organisation can see it anyway. */
+export const projectMembersQuery = (projectId: number) =>
+  queryOptions({
+    queryKey: ['project-members', projectId],
+    queryFn: async ({ signal }) => {
+      const params = { path: { project: String(projectId) } }
+      return (await unwrap(api.GET('/api/projects/{project}/members/', { params, signal }))).results
+    },
+  })
+
 export const membersQuery = (organizationId: string) =>
   queryOptions({
     queryKey: ['members', organizationId],

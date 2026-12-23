@@ -14,6 +14,25 @@ const MAX_FILTERS: usize = 100;
 /// Of a compiled pattern.
 const MAX_PATTERN: usize = 1 << 20;
 
+/// Whether a user can see the project of the environment `$1`.
+macro_rules! can_see {
+    ($user:literal) => {
+        concat!(
+            "EXISTS (SELECT FROM teams t JOIN projects p ON p.id = t.project_id \
+             JOIN organization_members m ON m.organization_id = p.organization_id \
+             JOIN organizations o ON o.id = p.organization_id \
+             JOIN users u ON u.id = m.user_id WHERE t.id = $1 AND u.is_active AND u.id = ",
+            $user,
+            " AND address_allowed(u.email, o.allowed_domains) \
+             AND (NOT o.enforce_2fa OR EXISTS (SELECT FROM totp_devices d \
+             WHERE d.user_id = u.id AND d.confirmed_at IS NOT NULL)) \
+             AND (NOT p.is_private OR m.level >= 8 OR EXISTS (SELECT FROM project_members pm \
+             WHERE pm.project_id = p.id AND pm.user_id = u.id)))"
+        )
+    };
+}
+pub(crate) use can_see;
+
 pub struct Rule {
     pub id: Uuid,
     pub kind: String,
@@ -38,10 +57,14 @@ struct Row {
 /// All rules of a team, in their order. Broken ones, such as from an older version, are
 /// left out.
 pub async fn load(db: &sqlx::PgPool, team: TeamId) -> sqlx::Result<Vec<Rule>> {
-    let rows: Vec<Row> = sqlx::query_as(
-        "SELECT id, kind, assignee_id, sampling_rate, severity, tag, filters FROM error_rules \
+    // Nobody gets new issues of a project that they cannot see any more.
+    let rows: Vec<Row> = sqlx::query_as(concat!(
+        "SELECT id, kind, CASE WHEN ",
+        can_see!("assignee_id"),
+        " THEN assignee_id END AS assignee_id, sampling_rate, severity, tag, filters \
+         FROM error_rules \
          WHERE team_id = $1 ORDER BY order_key, created_at, id",
-    )
+    ))
     .bind(team)
     .fetch_all(db)
     .await?;
