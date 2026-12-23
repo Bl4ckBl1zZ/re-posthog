@@ -1,10 +1,12 @@
 import type {
+  BoxPlotResult,
   FunnelStep,
   LifecycleResult,
   PathsLink,
   RetentionResult,
   StickinessResult,
   TrendResult,
+  WeekResult,
 } from '../types'
 
 /** The same numbers on every run. */
@@ -125,3 +127,41 @@ export function stickiness(label: string, order: number, count = 14): Stickiness
   const data = Array.from({ length: count }, (_, i) => Math.round((1400 / (i + 1 + order)) * (0.9 + next() * 0.2)))
   return { label, order, data, days: data.map((_, i) => i + 1), count: data.reduce((sum, n) => sum + n, 0) }
 }
+
+/** The third period has no events, and the largest values are far away. */
+export function boxes(label: string, series: number, periods: string[]): BoxPlotResult[] {
+  const next = random(series + 41)
+  return periods.map((day, index) => {
+    const none = index === 2
+    const p25 = none ? 0 : Math.round(20 + 15 * next() + series * 10)
+    const median = none ? 0 : Math.round(p25 + 5 + 10 * next())
+    const p75 = none ? 0 : Math.round(median + 6 + 14 * next())
+    return {
+      day,
+      count: none ? 0 : Math.round(200 + 300 * next()),
+      min: none ? 0 : Math.round(p25 / 2),
+      p25,
+      median,
+      p75,
+      max: none ? 0 : p75 * 5,
+      mean: none ? 0 : median + 4,
+      series_index: series,
+      series_label: label,
+    }
+  })
+}
+
+/** Visits in office hours, with none at night. */
+export const week: WeekResult = (() => {
+  const next = random(5)
+  const data = [1, 2, 3, 4, 5, 6, 7].flatMap((row) =>
+    Array.from({ length: 15 }, (_, index) => ({ row, column: index + 7, value: Math.round((row < 6 ? 400 : 90) * (0.4 + next())) })),
+  )
+  const sum = (own: typeof data) => own.reduce((total, { value }) => total + value, 0)
+  return {
+    data,
+    rowAggregations: [1, 2, 3, 4, 5, 6, 7].map((row) => ({ row, value: sum(data.filter((cell) => cell.row === row)) })),
+    columnAggregations: Array.from({ length: 15 }, (_, index) => ({ column: index + 7, value: sum(data.filter(({ column }) => column === index + 7)) })),
+    allAggregations: sum(data),
+  }
+})()

@@ -15,6 +15,8 @@ export interface HeatColumn {
 export interface HeatRow {
   label: string
   values: readonly (number | null)[]
+  /** Leave the colours out, for totals below their parts. */
+  plain?: boolean
 }
 
 export interface HeatTableProps extends ChartProps {
@@ -61,13 +63,13 @@ export function HeatTable({
         ([min, max], value) => (typeof value === 'number' ? [Math.min(min, value), Math.max(max, value)] : [min, max]),
         [Infinity, -Infinity],
       )
-    const coloured = (row: HeatRow) => row.values.filter((_, column) => !columns[column]?.plain)
+    const coloured = (row: HeatRow) => (row.plain ? [] : row.values.filter((_, column) => !columns[column]?.plain))
     if (scale === 'row') {
       const byRow = rows.map((row) => limits(coloured(row)))
       return (row: number) => byRow[row]!
     }
     if (scale === 'column') {
-      const byColumn = columns.map((_, column) => limits(rows.map(({ values }) => values[column])))
+      const byColumn = columns.map((_, column) => limits(rows.filter((row) => !row.plain).map(({ values }) => values[column])))
       return (_: number, column: number) => byColumn[column]!
     }
     const all = limits(rows.flatMap(coloured))
@@ -125,7 +127,7 @@ export function HeatTable({
                     const value = rows[row]!.values[column] ?? null
                     const text = formatValue(value, format, { locale })
                     return (
-                      <td key={column} style={plain ? undefined : heat(value, ...range(row, column))}>
+                      <td key={column} style={plain || rows[row]!.plain ? undefined : heat(value, ...range(row, column))}>
                         {onCellClick && value !== null ? (
                           <button type="button" title="Show persons" onClick={() => onCellClick({ row, column, value })}>
                             {text}

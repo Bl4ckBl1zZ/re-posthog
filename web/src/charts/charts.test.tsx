@@ -3,10 +3,12 @@ import type { ReactElement } from 'react'
 import { afterEach, beforeEach, describe, expect, test, vi } from 'vitest'
 import {
   BarChart,
+  BoxPlot,
   FunnelChart,
   HeatTable,
   LifecycleChart,
   PathsChart,
+  PeriodHeatmap,
   PieChart,
   RetentionCurves,
   RetentionTable,
@@ -15,11 +17,12 @@ import {
   StickinessChart,
   TimeSeriesChart,
   TimeToConvertChart,
+  WeekHeatmap,
   WorldMap,
   type TrendResult,
 } from '.'
 import { readFunnel } from './funnel'
-import { byBrowser, countries, days, funnel, lifecycle, paths, retention, stickiness, trend } from './gallery/data'
+import { boxes, byBrowser, countries, days, funnel, lifecycle, paths, retention, stickiness, trend, week as hoursOfWeek } from './gallery/data'
 import { meanRetention, readRetention } from './retention'
 import { layoutPaths } from './sankey'
 import { layoutSeries, nearestSeries, type ChartSeries, type LayoutInput } from './series/layout'
@@ -320,5 +323,60 @@ describe('components', () => {
   test('sparkline reads out its range', () => {
     render(<Sparkline title="Visits" data={[3, null, 9, 1]} />)
     expect(screen.getByRole('img').getAttribute('aria-label')).toBe('Visits: from 3 to 1, lowest 1, highest 9')
+  })
+})
+
+describe('box plot', () => {
+  const box = { day: '2026-12-16', count: 9, min: 1, p25: 10, median: 12, p75: 20, max: 500, mean: 14, series_index: 0, series_label: 'Price' }
+  const none = { day: '2026-12-17', count: 0, min: 0, p25: 0, median: 0, p75: 0, max: 0, mean: 0, series_index: 0, series_label: 'Price' }
+
+  test('periods without events have no box, and lines stop before far values', () => {
+    const { container } = show(<BoxPlot {...time} title="Prices" results={[box, none]} />)
+    expect(container.querySelectorAll('[data-box]').length).toBe(1)
+    expect(screen.getByText(/some values are further away/)).toBeTruthy()
+    // 500 would need an axis of that length.
+    expect(screen.queryByText('500')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Table' }))
+    expect(screen.getByRole('cell', { name: '500' })).toBeTruthy()
+  })
+
+  test('shows the far values if asked', () => {
+    show(<BoxPlot {...time} title="Prices" results={[box, none]} outliers />)
+    expect(screen.queryByText(/some values are further away/)).toBeNull()
+    expect(screen.getByText('500')).toBeTruthy()
+  })
+
+  test('hides a series', () => {
+    const both = ['One', 'Two'].flatMap((name, index) => boxes(name, index, week))
+    const { container } = show(<BoxPlot {...time} title="Prices" results={both} />)
+    expect(container.querySelectorAll('[data-box]').length).toBe(12)
+    fireEvent.click(screen.getByRole('button', { name: 'Two' }))
+    expect(container.querySelectorAll('[data-box]').length).toBe(6)
+    fireEvent.click(screen.getByRole('button', { name: 'One' }))
+    expect(container.querySelectorAll('[data-box]').length).toBe(0)
+  })
+})
+
+describe('heat maps', () => {
+  test('the week starts on the wanted day, and totals have no colour', () => {
+    const { rerender } = show(<WeekHeatmap title="Hours" result={hoursOfWeek} />)
+    const names = () => screen.getAllByRole('rowheader').map(({ textContent }) => textContent)
+    expect(names()).toEqual(['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday', 'All days'])
+    const monday = within(screen.getByRole('row', { name: /^Monday/ })).getAllByRole('cell')
+    expect(monday.length).toBe(25)
+    expect(monday[0]!.textContent).toBe('0')
+    expect(monday[10]!.style.background).not.toBe('')
+    expect(monday[24]!.style.background).toBe('')
+    rerender(<WeekHeatmap title="Hours" result={hoursOfWeek} weekStart={0} />)
+    expect(names().slice(0, 2)).toEqual(['Sunday', 'Monday'])
+  })
+
+  test('periods by series tell which value was picked', () => {
+    const pick = vi.fn()
+    show(<PeriodHeatmap {...time} title="Browsers" results={byBrowser(3, week)} onPointClick={pick} />)
+    expect(screen.getByRole('columnheader', { name: 'Safari' })).toBeTruthy()
+    const second = screen.getAllByRole('row')[2]!
+    fireEvent.click(within(second).getAllByRole('button')[1]!)
+    expect(pick).toHaveBeenCalledWith(expect.objectContaining({ resultIndex: 1, index: 1, day: week[1] }))
   })
 })

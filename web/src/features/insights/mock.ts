@@ -1,5 +1,5 @@
 import type { QueryNode } from '@/api/query'
-import { byBrowser, countries, days, funnel, lifecycle, paths, retention, stickiness, trend } from '@/charts/gallery/data'
+import { boxes, byBrowser, countries, days, funnel, lifecycle, paths, retention, stickiness, trend, week } from '@/charts/gallery/data'
 import { entityName, type SeriesNode } from '@/components/series/series'
 import { cursorPage, fail, type MockFeature, page } from '@/testing/mock'
 import { answerQueries, type MockAnswer } from '@/testing/query'
@@ -70,6 +70,15 @@ function trends(query: InsightQuery): MockAnswer {
   const display = displayOf(query)
   const periods = days(30, '2026-11-23')
   if (display === 'WorldMap') return { results: countries }
+  if (display === 'BoxPlot') {
+    if (query.series?.some((node) => !('math_property' in node) || !node.math_property)) {
+      throw fail(400, 'invalid_input', 'A numeric property must be selected for box plot.', 'query')
+    }
+    return { results: (query.series ?? []).flatMap((node, index) => boxes(entityName(node), index, periods)) }
+  }
+  if (display === 'CalendarHeatmap') {
+    return { results: [{ label: '$pageview', data: [], days: [], count: week.allAggregations, aggregated_value: week.allAggregations, calendar_heatmap_data: week }] }
+  }
   const compared = query.compareFilter?.compare === true
   const broken = Object.keys(query.breakdownFilter ?? {}).length > 0
   const own = broken

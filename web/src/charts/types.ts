@@ -50,6 +50,28 @@ export interface TrendsResponse {
   timezone: string
 }
 
+/** The spread of a number in one period of one series. A period without events has a `count` of 0. */
+export interface BoxPlotResult {
+  day: string
+  count: number
+  min: number
+  p25: number
+  median: number
+  p75: number
+  max: number
+  mean: number
+  series_index: number
+  series_label: string
+}
+
+/** Events or persons by day of the week (`row`, 1 is Monday) and hour (`column`). Missing ones are 0. */
+export interface WeekResult {
+  data: { row: number; column: number; value: number }[]
+  rowAggregations: { row: number; value: number }[]
+  columnAggregations: { column: number; value: number }[]
+  allAggregations: number
+}
+
 /** Counts per lifecycle state. Dormant values are negative. */
 export interface LifecycleResult extends TrendResult {
   status: 'new' | 'returning' | 'resurrecting' | 'dormant'
