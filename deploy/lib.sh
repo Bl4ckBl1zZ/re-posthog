@@ -90,11 +90,13 @@ http_status() {
 
 # Waits until the app says that its databases are reachable and up to date.
 wait_ready() {
-  local deadline=$((SECONDS + $(setting READY_TIMEOUT 600))) status='' started=''
+  local deadline=$((SECONDS + $(setting READY_TIMEOUT 600))) status='' started='' restarts
+  # It also starts again on purpose, after an error of the disk.
+  restarts=$(inspect "$(container app)" '{{.RestartCount}}')
   while ((SECONDS < deadline)); do
     status=$(http_status /_ready)
     if [[ $status == 200 ]]; then return 0; fi
-    if [[ $(inspect "$(container app)" '{{.RestartCount}}') -ge 5 ]]; then
+    if (($(inspect "$(container app)" '{{.RestartCount}}') >= restarts + 5)); then
       warn "the app keeps crashing"
       break
     fi

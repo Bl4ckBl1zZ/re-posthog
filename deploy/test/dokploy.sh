@@ -2,13 +2,13 @@
 # The stack in a real Dokploy: a domain with TLS, another stack with the same names,
 # backup from a scheduled job and from a terminal, restore, a new version and back.
 # Installs Dokploy on this machine, so only on a VM that is thrown away. As root.
-# Usage: dokploy.sh <image> <newer image>
+# Usage: dokploy.sh <image>
 set -Eeuo pipefail
 trap 'echo "failed: line $LINENO: $BASH_COMMAND" >&2' ERR
 [[ -n ${BOAT_VM:-}${THROW_AWAY:-} ]] || { echo "only on a VM that is thrown away: THROW_AWAY=1" >&2; exit 2; }
 [[ $(id -u) == 0 ]] || exec sudo -E env THROW_AWAY=1 bash "$0" "$@"
 cd "$(dirname "$0")/../.."
-ROOT=$PWD image=$1 newer=$2
+ROOT=$PWD image=$1 newer=analytics:newer
 work=$(mktemp -d)
 export STATE=$work/state HOME=/root
 client() { python3 "$ROOT/deploy/test/dokploy.py" "$@"; }
@@ -23,6 +23,8 @@ if ! docker service inspect dokploy > /dev/null 2>&1; then
 fi
 for _ in {1..150}; do if curl -fs http://127.0.0.1:3000/api/trpc/settings.health > /dev/null; then break; fi; sleep 2; done
 docker service inspect dokploy --format '{{.Spec.TaskTemplate.ContainerSpec.Image}}' | cut -d@ -f1
+# Another image with the same program: update-real.sh tests new migrations.
+printf 'FROM %s\nLABEL newer=1\n' "$image" | docker buildx build --builder default -q --load -t "$newer" - > /dev/null
 client signup
 client foreign
 
@@ -115,6 +117,14 @@ complete "$work/before"
 seen=$(docker exec "$app-postgres-1" psql -U analytics -qAtc "SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public'")
 ((seen > 10)) || fail 'the tables are not in our Postgres'
 check 'sign-up, events and queries at the domain'
+
+pid=$(docker inspect -f '{{.State.Pid}}' "$app-app-1")
+kill -9 "$pid"
+sleep 3
+ready
+[[ $(docker inspect -f '{{.State.Pid}}' "$app-app-1") != "$pid" ]] || fail 'the app was not started again'
+complete "$work/before"
+check 'the app is started again after a crash'
 
 printf '#!/bin/bash\nset -e\ncd %s\n./analytics backup\n./analytics status\n' "$code" > "$work/job"
 quietly client schedule "$work/job"
