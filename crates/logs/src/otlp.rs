@@ -567,23 +567,27 @@ fn is_text(body: &[u8]) -> bool {
     body.iter().find(|byte| !byte.is_ascii_whitespace()) == Some(&b'{')
 }
 
+/// Serde takes a list in place of an object too: `[]` is a whole row.
 fn json_bytes(body: &[u8]) -> usize {
+    // Request, list, resource, list, scope, list, and then a log or span.
+    const ROWS: usize = 7;
     let (mut sum, mut depth, mut last) = (0, 0_usize, b' ');
     let mut bytes = body.iter();
     while let Some(byte) = bytes.next() {
         match byte {
-            b'{' => {
+            b'{' | b'[' => {
                 depth += 1;
-                sum += match (depth, last) {
-                    // Request, resource, scope, and then a log or span.
-                    (4, _) => ROW,
+                sum += match (last, depth) {
                     // The value of a field is inside of what has the field.
-                    (_, b':') => 0,
+                    (b':', _) => 0,
+                    (_, ROWS) => ROW,
                     _ => in_list::<SpanEvent>(),
                 };
+                if *byte == b'[' {
+                    sum += LIST;
+                }
             }
-            b'}' => depth = depth.saturating_sub(1),
-            b'[' => sum += LIST,
+            b'}' | b']' => depth = depth.saturating_sub(1),
             b'"' => {
                 while let Some(byte) = bytes.next() {
                     match byte {
@@ -713,10 +717,14 @@ mod tests {
         };
         let one = format!(r#"{{"attributes":[{}]}}"#, vec!["{}"; MB / 2].join(","));
         let one = format!(r#"{{"resourceSpans":[{{"scopeSpans":[{{"spans":[{one}]}}]}}]}}"#);
+        let lists = vec!["{}"; MB / 2].join(",");
+        let lists = format!(r#"{{"resourceSpans":[[null,[[null,[{lists}]]]]]}}"#);
         for (body, least) in [
             (spans(&empty), MB * size_of::<Span>()),
             (spans(&attributes), MB * size_of::<KeyValue>()),
             (json("{}"), MB / 2 * size_of::<Span>()),
+            (json("[]"), MB / 2 * size_of::<Span>()),
+            (lists.into_bytes(), MB / 2 * size_of::<Span>()),
             (one.into_bytes(), MB / 2 * size_of::<KeyValue>()),
         ] {
             assert!(parsed_bytes(&body) >= least, "{}", parsed_bytes(&body));
@@ -725,17 +733,6 @@ mod tests {
             broken.extend([0x0a, 200]);
             assert!(parsed_bytes(&broken) >= least);
         }
-        // Ordinary ones need nothing besides.
-        let log = r#"{"timeUnixNano":"1700000000000000000","severityText":"INFO","body":{"stringValue":"GET /a took 12 ms"},"attributes":[{"key":"http.method","value":{"stringValue":"GET"}},{"key":"http.status","value":{"intValue":"200"}}]}"#;
-        let logs = vec![log; 1000].join(",");
-        let body = format!(r#"{{"resourceLogs":[{{"scopeLogs":[{{"logRecords":[{logs}]}}]}}]}}"#);
-        assert!(
-            parsed_bytes(body.as_bytes()) < 2 * body.len(),
-            "{}",
-            parsed_bytes(body.as_bytes())
-        );
-        let request: LogsRequest = parse(body.as_bytes()).unwrap();
-        assert!(parsed_bytes(&request.encode_to_vec()) < 8 * body.len());
     }
 
     #[test]

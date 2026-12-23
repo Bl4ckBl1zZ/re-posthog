@@ -30,7 +30,9 @@ const MAX_VALUES: usize = 100_000;
 /// Requests that need less than this are never refused for the memory of others.
 const SMALL: usize = 256 * 1024;
 /// In KB, for the others together.
-static MEMORY: Semaphore = Semaphore::const_new(64 * 1024);
+static MEMORY: Semaphore = Semaphore::const_new(MOST_MEMORY / 1024);
+/// The largest request gets in when there is no other.
+const MOST_MEMORY: usize = 64 * 1024 * 1024;
 
 type Groups<T> = HashMap<String, T>;
 
@@ -332,7 +334,13 @@ fn parse(body: &[u8]) -> Result<FlagsRequest, SdkError> {
     }
     let mut request = FlagsRequest::deserialize(value).map_err(|_| invalid_json())?;
     // What was sent, and the copy that is completed.
-    request.memory = 2 * (body.len() + values * 64);
+    // Objects take much more than other values, also those with a single field.
+    let objects = body
+        .iter()
+        .filter(|byte| **byte == b'{')
+        .count()
+        .min(values);
+    request.memory = (2 * (body.len() + values * 64 + objects * 640)).min(MOST_MEMORY);
     Ok(request)
 }
 

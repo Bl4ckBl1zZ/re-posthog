@@ -58,6 +58,22 @@ pub(crate) fn json_values(body: &[u8]) -> usize {
     count
 }
 
+/// About the memory of a JSON text once it is read. An object takes much more than other
+/// values, also one with a single field.
+pub(crate) fn json_bytes(body: &[u8]) -> usize {
+    let (mut objects, mut in_text, mut escaped) = (0, false, false);
+    for byte in body {
+        match byte {
+            _ if escaped => escaped = false,
+            b'\\' if in_text => escaped = true,
+            b'"' => in_text = !in_text,
+            b'{' if !in_text => objects += 1,
+            _ => {}
+        }
+    }
+    json_values(body) * 64 + objects * 640
+}
+
 /// JSON inside of a text, as models and libraries send it. Small values take up to 40 times
 /// the memory of their text, so no more than `left` are read, for all texts together.
 pub(crate) fn parse_text(text: &str, left: &mut usize) -> Option<serde_json::Value> {

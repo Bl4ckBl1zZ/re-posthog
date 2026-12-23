@@ -18,6 +18,8 @@ use tools::{Does, TOOLS, Tool};
 
 const VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 const MAX_REQUEST: usize = 1024 * 1024;
+/// In a message. Queries and dashboards have a few hundred.
+const MAX_VALUES: usize = 20_000;
 /// What an assistant can still read. The rest is cut, and the answer says so.
 const MAX_TEXT: usize = 100_000;
 
@@ -145,6 +147,10 @@ async fn answer(api: Router, request: Request) -> Response {
     let Ok(body) = axum::body::to_bytes(body, MAX_REQUEST).await else {
         return StatusCode::PAYLOAD_TOO_LARGE.into_response();
     };
+    // Before it is read, since small values take many times the memory of their text.
+    if crate::json_values(&body) > MAX_VALUES {
+        return failed(&Value::Null, -32600, "This message has too many values.");
+    }
     let message: Value = match serde_json::from_slice(&body) {
         Ok(message @ Value::Object(_)) => message,
         Ok(_) => return failed(&Value::Null, -32600, "Send one message at a time."),

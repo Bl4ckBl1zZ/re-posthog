@@ -387,6 +387,17 @@ logs 96 MB, and events always have a quarter that no other kind can take.
   share of its address.
 - **While half is used**, one public address gets at most a quarter of all.
 - Very large uploads take turns: 3 of 24 MB can arrive at the same moment, or 50 of 1 MB. Others get 503 and come later.
+- Small values take many times the memory of their text: an empty span has 2 bytes in protobuf and takes over 300. So
+  uploads count with what they take once they are read, before that happens. One that alone would take more than its kind
+  may use gets 413, and is not worth sending again:
+
+  | | Largest upload, unpacked | And at most |
+  |---|---|---|
+  | Events, recordings | 25 MB, on `/i/v1/` 50 MB | 100,000 events or parts of a recording |
+  | Logs and spans | 16 MB | about 72 MB in memory: 8,192 rows with 20 attributes, as the OpenTelemetry Collector sends them, fit. With `send_batch_max_size: 8192` it never sends more |
+  | AI spans | 25 MB | 300,000 values, 1,000 spans |
+  | Flags | 4 MB | 100,000 values |
+  | MCP | 1 MB | 20,000 values |
 - What has to go gets 503 with `Retry-After`, or 408 on `/i/v1/`. SDKs send it again, see
   [client-behaviour.md](compat/sdk/client-behaviour.md). A small request waits up to 4 s for room before that.
 - The head of a request can have 32 KB, then the answer is 431.

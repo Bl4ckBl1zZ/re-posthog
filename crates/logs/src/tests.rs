@@ -499,6 +499,12 @@ async fn bad_uploads_are_refused() {
     let attributes = [0x32, 0].repeat(3_500_000);
     let bomb = field(1, field(2, field(2, attributes)));
     assert_eq!(send(&s.context, "/i/v1/logs", token, bomb).await, 413);
+    let time = Utc::now().timestamp_nanos_opt().unwrap();
+    let lists = vec!["[]"; 2_000_000].join(",");
+    let bomb = format!(
+        r#"{{"resourceLogs":[{{"scopeLogs":[{{"logRecords":[{{"timeUnixNano":"{time}","attributes":[{lists}]}}]}}]}}]}}"#
+    );
+    assert_eq!(send(&s.context, "/i/v1/logs", token, bomb).await, 413);
     // Small, but it becomes a bomb: each row repeats the source.
     let mut bomb = logs("a", vec![json!({}); 30_000]);
     bomb["resourceLogs"][0]["resource"]["attributes"][0]["value"]["stringValue"] =
@@ -537,6 +543,52 @@ async fn bad_uploads_are_refused() {
         let (status, answer) = s.call(&auth, "POST", "logs/query/", query.clone()).await;
         assert_eq!(status, StatusCode::BAD_REQUEST, "{query} {answer}");
         assert!(answer["detail"].is_string());
+    }
+}
+
+#[tokio::test]
+async fn the_batches_of_exporters_are_taken() {
+    let s = setup().await;
+    let token = s.team.api_token.as_str();
+    // The spans that the SDKs and the collector send at once are taken, also with many attributes.
+    let many = |rows: usize, attributes: usize| {
+        let field = |index| json!({"key": format!("http.request.header.{index}"), "value": {"stringValue": format!("value {index}")}});
+        let fields: Vec<Value> = (0..attributes).map(field).collect();
+        let time = Utc::now().timestamp_nanos_opt().unwrap().to_string();
+        let ids = ("5b8efff798038103d269b633813fc60c", "eee19b7ec3c1b174");
+        let span = json!({"traceId": ids.0, "spanId": ids.1, "name": "GET /orders", "kind": 2,
+            "startTimeUnixNano": time, "endTimeUnixNano": time, "attributes": fields});
+        let log = json!({"traceId": ids.0, "spanId": ids.1, "timeUnixNano": time,
+            "body": {"stringValue": "GET /orders took 12 ms"}, "attributes": fields});
+        let list = |row: Value| vec![row.to_string(); rows].join(",");
+        (
+            format!(
+                r#"{{"resourceSpans":[{{"scopeSpans":[{{"spans":[{}]}}]}}]}}"#,
+                list(span)
+            ),
+            format!(
+                r#"{{"resourceLogs":[{{"scopeLogs":[{{"logRecords":[{}]}}]}}]}}"#,
+                list(log)
+            ),
+        )
+    };
+    for (rows, attributes) in [(8192, 20), (8192, 10), (512, 128)] {
+        let (spans, logs) = many(rows, attributes);
+        let proto: TracesRequest = crate::otlp::parse(spans.as_bytes()).unwrap();
+        let proto_logs: LogsRequest = crate::otlp::parse(logs.as_bytes()).unwrap();
+        for (path, body) in [
+            ("/i/v1/traces", proto.encode_to_vec()),
+            ("/i/v1/traces", spans.into_bytes()),
+            ("/i/v1/logs", proto_logs.encode_to_vec()),
+            ("/i/v1/logs", logs.into_bytes()),
+        ] {
+            let size = body.len();
+            let status = send(&s.context, path, token, body).await;
+            assert_eq!(
+                status, 200,
+                "{path}: {rows} rows with {attributes}, {size} bytes"
+            );
+        }
     }
 }
 

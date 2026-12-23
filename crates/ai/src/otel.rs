@@ -18,7 +18,7 @@ use serde_json::{Map, Value, json};
 use utoipa_axum::router::OpenApiRouter;
 use uuid::Uuid;
 
-use crate::{json_values, parse_text};
+use crate::{json_bytes, json_values, parse_text};
 
 /// Of the body as it was sent.
 const SENT_BYTES: usize = 4 * 1024 * 1024;
@@ -29,11 +29,28 @@ const LIMITS: UploadLimits = UploadLimits {
     sent: SENT_BYTES,
     decoded: DECODED_BYTES,
     copies: 4,
-    // Limited by the number of values.
-    parsed: |_| 0,
+    parsed: parsed_bytes,
 };
 /// Of attributes and what is in them, and as many again in the JSON of texts. Each takes about 100 bytes, and can be sent in 2.
 const MAX_VALUES: usize = 300_000;
+/// What the largest body leaves of the memory that a request may use.
+const MOST_PARSED: usize = 128 * 1024 * 1024;
+
+/// Memory for the values of a body, besides the copies of its text. Those with too many are
+/// refused before they are read.
+fn parsed_bytes(body: &[u8]) -> usize {
+    let is_json = body.iter().find(|byte| !byte.is_ascii_whitespace()) == Some(&b'{');
+    let bytes = match is_json {
+        true if json_values(body) > MAX_VALUES => 0,
+        true => json_bytes(body),
+        false => match proto_values(body, Message::Export) {
+            Ok(values) if values <= MAX_VALUES => values * 200,
+            _ => 0,
+        },
+    };
+    let most = MOST_PARSED.saturating_sub(LIMITS.copies * body.len());
+    bytes.saturating_sub(2 * body.len()).min(most)
+}
 const MAX_SPANS: usize = 1000;
 const MAX_AI_SPANS: usize = 100;
 
