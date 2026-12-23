@@ -19,7 +19,7 @@ migrations. The results below stay those of `1107cf16`; those of the new build a
 - Of the server tests, **one failed again when repeated**: large results took a little more memory than its limit, which was then raised. Six others failed first and passed when repeated.
   Parts of the attack suite failed on 4 CPUs. The test of changes to persons under load failed too.
 - Install, backup, restore and update passed on x86. **On ARM it was only tried under emulation, and mostly in an earlier version.**
-- Large questions over 90 million events can take minutes or fail.
+- With 90 million events and 2 CPUs for the database, a dashboard can take minutes, and single large questions can fail.
 
 ## What works
 
@@ -244,14 +244,19 @@ More in [operations.md](operations.md#memory-and-cpu).
   requests](operations.md#large-and-slow-requests).
 - **A large join in SQL** by somebody who is signed in can end after 60 s without an answer.
 
-**Speed with much data.** Measured in earlier versions, with 2 CPUs for ClickHouse. **OPEN:** the same on `1107cf16`, which is running.
+**Speed with much data**, with 2 CPUs and 2 GB for ClickHouse and 90 million events in 180 days. Each was measured once. The first four rows are from
+`1107cf16`, on a machine that lost 10 % of its CPU time to others, so the times are rough.
 
 | What | Measured |
 |---|---|
-| Web analytics, 30 million events in 60 days | The whole page takes 8 s for 7 days and 21 to 23 s for 30 days. **More than 30 days, or 90 million events, was not measured** |
-| Charts of sessions over 180 days, 90 million events | Trend by session 55 s. Retention by session 139 s and 696 MB, where 700 MB is the limit: **it can fail** |
-| Other charts over 180 days, 90 million events | The slow ones 11 to 39 s, some paths 63 s. None failed when run alone |
-| Five people who each open another dashboard of 20 tiles, 90 million events | **20 of 100 tiles failed, and 49 of 100 the second time.** Since then queries wait longer for their turn. **OPEN:** whether that helps was not measured |
+| One person opens a dashboard of 20 tiles | None failed, but the last tile came after **325 s**. **OPEN, preliminary:** earlier versions took 35 to 122 s on other machines. The cause is not known, and it is measured again |
+| Five people who each open another dashboard of 20 tiles | **1 of 100 tiles failed**, as it took too long, and none the second time. The last one came after 560 s, then after 219 s. In an earlier version 20 and 49 of 100 failed. New events were stored all the time, the slowest insert took 3.8 s |
+| Web analytics | No question failed. The whole page was there after 12 s for 7 days and 34 s for 30 days. More than 30 days was not measured |
+| Lists of the newest events, and people by event, in SQL | Newest events within 0.3 s. People by event 6 s. **Counting people exactly over all events took 21 s and 699 of 700 MB: it can fail** |
+| Charts of sessions over 180 days, earlier version | Trend by session 55 s. Retention by session 139 s and 696 of 700 MB: **it can fail** |
+| Other charts over 180 days, earlier version | The slow ones 11 to 39 s, some paths 63 s. None failed when run alone |
+
+With 30 million events in 60 days, an earlier version showed the whole page of web analytics after 8 s for 7 days and 21 to 23 s for 30 days.
 
 **After an outage** events are safe, but can become visible late: up to 205 s after the end of a crash test, and 8 minutes
 after an overload.
@@ -312,7 +317,7 @@ The copy takes about 3.3 minutes for each million events, measured up to 6 milli
 - [ ] **OPEN** The fix of the second high finding of the security review
 - [ ] **OPEN** The end of the security review that still runs
 - [ ] **OPEN** How long it takes to erase the events of 2,000 deleted persons, and a run of that test to its end
-- [ ] **OPEN** The run over 90 million events
+- [ ] **OPEN** Why a dashboard over 90 million events took 325 s for one person
 - [ ] **OPEN** The end of the 6-hour run
 - [ ] **OPEN, a condition:** a first run on a real ARM server. The [early check](move-early-check.md) can give it, if that server is
       ARM. It shows that the program runs there, not yet the whole stack with its databases and proxy
