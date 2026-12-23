@@ -93,7 +93,8 @@ Once, add `GEOIP_DATABASE=/data/geoip.mmdb` to `.env` and run `./analytics insta
 database loaded". Repeat the four lines each month: the app takes a new file by itself. Backups do not have it.
 
 The city file takes 125 MB of the app's memory, and twice that for some seconds when it changes. `dbip-country-lite`
-in place of `dbip-city-lite` takes 8 MB and knows only countries. Events that are stored already get no country later.
+in place of `dbip-city-lite` takes 8 MB and knows only countries. Neither has the codes
+of regions, so "Regions" in web analytics stays empty; GeoLite2 City of MaxMind has them, and needs a free account. Events that are stored already get no country later.
 
 ## 4. Backups
 Every night at 3:15, as root:
