@@ -78,7 +78,7 @@ stub "$T/bin/docker" 'asked=$*; if [[ $* == *" -i "* ]]; then asked+=$(cat); fi
 case "$asked" in *"count() FROM sessions_ready"*) echo 1 ;; *sessions_ready*) echo x >>"$T/looks"; if (($(wc -l <"$T/looks") > 3)); then echo ready; else echo "not yet"; fi ;; *system.parts*) echo "logs34 5" ;; esac'
 mkdir -p "$T/deploy"
 stub "$T/deploy/analytics" 'cat "$T/cutover"'
-echo "Not copied yet:" >"$T/cutover"
+echo "- logs: about 5, of 1 day" >"$T/cutover"
 export READY_PAUSE=0
 book="reference run --set rehearsal --stage everything;issues before;reference stage verify;reference stage databases;reference stage verify;reference stage ingest;reference stage verify;reference stage databases;reference stage verify;reference stage databases;web ask web-before.json;web ask web-after.json;web same web-after.json;reference stage verify;reference stage databases;issues after;posthog-ref-rehearsal base_url 20750;"
 follow() { rm -rf "$T/looks" "$T/book"; : >"$LOG"; bash "$T/repo/tests/reference/runbook" "$T/book" "$T/program" >"$T/out" 2>&1; }
@@ -86,7 +86,7 @@ follow; check "the runbook" 0 $? "$book"
 if grep -q "SESSIONS before cutover --finish: not yet" "$T/out" && grep -q "SESSIONS the table is made" "$T/out" && grep -q "SESSIONS ready" "$T/out"; then echo "ok     says when web analytics is ready"; else echo "FAIL ready"; cat "$T/out"; failed=1; fi
 echo "Nothing is open" >"$T/cutover"
 follow; check "logs that nobody named, and the move goes on" 1 $? "$book"
-echo "Not copied yet:" >"$T/cutover"; touch "$T/no-web"
+echo "- logs: about 5, of 1 day" >"$T/cutover"; touch "$T/no-web"
 follow; check "web analytics that does not answer" 1 $? "${book/web same web-after.json;/}"
 rm "$T/no-web"
 exit "$failed"

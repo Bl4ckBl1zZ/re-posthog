@@ -50,16 +50,17 @@ look() { # name
     || ' the events' FROM system.query_log WHERE type = 'QueryFinish' AND query_kind = 'Select' AND event_time_microseconds >= toDateTime64('$from', 6, 'UTC')"
   return "$code"
 }
-# Plain `cutover` before any copy of logs: it names them, and how many. Against our own count.
+# Plain `cutover` with the projects here and no logs: it names them, and how many. Against our
+# own count. The page copies the projects again after this, which changes nothing.
 logs_not_copied() {
   local out counts
-  out=$(cd "$BASE/compose/$new/code/deploy" && ./analytics migrate cutover 2>&1) || true
+  out=$(cd "$BASE/compose/$new/code/deploy" && { ./analytics migrate copy >"$FOLDER/copy-early.txt" 2>&1 || true; } && ./analytics migrate cutover 2>&1) || true
   echo "$out" | tee "$FOLDER/cutover-early.txt"
   # The tables themselves: `logs` can be a view of another one.
   counts=$(docker exec "$OLD_PROJECT-clickhouse-1" clickhouse-client -q "SELECT table, sum(rows) FROM system.parts
     WHERE active AND database = 'posthog' AND match(table, '^(logs|trace_spans)[0-9]*$') GROUP BY table ORDER BY table")
   echo "rows of the old tables: ${counts//$'\n'/, }"
-  if [[ -n $counts && $out != *"Not copied yet:"* ]]; then echo "NOT OK: cutover does not name the logs"; return 1; fi
+  if [[ -n $counts && $out != *"logs: about"* ]]; then echo "NOT OK: cutover does not name the logs"; return 1; fi
 }
 after_finish() {
   local from=$SECONDS made=''
