@@ -1,7 +1,7 @@
 // Stands between one SDK and the server. Records what the SDK sent and what the
 // server answered, and can answer 503 in its place.
 import { createServer, request as forward, type IncomingMessage, type ServerResponse } from "node:http";
-import { gunzipSync } from "node:zlib";
+import { brotliDecompressSync, gunzipSync, inflateSync, zstdDecompressSync } from "node:zlib";
 import { setTimeout as sleep } from "node:timers/promises";
 
 export interface WireEvent {
@@ -73,6 +73,15 @@ function wireEvents(path: string, body: Buffer): WireEvent[] {
     const content = { event: event.event, distinct_id, properties, timestamp: event.timestamp };
     return { id: event.uuid ?? JSON.stringify(content), uuid: event.uuid, ...content };
   });
+}
+
+/** The text of an answer, which the server may compress for the SDK. */
+function plain(encoding: string | string[] | undefined, body: Buffer): string {
+  const decoders: Record<string, (data: Buffer) => Buffer> = {
+    gzip: gunzipSync, br: brotliDecompressSync, zstd: zstdDecompressSync, deflate: inflateSync,
+  };
+  const decode = decoders[String(encoding)];
+  return (decode ? decode(body) : body).toString();
 }
 
 const read = async (stream: IncomingMessage) => {
@@ -154,7 +163,7 @@ export class Proxy {
     const beacon = url.searchParams.get("beacon") === "1";
     let accepted: string[] = [];
     if (answer.status === 200 && path.startsWith("/i/v1/")) {
-      const { results = {} } = JSON.parse(answer.body.toString() || "{}") as { results?: Record<string, { result: string }> };
+      const { results = {} } = JSON.parse(plain(answer.headers["content-encoding"], answer.body) || "{}") as { results?: Record<string, { result: string }> };
       accepted = Object.keys(results).filter((uuid) => ["ok", "warning"].includes(results[uuid].result));
     } else if (answer.status === 200 || (answer.status === 204 && beacon)) {
       accepted = events.map((event) => event.id);

@@ -10,7 +10,7 @@ test("the first visitor sets the server up", async ({ page, shot }) => {
   await page.getByLabel("Organisation").fill("Northwind");
   await page.getByLabel("First project").fill("Web shop");
   await page.getByRole("button", { name: "Create account" }).click();
-  await expect(page.getByLabel("Password", { exact: true })).toHaveAttribute("aria-invalid", "true");
+  await expect(page.getByText("This password is too easy to guess.")).toBeVisible();
   await page.getByLabel("Password", { exact: true }).fill("correct horse battery staple 42");
   await page.getByRole("button", { name: "Create account" }).click();
   await expect(page.getByRole("heading", { level: 1, name: "Install and token" })).toBeVisible();
