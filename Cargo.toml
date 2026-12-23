@@ -30,6 +30,7 @@ app-api = { path = "crates/api" }
 app-capture = { path = "crates/capture" }
 app-cohorts = { path = "crates/cohorts" }
 app-core = { path = "crates/core" }
+app-deletion = { path = "crates/deletion" }
 app-definitions = { path = "crates/definitions" }
 app-destinations = { path = "crates/destinations" }
 app-errors = { path = "crates/errors" }

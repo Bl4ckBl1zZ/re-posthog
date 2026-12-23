@@ -245,7 +245,8 @@ impl JobHandler for Schedule {
 pub async fn schedule(context: &Context, now: DateTime<Utc>) -> Result<(), ApiError> {
     let sql = format!(
         "SELECT {COLUMNS} FROM batch_exports
-         WHERE enabled AND deleted_at IS NULL AND exported_until < $1"
+         WHERE enabled AND deleted_at IS NULL AND exported_until < $1
+             AND team_id IN (SELECT id FROM live_teams)"
     );
     let due: Vec<Export> = sqlx::query_as(sqlx::AssertSqlSafe(sql))
         .bind(now - chrono::Duration::hours(1))

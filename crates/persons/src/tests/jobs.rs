@@ -100,6 +100,15 @@ async fn events_expire_only_where_someone_asked_for_it() {
     setup
         .execute("UPDATE teams SET event_retention_days = 10 WHERE id = $1")
         .await;
+    // Not while a migration copies and compares events.
+    let pool = &setup.context.postgres;
+    migration::open(pool).await.unwrap();
+    expire().await.map_err(|error| error.0).unwrap();
+    sqlx::query("UPDATE migration_state SET open_since = NULL")
+        .execute(pool)
+        .await
+        .unwrap();
+    assert_eq!(names(&setup).await.len(), 4);
     // Again changes nothing.
     for _ in 0..2 {
         expire().await.map_err(|error| error.0).unwrap();

@@ -94,6 +94,32 @@ impl Alone {
     }
 }
 
+/// The same for other crates: as long as it exists, no job here changes stored events.
+pub struct EventsLock(Alone);
+
+impl EventsLock {
+    pub async fn wait(context: &Context, stop: &CancellationToken) -> Result<Self, JobError> {
+        let alone = Alone::wait(context, stop).await;
+        alone.map(Self).map_err(|error| error.0)
+    }
+
+    /// Everything that Postgres has about persons and groups is in ClickHouse after this.
+    pub async fn flush(&self, context: &Context) -> Result<(), JobError> {
+        let done = outbox::flush(&context.postgres, &context.clickhouse).await;
+        done.map_err(|error| Retry::from(error).0)
+    }
+
+    /// Runs a statement that changes stored rows.
+    pub async fn change(
+        &mut self,
+        statement: clickhouse::Statement<'_>,
+        stop: &CancellationToken,
+    ) -> Result<(), JobError> {
+        let done = self.0.change(statement, stop).await;
+        done.map_err(|error| error.0)
+    }
+}
+
 /// ClickHouse goes on with a change after the process that asked for it is gone.
 async fn end_earlier_changes(context: &Context, stop: &CancellationToken) -> Result<(), Retry> {
     #[derive(Deserialize)]

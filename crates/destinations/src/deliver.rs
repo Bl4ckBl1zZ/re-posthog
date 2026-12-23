@@ -403,7 +403,8 @@ impl JobHandler for CleanUp {
         }
         // Deliveries whose job was lost, for example because it failed too often.
         let waiting: Vec<Uuid> = sqlx::query_scalar(
-            "SELECT id FROM destinations d WHERE enabled AND deleted_at IS NULL AND EXISTS (
+            "SELECT id FROM destinations d WHERE enabled AND deleted_at IS NULL
+                 AND team_id IN (SELECT id FROM live_teams) AND EXISTS (
                  SELECT FROM destination_deliveries
                  WHERE destination_id = d.id AND status = 'pending'
                      AND next_at < now() - interval '10 minutes')",

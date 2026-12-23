@@ -377,6 +377,7 @@ async fn background(
     handlers.extend(app_ai::jobs());
     handlers.extend(app_capture::jobs());
     handlers.extend(app_cohorts::jobs());
+    handlers.extend(app_deletion::jobs());
     handlers.extend(app_errors::jobs());
     handlers.extend(app_destinations::jobs());
     handlers.extend(app_experiments::jobs());

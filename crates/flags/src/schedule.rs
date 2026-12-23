@@ -672,6 +672,7 @@ async fn apply_next(context: &Context, failed: &mut Vec<i64>) -> Result<bool, Ap
          s.recurrence_interval, s.cron_expression, s.timezone, s.end_date, f.team_id \
          FROM scheduled_flag_changes s JOIN feature_flags f ON f.id = s.flag_id \
          WHERE s.executed_at IS NULL AND s.run_at <= now() AND s.flag_id <> ALL($1) \
+         AND f.team_id IN (SELECT id FROM live_teams) \
          AND (s.is_recurring OR coalesce(s.recurrence_interval, s.cron_expression) IS NULL) \
          AND NOT EXISTS (SELECT FROM scheduled_flag_changes earlier \
            WHERE earlier.flag_id = s.flag_id AND earlier.executed_at IS NULL AND (earlier.is_recurring \
