@@ -138,7 +138,7 @@ Those were VMs with 4 CPUs. A new VM is ready after about 30 s, and the source i
 - If a VM's disk has under 1 GB free at any time during a job, the script says so,
   and a job that failed exits with 3 instead of its own code. Run it again.
 - A job runs only on the source that was just sent; the VM checks its sha256.
-  plan. The last 40 of the 295 are for the final round: from 255 on, only lanes in
+  plan. The last 40 of the 345 are for the final round: from 305 on, only lanes in
   `/home/dev/state/boat/first` get a new VM or more time on one. The script refuses to start or extend a VM beyond these. The time that
   running VMs have left counts as used. If it cannot create one, the job waits for
   a VM that is there.

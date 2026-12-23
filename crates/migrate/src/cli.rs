@@ -754,14 +754,46 @@ async fn work(
                     return Ok(exit::CLEAN);
                 }
             }
+            // Without `--finish` it does not need the old instance for anything else.
+            let mut not_copied = String::new();
+            if !finish && !without_history && cutover::has_no_logs(&target).await? {
+                let ours = config.target.as_ref().ok_or(CliError::Usage(NEED_TARGET))?;
+                let left = match connect(config, say, cancel).await {
+                    Ok(source) => history::logs_left(config, ours, &source, &target, say)
+                        .await
+                        .map_err(CliError::from),
+                    Err(error) => Err(error),
+                };
+                not_copied = match left {
+                    Ok(left) => cutover::not_copied(Some(&left)),
+                    Err(error) if error.code() == exit::INTERRUPTED => return Err(error),
+                    Err(error) => {
+                        say(&format!(
+                            "the logs of the old instance were not counted: {error}"
+                        ));
+                        cutover::not_copied(None)
+                    }
+                };
+            }
             if open.is_empty() {
-                writeln!(out, "Nothing is open. Run it again with --finish\n")?;
+                if not_copied.is_empty() {
+                    writeln!(out, "Nothing is open. Run it again with --finish\n")?;
+                } else {
+                    writeln!(out, "{not_copied}\nNothing else is open.\n")?;
+                }
                 writeln!(out, "{}", cutover::by_hand(&target).await?)?;
-                return Ok(exit::CLEAN);
+                return Ok(if not_copied.is_empty() {
+                    exit::CLEAN
+                } else {
+                    exit::WARNINGS
+                });
             }
             writeln!(out, "Still open:")?;
             for one in open {
                 writeln!(out, "- {one}")?;
+            }
+            if !not_copied.is_empty() {
+                writeln!(out, "\n{not_copied}")?;
             }
             Ok(exit::BLOCKED)
         }

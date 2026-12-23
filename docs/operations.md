@@ -595,9 +595,19 @@ however old they are, and until then queries read the events. Another one compar
 days with the events once a day. If it repairs something, the log says `sessions differed from
 their events and are made again`.
 
-After an update from a version without the table, and after a migration from PostHog, the server
-fills it in the background, day by day. Until that is done, queries read the events and are
-slower. To make all of it again: `docker compose exec app /analytics sessions rebuild`.
+After an update from a version without the table, or with an older form of it, and after a migration
+from PostHog, the server fills it in the background, day by day. Until that is done, queries read
+the events and are slower. While a migration is open, from the first copy until `cutover --finish`,
+it does not begin. To make all of it again: `docker compose exec app /analytics sessions
+rebuild`.
+
+Measured with 30 million events in 60 days, ClickHouse with 2 CPUs and 2 GB, with the statements
+of the server run by hand while events arrived and the page of web analytics loaded: about 4
+minutes. A day of half a million events needed 0.18 GB, and a million events at once, which is the
+most that it takes in one step, 0.7 GB. All inserts of events went through, 0.3 s in the middle and
+1.4 s at most. Web analytics for 7 days was there after 105 s instead of 8 s.
+"Pages" for 30 days is at the limit of memory meanwhile: alone it took 46 s and 669 of 700 MB, and
+beside other queries it can fail until the table is filled.
 
 ## Disk for recordings
 

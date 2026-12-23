@@ -1540,6 +1540,66 @@ async fn compare(
     Ok(found)
 }
 
+/// Logs or spans at the source, of which nothing was copied yet.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Left {
+    /// `logs` or `spans`.
+    pub what: &'static str,
+    /// Also those that we have sent there.
+    pub rows: i64,
+    pub days: usize,
+    /// Rows that a copy leaves out, since the new project does not keep them so long.
+    pub too_old: i64,
+    /// What stops a copy.
+    pub blockers: Vec<String>,
+}
+
+/// What `copy` would have to do. It is empty once a copy has begun: then its units say it.
+pub async fn left(history: &History<'_>) -> Result<Vec<Left>> {
+    let mut found = Vec::new();
+    if !history.progress.units(DAYS).await?.is_empty() {
+        return Ok(found);
+    }
+    for kind in [Kind::Logs, Kind::Spans] {
+        let old = Old::find(history, kind);
+        let mut notes = Notes::default();
+        old.note_unusable(&mut notes);
+        let mut left = Left {
+            what: kind.things(),
+            rows: 0,
+            days: 0,
+            too_old: 0,
+            blockers: Vec::new(),
+        };
+        let mut all = BTreeSet::new();
+        for (there, days) in days(history, &old).await? {
+            let count = days.iter().map(|day| day.rows).sum();
+            let Some(here) = history.team(there, kind.things(), count, &mut notes) else {
+                continue;
+            };
+            let (_, first) = first_day(history, kind, here).await?;
+            for day in days {
+                if day.day >= first {
+                    left.rows += day.rows;
+                    all.insert(day.day);
+                } else if day.day.succ_opt() != Some(first) {
+                    left.too_old += day.rows;
+                }
+            }
+        }
+        left.days = all.len();
+        let blockers = notes.found.into_iter();
+        let blockers = blockers.filter(|found| found.severity == Severity::Blocker);
+        left.blockers = blockers
+            .map(|found| format!("{} [{}] {}", found.entity, found.item, found.reason))
+            .collect();
+        if left.rows > 0 || left.too_old > 0 || !left.blockers.is_empty() {
+            found.push(left);
+        }
+    }
+    Ok(found)
+}
+
 /// Logs or spans of one environment that came here directly and are not at the source.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Stay {
