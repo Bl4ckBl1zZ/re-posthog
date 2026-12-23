@@ -14,13 +14,14 @@ use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode, Uri};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 use serde_json::{Value, json};
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
 use super::{
-    MAX_PAGE_BYTES, begin_search, body, is_too_slow, next, pattern, query, team, too_slow,
-    unreadable,
+    MAX_PAGE_BYTES, Stored, begin_search, body, is_too_slow, next, pattern, query, read_stored,
+    team, too_slow, unreadable,
 };
 use crate::edit::{self, Key, Selection, Split};
 use crate::text::clean;
@@ -45,7 +46,7 @@ pub(crate) struct PersonBody {
     /// The first ones: up to 10 in a list, and 2,500 for one person.
     pub distinct_ids: Vec<String>,
     #[schema(value_type = HashMap<String, Value>)]
-    pub properties: Properties,
+    pub properties: Box<RawValue>,
     pub is_identified: bool,
     pub created_at: DateTime<Utc>,
 }
@@ -65,7 +66,7 @@ pub(super) struct Row {
     uuid: Uuid,
     created_at: DateTime<Utc>,
     is_identified: bool,
-    properties: sqlx::types::Json<Properties>,
+    properties: Stored,
     /// Rows for this page, also those that make it too large.
     #[sqlx(default)]
     pub(super) found: i64,
@@ -91,8 +92,13 @@ fn is_anonymous(id: &str) -> bool {
     id.split('-').count() == 5 && id.split('-').all(is_part)
 }
 
-fn display_name(names: &[String], row: &Row, distinct_ids: &[String]) -> String {
-    let known = name_of(names, &row.properties);
+fn display_name(
+    names: &[String],
+    row: &Row,
+    properties: &Properties,
+    distinct_ids: &[String],
+) -> String {
+    let known = name_of(names, properties);
     let known = known.or_else(|| distinct_ids.first().cloned());
     known.unwrap_or_else(|| row.uuid.to_string())
 }
@@ -125,14 +131,15 @@ pub(super) async fn with_ids(
     let persons = rows.into_iter().map(|row| {
         let mut distinct_ids = by_person.remove(&row.id).unwrap_or_default();
         distinct_ids.sort_by_cached_key(|id| (is_anonymous(id), id.clone()));
+        let (properties, text) = read_stored(&row.properties.0);
         PersonBody {
-            name: display_name(&names, &row, &distinct_ids),
+            name: display_name(&names, &row, &properties, &distinct_ids),
             id: row.id,
             uuid: row.uuid,
             distinct_ids,
             is_identified: row.is_identified,
             created_at: row.created_at,
-            properties: row.properties.0,
+            properties: text,
         }
     });
     Ok(persons.collect())

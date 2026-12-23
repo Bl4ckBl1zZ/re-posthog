@@ -5,10 +5,12 @@ use std::fmt::Display;
 use app_core::context::Context;
 use app_core::error::ApiError;
 use app_core::ids::TeamId;
+use app_core::persons::Properties;
 use axum::Json;
 use axum::extract::Query;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::routing::{get, patch, post};
+use serde_json::value::RawValue;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
@@ -95,6 +97,22 @@ pub(crate) fn routes() -> OpenApiRouter<Context> {
 
 /// Of properties, as text. One person can have 640 KB.
 const MAX_PAGE_BYTES: i64 = 8 * 1024 * 1024;
+
+/// Properties as they are stored. Small values take about 90 times as much memory as their
+/// text, so a page of them stays text.
+type Stored = sqlx::types::Json<Box<RawValue>>;
+
+/// Reads the properties of one person or group. Also gives the text for the answer, where they
+/// are in the order of their names.
+fn read_stored(stored: &RawValue) -> (Properties, Box<RawValue>) {
+    let properties: Properties = match serde_json::from_str(stored.get()) {
+        Ok(properties) => properties,
+        // Such as a number that is too large. The answer has it as it is.
+        Err(_) => return (Properties::new(), stored.to_owned()),
+    };
+    let text = serde_json::value::to_raw_value(&properties);
+    (properties, text.unwrap_or_else(|_| stored.to_owned()))
+}
 
 fn team(id: &str) -> Result<TeamId, ApiError> {
     id.parse().map(TeamId).map_err(|_| ApiError::NotFound)

@@ -9,10 +9,13 @@ use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 use utoipa::{IntoParams, ToSchema};
 
 use super::persons::{Keys, PropertyDeletion};
-use super::{MAX_PAGE_BYTES, begin_search, body, next, pattern, query, team, too_slow};
+use super::{
+    MAX_PAGE_BYTES, Stored, begin_search, body, next, pattern, query, read_stored, team, too_slow,
+};
 use crate::edit;
 use crate::text::{clean, is_long};
 
@@ -25,18 +28,18 @@ pub(crate) struct GroupBody {
     pub group_type_index: i16,
     pub group_key: String,
     #[schema(value_type = HashMap<String, Value>)]
-    pub group_properties: Properties,
+    pub group_properties: Box<RawValue>,
     pub created_at: DateTime<Utc>,
 }
 
-type Row = (i16, String, sqlx::types::Json<Properties>, DateTime<Utc>);
+type Row = (i16, String, Stored, DateTime<Utc>);
 
 impl From<Row> for GroupBody {
     fn from((group_type_index, group_key, properties, created_at): Row) -> Self {
         Self {
             group_type_index,
             group_key,
-            group_properties: properties.0,
+            group_properties: read_stored(&properties.0).1,
             created_at,
         }
     }
@@ -90,13 +93,7 @@ pub(crate) async fn list(
     let (term, key) = (given(filters.search), given(filters.group_key));
     let begin = begin_search!("20s");
     let mut transaction = context.postgres.begin_with(begin).await?;
-    type Found = (
-        i16,
-        String,
-        sqlx::types::Json<Properties>,
-        DateTime<Utc>,
-        i64,
-    );
+    type Found = (i16, String, Stored, DateTime<Utc>, i64);
     let mut rows: Vec<Found> = sqlx::query_as(
         "SELECT type_index, group_key, properties, created_at, found FROM (
              SELECT *, count(*) OVER () AS found, row_number() OVER (ORDER BY group_key) AS position,

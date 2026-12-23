@@ -22,7 +22,7 @@ use bytes::Bytes;
 use chrono::Utc;
 use futures::{Stream, StreamExt as _, stream};
 use serde::Deserialize;
-use serde_json::{Map, Value, json};
+use serde_json::{Value, json};
 use tokio::sync::{Semaphore, SemaphorePermit, mpsc};
 use utoipa::IntoParams;
 use uuid::Uuid;
@@ -30,7 +30,7 @@ use uuid::Uuid;
 use super::persons::{
     Cursor, FEW_IDS, PersonBody, READ, Row, in_order, page_of_all, query_for_all, with_ids,
 };
-use super::{query, team};
+use super::{query, read_stored, team};
 use crate::text::clean;
 
 /// Persons that are read at once. Large ones make it fewer.
@@ -301,7 +301,7 @@ impl Export {
             person.is_identified.to_string(),
             person.created_at.to_rfc3339(),
         ];
-        let mut properties: Map<String, Value> = person.properties;
+        let (mut properties, _) = read_stored(&person.properties);
         let own = self.columns.iter().map(|name| {
             let value = properties.remove(name);
             value.as_ref().map_or_else(String::new, shown)
@@ -309,7 +309,7 @@ impl Export {
         cells.extend(own);
         cells.push(match properties.is_empty() {
             true => String::new(),
-            false => Value::Object(properties).to_string(),
+            false => Value::from(properties).to_string(),
         });
         push_line(out, cells.iter().map(String::as_str));
     }
