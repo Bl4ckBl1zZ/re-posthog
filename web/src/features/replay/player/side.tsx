@@ -227,7 +227,12 @@ function Person({ teamId, timezone, recording }: SideProps) {
           </div>
         ))}
       </dl>
-      <div>
+      <div className="flex flex-wrap gap-2">
+        {known && (
+          <LinkButton size="sm" to="/project/$teamId/persons/$personId" params={{ teamId, personId: known.uuid }}>
+            Open person
+          </LinkButton>
+        )}
         <LinkButton size="sm" to="/project/$teamId/replay" params={{ teamId }} search={{ ...id, from: 'all' }}>
           All recordings of this person
         </LinkButton>
