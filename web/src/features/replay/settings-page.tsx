@@ -15,7 +15,8 @@ import { UnsavedGuard } from '@/components/unsaved-guard'
 import { useEdits } from '@/lib/use-edits'
 
 import { type RecordingSettings, recordingSettingsQuery, updateRecordingSettings } from './api'
-import { toBody, toValues } from './settings'
+import { badPattern, toBody, toValues } from './settings'
+import { Triggers } from './triggers'
 
 export function SettingsPage() {
   const { team, isProjectAdmin } = useCurrentProject()
@@ -66,6 +67,7 @@ function Settings({ saved, disabled }: { saved: RecordingSettings; disabled: boo
     onValueChange: (next: string) => edit({ [name]: next }),
     disabled,
   })
+  const isBad = [values.triggerUrls, values.blockedUrls].some((text) => badPattern(text) !== undefined)
   return (
     <div className="max-w-2xl">
       <Form onSubmit={() => save.mutate(changed)} error={save.error}>
@@ -79,7 +81,7 @@ function Settings({ saved, disabled }: { saved: RecordingSettings; disabled: boo
               type="number"
               min={0}
               max={100}
-              step={1}
+              step="any"
               required
               {...text('sample')}
             />
@@ -108,6 +110,7 @@ function Settings({ saved, disabled }: { saved: RecordingSettings; disabled: boo
             <Switch label="Contents of requests and answers" hint="They can hold personal data." {...box('bodies')} />
           </div>
         </Panel>
+        <Triggers values={values} edit={edit} disabled={disabled} />
         <Panel title="Privacy" description="Masked text never leaves the browser.">
           <div className="flex flex-col gap-4">
             <Switch label="Mask everything people type" hint="Passwords are always masked." {...box('maskInputs')} />
@@ -134,7 +137,7 @@ function Settings({ saved, disabled }: { saved: RecordingSettings; disabled: boo
         </Panel>
         {!disabled && (
           <div>
-            <Button type="submit" variant="primary" loading={save.isPending} disabled={!isDirty}>
+            <Button type="submit" variant="primary" loading={save.isPending} disabled={!isDirty || isBad}>
               Save
             </Button>
           </div>

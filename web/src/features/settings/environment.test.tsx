@@ -28,26 +28,12 @@ test('switches send only the names that PostHog uses', async () => {
   expect(clicks.getAttribute('aria-checked')).toBe('false')
 })
 
-test('recordings: a share, hidden text and addresses', async () => {
+test('recordings: the page of session replay, with all of them', async () => {
   const { user, world } = renderApp(settings('recordings'))
-  await user.click(await screen.findByRole('switch', { name: 'Record visits' }))
-  const share = screen.getByLabelText('Share of visits, in percent')
-  await user.clear(share)
-  await user.type(share, '25')
-  await user.click(screen.getByRole('combobox', { name: 'Hide' }))
-  await user.click(await screen.findByRole('option', { name: 'All text' }))
-  await user.type(screen.getByLabelText('Only on these web addresses'), 'https://*.example.com')
-  await save(user)
-  expect(sent(world, 'PATCH', PROJECT)).toEqual([
-    {
-      session_recording_opt_in: true,
-      settings: {
-        session_recording_sample_rate: '0.25',
-        session_recording_masking_config: { maskAllInputs: true, maskTextSelector: '*' },
-        recording_domains: ['https://*.example.com'],
-      },
-    },
-  ])
+  await user.click(await screen.findByRole('switch', { name: 'Record sessions' }))
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  await screen.findByText('Recording settings saved')
+  expect(sent(world, 'PATCH', PROJECT)).toEqual([{ session_recording_opt_in: true }])
 })
 
 test('retention is in days, and empty takes all events', async () => {

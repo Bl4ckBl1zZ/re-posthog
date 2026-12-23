@@ -16,11 +16,12 @@ import { formatLogTime } from '@/features/logs/format'
 import { LevelBadge } from '@/features/logs/level-badge'
 import { listRecordings, playlistQuery } from '@/features/replay/api'
 import { RecordingTable } from '@/features/replay/recording-table'
+import { readSavedFilter } from '@/features/replay/saved'
 import { cx } from '@/lib/cx'
 import { formatCompact, formatDate, formatDateTime } from '@/lib/format'
 
 import { checkKnown, leavesOutTests, orGone, WidgetFrame, WidgetProblem, type WidgetProps } from './frame'
-import { readEvents, readExperiments, readIssues, readLogs, readRecordings, readSavedFilter, readSavedView } from './settings'
+import { readEvents, readExperiments, readIssues, readLogs, readRecordings, readSavedView } from './settings'
 
 const MORE = 'rounded-sm text-accent hover:underline'
 

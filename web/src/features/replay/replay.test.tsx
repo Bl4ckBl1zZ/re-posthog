@@ -4,6 +4,7 @@ import { expect, test } from 'vitest'
 import { renderApp } from '@/testing/render'
 
 import { replay } from './mock'
+import { savedFilterOf } from './saved'
 import { toBody, toValues } from './settings'
 
 const base = '/project/1/replay'
@@ -57,6 +58,81 @@ test('saves filters as a playlist and opens them again', async () => {
   await waitFor(() => expect(router.state.location.search).toMatchObject({ errors: true }))
 })
 
+test('properties, cohorts and internal users are filters', async () => {
+  const { user, world, router } = renderApp(base)
+  await user.click(await screen.findByRole('button', { name: 'Filters' }))
+  await user.click(screen.getByRole('button', { name: 'Add a property or cohort' }))
+  await user.click(await screen.findByRole('option', { name: '$session_duration' }))
+  await user.type(screen.getByLabelText('Value'), '60')
+  await user.click(screen.getByRole('button', { name: 'Add a property or cohort' }))
+  await user.click(await screen.findByRole('option', { name: 'Paying customers' }))
+  // Without a value it does not count.
+  await user.click(screen.getByRole('button', { name: 'Add a property or cohort' }))
+  await user.click(await screen.findByRole('option', { name: '$browser' }))
+  await user.click(screen.getByRole('checkbox', { name: 'Leave out internal and test users' }))
+  await user.click(screen.getByRole('button', { name: 'Apply filters' }))
+  await screen.findByRole('button', { name: 'Filters (3)' })
+  const query = () => new URLSearchParams(world.requests.findLast(({ path }) => path.endsWith('/session_recordings'))?.query)
+  await waitFor(() => expect(query().get('filter_test_accounts')).toBe('true'))
+  expect(JSON.parse(query().get('properties') ?? '')).toMatchObject([
+    { type: 'session', key: '$session_duration', operator: 'gt', value: 60 },
+    { type: 'cohort', value: 11 },
+  ])
+  expect(router.state.location.search).toMatchObject({ withoutTests: true })
+  await user.click(screen.getByRole('button', { name: 'Clear filters' }))
+  await screen.findByRole('button', { name: 'Filters' })
+  expect(router.state.location.search).not.toHaveProperty('properties')
+})
+
+test('a saved filter of PostHog opens, and says what it leaves out', async () => {
+  const { user, router } = renderApp(`${base}/playlists/pl-posthog`)
+  await screen.findByText('$browser is Chrome or $browser is Safari')
+  await screen.findByText('recording snapshot_source')
+  await user.click(await screen.findByRole('link', { name: 'Show the recordings' }))
+  await waitFor(() =>
+    expect(router.state.location.search).toMatchObject({
+      from: '-14d',
+      active: true,
+      min: 25.001,
+      withoutTests: true,
+      properties: [
+        { type: 'person', key: 'plan', operator: 'exact', value: ['pro'] },
+        { type: 'hogql', key: 'matchesAction(4)' },
+      ],
+    }),
+  )
+})
+
+test('saved filters of old and new kinds', () => {
+  const read = (filters: Record<string, unknown>, recording_count = 0) => savedFilterOf({ filters, recording_count })
+  expect(read({})).toBeNull()
+  expect(read({ search: { errors: true } })).toMatchObject({ search: { errors: true }, missing: [] })
+  // The usual filters say nothing about a collection.
+  const usual = { date_from: '-3d', duration: [{ key: 'active_seconds', operator: 'gt', value: 5 }], filter_group: { type: 'AND', values: [{ type: 'AND', values: [] }] } }
+  expect(read(usual, 3)).toBeNull()
+  expect(read(usual)).toMatchObject({ search: { min: 5.001, active: true }, missing: [] })
+  const old = read({
+    date_from: '-21d',
+    events: [{ id: 'paid', name: 'paid', properties: [] }, { id: '$pageview', properties: [{ key: 'a' }] }],
+    actions: [{ id: '7', name: 'Bought' }],
+    properties: [{ key: 'email', type: 'person', operator: 'icontains', value: '@example.com' }],
+    session_recording_duration: { type: 'recording', key: 'duration', operator: 'gt', value: 60 },
+    duration_type_filter: 'duration',
+    console_logs: ['error'],
+    console_search_query: 'oops',
+  })
+  expect(old).toMatchObject({
+    search: { from: '-21d', events: ['paid'], errors: true, console: 'oops', min: 60.001, active: false },
+    missing: ['event $pageview with its own filters'],
+  })
+  expect(old?.search.properties).toMatchObject([{ key: 'matchesAction(7)' }, { key: 'email', type: 'person' }])
+  const visited = { type: 'recording', key: 'visited_page', operator: 'icontains', value: '/pay' }
+  expect(read({ filter_group: visited, person_uuid: 'u', session_ids: ['a'] })).toMatchObject({
+    search: { person: 'u', properties: [{ type: 'event', key: '$current_url', operator: 'icontains', value: '/pay' }] },
+    missing: ['session_ids'],
+  })
+})
+
 test('a playlist can lose a recording and be deleted', async () => {
   const { user, world, router } = renderApp(`${base}/playlists/pl-errors`)
   await user.click(await screen.findByRole('button', { name: 'Remove the recording of visitor-1004' }))
@@ -64,7 +140,7 @@ test('a playlist can lose a recording and be deleted', async () => {
   await user.click(screen.getByRole('button', { name: 'Delete' }))
   await user.click(await screen.findByRole('button', { name: 'Delete playlist' }))
   await waitFor(() => expect(router.state.location.pathname).toBe(`${base}/playlists`))
-  await screen.findByText('No playlists yet')
+  await waitFor(() => expect(screen.queryByText('Broken checkouts')).toBeNull())
 })
 
 test('a recording is shared with a link, and with another one', async () => {
@@ -149,4 +225,42 @@ test('settings send only what was changed, and keep what they do not know', asyn
   expect(toBody({ canvas: true }, { settings: { session_replay_config: replayConfig } })).toEqual({
     settings: { session_replay_config: { record_canvas: true, other: 1 } },
   })
+})
+
+test('triggers are set, and groups of PostHog are shown and can be removed', async () => {
+  const { user, world } = renderApp(`${base}/settings`)
+  const sent = () => world.requests.filter(({ method }) => method === 'PATCH').map(({ body }) => body)
+  const pages = await screen.findByLabelText('On these pages')
+  await user.type(pages, '/checkout(')
+  await screen.findByText('This is not a regular expression: /checkout(')
+  expect(screen.getByRole('button', { name: 'Save' })).toHaveProperty('disabled', true)
+  await user.type(pages, '{Backspace}{Enter}^https://a')
+  await user.type(screen.getByLabelText('Never on these pages'), '/admin')
+  await user.click(screen.getByRole('combobox', { name: 'For people with this feature flag' }))
+  const [flag] = await screen.findAllByRole('option')
+  const key = flag?.textContent ?? ''
+  await user.click(flag as HTMLElement)
+  await user.type(screen.getByLabelText('Only this variant of the flag'), 'test')
+  await user.click(screen.getByRole('combobox', { name: 'Of page, event, flag and share of sessions' }))
+  await user.click(await screen.findByRole('option', { name: 'One is enough' }))
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  await screen.findByText('Recording settings saved')
+  expect(sent()).toMatchObject([
+    {
+      settings: {
+        session_recording_url_trigger_config: [{ url: '/checkout', matching: 'regex' }, { url: '^https://a', matching: 'regex' }],
+        session_recording_url_blocklist_config: [{ url: '/admin', matching: 'regex' }],
+        session_recording_linked_flag: { key, variant: 'test' },
+        session_recording_trigger_match_type_config: 'any',
+      },
+    },
+  ])
+
+  const groups = [{ id: 'g', name: 'Pay', sampleRate: 0.5, conditions: { matchType: 'any', events: ['paid', { name: 'tried' }], urls: [{ url: '/pay', matching: 'regex' as const }], flag: 'new' } }]
+  const saved = { settings: { session_recording_trigger_groups: { version: 2, groups }, session_recording_event_trigger_config: ['a'] } }
+  expect(toValues(saved)).toMatchObject({ groups, events: ['a'], match: 'all', flag: null })
+  expect(toBody({ groups: null, events: [], flag: null }, saved)).toEqual({
+    settings: { session_recording_trigger_groups: null, session_recording_event_trigger_config: [], session_recording_linked_flag: null },
+  })
+  expect(toBody({ sample: '12.5' }, saved).settings?.session_recording_sample_rate).toBe('0.125')
 })

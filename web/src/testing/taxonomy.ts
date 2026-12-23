@@ -15,6 +15,10 @@ const EVENT: [string, PropertyDefinition['property_type']][] = [
 ]
 /** Another project knows other events, so a cache that forgets the project shows. */
 const EVENT_OF_7: typeof EVENT = [['only_in_7', 'String']]
+const SESSION: [string, string | null][] = [
+  ['$session_duration', 'Duration'],
+  ['$channel_type', 'String'],
+]
 const PERSON: typeof EVENT = [
   ['email', 'String'],
   ['plan', 'String'],
@@ -107,7 +111,7 @@ export const taxonomy: MockFeature = (world) => {
     'GET /api/projects/:team/property_definitions/': ({ query, params }) => {
       const type = query.get('type')
       const search = (query.get('search') ?? '').toLowerCase()
-      const known = type === 'person' ? PERSON : type === 'group' ? GROUP : params.team === '7' ? EVENT_OF_7 : EVENT
+      const known = type === 'person' ? PERSON : type === 'session' ? SESSION : type === 'group' ? GROUP : params.team === '7' ? EVENT_OF_7 : EVENT
       return page(
         define(
           known

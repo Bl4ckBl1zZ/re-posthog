@@ -167,4 +167,6 @@ const cleared: Partial<Filters> = {
   person: undefined,
   distinct_id: undefined,
   url: undefined,
+  properties: undefined,
+  withoutTests: undefined,
 }

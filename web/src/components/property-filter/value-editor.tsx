@@ -9,7 +9,7 @@ import { usePropertyValues } from './api'
 import type { FilterValue, PropertyFilter } from './filter'
 import { OPERATORS, type PropertyKind } from './operators'
 
-type ValueFilter = Extract<PropertyFilter, { type: 'event' | 'person' | 'group' | 'flag' }>
+type ValueFilter = Extract<PropertyFilter, { type: 'event' | 'person' | 'session' | 'group' | 'flag' }>
 
 interface ValueEditorProps {
   teamId: number

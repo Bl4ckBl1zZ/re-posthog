@@ -38,7 +38,8 @@ pub fn build(
         },
         "logs": {"captureConsoleLogs": console_logs.is_some_and(is_on)},
         "sessionRecording": session_recording(team, headers),
-        "heatmaps": on("heatmaps_opt_in"),
+        // They are not stored, so browsers need not send them.
+        "heatmaps": false,
         "conversations": false,
         "surveys": false,
         "productTours": false,

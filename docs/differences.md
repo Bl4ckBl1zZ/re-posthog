@@ -41,7 +41,7 @@ These are others:
 
 1. **Countries and cities** of new events, until you set up a file for them: [install.md](install.md#3-countries-and-cities).
 2. **Whole products:** heatmaps and the toolbar, data warehouse, notebooks, workflows, the AI assistant in the app. [All of them](#not-built).
-3. **Recordings** cannot be filtered by country, browser, cohort or other properties. Saved filters from PostHog open empty. No comments.
+3. **Recordings** have no comments. Of saved filters from PostHog some parts are left out, and the playlist names them.
 4. **Transformations** and apps that change events when they arrive.
 5. **Destinations** for CRMs, ads and data stores, and batch exports to anything but S3.
 6. **CSV files** of persons, of cohort members and of the people behind a number.
@@ -83,7 +83,7 @@ These are others:
 |---|---|---|---|
 | The place of an address needs a file (`GEOIP_DATABASE`). PostHog has one built in | Its licence | No countries, cities and world map for new events without it. Copied events keep theirs | [Set it up](install.md#3-countries-and-cities) |
 | Events are not changed when they arrive: no transformations, plugins or apps. Only the place of the address is added | Not built | Events arrive as the SDK sent them, with what a transformation would have removed | Change or drop them in `before_send` of the SDK |
-| Heatmap data is not stored | No page shows it | The switch "Heatmaps" in the settings has no use, and a warning `heatmap_not_stored` under "Ingestion warnings"; other events are fine | Turn heatmaps off in the SDK |
+| No heatmaps, and their data is not stored | Not built | There is no switch for them, and the web SDK is told not to send their data. If your code turns them on (`enable_heatmaps`), there is a warning `heatmap_not_stored` under "Ingestion warnings"; other events are fine. `migrate check` names the projects that have them on | Take the option out of your code |
 | No switch for tracking without cookies | Not built. The setting of a copied project works | A new project drops such events, with the warning "Cookieless tracking is off" | `PATCH /api/environments/<id>/` with `cookieless_enabled` |
 | Two queries run at the same time, each with up to 60 s, or 120 s for insights, and one more for somebody who has waited for 3 s and has none running. Only one of them may read all of the JSON, see the next row | Made for a small server | A large dashboard fills up tile by tile, and a second long query says that it waits | Results are kept for some minutes, so the next person waits less |
 | Filters on some `$` properties read all of the JSON: `$set`, `$insert_id`, `$device_id`, `$pageview_id`, `$groups`, stack traces, texts of AI and settings of the SDK. The full list is `LEFT_OUT` in `crates/query/src/hogql/schema.rs` | Nobody filters by most of them, and a copy would need much disk | The results are the same, but months of events take minutes, with up to 180 s | A property of your own, or a shorter time |
@@ -112,9 +112,8 @@ These are others:
 | Persons are deleted one by one, and the page of a person does not name their groups | Not built | - | `POST persons/bulk_delete/` for up to 1,000. The page of a group names its people |
 | A flag belongs to one environment | As for SDKs of PostHog, but its list shows them together | After a move the flag is only there | Make it in the other one too |
 | Flags whose conditions are in version 2 have no answer | PostHog still tries that format out | The flag is missing for SDKs, which keep the last value | Save it in the usual form |
-| Recordings are filtered by time, length, events, address, console and person only | Not built in the page. The API can do more | No filter by properties, cohorts or internal users in the list | The recordings of a person, or those behind a number of an insight, which has all filters. Or a list of recordings on a dashboard |
-| Saved filters of recordings from PostHog open as an empty playlist | Their format is another one | An empty list without a word. `migrate check` does not name them. A list of recordings on a dashboard does read them | Choose the filters again and save them |
-| Rules for when a recording starts (address, event, flag) cannot be changed | No page. They are copied and sent to SDKs | They are missing in the settings, and go on working | `PATCH /api/environments/<id>/`, in `settings`: `session_recording_url_trigger_config`, `session_recording_event_trigger_config`, `session_recording_linked_flag` |
+| Parts of saved recording filters of PostHog are left out: choices with "or", events and actions with filters of their own, inactive time, web or mobile, counts of clicks and keys, comments, console messages other than "contains" and errors, and people in an experiment | The list of recordings cannot do them | The playlist names each of them, and its list can show more recordings than in PostHog. A widget with such a filter shows no list | Other filters |
+| Trigger groups for recordings are kept and sent to SDKs, but there is no editor for them | Not built | "Recording settings" shows them, and can only remove them | The triggers on the same page |
 | Recordings: no comments and no summaries by AI | Not built | They are missing in the player | Playlists |
 | Recordings show no pictures and fonts from other servers until somebody turns them on | Those servers would see who watches | Empty places where a page had pictures of its own server | The button "Load pictures and fonts from other servers" in the player; the browser remembers it |
 | Destinations: webhook, HTTP request, Slack, Discord, Teams, Mattermost, Telegram, ntfy and e-mail | Others need their own logins and programs | No ready template for CRMs, ads or data stores | "HTTP request" with a template |

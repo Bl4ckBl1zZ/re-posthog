@@ -14,6 +14,7 @@ import { formatNumber } from '@/lib/format'
 
 import { playlistsQuery } from './api'
 import { NewPlaylist } from './recording-actions'
+import { savedFilterOf } from './saved'
 
 export function PlaylistsPage() {
   const teamId = useTeamId()
@@ -53,7 +54,7 @@ export function PlaylistsPage() {
           }
           columns={[
             { id: 'name', header: 'Name', sortValue: (row) => row.name, cell: (row) => <span className="font-medium">{row.name || 'Without name'}</span> },
-            { id: 'filters', header: 'Kind', belowOnPhone: true, cell: (row) => (row.filters.search ? <Badge tone="info">Saved filters</Badge> : <Badge>Collection</Badge>) },
+            { id: 'filters', header: 'Kind', belowOnPhone: true, cell: (row) => (savedFilterOf(row) ? <Badge tone="info">Saved filters</Badge> : <Badge>Collection</Badge>) },
             { id: 'count', header: 'Recordings', align: 'right', sortValue: (row) => row.recording_count, cell: (row) => formatNumber(row.recording_count) },
             { id: 'created', header: 'Created', belowOnPhone: true, sortValue: (row) => row.created_at, cell: (row) => <TimeAgo value={row.created_at} /> },
           ]}
