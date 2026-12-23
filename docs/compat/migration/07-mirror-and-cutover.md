@@ -140,3 +140,22 @@ If there is no mirror at all: stop intake at the old side, copy, switch. Clients
 ## 7.7 Order of the CLI steps
 
 `check` → `copy --metadata --persons` → `copy --events --closed-months` → switch with `mirror` on → wait for C and for empty queues → `copy --delta` (days since the watermark, then overrides and deletes again) → `verify` → `cutover` (final metadata, last delta, stop, report). Every step can be repeated. Progress is kept at the target in a table with one row per unit (entity, team, day or cursor range), with the counts read, written, skipped with reason, and a checksum. The watermark of a pass is saved before its first page. A unit is done only when its rows and its state row are committed. If both cannot be in one transaction (ClickHouse rows, Postgres state), write rows first: repeating them is harmless.
+
+## 7.8 How long it takes and what it needs
+
+Measured in December 2026 with `tools/test/history-speed`: made-up events of about 2 KB (properties 1.7 KB, person 0.4 KB) over 364 days. The old ClickHouse had 2 CPUs and 1.5 GB of memory, the new one 2 CPUs and 2 GB. 1 and 3 million events gave the same speed.
+
+| | Default limit (15 MB/s) | No limit |
+| --- | --- | --- |
+| `copy --events` | 5,400 events per second | 10,900 events per second |
+| CPU of the old / new ClickHouse | 0.3 / 0.6 cores | 0.4 / 1.2 cores |
+| A question over 7 days at the old one, before: 105 ms | 106 ms | 117 ms |
+| An insert of 1,000 events here, before: 137 ms, 95% 160 ms | 138 ms, 95% 190 ms | 156 ms, 95% 270 ms |
+
+- **Time for the events:** their uncompressed size at the source, and a quarter more, divided by `MIGRATE_COPY_MB_PER_SECOND`. 60 million events of this size take about 3 hours with the default. Without a limit it is about 1.5 hours, and then the new ClickHouse is what limits it.
+- **`verify --events`:** 24 seconds for 1 million and 36 for 3 million without a limit, so 6 to 7 minutes for 60 million.
+- **Recordings:** the size of their blocks divided by the same limit. 40 GB take about 45 minutes. `verify --recordings` takes about as long again.
+- **Disk:** about as much as the source uses, here 0.3 KB per event, so 20 GB for 60 million. Parts that ClickHouse has merged stay for some minutes, so leave 10 GB free beyond that.
+- **Memory:** the program used 53 MB with 1 million events and 97 MB with 3 million, the largest query at the source 43 and 107 MB. Both grow with the events per day, until a page has 20,000 events or 64 MB.
+
+The figures for 60 million are calculated from the two smaller runs, not measured.
