@@ -13,9 +13,16 @@ export DATABASE_URL=postgres://analytics:speed@127.0.0.1:$port/analytics
 # Without the slow linking of a real release.
 export CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
 image=$(grep -o 'postgres:[^ ]*@sha256:[^ ]*' deploy/compose.yml | head -1)
-run() { cargo test -q --release -p app-cohorts --test speed -- --ignored --exact --nocapture "$1"; }
+# BINARIES: see tools/test/insight-speed.
+run() {
+  if [[ -n ${BINARIES:-} ]]; then
+    "$BINARIES/speed" --ignored --exact --nocapture "$1"
+  else
+    cargo test -q --release -p app-cohorts --test speed -- --ignored --exact --nocapture "$1"
+  fi
+}
 
-cargo test -q --release -p app-cohorts --test speed --no-run
+[[ -n ${BINARIES:-} ]] || cargo test -q --release -p app-cohorts --test speed --no-run
 docker rm -fv "$name" >/dev/null 2>&1 || true
 finish() {
   run clean_up || true

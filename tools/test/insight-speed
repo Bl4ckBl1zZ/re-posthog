@@ -17,6 +17,7 @@
 #   insight-speed all        # all of them, one after the other
 #   insight-speed merge      # after a migration with new columns: stores them for all events
 #   insight-speed sql "SELECT 1"
+#   insight-speed binaries <folder>  # builds the tests once; then BINARIES=<folder> for all parts
 #   insight-speed stop       # if a part was killed; clean: deletes the events too
 # One part at a time: it takes the volume, and another one says who has it. Run it in a slot:
 # `dev run --mem 6` for fill (4 CPUs, 5 GB for ClickHouse), and --mem 4 for the parts. On a VM
@@ -73,8 +74,17 @@ full() {
 # Without the slow linking of a real release.
 export CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
 # Before ClickHouse starts, so that both do not need their memory at the same time.
-build() { cargo test -q --release -p app-query --test insight_speed --test web_speed --no-run; }
-timed() { cargo test -q --release -p app-query --test "${2:-insight_speed}" -- --ignored --exact --nocapture "$1"; }
+# With BINARIES nothing is built: a folder with the finished tests insight_speed, web_speed and
+# speed (of app-cohorts), as `insight-speed binaries <folder>` makes it.
+build() { [[ -n ${BINARIES:-} ]] || cargo test -q --release -p app-query --test insight_speed --test web_speed --no-run; }
+timed() { # timed <test> <file>
+  local file=${2:-insight_speed}
+  if [[ -n ${BINARIES:-} ]]; then
+    "$BINARIES/$file" --ignored --exact --nocapture "$1"
+  else
+    cargo test -q --release -p app-query --test "$file" -- --ignored --exact --nocapture "$1"
+  fi
+}
 part() { # for one part: the limits of deploy/compose.yml
   docker volume inspect "$name" >/dev/null 2>&1 || { echo "there are no $EVENTS events: fill first"; exit 1; }
   build
@@ -147,9 +157,9 @@ web)
   ;;
 long) part "$1"; timed long ;;
 pressure) part "$1"; timed pressure ;;
-load) part "$1"; timeout 14m cargo test -q --release -p app-query --test insight_speed -- --ignored --exact --nocapture load ;;
+load) part "$1"; export -f timed; timeout 14m bash -c "timed load" ;;
 cohorts)
-  cargo test -q --release -p app-cohorts --test speed --no-run
+  [[ -n ${BINARIES:-} ]] || cargo test -q --release -p app-cohorts --test speed --no-run
   start 2 2g
   full
   timeout --kill-after=60 14m tools/test/cohort-speed || echo "cohorts ended with $?"
@@ -162,8 +172,19 @@ all)
     tools/test/insight-speed "$one" || echo "== $one ended with $?"
   done
   ;;
+binaries)
+  mkdir -p "$2"
+  cargo test --release -p app-query -p app-cohorts --test insight_speed --test web_speed --test speed --no-run --message-format json |
+    python3 -I -c '
+import json, shutil, sys
+for line in sys.stdin:
+    made = json.loads(line)
+    if made.get("executable"):
+        shutil.copy(made["executable"], sys.argv[1] + "/" + made["target"]["name"])' "$2"
+  ls "$2"
+  ;;
 sql) if is_running; then sql "$2"; else start 2 2g; sql "$2"; fi ;;
 stop) docker stop "$name"; docker rm "$name" ;;
 clean) docker rm -f "$name" >/dev/null 2>&1 || true; docker volume rm "$name"; rm -rf "$state" ;;
-*) sed -n 2,25p "$0"; exit 2 ;;
+*) sed -n 2,24p "$0"; exit 2 ;;
 esac
