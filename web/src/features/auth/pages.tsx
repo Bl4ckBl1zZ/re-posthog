@@ -4,6 +4,7 @@ import { getRouteApi, Link, useNavigate, useRouter } from '@tanstack/react-route
 import { useMutation } from '@/api/mutation'
 import { ApiError } from '@/api/request'
 import { useSignOut } from '@/app/account-menu'
+import { takeNext } from '@/app/next'
 import { useMe } from '@/app/session'
 import { Banner } from '@/components/banner'
 import { Button, LinkButton } from '@/components/button'
@@ -48,7 +49,7 @@ export function LoginPage() {
   const { next } = getRouteApi('/login').useSearch()
   const enter = useEnter()
   return (
-    <SignIn onDone={() => enter(next)}>
+    <SignIn onDone={() => enter(next ?? takeNext())}>
       {({ step, form, description, restart }) => (
         <AuthLayout
           key={step}

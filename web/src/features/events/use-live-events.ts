@@ -1,4 +1,4 @@
-import { useEffect, useReducer } from 'react'
+import { useEffect, useReducer, useState } from 'react'
 
 import type { ApiError } from '@/api/request'
 import { followStream, type StreamStatus } from '@/api/event-stream'
@@ -47,6 +47,7 @@ function reduce(state: State, action: Action): State {
 /** Newest first. While paused it stays connected to nothing and keeps what is on screen. */
 export function useLiveEvents(teamId: number, filter: { event: string; person: string }, paused: boolean) {
   const [state, dispatch] = useReducer(reduce, EMPTY)
+  const [attempt, setAttempt] = useState(0)
   const { event, person } = filter
 
   useEffect(() => dispatch({ type: 'reset' }), [teamId, event, person])
@@ -75,7 +76,7 @@ export function useLiveEvents(teamId: number, filter: { event: string; person: s
       controller.abort()
       clearInterval(flush)
     }
-  }, [teamId, event, person, paused])
+  }, [teamId, event, person, paused, attempt])
 
-  return { ...state, clear: () => dispatch({ type: 'reset' }) }
+  return { ...state, clear: () => dispatch({ type: 'reset' }), retry: () => setAttempt(attempt + 1) }
 }

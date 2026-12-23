@@ -114,6 +114,8 @@ export function ConfirmDialog({
           <form
             onSubmit={(event) => {
               event.preventDefault()
+              // React also passes it on to a form around this dialog, which would be saved.
+              event.stopPropagation()
               if (!blocked && !pending) onConfirm()
             }}
             className="flex min-h-0 flex-col gap-3 overflow-y-auto"

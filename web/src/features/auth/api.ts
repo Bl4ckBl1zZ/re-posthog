@@ -71,6 +71,8 @@ export const meQuery = queryOptions({
   queryKey: ['me'],
   queryFn: ({ signal }) => request<Me>('GET', '/api/users/@me/', { signal }),
   staleTime: 60_000,
+  // Another tab can have changed who is signed in, and where.
+  refetchOnWindowFocus: 'always',
 })
 
 export const preflightQuery = queryOptions({
@@ -130,10 +132,13 @@ export interface ResetInfo {
   removes_api_keys: boolean
 }
 
+export const checkReset = (token: string, signal?: AbortSignal) =>
+  request<ResetInfo>('POST', '/api/reset/check/', { body: { token }, ...(signal && { signal }) })
+
 export const resetInfoQuery = (token: string) =>
   queryOptions({
     queryKey: ['reset', token],
-    queryFn: ({ signal }) => request<ResetInfo>('POST', '/api/reset/check/', { body: { token }, signal }),
+    queryFn: ({ signal }) => checkReset(token, signal),
     // The form must not change while someone fills it in.
     staleTime: Infinity,
     gcTime: 0,

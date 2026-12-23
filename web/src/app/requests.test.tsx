@@ -1,7 +1,8 @@
-import { onlineManager } from '@tanstack/react-query'
-import { act, screen, waitFor } from '@testing-library/react'
+import { onlineManager, QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { act, renderHook, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
 
+import { useMutation } from '@/api/mutation'
 import { fail } from '@/testing/mock'
 import { renderApp } from '@/testing/render'
 import { sent, TEST_PASSWORD } from '@/testing/world'
@@ -98,4 +99,15 @@ test('a list that cannot be loaded again stays, and says that it is old', async 
   world.intercept = null
   await user.click(screen.getByRole('button', { name: 'Try again' }))
   await waitFor(() => expect(screen.queryByText(/It went wrong/)).toBeNull())
+})
+
+test('two files are two uploads, and the same one twice is one', async () => {
+  const upload = vi.fn<(file: File) => Promise<void>>(() => new Promise(() => undefined))
+  const client = new QueryClient()
+  const { result } = renderHook(() => useMutation({ mutationFn: upload }), {
+    wrapper: ({ children }) => <QueryClientProvider client={client}>{children}</QueryClientProvider>,
+  })
+  const [one, two] = [new File(['1'], 'a'), new File(['2'], 'a')]
+  act(() => [one, one, two].forEach((file) => result.current.mutate(file)))
+  await waitFor(() => expect(upload).toHaveBeenCalledTimes(2))
 })

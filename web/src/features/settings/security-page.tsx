@@ -1,4 +1,4 @@
-import { useQuery, useQueryClient } from '@tanstack/react-query'
+import { useIsMutating, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useState } from 'react'
 
 import { useMutation } from '@/api/mutation'
@@ -24,7 +24,7 @@ import {
   twoFactorQuery,
 } from './api'
 import { describeDevice } from './device'
-import { BackupCodes, ConfirmPassword, TwoFactorSetup } from './two-factor-setup'
+import { BackupCodes, ConfirmPassword, TWO_FACTOR, TwoFactorSetup } from './two-factor-setup'
 
 export function SecurityPage() {
   return (
@@ -50,7 +50,10 @@ function TwoFactorPanel() {
     ])
     setOpen(null)
   }
+  // Codes that the server has made already must not get lost.
+  const isBusy = useIsMutating({ mutationKey: TWO_FACTOR }) > 0
   const disable = useMutation({
+    mutationKey: TWO_FACTOR,
     mutationFn: disableTwoFactor,
     onSuccess: async () => {
       await refresh()
@@ -58,6 +61,7 @@ function TwoFactorPanel() {
     },
   })
   const renew = useMutation({
+    mutationKey: TWO_FACTOR,
     mutationFn: createBackupCodes,
     gcTime: 0,
     onSuccess: () => queryClient.invalidateQueries({ queryKey: twoFactorQuery.queryKey }),
@@ -115,6 +119,7 @@ function TwoFactorPanel() {
         onOpenChange={(next) => !next && void refresh()}
         title="Set up second factor"
         sticky
+        closable={!isBusy}
       >
         <TwoFactorSetup onDone={() => void refresh()} />
       </Dialog>
@@ -124,6 +129,7 @@ function TwoFactorPanel() {
         title="New backup codes"
         {...(!renew.data && { description: 'Your old codes stop working.' })}
         sticky
+        closable={!isBusy}
       >
         {renew.data ? (
           <BackupCodes codes={renew.data.backup_codes} onDone={() => setOpen(null)} />

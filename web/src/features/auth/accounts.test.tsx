@@ -148,9 +148,10 @@ test('keys that appear after the page was opened are shown and asked about', asy
   resetLink(world).api_keys.push(KEY)
   await submit()
   const keep = await screen.findByRole('radio', { name: /keep them/ })
+  expect(screen.getByText(/The account has changed/)).toBeTruthy()
   await submit()
-  // Only the one from before the question.
-  expect(sent(world, 'POST', COMPLETE)).toHaveLength(1)
+  // Nothing before the question has an answer.
+  expect(sent(world, 'POST', COMPLETE)).toEqual([])
   await user.click(keep)
   await submit()
   expect(await screen.findByRole('heading', { name: 'Password changed' })).toBeTruthy()
@@ -225,4 +226,12 @@ test('administrators of only the project cannot delete it', async () => {
   const name = await screen.findAllByLabelText('Name')
   expect(name[0]?.hasAttribute('disabled')).toBe(false)
   expect(screen.queryByRole('button', { name: 'Delete project' })).toBeNull()
+})
+
+test('a reset in a browser where somebody else is signed in offers to sign out', async () => {
+  const { user } = renderApp(`/reset/${RESET_TOKEN}`)
+  await user.type(await screen.findByLabelText('New password'), PASSWORD)
+  await user.click(screen.getByRole('button', { name: 'Change password' }))
+  expect(await screen.findByText(/In this browser robin@example.com is signed in/)).toBeTruthy()
+  expect(screen.queryByRole('link', { name: 'Go to sign in' })).toBeNull()
 })

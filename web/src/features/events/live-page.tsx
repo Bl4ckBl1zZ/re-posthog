@@ -32,7 +32,7 @@ export function LivePage() {
   const [event, setEvent] = useState(search.event ?? '')
   const [person, setPerson] = useState(search.person ?? '')
   const filter = { event: useSettled(event.trim(), 400), person: useSettled(person.trim(), 400) }
-  const { events, total, status, error, clear } = useLiveEvents(team.id, filter, paused)
+  const { events, total, status, error, clear, retry } = useLiveEvents(team.id, filter, paused)
   const [selectedId, setSelectedId] = useState<string | null>(null)
   // The list moves on. What is open next to it stays until it is closed.
   const [selected, setSelected] = useState<LiveEvent | null>(null)
@@ -112,7 +112,7 @@ export function LivePage() {
       <div className="flex flex-col gap-4 xl:flex-row xl:items-start">
         <div className="min-w-0 flex-1 rounded-lg border border-line bg-surface">
           {failed ? (
-            <ErrorState error={failed} title="The stream could not be opened" />
+            <ErrorState error={failed} title="The stream could not be opened" onRetry={retry} />
           ) : (
             <DataTable
               label="Live events"

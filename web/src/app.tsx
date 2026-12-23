@@ -1,9 +1,9 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { hashKey, QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { type RouterHistory, RouterProvider } from '@tanstack/react-router'
 
 import { ApiError, onSessionEnd } from './api/request'
 import { askToSignIn } from './app/session-end'
-import { meQuery } from './features/auth/api'
+import { type Me, meQuery } from './features/auth/api'
 import { createAppRouter } from './router'
 
 export function createApp(history?: RouterHistory) {
@@ -23,6 +23,14 @@ export function createApp(history?: RouterHistory) {
     },
   })
   onSessionEnd(() => (queryClient.getQueryData(meQuery.queryKey) ? askToSignIn() : null))
+  // Somebody else may have signed in in another tab.
+  let person: string | undefined
+  queryClient.getQueryCache().subscribe(({ type, query }) => {
+    if (query.queryHash !== hashKey(meQuery.queryKey)) return
+    const uuid = type === 'removed' ? undefined : (query.state.data as Me | undefined)?.uuid
+    if (person !== undefined && uuid !== undefined && uuid !== person) window.location.assign('/')
+    person = uuid
+  })
   // The Back button can bring a whole page back as it was, also after signing out.
   window.addEventListener('pageshow', (event) => {
     if (event.persisted) window.location.reload()

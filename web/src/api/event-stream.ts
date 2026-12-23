@@ -81,7 +81,8 @@ export async function followStream(
     const close = () => connection.abort()
     signal.addEventListener('abort', close)
     try {
-      const response = await send('GET', path, { ...options, signal: connection.signal })
+      const late = setTimeout(close, SILENCE_MS)
+      const response = await send('GET', path, { ...options, signal: connection.signal }).finally(() => clearTimeout(late))
       if (!response.body) throw new Error('The answer has no body.')
       onStatus('open')
       const silent = new Promise<never>((_, reject) => {

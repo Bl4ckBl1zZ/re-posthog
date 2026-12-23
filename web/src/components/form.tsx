@@ -23,6 +23,8 @@ export function Form<Values extends object>({ onSubmit, error = null, children }
   return (
     <BaseForm
       errors={errors}
+      // A dialog can stand in the form of a page, which must not be sent with it.
+      onSubmit={(event) => event.stopPropagation()}
       onFormSubmit={(values) => {
         setNames(Object.keys(values))
         onSubmit(values as Values)

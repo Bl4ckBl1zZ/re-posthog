@@ -1,10 +1,11 @@
 import { useQueryErrorResetBoundary } from '@tanstack/react-query'
 import { type ErrorComponentProps, Outlet, useRouter } from '@tanstack/react-router'
-import { lazy, Suspense, useEffect } from 'react'
+import { createContext, lazy, type ReactNode, Suspense, useContext, useEffect } from 'react'
 
 import { ApiError } from '@/api/request'
+import { Banner } from '@/components/banner'
 import { LinkButton } from '@/components/button'
-import { isOldBuild } from '@/components/error-boundary'
+import { ErrorBoundary, isOldBuild } from '@/components/error-boundary'
 import { EmptyState, ErrorState } from '@/components/states'
 import { Toaster } from '@/components/toast'
 import { TooltipProvider } from '@/components/tooltip'
@@ -19,20 +20,45 @@ export function RootLayout() {
     <TooltipProvider delay={400}>
       <Outlet />
       {ended && (
-        <Suspense>
-          <SignInAgain />
-        </Suspense>
+        <ErrorBoundary fallback={<SignInElsewhere />}>
+          <Suspense>
+            <SignInAgain />
+          </Suspense>
+        </ErrorBoundary>
       )}
       <Toaster />
     </TooltipProvider>
   )
 }
 
+/** When the dialog cannot be loaded, such as after an update. The page and its edits stay. */
+function SignInElsewhere() {
+  return (
+    <div role="alert" className="fixed inset-x-4 top-4 z-50 mx-auto max-w-lg shadow-popup">
+      <Banner tone="warning">
+        Your session has ended.{' '}
+        <a href="/login" target="_blank" rel="noreferrer" className="font-medium underline">
+          Sign in in another tab
+        </a>
+        , then come back to this one.
+      </Banner>
+    </div>
+  )
+}
+
+/** True inside of the navigation, which has the `<main>` of the page. */
+export const InFrame = createContext(false)
+
+function Main({ children }: { children: ReactNode }) {
+  const Tag = useContext(InFrame) ? 'div' : 'main'
+  return <Tag className="p-6">{children}</Tag>
+}
+
 export function NotFoundPage() {
   return (
-    <main className="p-6">
+    <Main>
       <NotFound />
-    </main>
+    </Main>
   )
 }
 
@@ -59,7 +85,7 @@ export function ErrorPage({ error: thrown }: ErrorComponentProps) {
     ? 'The app was updated in the meantime.'
     : 'Something went wrong in the app. Reloading may help.'
   return (
-    <main className="p-6">
+    <Main>
       <title>Error · Analytics</title>
       <ErrorState
         isPage
@@ -70,6 +96,6 @@ export function ErrorPage({ error: thrown }: ErrorComponentProps) {
           else window.location.reload()
         }}
       />
-    </main>
+    </Main>
   )
 }

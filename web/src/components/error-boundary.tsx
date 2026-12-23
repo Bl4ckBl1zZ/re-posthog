@@ -11,6 +11,7 @@ interface CatchProps {
   children: ReactNode
   onReset: () => void
   retryOnChange: boolean
+  fallback: ReactNode
 }
 
 class Catch extends Component<CatchProps, { error: unknown }> {
@@ -27,6 +28,7 @@ class Catch extends Component<CatchProps, { error: unknown }> {
     if (error === undefined) return this.props.children
     // These are for the router.
     if (isNotFound(error) || isRedirect(error)) throw error
+    if (this.props.fallback !== undefined) return this.props.fallback
     const old = error instanceof Error && isOldBuild(error)
     return (
       <ErrorState
@@ -42,12 +44,19 @@ class Catch extends Component<CatchProps, { error: unknown }> {
   }
 }
 
+interface ErrorBoundaryProps {
+  children: ReactNode
+  retryOnChange?: boolean
+  /** Instead of the usual message. */
+  fallback?: ReactNode
+}
+
 /**
  * Keeps a fault in one part of a page from taking the others with it. Every `Panel` has one.
  * Give it a `key` that changes with its content, or an old fault stays. With `retryOnChange` every new
  * content is tried, for places that are not drawn often.
  */
-export function ErrorBoundary({ children, retryOnChange = false }: { children: ReactNode; retryOnChange?: boolean }) {
+export function ErrorBoundary({ children, retryOnChange = false, fallback }: ErrorBoundaryProps) {
   const { reset } = useQueryErrorResetBoundary()
-  return <Catch onReset={reset} retryOnChange={retryOnChange}>{children}</Catch>
+  return <Catch onReset={reset} retryOnChange={retryOnChange} fallback={fallback}>{children}</Catch>
 }
