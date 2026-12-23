@@ -350,7 +350,7 @@ pub(crate) async fn list(
         // Not in the middle of a list: the two have different orders.
         let can_ask_clickhouse = is_plain && term.is_some() && filters.cursor.is_none();
         let ways = ways(term.as_deref(), !can_ask_clickhouse);
-        for (index, begin) in ways.iter().enumerate() {
+        for (index, begin) in ways.iter().copied().enumerate() {
             let is_last = index + 1 == ways.len();
             let wanted = (&filters, &term, &email, &distinct_id);
             match search(&context, begin, team, limit, wanted).await {
