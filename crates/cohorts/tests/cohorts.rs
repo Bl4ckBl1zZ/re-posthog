@@ -524,6 +524,14 @@ async fn cohorts_in_cohorts_and_new_versions() {
     );
     api.work().await;
     assert_eq!(api.members(&copy["id"]).await, ["bob", "eve"]);
+
+    // Each cohort can name the one before many times, and few of them would fill the memory.
+    let many = |id: &Value| json!(vec![inside(id, false); 100]);
+    let first = api.dynamic("100 times", "OR", many(&pro)).await;
+    let body = json!({"name": "10,000 times",
+        "filters": {"properties": {"type": "OR", "values": many(&first)}}});
+    let detail = api.refused("POST", "cohorts", body).await;
+    assert!(detail.contains("more than 10,000 criteria"), "{detail}");
 }
 
 #[tokio::test]

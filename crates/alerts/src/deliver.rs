@@ -146,7 +146,7 @@ struct Content {
     kind: &'static str,
     name: String,
     path: String,
-    insights: Vec<Insight>,
+    insights: Vec<i64>,
     total: usize,
     overrides: Overrides,
 }
@@ -165,7 +165,7 @@ async fn content(
             kind: "Insight",
             name: insight.title().to_owned(),
             path: format!("insights/{}", insight.short_id),
-            insights: vec![insight],
+            insights: vec![insight.id],
             total: 1,
             overrides: Overrides::default(),
         }));
@@ -182,19 +182,17 @@ async fn content(
     let Some((name, filters, variables)) = found else {
         return Ok(None);
     };
-    const TILES: &str = concat!(
-        "SELECT ",
-        insight_columns!(),
-        " FROM dashboard_tiles t
+    // Only the ids: a dashboard can have hundreds of insights, and each query can be large.
+    let mut insights: Vec<i64> = sqlx::query_scalar(
+        "SELECT i.id FROM dashboard_tiles t
          JOIN insights i ON i.id = t.insight_id AND i.deleted_at IS NULL
          WHERE t.dashboard_id = $1 AND (cardinality($2::bigint[]) = 0 OR i.id = ANY($2))
-         ORDER BY t.id"
-    );
-    let mut insights: Vec<Insight> = sqlx::query_as(TILES)
-        .bind(dashboard)
-        .bind(&subscription.dashboard_export_insights)
-        .fetch_all(pool)
-        .await?;
+         ORDER BY t.id",
+    )
+    .bind(dashboard)
+    .bind(&subscription.dashboard_export_insights)
+    .fetch_all(pool)
+    .await?;
     let total = insights.len();
     insights.truncate(MAX_INSIGHTS);
     let some = |value: Value| {
@@ -253,8 +251,19 @@ async fn deliver(context: &Context, id: Uuid) -> Result<(), JobError> {
     let team = TeamId(subscription.team_id);
     let mut sections = vec![];
     let mut snapshot = vec![];
-    for insight in &content.insights {
-        let section = report::section(context, team, insight, &content.overrides).await;
+    for id in &content.insights {
+        const ONE: &str = concat!(
+            "SELECT ",
+            insight_columns!(),
+            " FROM insights i WHERE i.id = $1 AND i.deleted_at IS NULL"
+        );
+        let insight = sqlx::query_as(ONE).bind(id).fetch_optional(pool).await;
+        let insight: Option<Insight> = insight.map_err(retry)?;
+        // Somebody has just deleted it.
+        let Some(insight) = insight else {
+            continue;
+        };
+        let section = report::section(context, team, &insight, &content.overrides).await;
         let (section, ok) = match section {
             Ok(section) => section,
             Err(error) if attempts < ATTEMPTS => return Err(retry(error)),

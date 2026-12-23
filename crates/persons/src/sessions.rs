@@ -114,8 +114,8 @@ async fn no_reader(clickhouse: &ClickHouse, stop: &CancellationToken) -> Result<
         }
     };
     wait(QUERIES_ASK_AGAIN).await?;
-    // Queries end after 3 minutes at the latest.
-    for _ in 0..200 {
+    // Queries end after 5 minutes at the latest, those of insights.
+    for _ in 0..330 {
         let readers = clickhouse.statement(
             "SELECT 1 FROM system.processes WHERE current_database = currentDatabase()
                  AND position(query, 'FROM sessions WHERE team_id = ') > 0

@@ -302,7 +302,7 @@ async fn check_filters(
         return Err(wrong(plan::TOO_LARGE.into()));
     }
     criteria::read(filters).map_err(wrong)?;
-    known.replace(id, name, filters.clone());
+    known.replace(id, name, filters);
     let target = load_target(&context.postgres, &*context.persons, access.team.clone()).await?;
     let made = plan::members(&target, known, id);
     let (query, missing) = made.map_err(|error| wrong(error.describe("")))?;

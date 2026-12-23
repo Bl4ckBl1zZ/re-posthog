@@ -4,7 +4,7 @@ use std::collections::{BTreeSet, HashMap};
 
 use app_core::error::ApiError;
 use app_core::ids::ProjectId;
-use app_core::json::Document;
+use app_core::json;
 use app_query::engine::Target;
 use app_query::filters::{Scope, date_conditions};
 use app_query::hogql::ast::{CompareOp, Expr, Query};
@@ -17,28 +17,40 @@ use crate::criteria::{self, Behaviour, Compare, Count, Criterion, Kind, Node, Su
 /// The cohorts and actions that criteria can name. Deleted ones are left out.
 pub struct Known {
     cohorts: HashMap<i64, Definition>,
-    actions: HashMap<i64, Value>,
+    /// The steps as JSON text.
+    actions: HashMap<i64, String>,
 }
 
 struct Definition {
     name: String,
     is_static: bool,
-    filters: Value,
-    /// A number above 1e308 is text in `filters`.
-    is_huge: bool,
+    /// JSON text. All of a project are in memory together, and as values each could take many
+    /// times as much.
+    filters: String,
+}
+
+impl Definition {
+    /// Null if they cannot be read. True if they have a number above 1e308, which is text then.
+    fn filters(&self) -> (Value, bool) {
+        json::read(&self.filters).unwrap_or_default()
+    }
+
+    fn criteria(&self) -> Result<criteria::Criteria, String> {
+        criteria::read(&self.filters().0)
+    }
 }
 
 impl Known {
     pub async fn load(postgres: &sqlx::PgPool, project: ProjectId) -> Result<Self, ApiError> {
         // One that cannot be read must only stop the cohorts that use it.
-        let cohorts = sqlx::query_as::<_, (i64, String, bool, Document)>(
-            "SELECT id, name, is_static, filters FROM cohorts
+        let cohorts = sqlx::query_as::<_, (i64, String, bool, String)>(
+            "SELECT id, name, is_static, filters::text FROM cohorts
              WHERE project_id = $1 AND deleted_at IS NULL",
         )
         .bind(project)
         .fetch_all(postgres);
-        let actions = sqlx::query_as::<_, (i64, Document)>(
-            "SELECT id, steps FROM actions WHERE project_id = $1 AND deleted_at IS NULL",
+        let actions = sqlx::query_as::<_, (i64, String)>(
+            "SELECT id, steps::text FROM actions WHERE project_id = $1 AND deleted_at IS NULL",
         )
         .bind(project)
         .fetch_all(postgres);
@@ -47,26 +59,22 @@ impl Known {
             let definition = Definition {
                 name,
                 is_static,
-                filters: filters.value,
-                is_huge: filters.is_huge,
+                filters,
             };
             (id, definition)
         });
         Ok(Self {
             cohorts: cohorts.collect(),
-            actions: { actions.into_iter() }
-                .map(|(id, steps)| (id, steps.value))
-                .collect(),
+            actions: actions.into_iter().collect(),
         })
     }
 
     /// As if the cohort had been saved with these filters.
-    pub fn replace(&mut self, id: i64, name: &str, filters: Value) {
+    pub fn replace(&mut self, id: i64, name: &str, filters: &Value) {
         let definition = Definition {
             name: name.to_owned(),
             is_static: false,
-            filters,
-            is_huge: false,
+            filters: filters.to_string(),
         };
         self.cohorts.insert(id, definition);
     }
@@ -86,16 +94,17 @@ impl Known {
 
     /// Dynamic cohorts whose members depend on this one, also through others.
     pub fn dependents(&self, id: i64) -> Vec<i64> {
+        let dynamic = { self.cohorts.iter() }.filter(|(_, definition)| !definition.is_static);
+        let uses: Vec<_> = dynamic
+            .filter_map(|(&id, definition)| Some((id, definition.criteria().ok()?.root.cohorts())))
+            .collect();
         let mut found = vec![id];
         let mut next = 0;
         while let Some(&used) = found.get(next) {
             next += 1;
-            for (&id, definition) in &self.cohorts {
-                if !definition.is_static
-                    && !found.contains(&id)
-                    && criteria::read(&definition.filters)
-                        .is_ok_and(|criteria| criteria.root.cohorts().contains(&used))
-                {
+            for (id, cohorts) in &uses {
+                let id = *id;
+                if !found.contains(&id) && cohorts.contains(&used) {
                     found.push(id);
                 }
             }
@@ -115,7 +124,7 @@ impl Known {
                 else {
                     continue;
                 };
-                if let Ok(criteria) = criteria::read(&definition.filters) {
+                if let Ok(criteria) = definition.criteria() {
                     for id in criteria.root.cohorts() {
                         if !pending.contains(&id) {
                             pending.push(id);
@@ -131,19 +140,24 @@ impl Known {
     /// Whether a cohort needs events, also through others. Flags cannot use it then.
     pub fn is_behavioural(&self, id: i64) -> bool {
         self.parts(id).any(|definition| {
-            criteria::read(&definition.filters).is_ok_and(|criteria| criteria.root.is_behavioural())
+            let criteria = definition.criteria();
+            criteria.is_ok_and(|criteria| criteria.root.is_behavioural())
         })
     }
 
     /// Whether a number above 1e308 stops its calculation, also through others. It is the
     /// same at PostHog.
     pub fn has_huge_number(&self, id: i64) -> bool {
-        self.parts(id).any(|definition| definition.is_huge)
+        self.parts(id).any(|definition| definition.filters().1)
     }
 }
 
 /// About a number above 1e308.
 pub const TOO_LARGE: &str = "The criteria have a number that is too large. Change it.";
+
+/// Criteria and groups in one query, with those of the cohorts that a cohort is made of. Each of
+/// them can name the next one many times, which would fill the memory.
+const MAX_PARTS: usize = 10_000;
 
 fn wrong(message: impl Into<String>) -> Error {
     Error::new(message, Place::default())
@@ -156,6 +170,8 @@ struct Planner<'a> {
     known: &'a Known,
     /// The cohorts that are being worked on, to find circles.
     path: Vec<i64>,
+    /// How many more criteria fit into the query.
+    left: usize,
     /// Names of what is used but does not exist any more.
     missing: BTreeSet<Missing>,
 }
@@ -185,6 +201,7 @@ pub fn members(target: &Target, known: &Known, id: i64) -> Result<(Query, BTreeS
         target,
         known,
         path: vec![],
+        left: MAX_PARTS,
         missing: BTreeSet::new(),
     };
     let condition = planner.cohort(id)?;
@@ -225,9 +242,9 @@ impl Planner<'_> {
         }
         self.path.push(id);
         // PostHog keeps such a cohort and fails to calculate it.
-        let criteria = match definition.is_huge {
-            true => Err(TOO_LARGE.to_owned()),
-            false => criteria::read(&definition.filters),
+        let criteria = match definition.filters() {
+            (_, true) => Err(TOO_LARGE.to_owned()),
+            (filters, false) => criteria::read(&filters),
         };
         let criteria = criteria.map_err(|error| match self.path.len() {
             1 => wrong(error),
@@ -247,6 +264,9 @@ impl Planner<'_> {
     }
 
     fn node(&mut self, node: &Node) -> Result<Expr> {
+        self.left = self.left.checked_sub(1).ok_or_else(|| {
+            wrong("With those of the cohorts in it, the cohort has more than 10,000 criteria.")
+        })?;
         let mut nodes = |list: &[Node]| {
             let list = list.iter().map(|node| self.node(node));
             list.collect::<Result<Vec<_>>>()
@@ -280,7 +300,10 @@ impl Planner<'_> {
         match subject {
             Subject::Event(name) => Ok(eq(field(["events", "event"]), name.as_str())),
             Subject::Action(id) => match self.known.actions.get(id) {
-                Some(steps) => self.target.action("events", steps),
+                Some(steps) => {
+                    let steps = json::read(steps).unwrap_or_default().0;
+                    self.target.action("events", &steps)
+                }
                 None => {
                     self.missing.insert(Missing::Action(*id));
                     Ok(false.into())
