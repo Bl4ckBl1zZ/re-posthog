@@ -1182,6 +1182,8 @@ fn action(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
         "description": old.any_text(&["description"]),
         "steps": if steps.is_null() { json!([]) } else { steps },
         "tags": cx.tags(old, "action_id", "object_id", "action"),
+        // Web analytics shows these first as goals.
+        "pinned_at": old.get("pinned_at"),
         "created_by": old.get("created_by_id"),
         "created_at": old.time(&["created_at", "updated_at"]),
         "updated_at": old.time(&["updated_at", "created_at"]),

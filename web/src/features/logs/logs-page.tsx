@@ -21,6 +21,7 @@ import { EmptyState, ErrorState, Skeleton } from '@/components/states'
 import { type Column, DataTable } from '@/components/table'
 import { toast } from '@/components/toast'
 import type { DateRange } from '@/lib/date-range'
+import { useIsPhone } from '@/lib/use-phone'
 import { useSettled } from '@/lib/use-settled'
 
 import {
@@ -55,6 +56,7 @@ export function LogsPage() {
   const { team } = useCurrentProject()
   const search = route.useSearch()
   const navigate = route.useNavigate()
+  const isPhone = useIsPhone()
   const [text, setText] = useState(search.q ?? '')
   const settled = useSettled(text, 400)
   const change = (next: Partial<typeof search>) => void navigate({ search: { ...search, ...next }, replace: true })
@@ -98,17 +100,17 @@ export function LogsPage() {
   if (any.data?.hasLogs === false && rows?.length === 0) {
     return (
       <>
-        <PageHeader title="Logs" />
+        <PageHeader title="Logs" description="What your servers and apps write down, sent with OpenTelemetry." />
         <Install product="logs" />
       </>
     )
   }
 
-  const columns: Column<Log>[] = [
+  const all: Column<Log>[] = [
     {
       id: 'time',
       header: `Time (${team.timezone})`,
-      width: '12.5rem',
+      width: isPhone ? '6.5rem' : '12.5rem',
       cell: (log) => (
         <button
           type="button"
@@ -116,7 +118,7 @@ export function LogsPage() {
           onClick={() => show(log.uuid === search.open ? null : log)}
           className="rounded-sm font-mono text-xs text-accent tabular-nums hover:underline"
         >
-          {formatLogTime(log.timestamp, team.timezone)}
+          {isPhone ? formatLogTime(log.timestamp, team.timezone).slice(11, 19) : formatLogTime(log.timestamp, team.timezone)}
         </button>
       ),
     },
@@ -125,14 +127,17 @@ export function LogsPage() {
     {
       id: 'body',
       header: 'Message',
-      width: '50rem',
+      width: isPhone ? '30rem' : '50rem',
       cell: (log) => <span className="font-mono text-xs">{log.body || log.event_name}</span>,
     },
   ]
+  // The message is what people look for: a phone has no room for more before it.
+  const columns = isPhone ? all.filter(({ id }) => id !== 'service') : all
   return (
     <>
       <PageHeader
         title="Logs"
+        description="What your servers and apps write down, sent with OpenTelemetry."
         actions={
           <>
             <Button

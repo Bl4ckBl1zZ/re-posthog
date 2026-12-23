@@ -28,6 +28,16 @@ Private addresses are refused, see [configuration.md](configuration.md#requests-
 Redirects are not followed. E-mail needs `SMTP_URL`. Secrets are
 encrypted, never shown again, and have to be entered again when the address changes to another server.
 
+## Try it with your own account
+No chat service (Slack, Discord, Teams, Mattermost, Telegram, ntfy) was ever tested with a real account.
+Our tests send to a stand-in that we wrote from their public documentation, so a mistake in our reading
+of it would not show. Batch exports were tested with SeaweedFS, not with Amazon S3 or others.
+
+So try each destination once after a move: open it and press "Send a test". It sends a real message, with
+the newest event of the last 7 days that matches the filters, or a made-up one, and shows what the other
+side answered. Nothing has to be saved for that, and saved secrets are used. It also works while the
+destination is switched off. For a batch export, "Test the connection" writes and deletes a small file.
+
 ## Events of error tracking
 `$error_tracking_issue_created`, `$error_tracking_issue_reopened` and `$error_tracking_issue_spiking` come
 from the server itself, through the job `destinations.internal_event` (`internal.rs`):
@@ -35,6 +45,9 @@ from the server itself, through the job `destinations.internal_event` (`internal
 A job with the same uuid is sent once.
 
 - Only destinations whose filters name such an event get it, not those for every event.
+- An issue is announced as reopened when a new exception comes, and also when a person sets it to active.
+  A change of many issues at once sends one message for each of them, as in PostHog.
+- Exceptions with `historical_migration` and those copied from PostHog make issues, but are never announced.
 - `person` is null, and `event.url` is the page of the issue.
 - They are not in ClickHouse. `event_data` of the delivery has their data, and is deleted with it
   after 7 days.

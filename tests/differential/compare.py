@@ -5,6 +5,7 @@ accepted.toml names its path and says why it is fine.
 
 import collections
 import fnmatch
+import hashlib
 import json
 import math
 import re
@@ -88,6 +89,13 @@ class Accepted:
     within  optional, for numbers: the largest difference
     more    optional, for lists: true if a has all that b has, and more
     cut     optional, for times: true if a is b without its fraction of a second
+    lost_hour     optional, for the rows of retention: see `is_lost_hour`
+    only_zeros    optional, for the rows of retention: see `has_only_more_zeros`
+    ranked_by_all optional, for the rows of retention: see `is_ranked_by_all`. The name of
+                  the same question without a limit, in the same section
+    ours    optional, for all `rows` or `people` of an answer: the `fingerprint` of what b
+            must have. For answers of ours that somebody has counted again. The failure
+            of the comparison names the new one, count again before you take it over
     """
 
     def __init__(self, text="", expected=None):
@@ -99,15 +107,17 @@ class Accepted:
                 raise ValueError(f"an accepted difference needs a real reason: {rule}")
             if len(parts) < 2 or not parts[0] or not parts[-1] or any(re.search(r"[*?\[]", part) for part in (parts[0], parts[-1])):
                 raise ValueError(f"too wide, name the section and the field: {rule.get('path')}")
-            if unknown := rule.keys() - {"path", "reason", "a", "b", "sent", "near", "cut", "within", "more"}:
+            if unknown := rule.keys() - {"path", "reason", "a", "b", "sent", "near", "cut", "within", "more", "lost_hour", "only_zeros", "ranked_by_all", "ours"}:
                 raise ValueError(f"unknown fields {unknown}")
+            if "ours" in rule and parts[-1] not in ("rows", "people"):
+                raise ValueError(f"`ours` is for rows or people: {rule['path']}")
         self.used = collections.Counter()
 
     def find(self, path, a, b, person_ids=()):
         if has_error(a) or has_error(b) or is_refused(b):
             return None
         for index, rule in enumerate(self.rules):
-            if not same_path(path, rule["path"]) or any(side in rule and rule[side] != value for side, value in (("a", a), ("b", b))):
+            if "ranked_by_all" in rule or "ours" in rule or not same_path(path, rule["path"]) or any(side in rule and rule[side] != value for side, value in (("a", a), ("b", b))):
                 continue
             if "near" in rule and not (is_number(a) and is_number(b) and math.isclose(a, b, rel_tol=rule["near"])):
                 continue
@@ -117,6 +127,10 @@ class Accepted:
                 continue
             if rule.get("cut") and not (isinstance(a, str) and isinstance(b, str) and a == re.sub(r"\.\d+", ".000", b)):
                 continue
+            if rule.get("lost_hour") and not is_lost_hour(a, b):
+                continue
+            if rule.get("only_zeros") and not has_only_more_zeros(a, b):
+                continue
             if rule.get("sent"):
                 key = rule["path"].rsplit("/", 1)[1]
                 if not self.expected or not all(self.expected.was_sent(person_ids, key, value) for value in (a, b)):
@@ -124,6 +138,137 @@ class Accepted:
             self.used[index] += 1
             return rule
         return None
+
+    def take_rows(self, path, a, b, answers):
+        """For rules about all rows together: b gets those of a if a rule accepts them.
+        `answers` are all of a in this section."""
+        if not (isinstance(a, dict) and isinstance(b, dict)) or has_error(a) or has_error(b):
+            return 0
+        for index, rule in enumerate(self.rules):
+            field = rule["path"].rsplit("/", 1)[1]
+            if "ours" in rule and field in a and field in b and a[field] != b[field] and same_path(f"{path}/{field}", rule["path"]) \
+                    and fingerprint(b[field]) == rule["ours"]:
+                self.used[index] += 1
+                b[field] = a[field]
+                return 1
+        if a.get("rows") == b.get("rows"):
+            return 0
+        for index, rule in enumerate(self.rules):
+            if "ranked_by_all" not in rule or not same_path(f"{path}/rows", rule["path"]):
+                continue
+            if is_ranked_by_all(a.get("rows"), b.get("rows"), (answers.get(rule["ranked_by_all"]) or {}).get("rows")):
+                self.used[index] += 1
+                b["rows"] = a["rows"]
+                return 1
+        return 0
+
+
+def fingerprint(value):
+    """Of an answer, without the last digits of its numbers."""
+    def plain(one):
+        if isinstance(one, dict):
+            return {key: plain(inner) for key, inner in one.items()}
+        if isinstance(one, list):
+            return [plain(inner) for inner in one]
+        return f"{one:.9g}" if is_number(one) else one
+
+    return hashlib.sha256(json.dumps(plain(value), sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
+
+
+def by_breakdown(rows):
+    """The rows of a retention for each value, or None if these are not such rows."""
+    if not isinstance(rows, list) or not all(isinstance(row, dict) and isinstance(row.get("values"), list) for row in rows):
+        return None
+    tables = {}
+    for row in rows:
+        tables.setdefault(row.get("breakdown_value"), []).append(row)
+    return tables
+
+
+def is_lost_hour(a, b):
+    """Retention by hour over the end of summer time: b has one hour more, the last one.
+    All numbers are equal by place. The dates are equal up to the hour that comes twice;
+    from its second time on, a is an hour ahead."""
+    left, right = by_breakdown(a), by_breakdown(b)
+    if not left or not right or list(left) != list(right):
+        return False
+    for value, rows in left.items():
+        ours = right[value]
+        dates = [row.get("date") for row in ours]
+        if len(ours) != len(rows) + 1 or not all(isinstance(date, str) and len(date) == 25 for date in dates):
+            return False
+        # 01:00-04:00 and then 01:00-05:00
+        again = [place for place in range(1, len(dates)) if dates[place][:19] == dates[place - 1][:19] and dates[place] != dates[place - 1]]
+        if len(again) != 1:
+            return False
+        for place, row in enumerate(rows):
+            wanted = {**ours[place], "date": dates[place if place < again[0] else place + 1]}
+            if not str(row.get("label")).startswith("Hour ") or any(differences(row, wanted)):
+                return False
+    return True
+
+
+OTHER = "$$_posthog_breakdown_other_$$"
+
+
+def has_only_more_zeros(a, b):
+    """Retention with a breakdown: a has more values than b, and nothing but zeros for
+    them. What both have is equal. The value for all others is never one of these."""
+    left, right = by_breakdown(a), by_breakdown(b)
+    if left is None or right is None:
+        return False
+    more = [value for value in left if value not in right]
+    if not more or any(value is None or value == OTHER for value in more):
+        return False
+    for value in more:
+        cells = [cell for row in left[value] for cell in row["values"]]
+        numbers = [cell.get(name, 0) for cell in cells for name in ("count", "aggregation_value")]
+        if not cells or not all("count" in cell for cell in cells) or not all(is_number(one) and one == 0 for one in numbers):
+            return False
+    return not any(differences([row for row in a if row.get("breakdown_value") not in more], b))
+
+
+def is_ranked_by_all(a, b, full):
+    """Retention with a breakdown, where a and b choose the values that get a table by
+    different people. Tables that both have are equal. With the same values only their
+    order differs. With others, both have as many and put the rest together, and each cell
+    has the same sum over all tables.
+
+    `full` is the answer of a with the tables of all values. By it b must be right: b shows
+    those with the most people who begin, the largest first, with exactly those numbers, and
+    the rest is the sum of all others."""
+    left, right, every = by_breakdown(a), by_breakdown(b), by_breakdown(full)
+    if not left or not right or not every or len(left) != len(right) or any(None in tables for tables in (left, right, every)) or OTHER in every:
+        return False
+    def frame(rows):
+        return [[row.get("label"), row.get("date"), [{key: one for key, one in cell.items() if key != "count"} for cell in row["values"]]] for row in rows]
+    def sums(tables):
+        cells = [[cell.get("count") for row in rows for cell in row["values"]] for rows in tables.values()]
+        return [sum(column) for column in zip(*cells)] if all(is_number(one) for cell in cells for one in cell) else None
+    frames = [frame(rows) for rows in (*left.values(), *right.values(), *every.values())]
+    if any(one != frames[0] for one in frames):
+        return False
+    is_same = left.keys() == right.keys()
+    if is_same and list(left) == list(right):
+        return False
+    if not is_same and not (list(left)[-1] == list(right)[-1] == OTHER):
+        return False
+    both = [value for value in left if value in right and (is_same or value != OTHER)]
+    if any(any(differences(left[value], right[value])) for value in both):
+        return False
+    totals = sums(left), sums(right)
+    if None in totals or any(differences(*totals)):
+        return False
+
+    def began(value):
+        return sum(row["values"][0]["count"] for row in every[value])
+    shown = [value for value in right if value != OTHER]
+    if sums(every) is None or shown != sorted(every, key=lambda value: (-began(value), value))[:len(shown)]:
+        return False
+    if any(any(differences(every[value], right[value])) for value in shown):
+        return False
+    rest = {value: rows for value, rows in every.items() if value not in shown}
+    return bool(rest) == (OTHER in right) and (not rest or not any(differences(sums(rest), sums({OTHER: right[OTHER]}))))
 
 
 def same_path(path, pattern):
@@ -165,6 +310,15 @@ def compare(a, b, accepted=None, sections=None):
             sides = [tidy_rows(side) for side in sides]
             for name in sides[0].keys() & sides[1].keys():
                 in_order_of(sides[0][name], sides[1][name])
+        if section in ("wide", "random", "web", "people"):
+            sides = [sides[0], {name: dict(answer) if isinstance(answer, dict) else answer for name, answer in sides[1].items()}]
+            for name in sides[0].keys() & sides[1].keys():
+                fine += accepted.take_rows(f"{section}/{name}", sides[0][name], sides[1][name], sides[0])
+        if section == "people":   # behind an answer that a does not have
+            without = {name for name in sides[1].keys() - sides[0].keys() if any(is_refused(a.get(other, {}).get(name)) for other in ("wide", "random"))}
+            sides = [sides[0], {name: answer for name, answer in sides[1].items() if name not in without}]
+            if without:
+                notes.append(f"people: a refused the question itself for {', '.join(sorted(without))}, not compared")
         for path, left, right in differences(*sides, section):
             parts = path.split("/")
             if not same_namespace and section == "flags" and parts[2:] and parts[2].startswith("rollout"):
@@ -195,9 +349,10 @@ def tidy_rows(value):
 def in_order_of(a, b):
     """PostHog lists breakdown values with the same number in any order. Puts the rows of
     b in the order of a if they are for the same values, and the numbers they are sorted
-    by come in the same order on both sides. So only equal ones can change places."""
+    by come in the same order on both sides. So only equal ones can change places.
+    Retention is left as it is: equal values come by name there, on both sides."""
     rows = [side.get("rows") for side in (a, b) if isinstance(side, dict)]
-    if len(rows) != 2 or not all(isinstance(side, list) and side for side in rows):
+    if len(rows) != 2 or not all(isinstance(side, list) and side for side in rows) or all(by_breakdown(side) for side in rows):
         return
     steps = [[row if isinstance(row, list) else [row] for row in side] for side in rows]
     if not all(row and isinstance(row[0], dict) and "breakdown_value" in row[0] for side in steps for row in side):
@@ -205,7 +360,8 @@ def in_order_of(a, b):
     names = [[json.dumps([row[0].get(key) for key in ("breakdown_value", "compare_label", "order", "status", "date", "label")]) if len(row) == 1
               else json.dumps(row[0]["breakdown_value"]) for row in side] for side in steps]
     sizes = [[(row[-1].get("count"), row[-1].get("aggregated_value")) for row in side] for side in steps]
-    if len(set(names[0])) == len(names[0]) and sorted(names[0]) == sorted(names[1]) and sizes[0] == sizes[1]:
+    if len(set(names[0])) == len(names[0]) and sorted(names[0]) == sorted(names[1]) and sizes[0] == sizes[1] \
+            and all(size != (None, None) for size in sizes[0]):   # else nothing says what the order is by
         found = dict(zip(names[1], rows[1]))
         b["rows"] = [found[name] for name in names[0]]
 

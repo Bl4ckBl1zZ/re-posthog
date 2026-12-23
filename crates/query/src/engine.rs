@@ -10,7 +10,7 @@ use app_core::error::ApiError;
 use app_core::ids::{TeamId, UserId};
 use app_core::persons::PersonStore;
 use app_core::query::{
-    Freshness, PERSON_COLUMNS, People, QueryEngine, QueryRequest, QueryResponse,
+    Freshness, PERSON_COLUMNS, People, QueryEngine, QueryRequest, QueryResponse, Waits,
 };
 use app_core::teams::{Team, TeamDirectory};
 use async_trait::async_trait;
@@ -36,7 +36,7 @@ use crate::hogql::{
     PropertyType, channel_rules, compile, parse_query,
 };
 use crate::insights::{CompareInput, Insight, laid_over};
-use crate::queue::{Queue, Slot, Who};
+use crate::queue::{Need, Queue, Slot, Who};
 use crate::traces;
 use crate::web;
 use crate::work::aside;
@@ -46,6 +46,8 @@ use crate::work::aside;
 const RUNNING: usize = 2;
 /// Long enough for all tiles of a few dashboards. Who closes the page leaves the queue.
 const QUEUE_TIME: Duration = Duration::from_secs(300);
+/// A long query may have to wait for a few others of its kind.
+const LONG_QUEUE_TIME: Duration = Duration::from_secs(900);
 /// How often a query without enough memory runs again, and how long it waits before.
 const AGAIN: [Duration; 3] = [
     Duration::ZERO,
@@ -384,6 +386,7 @@ impl Engine {
             queue: &self.queue,
             who: (target.environment.team, target.user),
             bytes: compiled.sql.len() + params.sum::<usize>(),
+            is_long: compiled.reads_whole_json(),
             done: 0,
         }
     }
@@ -456,6 +459,7 @@ struct Tries<'a> {
     queue: &'a Queue,
     who: Who,
     bytes: usize,
+    is_long: bool,
     done: usize,
 }
 
@@ -466,7 +470,15 @@ impl Tries<'_> {
 
     async fn slot(&mut self) -> Result<Slot, RunError> {
         let is_again = self.done > 0;
-        let slot = self.queue.slot(self.who, self.bytes, is_again, QUEUE_TIME);
+        let need = Need {
+            alone: is_again,
+            is_long: self.is_long,
+        };
+        let patience = match self.is_long {
+            true => LONG_QUEUE_TIME,
+            false => QUEUE_TIME,
+        };
+        let slot = self.queue.slot(self.who, self.bytes, need, patience);
         let slot = slot.await.ok_or(RunError::Busy)?;
         if is_again {
             tracing::info!(team = %self.who.0, "a query runs again for lack of memory");
@@ -1015,6 +1027,14 @@ impl QueryEngine for Engine {
                 format!("Queries of kind `{kind}` are not supported."),
             )),
         }
+    }
+
+    fn waits(&self, team: TeamId, user: Option<UserId>, name: &str) -> Option<Waits> {
+        self.queue.waits((team, user), name)
+    }
+
+    fn stop(&self) {
+        self.queue.stop();
     }
 
     async fn people(&self, team: TeamId, query: &Value) -> Result<People, ApiError> {

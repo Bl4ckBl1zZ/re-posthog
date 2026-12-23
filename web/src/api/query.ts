@@ -1,4 +1,6 @@
-import { keepPreviousData, type QueryClient, useQuery, useQueryClient } from '@tanstack/react-query'
+import { hashKey, keepPreviousData, type QueryClient, useQuery, useQueryClient } from '@tanstack/react-query'
+
+import { useEffect, useState } from 'react'
 
 import { ApiError, environmentPath, request } from './request'
 
@@ -30,18 +32,33 @@ export interface QueryAnswer<Results = unknown> {
 
 const queryKey = (teamId: number, spec: QuerySpec | null) => ['query', teamId, spec] as const
 
+/** The names of the requests that run, by the hash of their key, to ask the server what they wait for. */
+const names = new Map<string, string>()
+/** How often to ask. Most queries are done before the first time. */
+const ASK_EVERY = 5000
+
 const options = <Results>(teamId: number, spec: QuerySpec | null, force = false) => ({
   queryKey: queryKey(teamId, spec),
-  queryFn: ({ signal }: { signal: AbortSignal }) =>
-    request<QueryAnswer<Results>>('POST', environmentPath(teamId, 'query/'), {
-      body: {
-        query: spec?.query,
-        filters_override: spec?.filtersOverride,
-        variables_override: spec?.variablesOverride,
-        ...(force && { refresh: 'force_blocking' }),
-      },
-      signal,
-    }),
+  queryFn: async ({ signal }: { signal: AbortSignal }) => {
+    const hash = hashKey(queryKey(teamId, spec))
+    const name = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
+    names.set(hash, name)
+    try {
+      return await request<QueryAnswer<Results>>('POST', environmentPath(teamId, 'query/'), {
+        body: {
+          query: spec?.query,
+          filters_override: spec?.filtersOverride,
+          variables_override: spec?.variablesOverride,
+          ...(force && { refresh: 'force_blocking' }),
+        },
+        headers: { 'X-Query-Id': name },
+        signal,
+      })
+    } finally {
+      // A newer request may have its own already.
+      if (names.get(hash) === name) names.delete(hash)
+    }
+  },
   // The server has tried for up to a minute already, and a wrong query stays wrong.
   retry: false,
 })
@@ -65,6 +82,8 @@ export interface QueryRun<Results = unknown> {
   data: QueryAnswer<Results> | undefined
   error: Error | null
   isRunning: boolean
+  /** It has not started: the server runs only one query at a time that takes minutes. */
+  waitsForLong: boolean
   /** `data` belongs to the query before this one. Show it as old. */
   isOutdated: boolean
   /** Someone has stopped it before there was a result. */
@@ -73,6 +92,30 @@ export interface QueryRun<Results = unknown> {
   cancel: () => void
   /** Runs it again, past the results that the server has kept. */
   refresh: () => void
+}
+
+/** Whether the query with this key waits for another long one. Asks only while it runs. */
+function useWaitsForLong(teamId: number, hash: string, isRunning: boolean): boolean {
+  const [waiting, setWaiting] = useState<string | null>(null)
+  useEffect(() => {
+    if (!isRunning) return
+    let isOver = false
+    const ask = async () => {
+      const name = names.get(hash)
+      if (!name) return
+      const path = environmentPath(teamId, 'query/turn/')
+      const { waits } = await request<{ waits: string | null }>('GET', path, { query: { name } })
+      if (!isOver) setWaiting(waits === 'for_long' ? hash : null)
+    }
+    // Without an answer it only says less.
+    const timer = setInterval(() => void ask().catch(() => undefined), ASK_EVERY)
+    return () => {
+      isOver = true
+      clearInterval(timer)
+      setWaiting(null)
+    }
+  }, [teamId, hash, isRunning])
+  return isRunning && waiting === hash
 }
 
 /**
@@ -97,10 +140,12 @@ export function useQueryRun<Results = unknown>(teamId: number, spec: QuerySpec |
     },
   })
   const isRunning = fetchStatus !== 'idle'
+  const waitsForLong = useWaitsForLong(teamId, hashKey(queryKey(teamId, spec)), isRunning)
   return {
     data,
     error,
     isRunning,
+    waitsForLong,
     isOutdated: isPlaceholderData,
     isCancelled: spec !== null && !isRunning && !error && (isPending || isPlaceholderData),
     cancel: () => void client.cancelQueries({ queryKey: queryKey(teamId, spec), exact: true }),
@@ -109,6 +154,10 @@ export function useQueryRun<Results = unknown>(teamId: number, spec: QuerySpec |
     },
   }
 }
+
+/** What a query does that has no result yet. */
+export const describeRun = ({ waitsForLong }: Pick<QueryRun, 'waitsForLong'>): string =>
+  waitsForLong ? 'Waiting until another long query is done…' : 'Calculating…'
 
 /** What went wrong with a query, and whether the same query may work later. */
 export function explainQueryError(error: Error): { title: string; detail: string; canRetry: boolean } {

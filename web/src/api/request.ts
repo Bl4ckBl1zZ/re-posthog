@@ -27,6 +27,7 @@ type Query = Record<string, string | number | boolean | null | undefined>
 export interface RequestOptions {
   body?: unknown
   query?: Query
+  headers?: Record<string, string>
   signal?: AbortSignal
 }
 
@@ -101,7 +102,7 @@ export async function sendRequest(request: Request): Promise<Response> {
 }
 
 export function send(method: string, path: string, options: RequestOptions = {}): Promise<Response> {
-  const headers: Record<string, string> = options.body === undefined ? {} : { 'Content-Type': 'application/json' }
+  const headers = { ...options.headers, ...(options.body !== undefined && { 'Content-Type': 'application/json' }) }
   return sendRequest(
     new Request(toUrl(path, options.query), {
       method,

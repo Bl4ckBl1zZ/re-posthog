@@ -8,6 +8,7 @@ export const isShare = (metric: Metric) =>
 
 /** The value of a variant, or null without data. */
 export function valueOf(metric: Metric, result: VariantResult): number | null {
+  if (metric.metric_type === 'quantile') return result.quantile_grid?.[0] ?? null
   const below =
     metric.metric_type === 'ratio' || metric.metric_type === 'retention'
       ? (result.denominator_sum ?? 0)

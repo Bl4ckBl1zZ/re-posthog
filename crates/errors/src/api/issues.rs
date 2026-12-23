@@ -15,6 +15,7 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use super::{Body, READ, WRITE, check_assignee, check_text, read_body, record};
+use crate::messages::{self, Change};
 
 const SCOPE: &str = "ErrorTrackingIssue";
 const MAX_ISSUES: usize = 1000;
@@ -206,7 +207,7 @@ pub async fn update(
     let id = find(&context, access.team.id, id).await?.id;
     let mut transaction = context.postgres.begin().await?;
     if let Some(status) = change.status {
-        set_status(&mut transaction, &access, &[id], status).await?;
+        set_status(&context, &mut transaction, &access, &[id], status).await?;
     }
     if change.name.is_some() || change.description.is_some() {
         sqlx::query(
@@ -234,6 +235,7 @@ pub async fn update(
 }
 
 async fn set_status(
+    context: &Context,
     db: &mut PgConnection,
     access: &TeamAccess,
     ids: &[Uuid],
@@ -250,6 +252,9 @@ async fn set_status(
     .fetch_all(&mut *db)
     .await?;
     for id in changed {
+        if status == Status::Active {
+            messages::send(context, db, access.team.id, id, Change::Reopened(None)).await?;
+        }
         let detail = json!({"fields": ["status"], "status": status});
         record(db, access, (SCOPE, &id.to_string()), "updated", detail).await?;
     }
@@ -426,6 +431,7 @@ pub async fn split(
     let mut new = vec![];
     for (fingerprint, first_seen) in taken {
         let id = Uuid::now_v7();
+        // Not announced: a person made it from exceptions that are known.
         sqlx::query(
             "INSERT INTO error_issues (id, team_id, name, description, first_seen) \
              VALUES ($1, $2, $3, $4, $5)",
@@ -492,7 +498,7 @@ pub async fn bulk(
     let mut transaction = context.postgres.begin().await?;
     match (change.action.as_str(), change.status) {
         ("set_status", Some(status)) => {
-            set_status(&mut transaction, &access, &change.ids, status).await?;
+            set_status(&context, &mut transaction, &access, &change.ids, status).await?;
         }
         ("set_status", None) => return Err(ApiError::invalid("status", "Pick a status.")),
         ("assign", _) => {

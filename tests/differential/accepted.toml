@@ -9,6 +9,7 @@
 #   sent = true                             # optional, for a person's property:
 #                                           # any value this person really sent
 #   near = 1e-7                             # optional: largest relative difference
+#   ours = "0123456789abcdef"               # optional: only this answer of ours, by its fingerprint
 #   cut = true                              # optional: a is b without parts of a second
 #   reason = "Why users do not lose anything by it, with a link to the decision."
 #
@@ -287,6 +288,42 @@ a = "(missing)"
 reason = "We also tell the period of web analytics, as both do for insights. PostHog leaves it out there."
 
 [[accept]]
+path = "random/new york retention 10/rows"
+only_zeros = true
+reason = """24-hour windows with a breakdown, in which nobody begins. PostHog takes 1970 as the
+beginning of people who never began (minIf over no events in retention_base_query_rolling.py is
+not NULL), so each of their browsers gets a table of zeros. Ours has none. Only zeros are
+accepted, and never for "Other": there PostHog may count these people. Agreed with H1, who
+counted the events again."""
+
+[[accept]]
+path = "random/new york retention 11/rows"
+lost_hour = true
+reason = """Hours over the end of summer time: the period has 50 hours. PostHog counts them by the
+local clock (_estimated_intervals_between in query_date_range.py), so it shows 49, and the dates
+from the hour that comes twice on are one hour ahead. The numbers agree by place. That someone
+who begins in the last hour is missing there follows from PostHog's code only, not from data.
+Agreed with H1."""
+
+[[accept]]
+path = "wide/retention limit 24 hours/rows"
+ranked_by_all = "retention limit 24 hours all"
+reason = """24-hour windows with a breakdown. PostHog chooses and orders the browsers by all
+people, also those who never began, since it takes 1970 as their beginning (see "new york retention
+10"). We take those who began. Only which browsers get a table and which are in "Other" may differ: each browser that both
+show has the same numbers, and each cell the same sum. Ours must be the ones with the most people
+who began by PostHog's own answer with all browsers, with exactly its numbers. Proven by H1 with this
+question and the same one by calendar days, where these people do not count in PostHog either."""
+
+[[accept]]
+path = "wide/retention limit 24 hours all/rows"
+ranked_by_all = "retention limit 24 hours all"
+reason = """24-hour windows with a breakdown. PostHog chooses and orders the browsers by all
+people, also those who never began, since it takes 1970 as their beginning (see "new york retention
+10"). We take those who began. Only the order may differ, and ours must be by the people who began. Proven by H1 with this
+question and the same one by calendar days, where these people do not count in PostHog either."""
+
+[[accept]]
 path = "people/*stickiness*/people"
 more = true
 reason = "With several series or a comparison, PostHog lists the people of all series and periods together (to_actors_query in stickiness_query_runner.py). We list those of the point that was clicked, as many as the chart says."
@@ -305,3 +342,138 @@ reason = "The same as $current_url: stored only together with another change."
 path = "persons/*/properties/$viewport_width"
 sent = true
 reason = "The same as $current_url: stored only together with another change."
+
+# Exactly these answers of ours, see `ours` in compare.py. The reason says which were counted again.
+
+[[accept]]
+path = "people/trends quarter/people"
+ours = "d20ab0939b0e04a0"
+reason = "If a range begins or ends within an interval, PostHog lists the people of the whole interval (`_time_series_actors_window` in trends_actors_query_builder.py), more than the chart counts. We list those of the range. Counted again by H1 from the events, person by person."
+
+[[accept]]
+path = "people/berlin monday trends 28/people"
+ours = "fb70bb7ba2492f34"
+reason = "If a range begins or ends within an interval, PostHog lists the people of the whole interval (`_time_series_actors_window` in trends_actors_query_builder.py), more than the chart counts. We list those of the range. Counted again by H1 from the events, person by person."
+
+[[accept]]
+path = "people/berlin monday trends 30/people"
+ours = "927ba23836ce3416"
+reason = "If a range begins or ends within an interval, PostHog lists the people of the whole interval (`_time_series_actors_window` in trends_actors_query_builder.py), more than the chart counts. We list those of the range. Counted again by H1 from the events, person by person."
+
+[[accept]]
+path = "people/berlin monday trends 48/people"
+ours = "de57fa3bb9d10555"
+reason = "If a range begins or ends within an interval, PostHog lists the people of the whole interval (`_time_series_actors_window` in trends_actors_query_builder.py), more than the chart counts. We list those of the range. Counted again by H1 from the events, person by person."
+
+[[accept]]
+path = "people/new york trends 12/people"
+ours = "493bb7881a563b0c"
+reason = "If a range begins or ends within an interval, PostHog lists the people of the whole interval (`_time_series_actors_window` in trends_actors_query_builder.py), more than the chart counts. We list those of the range. Counted again by H1 from the events, person by person."
+
+[[accept]]
+path = "people/new york trends 14/people"
+ours = "e3674bf39d29ca89"
+reason = "If a range begins or ends within an interval, PostHog lists the people of the whole interval (`_time_series_actors_window` in trends_actors_query_builder.py), more than the chart counts. We list those of the range. Counted again by H1 from the events, person by person."
+
+[[accept]]
+path = "people/utc trends 02/people"
+ours = "304c9d307d957b75"
+reason = "If a range begins or ends within an interval, PostHog lists the people of the whole interval (`_time_series_actors_window` in trends_actors_query_builder.py), more than the chart counts. We list those of the range. Counted again by H1 from the events, person by person."
+
+[[accept]]
+path = "people/utc trends 08/people"
+ours = "a6c0fb4c3ea03a0b"
+reason = "If a range begins or ends within an interval, PostHog lists the people of the whole interval (`_time_series_actors_window` in trends_actors_query_builder.py), more than the chart counts. We list those of the range. Counted again by H1 from the events, person by person."
+
+[[accept]]
+path = "people/utc trends 48/people"
+ours = "c178c4f6fa6c009a"
+reason = "If a range begins or ends within an interval, PostHog lists the people of the whole interval (`_time_series_actors_window` in trends_actors_query_builder.py), more than the chart counts. We list those of the range. Counted again by H1 from the events, person by person."
+
+[[accept]]
+path = "people/berlin monday trends 10/people"
+ours = "fc23df289bf1171c"
+reason = "The previous period with compare_to -3d, by week. PostHog lists 16 to 22 October, which is no point of its chart; we list the point that was clicked, 19 to 25 October. Both counted again by H1 from the events, person by person."
+
+[[accept]]
+path = "people/utc trends 16/people"
+ours = "896a7fa4888b8fc0"
+reason = "\"Other\" of weekly active people. PostHog lists one of company 13, which has a line of its own, and leaves out one whom its chart counts. We list the ten of the chart. Counted again by H1 from the events."
+
+[[accept]]
+path = "people/trends pie breakdown/people"
+ours = "8cee6e90ca3fde47"
+reason = "PostHog lists everybody behind \"Other\", also those of the values with a line of their own (a TODO in its breakdown.py). We list those of the values without one. Counted again by H1 from the events, person by person."
+
+[[accept]]
+path = "people/trends three breakdowns/people"
+ours = "c0ecba19bb48f60e"
+reason = "PostHog lists everybody behind \"Other\", also those of the values with a line of their own (a TODO in its breakdown.py). We list those of the values without one. Counted again by H1 from the events, person by person."
+
+[[accept]]
+path = "people/trends normal urls/people"
+ours = "97b70b2614d839f7"
+reason = "PostHog lists everybody behind \"Other\", also those of the values with a line of their own (a TODO in its breakdown.py). We list those of the values without one. Counted again by H1 from the events, person by person."
+
+[[accept]]
+path = "random/utc trends 45/rows"
+ours = "a25bf4e7e77a3b30"
+reason = "The minimum with a breakdown. PostHog folds from 0 (`arrayFold` with `least` in trends_query_builder.py), so its minimum is never above 0. In all 48 rows it has min(ours, 0). Ours counted again by H1 from the events."
+
+[[accept]]
+path = "random/berlin monday trends 25/rows"
+ours = "0a2c16665f95dfbe"
+reason = "A total compared by hour. PostHog ends the previous period at 00:00 of its last day, the current one at 23:59:59. Ours are equally long. Counted again by H1 from the events."
+
+[[accept]]
+path = "random/new york trends 26/rows"
+ours = "3ee9e965261f0ca5"
+reason = "A total compared by hour. PostHog ends the previous period at 00:00 of its last day, the current one at 23:59:59. Ours are equally long. Counted again by H1 from the events."
+
+[[accept]]
+path = "random/berlin monday trends 45/rows"
+ours = "0159b7e96f3b5832"
+reason = "PostHog names the first intervals of the previous period by the dates of the current one. We name the days that are counted. All numbers are the same."
+
+[[accept]]
+path = "random/new york trends 04/rows"
+ours = "ec6834b149e42eae"
+reason = "PostHog names the first intervals of the previous period by the dates of the current one. We name the days that are counted. All numbers are the same."
+
+[[accept]]
+path = "random/berlin monday funnels 13/rows"
+ours = "7d379ba3c1236086"
+reason = "PostHog orders and cuts the values of a funnel by the numbers of the steps only (`ORDER BY step_3 DESC, ...` in funnel.py). Which of several values with equal numbers comes first or falls into \"Other\" is chance there. Every number of steps is the same."
+
+[[accept]]
+path = "wide/funnel step 1 by path/rows"
+ours = "b81f57eac9b95ba3"
+reason = "PostHog orders and cuts the values of a funnel by the numbers of the steps only (`ORDER BY step_3 DESC, ...` in funnel.py). Which of several values with equal numbers comes first or falls into \"Other\" is chance there. Every number of steps is the same."
+
+[[accept]]
+path = "wide/currency always/rows"
+ours = "94cd89176266d82f"
+reason = "Other exchange rates from 2025 on, see docs/differences.md. At most 1.3 % for all currencies together and 4.4 % for one chosen by the event."
+
+[[accept]]
+path = "wide/currency of the event/rows"
+ours = "f8fd68295b0ab832"
+reason = "Other exchange rates from 2025 on, see docs/differences.md. At most 1.3 % for all currencies together and 4.4 % for one chosen by the event."
+
+[[accept]]
+path = "random/berlin monday trends 25/resolved_compare_date_range/date_to"
+a = "2026-10-12T00:00:00+02:00"
+b = "2026-10-12T23:59:59.999999+02:00"
+reason = "A total compared by hour, see the rows of the same question."
+
+[[accept]]
+path = "random/new york trends 26/resolved_compare_date_range/date_from"
+a = "2026-10-31T00:00:00-04:00"
+b = "2026-10-30T00:00:00-04:00"
+reason = "A total compared by hour, see the rows of the same question."
+
+[[accept]]
+path = "random/new york trends 26/resolved_compare_date_range/date_to"
+a = "2026-10-31T00:00:00-04:00"
+b = "2026-10-30T23:59:59.999999-04:00"
+reason = "A total compared by hour, see the rows of the same question."

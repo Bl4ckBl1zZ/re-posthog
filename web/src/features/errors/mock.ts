@@ -76,6 +76,7 @@ export const mock: MockFeature = () => {
     aggregations: numbers(index),
     fingerprints: [{ fingerprint: `fingerprint-${index}`, first_seen: at(9000) }],
   }))
+  const spikes = { multiplier: 10, threshold: 500, snooze_duration_minutes: 10 }
   const rules = new Map<string, Rule[]>([
     [
       'suppression_rules',
@@ -184,6 +185,8 @@ export const mock: MockFeature = () => {
         context: raw_id === 'app/0' ? context : null,
       })),
     }),
+    'GET /api/projects/:team/error_tracking/spike_detection_config': () => spikes,
+    'PATCH /api/projects/:team/error_tracking/spike_detection_config': ({ body }) => Object.assign(spikes, body),
     'GET /api/projects/:team/error_tracking/rules/:kind': ({ params }) => ({ results: rules.get(params.kind ?? '') ?? [] }),
     'POST /api/projects/:team/error_tracking/rules/:kind': ({ params, body }) => {
       const list = rules.get(params.kind ?? '') ?? []

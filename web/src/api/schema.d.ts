@@ -170,6 +170,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/environments/{team_id}/query/turn/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Tells what a query of the same person waits for, by the `X-Query-Id` of its request. */
+        get: operations["getQueryTurn"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/environments/{team_id}/query/validate/": {
         parameters: {
             query?: never;
@@ -913,6 +930,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/projects/{team_id}/actions/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Shows which events of the last 7 days match, before the action is saved. */
+        post: operations["previewAction"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/projects/{team_id}/actions/{id}": {
         parameters: {
             query?: never;
@@ -1206,6 +1240,23 @@ export interface paths {
         head?: never;
         /** Adds persons to a static cohort. */
         patch: operations["addPersonsToCohort"];
+        trace?: never;
+    };
+    "/api/projects/{team_id}/cohorts/{id}/calculation_history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The last calculations, the newest first. The server keeps 200 of them. */
+        get: operations["getCohortHistory"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/projects/{team_id}/cohorts/{id}/duplicate_as_static_cohort": {
@@ -1927,6 +1978,24 @@ export interface paths {
         patch: operations["updateErrorRule"];
         trace?: never;
     };
+    "/api/projects/{team_id}/error_tracking/spike_detection_config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Shows when an issue counts as spiking. */
+        get: operations["getErrorSpikeSettings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Changes when an issue counts as spiking. */
+        patch: operations["updateErrorSpikeSettings"];
+        trace?: never;
+    };
     "/api/projects/{team_id}/error_tracking/stack_frames/batch_get": {
         parameters: {
             query?: never;
@@ -2240,6 +2309,74 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/projects/{team_id}/experiments/bulk_update_tags": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Changes the tags of many experiments. */
+        post: operations["bulkUpdateExperimentTags"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/experiments/calculate_running_time": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** How many people an experiment needs, and for how long it must run. Changes nothing. */
+        post: operations["calculateExperimentRunningTime"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/experiments/matching_ids": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The ids of all experiments that fit the filters of the list, to change them together. */
+        get: operations["listMatchingExperimentIds"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/experiments/stats": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Counts experiments that were started and ended. */
+        get: operations["getExperimentStats"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/projects/{team_id}/experiments/{id}": {
         parameters: {
             query?: never;
@@ -2344,6 +2481,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/projects/{team_id}/experiments/{id}/freeze_exposure": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Keeps new people out of a running experiment. Those who take part keep their variants,
+         *     and what they do still counts.
+         */
+        post: operations["freezeExperimentExposure"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/experiments/{id}/health": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * What is wrong with the settings of an experiment. The query for exposures has the
+         *     checks of who takes part.
+         */
+        get: operations["getExperimentHealth"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/projects/{team_id}/experiments/{id}/launch": {
         parameters: {
             query?: never;
@@ -2372,6 +2549,23 @@ export interface paths {
         put?: never;
         /** Disables the flag of a running experiment. */
         post: operations["pauseExperiment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/experiments/{id}/recalculate_timeseries": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Calculates the results of a metric for all days. This runs in the background, and once. */
+        post: operations["recalculateExperimentTimeseries"];
         delete?: never;
         options?: never;
         head?: never;
@@ -2429,6 +2623,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/projects/{team_id}/experiments/{id}/timeseries_results": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The results of a metric for each day since the start. */
+        get: operations["getExperimentTimeseries"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/projects/{team_id}/experiments/{id}/unarchive": {
         parameters: {
             query?: never;
@@ -2440,6 +2651,23 @@ export interface paths {
         put?: never;
         /** Brings an archived experiment back, and its flag if it was archived with it. */
         post: operations["unarchiveExperiment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/experiments/{id}/unfreeze_exposure": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Lets new people into a frozen experiment again. */
+        post: operations["unfreezeExperimentExposure"];
         delete?: never;
         options?: never;
         head?: never;
@@ -4910,6 +5138,22 @@ export interface components {
         Bars: {
             results: Record<string, never>[];
         };
+        /** @description The control group in the result of a metric. */
+        Baseline: {
+            /** Format: double */
+            denominator_sum?: number | null;
+            /** Format: double */
+            denominator_sum_squares?: number | null;
+            /** Format: int64 */
+            number_of_samples: number;
+            /** Format: double */
+            numerator_denominator_sum_product?: number | null;
+            step_counts?: number[] | null;
+            /** Format: double */
+            sum: number;
+            /** Format: double */
+            sum_squares?: number | null;
+        };
         BlastRadius: {
             /**
              * Format: int64
@@ -4991,6 +5235,20 @@ export interface components {
             persons_deleted: number;
             persons_found: number;
         };
+        Calculation: {
+            /**
+             * Format: int64
+             * @description Members it found. Null if it failed.
+             */
+            count?: number | null;
+            /** Format: int64 */
+            duration_ms: number;
+            error_message?: string | null;
+            /** Format: date-time */
+            finished_at: string;
+            /** Format: int64 */
+            id: number;
+        };
         ChangeLogsSettings: {
             /**
              * Format: int64
@@ -5021,6 +5279,24 @@ export interface components {
             name: string | null;
             /** @default null */
             pinned: boolean | null;
+        };
+        Check: {
+            /**
+             * Format: date-time
+             * @description The end of the data that it read.
+             */
+            as_of: string;
+            description: string;
+            key: string;
+            name: string;
+            /** @description Why it did not look. */
+            reason?: string | null;
+            rows: Record<string, never>[];
+            rule?: Record<string, never> | null;
+            /** @description `passed`, `finding`, `not_applicable` or `not_checked`. */
+            status: string;
+            /** @description What it read. */
+            values: Record<string, never>;
         };
         CheckReset: {
             /** @description From the link. */
@@ -5069,6 +5345,8 @@ export interface components {
              *     environment in the address.
              */
             version?: number | null;
+            /** @description The last calculation worked, but not as somebody may expect. */
+            warning?: string | null;
         };
         /**
          * @description What can be set. Whatever is left out stays. PostHog's web app sends a form
@@ -5574,6 +5852,19 @@ export interface components {
             /** @description One trace that has it. */
             trace_id: string;
         };
+        Estimate: {
+            /** Format: double */
+            baseline_value?: number | null;
+            /** Format: int64 */
+            recommended_running_time_days?: number | null;
+            /**
+             * Format: int64
+             * @description People in all variants together.
+             */
+            recommended_sample_size?: number | null;
+            /** Format: double */
+            variance?: number | null;
+        };
         EventDefinition: {
             /**
              * Format: date-time
@@ -5734,6 +6025,8 @@ export interface components {
             name: string | null;
             /** @default null */
             only_count_matured_users: boolean | null;
+            /** @description The experiment as it was loaded, with `saved_metrics_ids`. */
+            original_experiment?: Record<string, never> | null;
             parameters?: Record<string, never> | null;
             /** @default null */
             primary_metrics_ordered_uuids: string[] | null;
@@ -5767,8 +6060,9 @@ export interface components {
             update_feature_flag_params: boolean;
             /**
              * Format: int32
-             * @description The version that was edited. If somebody changed the experiment since, the
-             *     change is refused.
+             * @description The version that was edited. If somebody changed the experiment since, both
+             *     changes are merged. That needs `original_experiment`, and is refused if both
+             *     changed the same.
              * @default null
              */
             version: number | null;
@@ -5776,6 +6070,7 @@ export interface components {
         /** @description An experiment, in the format of PostHog's API. */
         ExperimentView: {
             archived: boolean;
+            can_freeze_exposure: boolean;
             conclusion?: string | null;
             conclusion_comment?: string | null;
             /** Format: date-time */
@@ -5813,7 +6108,7 @@ export interface components {
             /** Format: date-time */
             start_date?: string | null;
             stats_config: Record<string, never>;
-            /** @description `draft`, `running`, `paused` or `stopped`. */
+            /** @description `draft`, `running`, `paused`, `exposure_frozen` or `stopped`. */
             status: string;
             tags: string[];
             type: string;
@@ -5995,6 +6290,21 @@ export interface components {
             /** Format: int32 */
             version: number;
         };
+        Finding: {
+            /** @description Buttons that help. */
+            actions: string[];
+            /** @description The check that found it. */
+            check: string;
+            code: string;
+            detail: string;
+            diagnostic_ref?: string | null;
+            evidence: Record<string, never>;
+            reason?: string | null;
+            /** @description `critical`, `warning` or `info`. */
+            severity: string;
+            subcode?: string | null;
+            title: string;
+        };
         Finished: {
             /** @description By the id of the symbol set. */
             content_hashes: {
@@ -6145,6 +6455,8 @@ export interface components {
             hasSpans: boolean;
         };
         Health: {
+            /** @description Commit that the running server was built from, or `unknown`. */
+            commit: string;
             /** @description Version of the running server. */
             version: string;
             /** @description Changes when the embedded web app changes. */
@@ -6519,6 +6831,20 @@ export interface components {
              * @description The same for spans.
              */
             traces_retention_days: number;
+        };
+        MatchingEvent: {
+            distinct_id: string;
+            event: string;
+            /** @description Of the element that was clicked. */
+            text?: string | null;
+            timestamp: string;
+            /** @description Of the page. */
+            url?: string | null;
+            uuid: string;
+        };
+        MatchingIds: {
+            ids: number[];
+            total: number;
         };
         Member: {
             /** Format: uuid */
@@ -6901,6 +7227,28 @@ export interface components {
             }[];
         };
         /** @description One page of a list. */
+        Page_Calculation: {
+            /** Format: int64 */
+            count: number;
+            /** @description Address of the next page. */
+            next?: string | null;
+            previous?: string | null;
+            results: {
+                /**
+                 * Format: int64
+                 * @description Members it found. Null if it failed.
+                 */
+                count?: number | null;
+                /** Format: int64 */
+                duration_ms: number;
+                error_message?: string | null;
+                /** Format: date-time */
+                finished_at: string;
+                /** Format: int64 */
+                id: number;
+            }[];
+        };
+        /** @description One page of a list. */
         Page_Cohort: {
             /** Format: int64 */
             count: number;
@@ -6950,6 +7298,8 @@ export interface components {
                  *     environment in the address.
                  */
                 version?: number | null;
+                /** @description The last calculation worked, but not as somebody may expect. */
+                warning?: string | null;
             }[];
         };
         /** @description One page of a list. */
@@ -7039,6 +7389,7 @@ export interface components {
             previous?: string | null;
             results: {
                 archived: boolean;
+                can_freeze_exposure: boolean;
                 conclusion?: string | null;
                 conclusion_comment?: string | null;
                 /** Format: date-time */
@@ -7076,7 +7427,7 @@ export interface components {
                 /** Format: date-time */
                 start_date?: string | null;
                 stats_config: Record<string, never>;
-                /** @description `draft`, `running`, `paused` or `stopped`. */
+                /** @description `draft`, `running`, `paused`, `exposure_frozen` or `stopped`. */
                 status: string;
                 tags: string[];
                 type: string;
@@ -7566,6 +7917,32 @@ export interface components {
                 [key: string]: components["schemas"]["Person"];
             };
         };
+        Plan: {
+            baseline_stats?: components["schemas"]["Baseline"] | null;
+            /**
+             * Format: double
+             * @description What the metric is now: a share from 0 to 1, or a value of each person.
+             */
+            baseline_value?: number | null;
+            /**
+             * Format: double
+             * @description People who see the experiment each day.
+             */
+            exposure_rate_per_day?: number | null;
+            metric_type: components["schemas"]["Sizing"];
+            /**
+             * Format: double
+             * @description The smallest change that should be found, in percent of the baseline.
+             */
+            minimum_detectable_effect: number;
+            /**
+             * Format: int32
+             * @description With the control group. Two without it.
+             */
+            number_of_variants?: number | null;
+            /** Format: double */
+            variance?: number | null;
+        };
         Playlist: {
             /** Format: date-time */
             created_at: string;
@@ -7604,6 +7981,18 @@ export interface components {
             email_service_available: boolean;
             /** @description False until there is a user. The first one manages the instance. */
             initiated: boolean;
+        };
+        Preview: {
+            /**
+             * Format: int64
+             * @description Matching events of the last 7 days.
+             */
+            count: number;
+            /** @description The newest 10 of them. */
+            results: components["schemas"]["MatchingEvent"][];
+        };
+        PreviewRequest: {
+            steps: components["schemas"]["ActionStep"][];
         };
         Problem: {
             end: number;
@@ -7791,6 +8180,23 @@ export interface components {
             condition_index?: number | null;
             description?: string | null;
             reason: string;
+        };
+        Recalculating: {
+            /** @description Only its `uuid` is read. */
+            metric: Record<string, never>;
+        };
+        /** @description A calculation of all days of a metric. */
+        Recalculation: {
+            /** Format: date-time */
+            created_at: string;
+            /** Format: int64 */
+            experiment_id: number;
+            fingerprint: string;
+            /** Format: uuid */
+            id: string;
+            metric_uuid: string;
+            /** @description `pending` or `in_progress`. */
+            status: string;
         };
         /** @description Figures of one recording. */
         Recording: {
@@ -8271,6 +8677,8 @@ export interface components {
             triggered_dates: string[];
             triggered_indices: number[];
         };
+        /** @enum {string} */
+        Sizing: "funnel" | "mean_count" | "mean_sum_or_avg" | "ratio" | "retention";
         SpanCount: {
             /** Format: int64 */
             count: number;
@@ -8285,6 +8693,41 @@ export interface components {
             nextCursor?: string | null;
             /** @description Spans with `trace_id`, `span_id`, `name`, `duration_nano` and others. */
             results: Record<string, never>[];
+        };
+        /** @description What is missing stays as it is. */
+        SpikeChange: {
+            /**
+             * Format: int32
+             * @description 1 to 1000
+             */
+            multiplier?: number | null;
+            /**
+             * Format: int32
+             * @description 5 to 10,080
+             */
+            snooze_duration_minutes?: number | null;
+            /**
+             * Format: int32
+             * @description 1 to 1,000,000
+             */
+            threshold?: number | null;
+        };
+        SpikeSettings: {
+            /**
+             * Format: int32
+             * @description Times the usual number in five minutes.
+             */
+            multiplier: number;
+            /**
+             * Format: int32
+             * @description Time without another message about the same issue.
+             */
+            snooze_duration_minutes: number;
+            /**
+             * Format: int32
+             * @description Fewer in five minutes are never a spike.
+             */
+            threshold: number;
         };
         Split: {
             /** @description Each becomes an issue of its own. */
@@ -8685,6 +9128,23 @@ export interface components {
             /** Format: int64 */
             size_bytes: number;
         };
+        /** @enum {string} */
+        TagAction: "add" | "remove" | "set";
+        Tagged: {
+            /** Format: int64 */
+            id: number;
+            /** @description All tags that it has now. */
+            tags: string[];
+        };
+        TagsChange: {
+            action: components["schemas"]["TagAction"];
+            ids: number[];
+            tags: string[];
+        };
+        TagsChanged: {
+            skipped: components["schemas"]["Untagged"][];
+            updated: components["schemas"]["Tagged"][];
+        };
         Template: {
             description: string;
             id: string;
@@ -8715,6 +9175,36 @@ export interface components {
             ok: boolean;
             /** Format: int32 */
             status_code?: number | null;
+        };
+        /** @description The results of a metric, day by day. */
+        Timeseries: {
+            /** Format: date-time */
+            computed_at?: string | null;
+            /** @description Always `current`: results of other settings are not shown. */
+            configuration_by_day: {
+                [key: string]: string;
+            };
+            /** Format: date-time */
+            created_at: string;
+            errors?: {
+                [key: string]: string;
+            } | null;
+            /** Format: int64 */
+            experiment_id: number;
+            metric_uuid: string;
+            /** Format: date-time */
+            recalculation_created_at?: string | null;
+            /** @description `pending` or `in_progress` while all days are calculated. */
+            recalculation_status?: string | null;
+            /**
+             * @description `completed` with a result for every day, `partial` with some, `failed` if all days
+             *     that were calculated failed, and `pending` with none.
+             */
+            status: string;
+            /** @description Each day since the start with the result of all data up to its end, or null. */
+            timeseries: Record<string, never>;
+            /** Format: date-time */
+            updated_at: string;
         };
         ToolUse: {
             /** Format: int64 */
@@ -8819,6 +9309,9 @@ export interface components {
             has_more: boolean;
             results: components["schemas"]["Trace"][];
         };
+        Turn: {
+            waits?: components["schemas"]["Waits"] | null;
+        };
         TwoFactorSetup: {
             /** @description To show as a QR code. */
             otpauth_url: string;
@@ -8829,6 +9322,11 @@ export interface components {
             /** Format: int64 */
             backup_codes_remaining: number;
             is_enabled: boolean;
+        };
+        Untagged: {
+            /** Format: int64 */
+            id: number;
+            reason: string;
         };
         UpdateEnvironment: {
             anonymize_ips?: boolean | null;
@@ -9008,6 +9506,22 @@ export interface components {
             errors: components["schemas"]["Problem"][];
             valid: boolean;
         };
+        /** @description How much a project experiments. Days are those of the project. */
+        Velocity: {
+            /** Format: int64 */
+            active_experiments: number;
+            /** Format: int64 */
+            completed_last_30d: number;
+            /** Format: int64 */
+            launched_last_30d: number;
+            /** Format: int64 */
+            launched_previous_30d: number;
+            /**
+             * Format: double
+             * @description Of the first number, compared with the second.
+             */
+            percent_change: number;
+        };
         VerifyEmail: {
             /** @description From the link. */
             token: string;
@@ -9033,6 +9547,11 @@ export interface components {
             previous?: string | null;
             results: components["schemas"]["View"][];
         };
+        /**
+         * @description Why a query has not started yet.
+         * @enum {string}
+         */
+        Waits: "for_turn" | "for_long";
         WhichSpans: {
             /** @description All that is kept, if this is missing. */
             dateRange?: Record<string, never>;
@@ -9309,7 +9828,10 @@ export interface operations {
     runQuery: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description A name for this request, to ask what it waits for */
+                "X-Query-Id"?: string | null;
+            };
             path: {
                 team_id: number;
             };
@@ -9421,6 +9943,45 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Schema"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getQueryTurn: {
+        parameters: {
+            query: {
+                name: string;
+            };
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Turn"];
                 };
             };
             401: {
@@ -11731,6 +12292,39 @@ export interface operations {
             };
         };
     };
+    previewAction: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PreviewRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Preview"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     getAction: {
         parameters: {
             query?: never;
@@ -12934,6 +13528,40 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getCohortHistory: {
+        parameters: {
+            query?: {
+                /** @description At most 1,000; 100 if not given. */
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path: {
+                team_id: number;
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_Calculation"];
                 };
             };
             404: {
@@ -15243,6 +15871,108 @@ export interface operations {
             };
         };
     };
+    getErrorSpikeSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpikeSettings"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    updateErrorSpikeSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SpikeChange"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpikeSettings"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     getErrorFrames: {
         parameters: {
             query?: never;
@@ -16252,7 +16982,7 @@ export interface operations {
                 offset?: number;
                 /** @description In the name or the key of the flag. */
                 search?: string;
-                /** @description `draft`, `running`, `paused`, `stopped` or `all`. */
+                /** @description `draft`, `running`, `paused`, `exposure_frozen`, `stopped` or `all`. */
                 status?: string;
                 /** @description Without it, archived experiments are left out. */
                 archived?: boolean;
@@ -16304,6 +17034,115 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ExperimentView"];
+                };
+            };
+        };
+    };
+    bulkUpdateExperimentTags: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TagsChange"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TagsChanged"];
+                };
+            };
+        };
+    };
+    calculateExperimentRunningTime: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Plan"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Estimate"];
+                };
+            };
+        };
+    };
+    listMatchingExperimentIds: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+                /** @description In the name or the key of the flag. */
+                search?: string;
+                /** @description `draft`, `running`, `paused`, `exposure_frozen`, `stopped` or `all`. */
+                status?: string;
+                /** @description Without it, archived experiments are left out. */
+                archived?: boolean;
+                /** @description Ids of users, with commas or as a JSON list. */
+                created_by_id?: string;
+                feature_flag_id?: number;
+                /**
+                 * @description `name`, `created_at`, `updated_at`, `start_date`, `end_date`, `duration`,
+                 *     `status`, `conclusion` or `created_by`, with `-` for the reverse order.
+                 */
+                order?: string;
+            };
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["MatchingIds"];
+                };
+            };
+        };
+    };
+    getExperimentStats: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Velocity"];
                 };
             };
         };
@@ -16513,6 +17352,50 @@ export interface operations {
             };
         };
     };
+    freezeExperimentExposure: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExperimentView"];
+                };
+            };
+        };
+    };
+    getExperimentHealth: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Health"];
+                };
+            };
+        };
+    };
     launchExperiment: {
         parameters: {
             query?: never;
@@ -16561,6 +17444,41 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ExperimentView"];
+                };
+            };
+        };
+    };
+    recalculateExperimentTimeseries: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Recalculating"];
+            };
+        };
+        responses: {
+            /** @description It runs already. */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Recalculation"];
+                };
+            };
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Recalculation"];
                 };
             };
         };
@@ -16643,7 +17561,58 @@ export interface operations {
             };
         };
     };
+    getExperimentTimeseries: {
+        parameters: {
+            query?: {
+                /** @description `uuid` of a metric of the experiment, or of a shared one. */
+                metric_uuid?: string;
+            };
+            header?: never;
+            path: {
+                team_id: number;
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Timeseries"];
+                };
+            };
+        };
+    };
     unarchiveExperiment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Nothing"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ExperimentView"];
+                };
+            };
+        };
+    };
+    unfreezeExperimentExposure: {
         parameters: {
             query?: never;
             header?: never;

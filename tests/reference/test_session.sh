@@ -29,6 +29,7 @@ go --fresh; check "everything, in order" 0 $? "$start$rest"
 go; check "nothing twice" 0 $? "reference run --set rehearsal --stage databases;"
 rm "$T/folder/move-finish.done"
 go; check "starts with what the next step needs" 0 $? "reference run --set rehearsal --stage ingest;reference stage ingest;move finish  g;"
+QUESTIONS="a|b" go; check "some questions again" 0 $? "reference run --set rehearsal --stage ask;reference stage ask;refused;"
 go --fresh; check "not fresh over an old session" 2 $? ""
 
 rm -r "$T/folder"; echo history >"$T/break"

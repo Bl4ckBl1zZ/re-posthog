@@ -24,11 +24,13 @@ pub fn routes() -> OpenApiRouter<Context> {
     for endpoints in [
         routes!(actions::list, actions::create),
         routes!(actions::read, actions::update, actions::delete),
+        routes!(actions::preview),
         routes!(actions::duplicate),
         routes!(api::list, api::create),
         routes!(api::read, api::update, api::delete),
         routes!(api::persons),
         routes!(api::used_in),
+        routes!(api::history),
         routes!(api::recalculate),
         routes!(api::duplicate_as_static),
         routes!(api::add_persons),

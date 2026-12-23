@@ -22,6 +22,9 @@ when it is solved. No row for what works as in PostHog.
 | Insights cannot use tables of a data warehouse | No data warehouse | Such a series is an error | Send the data as events |
 | Two queries run at the same time, each with up to 60 s | Made for a small server | A large dashboard fills up tile by tile | Results are kept for some minutes, so the next person waits less |
 | Filters on some `$` properties read all of the JSON: `$set`, `$insert_id`, `$device_id`, `$pageview_id`, `$groups`, stack traces, texts of AI and settings of the SDK. The full list is `LEFT_OUT` in `crates/query/src/hogql/schema.rs` | Nobody filters by most of them, and a copy would need much disk | The results are the same, but months of events take minutes, with up to 180 s | A property of your own, or a shorter time |
+| Retention by hour shows every hour when summer time ends | PostHog counts the hours by the local clock and leaves out the last one | One row more than PostHog for a period with that night | - |
+| Retention in 24-hour windows with a breakdown is empty if nobody begins | PostHog takes 1970 as the beginning of everyone else | No tables of zeros | - |
+| Retention in 24-hour windows with a limited breakdown shows the largest groups by the people who begin | PostHog also counts people who never begin, so it may hide a larger group under "Other" | Other browsers can have a line of their own than in PostHog. The numbers of each are the same | - |
 
 ### Products
 

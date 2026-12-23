@@ -349,6 +349,18 @@
               "type": "integer",
               "format": "int64"
             }
+          },
+          {
+            "name": "X-Query-Id",
+            "in": "header",
+            "description": "A name for this request, to ask what it waits for",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
           }
         ],
         "requestBody": {
@@ -487,6 +499,60 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Schema"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/environments/{team_id}/query/turn/": {
+      "get": {
+        "summary": "Tells what a query of the same person waits for, by the `X-Query-Id` of its request.",
+        "operationId": "getQueryTurn",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "name",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Turn"
                 }
               }
             }
@@ -3868,6 +3934,56 @@
         }
       }
     },
+    "/api/projects/{team_id}/actions/preview": {
+      "post": {
+        "tags": [
+          "actions"
+        ],
+        "summary": "Shows which events of the last 7 days match, before the action is saved.",
+        "operationId": "previewAction",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Preview"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/projects/{team_id}/actions/{id}": {
       "get": {
         "tags": [
@@ -5857,6 +5973,74 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/cohorts/{id}/calculation_history": {
+      "get": {
+        "tags": [
+          "cohorts"
+        ],
+        "summary": "The last calculations, the newest first. The server keeps 200 of them.",
+        "operationId": "getCohortHistory",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "At most 1,000; 100 if not given.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_Calculation"
                 }
               }
             }
@@ -9462,6 +9646,139 @@
         }
       }
     },
+    "/api/projects/{team_id}/error_tracking/spike_detection_config": {
+      "get": {
+        "tags": [
+          "error_tracking"
+        ],
+        "summary": "Shows when an issue counts as spiking.",
+        "operationId": "getErrorSpikeSettings",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpikeSettings"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "error_tracking"
+        ],
+        "summary": "Changes when an issue counts as spiking.",
+        "operationId": "updateErrorSpikeSettings",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SpikeChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SpikeSettings"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/projects/{team_id}/error_tracking/stack_frames/batch_get": {
       "post": {
         "tags": [
@@ -11181,7 +11498,7 @@
           {
             "name": "status",
             "in": "query",
-            "description": "`draft`, `running`, `paused`, `stopped` or `all`.",
+            "description": "`draft`, `running`, `paused`, `exposure_frozen`, `stopped` or `all`.",
             "required": false,
             "schema": {
               "type": "string"
@@ -11269,6 +11586,222 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ExperimentView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/experiments/bulk_update_tags": {
+      "post": {
+        "tags": [
+          "experiments"
+        ],
+        "summary": "Changes the tags of many experiments.",
+        "operationId": "bulkUpdateExperimentTags",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TagsChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TagsChanged"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/experiments/calculate_running_time": {
+      "post": {
+        "tags": [
+          "experiments"
+        ],
+        "summary": "How many people an experiment needs, and for how long it must run. Changes nothing.",
+        "operationId": "calculateExperimentRunningTime",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Plan"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Estimate"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/experiments/matching_ids": {
+      "get": {
+        "tags": [
+          "experiments"
+        ],
+        "summary": "The ids of all experiments that fit the filters of the list, to change them together.",
+        "operationId": "listMatchingExperimentIds",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "description": "In the name or the key of the flag.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "status",
+            "in": "query",
+            "description": "`draft`, `running`, `paused`, `exposure_frozen`, `stopped` or `all`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "archived",
+            "in": "query",
+            "description": "Without it, archived experiments are left out.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "created_by_id",
+            "in": "query",
+            "description": "Ids of users, with commas or as a JSON list.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "feature_flag_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "description": "`name`, `created_at`, `updated_at`, `start_date`, `end_date`, `duration`,\n`status`, `conclusion` or `created_by`, with `-` for the reverse order.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/MatchingIds"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/experiments/stats": {
+      "get": {
+        "tags": [
+          "experiments"
+        ],
+        "summary": "Counts experiments that were started and ended.",
+        "operationId": "getExperimentStats",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Velocity"
                 }
               }
             }
@@ -11655,6 +12188,86 @@
         }
       }
     },
+    "/api/projects/{team_id}/experiments/{id}/freeze_exposure": {
+      "post": {
+        "tags": [
+          "experiments"
+        ],
+        "summary": "Keeps new people out of a running experiment. Those who take part keep their variants,\nand what they do still counts.",
+        "operationId": "freezeExperimentExposure",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExperimentView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/experiments/{id}/health": {
+      "get": {
+        "tags": [
+          "experiments"
+        ],
+        "summary": "What is wrong with the settings of an experiment. The query for exposures has the\nchecks of who takes part.",
+        "operationId": "getExperimentHealth",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Health"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/projects/{team_id}/experiments/{id}/launch": {
       "post": {
         "tags": [
@@ -11748,6 +12361,66 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ExperimentView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/experiments/{id}/recalculate_timeseries": {
+      "post": {
+        "tags": [
+          "experiments"
+        ],
+        "summary": "Calculates the results of a metric for all days. This runs in the background, and once.",
+        "operationId": "recalculateExperimentTimeseries",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Recalculating"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "It runs already.",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Recalculation"
+                }
+              }
+            }
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Recalculation"
                 }
               }
             }
@@ -11905,6 +12578,55 @@
         }
       }
     },
+    "/api/projects/{team_id}/experiments/{id}/timeseries_results": {
+      "get": {
+        "tags": [
+          "experiments"
+        ],
+        "summary": "The results of a metric for each day since the start.",
+        "operationId": "getExperimentTimeseries",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "metric_uuid",
+            "in": "query",
+            "description": "`uuid` of a metric of the experiment, or of a shared one.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Timeseries"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/projects/{team_id}/experiments/{id}/unarchive": {
       "post": {
         "tags": [
@@ -11912,6 +12634,56 @@
         ],
         "summary": "Brings an archived experiment back, and its flag if it was archived with it.",
         "operationId": "unarchiveExperiment",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Nothing"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ExperimentView"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/experiments/{id}/unfreeze_exposure": {
+      "post": {
+        "tags": [
+          "experiments"
+        ],
+        "summary": "Lets new people into a frozen experiment again.",
+        "operationId": "unfreezeExperimentExposure",
         "parameters": [
           {
             "name": "team_id",
@@ -24004,6 +24776,63 @@
           }
         }
       },
+      "Baseline": {
+        "type": "object",
+        "description": "The control group in the result of a metric.",
+        "required": [
+          "number_of_samples",
+          "sum"
+        ],
+        "properties": {
+          "denominator_sum": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "denominator_sum_squares": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "number_of_samples": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "numerator_denominator_sum_product": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "step_counts": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "number",
+              "format": "double"
+            }
+          },
+          "sum": {
+            "type": "number",
+            "format": "double"
+          },
+          "sum_squares": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          }
+        }
+      },
       "BlastRadius": {
         "type": "object",
         "required": [
@@ -24247,6 +25076,42 @@
           }
         }
       },
+      "Calculation": {
+        "type": "object",
+        "required": [
+          "id",
+          "finished_at",
+          "duration_ms"
+        ],
+        "properties": {
+          "count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Members it found. Null if it failed."
+          },
+          "duration_ms": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "error_message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "finished_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
       "ChangeLogsSettings": {
         "type": "object",
         "properties": {
@@ -24331,6 +25196,61 @@
               "null"
             ],
             "default": null
+          }
+        }
+      },
+      "Check": {
+        "type": "object",
+        "required": [
+          "key",
+          "name",
+          "description",
+          "status",
+          "values",
+          "rows",
+          "as_of"
+        ],
+        "properties": {
+          "as_of": {
+            "type": "string",
+            "format": "date-time",
+            "description": "The end of the data that it read."
+          },
+          "description": {
+            "type": "string"
+          },
+          "key": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why it did not look."
+          },
+          "rows": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "rule": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "status": {
+            "type": "string",
+            "description": "`passed`, `finding`, `not_applicable` or `not_checked`."
+          },
+          "values": {
+            "type": "object",
+            "description": "What it read."
           }
         }
       },
@@ -24455,6 +25375,13 @@
             ],
             "format": "int64",
             "description": "Number of the calculation that queries use. It and what follows are about the\nenvironment in the address."
+          },
+          "warning": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The last calculation worked, but not as somebody may expect."
           }
         }
       },
@@ -25913,6 +26840,42 @@
           }
         }
       },
+      "Estimate": {
+        "type": "object",
+        "properties": {
+          "baseline_value": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "recommended_running_time_days": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "recommended_sample_size": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "People in all variants together.",
+            "minimum": 0
+          },
+          "variance": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          }
+        }
+      },
       "EventDefinition": {
         "type": "object",
         "required": [
@@ -26373,6 +27336,13 @@
             ],
             "default": null
           },
+          "original_experiment": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "The experiment as it was loaded, with `saved_metrics_ids`."
+          },
           "parameters": {
             "type": [
               "object",
@@ -26465,7 +27435,7 @@
               "null"
             ],
             "format": "int32",
-            "description": "The version that was edited. If somebody changed the experiment since, the\nchange is refused.",
+            "description": "The version that was edited. If somebody changed the experiment since, both\nchanges are merged. That needs `original_experiment`, and is refused if both\nchanged the same.",
             "default": null
           }
         }
@@ -26499,10 +27469,14 @@
           "created_at",
           "updated_at",
           "is_legacy",
+          "can_freeze_exposure",
           "user_access_level"
         ],
         "properties": {
           "archived": {
+            "type": "boolean"
+          },
+          "can_freeze_exposure": {
             "type": "boolean"
           },
           "conclusion": {
@@ -26658,7 +27632,7 @@
           },
           "status": {
             "type": "string",
-            "description": "`draft`, `running`, `paused` or `stopped`."
+            "description": "`draft`, `running`, `paused`, `exposure_frozen` or `stopped`."
           },
           "tags": {
             "type": "array",
@@ -27214,6 +28188,65 @@
           }
         }
       },
+      "Finding": {
+        "type": "object",
+        "required": [
+          "code",
+          "severity",
+          "title",
+          "detail",
+          "evidence",
+          "actions",
+          "check"
+        ],
+        "properties": {
+          "actions": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Buttons that help."
+          },
+          "check": {
+            "type": "string",
+            "description": "The check that found it."
+          },
+          "code": {
+            "type": "string"
+          },
+          "detail": {
+            "type": "string"
+          },
+          "diagnostic_ref": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "evidence": {
+            "type": "object"
+          },
+          "reason": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "severity": {
+            "type": "string",
+            "description": "`critical`, `warning` or `info`."
+          },
+          "subcode": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "title": {
+            "type": "string"
+          }
+        }
+      },
       "Finished": {
         "type": "object",
         "required": [
@@ -27674,10 +28707,15 @@
       "Health": {
         "type": "object",
         "required": [
+          "commit",
           "version",
           "web_version"
         ],
         "properties": {
+          "commit": {
+            "type": "string",
+            "description": "Commit that the running server was built from, or `unknown`."
+          },
           "version": {
             "type": "string",
             "description": "Version of the running server."
@@ -28794,6 +29832,63 @@
             "type": "integer",
             "format": "int32",
             "description": "The same for spans.",
+            "minimum": 0
+          }
+        }
+      },
+      "MatchingEvent": {
+        "type": "object",
+        "required": [
+          "uuid",
+          "event",
+          "distinct_id",
+          "timestamp"
+        ],
+        "properties": {
+          "distinct_id": {
+            "type": "string"
+          },
+          "event": {
+            "type": "string"
+          },
+          "text": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Of the element that was clicked."
+          },
+          "timestamp": {
+            "type": "string"
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Of the page."
+          },
+          "uuid": {
+            "type": "string"
+          }
+        }
+      },
+      "MatchingIds": {
+        "type": "object",
+        "required": [
+          "ids",
+          "total"
+        ],
+        "properties": {
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          "total": {
+            "type": "integer",
             "minimum": 0
           }
         }
@@ -29928,6 +31023,72 @@
           }
         }
       },
+      "Page_Calculation": {
+        "type": "object",
+        "description": "One page of a list.",
+        "required": [
+          "count",
+          "results"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Address of the next page."
+          },
+          "previous": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "finished_at",
+                "duration_ms"
+              ],
+              "properties": {
+                "count": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int64",
+                  "description": "Members it found. Null if it failed."
+                },
+                "duration_ms": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "error_message": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "finished_at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "id": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              }
+            }
+          }
+        }
+      },
       "Page_Cohort": {
         "type": "object",
         "description": "One page of a list.",
@@ -30064,6 +31225,13 @@
                   ],
                   "format": "int64",
                   "description": "Number of the calculation that queries use. It and what follows are about the\nenvironment in the address."
+                },
+                "warning": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The last calculation worked, but not as somebody may expect."
                 }
               }
             }
@@ -30367,10 +31535,14 @@
                 "created_at",
                 "updated_at",
                 "is_legacy",
+                "can_freeze_exposure",
                 "user_access_level"
               ],
               "properties": {
                 "archived": {
+                  "type": "boolean"
+                },
+                "can_freeze_exposure": {
                   "type": "boolean"
                 },
                 "conclusion": {
@@ -30526,7 +31698,7 @@
                 },
                 "status": {
                   "type": "string",
-                  "description": "`draft`, `running`, `paused` or `stopped`."
+                  "description": "`draft`, `running`, `paused`, `exposure_frozen` or `stopped`."
                 },
                 "tags": {
                   "type": "array",
@@ -32150,6 +33322,65 @@
           }
         }
       },
+      "Plan": {
+        "type": "object",
+        "required": [
+          "metric_type",
+          "minimum_detectable_effect"
+        ],
+        "properties": {
+          "baseline_stats": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Baseline"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "baseline_value": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "What the metric is now: a share from 0 to 1, or a value of each person."
+          },
+          "exposure_rate_per_day": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "People who see the experiment each day."
+          },
+          "metric_type": {
+            "$ref": "#/components/schemas/Sizing"
+          },
+          "minimum_detectable_effect": {
+            "type": "number",
+            "format": "double",
+            "description": "The smallest change that should be found, in percent of the baseline."
+          },
+          "number_of_variants": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "With the control group. Two without it.",
+            "minimum": 0
+          },
+          "variance": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          }
+        }
+      },
       "Playlist": {
         "type": "object",
         "required": [
@@ -32269,6 +33500,41 @@
           "initiated": {
             "type": "boolean",
             "description": "False until there is a user. The first one manages the instance."
+          }
+        }
+      },
+      "Preview": {
+        "type": "object",
+        "required": [
+          "count",
+          "results"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Matching events of the last 7 days."
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MatchingEvent"
+            },
+            "description": "The newest 10 of them."
+          }
+        }
+      },
+      "PreviewRequest": {
+        "type": "object",
+        "required": [
+          "steps"
+        ],
+        "properties": {
+          "steps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ActionStep"
+            }
           }
         }
       },
@@ -32863,6 +34129,54 @@
           },
           "reason": {
             "type": "string"
+          }
+        }
+      },
+      "Recalculating": {
+        "type": "object",
+        "required": [
+          "metric"
+        ],
+        "properties": {
+          "metric": {
+            "type": "object",
+            "description": "Only its `uuid` is read."
+          }
+        }
+      },
+      "Recalculation": {
+        "type": "object",
+        "description": "A calculation of all days of a metric.",
+        "required": [
+          "id",
+          "experiment_id",
+          "metric_uuid",
+          "fingerprint",
+          "status",
+          "created_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "experiment_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "fingerprint": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "metric_uuid": {
+            "type": "string"
+          },
+          "status": {
+            "type": "string",
+            "description": "`pending` or `in_progress`."
           }
         }
       },
@@ -34323,6 +35637,16 @@
           }
         }
       },
+      "Sizing": {
+        "type": "string",
+        "enum": [
+          "funnel",
+          "mean_count",
+          "mean_sum_or_avg",
+          "ratio",
+          "retention"
+        ]
+      },
       "SpanCount": {
         "type": "object",
         "required": [
@@ -34365,6 +35689,61 @@
               "type": "object"
             },
             "description": "Spans with `trace_id`, `span_id`, `name`, `duration_nano` and others."
+          }
+        }
+      },
+      "SpikeChange": {
+        "type": "object",
+        "description": "What is missing stays as it is.",
+        "properties": {
+          "multiplier": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "1 to 1000"
+          },
+          "snooze_duration_minutes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "5 to 10,080"
+          },
+          "threshold": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "1 to 1,000,000"
+          }
+        }
+      },
+      "SpikeSettings": {
+        "type": "object",
+        "required": [
+          "multiplier",
+          "threshold",
+          "snooze_duration_minutes"
+        ],
+        "properties": {
+          "multiplier": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Times the usual number in five minutes."
+          },
+          "snooze_duration_minutes": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Time without another message about the same issue."
+          },
+          "threshold": {
+            "type": "integer",
+            "format": "int32",
+            "description": "Fewer in five minutes are never a spike."
           }
         }
       },
@@ -35563,6 +36942,81 @@
           }
         }
       },
+      "TagAction": {
+        "type": "string",
+        "enum": [
+          "add",
+          "remove",
+          "set"
+        ]
+      },
+      "Tagged": {
+        "type": "object",
+        "required": [
+          "id",
+          "tags"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "All tags that it has now."
+          }
+        }
+      },
+      "TagsChange": {
+        "type": "object",
+        "required": [
+          "ids",
+          "action",
+          "tags"
+        ],
+        "properties": {
+          "action": {
+            "$ref": "#/components/schemas/TagAction"
+          },
+          "ids": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "TagsChanged": {
+        "type": "object",
+        "required": [
+          "updated",
+          "skipped"
+        ],
+        "properties": {
+          "skipped": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Untagged"
+            }
+          },
+          "updated": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Tagged"
+            }
+          }
+        }
+      },
       "Template": {
         "type": "object",
         "required": [
@@ -35657,6 +37111,89 @@
             ],
             "format": "int32",
             "minimum": 0
+          }
+        }
+      },
+      "Timeseries": {
+        "type": "object",
+        "description": "The results of a metric, day by day.",
+        "required": [
+          "experiment_id",
+          "metric_uuid",
+          "status",
+          "timeseries",
+          "configuration_by_day",
+          "created_at",
+          "updated_at"
+        ],
+        "properties": {
+          "computed_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "configuration_by_day": {
+            "type": "object",
+            "description": "Always `current`: results of other settings are not shown.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "errors": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string",
+              "format": "date"
+            }
+          },
+          "experiment_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "metric_uuid": {
+            "type": "string"
+          },
+          "recalculation_created_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "recalculation_status": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`pending` or `in_progress` while all days are calculated."
+          },
+          "status": {
+            "type": "string",
+            "description": "`completed` with a result for every day, `partial` with some, `failed` if all days\nthat were calculated failed, and `pending` with none."
+          },
+          "timeseries": {
+            "type": "object",
+            "description": "Each day since the start with the result of all data up to its end, or null."
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
           }
         }
       },
@@ -35969,6 +37506,22 @@
           }
         }
       },
+      "Turn": {
+        "type": "object",
+        "properties": {
+          "waits": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Waits",
+                "description": "`null` if the query runs, or if there is none."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
       "TwoFactorSetup": {
         "type": "object",
         "required": [
@@ -35999,6 +37552,22 @@
           },
           "is_enabled": {
             "type": "boolean"
+          }
+        }
+      },
+      "Untagged": {
+        "type": "object",
+        "required": [
+          "id",
+          "reason"
+        ],
+        "properties": {
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "reason": {
+            "type": "string"
           }
         }
       },
@@ -36585,6 +38154,40 @@
           }
         }
       },
+      "Velocity": {
+        "type": "object",
+        "description": "How much a project experiments. Days are those of the project.",
+        "required": [
+          "launched_last_30d",
+          "launched_previous_30d",
+          "percent_change",
+          "active_experiments",
+          "completed_last_30d"
+        ],
+        "properties": {
+          "active_experiments": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "completed_last_30d": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "launched_last_30d": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "launched_previous_30d": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "percent_change": {
+            "type": "number",
+            "format": "double",
+            "description": "Of the first number, compared with the second."
+          }
+        }
+      },
       "VerifyEmail": {
         "type": "object",
         "required": [
@@ -36681,6 +38284,14 @@
             }
           }
         }
+      },
+      "Waits": {
+        "type": "string",
+        "description": "Why a query has not started yet.",
+        "enum": [
+          "for_turn",
+          "for_long"
+        ]
       },
       "WhichSpans": {
         "type": "object",

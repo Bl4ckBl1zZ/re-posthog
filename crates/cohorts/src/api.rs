@@ -1,5 +1,7 @@
 //! The endpoints of cohorts, in PostHog's shapes.
 
+use std::collections::BTreeSet;
+
 use app_core::activity::{self, Entry};
 use app_core::auth::{Scope, TeamAccess};
 use app_core::context::Context;
@@ -20,9 +22,9 @@ use sqlx::PgConnection;
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
-use crate::calculate::{calculation, check_query, filling};
+use crate::calculate::{announce, check_query, filling, request};
 use crate::import::{self, Added, Column, Ids};
-use crate::plan::{self, Known};
+use crate::plan::{self, Known, Missing};
 use crate::{criteria, present};
 
 const TAG: &str = "cohorts";
@@ -56,6 +58,8 @@ pub struct Cohort {
     /// Failed calculations since the last good one.
     pub errors_calculating: i32,
     pub last_error_message: Option<String>,
+    /// The last calculation worked, but not as somebody may expect.
+    pub warning: Option<String>,
     /// Members at the last calculation.
     pub count: Option<i64>,
     /// Ids in the last list that was added, and those of them that no person has.
@@ -70,10 +74,10 @@ macro_rules! columns {
             "c.deleted_at IS NOT NULL AS deleted, c.created_at, ",
             "nullif(k.version, 0) AS version, k.pending_version, ",
             // A process that died does not say so.
-            "coalesce(k.started_at > now() - interval '30 minutes' ",
-            "OR (k.cohort_id IS NULL AND NOT c.is_static), false) AS is_calculating, ",
+            "coalesce(greatest(k.started_at, k.requested_at) > now() - interval '30 minutes', ",
+            "k.cohort_id IS NULL AND NOT c.is_static) AS is_calculating, ",
             "k.calculated_at AS last_calculation, coalesce(k.errors, 0) AS errors_calculating, ",
-            "k.last_error AS last_error_message, ",
+            "k.last_error AS last_error_message, k.warning, ",
             "k.member_count AS count, k.imported AS last_import_total_count, ",
             "k.unmatched AS last_import_unmatched_count, ",
             user_json!("c.created_by"),
@@ -276,13 +280,19 @@ async fn check_filters(
     id: i64,
     name: &str,
     filters: &Value,
+    already_missing: &BTreeSet<Missing>,
 ) -> Result<(), ApiError> {
     let wrong = |detail: String| ApiError::invalid("filters", detail);
     criteria::read(filters).map_err(wrong)?;
     known.replace(id, name, filters.clone());
     let target = load_target(&context.postgres, &*context.persons, access.team.clone()).await?;
-    let query = plan::members(&target, known, id)
-        .and_then(|query| compile(&query, &target.environment, &Options::default()));
+    let made = plan::members(&target, known, id);
+    let (query, missing) = made.map_err(|error| wrong(error.describe("")))?;
+    // Those that were there before must not stand in the way of other changes.
+    if let Some(missing) = missing.difference(already_missing).next() {
+        return Err(wrong(format!("The {missing} does not exist.")));
+    }
+    let query = compile(&query, &target.environment, &Options::default());
     query.map(drop).map_err(|error| wrong(error.describe("")))?;
     check_patterns(context, filters).await
 }
@@ -351,30 +361,20 @@ async fn calculate_all(
     known: &Known,
     id: i64,
 ) -> Result<(), ApiError> {
-    let teams: Vec<i64> = sqlx::query_scalar("SELECT id FROM teams WHERE project_id = $1")
+    let teams: Vec<TeamId> = sqlx::query_scalar("SELECT id FROM teams WHERE project_id = $1")
         .bind(project)
         .fetch_all(&mut *db)
         .await?;
-    for id in [id].into_iter().chain(known.dependents(id)) {
-        for team in &teams {
-            let job = calculation(id, TeamId(*team));
-            context.jobs.enqueue_in(db, job).await?;
-        }
-    }
-    Ok(())
+    let mut cohorts = vec![id];
+    cohorts.extend(known.dependents(id));
+    request(context, db, &cohorts, &teams).await
 }
 
-/// After the members of a static cohort have changed.
-async fn members_changed(
-    context: &Context,
-    team: TeamId,
-    known: &Known,
-    id: i64,
-) -> Result<(), ApiError> {
-    for id in [id].into_iter().chain(known.dependents(id)) {
-        context.jobs.enqueue(calculation(id, team)).await?;
-    }
-    Ok(())
+/// The cohorts that use a static one follow when its members have changed.
+async fn calculate_soon(context: &Context, team: TeamId, ids: &[i64]) -> Result<(), ApiError> {
+    let mut transaction = context.postgres.begin().await?;
+    request(context, &mut transaction, ids, &[team]).await?;
+    Ok(transaction.commit().await?)
 }
 
 #[utoipa::path(post, path = "/api/projects/{team_id}/cohorts", operation_id = "createCohort",
@@ -422,7 +422,8 @@ async fn make(
         }
         let filters =
             filters.ok_or_else(|| ApiError::invalid("filters", "This field is required."))?;
-        check_filters(context, access, &mut known, 0, name, &filters).await?;
+        let missing = BTreeSet::new();
+        check_filters(context, access, &mut known, 0, name, &filters, &missing).await?;
         (filters, None)
     };
     let mut transaction = context.postgres.begin().await?;
@@ -464,11 +465,16 @@ async fn make(
         lists.into_iter().flatten().collect(),
     )
     .await?;
-    let job = match query {
-        Some(_) => filling(id, access.team.id),
-        None => calculation(id, access.team.id),
-    };
-    context.jobs.enqueue(job).await?;
+    if query.is_some() {
+        // The calculation comes after it.
+        let mut transaction = context.postgres.begin().await?;
+        announce(&mut transaction, &[id], &[access.team.id]).await?;
+        let job = filling(id, access.team.id);
+        context.jobs.enqueue_in(&mut transaction, job).await?;
+        transaction.commit().await?;
+    } else {
+        calculate_soon(context, access.team.id, &[id]).await?;
+    }
     one(&context.postgres, access, id).await
 }
 
@@ -542,7 +548,8 @@ async fn modify(
     let returns = old.deleted && !deleted && !old.is_static;
     if filters.is_some() || returns {
         let filters = filters.as_ref().unwrap_or(&old.filters);
-        check_filters(context, access, &mut known, id, name, filters).await?;
+        let missing = known.missing(&old.filters);
+        check_filters(context, access, &mut known, id, name, filters, &missing).await?;
         if known.is_behavioural(id) {
             check_flags(&mut transaction, project, &known, id).await?;
         }
@@ -580,7 +587,7 @@ async fn modify(
     transaction.commit().await?;
     if let Some(csv) = change.csv {
         add_lists(context, access.team.id, id, vec![csv]).await?;
-        members_changed(context, access.team.id, &known, id).await?;
+        calculate_soon(context, access.team.id, &[id]).await?;
     }
     one(&context.postgres, access, id).await
 }
@@ -747,6 +754,49 @@ pub async fn used_in(
     Ok(Json(usage(&mut db, access.team.project_id, id).await?))
 }
 
+#[derive(Debug, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
+pub struct Calculation {
+    id: i64,
+    finished_at: DateTime<Utc>,
+    duration_ms: i64,
+    /// Members it found. Null if it failed.
+    count: Option<i64>,
+    error_message: Option<String>,
+}
+
+/// The last calculations, the newest first. The server keeps 200 of them.
+#[utoipa::path(get, path = "/api/projects/{team_id}/cohorts/{id}/calculation_history",
+    operation_id = "getCohortHistory", tag = TAG,
+    params(("team_id" = i64, Path), ("id" = i64, Path), PageFilters),
+    responses((status = 200, body = Page<Calculation>), (status = 404, body = ErrorBody)))]
+pub async fn history(
+    State(context): State<Context>,
+    Params((team, id)): Params<(i64, i64)>,
+    QueryOf(filters): QueryOf<PageFilters>,
+    OriginalUri(uri): OriginalUri,
+    headers: HeaderMap,
+) -> Result<Json<Page<Calculation>>, ApiError> {
+    let access = context.auth.team(&headers, TeamId(team), READ).await?;
+    let page = PageQuery::new(filters.limit, filters.offset)?;
+    one(&context.postgres, &access, id).await?;
+    let count = sqlx::query_scalar(
+        "SELECT count(*) FROM cohort_history WHERE cohort_id = $1 AND team_id = $2",
+    );
+    let count = count.bind(id).bind(access.team.id);
+    let rows = sqlx::query_as(
+        "SELECT id, finished_at, duration_ms, member_count AS count, error AS error_message
+         FROM cohort_history WHERE cohort_id = $1 AND team_id = $2
+         ORDER BY id DESC LIMIT $3 OFFSET $4",
+    );
+    let rows = rows.bind(id).bind(access.team.id);
+    let rows = rows.bind(page.limit).bind(page.offset);
+    let (count, rows) = tokio::try_join!(
+        count.fetch_one(&context.postgres),
+        rows.fetch_all(&context.postgres)
+    )?;
+    Ok(Json(page.answer(&context, &uri, count, rows)))
+}
+
 /// Calculates the cohort again, soon.
 #[utoipa::path(post, path = "/api/projects/{team_id}/cohorts/{id}/recalculate",
     operation_id = "recalculateCohort", tag = TAG,
@@ -758,15 +808,11 @@ pub async fn recalculate(
     headers: HeaderMap,
 ) -> Result<Json<Cohort>, ApiError> {
     let access = context.auth.team(&headers, TeamId(team), WRITE).await?;
-    let cohort = one(&context.postgres, &access, id).await?;
-    if cohort.deleted {
+    if one(&context.postgres, &access, id).await?.deleted {
         return Err(ApiError::NotFound);
     }
-    context
-        .jobs
-        .enqueue(calculation(id, access.team.id))
-        .await?;
-    Ok(Json(cohort))
+    calculate_soon(&context, access.team.id, &[id]).await?;
+    Ok(Json(one(&context.postgres, &access, id).await?))
 }
 
 /// Makes a static cohort with the members that this one has now.
@@ -814,10 +860,7 @@ pub async fn duplicate_as_static(
         };
         import::add(&context.postgres, access.team.id, new, ids).await?;
     }
-    context
-        .jobs
-        .enqueue(calculation(new, access.team.id))
-        .await?;
+    calculate_soon(&context, access.team.id, &[new]).await?;
     let made = one(&context.postgres, &access, new).await?;
     Ok((StatusCode::CREATED, Json(made)))
 }
@@ -1004,8 +1047,7 @@ pub async fn add_persons(
     let mut db = context.postgres.acquire().await.map_err(ApiError::from)?;
     log(&mut db, &access, &cohort, "persons_added").await?;
     drop(db);
-    let known = Known::load(&context.postgres, access.team.project_id).await?;
-    members_changed(&context, access.team.id, &known, id).await?;
+    calculate_soon(&context, access.team.id, &[id]).await?;
     Ok(Json(one(&context.postgres, &access, id).await?))
 }
 
@@ -1045,7 +1087,6 @@ pub async fn remove_person(
     }
     log(&mut transaction, &access, &cohort, "person_removed").await?;
     transaction.commit().await?;
-    let known = Known::load(&context.postgres, access.team.project_id).await?;
-    members_changed(&context, access.team.id, &known, id).await?;
+    calculate_soon(&context, access.team.id, &[id]).await?;
     Ok(Json(one(&context.postgres, &access, id).await?))
 }

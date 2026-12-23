@@ -175,6 +175,31 @@ pub enum Kind {
         retention_window_unit: Unit,
         start_handling: Option<StartHandling>,
     },
+    /// Of the values of all events, such as the time in which 90% of the pages load.
+    Quantile { source: Node, quantile: f64 },
+}
+
+/// What the people are divided by, from the event of their exposure.
+#[derive(Debug, Clone, Deserialize)]
+pub struct Breakdown {
+    pub property: Value,
+    pub r#type: Option<String>,
+    pub group_type_index: Option<u8>,
+}
+
+impl Breakdown {
+    pub fn name(&self) -> String {
+        match &self.property {
+            Value::String(name) => name.clone(),
+            other => other.to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, Deserialize)]
+struct BreakdownFilter {
+    #[serde(default)]
+    breakdowns: Option<Vec<Breakdown>>,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -184,7 +209,7 @@ pub struct Metric {
     conversion_window: Option<i64>,
     conversion_window_unit: Option<Unit>,
     #[serde(default, rename = "breakdownFilter")]
-    breakdown: Option<Value>,
+    breakdown: Option<BreakdownFilter>,
 }
 
 /// 100 years, so that times can be added without a check.
@@ -207,7 +232,7 @@ impl Metric {
 
     pub fn nodes(&self) -> Vec<&Node> {
         match &self.kind {
-            Kind::Mean { source, .. } => vec![source],
+            Kind::Mean { source, .. } | Kind::Quantile { source, .. } => vec![source],
             Kind::Funnel { series, .. } => series.iter().collect(),
             Kind::Ratio {
                 numerator,
@@ -241,9 +266,19 @@ impl Metric {
         names.filter(|name| !name.trim().is_empty()).collect()
     }
 
-    pub fn has_breakdown(&self) -> bool {
-        let breakdowns = self.breakdown.as_ref().map(|filter| &filter["breakdowns"]);
-        breakdowns.is_some_and(|list| list.as_array().is_some_and(|list| !list.is_empty()))
+    pub fn breakdowns(&self) -> &[Breakdown] {
+        let filter = self.breakdown.as_ref();
+        filter
+            .and_then(|filter| filter.breakdowns.as_deref())
+            .unwrap_or_default()
+    }
+
+    /// For the people of all breakdowns together.
+    pub fn without_breakdowns(&self) -> Self {
+        Self {
+            breakdown: None,
+            ..self.clone()
+        }
     }
 
     /// Reads a metric. The error is for the person who wrote it.
@@ -261,13 +296,12 @@ impl Metric {
             _ => return Err("metric kind must be 'ExperimentMetric'".into()),
         }
         match object.get("metric_type").and_then(Value::as_str) {
-            Some("mean" | "funnel" | "ratio" | "retention") => {}
-            Some("quantile") => return Err("quantile metrics are not supported yet.".into()),
+            Some("mean" | "funnel" | "ratio" | "retention" | "quantile") => {}
             None => return Err("ExperimentMetric requires a metric_type".into()),
             Some(_) => {
                 return Err(
-                    "ExperimentMetric metric_type must be 'mean', 'funnel', 'ratio' or \
-                     'retention'"
+                    "ExperimentMetric metric_type must be 'mean', 'funnel', 'ratio', \
+                     'retention', or 'quantile'"
                         .into(),
                 );
             }
@@ -279,6 +313,24 @@ impl Metric {
 
     fn check(&self) -> Result<(), String> {
         let is_retention = matches!(self.kind, Kind::Retention { .. });
+        if self.breakdowns().len() > 3 {
+            return Err("Maximum of 3 breakdowns are supported for experiment metrics".into());
+        }
+        for breakdown in self.breakdowns() {
+            match breakdown.r#type.as_deref() {
+                None | Some("event" | "person" | "session" | "hogql") => {}
+                Some("group") if breakdown.group_type_index.is_some_and(|index| index < 5) => {}
+                Some("group") => {
+                    return Err("a group breakdown needs a group_type_index from 0 to 4.".into());
+                }
+                Some(other) => {
+                    return Err(format!(
+                        "{other} breakdowns are not supported for experiment metrics. Use an \
+                         event or person property instead."
+                    ));
+                }
+            }
+        }
         for (index, node) in self.nodes().into_iter().enumerate() {
             match node {
                 Node::Event(Entity { id: Some(id), .. }) if !id.is_null() => {
@@ -296,6 +348,8 @@ impl Metric {
                 Node::Exposure {} if !is_retention || index != 0 => {
                     return Err("the exposure can only be the start of a retention metric.".into());
                 }
+                // `math` says nothing about a quantile.
+                Node::Event(_) | Node::Action(_) if matches!(self.kind, Kind::Quantile { .. }) => {}
                 Node::Event(entity) | Node::Action(entity) => check_math(entity)?,
                 Node::Exposure {} => {}
             }
@@ -304,6 +358,19 @@ impl Metric {
             window(value, unit)?;
         }
         match &self.kind {
+            Kind::Quantile { source, quantile } => {
+                if !(0.01..=0.99).contains(quantile) {
+                    return Err("quantile must be between 0.01 and 0.99.".into());
+                }
+                let (Node::Event(entity) | Node::Action(entity)) = source else {
+                    return Ok(());
+                };
+                if entity.math_property.as_deref().is_none_or(str::is_empty) {
+                    let text = "a percentile metric needs a numeric property to measure \
+                                (source.math_property).";
+                    return Err(text.into());
+                }
+            }
             Kind::Mean {
                 source,
                 threshold,
@@ -581,6 +648,25 @@ mod tests {
             (
                 json!({"metric_type": "funnel", "series": []}),
                 "at least one step",
+            ),
+            (
+                json!({"metric_type": "quantile", "source": event, "quantile": 0.9}),
+                "numeric property",
+            ),
+            (
+                json!({"metric_type": "quantile", "quantile": 1,
+                    "source": {"kind": "EventsNode", "event": "x", "math_property": "ms"}}),
+                "between 0.01",
+            ),
+            (
+                json!({"metric_type": "mean", "source": event, "breakdownFilter": {"breakdowns":
+                    [{"property": "a"}, {"property": "b"}, {"property": "c"}, {"property": "d"}]}}),
+                "Maximum of 3",
+            ),
+            (
+                json!({"metric_type": "mean", "source": event, "breakdownFilter": {"breakdowns":
+                    [{"property": "text", "type": "element"}]}}),
+                "element breakdowns",
             ),
             (
                 json!({"metric_type": "mean", "source": event, "threshold": 0}),

@@ -137,14 +137,14 @@ INSERT INTO posthog_hogfunction VALUES
   ('00000000-0000-4000-8000-000000000937', 1, 'New issue', '', 'internal_destination', 'template-discord', true, false, '', '{"webhookUrl": {"value": "https://discord.com/api/webhooks/3/made-up"}, "content": {"value": "{event.properties.name}"}}', NULL, '{"source": "internal-events", "events": [{"id": "$error_tracking_issue_created", "type": "events"}]}', NULL, NULL, '2025-01-01Z', '2025-01-01Z', 1);
 CREATE TABLE posthog_experimentholdout (id serial PRIMARY KEY, team_id int, name varchar(400), filters jsonb, created_at timestamptz);
 INSERT INTO posthog_experimentholdout VALUES (3, 1, 'Tenth', '[{"properties": [], "rollout_percentage": 10, "variant": "holdout-3"}]', '2025-01-01Z');
-CREATE TABLE posthog_experiment (id serial PRIMARY KEY, team_id int, name varchar(400), feature_flag_id int, holdout_id int, filters jsonb, parameters jsonb, metrics jsonb, start_date timestamptz, end_date timestamptz, conclusion varchar(30), archived bool, deleted bool, created_at timestamptz);
+CREATE TABLE posthog_experiment (id serial PRIMARY KEY, team_id int, name varchar(400), feature_flag_id int, holdout_id int, filters jsonb, parameters jsonb, metrics jsonb, start_date timestamptz, end_date timestamptz, conclusion varchar(30), archived bool, deleted bool, created_at timestamptz, variants jsonb);
 INSERT INTO posthog_experiment VALUES
-  (4, 1, 'Button', 1, 3, '{}', '{"excluded_variants": ["b"]}', '[{"kind": "ExperimentMetric", "metric_type": "mean", "source": {"kind": "EventsNode", "event": "purchase"}}]', '2025-01-02Z', '2025-01-02Z', 'won', false, false, '2025-01-01Z'),
-  (5, 1, 'Old form', 1, NULL, '{"insight": "TRENDS", "events": [{"id": "purchase"}]}', NULL, '[]', NULL, NULL, NULL, false, false, '2025-01-01Z');
+  (4, 1, 'Button', 1, 3, '{}', '{"excluded_variants": ["b"]}', '[{"kind": "ExperimentMetric", "metric_type": "mean", "source": {"kind": "EventsNode", "event": "purchase"}}]', '2025-01-02Z', '2025-01-02Z', 'won', false, false, '2025-01-01Z', '{"test": {"transforms": []}}'),
+  (5, 1, 'Old form', 1, NULL, '{"insight": "TRENDS", "events": [{"id": "purchase"}]}', NULL, '[]', NULL, NULL, NULL, false, false, '2025-01-01Z', NULL);
 CREATE TABLE posthog_experimentsavedmetric (id serial PRIMARY KEY, team_id int, name varchar(400), query jsonb, created_at timestamptz);
 INSERT INTO posthog_experimentsavedmetric VALUES
   (6, 1, 'Sales', '{"kind": "ExperimentMetric", "metric_type": "mean", "source": {"kind": "EventsNode", "event": "purchase"}}', '2025-01-01Z'),
-  (7, 1, 'Sales', '{"kind": "ExperimentTrendsQuery"}', '2025-01-01Z');
+  (7, 1, 'SALES', '{"kind": "ExperimentTrendsQuery"}', '2025-01-01Z');
 CREATE TABLE posthog_experimenttosavedmetric (id serial PRIMARY KEY, experiment_id int, saved_metric_id int, metadata jsonb, created_at timestamptz);
 INSERT INTO posthog_experimenttosavedmetric VALUES (8, 4, 6, '{"type": "primary"}', '2025-01-01Z');
 CREATE TABLE posthog_survey (id uuid PRIMARY KEY, team_id int, name varchar(400), description text, type varchar(40), questions jsonb, conditions jsonb, linked_flag_id int, schedule varchar(40), responses_limit int, response_sampling_limit int, start_date timestamptz, archived bool, created_at timestamptz);
@@ -155,6 +155,11 @@ CREATE TABLE posthog_survey_actions (id serial PRIMARY KEY, survey_id uuid, acti
 INSERT INTO posthog_survey_actions (survey_id, action_id) VALUES ('00000000-0000-4000-8000-000000000b01', 1);
 CREATE TABLE posthog_surveyresponsearchive (id uuid PRIMARY KEY, team_id int, survey_id uuid, response_uuid uuid, archived_at timestamptz);
 INSERT INTO posthog_surveyresponsearchive VALUES ('00000000-0000-4000-8000-000000000b11', 1, '00000000-0000-4000-8000-000000000b01', '00000000-0000-4000-8000-000000000b99', '2025-01-01Z');
+ALTER TABLE posthog_action ADD COLUMN IF NOT EXISTS pinned_at timestamptz;
+UPDATE posthog_action SET pinned_at = '2025-03-01Z' WHERE id = 1;
+ALTER TABLE posthog_team ADD COLUMN IF NOT EXISTS path_cleaning_filters jsonb;
+UPDATE posthog_team SET path_cleaning_filters = '[{"regex": "/\\d+", "alias": "/:id"}]',
+  modifiers = coalesce(modifiers, '{}') || '{"customChannelTypeRules": [{"id": "r", "items": [], "channel_type": "Partners", "combiner": "AND"}]}' WHERE id = 1;
 "#;
 
 const SENDS: &str = "SELECT 'alerts' AS what, id::text, enabled FROM alerts UNION ALL \
@@ -326,21 +331,22 @@ async fn issues_and_symbols(fixture: &Fixture, found: &[String], data: &std::pat
 
 async fn experiments_and_surveys(fixture: &Fixture, found: &[String]) {
     let experiments = "SELECT id, holdout_id, feature_flag_id AS flag, end_date > start_date AS ended, conclusion, \
-                       excluded_variants AS without, jsonb_array_length(metrics) AS metrics FROM experiments ORDER BY id";
+                       excluded_variants AS without, jsonb_array_length(metrics) AS metrics, \
+                       variants IS NOT NULL AS page FROM experiments ORDER BY id";
     assert_eq!(
         rows(fixture, experiments).await,
         json!([
             {"id": 4, "holdout_id": 3, "flag": 1, "ended": true, "conclusion": "won",
-             "without": ["b"], "metrics": 1},
+             "without": ["b"], "metrics": 1, "page": true},
             {"id": 5, "holdout_id": null, "flag": 1, "ended": null, "conclusion": null,
-             "without": [], "metrics": 0},
+             "without": [], "metrics": 0, "page": false},
         ])
     );
     has(found, "warning experiments [metrics]", "(1)");
     has(found, "warning experiment_saved_metrics", "(1)");
     let shared = "SELECT m.name, l.experiment_id AS used FROM experiment_saved_metrics m \
                   LEFT JOIN experiment_saved_metric_links l ON l.saved_metric_id = m.id ORDER BY m.id";
-    let expected = json!([{"name": "Sales", "used": 4}, {"name": "Sales (7)", "used": null}]);
+    let expected = json!([{"name": "Sales", "used": 4}, {"name": "SALES (7)", "used": null}]);
     assert_eq!(rows(fixture, shared).await, expected);
 
     let surveys = "SELECT name, conditions, linked_flag_id AS flag, responses_limit AS most, archived, \
@@ -356,6 +362,13 @@ async fn experiments_and_surveys(fixture: &Fixture, found: &[String]) {
         ])
     );
     has(found, "warning surveys [sampling]", "(1)");
+
+    // Web analytics: goals, path cleaning and channels.
+    let web = "SELECT t.path_cleaning_filters #>> '{0,alias}' AS alias, \
+               t.settings #>> '{modifiers,customChannelTypeRules,0,channel_type}' AS channel, \
+               (SELECT pinned_at::date FROM actions WHERE id = 1) AS pinned FROM teams t WHERE t.id = 1";
+    let expected = json!([{"alias": "/:id", "channel": "Partners", "pinned": "2025-03-01"}]);
+    assert_eq!(rows(fixture, web).await, expected);
 }
 
 async fn a_second_copy(fixture: &Fixture, key: &str) {

@@ -60,8 +60,8 @@ const issue = createRoute({
 const rules = createRoute({
   getParentRoute: () => projectRoute,
   path: 'error_tracking/rules',
-  validateSearch: (search: Record<string, unknown>): { kind?: RuleKind | undefined } => ({
-    kind: searchOneOf(search.kind, RULE_KINDS),
+  validateSearch: (search: Record<string, unknown>): { kind?: RuleKind | 'spikes' | undefined } => ({
+    kind: searchOneOf(search.kind, [...RULE_KINDS, 'spikes']),
   }),
   component: lazyRouteComponent(() => import('./rules-page'), 'RulesPage'),
 })

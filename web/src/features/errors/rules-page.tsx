@@ -26,6 +26,9 @@ import {
   type RuleKind,
   rulesQuery,
   saveRule,
+  saveSpikes,
+  type SpikeSettings,
+  spikesQuery,
 } from './api'
 import { ErrorPages, toAssignee, useAssignees } from './parts'
 
@@ -63,7 +66,10 @@ export function RulesPage() {
         label="Kind of rule"
         value={kind}
         onChange={(next) => void navigate({ search: { kind: next }, replace: true })}
-        tabs={RULE_KINDS.map((value) => ({ value, label: KINDS[value].label, content: <Rules kind={value} /> }))}
+        tabs={[
+          ...RULE_KINDS.map((value) => ({ value, label: KINDS[value].label, content: <Rules kind={value} /> })),
+          { value: 'spikes' as const, label: 'Spikes', content: <Spikes /> },
+        ]}
       />
     </>
   )
@@ -281,6 +287,80 @@ function RuleForm({ kind, rule, onClose, onSaved }: RuleFormProps) {
           Save rule
         </Button>
       </DialogActions>
+    </form>
+  )
+}
+
+function Spikes() {
+  const { team } = useCurrentProject()
+  const settings = useQuery(spikesQuery(team.id))
+  return (
+    <Panel
+      title="Spikes"
+      description="Compares the last five minutes of an issue with the average of the hour before. Destinations can send a message about it."
+    >
+      {settings.data ? (
+        <SpikesForm start={settings.data} />
+      ) : settings.error ? (
+        <ErrorState error={settings.error} onRetry={() => void settings.refetch()} />
+      ) : (
+        <LoadingState />
+      )}
+    </Panel>
+  )
+}
+
+const SPIKE_FIELDS = [
+  { name: 'multiplier', label: 'Times more often than usual', least: 1, most: 1000 },
+  { name: 'threshold', label: 'At least this many in five minutes', least: 1, most: 1_000_000 },
+  { name: 'snooze_duration_minutes', label: 'Minutes until the next message about the issue', least: 5, most: 10_080 },
+] as const
+
+function SpikesForm({ start }: { start: SpikeSettings }) {
+  const { team } = useCurrentProject()
+  const client = useQueryClient()
+  const [values, setValues] = useState({
+    multiplier: String(start.multiplier),
+    threshold: String(start.threshold),
+    snooze_duration_minutes: String(start.snooze_duration_minutes),
+  })
+  const save = useMutation({
+    mutationFn: (body: SpikeSettings) => saveSpikes(team.id, body),
+    onSuccess: (saved) => {
+      client.setQueryData(spikesQuery(team.id).queryKey, saved)
+      toast.success('Saved')
+    },
+  })
+  const isValid = SPIKE_FIELDS.every(
+    ({ name, least, most }) =>
+      /^\d{1,7}$/.test(values[name]) && Number(values[name]) >= least && Number(values[name]) <= most,
+  )
+  return (
+    <form
+      className="flex max-w-sm flex-col gap-4"
+      onSubmit={(event) => {
+        event.preventDefault()
+        if (!isValid) return
+        save.mutate({
+          multiplier: Number(values.multiplier),
+          threshold: Number(values.threshold),
+          snooze_duration_minutes: Number(values.snooze_duration_minutes),
+        })
+      }}
+    >
+      {SPIKE_FIELDS.map(({ name, label }) => (
+        <TextField
+          key={name}
+          label={label}
+          inputMode="numeric"
+          value={values[name]}
+          onValueChange={(value) => setValues({ ...values, [name]: value })}
+        />
+      ))}
+      {save.error && <Banner tone="danger">{save.error.message}</Banner>}
+      <Button type="submit" variant="primary" disabled={!isValid} loading={save.isPending}>
+        Save
+      </Button>
     </form>
   )
 }

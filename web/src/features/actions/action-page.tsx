@@ -16,6 +16,7 @@ import { UnsavedGuard } from '@/components/unsaved-guard'
 import { useEdits } from '@/lib/use-edits'
 
 import { type Action, actionQuery, type ActionStep, createAction, updateAction } from './api'
+import { MatchingEvents } from './matching-events'
 import { StepsEditor } from './steps-editor'
 
 interface Values {
@@ -79,6 +80,7 @@ function ActionForm({
       <Panel title="Events" description="An event belongs to the action if it matches one of these groups completely.">
         <StepsEditor teamId={teamId} steps={values.steps} onChange={(steps) => edit({ steps })} />
       </Panel>
+      <MatchingEvents teamId={teamId} steps={values.steps} isComplete={!incomplete(values.steps)} />
       <div className="flex items-center gap-3">
         <Button type="submit" variant="primary" loading={pending} disabled={saved || incomplete(values.steps)}>
           {label}

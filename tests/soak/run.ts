@@ -216,6 +216,8 @@ try {
     problems.push(`of ${load.acknowledged_errors} acknowledged exceptions, ${uuids} are stored, in ${rows} rows`);
   }
   const issues = Number(await stack.sql(`SELECT count(*) FROM error_issues WHERE team_id = ${team.id};`).catch(() => "NaN"));
+  if (issues === 0) problems.push("the exceptions made no issue");
+  if (receiver.errors.size !== issues) problems.push(`there are ${issues} new issues, but ${receiver.errors.size} messages about them`);
   facts.push(
     ["events for the webhook / requests that came again with the same id", `${wanted.length} / ${receiver.repeated}`],
     ["events for the chat / not sent because the server stopped", `${chats.length} / ${lost}`],

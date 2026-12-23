@@ -130,7 +130,7 @@ impl<'a> Details<'a> {
                 config_version: v4.then_some(1),
                 description: None,
                 payload: outcome.payload(flag),
-                has_experiment: false,
+                has_experiment: flag.has_experiment,
                 variant_key: variant.filter(|_| v4),
             },
         }

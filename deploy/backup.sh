@@ -4,14 +4,16 @@
 # Backup, while the app runs. restore.sh has the way back.
 #
 # The order of the parts matters:
-#   1. The log, with the positions of its consumers, the files of ingestion, and
-#      Postgres, all as they are at one moment, while the app is paused. A restore
+#   1. The log, with the positions of its consumers, the files of ingestion,
+#      Postgres, and a clone of the tables in ClickHouse, all as they are at one
+#      moment, while the app is paused. It is what a power cut would leave. A restore
 #      processes what the log has after the positions. Merges of persons must not
-#      run twice, so Postgres must not be newer than the log.
-#   2. ClickHouse, later than both. So it has everything that the log calls done,
-#      and rows that wait in Postgres for ClickHouse (person_outbox,
-#      event_deletions) are sent again, never lost. Events that are processed again
-#      have the same key and stay invisible.
+#      run twice, so Postgres must not be newer than the log. ClickHouse must not be
+#      newer than Postgres either: events that it has pass for repeats, and would
+#      not reach their persons.
+#   2. ClickHouse, from the clone. So it has everything that the log calls done, and
+#      rows that wait in Postgres for ClickHouse (person_outbox, event_deletions)
+#      are sent again, never lost.
 #   3. Recordings, after the index of them in ClickHouse, so no row in the index
 #      lacks its file.
 #
@@ -33,7 +35,7 @@
 #   .partial-<id>/  not complete. A folder without SHA256SUMS is not either.
 
 RCLONE=ghcr.io/rclone/rclone:1.76.1@sha256:62dae32d3bf7a5d665b6bdb184ae8a154f94a4ef3481de0172d9f25768166134
-HELPER='' PREPARING='' WATCHER='' OWNER='' BACKUP_ID='' START_AGAIN=''
+HELPER='' PREPARING='' WATCHER='' CLONED='' OWNER='' BACKUP_ID='' START_AGAIN=''
 # More options for the helper containers. The tests set labels with it.
 read -ra HELPER_OPTIONS <<< "${HELPER_OPTIONS:-}"
 
@@ -81,6 +83,7 @@ on_exit() {
     fi
     if [[ -n $PREPARING ]]; then drop_prepared; fi
   fi
+  if [[ -n $CLONED ]]; then ch "DROP DATABASE IF EXISTS analytics_copy SYNC" || true; fi
   helper_stop
   if ((code)) && restore_pending; then
     echo "The restore is not finished, and the app is stopped. Go on with:" >&2
@@ -165,7 +168,7 @@ END
     docker exec -i "$HELPER" sh -c 'umask 077; cat > "$1"' _ "/backups/.partial-$BACKUP_ID/postgres.dump"
   echo '\q' >&"${PG_SESSION[1]}"
   say "ClickHouse"
-  ch "BACKUP DATABASE analytics TO File('/backups/$BACKUP_ID.tar')" > /dev/null
+  backup_clickhouse
   say "recordings"
   backup_recordings
   helper complete "$BACKUP_ID" "$(inspect "$APP" '{{.Config.Image}}')" "$(key_fingerprint)" "$postgres" "$clickhouse" <<'END'
@@ -233,16 +236,21 @@ expired() {
     { print $1 }'
 }
 
-# Copies the log and ingest/, and opens a Postgres snapshot, all of one moment. The app is
+# Copies the log and ingest/, opens a Postgres snapshot and clones ClickHouse, all of one moment. The app is
 # paused for that, usually for less than half a second; requests wait. Files that
 # can still change (small ones, and the newest segment of each stream) are copied,
 # the others get a second name. In ingest/ all files are written once.
 backup_log() {
-  local state
+  local state clone table
   say "log"
   # Holds the snapshot open until the dump is done.
   coproc PG_SESSION { pg psql -d analytics -qAtX 2>&1; }
   echo "BEGIN ISOLATION LEVEL REPEATABLE READ;" >&"${PG_SESSION[1]}"
+  # The tables that change all the time. Names of our own, so nothing needs quotes.
+  ch "DROP DATABASE IF EXISTS analytics_copy SYNC"
+  CLONED=$(ch "SELECT name FROM system.tables WHERE database = 'analytics' AND engine LIKE '%MergeTree' ORDER BY name")
+  clone='CREATE DATABASE analytics_copy;'
+  for table in $CLONED; do clone+=" CREATE TABLE analytics_copy.$table CLONE AS analytics.$table;"; done
   state=$(inspect "$APP" '{{.State.Status}}')
   helper before "$state" <<'END'
 # A log that is in use has an id. After a restore it has none until the first start.
@@ -275,6 +283,15 @@ END
   echo "SELECT pg_export_snapshot();" >&"${PG_SESSION[1]}"
   read -r -t 20 PG_SNAPSHOT <&"${PG_SESSION[0]}" || die "Postgres did not give a snapshot"
   [[ $PG_SNAPSHOT =~ ^[0-9A-F-]+$ ]] || die "Postgres: $PG_SNAPSHOT"
+  # ClickHouse must not have later events than Postgres: after a restore they come again
+  # from the log, pass for repeats, and their persons would never be stored. The clone
+  # shares its files with the tables, so it takes no time and no space.
+  if ! ch "$clone"; then
+    # Its disk is full, for example. Then it takes no events either.
+    warn "cannot clone ClickHouse. If events are stored during this backup, a restore can miss changes of persons from these minutes."
+    ch "DROP DATABASE IF EXISTS analytics_copy SYNC" || true
+    CLONED=''
+  fi
   if [[ -n $WATCHER ]]; then
     stopped || die "copying the log took too long. Raise PAUSE_LIMIT (seconds)."
     thaw || die "the app does not go on"
@@ -283,6 +300,9 @@ END
     docker start "$APP" > /dev/null
     START_AGAIN=''
   fi
+  clone='SELECT 1;'
+  for table in $CLONED; do clone+=" SYSTEM STOP MERGES analytics_copy.$table;"; done
+  ch "$clone" > /dev/null
   helper pack-log "$BACKUP_ID" <<'END'
 cd "/data/.backup-$1"
 mkdir -p log ingest
@@ -333,6 +353,20 @@ thaw() {
     return 1
   }
   docker rm -f "$watcher" > /dev/null 2>&1 || true
+}
+
+# From the clone, under the names of the tables. The rest of the database never changes
+# while the app runs: a list and exchange rates.
+backup_clickhouse() {
+  local table from='' except=''
+  for table in $CLONED; do
+    from+="TABLE analytics_copy.$table AS analytics.$table, "
+    except+="${except:+, }analytics.$table"
+  done
+  if [[ -n $except ]]; then except=" EXCEPT TABLES $except"; fi
+  ch "BACKUP ${from}DATABASE analytics$except TO File('/backups/$BACKUP_ID.tar')" > /dev/null
+  ch "DROP DATABASE IF EXISTS analytics_copy SYNC"
+  CLONED=''
 }
 
 backup_recordings() {

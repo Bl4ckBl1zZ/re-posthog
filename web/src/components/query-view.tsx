@@ -1,7 +1,7 @@
 import { Ban, RefreshCw } from 'lucide-react'
 import { type ReactNode, useEffect, useState } from 'react'
 
-import { explainQueryError, type QueryAnswer, type QueryRun } from '@/api/query'
+import { describeRun, explainQueryError, type QueryAnswer, type QueryRun } from '@/api/query'
 import { cx } from '@/lib/cx'
 
 import { Banner } from './banner'
@@ -60,7 +60,7 @@ export function QueryView<Results>({ run, children, idle = null, minHeight = '16
       <div className="flex flex-1 flex-col">{content}</div>
       <div className="flex min-h-9 items-center gap-2 px-4 pb-2 text-xs text-muted">
         {isRunning ? (
-          <Running onCancel={cancel} isOutdated={isOutdated} />
+          <Running onCancel={cancel} isOutdated={isOutdated} text={describeRun(run)} />
         ) : (
           data &&
           (isOutdated ? (
@@ -89,7 +89,7 @@ export function QueryView<Results>({ run, children, idle = null, minHeight = '16
 }
 
 /** Quick queries show nothing: words that flash up are only noise. */
-function Running({ onCancel, isOutdated }: { onCancel: () => void; isOutdated: boolean }) {
+function Running({ onCancel, isOutdated, text }: { onCancel: () => void; isOutdated: boolean; text: string }) {
   const [seconds, setSeconds] = useState(0)
   useEffect(() => {
     const timer = setInterval(() => setSeconds((count) => count + 1), 1000)
@@ -97,7 +97,7 @@ function Running({ onCancel, isOutdated }: { onCancel: () => void; isOutdated: b
   }, [])
   return (
     <>
-      <span role="status">{seconds > 0 && (isOutdated ? 'Calculating… This is the result from before.' : 'Calculating…')}</span>
+      <span role="status">{seconds > 0 && (isOutdated ? `${text} This is the result from before.` : text)}</span>
       {seconds > 0 && (
         <>
           <span aria-hidden className="tabular-nums">
