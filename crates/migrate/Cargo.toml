@@ -72,6 +72,10 @@ wiremock.workspace = true
 zstd.workspace = true
 zip.workspace = true
 
+# The tests of memory need the allocator of the server.
+[target.'cfg(not(target_env = "msvc"))'.dev-dependencies]
+tikv-jemallocator.workspace = true
+
 # It is also the program that reads symbols, as the server is.
 [[test]]
 name = "symbols"

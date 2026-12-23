@@ -17,6 +17,11 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 
+/// As in the program, for the tests that measure memory.
+#[cfg(not(target_env = "msvc"))]
+#[global_allocator]
+static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
+
 /// Their ids differ from those of the source.
 const ONE: i64 = 11;
 const TWO: i64 = 12;
@@ -932,6 +937,7 @@ impl History {
         // Making them needed memory too.
         println!("PEAK before {} MB", peak_memory());
         std::fs::write("/proc/self/clear_refs", "5").unwrap();
+        println!("PEAK at the start {} MB", peak_memory());
         let (code, report) = self.report(&["copy", "--recordings"]).await;
         assert!([0, 3].contains(&code), "{code}: {:#?}", findings(&report));
         for text in texts {
@@ -988,12 +994,13 @@ async fn large_recordings_need_little_memory() {
         let lines: String = lines.collect();
         blocks.push(object(block, lines.as_bytes()));
     }
-    let too_large = [
-        &b"[\"one\",{\"timestamp\":1760000000000}"[..],
-        &vec![b' '; 161 * MB],
-        b"]\n",
-    ];
-    let too_large = object(90, &too_large.concat());
+    // Gone before the measurement, which is of the whole process.
+    let too_large = {
+        let mut text = b"[\"one\",{\"timestamp\":1760000000000}".to_vec();
+        text.resize(text.len() + 161 * MB, b' ');
+        text.extend(b"]\n");
+        object(90, &text)
+    };
     let with_one = [&blocks[..1], &[too_large], &blocks[1..2]].concat();
     // 600 MB. Each block has its place once here.
     let endless = [&blocks[..], &blocks, &blocks, &blocks].concat();

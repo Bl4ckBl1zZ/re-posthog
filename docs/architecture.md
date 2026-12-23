@@ -106,7 +106,7 @@ Every table is in this list. A new one needs a row here, and one that adds up ne
 | `cohort_members` | One row by cohort, version and person | As a set. The number of members is in Postgres, from the calculation |
 | `replay_blocks` | One row by the uuid that an upload got before the log | `FINAL` for counts, sizes and the player. Else as a set, or the last time of expiry |
 | `replay_console_logs` | One row by time, level and text | `FINAL`, or as a set |
-| `logs`, `trace_spans` | **Two rows**: a plain MergeTree, since `FINAL` over logs costs too much | A batch that is done again has to ask first which rows are there |
+| `logs`, `trace_spans` | **Two rows**: a plain MergeTree, since `FINAL` over logs costs too much | A batch that is done again asks first which rows are there, once no insert of it runs any more (`crates/logs`) |
 | `log_attributes` | **`attribute_count` is too high** until the row expires | An estimate: it orders the suggestions of values, and only the API shows it. A row has no id to ask for, and no count of logs comes from it |
 | `exchange_rates`, `new_exchange_rates` | The first row counts (`Join(ANY)`) | - |
 | `schema_migrations` | A name that is there twice | `DISTINCT` |
