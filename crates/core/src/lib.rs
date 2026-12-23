@@ -7,6 +7,7 @@ pub mod activity;
 pub mod auth;
 pub mod blob;
 pub mod clickhouse;
+pub mod client;
 pub mod config;
 pub mod context;
 pub mod error;

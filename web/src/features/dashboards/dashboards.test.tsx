@@ -157,7 +157,9 @@ test('shares with a link and warns before the last password goes', async () => {
   await user.click(screen.getByRole('button', { name: 'Add' }))
   expect(await screen.findByText('random-password')).toBeTruthy()
   await user.click(await screen.findByRole('button', { name: 'Remove password Board' }))
-  expect(await screen.findByText(/everyone with the link can open it without a password/)).toBeTruthy()
+  expect(await screen.findByText(/so the link is turned off as well/)).toBeTruthy()
+  await user.click(screen.getByRole('button', { name: 'Remove password' }))
+  await waitFor(() => expect(screen.getByRole('switch', { name: 'Share with a link' }).getAttribute('aria-checked')).toBe('false'))
 })
 
 test('a shared dashboard opens without an account and asks for nothing else', async () => {

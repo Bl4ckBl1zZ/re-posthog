@@ -244,7 +244,10 @@ export const mock: MockFeature = (world) => {
       const sharing = sharingOf(params)
       sharing.share_passwords = sharing.share_passwords.filter(({ id }) => String(id) !== params.password)
       sharing.password_required = sharing.share_passwords.length > 0
-      if (!sharing.password_required) state.passwords.delete(sharing.access_token ?? '')
+      if (!sharing.password_required) {
+        state.passwords.delete(sharing.access_token ?? '')
+        sharing.enabled = false
+      }
       return undefined
     },
     'GET /api/shared/:token/': ({ params, headers }) => {

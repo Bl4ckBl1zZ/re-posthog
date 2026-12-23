@@ -3,6 +3,7 @@
 
 use std::sync::Arc;
 
+use app_core::client::ClientAddress;
 use app_core::context::Context;
 use app_core::teams::Team;
 use app_core::testing::{self, FakeQueries};
@@ -676,6 +677,9 @@ async fn shared_links() {
         Value::Null,
     )
     .await;
+    // Without its last password the link is off, not open to everybody.
+    assert_eq!(open(new).await.0, 404);
+    api.ok("PATCH", &path, json!({"enabled": true})).await;
     assert_eq!(open(new).await.1["password_required"], false);
     for _ in 0..12 {
         api.send(
@@ -686,7 +690,8 @@ async fn shared_links() {
         )
         .await;
     }
-    api.ok("POST", &format!("{path}passwords/"), json!({}))
+    let made = api
+        .ok("POST", &format!("{path}passwords/"), json!({}))
         .await;
     let mut last = 0;
     for _ in 0..11 {
@@ -701,6 +706,22 @@ async fn shared_links() {
             .0;
     }
     assert_eq!(last, 429, "guessing ends");
+    let unlock = async |address: &str, password: &Value| {
+        let mut request = Request::post(format!("/api/shared/{new}/unlock/"));
+        let address = ClientAddress(address.parse().unwrap());
+        request.extensions_mut().unwrap().insert(address);
+        let body = json!({"password": password}).to_string();
+        let request = request.body(Body::from(body)).unwrap();
+        let response = api.router.clone().oneshot(request).await.unwrap();
+        response.status().as_u16()
+    };
+    assert_eq!(unlock("192.0.2.1", &made["password"]).await, 200, "others");
+    for host in 0..10 {
+        let address = format!("2001:db8::{host}");
+        assert_eq!(unlock(&address, &json!("x")).await, 400);
+    }
+    let same = unlock("2001:db8::ffff", &made["password"]).await;
+    assert_eq!(same, 429, "one network counts as one");
     api.ok("PATCH", &path, json!({"enabled": false})).await;
     assert_eq!(open(new).await.0, 404);
 
