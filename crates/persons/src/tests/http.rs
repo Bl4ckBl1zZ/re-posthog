@@ -225,7 +225,7 @@ async fn access() {
         );
     }
     assert_eq!(api.call(get(&person)).await.0, 404);
-    let log: Vec<(String, String, Option<i64>, Value)> = sqlx::query_as(
+    let mut log: Vec<(String, String, Option<i64>, Value)> = sqlx::query_as(
         "SELECT item_id, action, user_id, detail FROM activity_log
          WHERE team_id = $1 AND scope = 'Person' ORDER BY id",
     )
@@ -233,6 +233,15 @@ async fn access() {
     .fetch_all(&setup.context.postgres)
     .await
     .unwrap();
+    // The split undoes the merge, with an id that is made up for the new person.
+    let split = log.remove(4);
+    assert_eq!(
+        (
+            split.1.as_str(),
+            split.3["new_persons"].as_array().unwrap().len()
+        ),
+        ("split_person", 1)
+    );
     let entry = |action: &str, detail: Value| {
         (
             api.uuid("p").to_string(),
@@ -245,6 +254,7 @@ async fn access() {
         entry("updated", json!({"set": ["b"], "unset": []})),
         entry("updated", json!({"set": ["a"], "unset": []})),
         entry("updated", json!({"set": [], "unset": ["a"]})),
+        entry("people_merged_into", json!({"persons": [api.uuid("q")]})),
         entry("deleted", json!({"delete_events": false})),
     ];
     assert_eq!(log, expected);
@@ -675,7 +685,11 @@ async fn merging_by_hand() {
         (&path, json!([b]), 400),
         (&path, json!(["x"]), 400),
         (&path, json!([Uuid::new_v4()]), 400),
-        (&format!("persons/{}/merge", Uuid::new_v4()), json!([a]), 404),
+        (
+            &format!("persons/{}/merge", Uuid::new_v4()),
+            json!([a]),
+            404,
+        ),
     ] {
         let call = post(path, json!({"ids": ids}));
         assert_eq!(api.call(call).await.0, status, "{ids}");
@@ -705,18 +719,39 @@ async fn group_properties_by_hand() {
         timestamp: at(0),
     };
     let changes = vec![group];
-    setup.store.apply_groups(setup.team(), changes).await.unwrap();
+    setup
+        .store
+        .apply_groups(setup.team(), changes)
+        .await
+        .unwrap();
     let which = "group_type_index=1&group_key=acme";
     let set = |which: &str, body: Value| post(format!("groups/update_property?{which}"), body);
     let unset = |body: Value| post(format!("groups/delete_property?{which}"), body);
-    let (status, group) = api.call(set(which, json!({"key": "size", "value": [7]}))).await;
-    assert_eq!((status, &group["group_properties"]["size"]), (200, &json!([7])));
+    let (status, group) = api
+        .call(set(which, json!({"key": "size", "value": [7]})))
+        .await;
+    assert_eq!(
+        (status, &group["group_properties"]["size"]),
+        (200, &json!([7]))
+    );
     let (_, group) = api.call(unset(json!({"$unset": ["name", "none"]}))).await;
     assert_eq!(group["group_properties"], json!({"size": [7]}));
     let large = json!({"key": "a", "value": "x".repeat(700_000)});
     for (call, status) in [
-        (set("group_type_index=1&group_key=no", json!({"key": "a", "value": 1})), 404),
-        (set("group_type_index=9&group_key=acme", json!({"key": "a", "value": 1})), 404),
+        (
+            set(
+                "group_type_index=1&group_key=no",
+                json!({"key": "a", "value": 1}),
+            ),
+            404,
+        ),
+        (
+            set(
+                "group_type_index=9&group_key=acme",
+                json!({"key": "a", "value": 1}),
+            ),
+            404,
+        ),
         (set("group_key=acme", json!({"key": "a", "value": 1})), 400),
         (set(which, json!({"key": "", "value": 1})), 400),
         (set(which, large), 400),
@@ -728,10 +763,15 @@ async fn group_properties_by_hand() {
     let other = format!("Test {}", setup.teams[1].id);
     let readonly = format!("Test {} readonly", setup.team());
     for (auth, status) in [(None, 401), (Some(&other), 404), (Some(&readonly), 403)] {
-        let (found, _) = api.send(&call, auth.map(|a| a.as_str()), setup.team().0).await;
+        let (found, _) = api
+            .send(&call, auth.map(|a| a.as_str()), setup.team().0)
+            .await;
         assert_eq!(found, status);
     }
-    assert_eq!(setup.latest("group", "group_key").await["acme"]["properties"], r#"{"size":[7]}"#);
+    assert_eq!(
+        setup.latest("group", "group_key").await["acme"]["properties"],
+        r#"{"size":[7]}"#
+    );
     api.setup.finish().await;
 }
 
@@ -748,32 +788,58 @@ async fn persons_by_filters_and_their_cohorts() {
         1_000_000,
     );
     context.query = std::sync::Arc::new(engine);
-    api.app = crate::routes().split_for_parts().0.with_state(context.clone());
+    api.app = crate::routes()
+        .split_for_parts()
+        .0
+        .with_state(context.clone());
     let setup = &api.setup;
     let person = |id: &str, second, plan: &str| {
-        change(id, second, json!({"plan": plan, "name": format!("Person {id}")}))
+        change(
+            id,
+            second,
+            json!({"plan": plan, "name": format!("Person {id}")}),
+        )
     };
-    let persons = vec![person("a", 0, "pro"), person("b", 1, "free"), person("c", 2, "pro")];
+    let persons = vec![
+        person("a", 0, "pro"),
+        person("b", 1, "free"),
+        person("c", 2, "pro"),
+    ];
     setup.apply(persons).await;
-    let rows = setup.outbox().await.into_iter().filter(|(kind, _)| kind == "person");
+    let rows = setup
+        .outbox()
+        .await
+        .into_iter()
+        .filter(|(kind, _)| kind == "person");
     let rows: Vec<_> = rows.map(|(_, row)| row.to_string()).collect();
     let clickhouse = &setup.context.clickhouse;
     let insert = clickhouse.statement("INSERT INTO persons FORMAT JSONEachRow");
     insert.insert(rows.join("\n").into(), None).await.unwrap();
 
-    let pro = "properties=%5B%7B%22key%22:%22plan%22,%22value%22:%22pro%22,%22type%22:%22person%22%7D%5D";
+    let pro =
+        "properties=%5B%7B%22key%22:%22plan%22,%22value%22:%22pro%22,%22type%22:%22person%22%7D%5D";
     for (query, expected) in [
         (pro.to_owned(), vec!["Person c", "Person a"]),
         (format!("{pro}&search=son%20A"), vec!["Person a"]),
         (format!("{pro}&search=c"), vec!["Person c"]),
         (format!("{pro}&search=b"), vec![]),
-        ("properties=[]".into(), vec!["Person c", "Person b", "Person a"]),
+        (
+            "properties=[]".into(),
+            vec!["Person c", "Person b", "Person a"],
+        ),
     ] {
-        assert_eq!(names(&api.get(&format!("persons?{query}")).await), expected, "{query}");
+        assert_eq!(
+            names(&api.get(&format!("persons?{query}")).await),
+            expected,
+            "{query}"
+        );
     }
     let first = api.get(&format!("persons?{pro}&limit=1")).await;
     let second = api.get(first["next"].as_str().unwrap()).await;
-    assert_eq!((names(&second), &second["next"]), (vec!["Person a"], &Value::Null));
+    assert_eq!(
+        (names(&second), &second["next"]),
+        (vec!["Person a"], &Value::Null)
+    );
     assert_eq!(api.call(get("persons?properties=x")).await.0, 400);
 
     let (a, team) = (api.uuid("a"), setup.team());
@@ -795,19 +861,32 @@ async fn persons_by_filters_and_their_cohorts() {
         .await
         .unwrap();
     for (cohort, member) in [(ids[1], 5), (ids[2], 4)] {
-        sqlx::query("INSERT INTO cohort_calculations (cohort_id, team_id, version) VALUES ($1, $2, 5)")
-            .bind(cohort)
-            .bind(team)
-            .execute(&setup.context.postgres)
-            .await
-            .unwrap();
+        sqlx::query(
+            "INSERT INTO cohort_calculations (cohort_id, team_id, version) VALUES ($1, $2, 5)",
+        )
+        .bind(cohort)
+        .bind(team)
+        .execute(&setup.context.postgres)
+        .await
+        .unwrap();
         let row = json!({"team_id": team, "cohort_id": cohort, "version": member, "person_id": a});
         let insert = clickhouse.statement("INSERT INTO cohort_members FORMAT JSONEachRow");
         insert.insert(row.to_string().into(), None).await.unwrap();
     }
     let page = api.get(&format!("persons/{a}/cohorts")).await;
     assert_eq!(names(&page), ["dynamic", "static"]);
-    assert_eq!(names(&api.get(&format!("persons/{}/cohorts/", api.uuid("b"))).await), [""; 0]);
-    assert_eq!(api.call(get(&format!("persons/{}/cohorts", Uuid::new_v4()))).await.0, 404);
+    assert_eq!(
+        names(
+            &api.get(&format!("persons/{}/cohorts/", api.uuid("b")))
+                .await
+        ),
+        [""; 0]
+    );
+    assert_eq!(
+        api.call(get(&format!("persons/{}/cohorts", Uuid::new_v4())))
+            .await
+            .0,
+        404
+    );
     api.setup.finish().await;
 }

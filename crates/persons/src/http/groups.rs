@@ -11,9 +11,9 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
-use crate::edit;
 use super::persons::{Keys, PropertyDeletion};
 use super::{MAX_PAGE_BYTES, body, next, pattern, query, search, team, too_slow};
+use crate::edit;
 use crate::text::{clean, is_long};
 
 const READ: Scope = Scope::read("group");

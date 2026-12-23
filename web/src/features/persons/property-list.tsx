@@ -144,6 +144,11 @@ function PropertyForm({ name, value, taken, onSet, onDone }: PropertyFormProps) 
       onDone()
     },
   })
+  // A form with a field in error does not submit, so the error goes with the first change.
+  const type = (next: string) => {
+    setText(next)
+    setProblem(undefined)
+  }
   const save = () => {
     const read = readValue(kind, text)
     if ('problem' in read) return setProblem(read.problem)
@@ -158,7 +163,7 @@ function PropertyForm({ name, value, taken, onSet, onDone }: PropertyFormProps) 
         onValueChange={setKey}
         disabled={name !== null}
         required
-        error={taken(key.trim()) ? 'This property exists already. Saving changes it.' : undefined}
+        hint={taken(key.trim()) ? 'This property exists already. Saving changes it.' : undefined}
       />
       <Field label="Kind">
         <Select
@@ -182,9 +187,9 @@ function PropertyForm({ name, value, taken, onSet, onDone }: PropertyFormProps) 
             onChange={setText}
           />
         ) : kind === 'number' ? (
-          <Input value={text} onValueChange={setText} inputMode="decimal" />
+          <Input value={text} onValueChange={type} inputMode="decimal" />
         ) : (
-          <TextArea value={text} onChange={(event) => setText(event.target.value)} mono={kind === 'json'} rows={kind === 'json' ? 6 : 2} />
+          <TextArea value={text} onChange={(event) => type(event.target.value)} mono={kind === 'json'} rows={kind === 'json' ? 6 : 2} />
         )}
       </Field>
       <DialogActions>

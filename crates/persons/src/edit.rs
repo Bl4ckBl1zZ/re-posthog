@@ -281,7 +281,8 @@ pub(crate) async fn merge(
         let missing = || ApiError::invalid("ids", format!("Person {uuid} cannot be merged."));
         ids.push(usable.ok_or_else(missing)?);
     }
-    work.load(ids.iter().cloned().collect(), vec![], vec![]).await?;
+    work.load(ids.iter().cloned().collect(), vec![], vec![])
+        .await?;
     for source in &ids[1..] {
         work.apply(&PersonChange {
             distinct_id: ids[0].clone(),

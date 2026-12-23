@@ -314,7 +314,10 @@ pub(crate) struct Group {
 
 pub(crate) type Groups = BTreeMap<(u8, String), Group>;
 
-pub(crate) async fn load_groups(work: &mut Work, changes: &[GroupChange]) -> Result<Groups, ApiError> {
+pub(crate) async fn load_groups(
+    work: &mut Work,
+    changes: &[GroupChange],
+) -> Result<Groups, ApiError> {
     let types = changes.iter().map(|change| i16::from(change.type_index));
     let keys = changes.iter().map(|change| change.key.as_str());
     work.steps.next(&mut work.transaction).await;

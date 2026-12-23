@@ -14,7 +14,7 @@ export interface ActionSummary {
 const useChoices = <T>(teamId: number, path: 'event_definitions/' | 'actions/', search: string, enabled = true) =>
   useQuery({
     queryKey: ['choices', teamId, path, search],
-    queryFn: ({ signal }) => request<Page<T>>('GET', projectPath(teamId, path), { query: { search, limit: 50 }, signal }),
+    queryFn: ({ signal }) => request<Page<T>>('GET', projectPath(teamId, path), { query: { search, limit: 50, exclude_hidden: path === 'event_definitions/' || null }, signal }),
     select: (page) => page.results,
     placeholderData: keepPreviousData,
     staleTime: 60_000,
