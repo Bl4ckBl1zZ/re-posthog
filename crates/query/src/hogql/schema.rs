@@ -51,6 +51,7 @@ pub struct Action {
     pub id: i64,
     pub name: String,
     pub steps: serde_json::Value,
+    pub pinned_at: Option<chrono::DateTime<chrono::Utc>>,
 }
 
 #[derive(Debug, Clone)]

@@ -430,8 +430,9 @@ pub async fn load_target(
     .bind(team.project_id)
     .bind(team.id)
     .fetch_all(postgres);
-    let actions = sqlx::query_as::<_, (i64, String, Value)>(
-        "SELECT id, name, steps FROM actions WHERE project_id = $1 AND deleted_at IS NULL ORDER BY id",
+    let actions = sqlx::query_as::<_, (i64, String, Value, Option<DateTime<Utc>>)>(
+        "SELECT id, name, steps, pinned_at FROM actions \
+         WHERE project_id = $1 AND deleted_at IS NULL ORDER BY id",
     )
     .bind(team.project_id)
     .fetch_all(postgres);
@@ -471,7 +472,12 @@ pub async fn load_target(
         .collect();
     environment.actions = actions
         .into_iter()
-        .map(|(id, name, steps)| Action { id, name, steps })
+        .map(|(id, name, steps, pinned_at)| Action {
+            id,
+            name,
+            steps,
+            pinned_at,
+        })
         .collect();
     let clock = Clock {
         now: Utc::now(),
