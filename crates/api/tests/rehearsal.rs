@@ -108,6 +108,11 @@ async fn a_real_posthog_is_mirrored_copied_and_compared() {
     let (old_url, token) = (of("base_url"), of("token"));
     let team = old["project_id"].as_i64().unwrap();
 
+    // The source keeps what earlier runs have sent.
+    let run = Uuid::now_v7().simple().to_string();
+    let marker = format!("rehearsal-{run}");
+    let traces = [format!("before-{run}"), format!("after-{run}")];
+
     // Databases of our own on the lane's servers.
     let admin = client(
         &get("CLICKHOUSE_URL"),
@@ -167,7 +172,7 @@ async fn a_real_posthog_is_mirrored_copied_and_compared() {
         ("CLICKHOUSE_PASSWORD", get("CLICKHOUSE_PASSWORD")),
         ("CLICKHOUSE_DATABASE", NAME.into()),
         ("MIRROR_URL", old_url.clone()),
-        ("MIRROR_MARKER", "rehearsal-1".into()),
+        ("MIRROR_MARKER", marker.clone()),
     ]
     .map(|(name, value)| (name.to_owned(), value))
     .to_vec();
@@ -185,8 +190,12 @@ async fn a_real_posthog_is_mirrored_copied_and_compared() {
     let now = chrono::Utc::now().timestamp_millis();
     let session = Uuid::now_v7().to_string();
     record(&old_url, &token, &session, now - 60_000, 10).await;
-    let mut there = vec![event("direct", "bob", json!({"n": 1}))];
-    there.push(event("direct 🦔", "bob", json!({"$set": {"plan": "pro"}})));
+    let mut there = vec![event(&format!("direct {run}"), "bob", json!({"n": 1}))];
+    there.push(event(
+        &format!("direct {run} 🦔"),
+        "bob",
+        json!({"$set": {"plan": "pro"}}),
+    ));
     // The old instance keeps its texts and the picture in places of their own.
     let picture = format!("data:image/png;base64,{}", "iVBORw0KGgoAAAAN".repeat(8000));
     let ai = |trace: &str| {
@@ -195,7 +204,7 @@ async fn a_real_posthog_is_mirrored_copied_and_compared() {
                 {"type": "image_url", "image_url": {"url": picture}}]}],
             "$ai_output_choices": [{"role": "assistant", "content": "An answer"}]})
     };
-    there.push(event("$ai_generation", "bob", ai("before")));
+    there.push(event("$ai_generation", "bob", ai(&traces[0])));
     send(&old_url, &token, &there).await;
 
     // After it.
@@ -225,7 +234,7 @@ async fn a_real_posthog_is_mirrored_copied_and_compared() {
         "person-x",
         json!({"$process_person_profile": false}),
     ));
-    here.push(event("$ai_generation", "person-2", ai("after")));
+    here.push(event("$ai_generation", "person-2", ai(&traces[1])));
     for part in here.chunks(50) {
         send(&url, &token, part).await;
     }
@@ -237,25 +246,31 @@ async fn a_real_posthog_is_mirrored_copied_and_compared() {
         "default",
         "",
     );
-    let mirrored = "SELECT uniqExact(uuid) AS count FROM events \
-                    WHERE JSONExtractString(properties, '$mirrored_by') = 'rehearsal-1' \
-                    AND NOT startsWith(event, '$ai_')";
+    let mirrored = format!(
+        "SELECT uniqExact(uuid) AS count FROM events \
+         WHERE JSONExtractString(properties, '$mirrored_by') = '{marker}' \
+         AND NOT startsWith(event, '$ai_')"
+    );
     let wanted = here.len() as u64;
     until("the mirrored events", 180, async || {
-        count(&source, mirrored).await == wanted - 1
+        count(&source, &mirrored).await == wanted - 1
     })
     .await;
-    let direct = "SELECT count() AS count FROM events WHERE event LIKE 'direct%'";
+    let direct =
+        format!("SELECT count() AS count FROM events WHERE startsWith(event, 'direct {run}')");
     until("the direct events", 60, async || {
-        count(&source, direct).await >= 2
+        count(&source, &direct).await == 2
     })
     .await;
-    let texts = "SELECT count() AS count FROM ai_events \
-                 WHERE trace_id IN ('before', 'after') AND input != ''";
+    let texts = format!(
+        "SELECT count() AS count FROM ai_events \
+         WHERE trace_id IN ('{}', '{}') AND input != ''",
+        traces[0], traces[1]
+    );
     // A service of its own stores them, which a small PostHog can lack.
     let mut has_ai = false;
     for _ in 0..180 {
-        has_ai = count(&source, texts).await == 2;
+        has_ai = count(&source, &texts).await == 2;
         if has_ai {
             break;
         }
@@ -345,7 +360,7 @@ async fn a_real_posthog_is_mirrored_copied_and_compared() {
         input: String,
         output: String,
     }
-    for trace in ["before", "after"].into_iter().filter(|_| has_ai) {
+    for trace in traces.iter().filter(|_| has_ai) {
         let sql = "SELECT JSONExtractRaw(properties, '$ai_input') AS input, \
                    JSONExtractRaw(properties, '$ai_output_choices') AS output FROM events FINAL \
                    WHERE JSONExtractString(properties, '$ai_trace_id') = {trace:String}";
