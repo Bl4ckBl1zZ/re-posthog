@@ -76,6 +76,14 @@ after_finish() {
 }
 # A check that fails is noted, and the move goes on.
 also() { "$@" || echo "$*" >>"$FOLDER/failed"; }
+# The questions about logs and spans that PostHog has answered (RECORDED, the folder of `window`).
+# Not by the program whole_move, which does not copy logs before the end.
+moved_logs() {
+  mkdir "$FOLDER/logs" && cp "$RECORDED/logs/logs-sent.json.gz" "$FOLDER/logs/"
+  python3 -I "$repo/tests/differential/diff.py" collect --to "$FOLDER/new.json" -o "$FOLDER/logs.json.gz" --parts "$FOLDER/logs" --loaded --shared-project \
+    --like "$RECORDED/logs.json.gz" || true
+  python3 -I "$repo/tests/differential/diff.py" compare "$RECORDED/logs.json.gz" "$FOLDER/logs.json.gz"
+}
 before_cutover() {
   local said
   said=$(is_ready)
@@ -93,7 +101,10 @@ case ${1:-} in
     case $2 in
       prepare) clean ;;
       first-copy) also logs_not_copied ;;
-      cutover) also before_cutover ;;
+      cutover)
+        also before_cutover
+        if [[ -n ${RECORDED:-} ]]; then also moved_logs; fi
+        ;;
       back) also after_finish ;;
       copy-again) echo "SESSIONS while the migration is open again: $(is_ready)" ;;
       close) echo "SESSIONS at the end: $(is_ready)" ;;

@@ -10,10 +10,13 @@ folder=${FOLDER:?where to put the answers}
 mkdir -p "$folder"
 echo "== dashboards at $(date +%T)"
 python3 -I "$here/dashboards.py" "$old" "$new" --report "$folder/dashboards.json" || failed=1
-for name in ${RECORDED:+full}; do
+# Its cohorts and actions have the numbers there that they had in PostHog.
+for name in ${RECORDED:+full asked}; do
   [[ -e $RECORDED/$name.json.gz ]] || { echo "== no recording $name"; failed=1; continue; }
   echo "== pages at $(date +%T)"
-  python3 -I "$here/diff.py" collect --to "$new" -o "$folder/$name.json.gz" --loaded --shared-project --like "$RECORDED/$name.json.gz" || failed=1
+  rm -rf "$folder/$name" && mkdir "$folder/$name"
+  for part in cohorts actions; do [[ ! -e $RECORDED/$name/$part.json.gz ]] || cp "$RECORDED/$name/$part.json.gz" "$folder/$name/"; done
+  python3 -I "$here/diff.py" collect --to "$new" -o "$folder/$name.json.gz" --parts "$folder/$name" --loaded --shared-project --like "$RECORDED/$name.json.gz" || failed=1
   python3 -I "$here/diff.py" compare "$RECORDED/$name.json.gz" "$folder/$name.json.gz" || failed=1
 done
 echo "== after the move: $failed at $(date +%T)"
