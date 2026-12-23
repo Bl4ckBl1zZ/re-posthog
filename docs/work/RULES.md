@@ -12,7 +12,8 @@ Speed first. No pull requests, no waiting for CI, no review rounds, no planted b
   `DROP`, `MATERIALIZE`, `UPDATE` and changed types rewrite every part, also with `IF EXISTS`.
   Files in `migrations/released.txt` never change. It is filled at each release.
   A lane whose `events` has an index `ai_trace_id_index` has an old form of 0006: run
-  `dev lane-db <lane> reset` once.
+  `dev lane-db <lane> reset` once. If its `sessions` has no column `apart` (an old form of
+  0013), the next test or start of the server makes that table again by itself.
 - Write the tests that show the feature works (success, bad input, no access, other project).
   Run only the tests of your own part. If a test of somebody else fails, say so and go on.
 - One heavy job at a time per lane: `wsl -d rewrite -e dev run --mem 3 <lane> <worktree> -- <cmd>`.

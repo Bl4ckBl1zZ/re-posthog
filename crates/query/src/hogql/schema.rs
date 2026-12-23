@@ -290,7 +290,7 @@ const SESSIONS: &[ColumnInfo] = &[
         "Last link to another site that was clicked",
     ),
     hidden("$ad_ids", Base::String, "Names of all ad ids"),
-    hidden("$person_id", Base::Uuid, "A person of the session"),
+    hidden("$person_id", Base::Uuid, "Person of the first event"),
     hidden(
         "$pages",
         Base::Array,
@@ -1270,7 +1270,7 @@ impl TableUse {
                 let bounced = func("toBool", [func("not", [stayed])]);
                 func("if", [equals(pages, Sql::Int(0)), Sql::Null, bounced])
             }
-            "$person_id" => func("any", [self.person_id()]),
+            "$person_id" => first_person(self.person_id(), "timestamp"),
             "$pages" => {
                 let events = Sql::Tuple(vec![Sql::Text("$pageview"), Sql::Text("$screen")]);
                 let is_page = infix("IN", row("event"), events);
@@ -1297,7 +1297,7 @@ impl TableUse {
             "$start_timestamp" => start(),
             "$end_timestamp" => end(),
             "$session_duration" | "duration" => duration(),
-            "$person_id" => func("any", [self.person_id()]),
+            "$person_id" => first_person(self.person_id(), "started_at"),
             "$pages" => func("groupUniqArrayArray", [row("pages")]),
             "$is_bounce" => {
                 let least = func("min", [row("least_page")]);
@@ -1560,33 +1560,65 @@ impl TableUse {
                         .map(|(op, limit)| infix(op, value.clone(), of(limit.clone())))
                         .collect())
                 };
-                if let Some(near) = within(on_day, day) {
-                    // As in PostHog: a session is found by the time in its id, and then has
-                    // all its events. A device with a wrong clock sends some of them with
-                    // a time that is weeks away, and that can be the first one. Ids without
-                    // a time are found by their events.
-                    let id = func("any", [row("session_id")]);
-                    let version = func("substring", [id.clone(), Sql::Int(15), Sql::Int(1)]);
+                // As in PostHog: a session is found by the time in its id, and then has all its
+                // events. A device with a wrong clock sends some of them with a time that is
+                // weeks away, and that can be the first one. Ids without a time are found by
+                // their events.
+                let time = |id: Sql| {
                     let id = func("toUUIDOrZero", [id]);
-                    let time = func("UUIDv7ToDateTime", [id, Sql::Text("UTC")]);
-                    if let Some(is_near) = within(time, |limit| limit) {
-                        let no_time = infix("!=", version, Sql::Text("7"));
-                        select.having = Some(Sql::Infix("OR", vec![no_time, is_near]));
-                    }
-                    let keys = |filter, from| {
-                        let keys = Select {
-                            columns: vec![(own_key.clone(), Name::Fixed("key"))],
-                            from: Some(from),
-                            filter: Some(filter),
-                            ..Select::default()
-                        };
-                        infix("IN", own_key.clone(), Sql::Query(Box::new(query(keys))))
+                    within(func("UUIDv7ToDateTime", [id, Sql::Text("UTC")]), |limit| {
+                        limit
+                    })
+                };
+                let no_time = |id: Sql| {
+                    let version = func("substring", [id, Sql::Int(15), Sql::Int(1)]);
+                    infix("!=", version, Sql::Text("7"))
+                };
+                let keys = |filter| {
+                    let keys = Select {
+                        columns: vec![(own_key.clone(), Name::Fixed("key"))],
+                        from: Some(scan(table)),
+                        filter: Some(filter),
+                        ..Select::default()
                     };
-                    let inside = keys(near.clone(), scan(table));
-                    let outside = func("not", [near.clone()]);
-                    let strays = Sql::Infix("AND", vec![outside, inside]);
-                    let strays = keys(strays, scan(table));
-                    filters.push(Sql::Infix("OR", vec![near, strays]));
+                    infix("IN", own_key.clone(), Sql::Query(Box::new(query(keys))))
+                };
+                let near = within(on_day, day);
+                match (near, table) {
+                    (Some(near), Table::Sessions) => {
+                        // Each part names `apart`, and the first one days, so that the order
+                        // of the table finds them: see `0013_sessions.sql`.
+                        let apart = |value| equals(row("apart"), Sql::Int(value));
+                        let id = row("session_id");
+                        let around = bounds.iter().map(|(op, limit)| {
+                            let further = if *op == ">=" { "-" } else { "+" };
+                            let limit = infix(further, day(limit.clone()), Sql::Int(1));
+                            infix(op, row("day"), limit)
+                        });
+                        let mut usual = vec![apart(0)];
+                        usual.extend(around);
+                        let mut far = vec![apart(1)];
+                        usual.extend(time(id.clone()));
+                        far.extend(time(id));
+                        let found = keys(Sql::Infix("AND", vec![apart(2), near.clone()]));
+                        let timeless = Sql::Infix("AND", vec![apart(2), found]);
+                        let parts = [usual, far].map(|part| Sql::Infix("AND", part));
+                        let mut parts = Vec::from(parts);
+                        parts.push(timeless);
+                        filters.push(Sql::Infix("OR", parts));
+                        // One without any event near is not found.
+                        select.having = Some(func("max", [near]));
+                    }
+                    (Some(near), _) => {
+                        let id = func("any", [row("session_id")]);
+                        if let Some(is_near) = time(id.clone()) {
+                            select.having = Some(Sql::Infix("OR", vec![no_time(id), is_near]));
+                        }
+                        let outside = func("not", [near.clone()]);
+                        let strays = Sql::Infix("AND", vec![outside, keys(near.clone())]);
+                        filters.push(Sql::Infix("OR", vec![near, keys(strays)]));
+                    }
+                    (None, _) => {}
                 }
                 if self.overrides {
                     select.joins.push(overrides(scan(Table::PersonOverrides)));
@@ -1782,6 +1814,13 @@ fn known_text(value: Sql) -> Sql {
 fn day(limit: Sql) -> Sql {
     let limit = func("toDateTime64", [limit, Sql::Int(6), Sql::Text("UTC")]);
     func("toDate", [limit])
+}
+
+/// The person of the first event. Any one of them would differ from one time to the next,
+/// and with it the number of visitors.
+fn first_person(person: Sql, time: &'static str) -> Sql {
+    let id = func("cityHash64", [row("distinct_id")]);
+    func("argMin", [person, Sql::Tuple(vec![row(time), id])])
 }
 
 fn session_start() -> Sql {

@@ -624,6 +624,17 @@ async fn sessions_follow_their_events() {
     let left = run("SELECT count() FROM sessions WHERE team_id = TEAM AND distinct_id = 'a'").await;
     assert_eq!(left, "0\n");
 
+    // The ingestion could not write one of long ago, which the daily check does not see.
+    insert(&setup, vec![page("old", 24 * 40)]).await;
+    run("DELETE FROM sessions WHERE team_id = TEAM AND day < today() - 30").await;
+    assert_eq!(sessions::wrong(clickhouse, team).await, "1");
+    assert_eq!(check().await, 0);
+    assert_eq!(sessions::wrong(clickhouse, team).await, "1");
+    run("INSERT INTO sessions_changed (day, team_id, session_key) SELECT toDate(timestamp), team_id,
+         cityHash64(session_id) FROM events WHERE team_id = TEAM AND distinct_id = 'old'").await;
+    keep().await;
+    assert_eq!(sessions::wrong(clickhouse, team).await, "0");
+
     // A migration, and all sessions again after it.
     migration::open(&setup.context.postgres).await.unwrap();
     keep().await;
