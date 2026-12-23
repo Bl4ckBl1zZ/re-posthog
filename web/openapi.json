@@ -31870,13 +31870,9 @@
                   "required": [
                     "feature_flag_keys",
                     "iteration_start_dates",
-                    "enable_iframe_embedding",
                     "user_access_level"
                   ],
                   "properties": {
-                    "enable_iframe_embedding": {
-                      "type": "boolean"
-                    },
                     "feature_flag_keys": {
                       "type": "array",
                       "items": {
@@ -31890,6 +31886,13 @@
                         "type": "string",
                         "format": "date-time"
                       }
+                    },
+                    "response_sampling_daily_limits": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "The plan of the first interval, as JSON in a text."
                     },
                     "user_access_level": {
                       "type": "string"
@@ -35080,6 +35083,7 @@
           "type",
           "base_language",
           "repeat_until_stopped",
+          "enable_iframe_embedding",
           "archived",
           "created_at",
           "updated_at"
@@ -35130,6 +35134,10 @@
           "description": {
             "type": "string",
             "description": "Notes for the team. SDKs never get them."
+          },
+          "enable_iframe_embedding": {
+            "type": "boolean",
+            "description": "Whether other sites may show its page inside theirs."
           },
           "enable_partial_responses": {
             "type": [
@@ -35198,6 +35206,14 @@
           "name": {
             "type": "string"
           },
+          "paused_until": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "The day has enough responses."
+          },
           "questions": {
             "type": [
               "array",
@@ -35209,6 +35225,35 @@
           },
           "repeat_until_stopped": {
             "type": "boolean"
+          },
+          "response_sampling_interval": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "response_sampling_interval_type": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`day`, `week` or `month`."
+          },
+          "response_sampling_limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "response_sampling_start_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "It gets `response_sampling_limit` responses in each interval, spread over its days."
           },
           "responses_limit": {
             "type": [
@@ -35247,7 +35292,7 @@
           },
           "type": {
             "type": "string",
-            "description": "`popover`, `widget` or `api`."
+            "description": "`popover`, `widget`, `api`, or `external_survey` for a page of its own."
           },
           "updated_at": {
             "type": "string",
@@ -35291,6 +35336,14 @@
               "null"
             ],
             "description": "Notes for the team. SDKs never get them.",
+            "default": null
+          },
+          "enable_iframe_embedding": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether other sites may show the page of an `external_survey` inside theirs.",
             "default": null
           },
           "enable_partial_responses": {
@@ -35378,13 +35431,37 @@
             ],
             "default": null
           },
+          "response_sampling_interval": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "default": null
+          },
+          "response_sampling_interval_type": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`day`, `week` or `month`.",
+            "default": null
+          },
           "response_sampling_limit": {
             "type": [
               "integer",
               "null"
             ],
-            "format": "int64",
-            "description": "Not supported.",
+            "format": "int32",
+            "description": "So many responses in each interval, spread evenly over its days. Null or 0 for no\nlimit.",
+            "default": null
+          },
+          "response_sampling_start_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The first interval begins then. Now, if it is left out.",
             "default": null
           },
           "responses_limit": {
@@ -35438,7 +35515,7 @@
               "string",
               "null"
             ],
-            "description": "`popover`, `widget` or `api`.",
+            "description": "`popover`, `widget`, `api`, or `external_survey` for a page of its own.",
             "default": null
           }
         }
@@ -35506,13 +35583,9 @@
             "required": [
               "feature_flag_keys",
               "iteration_start_dates",
-              "enable_iframe_embedding",
               "user_access_level"
             ],
             "properties": {
-              "enable_iframe_embedding": {
-                "type": "boolean"
-              },
               "feature_flag_keys": {
                 "type": "array",
                 "items": {
@@ -35526,6 +35599,13 @@
                   "type": "string",
                   "format": "date-time"
                 }
+              },
+              "response_sampling_daily_limits": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The plan of the first interval, as JSON in a text."
               },
               "user_access_level": {
                 "type": "string"

@@ -7476,10 +7476,11 @@ export interface components {
             next?: string | null;
             previous?: string | null;
             results: (components["schemas"]["Survey"] & {
-                enable_iframe_embedding: boolean;
                 /** @description The keys of its flags, as `{key, value}`. */
                 feature_flag_keys: Record<string, never>[];
                 iteration_start_dates: string[];
+                /** @description The plan of the first interval, as JSON in a text. */
+                response_sampling_daily_limits?: string | null;
                 user_access_level: string;
             })[];
         };
@@ -8533,6 +8534,8 @@ export interface components {
             current_iteration_start_date?: string | null;
             /** @description Notes for the team. SDKs never get them. */
             description: string;
+            /** @description Whether other sites may show its page inside theirs. */
+            enable_iframe_embedding: boolean;
             enable_partial_responses?: boolean | null;
             /** Format: date-time */
             end_date?: string | null;
@@ -8551,8 +8554,24 @@ export interface components {
             /** Format: int64 */
             linked_insight_id?: number | null;
             name: string;
+            /**
+             * Format: date-time
+             * @description The day has enough responses.
+             */
+            paused_until?: string | null;
             questions?: Record<string, never>[] | null;
             repeat_until_stopped: boolean;
+            /** Format: int32 */
+            response_sampling_interval?: number | null;
+            /** @description `day`, `week` or `month`. */
+            response_sampling_interval_type?: string | null;
+            /** Format: int32 */
+            response_sampling_limit?: number | null;
+            /**
+             * Format: date-time
+             * @description It gets `response_sampling_limit` responses in each interval, spread over its days.
+             */
+            response_sampling_start_date?: string | null;
             /**
              * Format: int32
              * @description It stops after so many answers.
@@ -8565,7 +8584,7 @@ export interface components {
             /** @description Who can see it. Belongs to the survey. */
             targeting_flag?: Record<string, never> | null;
             translations?: Record<string, never> | null;
-            /** @description `popover`, `widget` or `api`. */
+            /** @description `popover`, `widget`, `api`, or `external_survey` for a page of its own. */
             type: string;
             /** Format: date-time */
             updated_at: string;
@@ -8583,6 +8602,11 @@ export interface components {
              * @default null
              */
             description: string | null;
+            /**
+             * @description Whether other sites may show the page of an `external_survey` inside theirs.
+             * @default null
+             */
+            enable_iframe_embedding: boolean | null;
             /** @default null */
             enable_partial_responses: boolean | null;
             /**
@@ -8621,11 +8645,27 @@ export interface components {
             /** @default null */
             repeat_until_stopped: boolean | null;
             /**
-             * Format: int64
-             * @description Not supported.
+             * Format: int32
+             * @default null
+             */
+            response_sampling_interval: number | null;
+            /**
+             * @description `day`, `week` or `month`.
+             * @default null
+             */
+            response_sampling_interval_type: string | null;
+            /**
+             * Format: int32
+             * @description So many responses in each interval, spread evenly over its days. Null or 0 for no
+             *     limit.
              * @default null
              */
             response_sampling_limit: number | null;
+            /**
+             * @description The first interval begins then. Now, if it is left out.
+             * @default null
+             */
+            response_sampling_start_date: string | null;
             /**
              * Format: int32
              * @default null
@@ -8649,7 +8689,7 @@ export interface components {
             /** @description Texts of the whole survey by language. Those of questions are in the questions. */
             translations?: Record<string, never> | null;
             /**
-             * @description `popover`, `widget` or `api`.
+             * @description `popover`, `widget`, `api`, or `external_survey` for a page of its own.
              * @default null
              */
             type: string | null;
@@ -8668,10 +8708,11 @@ export interface components {
             survey_id: string;
         };
         SurveyView: components["schemas"]["Survey"] & {
-            enable_iframe_embedding: boolean;
             /** @description The keys of its flags, as `{key, value}`. */
             feature_flag_keys: Record<string, never>[];
             iteration_start_dates: string[];
+            /** @description The plan of the first interval, as JSON in a text. */
+            response_sampling_daily_limits?: string | null;
             user_access_level: string;
         };
         SymbolSet: {
