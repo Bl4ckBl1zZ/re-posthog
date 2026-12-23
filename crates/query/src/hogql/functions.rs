@@ -52,7 +52,7 @@ const fn is(base: Base) -> Returns {
 const SCALAR: &[(Returns, &str)] = &[
     (is(Base::String), "
         lower:1 upper:1 lowerUTF8:1 upperUTF8:1 left:2 right:2 substringUTF8:2-3 substring:2-3
-        leftPad:2-3 rightPad:2-3 leftPadUTF8:2-3 rightPadUTF8:2-3 trimLeft:1 trimRight:1 trimBoth:1 trim:1
+        leftPad:2-3 rightPad:2-3 leftPadUTF8:2-3 rightPadUTF8:2-3 trimLeft:1-2 trimRight:1-2 trimBoth:1-2 trim:1
         format:2- reverseUTF8:1 repeat:2 replace:3 replaceAll:3 replaceOne:3 replaceRegexpAll:3
         replaceRegexpOne:3 translate:3 regexpQuoteMeta:1 extract:2 base64Encode:1 base64Decode:1
         tryBase64Decode:1 base58Encode:1 tryBase58Decode:1 hex:1 unhex:1 encodeXMLComponent:1
