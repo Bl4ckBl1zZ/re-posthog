@@ -448,8 +448,14 @@ mod tests {
     #[test]
     fn nobody_makes_a_client_without_the_check() {
         let known = [
+            // Listens, and calls nobody.
+            "api/src/connections.rs",
             "api/src/main.rs",
+            // Only in its tests.
+            "api/src/server.rs",
             "core/src/clickhouse.rs",
+            // The mail server that the administrator has set.
+            "core/src/mail.rs",
             "core/src/network.rs",
             "destinations/src/export.rs",
             "ingest/src/mirror.rs",
@@ -480,6 +486,14 @@ mod tests {
                 let makes = [
                     "Client::builder(",
                     "Client::new(",
+                    "Client::default(",
+                    "ClientBuilder::",
+                    "reqwest::blocking",
+                    "lookup_host(",
+                    "TcpSocket::",
+                    "TcpStream::connect",
+                    "UdpSocket::",
+                    "SmtpTransport",
                     "AmazonS3Builder::",
                     "reqwest::get(",
                 ];
