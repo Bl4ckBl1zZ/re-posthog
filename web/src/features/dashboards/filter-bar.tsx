@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { SlidersHorizontal } from 'lucide-react'
+import { SlidersHorizontal, Split } from 'lucide-react'
 
 import { useTeamId } from '@/app/session'
 import { Button } from '@/components/button'
@@ -8,6 +8,8 @@ import { Field, Input } from '@/components/field'
 import { Popover } from '@/components/popover'
 import { isComplete, PropertyFilterEditor } from '@/components/property-filter'
 import { Select } from '@/components/select'
+import { breakdownsOf, cohortsOf } from '@/components/series/breakdown'
+import { BreakdownPicker } from '@/components/series/breakdown-picker'
 
 import { type DashboardFilters, type QueryVariable, type Tile, variablesQuery, type VariableValues } from './api'
 import { innerQuery } from './names'
@@ -51,6 +53,40 @@ export function FiltersPicker({ filters, onChange }: { filters: DashboardFilters
     >
       <div className="w-[min(44rem,calc(100vw-2rem))] p-3">
         <PropertyFilterEditor teamId={teamId} filters={properties} onChange={(next) => onChange({ ...filters, properties: next })} />
+      </div>
+    </Popover>
+  )
+}
+
+/** One breakdown for all insights that can have one, in place of their own. */
+export function DashboardBreakdown({ filters, onChange }: { filters: DashboardFilters; onChange: (filters: DashboardFilters) => void }) {
+  const teamId = useTeamId()
+  const value = filters.breakdown_filter ?? {}
+  const properties = breakdownsOf(value).map(({ property }) => property)
+  const isByCohort = cohortsOf(value).length > 0
+  const by = isByCohort ? 'cohorts' : properties.join(', ')
+  return (
+    <Popover
+      label="Breakdown"
+      trigger={
+        <Button icon={<Split size={14} className="text-muted" aria-hidden />}>
+          <span className="max-w-60 truncate">{by === '' ? 'Breakdown' : `Breakdown by ${by}`}</span>
+        </Button>
+      }
+    >
+      <div className="flex w-[min(26rem,calc(100vw-2rem))] flex-col gap-2 p-3">
+        <BreakdownPicker
+          teamId={teamId}
+          value={value}
+          max={1}
+          onChange={(next) => {
+            const isSet = breakdownsOf(next).length > 0 || cohortsOf(next).length > 0
+            onChange({ ...filters, breakdown_filter: isSet ? next : null })
+          }}
+        />
+        <p className="text-xs text-muted">
+          For trends, funnels and retention, in place of the breakdown they have. SQL can use it with {'{filters.breakdown(…)}'}. Others stay as they are.
+        </p>
       </div>
     </Popover>
   )

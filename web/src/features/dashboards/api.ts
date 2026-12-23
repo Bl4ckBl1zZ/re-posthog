@@ -4,6 +4,7 @@ import type { QueryAnswer, QueryNode, QuerySpec } from '@/api/query'
 import { type Page, projectPath, request, sendRequest } from '@/api/request'
 import type { PropertyFilter } from '@/components/property-filter'
 import type { ImportLoss } from '@/features/insights/loss'
+import type { BreakdownFilter } from '@/components/series/breakdown'
 
 export interface Person {
   id: number
@@ -17,6 +18,7 @@ export interface DashboardFilters {
   date_from?: string | null
   date_to?: string | null
   properties?: PropertyFilter[] | null
+  breakdown_filter?: BreakdownFilter | null
   /** Only on a tile: it shows its insight as it is. */
   ignoreDashboardFilters?: boolean
   [key: string]: unknown
