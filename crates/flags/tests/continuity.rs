@@ -944,3 +944,38 @@ async fn enabled_flags_count_even_if_they_cannot_be_read() {
         .await;
     assert_eq!(has_flags().await, [false, false]);
 }
+
+/// The database answers, but the new patterns take seconds to compile.
+#[tokio::test]
+async fn known_flags_are_used_while_patterns_are_compiled() {
+    let project = Project::start().await;
+    assert_eq!(project.status().await, 200);
+    let properties: Vec<Value> = (0..40)
+        .map(|index| {
+            json!({"key": "a", "type": "person", "operator": "regex",
+                   "value": format!("(?!y)\\w{{5}}{index}")})
+        })
+        .collect();
+    let heavy = json!({"groups": [{"properties": properties}]});
+    flag(&project.context, &project.team, "heavy", heavy).await;
+    store::store().changed(project.team.id);
+    let start = Instant::now();
+    let load = async || {
+        let deadline = Deadline::default();
+        let definitions = store::store().definitions(&project.context, &project.team, deadline);
+        definitions.await.unwrap().flags.len()
+    };
+    let first = load().await;
+    println!("{first} flags after {:?}", start.elapsed());
+    assert_eq!(first, 2);
+    assert!(
+        start.elapsed() < Duration::from_millis(900),
+        "{:?}",
+        start.elapsed()
+    );
+    while load().await != 3 {
+        assert!(start.elapsed() < Duration::from_secs(20));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    println!("compiled after {:?}", start.elapsed());
+}

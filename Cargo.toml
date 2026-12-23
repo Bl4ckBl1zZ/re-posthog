@@ -105,6 +105,13 @@ wiremock = "0.6.5"
 zstd = "0.14.5"
 
 # Password hashes are slow on purpose. Without this, tests wait ten times as long.
+# Line numbers in backtraces, without the rest: half the size, and links faster.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
 [profile.dev.package.argon2]
 opt-level = 3
 

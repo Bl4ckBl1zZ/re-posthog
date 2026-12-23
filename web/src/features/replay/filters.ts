@@ -1,0 +1,132 @@
+import { isAbsoluteDate } from '@/lib/date-range'
+import { searchFlag, searchNumber, searchOneOf, searchText } from '@/lib/search'
+
+export const ORDERS = [
+  'start_time',
+  'duration',
+  'active_seconds',
+  'click_count',
+  'keypress_count',
+  'console_error_count',
+] as const
+export type Order = (typeof ORDERS)[number]
+
+/** Filters of the list, as they are in the address and in saved filters. */
+export interface Filters {
+  /** In PostHog's format, as in the date picker. The last 3 days if missing. */
+  from?: string | undefined
+  to?: string | undefined
+  /** Seconds, of the active time with `active`. */
+  min?: number | undefined
+  max?: number | undefined
+  active?: boolean | undefined
+  /** The session has all of them. */
+  events?: string[] | undefined
+  /** Only with console errors. */
+  errors?: boolean | undefined
+  /** Text in a console message. */
+  console?: string | undefined
+  /** Uuid. */
+  person?: string | undefined
+  distinct_id?: string | undefined
+  /** Part of the first address of a page. */
+  url?: string | undefined
+  order?: Order | undefined
+  direction?: 'asc' | 'desc' | undefined
+}
+
+export function readFilters(search: Record<string, unknown>): Filters {
+  const { events } = search
+  const names = Array.isArray(events) ? events.filter((name) => typeof name === 'string' && name !== '') : []
+  return {
+    from: searchText(search.from),
+    to: searchText(search.to),
+    min: searchNumber(search.min),
+    max: searchNumber(search.max),
+    active: searchFlag(search.active) || undefined,
+    events: names.length > 0 ? (names.slice(0, 10) as string[]) : undefined,
+    errors: searchFlag(search.errors) || undefined,
+    console: searchText(search.console),
+    person: searchText(search.person),
+    distinct_id: searchText(search.distinct_id),
+    url: searchText(search.url),
+    order: searchOneOf(search.order, ORDERS),
+    direction: searchOneOf(search.direction, ['asc', 'desc']),
+  }
+}
+
+/** How many filters are set, without the dates and the order. */
+export const countFilters = ({ from: _f, to: _t, order: _o, direction: _d, active: _a, ...rest }: Filters) =>
+  Object.values(rest).filter((value) => value !== undefined).length
+
+// --- Dates ---------------------------------------------------------------------------------
+
+/** The time in a zone, as if it was in UTC. */
+function toLocal(time: number, timeZone: string): number {
+  const parts = new Intl.DateTimeFormat('en-CA', {
+    timeZone,
+    hourCycle: 'h23',
+    year: 'numeric',
+    month: '2-digit',
+    day: '2-digit',
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  }).formatToParts(time)
+  const part = (type: string) => Number(parts.find((item) => item.type === type)?.value)
+  return Date.UTC(part('year'), part('month') - 1, part('day'), part('hour'), part('minute'), part('second'))
+}
+
+function fromLocal(local: number, timeZone: string): number {
+  // Twice, since the first guess can be on the other side of a change of the clocks.
+  let time = local
+  for (let round = 0; round < 2; round++) time = local - (toLocal(time, timeZone) - time)
+  return time
+}
+
+const FORM = /^-?(\d+)?([Mhdwmqy])(Start|End)?$/
+
+function move(date: Date, unit: string, count: number) {
+  if (unit === 'M') date.setUTCMinutes(date.getUTCMinutes() + count)
+  if (unit === 'h') date.setUTCHours(date.getUTCHours() + count)
+  if (unit === 'd') date.setUTCDate(date.getUTCDate() + count)
+  if (unit === 'w') date.setUTCDate(date.getUTCDate() + 7 * count)
+  const months = unit === 'm' ? 1 : unit === 'q' ? 3 : unit === 'y' ? 12 : 0
+  if (months === 0) return
+  const day = date.getUTCDate()
+  date.setUTCMonth(date.getUTCMonth() + months * count)
+  // The 31st of a month without one.
+  if (date.getUTCDate() !== day) date.setUTCDate(0)
+}
+
+function toStart(date: Date, unit: string) {
+  if (unit === 'M') return void date.setUTCSeconds(0, 0)
+  if (unit === 'h') return void date.setUTCMinutes(0, 0, 0)
+  date.setUTCHours(0, 0, 0, 0)
+  if (unit === 'w') date.setUTCDate(date.getUTCDate() - ((date.getUTCDay() + 6) % 7))
+  if (unit === 'm') date.setUTCDate(1)
+  if (unit === 'q') date.setUTCMonth(Math.floor(date.getUTCMonth() / 3) * 3, 1)
+  if (unit === 'y') date.setUTCMonth(0, 1)
+}
+
+/**
+ * A date of the date picker as a time. The server only knows a few of the forms, and takes days in
+ * UTC and not in the zone of the project. Null for no limit. `end` makes a day mean its end.
+ */
+export function resolveDate(value: string, timeZone: string, end = false, now = Date.now()): string | null {
+  if (value === 'all') return null
+  const iso = (local: number) => new Date(fromLocal(local, timeZone)).toISOString()
+  if (isAbsoluteDate(value)) {
+    if (value.length > 10) return Number.isNaN(Date.parse(value)) ? value : new Date(value).toISOString()
+    const day = Date.parse(`${value}T00:00:00Z`)
+    return Number.isNaN(day) ? value : iso(day + (end ? 86_400_000 : 0))
+  }
+  const match = FORM.exec(value)
+  if (!match) return value
+  const [, count = '0', unit = 'd', edge] = match
+  const date = new Date(toLocal(now, timeZone))
+  move(date, unit, -Number(count))
+  if (edge) toStart(date, unit)
+  if (edge === 'End') move(date, unit, 1)
+  return iso(date.getTime())
+}

@@ -56,7 +56,7 @@ impl Limits {
             ("max_bytes_before_external_sort", self.spill_bytes),
             // The answer waits in memory. Otherwise ClickHouse writes it to its disk
             // first.
-            ("buffer_size", 2 * self.result_bytes),
+            ("buffer_size", (2 * self.result_bytes).min(20_000_000)),
             ("max_query_size", 4_000_000),
             ("max_ast_elements", 500_000),
             ("max_expanded_ast_elements", 1_000_000),
@@ -211,30 +211,9 @@ pub(crate) async fn fetch<H: Send + 'static>(
     hold: H,
 ) -> Result<Bytes, RunError> {
     let id = Uuid::new_v4().to_string();
-    let statement = database
-        .read
-        .statement(format!("{}\nFORMAT JSONCompact", query.sql));
-    let mut statement = statement.setting("query_id", &id);
-    for (index, param) in query.params.0.iter().enumerate() {
-        let name = format!("p{index}");
-        statement = match &param.value {
-            ParamValue::Text(text) => statement.param(&name, text),
-            ParamValue::List(list) => statement.param_array(&name, list),
-        };
-    }
-    for (name, value) in limits.settings() {
-        statement = statement.setting(name, value);
-    }
-    let statement = statement
-        .setting("result_overflow_mode", "throw")
-        .setting("read_overflow_mode", "throw")
-        .setting("timeout_overflow_mode", "throw")
-        // With an offset, unlike the default.
-        .setting("date_time_output_format", "iso")
+    let statement = statement(database, query, limits, "JSONCompact", &id)
         // ClickHouse does not count a result that it makes in one piece.
-        .max_answer(limits.result_bytes)
-        // ClickHouse stops first, and says so.
-        .timeout(limits.timeout + Duration::from_secs(5));
+        .max_answer(limits.result_bytes);
     let mut stop = StopOnDrop {
         control: database.control.clone(),
         query: Some((id, hold)),
@@ -248,6 +227,76 @@ pub(crate) async fn fetch<H: Send + 'static>(
         true => Err(RunError::Limit(TOO_LARGE)),
         false => Ok(body),
     }
+}
+
+/// Runs the query and gives each row to `each` as a JSON list, while ClickHouse makes
+/// them. For results that are too large to keep.
+pub(crate) async fn walk<H: Send + 'static>(
+    database: &Database,
+    query: &Compiled,
+    limits: Limits,
+    hold: H,
+    mut each: impl FnMut(&[u8]) -> Result<(), RunError>,
+) -> Result<(), RunError> {
+    enum Stopped {
+        ClickHouse(clickhouse::Error),
+        Here(RunError),
+    }
+    impl From<clickhouse::Error> for Stopped {
+        fn from(error: clickhouse::Error) -> Self {
+            Self::ClickHouse(error)
+        }
+    }
+    let id = Uuid::new_v4().to_string();
+    let statement = statement(database, query, limits, "JSONCompactEachRow", &id)
+        .setting("http_write_exception_in_output_format", 0);
+    let mut stop = StopOnDrop {
+        control: database.control.clone(),
+        query: Some((id, hold)),
+    };
+    let lines = statement.lines(|line| each(line).map_err(Stopped::Here));
+    let result = lines.await;
+    if matches!(
+        result,
+        Ok(()) | Err(Stopped::ClickHouse(clickhouse::Error::Rejected { .. }))
+    ) {
+        stop.query = None;
+    }
+    result.map_err(|error| match error {
+        Stopped::ClickHouse(error) => explain(error, query),
+        Stopped::Here(error) => error,
+    })
+}
+
+fn statement<'a>(
+    database: &'a Database,
+    query: &Compiled,
+    limits: Limits,
+    format: &str,
+    id: &str,
+) -> clickhouse::Statement<'a> {
+    let statement = database
+        .read
+        .statement(format!("{}\nFORMAT {format}", query.sql));
+    let mut statement = statement.setting("query_id", id);
+    for (index, param) in query.params.0.iter().enumerate() {
+        let name = format!("p{index}");
+        statement = match &param.value {
+            ParamValue::Text(text) => statement.param(&name, text),
+            ParamValue::List(list) => statement.param_array(&name, list),
+        };
+    }
+    for (name, value) in limits.settings() {
+        statement = statement.setting(name, value);
+    }
+    statement
+        .setting("result_overflow_mode", "throw")
+        .setting("read_overflow_mode", "throw")
+        .setting("timeout_overflow_mode", "throw")
+        // With an offset, unlike the default.
+        .setting("date_time_output_format", "iso")
+        // ClickHouse stops first, and says so.
+        .timeout(limits.timeout + Duration::from_secs(5))
 }
 
 /// At most how many values are in the JSON text, without reading them.

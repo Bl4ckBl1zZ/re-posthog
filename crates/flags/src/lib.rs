@@ -3,6 +3,7 @@
 mod api;
 mod config;
 mod dates;
+mod early;
 mod edit;
 mod errors;
 pub mod evaluate;

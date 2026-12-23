@@ -261,12 +261,7 @@ pub(crate) fn zone_position(name: &str) -> Option<usize> {
 }
 
 /// PostHog has these, and we do not yet.
-const LATER: [&str; 4] = [
-    "matchesAction",
-    "matchesInsight",
-    "convertCurrency",
-    "sparkline",
-];
+const LATER: [&str; 3] = ["matchesInsight", "convertCurrency", "sparkline"];
 
 pub(crate) fn comes_later(name: &str) -> bool {
     LATER.contains(&name)

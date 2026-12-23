@@ -36,8 +36,11 @@ Files have the number and a name; add ClickHouse ones to `crates/core/src/schema
 - PostHog for comparison, read only: `C:\Users\user\rewrite\ref\posthog`. Copy behaviour and
   stored formats, not code. `docs/compat` has notes.
 
-## Many agents, one PC
-About 25 agents share 4 build slots. Write a lot of code, then build once: `cargo check -p <crate>`
-first, then only the tests of your crate. When `dev run` waits longer than two minutes, use a VM:
-`wsl -d rewrite -e dev boat-run <lane> '<path>' -- <cmd>`. Work on the web app needs no slot for
-editing and type checks are light, so do those locally.
+## Building
+Use VMs for builds and tests; there is one for every job, 8 cores each:
+`wsl -d rewrite -e dev boat-run <lane> '<path>' -- <cmd>`. It starts a VM if none is free (about
+a minute) and somebody else deletes idle ones, so never wait for a slot and never --start or
+--stop. Send all checks that belong together as one job, since a new VM builds from zero. The VM
+gets the files that Git knows or does not ignore, nothing from C:, and gives back only its output.
+The PC has 4 slots (`dev run`): only for what needs files here, the reference PostHog, or images.
+At most two jobs at once per agent. Synthetic data only.

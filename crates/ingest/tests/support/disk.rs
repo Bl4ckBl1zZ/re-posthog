@@ -177,7 +177,11 @@ impl DurableLog for OpenLog {
             },
         )?;
         let (id, start) = (self.log_id(), position.committed);
-        Ok(format!("{id}:{}:{}:{start}-{end}", s.name(), consumer.name()))
+        Ok(format!(
+            "{id}:{}:{}:{start}-{end}",
+            s.name(),
+            consumer.name()
+        ))
     }
 
     async fn commit(&self, s: Stream, consumer: Consumer, next: Offset) -> Result<(), LogError> {

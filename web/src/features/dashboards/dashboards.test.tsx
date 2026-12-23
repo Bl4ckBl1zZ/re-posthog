@@ -1,0 +1,232 @@
+import { render, screen, waitFor, within } from '@testing-library/react'
+import { beforeEach, expect, test, vi } from 'vitest'
+
+import { renderApp } from '@/testing/render'
+import { sent, type World } from '@/testing/world'
+
+import { tileFilters } from './api'
+import { Markdown } from './markdown'
+import { dashboards } from './mock'
+
+vi.setConfig({ testTimeout: 20_000 })
+
+beforeEach(() => {
+  // Everything is in sight. The one of the test page never says so.
+  class InSight {
+    constructor(private readonly tell: IntersectionObserverCallback) {}
+    observe(target: Element) {
+      queueMicrotask(() => this.tell([{ isIntersecting: true, target } as unknown as IntersectionObserverEntry], this as never))
+    }
+    unobserve() {}
+    disconnect() {}
+  }
+  vi.stubGlobal('IntersectionObserver', InSight)
+})
+
+const heading = (name: string, level = 1) => screen.findByRole('heading', { level, name })
+const PATCHED = '/api/projects/1/dashboards/1/'
+const share = (world: World, key: string, password?: string) => {
+  const state = dashboards(world)
+  state.sharing.set(key, {
+    enabled: true,
+    access_token: 'abc',
+    password_required: password !== undefined,
+    share_passwords: [],
+    settings: {},
+  })
+  if (password !== undefined) state.passwords.set('abc', password)
+}
+
+test('lists, searches and pins dashboards', async () => {
+  const { user, world, router } = renderApp('/project/1/dashboard')
+  expect(await screen.findByRole('link', { name: /Shop overview/ })).toBeTruthy()
+  await user.click(screen.getByRole('button', { name: 'Options of Marketing' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'Pin' }))
+  await waitFor(() => expect(sent(world, 'PATCH', '/api/projects/1/dashboards/2/')).toEqual([{ pinned: true }]))
+  await user.type(screen.getByLabelText('Search dashboards'), 'sales')
+  await waitFor(() => expect(screen.queryByRole('link', { name: /Marketing/ })).toBeNull())
+  expect(router.state.location.search).toEqual({ search: 'sales' })
+})
+
+test('makes a dashboard from a template with the chosen event', async () => {
+  const { user, world, router } = renderApp('/project/1/dashboard')
+  await user.click(await screen.findByRole('button', { name: 'New dashboard' }))
+  await user.click(await screen.findByRole('radio', { name: 'Activation' }))
+  const event = await screen.findByLabelText('Event: Sign-up')
+  await user.clear(event)
+  await user.type(event, 'signed up')
+  await user.click(screen.getByRole('button', { name: 'Create dashboard' }))
+  await waitFor(() => expect(router.state.location.pathname).toBe('/project/1/dashboard/1000'))
+  expect(sent(world, 'POST', '/api/projects/1/dashboards/')[0]).toMatchObject({
+    name: 'Activation',
+    use_template: 't1',
+    template_variables: { SIGN_UP: { kind: 'EventsNode', event: 'signed up' } },
+  })
+})
+
+test('shows tiles with results, and texts', async () => {
+  renderApp('/project/1/dashboard/1')
+  await heading('Shop overview')
+  expect(await heading('Daily visitors', 2)).toBeTruthy()
+  const plans = await screen.findByRole('table', { name: 'Plans' })
+  expect(within(plans).getByRole('cell', { name: '812' })).toBeTruthy()
+  const link = screen.getByRole('link', { name: 'handbook' })
+  expect(link.getAttribute('href')).toBe('https://example.com/handbook')
+})
+
+test('filters of the address go to every tile and are saved only when asked', async () => {
+  const filters = encodeURIComponent(JSON.stringify({ date_from: '-30d' }))
+  const { user, world, router } = renderApp(`/project/1/dashboard/1?filters=${filters}`)
+  await screen.findByRole('button', { name: 'Date range: Last 30 days' })
+  await waitFor(() => {
+    const queries = sent(world, 'POST', '/api/environments/1/query/')
+    expect(queries).toHaveLength(3)
+    for (const query of queries) expect(query.filters_override).toEqual({ date_from: '-30d' })
+  })
+  expect(sent(world, 'PATCH', PATCHED)).toEqual([])
+  await user.click(screen.getByRole('button', { name: 'Save for everybody' }))
+  await waitFor(() => expect(sent(world, 'PATCH', PATCHED)).toEqual([{ filters: { date_from: '-30d' }, variables: {} }]))
+  await waitFor(() => expect(router.state.location.search).toEqual({}))
+})
+
+test('a variable changes the queries of all tiles', async () => {
+  const { user, world } = renderApp('/project/1/dashboard/1')
+  await user.click(await screen.findByRole('combobox', { name: 'Country' }))
+  await user.click(await screen.findByRole('option', { name: 'FR' }))
+  await waitFor(() => {
+    const last = sent(world, 'POST', '/api/environments/1/query/').at(-1)
+    expect(last?.variables_override).toEqual({ v1: { variableId: 'v1', code_name: 'country', value: 'FR' } })
+  })
+})
+
+test('adds an insight and a text', async () => {
+  const { user, world } = renderApp('/project/1/dashboard/2')
+  await user.click(await screen.findByRole('button', { name: 'Add an insight' }))
+  await user.click(await screen.findByRole('button', { name: 'Add Sign-ups' }))
+  await screen.findByText('Added')
+  await user.click(screen.getByRole('button', { name: 'Close' }))
+  await user.click(await screen.findByRole('button', { name: 'Add' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'Text' }))
+  await user.type(await screen.findByLabelText('Text'), '# Goals')
+  await user.click(screen.getByRole('button', { name: 'Add text' }))
+  expect(await heading('Goals', 2)).toBeTruthy()
+  expect(sent(world, 'PATCH', '/api/projects/1/dashboards/2/')).toEqual([
+    { tiles: [{ insight: 14 }] },
+    { tiles: [{ text: { body: '# Goals' } }] },
+  ])
+})
+
+test('arranges tiles without a mouse and saves only what moved', async () => {
+  const { user, world } = renderApp('/project/1/dashboard/1')
+  await user.click(await screen.findByRole('button', { name: 'Arrange' }))
+  await user.click(await screen.findByRole('button', { name: 'Options of Plans' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'Wider' }))
+  await user.click(screen.getByRole('button', { name: 'Save layout' }))
+  await waitFor(() =>
+    expect(sent(world, 'PATCH', PATCHED)).toEqual([{ tiles: [{ id: 104, layouts: { sm: { x: 0, y: 6, w: 7, h: 4 } } }] }]),
+  )
+})
+
+test('moves a tile, removes one and deletes the dashboard', async () => {
+  const { user, world, router } = renderApp('/project/1/dashboard/1')
+  await user.click(await screen.findByRole('button', { name: 'Options of Plans' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'Move to another dashboard' }))
+  await user.click(await screen.findByRole('combobox', { name: 'Dashboard' }))
+  await user.click(await screen.findByRole('option', { name: 'Marketing' }))
+  await user.click(screen.getByRole('button', { name: 'Move' }))
+  await waitFor(() => expect(screen.queryByRole('heading', { name: 'Plans' })).toBeNull())
+  await user.click(screen.getByRole('button', { name: 'Options of Orders this week' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'Remove from dashboard' }))
+  await user.click(await screen.findByRole('button', { name: 'Remove' }))
+  await waitFor(() => expect(sent(world, 'PATCH', PATCHED)).toEqual([{ tiles: [{ id: 103, deleted: true }] }]))
+  await user.click(await screen.findByRole('button', { name: 'More' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'Delete' }))
+  await user.click(await screen.findByRole('button', { name: 'Delete dashboard' }))
+  await waitFor(() => expect(router.state.location.pathname).toBe('/project/1/dashboard'))
+})
+
+test('shares with a link and warns before the last password goes', async () => {
+  const { user } = renderApp('/project/1/dashboard/1')
+  await user.click(await screen.findByRole('button', { name: 'Share' }))
+  await user.click(await screen.findByRole('switch', { name: 'Share with a link' }))
+  expect(await screen.findByText(/\/shared\/token\d+$/)).toBeTruthy()
+  expect(screen.getByText(/<iframe src=".*\/embedded\/token/)).toBeTruthy()
+  await user.click(screen.getByRole('button', { name: 'Add password' }))
+  await user.type(await screen.findByLabelText('Note'), 'Board')
+  await user.click(screen.getByRole('button', { name: 'Add' }))
+  expect(await screen.findByText('random-password')).toBeTruthy()
+  await user.click(await screen.findByRole('button', { name: 'Remove password Board' }))
+  expect(await screen.findByText(/everyone with the link can open it without a password/)).toBeTruthy()
+})
+
+test('a shared dashboard opens without an account and asks for nothing else', async () => {
+  const { world } = renderApp('/shared/abc', (prepared) => {
+    prepared.signedIn = false
+    share(prepared, 'dashboards/1')
+  })
+  await heading('Shop overview')
+  await screen.findByRole('table', { name: 'Plans' })
+  expect(screen.queryByRole('navigation')).toBeNull()
+  expect(screen.queryByRole('link', { name: 'Daily visitors' })).toBeNull()
+  for (const { path } of world.requests) expect(path).toMatch(/^\/api\/shared\/abc\//)
+})
+
+test('a link with a password shows nothing before it', async () => {
+  const { user, world } = renderApp('/embedded/abc', (prepared) => {
+    prepared.signedIn = false
+    share(prepared, 'insights/ins13', 'open sesame')
+  })
+  const password = await screen.findByLabelText('Password')
+  expect(screen.queryByText('Plans')).toBeNull()
+  await user.type(password, 'wrong{Enter}')
+  await screen.findByText('This password is not right.')
+  expect(world.requests.some(({ path }) => path.includes('/tiles/'))).toBe(false)
+  await user.clear(password)
+  await user.type(password, 'open sesame{Enter}')
+  expect(await screen.findByRole('table', { name: 'Plans' })).toBeTruthy()
+})
+
+test('a link that was switched off says so', async () => {
+  renderApp('/shared/gone', (world) => void (world.signedIn = false))
+  await heading('This link does not work')
+})
+
+test('the home page has the main dashboard and what was used last', async () => {
+  const { user, world } = renderApp('/project/1/home')
+  await heading('Home')
+  await heading('Shop overview', 2)
+  expect(screen.getByRole('link', { name: /Sign-ups/ })).toBeTruthy()
+  await user.click(screen.getByRole('button', { name: 'Remove from this page' }))
+  await screen.findByText(/Show on the home page/)
+  expect(sent(world, 'PATCH', '/api/projects/1/home/')).toEqual([{ primary_dashboard: null }])
+})
+
+test('the command palette finds dashboards', async () => {
+  const { user, router } = renderApp('/project/1/home')
+  await heading('Home')
+  await user.click(screen.getAllByRole('button', { name: /Search/ })[0]!)
+  await user.type(await screen.findByRole('combobox', { name: /Search insights/ }), 'market')
+  await user.click(await screen.findByRole('option', { name: 'Marketing' }))
+  await waitFor(() => expect(router.state.location.pathname).toBe('/project/1/dashboard/2'))
+})
+
+test('addresses of PostHog and unknown dashboards', async () => {
+  const { router } = renderApp('/project/1/dashboards/1')
+  await heading('Shop overview')
+  expect(router.state.location.pathname).toBe('/project/1/dashboard/1')
+  await router.navigate({ to: '/project/$teamId/dashboard/$dashboardId', params: { teamId: 1, dashboardId: 99 } })
+  await screen.findByText('Page not found')
+})
+
+test('filters of a tile win, and can stand alone', () => {
+  const dashboard = { date_from: '-7d', interval: 'day' }
+  expect(tileFilters(dashboard, { date_from: '-1d', interval: null })).toEqual({ date_from: '-1d', interval: 'day' })
+  expect(tileFilters(dashboard, { ignoreDashboardFilters: true, date_from: '-1d' })).toEqual({ date_from: '-1d' })
+})
+
+test('text tiles cannot run anything', () => {
+  render(<Markdown text={'[x](javascript:alert(1)) <img src=x onerror=alert(1)> ![y](data:text/html,1)\n- **one**\n- two'} />)
+  expect(screen.queryByRole('link')).toBeNull()
+  expect(document.querySelector('img')).toBeNull()
+  expect(screen.getAllByRole('listitem').map((item) => item.textContent)).toEqual(['one', 'two'])
+})

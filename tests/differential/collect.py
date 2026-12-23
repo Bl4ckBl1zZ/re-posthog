@@ -9,27 +9,54 @@ import copy
 import datetime
 import functools
 import gzip
+import ipaddress
 import json
+import os
+import pathlib
+import re
+import subprocess
 import threading
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
+import uuid
 
 import definitions
-from traffic import Barrier, Traffic, iso
+from traffic import FULL, Barrier, Traffic, fingerprint, iso, sample_step
 
 SECTIONS = ("events", "persons", "groups", "flags", "queries", "insights", "dashboards")
-FULL = 20_000     # events up to this number are compared one by one
-SAMPLE = 50_000   # and about so many of the rest
 PAGE = 50_000     # most rows PostHog returns
+ALL = (*SECTIONS, "more", "zone")   # these only when named
 LONG_AFTER = "2026-12-05"  # later times were made by the server's clock
+
+
+class RefuseRedirects(urllib.request.HTTPRedirectHandler):
+    """The API key must not go to another address."""
+
+    def redirect_request(self, *_):
+        return None
+
+
+# Also without the proxies that environment variables may name.
+OPENER = urllib.request.build_opener(urllib.request.ProxyHandler({}), RefuseRedirects)
+
+
+def checked(url, allow_remote=None):
+    """The traffic must not end up in a real installation by mistake."""
+    parts = urllib.parse.urlsplit(url)
+    if parts.scheme not in ("http", "https") or parts.hostname not in ("127.0.0.1", "localhost", "::1", allow_remote):
+        raise ValueError(f"{url} is not on this machine. If it is a test installation: --allow-remote <its host name>")
+    return url.rstrip("/")
 
 
 class Side:
     """One installation, reached through its base URL."""
 
-    def __init__(self, credentials, base_url=None):
-        self.base = (base_url or credentials["base_url"]).rstrip("/")
+    def __init__(self, credentials, base_url=None, allow_remote=None):
+        self.base = checked(base_url or credentials["base_url"], allow_remote)
+        # Only the reference: what our app stores twice must stay visible.
+        self.clickhouse = checked(credentials["clickhouse_url"]) if credentials.get("product") == "posthog" else None
         self.token, self.key = credentials["token"], credentials["api_key"]
         self.project = f"{self.base}/api/projects/{credentials['project_id']}"
 
@@ -40,7 +67,7 @@ class Side:
             request = urllib.request.Request(url, data=body, method=method, headers={
                 "Content-Type": "application/json", **(headers or {})})
             try:
-                with urllib.request.urlopen(request, timeout=180) as response:
+                with OPENER.open(request, timeout=180) as response:
                     return json.loads(response.read() or b"null")
             except urllib.error.HTTPError as error:
                 text = error.read()[:500].decode(errors="replace")
@@ -55,10 +82,26 @@ class Side:
         return self.call(method, self.project + path, body, {"Authorization": f"Bearer {self.key}"})
 
     def query(self, query):
-        return self.api("POST", "/query/", {"query": query, "refresh": "force_blocking"})
+        answer = self.api("POST", "/query/", {"query": query, "refresh": "force_blocking"})
+        if answer.get("error"):
+            raise RuntimeError(f"answered 200 with an error: {answer['error']}")
+        return answer
 
     def rows(self, sql):
-        return self.query({"kind": "HogQLQuery", "query": sql})["results"]
+        answer = self.query({"kind": "HogQLQuery", "query": sql})
+        if answer.get("hasMore"):
+            raise RuntimeError(f"the answer was cut off: {sql}")
+        return answer["results"]
+
+    def merge(self):
+        """Makes the reference drop repeated rows now, not some day."""
+        def ask(sql):
+            with OPENER.open(urllib.request.Request(self.clickhouse, data=sql.encode()), timeout=300) as response:
+                return response.read().decode().split()
+
+        for table in ask("SELECT concat(database, '.', name) FROM system.tables WHERE database = 'posthog'"
+                         " AND engine LIKE '%ReplacingMergeTree%' AND name LIKE '%events%'"):
+            ask(f"OPTIMIZE TABLE {table} FINAL")
 
 
 def attempt(ask):
@@ -69,27 +112,48 @@ def attempt(ask):
         return {"error": f"{type(error).__name__}: {error}"}
 
 
+def commit():
+    """Of this repository. A worktree made on Windows has a path that git in the
+    distro cannot follow."""
+    root = pathlib.Path(__file__).resolve().parents[2]
+    env, marker = dict(os.environ), root / ".git"
+    if os.name == "posix" and marker.is_file():
+        folder = marker.read_text().split(":", 1)[1].strip()
+        env["GIT_DIR"] = re.sub(r"^([A-Za-z]):/", lambda found: f"/mnt/{found[1].lower()}/", folder)
+    try:
+        return subprocess.run(["git", "-c", "safe.directory=*", "rev-parse", "HEAD"], cwd=root, env=env,
+                              capture_output=True, text=True, check=True).stdout.strip()
+    except (OSError, subprocess.CalledProcessError):
+        return "unknown"
+
+
 class Run:
-    def __init__(self, side, seed, events, ns, sections=SECTIONS, users=200, patience=25, log=print):
-        self.side, self.ns, self.sections = side, ns, sections
+    """`shared`: other namespaces may already be in the project."""
+
+    def __init__(self, side, seed, events, ns, sections=SECTIONS, users=200, patience=25, log=print, shared=False):
+        self.side, self.ns, self.sections, self.shared = side, ns, sections, shared
         self.traffic = Traffic(seed, events, ns)
         self.users, self.patience, self.log = users, patience, log
         self.missing = 0    # events given up on
-        self.sent_at = {}   # event number -> wall clock, for the events made relative to it
+        self.sent_at = {}   # event number or distinct id -> wall clock, for events made relative to it
         self.lock = threading.Lock()
 
     def run(self):
+        began = datetime.datetime.now(datetime.UTC).isoformat(timespec="seconds")
+        self.refuse_old_events()
         if "flags" in self.sections:
             attempt(lambda: self.flag_cohort)   # an error shows up in the section
         self.send()
         self.settle()
+        twice = self.stored_twice()
+        made = definitions.fingerprints()
         answers = {"meta": {
-            "seed": self.traffic.seed, "events": self.traffic.events, "namespace": self.ns,
-            "sections": list(self.sections)}}
-        people = attempt(self.people)
-        if people.keys() == {"error"}:
-            answers["meta"]["error"] = people["error"]
-            people = {}
+            "run": str(uuid.uuid4()), "time": began, "commit": commit(), "from": self.side.base,
+            "seed": self.traffic.seed, "events": self.traffic.events, "namespace": self.ns, "users": self.users,
+            "sections": list(self.sections), "stored_twice": twice,
+            "traffic": fingerprint(self.traffic.seed, self.traffic.events, self.ns),
+            "definitions": {name: made[name] for name in self.sections if name in made}}}
+        people = self.people()
         for section in self.sections:
             began = time.monotonic()
             answers[section] = attempt({
@@ -97,15 +161,22 @@ class Run:
                 "persons": lambda: self.persons(people),
                 "groups": self.groups,
                 "flags": self.flags,
-                "queries": lambda: self.queries(self.cohort_ids),
-                "insights": self.insights,
+                "queries": lambda: self.queries(definitions.hogql(self.ns, self.cohort_ids)),
+                "insights": lambda: self.insights(definitions.insights(self.ns)),
+                "more": lambda: self.insights(definitions.more_insights(self.ns)),
+                "zone": self.zone,
                 "dashboards": self.dashboards,
             }[section])
             if answers[section].keys() == {"error"}:
                 self.log(f"  {section}: {answers[section]['error']}")
                 continue
             self.log(f"  {section}: {len(answers[section])} compared, {time.monotonic() - began:.1f} s")
-        return self.without_namespace(answers)
+        return answers
+
+    def refuse_old_events(self):
+        only = f" WHERE properties.run = '{self.ns}'" if self.shared else ""
+        if old := self.side.rows(f"SELECT count() FROM events{only}")[0][0]:
+            raise RuntimeError(f"the project already has {old} events; the answers would be those of an earlier run")
 
     # Sending
 
@@ -137,7 +208,7 @@ class Run:
                 event["timestamp"] = iso(device - event.pop("age_ms"))
         if batch.events[0]["event"] in ("wrong clock", "far future"):
             with self.lock:
-                self.sent_at.update({event["properties"]["n"]: now for event in batch.events})
+                self.sent_at.update({key: now for event in batch.events for key in (event["properties"]["n"], event["distinct_id"])})
         data = json.dumps(body, ensure_ascii=False, separators=(",", ":")).encode()
         headers = {}
         if batch.gzip:
@@ -164,18 +235,35 @@ class Run:
                 return
             time.sleep(0.5)
 
-    def settle(self):
+    def settle(self, limit=300):
         """Persons and groups are written behind the events."""
-        same, last = 0, None
+        queries = [
+            f"SELECT count(), max(created_at), sum(cityHash64(toString(properties))) FROM persons WHERE properties.run = '{self.ns}'",
+            "SELECT count(), sum(cityHash64(concat(toString(person_id), distinct_id))) FROM person_distinct_ids"
+            f" WHERE startsWith(distinct_id, '{self.ns}')",
+            f"SELECT count(), sum(cityHash64(toString(person_id))) FROM events WHERE properties.run = '{self.ns}'"]
+        if set(self.sections) - {"events", "persons"}:
+            queries.append(f"SELECT count(), sum(cityHash64(toString(properties))) FROM groups WHERE startsWith(key, '{self.ns}')")
+        same, last, began = 0, None, time.monotonic()
         while same < 4:
-            state = [attempt(lambda sql=sql: self.side.rows(sql)) for sql in (
-                f"SELECT count(), max(created_at), sum(cityHash64(toString(properties))) FROM persons WHERE properties.run = '{self.ns}'",
-                "SELECT count(), sum(cityHash64(concat(toString(person_id), distinct_id))) FROM person_distinct_ids"
-                f" WHERE startsWith(distinct_id, '{self.ns}')",
-                f"SELECT count(), sum(cityHash64(toString(properties))) FROM groups WHERE startsWith(key, '{self.ns}')",
-                f"SELECT count(), sum(cityHash64(toString(person_id))) FROM events WHERE properties.run = '{self.ns}'")]
+            if time.monotonic() - began > limit:
+                raise RuntimeError(f"persons, groups or events still change after {limit} s")
+            state = [self.side.rows(sql) for sql in queries]
             same = same + 1 if state == last else 0
             last = state
+            time.sleep(2)
+
+    def stored_twice(self, limit=60):
+        """Rows too many, after time to clean up. A correct system ends at 0."""
+        if self.side.clickhouse:
+            self.side.merge()
+        began = time.monotonic()
+        while True:
+            rows = self.side.rows(f"SELECT count() - count(DISTINCT uuid) FROM events WHERE properties.run = '{self.ns}'")[0][0]
+            if not rows or time.monotonic() - began > limit:
+                if rows:
+                    self.log(f"  {rows} rows are stored twice, still after {limit} s")
+                return rows
             time.sleep(2)
 
     # Reading
@@ -192,29 +280,29 @@ class Run:
 
     def people(self):
         """distinct id -> person id"""
-        sql = (f"SELECT distinct_id, toString(person_id) FROM person_distinct_ids WHERE startsWith(distinct_id, '{self.ns}')"
-               " AND distinct_id > '{after}' ORDER BY distinct_id")
+        only = f"startsWith(distinct_id, '{self.ns}') AND " if self.shared else ""
+        sql = (f"SELECT distinct_id, toString(person_id) FROM person_distinct_ids WHERE {only}"
+               "distinct_id > '{after}' ORDER BY distinct_id")
         return dict(self.pages(sql))
 
-    def moment(self, value, number=None):
+    def moment(self, value, sender=None):
         """A time made by the server's clock becomes seconds after sending."""
         text = str(value).replace(" ", "T")
         parsed = datetime.datetime.fromisoformat(text.replace("Z", "+00:00"))
         if parsed.tzinfo is None:
             parsed = parsed.replace(tzinfo=datetime.UTC)
-        if parsed.year < 2100 and parsed.date().isoformat() < LONG_AFTER:
-            return parsed.astimezone(datetime.UTC).isoformat(timespec="milliseconds")
-        sent = self.sent_at.get(number)
-        return {"after_sending": round(parsed.timestamp() - sent / 1000, 1)} if sent else "server time"
+        sent = self.sent_at.get(sender)
+        if sent and parsed.date().isoformat() >= LONG_AFTER:
+            return {"after_sending": round(parsed.timestamp() - sent / 1000, 1)}
+        return parsed.astimezone(datetime.UTC).isoformat(timespec="milliseconds")
 
     def events(self, people):
         names = {}
         for distinct_id, person_id in sorted(people.items(), reverse=True):
             names[person_id] = distinct_id
         total = self.traffic.n
-        step = max(1, total // SAMPLE)
-        result = {}
-        self.extra_rows = 0
+        step = sample_step(total)
+        result, unknown = {}, collections.defaultdict(list)
         columns = "uuid, event, distinct_id, toString(timestamp), properties, elements_chain, toString(person_id), toString($group_0), toString($group_1)"
         number = "toInt(toString(properties.n))"
         ranges = [(low, min(low + 5000, FULL, total), "") for low in range(0, min(FULL, total), 5000)]
@@ -224,47 +312,61 @@ class Run:
             for row in self.side.rows(
                     f"SELECT {number}, {columns} FROM events WHERE properties.run = '{self.ns}'"
                     f" AND {number} >= {low} AND {number} < {high}{sample} LIMIT {PAGE}"):
-                n, uuid, name, distinct_id, timestamp, properties, elements, person_id, *groups = row
+                n, event_id, name, distinct_id, timestamp, properties, elements, person_id, *groups = row
                 properties = json.loads(properties) if isinstance(properties, str) else properties
                 for key in ("$session_id", "$window_id"):
-                    if key in properties:
-                        properties[key] = str(properties[key])[:13]   # the time; the rest depends on the namespace
-                if not str(properties.get("$ip", "203.0.113.")).startswith("203.0.113."):
+                    if isinstance(properties.get(key), str):
+                        properties[key] = self.traffic.sessions.get(properties[key], properties[key])
+                if is_address(properties.get("$ip")) and not properties["$ip"].startswith("203.0.113."):
                     properties["$ip"] = "address of the sender"
                 if "$sent_at" in properties:
                     properties["$sent_at"] = self.moment(properties["$sent_at"], n)
                 key = f"{n} {name}"
                 stored = {
                     "distinct_id": distinct_id, "timestamp": self.moment(timestamp, n), "properties": properties,
-                    "elements": elements, "person": names.get(person_id, "none"), "groups": groups}
-                if str(uuid) != self.uuid_of(n):
+                    "elements": elements, "person": names.get(person_id), "groups": groups}
+                if str(event_id) != self.uuid_of(n):
                     key += " with another uuid"
-                if key in result:
-                    # Same key twice: a retry not merged yet. Another content is a difference.
+                if not stored["person"]:
+                    unknown[person_id].append((distinct_id, n, stored))
+                while key in result:
                     if result[key] == stored:
-                        self.extra_rows += 1
-                        continue
+                        break   # counted by stored_twice
                     key += " again"
-                result[key] = stored
-        if self.extra_rows:
-            self.log(f"  {self.extra_rows} rows are stored twice with the same key")
+                else:
+                    result[key] = stored
+        self.name_unknown(unknown)
         if total > FULL:
             result.update(self.totals())
+        if not self.shared:
+            strangers = self.side.rows(f"SELECT count() FROM events WHERE coalesce(toString(properties.run), '') != '{self.ns}'")[0][0]
+            if strangers:
+                result["events that were not sent"] = strangers
         return result
 
-    def uuid_of(self, number):
-        import uuid
+    @staticmethod
+    def name_unknown(unknown):
+        """Person ids without a person, as events without a profile have them. Who
+        shares one with whom must be the same on both sides."""
+        seen = collections.Counter()
+        for rows in sorted(unknown.values(), key=lambda rows: min(row[:2] for row in rows)):
+            first, *others = sorted({distinct_id for distinct_id, _, _ in rows})
+            seen[first] += 1
+            name = f"no person, id {seen[first]} of {first}" + (f" and {len(others)} others" if others else "")
+            for _, _, stored in rows:
+                stored["person"] = name
 
+    def uuid_of(self, number):
         return str(uuid.UUID(bytes=self.traffic.digest(f"event:{number}"), version=4))
 
     def totals(self):
         """For the events that are not read one by one: sums per 10,000."""
         rows = self.side.rows(
-            "SELECT intDiv(toInt(toString(properties.n)), 10000) AS part, event, count(DISTINCT uuid), count(DISTINCT distinct_id),"
+            "SELECT intDiv(toInt(toString(properties.n)), 10000) AS part, event, count(), count(DISTINCT uuid), count(DISTINCT distinct_id),"
             " count(DISTINCT person_id), sum(toUnixTimestamp(timestamp)), sum(toFloat(properties.price)), sum(toFloat(properties.amount))"
             f" FROM events WHERE properties.run = '{self.ns}' AND event IN ('$pageview', '$autocapture', 'item viewed', 'purchase')"
             f" GROUP BY part, event ORDER BY part, event LIMIT {PAGE}")
-        names = ("events", "distinct_ids", "persons", "time_sum", "price_sum", "amount_sum")
+        names = ("rows", "events", "distinct_ids", "persons", "time_sum", "price_sum", "amount_sum")
         return {f"part {part} {event}": dict(zip(names, values)) for part, event, *values in rows}
 
     def persons(self, people):
@@ -274,18 +376,31 @@ class Run:
         uuids = {}
         if self.traffic.n <= 100_000:
             uuids = {self.uuid_of(n): f"uuid of event {n}" for n in range(self.traffic.n)}
-        result = {}
-        sql = "SELECT toString(id) AS key, properties, created_at, is_identified FROM persons WHERE key > '{after}' ORDER BY key"
-        for person_id, properties, created_at, identified in self.pages(sql):
-            if person_id not in ids:
+        result, left = {}, []
+        sql = ("SELECT toString(id) AS key, properties, created_at, is_identified, toString(properties.run) FROM persons"
+               " WHERE key > '{after}' ORDER BY key")
+        for person_id, properties, created_at, identified, run in self.pages(sql):
+            names = sorted(ids.get(person_id, []))
+            if not names and self.shared and run != self.ns:
                 continue
             properties = json.loads(properties) if isinstance(properties, str) else properties
-            result[min(ids[person_id])] = {
-                "distinct_ids": sorted(ids[person_id]),
+            sender = next((name for name in names if name in self.sent_at), None)
+            person = {
+                "distinct_ids": names,
                 "properties": {key: uuids.get(value, value) if isinstance(value, str) else value for key, value in properties.items()},
-                "created_at": self.moment(created_at), "identified": bool(identified)}
-        for person_id in ids.keys() - {people[name] for name in result}:
+                "created_at": self.moment(created_at, sender),
+                "identified": bool(identified) if identified in (0, 1) else identified}
+            if not names:
+                left.append(person)
+                continue
+            key = names[0]
+            while key in result:
+                key += " again"
+            result[key] = person
+        for person_id in ids.keys() - {people[name] for person in result.values() for name in person["distinct_ids"]}:
             result[min(ids[person_id])] = {"distinct_ids": sorted(ids[person_id]), "missing": True}
+        for number, person in enumerate(sorted(left, key=lambda person: json.dumps(person, sort_keys=True))):
+            result[f"left without a distinct id {number}"] = person
         return result
 
     def groups(self):
@@ -326,61 +441,94 @@ class Run:
                 "token": self.side.token, "distinct_id": distinct_id, "groups": {"company": company}})
             if answer.get("errorsWhileComputingFlags"):
                 raise RuntimeError(f"errorsWhileComputingFlags for {distinct_id}")
-            return {key.removeprefix(prefix): [flag["enabled"], flag.get("variant"), flag["metadata"].get("payload"), flag["reason"]["code"]]
-                    for key, flag in answer["flags"].items() if key.startswith(prefix)}
+            return {key.removeprefix(prefix): {
+                "enabled": flag["enabled"], "variant": flag.get("variant"), "payload": flag["metadata"].get("payload"),
+                "reason": flag["reason"]["code"], "condition": flag["reason"].get("condition_index"), "failed": flag.get("failed", False)}
+                for key, flag in answer["flags"].items() if key.startswith(prefix)}
 
-        users = self.traffic.users[:: max(1, len(self.traffic.users) // self.users)]
+        asked = self.traffic.asked(self.users)
         # New definitions reach the flag service through a cache.
         # It answers with errors while it does not know the cohort, see flag_cohort.
         deadline = time.monotonic() + 330
         while True:
-            first = attempt(lambda: ask(users[0].id, users[0].company))
+            first = attempt(lambda: ask(*asked[0]))
             if len(first) == len(wanted):
                 break
             if time.monotonic() > deadline:
                 raise RuntimeError(f"the flag service does not know the new flags: {first.get('error', len(first))}")
             time.sleep(2)
-        asked = [(name, user.company) for user in users for name in (user.id, user.anon)] + [(f"{self.ns}stranger", "nowhere")]
         with concurrent.futures.ThreadPoolExecutor(8) as pool:
             return dict(zip([name for name, _ in asked], pool.map(lambda pair: ask(*pair), asked)))
 
-    def queries(self, cohort_ids):
-        return {name: attempt(lambda sql=sql: self.side.rows(sql)) for name, sql in definitions.hogql(self.ns, cohort_ids).items()}
+    def queries(self, wanted):
+        def ask(sql):
+            answer = self.side.query({"kind": "HogQLQuery", "query": sql})
+            return {"columns": answer.get("columns"), "types": answer.get("types"), "rows": answer["results"], "has_more": answer.get("hasMore")}
 
-    def insights(self):
-        return {name: attempt(lambda query=query: tidy(query["kind"], self.side.query(query)["results"])) for name, query in definitions.insights(self.ns).items()}
+        return {name: attempt(lambda sql=sql: ask(sql)) for name, sql in wanted.items()}
+
+    def insights(self, wanted):
+        def ask(query):
+            answer = self.side.query(query)
+            return {"rows": tidy(query["kind"], answer["results"]), "has_more": answer.get("hasMore")}
+
+        with concurrent.futures.ThreadPoolExecutor(4) as pool:
+            return dict(zip(wanted, pool.map(lambda query: attempt(lambda: ask(query)), wanted.values())))
+
+    def zone(self):
+        """The same questions in a project with another time zone."""
+        self.side.api("PATCH", "/", {"timezone": definitions.ZONE})
+        try:
+            return {**self.insights(definitions.zone_insights(self.ns)), **self.queries(definitions.zone_hogql(self.ns))}
+        finally:
+            self.side.api("PATCH", "/", {"timezone": "UTC"})
 
     def dashboards(self):
+        """Also what each tile shows."""
         dashboard = self.side.api("POST", "/dashboards/", {"name": f"{self.ns}Übersicht", "description": "a\nb"})["id"]
-        result = {}
-        for name, query in definitions.insights(self.ns).items():
+        result, names, wanted = {}, {}, definitions.insights(self.ns)
+        for name, query in wanted.items():
             saved = self.side.api("POST", "/insights/", {
                 "name": f"{self.ns}{name}", "query": {"kind": "InsightVizNode", "source": query}, "dashboards": [dashboard], "saved": True})
             read = self.side.api("GET", f"/insights/{saved['id']}/")
+            names[saved["id"]] = name
             result[f"insight {name}"] = {"name": read["name"], "query": read["query"], "on_dashboard": dashboard in read["dashboards"]}
-        read = self.side.api("GET", f"/dashboards/{dashboard}/")
+        read = self.side.api("GET", f"/dashboards/{dashboard}/?refresh=force_blocking")
+        for tile in read["tiles"]:
+            name = names[tile["insight"]["id"]]
+            result[f"tile {name}"] = attempt(lambda tile=tile, name=name: tidy(wanted[name]["kind"], tile["insight"]["result"]))
         result["dashboard"] = {"name": read["name"], "description": read["description"],
                                "tiles": sorted(tile["insight"]["name"] for tile in read["tiles"])}
         return result
 
-    def without_namespace(self, answers):
-        text = json.dumps({**answers, "meta": None}, ensure_ascii=False)
-        return {**json.loads(text.replace(self.ns, "")), "meta": answers["meta"]}
+
+def is_address(value):
+    try:
+        return isinstance(value, str) and bool(ipaddress.ip_address(value))
+    except ValueError:
+        return False
 
 
 def tidy(kind, results):
-    """The numbers of an insight, without links, ids and labels for the interface."""
+    """What a user sees of an insight, in the order they see it, without links and
+    ids. A field that an answer does not have stays absent."""
     def pick(row, *names):
-        return {name: row.get(name) for name in names}
+        return {name: row[name] for name in names if name in row}
 
-    if kind == "TrendsQuery":
-        rows = [pick(row, "label", "count", "data", "days", "breakdown_value") for row in results]
-        return sorted(rows, key=lambda row: str((row["label"], row["breakdown_value"])))
+    if kind in ("TrendsQuery", "LifecycleQuery", "StickinessQuery"):
+        return [{**pick(row, "label", "count", "data", "days", "labels", "breakdown_value", "aggregated_value", "compare", "compare_label", "status"),
+                 "series": pick(row.get("action") or {}, "order", "name", "custom_name", "math")} for row in results]
+    if kind == "FunnelsQuery" and isinstance(results, dict):   # time to convert
+        return pick(results, "bins", "average_conversion_time")
+    if kind == "FunnelsQuery" and results and "data" in results[0]:   # over time
+        return [pick(row, "count", "data", "days", "labels", "breakdown_value") for row in results]
     if kind == "FunnelsQuery":
-        return [pick(row, "order", "name", "count", "average_conversion_time", "median_conversion_time") for row in results]
+        return [tidy(kind, row) if isinstance(row, list) else pick(
+            row, "order", "name", "custom_name", "count", "average_conversion_time", "median_conversion_time", "breakdown", "breakdown_value")
+            for row in results]
     if kind == "RetentionQuery":
-        return [{"date": row["date"], "counts": [value["count"] for value in row["values"]]} for row in results]
-    if kind == "PathsQuery":
+        return [{**pick(row, "date", "label", "breakdown_value"), "values": [pick(value, "count", "label") for value in row["values"]]} for row in results]
+    if kind == "PathsQuery":   # drawn as a graph, and PostHog orders equal values at random
         return sorted((pick(row, "source", "target", "value", "average_conversion_time") for row in results),
                       key=lambda row: (row["source"], row["target"]))
     raise ValueError(kind)
@@ -390,8 +538,9 @@ def save(answers, path):
     text = json.dumps(answers, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode()
     if str(path).endswith(".gz"):
         text = gzip.compress(text, 9, mtime=0)
-    with open(path, "wb") as file:
+    with open(f"{path}.part", "wb") as file:
         file.write(text)
+    os.replace(f"{path}.part", path)
 
 
 def load(path):

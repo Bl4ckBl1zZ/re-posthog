@@ -1,7 +1,7 @@
 //! Runs queries for a team: loads what the compiler needs to know, limits how many
 //! run at once, and keeps recent results.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -15,21 +15,24 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use chrono::{DateTime, Utc};
 use moka::future::Cache;
-use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
+use crate::actions;
 use crate::dates::{Clock, DateRange};
 use crate::events_query::EventsQuery;
-use crate::execute::{Database, Limits, Rows, RunError, count_values, fetch};
+use crate::execute::{Database, Limits, Rows, RunError, count_values, fetch, walk};
 use crate::filters::{Filters, Rules, Scope, constant, properties};
 use crate::hogql::ast;
 use crate::hogql::schema::View;
 use crate::hogql::{
-    self, Cohort, Compiled, Environment, Input, Inputs, Options, PropertyOwner, PropertyType,
-    compile, parse_query,
+    self, Action, Cohort, Compiled, Environment, Input, Inputs, Options, PropertyOwner,
+    PropertyType, compile, parse_query,
 };
+use crate::insights::{Insight, laid_over};
 use crate::queue::Queue;
 use crate::work::aside;
 
@@ -101,6 +104,14 @@ impl Target {
             Scope::Session => View::Sessions,
         };
         hogql::qualify(&mut condition, view, table, &self.environment);
+        Ok(condition)
+    }
+
+    /// The events of an action, from its `steps`, in the table that the query calls
+    /// `table`.
+    pub fn action(&self, table: &str, steps: &Value) -> Result<ast::Expr, hogql::Error> {
+        let mut condition = actions::steps(steps, &self.rules())?;
+        hogql::qualify(&mut condition, View::Events, table, &self.environment);
         Ok(condition)
     }
 
@@ -246,6 +257,98 @@ impl Engine {
         self.answer(target, compiled, run.limits, run.max_age).await
     }
 
+    /// The distinct ids of persons, at most `limit` for each. Those that were not made by
+    /// an SDK come first.
+    pub(crate) async fn distinct_ids(
+        &self,
+        target: &Target,
+        persons: &[uuid::Uuid],
+        limit: i64,
+    ) -> Result<HashMap<String, Vec<String>>, ApiError> {
+        let rows = sqlx::query_as::<_, (uuid::Uuid, String)>(
+            "SELECT p.uuid, d.distinct_id FROM persons p CROSS JOIN LATERAL ( \
+                 SELECT distinct_id FROM person_distinct_ids \
+                 WHERE team_id = p.team_id AND person_id = p.id \
+                 ORDER BY distinct_id ~ '^[0-9a-f]{8,}-[0-9a-f-]{20,}$', distinct_id LIMIT $3 \
+             ) d WHERE p.team_id = $1 AND p.uuid = ANY($2)",
+        )
+        .bind(target.team.id)
+        .bind(persons)
+        .bind(limit)
+        .fetch_all(&self.postgres)
+        .await?;
+        let mut all: HashMap<String, Vec<String>> = HashMap::new();
+        for (person, id) in rows {
+            all.entry(person.to_string()).or_default().push(id);
+        }
+        Ok(all)
+    }
+
+    /// Runs a query with many rows and folds them into one value, starting with
+    /// `S::default()`. The value is kept like other results. `rules` says what `each`
+    /// does besides the query. Also gives when it was calculated, and whether that was
+    /// earlier.
+    pub(crate) async fn fold<S>(
+        &self,
+        target: &Target,
+        query: &ast::Query,
+        run: &Run,
+        rules: String,
+        mut each: impl FnMut(&mut S, &[u8]) -> Result<(), RunError> + Send,
+    ) -> Result<(S, DateTime<Utc>, bool), QueryError>
+    where
+        S: Default + Serialize + DeserializeOwned + Send,
+    {
+        let (query, options) = (query.clone(), run.options.clone());
+        let environment = target.environment.clone();
+        let compile = move || Ok::<_, QueryError>(compile(&query, &environment, &options)?);
+        let compiled = aside(compile).await?;
+        let team = target.environment.team;
+        let key = Sha256::digest(format!(
+            "{:?}",
+            ("fold", team, &compiled.sql, &compiled.params, rules)
+        ));
+        let work = async {
+            let slot = self.queue.slot(team, QUEUE_TIME).await;
+            let slot = slot.ok_or(RunError::Busy)?;
+            let mut all = S::default();
+            let add = |line: &[u8]| each(&mut all, line);
+            walk(&self.database, &compiled, run.limits, slot, add).await?;
+            serde_json::to_vec(&all)
+                .map(Bytes::from)
+                .map_err(|error| RunError::Other(error.into()))
+        };
+        let (kept, is_cached) = self.kept(key.into(), run.max_age, work).await?;
+        let all = serde_json::from_slice(&kept.body)
+            .map_err(|error| Arc::new(RunError::Other(error.into())))?;
+        Ok((all, kept.calculated_at, is_cached))
+    }
+
+    /// The result with this key, if it is not too old, or else that of `work`.
+    async fn kept(
+        &self,
+        key: [u8; 32],
+        max_age: Duration,
+        work: impl Future<Output = Result<Bytes, RunError>>,
+    ) -> Result<(Arc<Kept>, bool), QueryError> {
+        if let Some(old) = self.results.get(&key).await {
+            let age = Utc::now().signed_duration_since(old.calculated_at);
+            if age.to_std().unwrap_or_default() < max_age {
+                return Ok((old, true));
+            }
+            self.results.invalidate(&key).await;
+        }
+        let work = async {
+            let body = work.await?;
+            Ok::<_, RunError>(Arc::new(Kept {
+                values: count_values(&body),
+                body,
+                calculated_at: Utc::now(),
+            }))
+        };
+        Ok((self.results.try_get_with(key, work).await?, false))
+    }
+
     async fn answer(
         &self,
         target: &Target,
@@ -259,32 +362,12 @@ impl Engine {
             "{:?}",
             (team, &compiled.sql, &compiled.params, limits.result_bytes)
         ));
-        let key: [u8; 32] = key.into();
-        let mut kept = self.results.get(&key).await;
-        if let Some(old) = &kept {
-            let age = Utc::now().signed_duration_since(old.calculated_at);
-            if age.to_std().unwrap_or_default() >= max_age {
-                self.results.invalidate(&key).await;
-                kept = None;
-            }
-        }
-        let is_cached = kept.is_some();
-        let kept = match kept {
-            Some(kept) => kept,
-            None => {
-                let work = async {
-                    let slot = self.queue.slot(team, QUEUE_TIME).await;
-                    let slot = slot.ok_or(RunError::Busy)?;
-                    let body = fetch(&self.database, &compiled, limits, slot).await?;
-                    Ok::<_, RunError>(Arc::new(Kept {
-                        values: count_values(&body),
-                        body,
-                        calculated_at: Utc::now(),
-                    }))
-                };
-                self.results.try_get_with(key, work).await?
-            }
+        let work = async {
+            let slot = self.queue.slot(team, QUEUE_TIME).await;
+            let slot = slot.ok_or(RunError::Busy)?;
+            fetch(&self.database, &compiled, limits, slot).await
         };
+        let (kept, is_cached) = self.kept(key.into(), max_age, work).await?;
         // Measured: a value needs 32 bytes, and its text a place of its own.
         let kilobytes = (kept.values * 64 + kept.body.len()) / 1000 + 1;
         let kilobytes = u32::try_from(kilobytes).unwrap_or(READING).min(READING);
@@ -327,7 +410,7 @@ fn path_cleaning(filters: &Value) -> Vec<(String, String)> {
 }
 
 /// Reads what the compiler must know about the team.
-pub(crate) async fn load_target(
+pub async fn load_target(
     postgres: &sqlx::PgPool,
     persons: &dyn PersonStore,
     team: Arc<Team>,
@@ -346,9 +429,15 @@ pub(crate) async fn load_target(
     .bind(team.project_id)
     .bind(team.id)
     .fetch_all(postgres);
+    let actions = sqlx::query_as::<_, (i64, String, Value)>(
+        "SELECT id, name, steps FROM actions WHERE project_id = $1 AND deleted_at IS NULL ORDER BY id",
+    )
+    .bind(team.project_id)
+    .fetch_all(postgres);
     let groups = async { persons.group_types(team.project_id).await };
-    let database = async { futures::try_join!(properties, cohorts).map_err(ApiError::from) };
-    let ((properties, cohorts), group_types) = futures::try_join!(database, groups)?;
+    let database =
+        async { futures::try_join!(properties, cohorts, actions).map_err(ApiError::from) };
+    let ((properties, cohorts, actions), group_types) = futures::try_join!(database, groups)?;
 
     let mut environment = Environment::new(team.id);
     // A wrong name cannot be saved, but it must not stop all queries either.
@@ -377,6 +466,10 @@ pub(crate) async fn load_target(
     let cohorts = cohorts.into_iter();
     environment.cohorts = cohorts
         .map(|(id, name, version)| Cohort { id, name, version })
+        .collect();
+    environment.actions = actions
+        .into_iter()
+        .map(|(id, name, steps)| Action { id, name, steps })
         .collect();
     let clock = Clock {
         now: Utc::now(),
@@ -588,6 +681,7 @@ impl Engine {
             has_more: rows.has_more,
             is_cached: answer.is_cached,
             calculated_at: answer.calculated_at,
+            more: Default::default(),
         })
     }
 
@@ -621,6 +715,7 @@ impl Engine {
             has_more,
             is_cached: false,
             calculated_at: answer.calculated_at,
+            more: Default::default(),
         })
     }
 }
@@ -633,7 +728,21 @@ impl QueryEngine for Engine {
             return Err(ApiError::invalid("query", "The query has no `kind`."));
         };
         let target = self.target(team).await?;
+        let max_age = match request.freshness {
+            Freshness::CacheAllowed => None,
+            Freshness::Recalculate => Some(Duration::ZERO),
+        };
+        let insight = Insight::new(self, &target, max_age);
         match kind {
+            "TrendsQuery" => insight.trends(&laid_over(node, &request)?).await,
+            "RetentionQuery" => insight.retention(&laid_over(node, &request)?).await,
+            "PathsQuery" => insight.paths(&laid_over(node, &request)?).await,
+            "LifecycleQuery" => insight.lifecycle(&laid_over(node, &request)?).await,
+            "StickinessQuery" => insight.stickiness(&laid_over(node, &request)?).await,
+            "ActorsQuery" | "InsightActorsQuery" | "StickinessActorsQuery" => {
+                insight.actors(node).await
+            }
+            "FunnelsQuery" => insight.funnels(&laid_over(node, &request)?).await,
             "HogQLQuery" => self.hogql(&target, node, &request).await,
             "EventsQuery" => self.events(&target, node).await,
             _ => Err(ApiError::invalid(

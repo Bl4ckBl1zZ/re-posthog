@@ -9,6 +9,7 @@ use crate::hogql::ast::{CompareOp, ExprKind};
 use crate::hogql::build::*;
 use crate::hogql::error::{Error, Result, Span};
 use crate::hogql::{Environment, ast::Expr, parse_expr};
+use crate::selector;
 
 /// What a row is where the filter is used.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -84,7 +85,7 @@ pub fn date_conditions(range: &DateRange, time: &Expr) -> Vec<Expr> {
     from.into_iter().chain(to).collect()
 }
 
-fn is_empty(filter: &Value) -> bool {
+pub(crate) fn is_empty(filter: &Value) -> bool {
     match filter {
         Value::Null => true,
         Value::Array(list) => list.is_empty(),
@@ -93,7 +94,7 @@ fn is_empty(filter: &Value) -> bool {
     }
 }
 
-fn wrong(message: impl Into<String>) -> Error {
+pub(crate) fn wrong(message: impl Into<String>) -> Error {
     Error::new(message, Span::default())
 }
 
@@ -426,7 +427,7 @@ pub(crate) fn unplaced(mut expr: Expr) -> Result<Expr> {
     Ok(expr)
 }
 
-fn element(key: &str, operator: &str, value: &Value, rules: &Rules) -> Result<Expr> {
+pub(crate) fn element(key: &str, operator: &str, value: &Value, rules: &Rules) -> Result<Expr> {
     match key {
         "href" => condition(&field(["elements_chain_href"]), operator, value, rules),
         "text" | "$el_text" => {
@@ -457,14 +458,30 @@ fn element(key: &str, operator: &str, value: &Value, rules: &Rules) -> Result<Ex
             };
             Ok(compare(op, field(["elements_chain"]), pattern))
         }
-        "selector" => Err(wrong("Filters on a CSS selector are not supported.")
-            .suggest("Filter on `text`, `href` or `tag_name`.")),
+        "selector" => {
+            let one = |selector: &Value| {
+                let patterns = selector::patterns(&text(selector)).map_err(wrong)?;
+                let chain = |pattern| compare(CompareOp::Regex, field(["elements_chain"]), pattern);
+                Ok(or(patterns.into_iter().map(chain)))
+            };
+            let found = match value {
+                Value::Array(list) => or(list.iter().map(one).collect::<Result<Vec<_>>>()?),
+                selector => one(selector)?,
+            };
+            match operator {
+                "exact" => Ok(found),
+                "is_not" => Ok(not(found)),
+                _ => Err(wrong(
+                    "A selector can only be compared with `exact` or `is_not`.",
+                )),
+            }
+        }
         _ => Err(wrong(format!("Elements have no `{key}`."))
-            .suggest("Filter on `text`, `href` or `tag_name`.")),
+            .suggest("Filter on `text`, `href`, `tag_name` or `selector`.")),
     }
 }
 
-fn escape_regex(text: &str) -> String {
+pub(crate) fn escape_regex(text: &str) -> String {
     let mut out = String::new();
     for c in text.chars() {
         if !c.is_alphanumeric() && c != '_' && c.is_ascii() {
@@ -545,7 +562,7 @@ fn contains_any(target: &Expr, list: &[Value], negative: bool) -> Expr {
 }
 
 /// The path with the team's replacements, such as `/user/<id>`.
-fn cleaned(path: Expr, rules: &Rules) -> Expr {
+pub(crate) fn cleaned(path: Expr, rules: &Rules) -> Expr {
     let text = call("toString", [path]);
     rules.path_cleaning.iter().fold(text, |path, (from, to)| {
         call(
@@ -841,8 +858,8 @@ mod tests {
                 "not(arrayExists((text) -> text = 'Buy', elements_chain_texts))",
             ),
             (
-                json!({"type": "element", "key": "selector", "value": "a"}),
-                "Filters on a CSS selector are not supported. Filter on `text`, `href` or `tag_name`.",
+                json!({"type": "element", "key": "selector", "value": "a:hover"}),
+                "Cannot read the selector at `:hover`.",
             ),
             (
                 json!({"type": "recording", "key": "x", "value": "a"}),

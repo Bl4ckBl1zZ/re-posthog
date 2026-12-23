@@ -165,17 +165,58 @@ impl Statement<'_> {
 
     /// Runs it and returns the answer in parts, for answers that do not fit in memory.
     pub async fn read(self) -> Result<Answer, Error> {
-        let (query, sql) = (self.query, self.sql.into());
-        let mut response = self.client.open(query, sql, self.timeout).await?;
-        match (exception_code(&response), response.status().is_success()) {
-            (None, true) => Ok(Answer(response)),
-            (code, _) => {
-                let mut body = BytesMut::new();
-                while let Some(part) = response.chunk().await.map_err(unreachable)? {
-                    body.extend_from_slice(&part);
+        let request = self
+            .client
+            .request(self.query, self.sql.into(), self.timeout, true)?;
+        let mut response = self.client.start(request).await?;
+        let code = exception_code(&response);
+        if code.is_some() || !response.status().is_success() {
+            let body = body(&mut response, MAX_LINE).await?;
+            return Err(refused(code, &body));
+        }
+        Ok(Answer(response))
+    }
+
+    /// Runs it and gives each line of the answer to `each` while it arrives, so that
+    /// long answers need little memory. For `FORMAT JSONCompactEachRow`.
+    pub async fn lines<E: From<Error>>(
+        self,
+        mut each: impl FnMut(&[u8]) -> Result<(), E>,
+    ) -> Result<(), E> {
+        let request = self
+            .client
+            .request(self.query, self.sql.into(), self.timeout, false)?;
+        let mut response = self.client.start(request).await?;
+        let code = exception_code(&response);
+        if code.is_some() || !response.status().is_success() {
+            let body = body(&mut response, MAX_LINE).await?;
+            return Err(refused(code, &body).into());
+        }
+        let mut rest = BytesMut::new();
+        while let Some(part) = response.chunk().await.map_err(unreachable)? {
+            rest.extend_from_slice(&part);
+            while let Some(end) = rest.iter().position(|byte| *byte == b'\n') {
+                let line = rest.split_to(end + 1);
+                let line = line.trim_ascii();
+                if line.starts_with(b"[") && line.ends_with(b"]") {
+                    each(line)?;
+                } else if !line.is_empty() {
+                    // An error after the first rows, which comes as text.
+                    let mut text = line.to_vec();
+                    text.push(b' ');
+                    text.extend_from_slice(&rest);
+                    text.extend_from_slice(&body(&mut response, MAX_LINE).await?);
+                    return Err(refused(late_code(&text), &text).into());
                 }
-                Err(failure(code, &body))
             }
+            if rest.len() as u64 > MAX_LINE {
+                let message = "a row is too long".to_owned();
+                return Err(Error::Rejected { code: 396, message }.into());
+            }
+        }
+        match rest.trim_ascii() {
+            [] => Ok(()),
+            text => Err(refused(late_code(text), text).into()),
         }
     }
 
@@ -223,6 +264,9 @@ impl Answer {
     }
 }
 
+/// At most this much of an answer that is read by line is in memory.
+const MAX_LINE: u64 = 64_000_000;
+
 /// The URL has the parameters, which must not reach the logs.
 fn unreachable(error: reqwest::Error) -> Error {
     Error::Unreachable(error.without_url().to_string())
@@ -233,48 +277,65 @@ fn exception_code(response: &reqwest::Response) -> Option<u32> {
     code.to_str().ok()?.parse().ok()
 }
 
-fn failure(code: Option<u32>, body: &[u8]) -> Error {
-    let message = String::from_utf8_lossy(body);
+/// `Code: 241. DB::Exception: …`
+fn late_code(text: &[u8]) -> Option<u32> {
+    let text = String::from_utf8_lossy(text);
+    let (_, rest) = text.split_once("Code: ")?;
+    rest.split_once('.')?.0.parse().ok()
+}
+
+fn refused(code: Option<u32>, body: &[u8]) -> Error {
+    let message = String::from_utf8_lossy(body).trim().to_owned();
     match code {
-        Some(code) => Error::Rejected {
-            code,
-            message: message.trim().to_owned(),
-        },
-        None => Error::Unreachable(message.into()),
+        Some(code) => Error::Rejected { code, message },
+        None => Error::Unreachable(message),
     }
+}
+
+async fn body(response: &mut reqwest::Response, max: u64) -> Result<Bytes, Error> {
+    let mut body = BytesMut::new();
+    while let Some(part) = response.chunk().await.map_err(unreachable)? {
+        if (body.len() + part.len()) as u64 > max {
+            let message = "the answer is too long".to_owned();
+            return Err(Error::Rejected { code: 396, message });
+        }
+        body.extend_from_slice(&part);
+    }
+    Ok(body.freeze())
 }
 
 impl ClickHouse {
     async fn send(
         &self,
         query: Vec<(String, String)>,
-        body: reqwest::Body,
+        data: reqwest::Body,
         timeout: Duration,
         max_answer: u64,
     ) -> Result<Bytes, Error> {
-        let mut response = self.open(query, body, timeout).await?;
+        let request = self.request(query, data, timeout, true)?;
+        let mut response = self.start(request).await?;
         let code = exception_code(&response);
         let ok = response.status().is_success();
-        let mut body = BytesMut::new();
-        while let Some(part) = response.chunk().await.map_err(unreachable)? {
-            if (body.len() + part.len()) as u64 > max_answer {
-                let message = "the answer is too long".to_owned();
-                return Err(Error::Rejected { code: 396, message });
-            }
-            body.extend_from_slice(&part);
-        }
+        let body = body(&mut response, max_answer).await?;
         match code {
-            None if ok => Ok(body.freeze()),
-            code => Err(failure(code, &body)),
+            None if ok => Ok(body),
+            code => Err(refused(code, &body)),
         }
     }
 
-    async fn open(
+    async fn start(&self, request: reqwest::Request) -> Result<reqwest::Response, Error> {
+        self.http.execute(request).await.map_err(unreachable)
+    }
+
+    /// `waits`: for the end of the query. Without that, an error after the first rows
+    /// comes with status 200.
+    fn request(
         &self,
         mut query: Vec<(String, String)>,
         body: reqwest::Body,
         timeout: Duration,
-    ) -> Result<reqwest::Response, Error> {
+        waits: bool,
+    ) -> Result<reqwest::Request, Error> {
         if !query.iter().any(|(name, _)| name == "max_execution_time") {
             let seconds = timeout.as_secs().max(1).to_string();
             query.push(("max_execution_time".into(), seconds));
@@ -288,9 +349,8 @@ impl ClickHouse {
             .post(&self.config.url)
             .header("X-ClickHouse-User", &self.config.user)
             .header("X-ClickHouse-Key", &self.config.password.0)
-            // Without this, an error after the first rows comes with status 200.
             .query(&[
-                ("wait_end_of_query", "1"),
+                ("wait_end_of_query", if waits { "1" } else { "0" }),
                 ("cancel_http_readonly_queries_on_client_close", "1"),
             ])
             .query(&query)
@@ -301,7 +361,7 @@ impl ClickHouse {
         if request.url().as_str().len() > MAX_URL {
             return Err(Error::TooLarge);
         }
-        self.http.execute(request).await.map_err(unreachable)
+        Ok(request)
     }
 }
 

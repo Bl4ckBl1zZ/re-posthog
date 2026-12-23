@@ -2359,6 +2359,221 @@
         }
       }
     },
+    "/api/projects/{team_id}/early_access_feature": {
+      "get": {
+        "tags": [
+          "early_access_features"
+        ],
+        "summary": "Lists early access features, the newest first.",
+        "operationId": "listEarlyAccessFeatures",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "description": "In the name.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_EarlyAccessFeature"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "early_access_features"
+        ],
+        "summary": "Creates an early access feature, and a flag if none is given.",
+        "operationId": "createEarlyAccessFeature",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EarlyAccessFeatureInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EarlyAccessFeature"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/early_access_feature/{id}": {
+      "get": {
+        "tags": [
+          "early_access_features"
+        ],
+        "summary": "Returns an early access feature.",
+        "operationId": "getEarlyAccessFeature",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EarlyAccessFeature"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "early_access_features"
+        ],
+        "summary": "Deletes an early access feature. Its flag stays, without those who joined.",
+        "operationId": "deleteEarlyAccessFeature",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {}
+        }
+      },
+      "patch": {
+        "tags": [
+          "early_access_features"
+        ],
+        "summary": "Changes an early access feature. The stage decides whether those who joined have it.",
+        "operationId": "updateEarlyAccessFeature",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/EarlyAccessFeatureInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EarlyAccessFeature"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/projects/{team_id}/feature_flags": {
       "get": {
         "tags": [
@@ -6823,6 +7038,124 @@
           }
         }
       },
+      "EarlyAccessFeature": {
+        "type": "object",
+        "description": "In the format of PostHog's API.",
+        "required": [
+          "id",
+          "name",
+          "description",
+          "stage",
+          "documentation_url",
+          "image_url",
+          "payload",
+          "created_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "created_by": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "description": {
+            "type": "string",
+            "description": "Shown to those who can join, like the addresses."
+          },
+          "documentation_url": {
+            "type": "string"
+          },
+          "feature_flag": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "`id`, `key`, `name` and `active`."
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "image_url": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "payload": {
+            "type": "object"
+          },
+          "stage": {
+            "type": "string",
+            "description": "`draft`, `concept`, `alpha`, `beta`, `general-availability` or `archived`."
+          }
+        }
+      },
+      "EarlyAccessFeatureInput": {
+        "type": "object",
+        "description": "What is absent stays as it is.",
+        "properties": {
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "documentation_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "feature_flag_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Only for a new feature. Without it, a flag is made with a key from the name.",
+            "default": null
+          },
+          "image_url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "payload": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "rollout_to_all": {
+            "type": "boolean",
+            "description": "With a change to `general-availability`: everybody gets the feature.",
+            "default": false
+          },
+          "stage": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        }
+      },
       "Environment": {
         "type": "object",
         "description": "An environment, called team in PostHog. It has the token, and all events\nbelong to it.",
@@ -7026,6 +7359,7 @@
           "name",
           "key",
           "filters",
+          "broken",
           "active",
           "archived",
           "deleted",
@@ -7061,6 +7395,10 @@
           },
           "archived": {
             "type": "boolean"
+          },
+          "broken": {
+            "type": "boolean",
+            "description": "The stored filters cannot be read, so the flag gives no answer. It can be disabled\nor get new ones."
           },
           "bucketing_identifier": {
             "type": "string",
@@ -7111,7 +7449,8 @@
             "type": "array",
             "items": {
               "type": "object"
-            }
+            },
+            "description": "Early access features: `id`, `name` and `stage`."
           },
           "filters": {
             "type": "object",
@@ -7855,6 +8194,93 @@
           }
         }
       },
+      "Page_EarlyAccessFeature": {
+        "type": "object",
+        "description": "One page of a list.",
+        "required": [
+          "count",
+          "results"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Address of the next page."
+          },
+          "previous": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "In the format of PostHog's API.",
+              "required": [
+                "id",
+                "name",
+                "description",
+                "stage",
+                "documentation_url",
+                "image_url",
+                "payload",
+                "created_at"
+              ],
+              "properties": {
+                "created_at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "created_by": {
+                  "type": [
+                    "object",
+                    "null"
+                  ]
+                },
+                "description": {
+                  "type": "string",
+                  "description": "Shown to those who can join, like the addresses."
+                },
+                "documentation_url": {
+                  "type": "string"
+                },
+                "feature_flag": {
+                  "type": [
+                    "object",
+                    "null"
+                  ],
+                  "description": "`id`, `key`, `name` and `active`."
+                },
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "image_url": {
+                  "type": "string"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "payload": {
+                  "type": "object"
+                },
+                "stage": {
+                  "type": "string",
+                  "description": "`draft`, `concept`, `alpha`, `beta`, `general-availability` or `archived`."
+                }
+              }
+            }
+          }
+        }
+      },
       "Page_EnvironmentBasic": {
         "type": "object",
         "description": "A list in PostHog's format.",
@@ -7961,6 +8387,7 @@
                 "name",
                 "key",
                 "filters",
+                "broken",
                 "active",
                 "archived",
                 "deleted",
@@ -7996,6 +8423,10 @@
                 },
                 "archived": {
                   "type": "boolean"
+                },
+                "broken": {
+                  "type": "boolean",
+                  "description": "The stored filters cannot be read, so the flag gives no answer. It can be disabled\nor get new ones."
                 },
                 "bucketing_identifier": {
                   "type": "string",
@@ -8046,7 +8477,8 @@
                   "type": "array",
                   "items": {
                     "type": "object"
-                  }
+                  },
+                  "description": "Early access features: `id`, `name` and `stage`."
                 },
                 "filters": {
                   "type": "object",
@@ -9028,6 +9460,9 @@
             },
             "description": "Name and ClickHouse type of each column."
           }
+        },
+        "additionalProperties": {
+          "description": "What only some kinds have, such as `resolved_date_range`."
         }
       },
       "Reason": {

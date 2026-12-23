@@ -9,11 +9,17 @@ import argparse
 import gzip
 import http.server
 import json
+import pathlib
+import sys
 import threading
 import time
 import urllib.error
 import urllib.request
 import uuid
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))   # python3 -I leaves it out
+
+from collect import OPENER, checked
 
 FAULTS = ("none", "drop", "duplicate", "timestamp", "swap", "property", "flag")
 CAPTURE = ("/batch", "/e", "/i/v0/e", "/capture")
@@ -26,8 +32,8 @@ class Proxy(http.server.ThreadingHTTPServer):
     def __init__(self, target, fault, port=0):
         if fault not in FAULTS:
             raise ValueError(f"unknown fault {fault}")
+        self.target, self.fault = checked(target), fault
         super().__init__(("127.0.0.1", port), Handler)
-        self.target, self.fault = target.rstrip("/"), fault
         self.broken = []
         self.lock = threading.Lock()
         self.claims, self.held = {}, []
@@ -117,7 +123,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         headers = {key: value for key, value in self.headers.items() if key.lower() not in skip}
         request = urllib.request.Request(self.server.target + self.path, data=body or None, method=self.command, headers=headers)
         try:
-            with urllib.request.urlopen(request, timeout=300) as response:
+            with OPENER.open(request, timeout=300) as response:
                 return response.status, response.read()
         except urllib.error.HTTPError as error:
             return error.code, error.read()

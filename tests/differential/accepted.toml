@@ -2,24 +2,26 @@
 # needs a review. Each entry:
 #
 #   [[accept]]
-#   path = "events/*/properties/$example"   # * and ? match anything, also "/"
+#   path = "events/*/properties/$example"   # * and ? match inside one part;
+#                                           # the section and the field are written out
 #   a = "old"                               # optional: only for these exact values
 #   b = "new"
-#   present = true                          # optional: any values, but none missing
+#   sent = true                             # optional, for a person's property:
+#                                           # any value this person really sent
 #   reason = "Why users do not lose anything by it, with a link to the decision."
 #
 # The first entries are not about our app: PostHog differs from itself there.
 
 [[accept]]
 path = "persons/*/properties/$current_url"
-present = true
+sent = true
 reason = """PostHog does not store a change of only this property; it is saved
 when another property changes in the same update (FILTERED_PERSON_UPDATE_PROPERTIES
 in rust/personhog-leader/src/person_update.rs). Which value is stored depends on
 how events fall into batches. Seen on 2026-12-22: 18 of 56 people in one of two
-equal runs."""
+equal runs. The value must still be one that this person sent."""
 
 [[accept]]
 path = "persons/*/properties/$pathname"
-present = true
+sent = true
 reason = "The same as $current_url: stored only together with another change."

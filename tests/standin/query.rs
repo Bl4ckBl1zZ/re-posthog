@@ -61,12 +61,8 @@ fn translate(team: u64, sql: &str) -> String {
     static TABLE: LazyLock<Regex> =
         LazyLock::new(|| Regex::new(r"\bFROM (events|persons|groups)\b").expect("pattern"));
     let with_person = sql.contains("person");
-    let sql = PERSON.replace_all(sql, |found: &Captures| {
-        property("person_props", &found[1])
-    });
-    let sql = EVENT.replace_all(&sql, |found: &Captures| {
-        property("properties", &found[1])
-    });
+    let sql = PERSON.replace_all(sql, |found: &Captures| property("person_props", &found[1]));
+    let sql = EVENT.replace_all(&sql, |found: &Captures| property("properties", &found[1]));
     let sql = sql.replace("toInt(", "toInt64OrNull(");
     let columns = "uuid, event, distinct_id, timestamp, properties, elements_chain, session_id, \
                    group_0 AS `$group_0`, group_1 AS `$group_1`";

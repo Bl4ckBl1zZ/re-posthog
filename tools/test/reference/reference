@@ -8,7 +8,7 @@
 #   status                                  containers, RAM per service
 #   pull                                    download the images
 #   prepare                                 make the empty installation, once, half an hour
-#   wipe [--set NAME]                       delete the set's data (default: all sets)
+#   wipe --set NAME | --all                 delete one set's data, or everything incl. `prepare`
 #
 # A set is one installation's data. --fresh puts it back to the empty, already
 # migrated installation. The command gets REFERENCE_CREDENTIALS, a JSON file with
@@ -26,6 +26,7 @@ COMMIT=91bf421c3992a75773e7b2a5194978f76b57fa22
 HOME_DIR=/home/dev/reference
 STACK=/home/dev/reference/stack
 LOCK=/home/dev/state/reference.lock
+HOLDER=/home/dev/reference/holder   # who runs: pid start-time slot-pid slot-start-time
 LIMIT_GB=7
 MIN_FREE_MB=8192
 export REFERENCE_PORT=20700 REFERENCE_SET=main REFERENCE_MIGRATE=0 GIT_NO_LAZY_FETCH=1
@@ -33,6 +34,15 @@ export REFERENCE_PORT=20700 REFERENCE_SET=main REFERENCE_MIGRATE=0 GIT_NO_LAZY_F
 say() { echo "reference: $*" >&2; }
 die() { say "$@"; exit 2; }
 [[ $(id -un) == dev ]] || die "run as user dev in the distro rewrite"
+
+# A pid can be used again, its start time in clock ticks cannot.
+pid_start() {
+  local stat
+  stat=$(cat "/proc/$1/stat" 2>/dev/null) || return 0
+  # Only what follows the name, which may contain spaces.
+  awk '{ print $20 }' <<<"${stat##*) }"
+}
+alive() { [[ -n ${1:-} && -n ${2:-} && $(pid_start "$1") == "$2" ]]; }
 
 project() { echo "posthog-ref-${1:-$REFERENCE_SET}"; }
 compose() {
@@ -118,11 +128,12 @@ stop_all() {
 
 volumes_of() { docker volume ls -q --filter label=job=rewrite --filter "label=reference=${1:?}"; }
 
+# The JSON file marks a complete set: gone first, written last.
 wipe_set() {
   local volumes
+  rm -f "${HOME_DIR:?}/${1:?}.json" "${HOME_DIR:?}/${1:?}.expected.json"
   mapfile -t volumes < <(volumes_of "${1:?}")
   if ((${#volumes[@]})); then docker volume rm "${volumes[@]}" >/dev/null; fi
-  rm -f "${HOME_DIR:?}/${1:?}.json" "${HOME_DIR:?}/${1:?}.expected.json"
 }
 
 # copy_set <from> <to>: both stopped.
@@ -136,7 +147,8 @@ copy_set() {
       --label "com.docker.compose.volume=${volume#"$(project "$1")_"}" "$target" >/dev/null
     sudo -n cp -a "/var/lib/docker/volumes/$volume/_data/." "/var/lib/docker/volumes/$target/_data/"
   done < <(volumes_of "$1")
-  cp "$HOME_DIR/$1.json" "$HOME_DIR/$2.json"
+  cp "$HOME_DIR/$1.json" "$HOME_DIR/$2.json.part"
+  mv "$HOME_DIR/$2.json.part" "$HOME_DIR/$2.json"
 }
 
 start_stack() {
@@ -175,6 +187,36 @@ watchdog() {
   done
 }
 
+# Ends the job of the holder, also one whose script was killed.
+end_job() {
+  local slot start
+  read -r _ _ slot start <"$HOLDER" 2>/dev/null || return 0
+  if alive "$slot" "$start"; then
+    kill -TERM "$slot" 2>/dev/null || true
+  else
+    dev slot --status >/dev/null 2>&1 || true   # ends jobs whose slot process died
+  fi
+}
+
+# A process of its own that waits for the end of the script <pid> <start time>.
+# If that was killed, nobody else would stop the containers.
+watch_holder() {
+  local pid start
+  while alive "$1" "$2"; do sleep 3; done
+  exec 5>"$LOCK"
+  while :; do
+    # Empty after a normal end, and another one's when the next reference runs.
+    read -r pid start _ <"$HOLDER" 2>/dev/null || exit 0
+    [[ "$pid $start" == "$1 $2" ]] || exit 0
+    if flock -n 5; then break; fi
+    end_job
+    sleep 1
+  done
+  say "the script $1 was killed, stopping what it left"
+  stop_all
+  : >"$HOLDER"
+}
+
 # Inside the slot. The parent process stops the containers afterwards.
 inside() {
   local set=$1 fresh=$2 child code=0
@@ -188,7 +230,7 @@ inside() {
     stop_all
   fi
   if [[ $set == template ]]; then return; fi
-  if ((fresh)) || [[ -z $(volumes_of "$set") ]]; then copy_set template "$set"; fi
+  if ((fresh)) || [[ -z $(volumes_of "$set") || ! -f $HOME_DIR/$set.json ]]; then copy_set template "$set"; fi
   start_stack "$set"
   export REFERENCE_CREDENTIALS=$HOME_DIR/$set.json
   "$@" &
@@ -201,17 +243,21 @@ inside() {
 command=${1:-}
 shift || true
 if [[ $command == inside ]]; then inside "$@"; exit 0; fi
+if [[ $command == watch ]]; then watch_holder "$@"; exit 0; fi
 fresh=0
+all=0
 set=
 while (($#)); do
   case $1 in
-    --set) set=${2:-}; shift 2; [[ $set =~ ^[a-z][a-z0-9]{0,15}$ && $set != template ]] || die "bad set name" ;;
+    --set) set=${2:-}; shift; shift || true; [[ $set =~ ^[a-z][a-z0-9]{0,15}$ && $set != template ]] || die "bad set name" ;;
     --fresh) fresh=1; shift ;;
+    --all) all=1; shift ;;
     --) shift; break ;;
     *) die "unknown option $1" ;;
   esac
 done
 mkdir -p "$HOME_DIR"
+if ((all)) && [[ $command != wipe ]]; then die "--all is only for wipe"; fi
 
 case $command in
   run | up | prepare)
@@ -220,26 +266,40 @@ case $command in
     (($#)) || die "no command"
     exec 5>"$LOCK"
     flock -n 5 || die "another reference is running, see: reference status"
+    : >"$HOLDER"
     stop_all   # left over after a crash
     free=$(free_mb)
     say "Windows has ${free:-unknown} MB free"
     code=0
-    echo $$ >"$HOME_DIR/holder.pid"
-    trap : TERM INT HUP   # stay alive to stop the containers
+    slot=
+    ending=0
+    # Stay alive to stop the containers. The slot process ends the job.
+    trap 'ending=1; [[ -z $slot ]] || kill -TERM "$slot" 2>/dev/null || true' TERM INT HUP
+    # The job inherits the lock, so no other reference starts while it lives.
     dev slot --mem "$LIMIT_GB" --lane h --label "reference ${set:-main}: $*" -- \
-      bash "$here/reference" inside "${set:-main}" "$fresh" "$@" || code=$?
+      bash "$here/reference" inside "${set:-main}" "$fresh" "$@" <&0 &
+    slot=$!
+    echo "$$ $(pid_start $$) $slot $(pid_start "$slot")" >"$HOLDER"
+    setsid bash "$here/reference" watch $$ "$(pid_start $$)" 5>&- </dev/null >/dev/null 2>>"$HOME_DIR/watch.log" &
+    if ((ending)); then kill -TERM "$slot" 2>/dev/null || true; fi
+    while :; do
+      code=0
+      wait "$slot" || code=$?
+      kill -0 "$slot" 2>/dev/null || break   # else a signal interrupted the wait
+    done
     trap '' TERM INT HUP
     stop_all
+    : >"$HOLDER"
     say "stopped"
     exit "$code"
     ;;
   down)
     exec 5>"$LOCK"
-    if ! flock -n 5; then
-      pid=$(cat "$HOME_DIR/holder.pid")
-      pkill -TERM -P "$pid" || true   # the slot process, which ends the job
-      flock -w 120 5 || die "the holder $pid did not stop"
-    fi
+    began=$SECONDS
+    until flock -w 1 5; do
+      ((SECONDS - began < 120)) || die "still running: $(cat "$HOLDER")"
+      end_job
+    done
     stop_all
     ;;
   status)
@@ -253,6 +313,9 @@ case $command in
     ;;
   pull) prepare; REFERENCE_SET=template compose pull --policy missing --quiet "${services[@]}" ;;
   wipe)
+    if ((fresh)) || { ((all)) && [[ -n $set ]]; } || { ((!all)) && [[ -z $set ]]; }; then
+      die "say what to delete: wipe --set NAME, or wipe --all, also the prepared installation"
+    fi
     exec 5>"$LOCK"
     flock -n 5 || die "a reference is running"
     stop_all

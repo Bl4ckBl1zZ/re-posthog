@@ -41,11 +41,19 @@ def client():
     return call
 
 
+def write(path, credentials):
+    with open(path + ".tmp", "w", opener=lambda name, flags: os.open(name, flags, 0o600)) as file:
+        json.dump(credentials, file, indent=1)
+    os.replace(path + ".tmp", path)
+
+
 def main(base, path, env_file):
     if os.path.exists(path):
         with open(path) as file:
             saved = json.load(file)
         client()("GET", f"{base}/api/projects/{saved['project_id']}/", key=saved["api_key"])
+        if "product" not in saved:
+            write(path, {"product": "posthog", **saved})
         return
     with open(env_file) as file:
         env = dict(line.rstrip("\n").split("=", 1) for line in file)
@@ -63,6 +71,7 @@ def main(base, path, env_file):
     key = call("POST", f"{base}/api/personal_api_keys/", {
         "label": "differential", "scopes": ["*"], "scoped_teams": [], "scoped_organizations": []})
     credentials = {
+        "product": "posthog",   # tells tests/differential that this is the reference
         "base_url": base,
         "project_id": team["id"],
         "token": team["api_token"],
@@ -82,9 +91,7 @@ def main(base, path, env_file):
         "secret_key": env["POSTHOG_SECRET"],
     }
     call("PATCH", f"{base}/api/projects/{team['id']}/", {"session_recording_opt_in": True, "timezone": "UTC"}, key=credentials["api_key"])
-    with open(path + ".tmp", "w", opener=lambda name, flags: os.open(name, flags, 0o600)) as file:
-        json.dump(credentials, file, indent=1)
-    os.replace(path + ".tmp", path)
+    write(path, credentials)
 
 
 if __name__ == "__main__":

@@ -34,6 +34,9 @@ utoipa.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
+fancy-regex.workspace = true
+# Holds the version, see the workspace.
+regex-automata.workspace = true
 app-core = { workspace = true, features = ["testing"] }
 http-body-util.workspace = true
 proptest.workspace = true

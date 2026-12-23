@@ -18,10 +18,13 @@ here=$(dirname "$(readlink -f "$0")")
 reference() { bash "$here/reference" "$@"; }
 command=${1:-}
 shift || true
+filled() {
+  [[ -f /home/dev/reference/source.expected.json ]] || { echo "migration-source: not filled completely, run: migration-source create" >&2; exit 2; }
+}
 case $command in
   create) reference run --set source --fresh -- python3 -I "$here/source.py" "$@" ;;
-  run) reference run --set source "$@" ;;
-  up) reference up --set source ;;
+  run) filled; reference run --set source "$@" ;;
+  up) filled; reference up --set source ;;
   down) reference down ;;
   remove) reference wipe --set source ;;
   *) sed -n '2,15s/^# \{0,1\}//p' "$0"; exit 2 ;;

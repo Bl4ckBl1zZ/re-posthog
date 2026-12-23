@@ -13,9 +13,12 @@ migration rehearsals. It runs in the distro `rewrite` from PostHog's own
 | `run [--set NAME] [--fresh] -- <cmd>` | start, run the command, stop, also when it fails |
 | `up [--set NAME] [--fresh]` / `down` | start and keep / stop |
 | `status` | RAM per service |
-| `wipe [--set NAME]` | delete the data |
+| `wipe --set NAME` | delete the data of one set |
+| `wipe --all` | delete everything, also what `prepare` made |
 
-Prefer `run`: it cannot be forgotten. One reference runs at a time; it holds a
+Prefer `run`: it stops by itself. If its script is killed, a second process stops the
+containers some seconds later; only a stop of the whole distro ends both, and then
+Docker does not start them again. One reference runs at a time; it holds a
 7 GB slot, and stops by itself when Windows has less than 8 GB free. Do not wrap
 it in `dev run` or `dev slot`. Do your thinking with it stopped: write a script
 that records everything in one go.
@@ -28,7 +31,10 @@ their sum (about 11 GB) is above the 7 GB that the slot reserves.
 `prepare` migrates the databases, signs up, and keeps that empty installation. If
 it is interrupted, the next one goes on from there. `--fresh` starts from a copy
 of it. A set is one installation's
-data, `main` by default, and stays on disk until `wipe`.
+data, `main` by default, and stays on disk until `wipe`. `dev lane-clean h` deletes
+all sets too, also the migration source.
+
+`bash tests/reference/test_stop.sh` tests all ways to stop, without a PostHog.
 
 | Port on 127.0.0.1 | |
 |---|---|

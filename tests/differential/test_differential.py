@@ -1,12 +1,15 @@
-"""Tests of the tools themselves, without a PostHog. About 5 s:
+"""Tests of the tools themselves, without a PostHog. About 20 s:
 
     python3 -I -m unittest discover -s tests/differential
 """
 
 import collections
+import copy
 import gzip
 import http.server
+import itertools
 import json
+import os
 import pathlib
 import subprocess
 import sys
@@ -14,14 +17,21 @@ import tempfile
 import threading
 import unittest
 import urllib.request
+from unittest import mock
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
+import check
 import compare
-from collect import load
-from diff import recognised
+from collect import Run, Side, load, save, tidy
+from diff import judge, recognised
 from faulty_proxy import Proxy
-from traffic import Barrier, Traffic, iso
+from traffic import FULL, SAMPLE, Barrier, Traffic, iso, selected
+
+HERE = pathlib.Path(__file__).resolve().parent
+ACCEPTED = (HERE / "accepted.toml").read_text(encoding="utf-8")
+SNAPSHOTS = sorted((HERE / "snapshots").glob("*.json.gz"))
+LOCAL = {"base_url": "http://127.0.0.1:9", "project_id": 1, "token": "t", "api_key": "k"}
 
 
 def batches(*args):
@@ -91,6 +101,11 @@ class TrafficTest(unittest.TestCase):
         self.assertTrue(gone)
         self.assertEqual(seen, [])
 
+    def test_which_events_are_read_one_by_one(self):
+        self.assertTrue(all(selected(n, 60_000) for n in range(60_000)))
+        self.assertEqual(sum(selected(n, 1_000_000) for n in range(1_000_000)), FULL + (1_000_000 - FULL) // 20)
+        self.assertLess(sum(selected(n, 1_000_000) for n in range(1_000_000)), FULL + SAMPLE)
+
     def test_time(self):
         self.assertEqual(iso(1_793_491_200_123), "2026-11-01T00:00:00.123Z")
 
@@ -118,25 +133,36 @@ class CompareTest(unittest.TestCase):
         near, far = {"after_sending": -60.0}, {"after_sending": -3600.0}
         self.assertEqual(self.check({"e": {"1": near}}, {"e": {"1": {"after_sending": -58.0}}})[0], [])
         self.assertEqual(len(self.check({"e": {"1": near}}, {"e": {"1": far}})[0]), 1)
+        for a, b in (({"after_sending": 0.0}, {"after_sending": 59.0}), (1793491200.0, 1793491201.5), (True, 1.0), (4739.1812563, 4739.181256)):
+            self.assertEqual(len(self.check({"e": {"1": a}}, {"e": {"1": b}})[0]), 1, (a, b))
 
     def test_accepted(self):
         rule = '[[accept]]\npath = "events/*/$lib"\na = "x"\nreason = "a long enough reason"'
         failures, fine, _ = self.check({"events": {"1": {"$lib": "x"}, "2": {"$lib": "z"}}}, {"events": {"1": {}, "2": {}}}, rule)
         self.assertEqual((len(failures), fine), (1, 1))
 
-    def test_accepted_only_when_present(self):
-        rule = '[[accept]]\npath = "p/*/$url"\npresent = true\nreason = "a long enough reason"'
-        self.assertEqual(self.check({"p": {"1": {"$url": "x"}}}, {"p": {"1": {"$url": "y"}}}, rule)[:2], ([], 1))
-        self.assertEqual(len(self.check({"p": {"1": {"$url": "x"}}}, {"p": {"1": {}}}, rule)[0]), 1)
+    def test_accepted_only_if_this_person_sent_it(self):
+        rule = compare.Accepted('[[accept]]\npath = "persons/*/properties/$pathname"\nsent = true\nreason = "a long enough reason"',
+                                check.Expected(1, 1000, "r~"))
+        sent = next(event for event in events(1, 1000) if event["event"] == "$pageview")
+        person = lambda value: {"persons": {"x": {"distinct_ids": [sent["distinct_id"]], "properties": {"$pathname": value}}}}
+        right = sent["properties"]["$pathname"]
+        for value, found in ((right, 0), ("WRONG", 1), (None, 1)):
+            # The other side always has a value that was sent, so it differs when needed.
+            other = next(event["properties"]["$pathname"] for event in events(1, 1000)
+                         if event["distinct_id"] == sent["distinct_id"] and event["properties"].get("$pathname") not in (None, value))
+            self.assertEqual(len(compare.compare(answers(**person(other)), answers(**person(value)), rule)[0]), found, value)
 
     def test_an_error_never_passes(self):
         error = {"queries": {"x": {"error": "404"}}}
         rule = '[[accept]]\npath = "queries/x"\nreason = "a long enough reason"'
         self.assertEqual(len(self.check(error, error, rule)[0]), 1)
         self.assertEqual(len(self.check(error, {"queries": {"x": [1]}}, rule)[0]), 1)
+        self.assertEqual(len(self.check({"queries": {}}, {"queries": {"x": {"deep": [{"error": "boom"}]}}}, rule)[0]), 1)
 
     def test_refuses_careless_rules(self):
-        for rule in ('path = "*"\nreason = "a long enough reason"', 'path = "events/1"\nreason = "ok"', 'path = "e"\nreason = "a long enough reason"\ntypo = 1'):
+        wide = [f'path = "{path}"\nreason = "a long enough reason"' for path in ("*", "events/*", "p*", "[!x]*", "*s/*", "*/1/x", "events/1*")]
+        for rule in (*wide, 'path = "events/1"\nreason = "ok"', 'path = "e"\nreason = "a long enough reason"\ntypo = 1'):
             with self.assertRaises(ValueError):
                 compare.Accepted("[[accept]]\n" + rule)
 
@@ -145,6 +171,10 @@ class CompareTest(unittest.TestCase):
         other["meta"]["seed"] = 2
         with self.assertRaises(ValueError):
             compare.compare(answers(events={}), other)
+
+    def test_a_section_on_one_side_only(self):
+        self.assertEqual(len(self.check({"events": {"1": 1}, "flags": {"1": 1}}, {"events": {"1": 1}})[0]), 1)
+        self.assertEqual(self.check({"events": {"1": 1}, "flags": {"1": 1}}, {"events": {"1": 1}})[0][0][0], "section flags")
 
     def test_report_is_small(self):
         failures = [(f"events/{n} x/properties/$browser", "a" * 500, "b") for n in range(1000)]
@@ -170,22 +200,308 @@ class RecognisedTest(unittest.TestCase):
 
 class AcceptedFileTest(unittest.TestCase):
     def test_the_real_file_is_valid(self):
-        compare.Accepted(pathlib.Path(__file__).with_name("accepted.toml").read_text(encoding="utf-8"))
+        compare.Accepted(ACCEPTED)
 
 
 class CommandTest(unittest.TestCase):
     """The command as it is really called."""
 
+    def setUp(self):
+        folder = tempfile.TemporaryDirectory()
+        self.addCleanup(folder.cleanup)
+        self.folder = pathlib.Path(folder.name)
+
+    def call(self, *args):
+        return subprocess.run([sys.executable, "-I", str(HERE / "diff.py"), *map(str, args)], capture_output=True, text=True,
+                              encoding="utf-8", env={**os.environ, "PYTHONIOENCODING": "utf-8"})
+
     def test_compare(self):
-        with tempfile.TemporaryDirectory() as folder:
-            for name, value in (("a", 1), ("b", 2)):
-                pathlib.Path(folder, name).write_text(json.dumps(answers(events={"1 x": {"timestamp": value}})))
-            run = lambda a, b: subprocess.run([sys.executable, "-I", str(pathlib.Path(__file__).with_name("diff.py")), "compare",
-                                               f"{folder}/{a}", f"{folder}/{b}"], capture_output=True, text=True)
-            self.assertEqual(run("a", "a").returncode, 0, run("a", "a").stderr)
-            different = run("a", "b")
-            self.assertEqual(different.returncode, 1, different.stderr)
-            self.assertIn("events: timestamp  (1)", different.stdout)
+        stored = load(SNAPSHOTS[0])
+        stored["meta"]["run"] = "another"
+        save(stored, self.folder / "same.gz")
+        done = self.call("compare", SNAPSHOTS[0], self.folder / "same.gz")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+        stored["insights"]["funnel"]["rows"][0]["count"] += 1
+        save(stored, self.folder / "other.gz")
+        done = self.call("compare", SNAPSHOTS[0], self.folder / "other.gz")
+        self.assertEqual(done.returncode, 1, done.stderr)
+        self.assertIn("insights: funnel  (1)", done.stdout)
+        done = self.call("compare", SNAPSHOTS[0], self.folder / "other.gz", "--sections", "events,flags")
+        self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+
+    def test_refuses_the_same_recording(self):
+        self.assertEqual(self.call("compare", SNAPSHOTS[0], SNAPSHOTS[0]).returncode, 1)
+
+    def test_a_failed_collect_leaves_no_old_answer(self):
+        output = self.folder / "out.json"
+
+        class Refusing(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                self.rfile.read(int(self.headers["Content-Length"]))
+                self.send_error(404)
+
+            def log_message(self, *_):
+                pass
+
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Refusing)
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        for address in (f"http://127.0.0.1:{server.server_address[1]}", "http://posthog.invalid"):
+            output.write_text("{}")
+            (self.folder / "to.json").write_text(json.dumps({**LOCAL, "base_url": address}))
+            self.assertNotEqual(self.call("collect", "--to", self.folder / "to.json", "-o", output).returncode, 0)
+            self.assertFalse(output.exists())
+
+
+class PlantedTest(unittest.TestCase):
+    """Changes a stored recording and asks for the verdict that diff.py gives."""
+
+    @classmethod
+    def setUpClass(cls):
+        cls.stored = load(SNAPSHOTS[0])
+
+    def differences(self, change, both=False):
+        a, b = copy.deepcopy(self.stored), copy.deepcopy(self.stored)
+        for side in (a, b) if both else (b,):
+            change(side)
+        return judge(a, b, ACCEPTED)[0]
+
+    def test_unchanged(self):
+        self.assertEqual(self.differences(lambda side: None), [])
+
+    def test_every_fault_is_found(self):
+        def without(*names):
+            def change(side):
+                side["meta"]["sections"] = [name for name in side["meta"]["sections"] if name not in names]
+                for name in names:
+                    del side[name]
+            return change
+
+        def clock(side):
+            for key, event in side["events"].items():
+                if "wrong clock" in key:
+                    event["timestamp"]["after_sending"] += 59
+
+        def every_person(key, value):
+            def change(side):
+                for person in side["persons"].values():
+                    if key in person["properties"]:
+                        person["properties"][key] = value
+            return change
+
+        def lose_events(side):
+            for key in list(side["events"])[:500]:
+                del side["events"][key]
+
+        def lose_persons(side):
+            del side["persons"][next(iter(side["persons"]))]
+
+        sections = list(self.stored["meta"]["sections"])
+        put = lambda *where: lambda side: _put(side, where)
+        cases = {
+            "clock 59 s off": (clock, False),
+            "wrong url": (every_person("$current_url", "WRONG"), False),
+            "no path": (every_person("$pathname", None), False),
+            "four sections missing": (without("flags", "queries", "insights", "dashboards"), False),
+            "no section": (without(*sections), False),
+            "no section on both sides": (without(*sections), True),
+            "a section without its answers": (lambda side: side.pop("flags"), False),
+            "all empty on both sides": (lambda side: side.update(dict.fromkeys(sections, {})), True),
+            "insights empty on both sides": (lambda side: side["insights"].update(dict.fromkeys(side["insights"], [])), True),
+            "the same events lost on both sides": (lose_events, True),
+            "the same person lost on both sides": (lose_persons, True),
+            "stored twice, on both sides": (put("meta", "stored_twice", 5), True),
+            "not known whether stored twice": (lambda side: side["meta"].pop("stored_twice"), False),
+            "older traffic": (put("meta", "traffic", "x"), True),
+            "older definitions": (put("meta", "definitions", "insights", "x"), True),
+            "average rounded": (put("insights", "funnel", "rows", 1, "average_conversion_time",
+                                    round(self.stored["insights"]["funnel"]["rows"][1]["average_conversion_time"], 4)), False),
+            "order of series": (lambda side: side["insights"]["trends daily"]["rows"].reverse(), False),
+            "order of breakdowns": (lambda side: side["insights"]["trends breakdown"]["rows"].reverse(), False),
+            "column name": (put("queries", "groups", "columns", 0, "x"), False),
+            "column type": (put("queries", "groups", "types", 0, 1, "x"), False),
+            "cut off": (put("queries", "groups", "has_more", True), False),
+            "tile": (put("dashboards", "tile funnel", 0, "count", 1), False),
+            "error on both sides": (put("insights", "funnel", {"error": "x"}), True),
+        }
+        for name, (change, both) in cases.items():
+            with self.subTest(name):
+                self.assertTrue(self.differences(change, both))
+
+    def test_wrong_condition_of_a_flag(self):
+        user = next(iter(self.stored["flags"]))
+        self.assertEqual(len(self.differences(lambda side: _put(side, ("flags", user, "two-groups", "condition", 7)))), 1)
+
+
+def _put(value, where):
+    *path, last, new = where
+    for part in path:
+        value = value[part]
+    value[last] = new
+
+
+class CollectTest(unittest.TestCase):
+    """The normalising must not hide what a user could see."""
+
+    def setUp(self):
+        run = self.make()
+        self.people = {f"r~user-{i}": f"p{i}" for i in range(7)}
+        session = "01a19ef1-400f-7000-8000-00000000000"
+        self.events = [[i, run.uuid_of(i), "$pageview", f"r~user-{i % 7}", "2026-11-03 10:00:00.123456", json.dumps(
+            {"n": i, "run": "r~", "$ip": "203.0.113.9", "$session_id": f"{session}{i % 7}"}), "", f"p{i % 7}", "", ""] for i in range(60)]
+        self.persons = [[f"p{i}", json.dumps({"run": "r~", "plan": "pro"}), "2026-11-03 10:00:00", 1, "r~"] for i in range(7)]
+
+    def make(self, **extra):
+        run = Run(Side(LOCAL), 1, 2000, "r~", log=lambda _: None, **extra)
+        run.traffic.n = 60
+        return run
+
+    def collected(self, change=lambda events, persons: None, strangers=0):
+        events, persons = copy.deepcopy(self.events), copy.deepcopy(self.persons)
+        change(events, persons)
+        run = self.make()
+        run.side.rows = lambda sql: persons if "FROM persons" in sql else [[strangers]] if "!=" in sql else events
+        return answers(events=run.events(self.people), persons=run.persons(self.people))
+
+    def differences(self, *changes):
+        first, second = (changes[0], changes[1]) if len(changes) == 2 else (lambda events, persons: None, changes[0])
+        return compare.compare(self.collected(first), self.collected(second))[0]
+
+    def test_finds(self):
+        def every(index, value):
+            return lambda events, persons: [row.__setitem__(index, value(row) if callable(value) else value) for row in events]
+
+        def properties(**new):
+            return every(5, lambda row: json.dumps({**json.loads(row[5]), **new}))
+
+        every_person = lambda index, value: lambda events, persons: [row.__setitem__(index, value) for row in persons]
+        cases = {
+            "person left after a merge": [lambda events, persons: persons.append(["ghost", '{"run":"r~"}', "2026-11-03 10:00:00", 1, "r~"])],
+            "two rows of a person": [lambda events, persons: persons.insert(0, ["p0", '{"run":"r~","plan":"WRONG"}', "2026-11-03 10:00:00", 1, "r~"])],
+            "end of the session id": [properties(**{"$session_id": "01a19ef1-400fXXXX"})],
+            "is_identified as text": [every_person(3, "false")],
+            "run without namespace": [properties(run="")],
+            "distinct id without namespace": [every(3, lambda row: row[3][2:])],
+            "unknown person": [every(7, "zz")],
+            "address and null": [properties(**{"$ip": "10.1.2.3"}), properties(**{"$ip": None})],
+            "address and text": [properties(**{"$ip": "10.1.2.3"}), properties(**{"$ip": "not an ip"})],
+            "one unknown person and one per event": [every(7, "one"), every(7, lambda row: f"random {row[0]}")],
+            "server times years apart": [every_person(2, "2026-12-06 00:00:00"), every_person(2, "2099-01-01 00:00:00")],
+            "three versions of an event": [lambda events, persons: events.extend([[*events[0][:4], f"2026-11-0{day} 10:00:00", *events[0][5:]] for day in (4, 5)]),
+                                           lambda events, persons: events.extend([[*events[0][:4], f"2026-11-0{day} 10:00:00", *events[0][5:]] for day in (6, 5)])],
+        }
+        for name, changes in cases.items():
+            with self.subTest(name):
+                self.assertTrue(self.differences(*changes))
+        self.assertTrue(compare.compare(self.collected(), self.collected(strangers=3))[0])
+
+    def test_the_same_in_another_form(self):
+        cases = {
+            "unchanged": lambda events, persons: None,
+            "properties as an object": lambda events, persons: [row.__setitem__(5, json.loads(row[5])) for row in events],
+            "milliseconds": lambda events, persons: [row.__setitem__(4, "2026-11-03 10:00:00.123") for row in events],
+            "time zone": lambda events, persons: [row.__setitem__(4, "2026-11-03T11:00:00.123456+01:00") for row in events],
+        }
+        for name, change in cases.items():
+            with self.subTest(name):
+                self.assertEqual(self.differences(change), [])
+
+    def test_what_is_stored_twice_is_counted(self):
+        run = self.make()
+        run.side.rows = lambda sql: [[60]]
+        self.assertEqual(run.stored_twice(limit=0), 60)
+        merged = []
+        run.side.clickhouse, run.side.merge = "http://127.0.0.1:9", lambda: merged.append(1)
+        run.side.rows = lambda sql: [[0 if merged else 60]]
+        self.assertEqual(run.stored_twice(limit=0), 0)
+
+    def test_only_the_reference_is_merged(self):
+        credentials = {**LOCAL, "clickhouse_url": "http://127.0.0.1:9"}
+        self.assertIsNone(Side(credentials).clickhouse)
+        self.assertTrue(Side({**credentials, "product": "posthog"}).clickhouse)
+
+    def test_refuses_a_project_with_events(self):
+        asked = []
+        for shared in (False, True):
+            run = self.make(shared=shared)
+            run.side.rows = lambda sql: asked.append(sql) or [[2000]]
+            with self.assertRaisesRegex(RuntimeError, "already has 2000 events"):
+                run.run()
+        self.assertEqual(["r~" in sql for sql in asked], [False, True])
+
+    def test_settling_ends(self):
+        run, numbers = self.make(), itertools.count()
+        run.side.rows = lambda sql: [[next(numbers)]]
+        with mock.patch("collect.time.sleep"), self.assertRaisesRegex(RuntimeError, "still change"):
+            run.settle(limit=0.01)
+        run.side.rows = mock.Mock(side_effect=RuntimeError("404"))
+        with self.assertRaisesRegex(RuntimeError, "404"):
+            run.settle()
+
+    def test_large_runs_use_sums(self):
+        run = self.make()
+        run.traffic.n = FULL + 1000
+        run.side.rows = lambda sql: ([[0, "$pageview", 9, 8, 7, 6, 5, 4, 3]] if "GROUP BY part" in sql else [[0]] if "!=" in sql else [])
+        self.assertEqual(run.events({}), {"part 0 $pageview": {
+            "rows": 9, "events": 8, "distinct_ids": 7, "persons": 6, "time_sum": 5, "price_sum": 4, "amount_sum": 3}})
+        expected = check.Expected(1, FULL + 1000, "r~")
+        self.assertEqual(sum(map(len, expected.parts.values())), sum(
+            event["event"] in ("$pageview", "$autocapture", "item viewed", "purchase") for event in events(1, FULL + 1000)))
+
+    def test_tidy_keeps_what_users_see(self):
+        rows = [{"label": name, "count": 1, "data": [1], "days": ["d"], "labels": ["D"], "breakdown_value": name, "aggregated_value": 5,
+                 "action": {"order": order}} for order, name in enumerate("ba")]
+        self.assertNotEqual(tidy("TrendsQuery", rows), tidy("TrendsQuery", rows[::-1]))
+        for key, value in (("aggregated_value", 9), ("labels", ["E"]), ("breakdown_value", None)):
+            self.assertNotEqual(tidy("TrendsQuery", rows), tidy("TrendsQuery", [{**row, key: value} for row in rows]))
+        self.assertNotEqual(*(tidy("TrendsQuery", [row]) for row in ({"label": "a"}, {"label": "a", "breakdown_value": None})))
+        week = lambda label: [{"date": "d", "label": "Week 0", "values": [{"count": 1, "label": label}]}]
+        self.assertNotEqual(tidy("RetentionQuery", week("Week 0")), tidy("RetentionQuery", week("Week 1")))
+
+
+class AddressTest(unittest.TestCase):
+    def test_only_this_machine(self):
+        for address in ("http://example.com", "https://192.0.2.1:8000", "http://127.0.0.1.example.com", "http://127.0.0.1@example.com", "file:///x"):
+            with self.assertRaises(ValueError, msg=address):
+                Side({**LOCAL, "base_url": address})
+            with self.assertRaises(ValueError, msg=address):
+                Proxy(address, "none")
+        Side({**LOCAL, "base_url": "http://[::1]:80"})
+        Side({**LOCAL, "base_url": "http://test.example.com"}, allow_remote="test.example.com")
+        with self.assertRaises(ValueError):
+            Side({**LOCAL, "base_url": "http://example.com"}, allow_remote="test.example.com")
+
+    def test_does_not_follow_redirects(self):
+        seen = []
+
+        class Handler(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                seen.append(self.path)
+                self.rfile.read(int(self.headers["Content-Length"]))
+                self.send_response(302)
+                self.send_header("Location", "/stolen")
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+
+            do_GET = do_POST
+
+            def log_message(self, *_):
+                pass
+
+        with http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler) as server:
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+            with self.assertRaisesRegex(RuntimeError, "302"):
+                Side({**LOCAL, "base_url": f"http://127.0.0.1:{server.server_address[1]}"}).api("POST", "/query/", {})
+            server.shutdown()
+        self.assertEqual(seen, ["/api/projects/1/query/"])
+
+    def test_a_200_with_an_error_or_a_cut_answer(self):
+        side = Side(LOCAL)
+        for answer in ({"results": [], "error": "timed out"}, {"results": [[1]], "hasMore": True}):
+            side.call = lambda *_, **__: answer
+            with self.assertRaises(RuntimeError):
+                side.rows("SELECT 1")
 
 
 class ProxyTest(unittest.TestCase):
@@ -252,19 +568,12 @@ class ProxyTest(unittest.TestCase):
 
 
 class SnapshotTest(unittest.TestCase):
-    def test_stored_snapshots_are_readable_and_equal_themselves(self):
-        found = sorted((pathlib.Path(__file__).parent / "snapshots").glob("*.json.gz"))
-        for path in found:
+    def test_stored_snapshots_are_complete_and_fit_the_traffic(self):
+        self.assertGreaterEqual(len(SNAPSHOTS), 2)
+        for path in SNAPSHOTS:
             with self.subTest(path.name):
                 stored = load(path)
-                self.assertEqual(compare.compare(stored, stored)[0], [])
-                self.assertNotIn('{"error": "', json.dumps(stored))
-                self.assertTrue(all(stored[section] for section in stored["meta"]["sections"]))
-                # The traffic must still be the one the snapshot was made with.
-                traffic = Traffic(stored["meta"]["seed"], stored["meta"]["events"], stored["meta"]["namespace"])
-                names = {f"{event['properties']['n']} {event['event']}" for batch in traffic.requests()
-                         if not isinstance(batch, Barrier) for event in batch.events}
-                self.assertEqual(set(stored["events"]), names)
+                self.assertEqual(judge(stored, stored, ACCEPTED, stored["meta"]["sections"])[0], [])
 
 
 if __name__ == "__main__":

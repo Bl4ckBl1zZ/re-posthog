@@ -639,6 +639,43 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/projects/{team_id}/early_access_feature": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Lists early access features, the newest first. */
+        get: operations["listEarlyAccessFeatures"];
+        put?: never;
+        /** Creates an early access feature, and a flag if none is given. */
+        post: operations["createEarlyAccessFeature"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/early_access_feature/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Returns an early access feature. */
+        get: operations["getEarlyAccessFeature"];
+        put?: never;
+        post?: never;
+        /** Deletes an early access feature. Its flag stays, without those who joined. */
+        delete: operations["deleteEarlyAccessFeature"];
+        options?: never;
+        head?: never;
+        /** Changes an early access feature. The stage decides whether those who joined have it. */
+        patch: operations["updateEarlyAccessFeature"];
+        trace?: never;
+    };
     "/api/projects/{team_id}/feature_flags": {
         parameters: {
             query?: never;
@@ -1661,6 +1698,49 @@ export interface components {
             /** @description Default: `feature_flag:read`, for flag evaluation in server SDKs. */
             scopes?: string[] | null;
         };
+        /** @description In the format of PostHog's API. */
+        EarlyAccessFeature: {
+            /** Format: date-time */
+            created_at: string;
+            created_by?: Record<string, never> | null;
+            /** @description Shown to those who can join, like the addresses. */
+            description: string;
+            documentation_url: string;
+            /** @description `id`, `key`, `name` and `active`. */
+            feature_flag?: Record<string, never> | null;
+            /** Format: uuid */
+            id: string;
+            image_url: string;
+            name: string;
+            payload: Record<string, never>;
+            /** @description `draft`, `concept`, `alpha`, `beta`, `general-availability` or `archived`. */
+            stage: string;
+        };
+        /** @description What is absent stays as it is. */
+        EarlyAccessFeatureInput: {
+            /** @default null */
+            description: string | null;
+            /** @default null */
+            documentation_url: string | null;
+            /**
+             * Format: int64
+             * @description Only for a new feature. Without it, a flag is made with a key from the name.
+             * @default null
+             */
+            feature_flag_id: number | null;
+            /** @default null */
+            image_url: string | null;
+            /** @default null */
+            name: string | null;
+            payload?: Record<string, never> | null;
+            /**
+             * @description With a change to `general-availability`: everybody gets the feature.
+             * @default false
+             */
+            rollout_to_all: boolean;
+            /** @default null */
+            stage: string | null;
+        };
         /**
          * @description An environment, called team in PostHog. It has the token, and all events
          *     belong to it.
@@ -1745,6 +1825,11 @@ export interface components {
             active: boolean;
             analytics_dashboards: Record<string, never>[];
             archived: boolean;
+            /**
+             * @description The stored filters cannot be read, so the flag gives no answer. It can be disabled
+             *     or get new ones.
+             */
+            broken: boolean;
             /** @description `distinct_id` or `device_id`. */
             bucketing_identifier: string;
             can_edit: boolean;
@@ -1758,6 +1843,7 @@ export interface components {
             evaluation_runtime: string;
             experiment_set: Record<string, never>[];
             experiment_set_metadata: Record<string, never>[];
+            /** @description Early access features: `id`, `name` and `stage`. */
             features: Record<string, never>[];
             /** @description Conditions, variants and payloads. Encrypted payloads are never shown. */
             filters: Record<string, never>;
@@ -2024,6 +2110,31 @@ export interface components {
             name: string;
             slug: string;
         };
+        /** @description One page of a list. */
+        Page_EarlyAccessFeature: {
+            /** Format: int64 */
+            count: number;
+            /** @description Address of the next page. */
+            next?: string | null;
+            previous?: string | null;
+            results: {
+                /** Format: date-time */
+                created_at: string;
+                created_by?: Record<string, never> | null;
+                /** @description Shown to those who can join, like the addresses. */
+                description: string;
+                documentation_url: string;
+                /** @description `id`, `key`, `name` and `active`. */
+                feature_flag?: Record<string, never> | null;
+                /** Format: uuid */
+                id: string;
+                image_url: string;
+                name: string;
+                payload: Record<string, never>;
+                /** @description `draft`, `concept`, `alpha`, `beta`, `general-availability` or `archived`. */
+                stage: string;
+            }[];
+        };
         /** @description A list in PostHog's format. */
         Page_EnvironmentBasic: {
             /** @description In the whole list. */
@@ -2059,6 +2170,11 @@ export interface components {
                 active: boolean;
                 analytics_dashboards: Record<string, never>[];
                 archived: boolean;
+                /**
+                 * @description The stored filters cannot be read, so the flag gives no answer. It can be disabled
+                 *     or get new ones.
+                 */
+                broken: boolean;
                 /** @description `distinct_id` or `device_id`. */
                 bucketing_identifier: string;
                 can_edit: boolean;
@@ -2072,6 +2188,7 @@ export interface components {
                 evaluation_runtime: string;
                 experiment_set: Record<string, never>[];
                 experiment_set_metadata: Record<string, never>[];
+                /** @description Early access features: `id`, `name` and `stage`. */
                 features: Record<string, never>[];
                 /** @description Conditions, variants and payloads. Encrypted payloads are never shown. */
                 filters: Record<string, never>;
@@ -2391,6 +2508,8 @@ export interface components {
                 string,
                 string
             ][] | null;
+        } & {
+            [key: string]: unknown;
         };
         Reason: {
             condition_index?: number | null;
@@ -4467,6 +4586,125 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listEarlyAccessFeatures: {
+        parameters: {
+            query?: {
+                /** @description In the name. */
+                search?: string;
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_EarlyAccessFeature"];
+                };
+            };
+        };
+    };
+    createEarlyAccessFeature: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EarlyAccessFeatureInput"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EarlyAccessFeature"];
+                };
+            };
+        };
+    };
+    getEarlyAccessFeature: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EarlyAccessFeature"];
+                };
+            };
+        };
+    };
+    deleteEarlyAccessFeature: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    updateEarlyAccessFeature: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EarlyAccessFeatureInput"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EarlyAccessFeature"];
                 };
             };
         };

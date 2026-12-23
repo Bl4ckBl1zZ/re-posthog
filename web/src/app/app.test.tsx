@@ -9,8 +9,8 @@ const heading = (name: string) => screen.findByRole('heading', { level: 1, name 
 
 test('opens the project used last', async () => {
   const { router } = renderApp('/')
-  await heading('Dashboards')
-  expect(router.state.location.pathname).toBe('/project/1/dashboard')
+  await heading('Home')
+  expect(router.state.location.pathname).toBe('/project/1/home')
 })
 
 test('a project without events starts with how to send them', async () => {

@@ -5,13 +5,14 @@ accepted.toml names its path and says why it is fine.
 
 import collections
 import fnmatch
+import json
 import math
 import re
 import tomllib
 
 MISSING = "(missing)"
-SECONDS = 60       # clocks and delays between sending and receiving
-RELATIVE = 1e-9    # floating point sums depend on the order of rows
+SECONDS = 5        # between reading the clock here and receiving there
+RELATIVE = 1e-11   # floating point sums depend on the order of rows
 
 
 def differences(a, b, path=""):
@@ -27,24 +28,34 @@ def differences(a, b, path=""):
     elif isinstance(a, list) and isinstance(b, list) and len(a) == len(b):
         for index, (left, right) in enumerate(zip(a, b)):
             yield from differences(left, right, f"{path}/{index}")
-    elif isinstance(a, float) and isinstance(b, (int, float)) or isinstance(b, float) and isinstance(a, (int, float)):
+    elif is_number(a) and is_number(b) and (isinstance(a, float) or isinstance(b, float)):
+        # JSON does not tell 1 from 1.0.
         if not math.isclose(a, b, rel_tol=RELATIVE):
             yield path, a, b
     elif a != b or type(a) is not type(b):
         yield path, a, b
 
 
+def is_number(value):
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
 def is_error(value):
     return isinstance(value, dict) and value.keys() == {"error"}
 
 
+def has_error(value):
+    if is_error(value):
+        return True
+    children = value.values() if isinstance(value, dict) else value if isinstance(value, list) else ()
+    return any(has_error(child) for child in children)
+
+
 def errors(answers, path=""):
-    if path == "" and "error" in answers.get("meta", {}):
-        yield "persons", answers["meta"]["error"]
     if is_error(answers):
         yield path, answers["error"]
-    elif isinstance(answers, dict):
-        for key, value in answers.items():
+    elif isinstance(answers, (dict, list)):
+        for key, value in answers.items() if isinstance(answers, dict) else enumerate(answers):
             yield from errors(value, f"{path}/{key}".strip("/"))
 
 
@@ -53,49 +64,82 @@ def natural(text):
 
 
 class Accepted:
-    """Entries of accepted.toml: path (with * and ?), reason, and optionally the
-    exact values `a` and `b` for which it holds, or `present = true`: both sides
-    must have a value, whatever it is."""
+    """Entries of accepted.toml:
 
-    def __init__(self, text=""):
+    path    parts between "/" are matched one by one, * and ? inside a part.
+            The first and the last part must be written out.
+    reason  why it is fine
+    a, b    optional: only for exactly these values
+    sent    optional, for a person's property: true if each side has some value
+            that this person really sent for it
+    """
+
+    def __init__(self, text="", expected=None):
         self.rules = tomllib.loads(text).get("accept", [])
+        self.expected = expected
         for rule in self.rules:
-            if not rule.get("path") or len(rule.get("reason", "")) < 15:
-                raise ValueError(f"an accepted difference needs a path and a real reason: {rule}")
-            if set(rule["path"]) <= set("*?/"):
-                raise ValueError("a rule for every path would accept anything")
-            if unknown := rule.keys() - {"path", "reason", "a", "b", "present"}:
+            parts = rule.get("path", "").split("/")
+            if len(rule.get("reason", "")) < 15:
+                raise ValueError(f"an accepted difference needs a real reason: {rule}")
+            if len(parts) < 2 or not parts[0] or not parts[-1] or any(re.search(r"[*?\[]", part) for part in (parts[0], parts[-1])):
+                raise ValueError(f"too wide, name the section and the field: {rule.get('path')}")
+            if unknown := rule.keys() - {"path", "reason", "a", "b", "sent"}:
                 raise ValueError(f"unknown fields {unknown}")
         self.used = collections.Counter()
 
-    def find(self, path, a, b):
+    def find(self, path, a, b, person_ids=()):
+        if has_error(a) or has_error(b):
+            return None
         for index, rule in enumerate(self.rules):
-            if (fnmatch.fnmatchcase(path, rule["path"]) and ("a" not in rule or rule["a"] == a) and ("b" not in rule or rule["b"] == b)
-                    and not (rule.get("present") and MISSING in (a, b))):
-                self.used[index] += 1
-                return rule
+            if not same_path(path, rule["path"]) or any(side in rule and rule[side] != value for side, value in (("a", a), ("b", b))):
+                continue
+            if rule.get("sent"):
+                key = rule["path"].rsplit("/", 1)[1]
+                if not self.expected or not all(self.expected.was_sent(person_ids, key, value) for value in (a, b)):
+                    continue
+            self.used[index] += 1
+            return rule
         return None
 
 
-def compare(a, b, accepted=None):
-    """Returns (failures, accepted count, notes)."""
+def same_path(path, pattern):
+    parts, wanted = path.split("/"), pattern.split("/")
+    return len(parts) == len(wanted) and all(map(fnmatch.fnmatchcase, parts, wanted))
+
+
+def without_namespace(answers):
+    """For runs in different namespaces: the same names on both sides."""
+    ns = answers["meta"]["namespace"]
+    return {**json.loads(json.dumps({**answers, "meta": None}, ensure_ascii=False).replace(ns, "")), "meta": answers["meta"]}
+
+
+def compare(a, b, accepted=None, sections=None):
+    """Returns (failures, accepted count, notes). Without `sections`, both sides
+    must have the same ones."""
     accepted = accepted or Accepted()
-    notes = []
+    notes, failures, fine = [], [], 0
     for name in ("seed", "events"):
         if a["meta"][name] != b["meta"][name]:
             raise ValueError(f"not comparable: {name} is {a['meta'][name]} and {b['meta'][name]}")
-    sections = [name for name in a["meta"]["sections"] if name in b["meta"]["sections"]]
-    for name in sorted(set(a["meta"]["sections"]) ^ set(b["meta"]["sections"])):
-        notes.append(f"{name}: not compared, only one side has it")
     same_namespace = a["meta"]["namespace"] == b["meta"]["namespace"]
     if not same_namespace:
         notes.append("rollout flags: not compared, the namespaces differ")
-    failures, fine = [("meta/error", *sides)] if any(sides := [side["meta"].get("error", "") for side in (a, b)]) else [], 0
-    for section in sections:
+        a, b = without_namespace(a), without_namespace(b)
+    elif a["meta"].get("traffic") != b["meta"].get("traffic"):
+        failures.append(("meta/traffic", a["meta"].get("traffic"), b["meta"].get("traffic")))
+    for section in sections or sorted({*a["meta"]["sections"], *b["meta"]["sections"]}):
+        if section not in a or section not in b:
+            failures.append((f"section {section}", *("answers" if section in side else MISSING for side in (a, b))))
+            continue
+        made = [side["meta"].get("definitions", {}).get(section) for side in (a, b)]
+        if same_namespace and made[0] != made[1]:
+            failures.append((f"meta/definitions of {section}", *made))
         for path, left, right in differences(a[section], b[section], section):
-            if not same_namespace and section == "flags" and path.split("/")[2:3] and path.split("/")[2].startswith("rollout"):
+            parts = path.split("/")
+            if not same_namespace and section == "flags" and parts[2:] and parts[2].startswith("rollout"):
                 continue
-            if not is_error(left) and not is_error(right) and accepted.find(path, left, right):
+            person = [name for side in (a, b) if section == "persons" for name in (side[section].get(parts[1]) or {}).get("distinct_ids", [])]
+            if accepted.find(path, left, right, person):
                 fine += 1
             else:
                 failures.append((path, left, right))
@@ -108,8 +152,10 @@ def report(failures, limit=5):
     for path, a, b in failures:
         section, _, rest = path.partition("/")
         subject, _, field = rest.partition("/")
-        if section in ("queries", "insights", "dashboards"):
+        if section in ("queries", "insights", "dashboards", "more", "zone", "meta"):
             kind = f"{section}: {subject}"
+        elif not rest:
+            kind = section
         elif a == MISSING and not field:
             kind = f"{section}: only in b"
         elif b == MISSING and not field:

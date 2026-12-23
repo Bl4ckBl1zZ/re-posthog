@@ -1,5 +1,6 @@
 import { AlertDialog } from '@base-ui/react/alert-dialog'
 import { Dialog as Base } from '@base-ui/react/dialog'
+import { useBlocker } from '@tanstack/react-router'
 import { X } from 'lucide-react'
 import { type ReactNode, useState } from 'react'
 
@@ -21,13 +22,22 @@ interface DialogProps {
   description?: ReactNode
   children: ReactNode
   size?: 'sm' | 'md' | 'lg'
-  /** Escape and clicks outside do nothing, for content that is shown once. */
+  /** Escape, clicks outside and the Back button do nothing, for content that is shown once. */
   sticky?: boolean
   /** False while it must not be closed at all, for example until a new key has arrived. */
   closable?: boolean
 }
 
 const SIZES = { sm: 'max-w-sm', md: 'max-w-lg', lg: 'max-w-3xl' }
+
+/** Is a dialog open that asks for an answer first? Shortcuts of the app wait for it. */
+export const isDialogOpen = () => document.querySelector('[data-dialog]') !== null
+
+/** The page behind stays, and closing the tab asks first. */
+function StayHere() {
+  useBlocker({ shouldBlockFn: () => true, enableBeforeUnload: true })
+  return null
+}
 
 export function Dialog({
   open,
@@ -49,7 +59,8 @@ export function Dialog({
     >
       <Base.Portal>
         <Base.Backdrop className={BACKDROP} />
-        <Base.Popup className={cx(PANEL, SIZES[size])}>
+        <Base.Popup data-dialog className={cx(PANEL, SIZES[size])}>
+          {open && sticky && <StayHere />}
           <div className="flex items-start gap-4 px-5 pt-4 pb-3">
             <div className="min-w-0 flex-1">
               <Base.Title className="text-lg font-semibold">{title}</Base.Title>
@@ -110,7 +121,7 @@ export function ConfirmDialog({
     >
       <AlertDialog.Portal>
         <AlertDialog.Backdrop className={BACKDROP} />
-        <AlertDialog.Popup className={cx(PANEL, SIZES.sm, 'p-5')}>
+        <AlertDialog.Popup data-dialog className={cx(PANEL, SIZES.sm, 'p-5')}>
           <form
             onSubmit={(event) => {
               event.preventDefault()

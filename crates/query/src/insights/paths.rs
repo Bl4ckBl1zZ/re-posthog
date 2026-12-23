@@ -1,0 +1,499 @@
+//! `PathsQuery`: what people did after each other.
+
+use app_core::error::ApiError;
+use app_core::query::QueryResponse;
+use serde::Deserialize;
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
+
+use super::breakdown::written;
+use super::places::{Common, int};
+use super::range::{Interval, Range};
+use super::{Insight, Made, bad, hogql, number, read, resolved};
+use crate::filters::escape_regex;
+use crate::hogql::Error;
+use crate::hogql::ast::{CompareOp, Expr, Query};
+use crate::hogql::build::*;
+
+const PAGE: &str = "$pageview";
+const SCREEN: &str = "$screen";
+const STEPS: u32 = 5;
+const EDGES: u32 = 50;
+/// A longer break begins a new path. In microseconds.
+const BREAK: i64 = 30 * 60 * 1_000_000;
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct Filter {
+    include_event_types: Option<Vec<String>>,
+    exclude_events: Option<Vec<String>>,
+    #[serde(rename = "pathsHogQLExpression")]
+    expression: Option<String>,
+    path_groupings: Option<Vec<String>>,
+    path_replacements: Option<bool>,
+    local_path_cleaning_filters: Option<Vec<Replacement>>,
+    strip_query_string: Option<bool>,
+    start_point: Option<String>,
+    end_point: Option<String>,
+    step_limit: Option<u32>,
+    edge_limit: Option<u32>,
+    min_edge_weight: Option<i64>,
+    max_edge_weight: Option<i64>,
+    /// For the persons behind an edge.
+    path_start_key: Option<String>,
+    path_end_key: Option<String>,
+    path_dropoff_key: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct Replacement {
+    regex: Option<String>,
+    alias: Option<String>,
+}
+
+struct Paths {
+    common: Common,
+    filter: Filter,
+}
+
+impl Paths {
+    fn read(node: &Value) -> Result<Self, ApiError> {
+        if node
+            .get("funnelPathsFilter")
+            .is_some_and(|filter| !filter.is_null())
+        {
+            let message = "Paths between the steps of a funnel are not supported yet.";
+            return Err(bad(message));
+        }
+        let filter: Option<Filter> = read(&node["pathsFilter"])?;
+        let common = read(node)?;
+        let filter = filter.unwrap_or_default();
+        if filter
+            .step_limit
+            .is_some_and(|steps| !(1..=100).contains(&steps))
+        {
+            let message = "`stepLimit` must be between 1 and 100.";
+            return Err(bad(message));
+        }
+        Ok(Self { common, filter })
+    }
+
+    fn includes(&self) -> &[String] {
+        self.filter.include_event_types.as_deref().unwrap_or(&[])
+    }
+
+    fn excludes(&self) -> &[String] {
+        self.filter.exclude_events.as_deref().unwrap_or(&[])
+    }
+
+    /// Whether events of this kind are named by their page or screen.
+    fn has(&self, kind: &str) -> bool {
+        match self.includes() {
+            [] => !self.excludes().iter().any(|name| name == kind),
+            kinds => kinds.iter().any(|name| name == kind),
+        }
+    }
+
+    /// The parameters go from the first `?` to the `#`.
+    fn strip(&self, url: &str) -> String {
+        let start = match self.filter.strip_query_string {
+            Some(true) => url.find('?'),
+            _ => None,
+        };
+        let Some(start) = start else {
+            return url.to_owned();
+        };
+        let rest = url[start..].find('#').map_or("", |end| &url[start + end..]);
+        format!("{}{rest}", &url[..start])
+    }
+
+    /// Points are written like the pages: without a slash at the end.
+    fn point(&self, url: Option<&String>) -> Option<String> {
+        let url = self.strip(url.filter(|url| !url.is_empty())?);
+        match url.strip_suffix('/') {
+            Some(short) if !short.is_empty() => Some(short.to_owned()),
+            _ => Some(url),
+        }
+    }
+
+    /// What an event is called in the paths.
+    fn item(&self, insight: &Insight<'_>) -> Result<Expr, Error> {
+        let event = || field(["event"]);
+        let mut item = event();
+        if self.has("hogql")
+            && let Some(text) = self
+                .filter
+                .expression
+                .as_deref()
+                .filter(|text| !text.is_empty())
+        {
+            item = written(text)?;
+        }
+        if self.has(PAGE) {
+            let mut url = call("ifNull", [property("$current_url"), "".into()]);
+            if self.filter.strip_query_string == Some(true) {
+                url = call("cutQueryString", [url]);
+            }
+            let url = call("replaceRegexpAll", [url, "(.)/$".into(), "\\1".into()]);
+            item = call("if", [eq(event(), PAGE), url, item]);
+        }
+        if self.has(SCREEN) {
+            item = call("if", [eq(event(), SCREEN), property("$screen_name"), item]);
+        }
+        item = call("ifNull", [call("toString", [item]), "".into()]);
+
+        let mut replacements = Vec::new();
+        if self.filter.path_replacements == Some(true) {
+            replacements.extend(insight.target.environment.path_cleaning.iter().cloned());
+        }
+        let own = self.filter.local_path_cleaning_filters.iter().flatten();
+        replacements.extend(
+            own.filter_map(|one| Some((one.regex.clone()?, one.alias.clone().unwrap_or_default()))),
+        );
+        for (pattern, name) in replacements {
+            item = call("replaceRegexpAll", [item, pattern.into(), name.into()]);
+        }
+        Ok(item)
+    }
+
+    /// `/product/*` stands for all pages that match it.
+    fn grouped(&self, item: &Expr) -> Expr {
+        let groupings = self.filter.path_groupings.iter().flatten();
+        let mut choices: Vec<Expr> = groupings
+            .flat_map(|grouping| {
+                let pattern = escape_regex(grouping).replace("\\*", ".*");
+                [
+                    call("match", [item.clone(), pattern.into()]),
+                    grouping.as_str().into(),
+                ]
+            })
+            .collect();
+        match choices.is_empty() {
+            true => item.clone(),
+            false => {
+                choices.push(item.clone());
+                call("multiIf", choices)
+            }
+        }
+    }
+
+    /// One row for each step of a path: `source` and `target` with their places, such as
+    /// `2_/pricing`, the microseconds between them, and the last step of the path. The
+    /// first step has no source.
+    fn steps(&self, insight: &Insight<'_>, range: &Range) -> Result<Query, Error> {
+        let template = expr_template;
+        let person = || field(["person_id"]).named("person_id");
+        let event = || field(["event"]);
+        let raw = field(["raw_item"]);
+        let mut events = select([
+            person(),
+            call("toUnixTimestamp64Micro", [field(["timestamp"])]).named("at"),
+            self.item(insight)?.named("raw_item"),
+            self.grouped(&raw).named("item"),
+        ])
+        .from("events")
+        .filter(and(range.conditions(&field(["timestamp"]))))
+        // Calls of feature flags are no steps.
+        .filter(compare(CompareOp::NotEq, event(), "$feature_flag_called"));
+        for condition in
+            insight.shared_filters(&self.common.properties, self.common.filter_test_accounts)?
+        {
+            events = events.filter(condition);
+        }
+        if !self.includes().is_empty() {
+            let kinds = self
+                .includes()
+                .iter()
+                .filter_map(|kind| match kind.as_str() {
+                    PAGE | SCREEN => Some(eq(event(), kind.as_str())),
+                    "custom_event" => Some(not(call("startsWith", [event(), "$".into()]))),
+                    _ => None,
+                });
+            let kinds: Vec<Expr> = kinds.collect();
+            if !kinds.is_empty() {
+                events = events.filter(or(kinds));
+            }
+            if !self.excludes().is_empty() {
+                let names = self.excludes().iter().map(|name| self.strip(name).into());
+                events = events.filter(compare(CompareOp::NotIn, field(["item"]), tuple(names)));
+            }
+        }
+
+        let of_person = select([
+            person(),
+            template("arraySort(groupArray((at, item)))", &[])?.named("steps"),
+        ])
+        .from_query(events.build(), "events_of_paths")
+        .group_by([field(["person_id"])])
+        .build();
+        let paths = select([
+            person(),
+            template(
+                "arrayJoin(arraySplit((s, pause) -> pause >= {break}, steps, \
+                 arrayDifference(arrayMap(s -> s.1, steps))))",
+                &[("break", BREAK.into())],
+            )?
+            .named("path"),
+        ])
+        .from_query(of_person, "people")
+        .build();
+        // Of the same step several times in a row, the last one stays.
+        let compact = select([
+            person(),
+            template(
+                "arrayFilter((s, next) -> s.2 != next, path, \
+                 arrayPopFront(arrayPushBack(arrayMap(s -> s.2, path), '')))",
+                &[],
+            )?
+            .named("compact"),
+        ])
+        .from_query(paths, "paths")
+        .build();
+
+        let limit: Expr = self.filter.step_limit.unwrap_or(STEPS).into();
+        let half: Expr = (self.filter.step_limit.unwrap_or(STEPS) / 2).into();
+        let found = |list: &str, point: String| {
+            let text = format!("indexOf(arrayMap(s -> s.2, {list}), {{point}})");
+            template(&text, &[("point", point.into())])
+        };
+        let start = self.point(self.filter.start_point.as_ref());
+        let end = self.point(self.filter.end_point.as_ref());
+        let limited = match (start, end) {
+            (None, None) => select([
+                person(),
+                template("arraySlice(compact, 1, {limit})", &[("limit", limit)])?.named("limited"),
+            ])
+            .from_query(compact, "compacted")
+            .build(),
+            (Some(start), None) => select([
+                person(),
+                found("compact", start)?.named("place"),
+                template("arraySlice(compact, place, {limit})", &[("limit", limit)])?
+                    .named("limited"),
+            ])
+            .from_query(compact, "compacted")
+            .filter(compare(CompareOp::Gt, field(["place"]), 0))
+            .build(),
+            (None, Some(end)) => select([
+                person(),
+                found("compact", end)?.named("place"),
+                template(
+                    "arraySlice(compact, greatest(place - {limit}, 0) + 1, least(place, {limit}))",
+                    &[("limit", limit)],
+                )?
+                .named("limited"),
+            ])
+            .from_query(compact, "compacted")
+            .filter(compare(CompareOp::Gt, field(["place"]), 0))
+            .build(),
+            // Of a path that is too long, the middle is left out.
+            (Some(start), Some(end)) => {
+                let started = select([
+                    person(),
+                    found("compact", start)?.named("place"),
+                    template("arraySlice(compact, place)", &[])?.named("started"),
+                ])
+                .from_query(compact, "compacted")
+                .filter(compare(CompareOp::Gt, field(["place"]), 0))
+                .build();
+                let ended = select([
+                    person(),
+                    found("started", end)?.named("last_place"),
+                    template("arraySlice(started, 1, last_place)", &[])?.named("whole"),
+                ])
+                .from_query(started, "started_paths")
+                .filter(compare(CompareOp::Gt, field(["last_place"]), 0))
+                .build();
+                let shorter = template(
+                    "if(length(whole) > {limit}, arrayConcat(arraySlice(whole, 1, {half}), \
+                     [(whole[1 + {half}].1, '...')], \
+                     arraySlice(whole, length(whole) - {half} + 1)), whole)",
+                    &[("limit", limit), ("half", half)],
+                )?;
+                select([person(), shorter.named("limited")])
+                    .from_query(ended, "ended_paths")
+                    .build()
+            }
+        };
+        let step = select([
+            person(),
+            template(
+                "arrayJoin(arrayMap(i -> (
+                    if(i = 1, '', concat(toString(i - 1), '_', limited[i - 1].2)),
+                    concat(toString(i), '_', limited[i].2),
+                    if(i = 1, 0, limited[i].1 - limited[i - 1].1),
+                    concat(toString(length(limited)), '_', limited[-1].2)
+                ), arrayEnumerate(limited)))",
+                &[],
+            )?
+            .named("step"),
+        ])
+        .from_query(limited, "limited_paths")
+        .build();
+        Ok(select([
+            person(),
+            template("step.1", &[])?.named("source"),
+            template("step.2", &[])?.named("target"),
+            template("step.3", &[])?.named("duration"),
+            template("step.4", &[])?.named("last_step"),
+        ])
+        .from_query(step, "steps_of_paths")
+        .build())
+    }
+}
+
+pub(super) async fn run(insight: &Insight<'_>, node: &Value) -> Result<QueryResponse, ApiError> {
+    let paths = Paths::read(node)?;
+    let range = insight
+        .range(&paths.common.dates(), Interval::Day, &[])
+        .await?;
+    let count = || field(["value"]);
+    let limit = paths.filter.edge_limit.filter(|limit| *limit > 0);
+    let limit = limit.unwrap_or(EDGES).min(10_000);
+    let mut query = select([
+        field(["source"]).named("source"),
+        field(["target"]).named("target"),
+        call("count", []).named("value"),
+        call("avg", [field(["duration"])]).named("duration_average"),
+    ])
+    .from_query(paths.steps(insight, &range).map_err(hogql)?, "steps")
+    .filter(compare(CompareOp::NotEq, field(["source"]), ""))
+    .group_by([field(["source"]), field(["target"])])
+    .order_by(count(), Order::Desc)
+    .order_by(field(["source"]), Order::Asc)
+    .order_by(field(["target"]), Order::Asc)
+    .limit(limit);
+    if let Some(least) = paths.filter.min_edge_weight.filter(|weight| *weight > 0) {
+        query = query.having(compare(CompareOp::GtEq, count(), least));
+    }
+    if let Some(most) = paths.filter.max_edge_weight.filter(|weight| *weight > 0) {
+        query = query.having(compare(CompareOp::LtEq, count(), most));
+    }
+    let answer = insight.run(&query.build(), insight.age(&range)).await?;
+    let edges: Vec<Edge> = answer
+        .rows
+        .rows
+        .iter()
+        .map(|row| Edge {
+            source: row[0].as_str().unwrap_or_default().to_owned(),
+            target: row[1].as_str().unwrap_or_default().to_owned(),
+            value: int(&row[2]),
+            microseconds: number(row.get(3)),
+        })
+        .collect();
+    let results = connected(edges).into_iter().map(|edge| {
+        json!({
+            "source": edge.source, "target": edge.target, "value": edge.value,
+            "average_conversion_time": edge.microseconds / 1000.0,
+        })
+    });
+    let mut response = Made::of(&answer).response(results.collect::<Value>());
+    let resolved = resolved(&range);
+    response
+        .more
+        .insert("resolved_date_range".to_owned(), resolved);
+    Ok(response)
+}
+
+struct Edge {
+    source: String,
+    target: String,
+    value: i64,
+    microseconds: f64,
+}
+
+/// Only what can be reached from a first step. The limit can cut off the way there.
+fn connected(edges: Vec<Edge>) -> Vec<Edge> {
+    let mut targets: HashMap<&str, Vec<&str>> = HashMap::new();
+    for edge in &edges {
+        targets.entry(&edge.source).or_default().push(&edge.target);
+    }
+    let mut open: Vec<&str> = targets
+        .keys()
+        .copied()
+        .filter(|source| source.starts_with("1_"))
+        .collect();
+    let mut seen = HashSet::new();
+    while let Some(step) = open.pop() {
+        if seen.insert(step.to_owned()) {
+            open.extend(targets.get(step).into_iter().flatten());
+        }
+    }
+    edges
+        .into_iter()
+        .filter(|edge| seen.contains(&edge.source))
+        .collect()
+}
+
+/// Who went from `pathStartKey` to `pathEndKey`, or stopped at `pathDropoffKey`.
+pub(super) async fn actors(insight: &Insight<'_>, node: &Value) -> Result<Query, ApiError> {
+    let paths = Paths::read(node)?;
+    let range = insight
+        .range(&paths.common.dates(), Interval::Day, &[])
+        .await?;
+    let mut query = select([
+        field(["person_id"]).named("actor_id"),
+        call("count", []).named("event_count"),
+    ])
+    .from_query(paths.steps(insight, &range).map_err(hogql)?, "steps")
+    .group_by([field(["person_id"])]);
+    let filter = &paths.filter;
+    if let Some(key) = &filter.path_dropoff_key {
+        query = query
+            .filter(eq(field(["last_step"]), key.as_str()))
+            .filter(eq(field(["target"]), key.as_str()));
+    } else {
+        for (name, key) in [
+            ("source", &filter.path_start_key),
+            ("target", &filter.path_end_key),
+        ] {
+            if let Some(key) = key {
+                query = query.filter(eq(field([name]), key.as_str()));
+            }
+        }
+    }
+    Ok(query.build())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn points_are_like_pages() {
+        let paths = |strip| Paths {
+            common: Common::default(),
+            filter: Filter {
+                strip_query_string: Some(strip),
+                ..Filter::default()
+            },
+        };
+        for (strip, url, expected) in [
+            (false, "/", "/"),
+            (false, "/a/", "/a"),
+            (false, "/a/?b=1", "/a/?b=1"),
+            (true, "/a/?b=1", "/a"),
+            (true, "/a?b=1#c?d", "/a#c?d"),
+        ] {
+            let found = paths(strip).point(Some(&url.to_owned()));
+            assert_eq!(found.as_deref(), Some(expected), "{url}");
+        }
+    }
+
+    #[test]
+    fn steps_without_a_beginning_are_left_out() {
+        let edge = |source: &str, target: &str| Edge {
+            source: source.to_owned(),
+            target: target.to_owned(),
+            value: 1,
+            microseconds: 0.0,
+        };
+        let kept = connected(vec![
+            edge("1_a", "2_b"),
+            edge("2_b", "3_c"),
+            edge("2_x", "3_y"),
+        ]);
+        let kept: Vec<&str> = kept.iter().map(|edge| edge.source.as_str()).collect();
+        assert_eq!(kept, ["1_a", "2_b"]);
+    }
+}

@@ -8,7 +8,8 @@ import { cx } from '@/lib/cx'
 import { useIsPhone } from '@/lib/use-phone'
 
 import { Banner } from './banner'
-import { Button } from './button'
+import { Button, IconButton } from './button'
+import { Select } from './select'
 import { EmptyState, ErrorState, Skeleton } from './states'
 
 export interface Column<Row> {
@@ -160,6 +161,40 @@ function HeaderCell<Row>({
   )
 }
 
+/** On phones, columns that moved have no header to press. */
+function PhoneSort<Row>({
+  columns,
+  sort,
+  onSort,
+}: {
+  columns: readonly Column<Row>[]
+  sort: Sort | undefined
+  onSort: (sort: Sort) => void
+}) {
+  const sortable = columns.filter((column) => column.sortValue)
+  if (!sortable.some((column) => column.belowOnPhone)) return null
+  const descending = sort?.descending ?? false
+  return (
+    <div className="flex items-center gap-2 border-b border-line px-4 py-2">
+      <Select
+        aria-label="Sort by"
+        placeholder="Sort by"
+        inline
+        options={sortable.map(({ id, header }) => ({ value: id, label: header }))}
+        {...(sort && { value: sort.column })}
+        onChange={(column) => onSort({ column, descending })}
+      />
+      {sort && (
+        <IconButton
+          label={descending ? 'Descending. Sort ascending' : 'Ascending. Sort descending'}
+          icon={descending ? <ArrowDown size={16} aria-hidden /> : <ArrowUp size={16} aria-hidden />}
+          onClick={() => onSort({ column: sort.column, descending: !descending })}
+        />
+      )}
+    </div>
+  )
+}
+
 export function DataTable<Row>({
   label,
   columns,
@@ -185,6 +220,8 @@ export function DataTable<Row>({
     () => (rows && !onSortChange ? sortRows(rows, columns, ownSort) : rows),
     [rows, columns, ownSort, onSortChange],
   )
+
+  const onSort = onSortChange ?? setOwnSort
 
   const scroller = useRef<HTMLDivElement>(null)
   const isVirtual = height !== undefined
@@ -310,7 +347,7 @@ export function DataTable<Row>({
                 isMoved={!!phone && !!column.belowOnPhone}
                 role={role('columnheader')}
                 sort={sort}
-                onSort={(next) => (onSortChange ? onSortChange(next) : setOwnSort(next))}
+                onSort={onSort}
               />
             ))}
           </tr>
@@ -344,6 +381,7 @@ export function DataTable<Row>({
   return (
     <>
       {stale}
+      {phone && <PhoneSort columns={columns} sort={sort} onSort={onSort} />}
       {table}
       {more && rows && <MoreRowsBar more={more} count={rows.length} />}
     </>

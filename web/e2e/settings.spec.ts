@@ -41,7 +41,7 @@ test('delete a project', async ({ page, checkPage }) => {
   await dialog.getByRole('textbox').fill('Mobile app')
   await checkPage('delete-project')
   await dialog.getByRole('button', { name: 'Delete project' }).click()
-  await expect(heading(page, 'Dashboards')).toBeVisible()
+  await expect(heading(page, 'Home')).toBeVisible()
   await page.goto('/project/2/dashboard')
   await expect(page.getByText('Page not found', { exact: true })).toBeVisible()
 })
@@ -65,6 +65,7 @@ test('token and snippets', async ({ page, checkPage, baseURL }) => {
 })
 
 test('personal keys are shown once', async ({ page, checkPage }) => {
+  await page.goto(settings('project'))
   await page.goto(settings('api-keys'))
   await expect(page.getByRole('cell', { name: 'Nightly export', exact: true })).toBeVisible()
   await checkPage('settings-api-keys')
@@ -79,6 +80,11 @@ test('personal keys are shown once', async ({ page, checkPage }) => {
   await page.getByRole('button', { name: 'Create key' }).click()
   await expect(page.getByText(/^phx_example_value/)).toBeVisible()
   await checkPage('key-created')
+  // Neither the shortcut for search nor the Back button may lose it.
+  await page.keyboard.press('Control+k')
+  await page.evaluate(() => window.history.back())
+  await expect(page.getByPlaceholder(/search/i)).toHaveCount(0)
+  await expect(page.getByText(/^phx_example_value/)).toBeVisible()
   await page.getByRole('button', { name: 'I have copied it' }).click()
   await expect(page.getByText(/^phx_example_value/)).toHaveCount(0)
   await expect(page.getByRole('cell', { name: 'Cohorts (read)', exact: true })).toBeVisible()

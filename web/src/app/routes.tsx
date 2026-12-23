@@ -100,7 +100,7 @@ export const projectStartRoute = createRoute({
     const environment = await queryClient.fetchQuery(environmentQuery(Number(params.teamId))).catch(() => undefined)
     throw environment?.ingested_event === false
       ? redirect({ to: '/project/$teamId/settings/install', params })
-      : redirect({ to: '/project/$teamId/dashboard', params })
+      : redirect({ to: '/project/$teamId/home', params })
   },
 })
 

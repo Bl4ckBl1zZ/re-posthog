@@ -146,7 +146,8 @@ All of these give an error that says so, with its position:
 - `pdi`, `person_distinct_ids`, `raw_*` tables, `log_entries`, `heatmaps`,
   `query_log`, the data warehouse, logs and traces do not exist.
 - `$channel_type` and the revenue columns do not exist.
-- The property filter `element` has `text`, `href` and `tag_name`, and no `selector`.
+- The property filter `element` has `text`, `href`, `tag_name` and `selector`. Selectors can have tags,
+  classes, ids, attributes, `:nth-child(2)`, `:nth-of-type(2)`, `>`, spaces and commas.
 - `actionId`, `actionSteps` and `source` do not work in an `EventsQuery`.
 - A variable has no saved definition here: its value must be in the query.
 - A wrong date in a filter is an error. PostHog takes the current time.
@@ -156,7 +157,7 @@ All of these give an error that says so, with its position:
 - A filter on `distinct_id` of persons does not find persons without events.
 - `{filters.breakdown}`, `{filters(...)}`, `{filters.interval('week')}` and
   `compareFilter.compare_to` do not exist.
-- `matchesAction`, `matchesInsight`, `convertCurrency`, `sparkline` and `behavioral`
+- `matchesInsight`, `convertCurrency`, `sparkline` and `behavioral`
   filters give an error. They come later.
 - Functions that ignore the time limit do not exist: edit distances, `h3*`, `geo*`,
   `bitmap*`, `groupArrayIntersect`, `rankCorr`, `neighbor`, `runningDifference`.

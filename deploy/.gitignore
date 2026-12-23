@@ -1,4 +1,6 @@
 .env
+.env.new
+.update
 .lock
 .restore
 .restore.new

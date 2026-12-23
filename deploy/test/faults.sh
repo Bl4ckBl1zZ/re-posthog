@@ -91,6 +91,21 @@ END
   quietly analytics verify "$id"
 }
 
+another_installation_is_refused() {
+  local ids
+  ids=$(analytics backups)
+  inside 'cp /b/owner /b/mine; echo another > /b/owner'
+  refuses 'another installation' "$DIR/analytics" backup
+  inside 'mv /b/mine /b/owner'
+  # As another installation with the same folder, while it makes a backup.
+  docker run -d --rm --name "$COMPOSE_PROJECT_NAME-lock" --label job=rewrite --label lane=pack --memory 100m -v "$DIR/backups:/b" \
+    --entrypoint flock "$POSTGRES_IMAGE" /b/.lock sleep 100 > /dev/null
+  sleep 1
+  refuses 'another installation is using' "$DIR/analytics" backup
+  docker rm -f "$COMPOSE_PROJECT_NAME-lock" > /dev/null
+  [[ $(analytics backups) == "$ids" ]] || fail 'backups were changed'
+}
+
 crash_loop_does_not_stop_an_update() {
   in_data 'echo 1 > /data/crash'
   docker restart "$(service app)" > /dev/null
@@ -104,4 +119,4 @@ crash_loop_does_not_stop_an_update() {
 }
 
 run_cases killed_backup_loses_no_recordings wrong_clock_deletes_nothing retention_keeps_the_newest_complete \
-  a_much_smaller_backup_deletes_nothing growing_segment_is_copied crash_loop_does_not_stop_an_update
+  a_much_smaller_backup_deletes_nothing growing_segment_is_copied another_installation_is_refused crash_loop_does_not_stop_an_update

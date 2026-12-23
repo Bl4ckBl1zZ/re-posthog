@@ -71,7 +71,7 @@ async function sendMock(server: MockServer, request: IncomingMessage, response: 
   for await (const chunk of request) chunks.push(chunk as Buffer)
   const { method = 'GET' } = request
   const answer = await server(
-    new Request(url, { method, body: method === 'GET' ? null : Buffer.concat(chunks) }),
+    new Request(url, { method, headers: { Authorization: request.headers.authorization ?? '' }, body: method === 'GET' ? null : Buffer.concat(chunks) }),
   )
   response.writeHead(answer.status, Object.fromEntries(answer.headers))
   if (!answer.body) {
