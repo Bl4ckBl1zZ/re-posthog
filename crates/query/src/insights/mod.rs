@@ -34,16 +34,17 @@ mod steps;
 mod stickiness;
 mod trends;
 
-use nodes::Node;
-use range::{DateInput, Interval, Range};
+pub(crate) use nodes::{Node, id};
+pub(crate) use range::{DateInput, Interval, Range};
+pub(crate) use trends::CompareInput;
 
 /// More rows are an error, since a chart without some of its data is wrong.
 const MAX_ROWS: u64 = 200_000;
 
 /// Runs the queries of one insight.
 pub(crate) struct Insight<'a> {
-    engine: &'a Engine,
-    target: &'a Target,
+    pub engine: &'a Engine,
+    pub target: &'a Target,
     /// How old a result may be, if it does not follow from the range.
     max_age: Option<Duration>,
 }
@@ -101,7 +102,7 @@ impl Made {
     }
 }
 
-fn resolved(range: &Range) -> Value {
+pub(crate) fn resolved(range: &Range) -> Value {
     let zone = range.clock.timezone;
     let text = |time| crate::execute::write_time(time, zone);
     json!({"date_from": text(range.start()), "date_to": text(range.end())})
@@ -140,7 +141,7 @@ impl<'a> Insight<'a> {
     }
 
     /// Recent days change, so results of short ranges are newer.
-    fn age(&self, range: &Range) -> Duration {
+    pub fn age(&self, range: &Range) -> Duration {
         let minutes = match range.interval {
             Interval::Second | Interval::Minute => 1,
             Interval::Hour => 3,
@@ -150,7 +151,7 @@ impl<'a> Insight<'a> {
         self.max_age.unwrap_or(Duration::from_secs(minutes * 60))
     }
 
-    async fn run(&self, query: &Query, age: Duration) -> Result<Answer, ApiError> {
+    pub async fn run(&self, query: &Query, age: Duration) -> Result<Answer, ApiError> {
         let run = Run {
             options: Options {
                 default_limit: MAX_ROWS,
@@ -219,7 +220,7 @@ impl<'a> Insight<'a> {
     }
 
     /// The range, for which "all time" needs the first event.
-    async fn range(
+    pub async fn range(
         &self,
         input: &DateInput,
         interval: Interval,
@@ -253,7 +254,7 @@ impl<'a> Insight<'a> {
     }
 
     /// A setting of the team in PostHog's name.
-    fn setting(&self, name: &str) -> &Value {
+    pub fn setting(&self, name: &str) -> &Value {
         &self.target.team.settings[name]
     }
 

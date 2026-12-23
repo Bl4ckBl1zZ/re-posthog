@@ -20,6 +20,7 @@ mod insights;
 mod live;
 mod queue;
 mod selector;
+mod web;
 mod work;
 
 /// All HTTP endpoints of this module.
