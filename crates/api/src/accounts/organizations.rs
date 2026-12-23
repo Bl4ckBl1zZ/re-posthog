@@ -317,6 +317,8 @@ pub struct UserBasic {
 #[derive(Serialize, ToSchema, sqlx::FromRow)]
 pub struct Member {
     id: Uuid,
+    /// Number of the user, which assignees have.
+    user_id: i64,
     #[sqlx(flatten)]
     user: UserBasic,
     /// 1 member, 8 admin, 15 owner.
@@ -331,7 +333,7 @@ async fn members(
     user: Option<i64>,
 ) -> Result<Vec<Member>, sqlx::Error> {
     sqlx::query_as(
-        "SELECT m.id, u.uuid, u.name, u.email, m.level, m.joined_at,
+        "SELECT m.id, m.user_id, u.uuid, u.name, u.email, m.level, m.joined_at,
              EXISTS (SELECT 1 FROM totp_devices d
                  WHERE d.user_id = u.id AND d.confirmed_at IS NOT NULL) AS is_2fa_enabled
          FROM organization_members m JOIN users u ON u.id = m.user_id

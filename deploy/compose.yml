@@ -243,6 +243,9 @@ configs:
             <!-- 2 allows limits per query, such as max_execution_time. -->
             <readonly>2</readonly>
             <max_execution_time>60</max_execution_time>
+            <!-- For all queries of people together, so that there is always room to
+                 store events. The app runs a query that needed more again, alone. -->
+            <max_memory_usage_for_user>1181116006</max_memory_usage_for_user>
             <!-- A query can ask for less, or a little more, but not for no limit (0). -->
             <constraints>
               <max_execution_time><min>1</min><max>300</max></max_execution_time>

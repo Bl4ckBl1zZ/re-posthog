@@ -47,6 +47,18 @@ Days and weeks are those of the project: its time zone and its first day of the 
 `tools/test/insight-speed` fills a ClickHouse that has the limits of the real one with 90
 million events, and measures all insights over 7, 30 and 180 days.
 
+## Many at the same time
+
+- ClickHouse runs two queries at a time. The others wait, and people take turns: a
+  dashboard with 20 tiles does not hold up the insight of somebody else.
+- Equal queries at the same time run once, and all get the answer.
+- All queries of people together have a memory limit (`max_memory_usage_for_user` in
+  `deploy/compose.yml`), so that there is always room to store events. A query that needed
+  more than was left runs again alone. It fails only if it needs too much by itself.
+
+`tools/test/insight-speed load` measures this: dashboards with 20 tiles for five people,
+while events come in.
+
 ## Currencies
 
 `convertCurrency(from, to, amount, time)` uses the rates that PostHog has in its code: one

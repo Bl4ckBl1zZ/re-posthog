@@ -6,7 +6,7 @@ use serde_json::Value;
 use utoipa::ToSchema;
 
 use crate::error::ApiError;
-use crate::ids::TeamId;
+use crate::ids::{TeamId, UserId};
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
 #[serde(rename_all = "snake_case")]
@@ -50,4 +50,15 @@ pub trait QueryEngine: Send + Sync {
     /// The caller has checked access to `team`. The engine itself makes sure that
     /// the query reads no other team.
     async fn run(&self, team: TeamId, request: QueryRequest) -> Result<QueryResponse, ApiError>;
+
+    /// The same for one person. When many queries wait, everyone gets a turn, so the
+    /// dashboard of one person does not hold up the others.
+    async fn run_for(
+        &self,
+        team: TeamId,
+        _user: Option<UserId>,
+        request: QueryRequest,
+    ) -> Result<QueryResponse, ApiError> {
+        self.run(team, request).await
+    }
 }

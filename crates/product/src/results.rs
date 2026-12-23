@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use app_core::context::Context;
 use app_core::error::ApiError;
-use app_core::ids::TeamId;
+use app_core::ids::{TeamId, UserId};
 use app_core::jobs::{JobError, JobHandler};
 use app_core::query::{Freshness, QueryRequest};
 use async_trait::async_trait;
@@ -42,6 +42,8 @@ pub struct Question<'a> {
     pub query: &'a Value,
     pub filters: Option<Value>,
     pub variables: Option<Value>,
+    /// Who asks, if it is a member.
+    pub user: Option<UserId>,
 }
 
 /// The filters of a dashboard with those of one tile on top. `None` if there are none.
@@ -72,6 +74,7 @@ pub async fn answer(
         query,
         filters,
         variables,
+        user,
     } = question;
     let blank = |value: &Option<Value>| {
         value
@@ -110,7 +113,7 @@ pub async fn answer(
             _ => Freshness::CacheAllowed,
         },
     };
-    let response = match context.query.run(team, request).await {
+    let response = match context.query.run_for(team, user, request).await {
         Ok(response) => response,
         // The insight itself can still be shown.
         Err(ApiError::Invalid { code, detail, .. }) => {

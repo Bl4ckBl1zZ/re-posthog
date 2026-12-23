@@ -91,6 +91,7 @@ pub struct Consumer {
     pub definitions: Definitions,
     /// Teams that are marked as having events.
     pub marked: HashSet<TeamId>,
+    pub errors: app_errors::Processor,
     pub plan_file: PlanFile,
     /// Known group types. The index of a type never changes.
     pub group_types: HashMap<ProjectId, HashMap<String, u8>>,
@@ -150,6 +151,7 @@ impl Consumer {
         tracing::info!(events = window.len(), "ingestion starts");
         Self {
             plan_file,
+            errors: app_errors::Processor::new(context.clone()),
             context,
             options,
             window,

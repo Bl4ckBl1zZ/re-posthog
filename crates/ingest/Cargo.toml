@@ -13,6 +13,7 @@ workspace = true
 [dependencies]
 app-ai.workspace = true
 app-core.workspace = true
+app-errors.workspace = true
 anyhow.workspace = true
 async-trait.workspace = true
 axum.workspace = true

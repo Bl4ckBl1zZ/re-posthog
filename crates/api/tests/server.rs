@@ -249,6 +249,23 @@ async fn events_go_in_and_come_out() {
     let properties = query(one).await.unwrap()[0].clone();
     assert!(properties.to_string().contains("$el_text"), "{properties}");
 
+    // An exception becomes an issue.
+    let mut exception = event("$exception");
+    exception["properties"]["$exception_list"] = json!([{"type": "TypeError", "value": "x"}]);
+    let batch = json!({"api_key": token, "batch": [exception]});
+    let request = http.post(format!("{url}/batch/")).json(&batch);
+    assert_eq!(request.send().await.unwrap().status(), StatusCode::OK);
+    let issue = until("issue", async || {
+        let list = format!("{url}/api/projects/{team}/error_tracking/issues/query");
+        let request = http.post(list).header("cookie", &cookie);
+        let answer = request.header("origin", &url).json(&json!({})).send().await;
+        let body: Value = answer.unwrap().json().await.unwrap();
+        body["results"].get(0).cloned()
+    })
+    .await;
+    assert_eq!(issue["name"], "TypeError");
+    assert_eq!(issue["aggregations"]["occurrences"], 1);
+
     // Without a session nobody gets in.
     let foreign = http.get(format!("{url}/api/projects/{team}/persons/"));
     assert_eq!(foreign.send().await.unwrap().status(), 401);

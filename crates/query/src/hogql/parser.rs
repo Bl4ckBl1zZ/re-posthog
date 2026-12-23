@@ -1181,12 +1181,51 @@ impl Parser {
         Ok(Expr { kind, span })
     }
 
+    /// `properties.plan AS 'plan'`: the name as a text, and the expression.
+    fn binding(&mut self) -> Result<Vec<Expr>> {
+        let value = self.expr()?;
+        self.expect_word("AS")?;
+        let span = self.span();
+        let name = match self.peek().clone() {
+            Token::String(name) => {
+                self.at += 1;
+                name
+            }
+            _ => self.name("a name")?,
+        };
+        let kind = ExprKind::Constant(Constant::String(name));
+        Ok(vec![Expr { kind, span }, value])
+    }
+
     /// `{a.b}`
     fn placeholder(&mut self) -> Result<ExprKind> {
         self.at += 1;
         let mut path = vec![self.name("the name of a placeholder")?];
         while self.symbol(".") {
             path.push(self.name("a name after `.`")?);
+        }
+        if path == ["filters", "breakdown"] || path == ["filters", "interval"] {
+            let is_breakdown = path[1] == "breakdown";
+            if self.symbol("(") {
+                let args = match is_breakdown {
+                    true => self.list_until(")", Self::binding)?.concat(),
+                    false => self.list_until(")", Self::expr)?,
+                };
+                self.expect("}")?;
+                // No function can have such a name, so only the code that knows the
+                // filters can put something in its place.
+                return Ok(ExprKind::Call(Call {
+                    name: format!("{{{}}}", path.join(".")),
+                    args,
+                    ..Call::default()
+                }));
+            }
+            if is_breakdown {
+                return Err(self.unsupported(
+                    "`{filters.breakdown}` without columns",
+                    "Write `{filters.breakdown(properties.plan AS 'plan')}`.",
+                ));
+            }
         }
         if self.is_symbol("(") || self.is_symbol(":") {
             let instead = "Use a name such as `{filters}` or `{variables.country}`.";

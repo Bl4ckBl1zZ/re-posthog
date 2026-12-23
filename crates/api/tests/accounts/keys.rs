@@ -22,7 +22,7 @@ async fn migrated_keys_work_and_get_the_new_hash() {
     let mut has_mask = false;
     for vector in vectors()["api_keys"].as_array().unwrap() {
         let part = |name: &str| vector[name].as_str().unwrap().to_owned();
-        let (key, stored) = (part("prefix") + &part("body"), part("stored"));
+        let (key, stored) = (part("prefix") + part("body").as_str(), part("stored"));
         let forms = [stored.clone(), sha256_form(&key)];
         for query in [
             "DELETE FROM personal_api_keys WHERE secure_value = ANY($1)",

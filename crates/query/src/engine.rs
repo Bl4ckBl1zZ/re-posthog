@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use app_core::context::Context;
 use app_core::error::ApiError;
-use app_core::ids::TeamId;
+use app_core::ids::{TeamId, UserId};
 use app_core::persons::PersonStore;
 use app_core::query::{Freshness, QueryEngine, QueryRequest, QueryResponse};
 use app_core::teams::{Team, TeamDirectory};
@@ -26,22 +26,28 @@ use crate::dates::{Clock, DateRange};
 use crate::events_query::EventsQuery;
 use crate::execute::{Database, Limits, Rows, RunError, count_values, fetch, walk};
 use crate::filters::{Filters, Rules, Scope, constant, properties};
-use crate::hogql::ast;
+use crate::hogql::ast::{self, ExprKind};
 use crate::hogql::schema::View;
 use crate::hogql::{
-    self, Action, Cohort, Compiled, Environment, Input, Inputs, Options, PropertyOwner,
+    self, Action, Cohort, Compiled, Environment, Input, Inputs, Options, ParamValue, PropertyOwner,
     PropertyType, channel_rules, compile, parse_query,
 };
-use crate::insights::{Insight, laid_over};
-use crate::queue::Queue;
+use crate::insights::{CompareInput, Insight, laid_over};
+use crate::queue::{Queue, Slot, Who};
 use crate::web;
 use crate::work::aside;
 
 /// Queries that run at the same time. ClickHouse has 1.7 GB for them, its caches and
 /// its merges.
 const RUNNING: usize = 2;
-/// Longer than one query may take, so that everyone gets a turn.
-const QUEUE_TIME: Duration = Duration::from_secs(70);
+/// Long enough for all tiles of a few dashboards. Who closes the page leaves the queue.
+const QUEUE_TIME: Duration = Duration::from_secs(300);
+/// How often a query without enough memory runs again, and how long it waits before.
+const AGAIN: [Duration; 3] = [
+    Duration::ZERO,
+    Duration::from_secs(1),
+    Duration::from_secs(5),
+];
 /// Results that are read at the same time may need this much memory together, in KB.
 const READING: u32 = 40_000;
 /// Larger results are not kept.
@@ -57,6 +63,8 @@ pub struct Target {
     pub team: Arc<Team>,
     pub environment: Arc<Environment>,
     pub clock: Clock,
+    /// Whose turn it is when queries wait.
+    pub user: Option<UserId>,
 }
 
 /// How to run a query.
@@ -192,7 +200,7 @@ fn general(error: &RunError) -> ApiError {
             detail: (*message).to_owned(),
             attr: Some("query".to_owned()),
         },
-        RunError::Busy => ApiError::Unavailable(error.to_string()),
+        RunError::Busy | RunError::Crowded => ApiError::Unavailable(error.to_string()),
         // Only the code of a refusal, never its message.
         RunError::Other(error) => ApiError::internal(error.to_string()),
     }
@@ -310,11 +318,19 @@ impl Engine {
             ("fold", team, &compiled.sql, &compiled.params, rules)
         ));
         let work = async {
-            let slot = self.queue.slot(team, QUEUE_TIME).await;
-            let slot = slot.ok_or(RunError::Busy)?;
-            let mut all = S::default();
-            let add = |line: &[u8]| each(&mut all, line);
-            walk(&self.database, &compiled, run.limits, slot, add).await?;
+            let mut tries = self.tries(target, &compiled);
+            let all = loop {
+                let slot = tries.slot().await?;
+                let mut all = S::default();
+                let add = |line: &[u8]| each(&mut all, line);
+                match walk(&self.database, &compiled, run.limits, slot, add).await {
+                    Err(RunError::Crowded) if tries.are_left() => {}
+                    done => {
+                        done?;
+                        break all;
+                    }
+                }
+            };
             serde_json::to_vec(&all)
                 .map(Bytes::from)
                 .map_err(|error| RunError::Other(error.into()))
@@ -350,6 +366,19 @@ impl Engine {
         Ok((self.results.try_get_with(key, work).await?, false))
     }
 
+    fn tries(&self, target: &Target, compiled: &Compiled) -> Tries<'_> {
+        let params = compiled.params.0.iter().map(|param| match &param.value {
+            ParamValue::Text(text) => text.len(),
+            ParamValue::List(list) => list.iter().map(String::len).sum(),
+        });
+        Tries {
+            queue: &self.queue,
+            who: (target.environment.team, target.user),
+            bytes: compiled.sql.len() + params.sum::<usize>(),
+            done: 0,
+        }
+    }
+
     async fn answer(
         &self,
         target: &Target,
@@ -364,9 +393,14 @@ impl Engine {
             (team, &compiled.sql, &compiled.params, limits.result_bytes)
         ));
         let work = async {
-            let slot = self.queue.slot(team, QUEUE_TIME).await;
-            let slot = slot.ok_or(RunError::Busy)?;
-            fetch(&self.database, &compiled, limits, slot).await
+            let mut tries = self.tries(target, &compiled);
+            loop {
+                let slot = tries.slot().await?;
+                match fetch(&self.database, &compiled, limits, slot).await {
+                    Err(RunError::Crowded) if tries.are_left() => {}
+                    done => return done,
+                }
+            }
         };
         let (kept, is_cached) = self.kept(key.into(), max_age, work).await?;
         // Measured: a value needs 32 bytes, and its text a place of its own.
@@ -394,6 +428,33 @@ impl Engine {
             is_cached,
             _room: room,
         })
+    }
+}
+
+/// The turns of one query. If there was no memory because of others, it gets another
+/// one, in which it runs alone.
+struct Tries<'a> {
+    queue: &'a Queue,
+    who: Who,
+    bytes: usize,
+    done: usize,
+}
+
+impl Tries<'_> {
+    fn are_left(&self) -> bool {
+        self.done <= AGAIN.len()
+    }
+
+    async fn slot(&mut self) -> Result<Slot, RunError> {
+        let is_again = self.done > 0;
+        let slot = self.queue.slot(self.who, self.bytes, is_again, QUEUE_TIME);
+        let slot = slot.await.ok_or(RunError::Busy)?;
+        if is_again {
+            tracing::info!(team = %self.who.0, "a query runs again for lack of memory");
+            tokio::time::sleep(AGAIN[self.done - 1]).await;
+        }
+        self.done += 1;
+        Ok(slot)
     }
 }
 
@@ -485,6 +546,7 @@ pub async fn load_target(
         week_starts_monday: team.week_starts_monday,
     };
     Ok(Target {
+        user: None,
         team,
         environment: Arc::new(environment),
         clock,
@@ -509,6 +571,90 @@ struct HogQlFilters {
     properties: Value,
     filter_test_accounts: Option<bool>,
     interval: Option<String>,
+    breakdown_filter: Value,
+    compare_filter: Option<CompareInput>,
+}
+
+impl HogQlFilters {
+    /// The property to break down by, for `{filters.breakdown(...)}`.
+    fn breakdown(&self) -> Result<Option<String>, &'static str> {
+        let filter = &self.breakdown_filter;
+        let (property, kind, bins) = match filter["breakdowns"].as_array().map(Vec::as_slice) {
+            Some([one]) => (&one["property"], &one["type"], &one["histogram_bin_count"]),
+            Some([_, _, ..]) => return Err("It works with one breakdown, not with several."),
+            _ => (
+                &filter["breakdown"],
+                &filter["breakdown_type"],
+                &filter["breakdown_histogram_bin_count"],
+            ),
+        };
+        let property = match property {
+            Value::Array(list) if list.len() > 1 => {
+                return Err("It works with one breakdown, not with several.");
+            }
+            Value::Array(list) => list.first().unwrap_or(&Value::Null),
+            one => one,
+        };
+        if property.is_null() {
+            return Ok(None);
+        }
+        if kind == "cohort" {
+            return Err("It cannot break down by cohorts.");
+        }
+        if !bins.is_null() {
+            return Err("It cannot make groups of numbers.");
+        }
+        Ok(Some(match property {
+            Value::String(text) => text.clone(),
+            other => other.to_string(),
+        }))
+    }
+
+    /// What `{filters.breakdown(...)}` or `{filters.interval(...)}` stands for.
+    fn call(&self, call: &ast::Call, span: hogql::Span) -> Result<Option<ExprKind>, hogql::Error> {
+        let wrong = |message: String| hogql::Error::new(message, span);
+        match call.name.as_str() {
+            "{filters.interval}" => {
+                let units = ["second", "minute", "hour", "day", "week", "month"];
+                let usual = match call.args.as_slice() {
+                    [] => "day",
+                    [
+                        ast::Expr {
+                            kind: ExprKind::Constant(ast::Constant::String(unit)),
+                            ..
+                        },
+                    ] if units.contains(&unit.as_str()) => unit,
+                    _ => {
+                        let message = "`{filters.interval(...)}` needs one interval.";
+                        return Err(wrong(message.into()).suggest("Such as `'week'`."));
+                    }
+                };
+                let unit = self.interval.as_deref().unwrap_or(usual);
+                Ok(Some(ast::Expr::from(unit).kind))
+            }
+            "{filters.breakdown}" => {
+                let key = self
+                    .breakdown()
+                    .map_err(|why| wrong(format!("`{{filters.breakdown(...)}}`: {why}")))?;
+                // One group for all.
+                let Some(key) = key else {
+                    return Ok(Some(ExprKind::Constant(ast::Constant::Null)));
+                };
+                let (pairs, _) = call.args.as_chunks::<2>();
+                let found = pairs.iter().find(|[name, _]| {
+                    matches!(&name.kind, ExprKind::Constant(ast::Constant::String(name)) if *name == key)
+                });
+                let Some([_, value]) = found else {
+                    let message =
+                        format!("`{{filters.breakdown(...)}}` has no column for `{key}`.");
+                    let instead = format!("Add `my_column AS '{key}'`, or `null AS '{key}'`.");
+                    return Err(wrong(message).suggest(instead));
+                };
+                Ok(Some(value.kind.clone()))
+            }
+            _ => Ok(None),
+        }
+    }
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -538,6 +684,10 @@ struct DashboardFilters {
     #[serde(rename = "explicitDate")]
     explicit_date: Option<bool>,
     properties: Value,
+    interval: Option<String>,
+    breakdown_filter: Value,
+    #[serde(rename = "filterTestAccounts")]
+    filter_test_accounts: Option<bool>,
 }
 
 pub(crate) fn read<T: for<'de> Deserialize<'de>>(attr: &str, value: &Value) -> Result<T, ApiError> {
@@ -564,6 +714,15 @@ impl HogQlQuery {
             if !over.properties.is_null() {
                 let both = vec![std::mem::take(&mut own.properties), over.properties];
                 own.properties = Value::Array(both);
+            }
+            if over.interval.is_some() {
+                own.interval = over.interval;
+            }
+            if !over.breakdown_filter.is_null() {
+                own.breakdown_filter = over.breakdown_filter;
+            }
+            if over.filter_test_accounts.is_some() {
+                own.filter_test_accounts = over.filter_test_accounts;
             }
         }
         if let Some(over) = variables.filter(|value| !value.is_null()) {
@@ -614,7 +773,21 @@ impl HogQlQuery {
                 hogql::Error::new(format!("`{text}` is not a date."), hogql::Span::default())
             })?;
             let dates = &filters.dates;
-            filters.previous = target.clock.previous(from, to, explicit, dates);
+            let compare = given.compare_filter.as_ref();
+            let compare = compare.and_then(|compare| compare.compare_to.as_deref());
+            filters.previous = match compare.filter(|text| !text.is_empty()) {
+                None => target.clock.previous(from, to, explicit, dates),
+                Some(_) if dates.from.is_none() => None,
+                Some(text) => {
+                    let friendly = &target.team.settings["human_friendly_comparison_periods"];
+                    let friendly = friendly == &Value::Bool(true);
+                    let previous = target.clock.compared_to(dates, text, friendly);
+                    Some(previous.ok_or_else(|| {
+                        let message = format!("`{text}` is not a time to compare with.");
+                        hogql::Error::new(message, hogql::Span::default()).suggest("Such as `-1y`.")
+                    })?)
+                }
+            };
         }
         let mut limits = |path: &str, range: &DateRange| {
             for (name, time) in [("from", range.from), ("to", range.to)] {
@@ -628,6 +801,14 @@ impl HogQlQuery {
         }
         let interval = given.interval.as_deref().unwrap_or("day");
         inputs.set("filters.interval", interval.into());
+        query.visit_mut(&mut |expr| {
+            if let ExprKind::Call(call) = &expr.kind
+                && let Some(kind) = given.call(call, expr.span)?
+            {
+                expr.kind = kind;
+            }
+            Ok(())
+        })?;
         inputs.apply(query)?;
         Ok(filters)
     }
@@ -736,11 +917,21 @@ impl Engine {
 #[async_trait]
 impl QueryEngine for Engine {
     async fn run(&self, team: TeamId, request: QueryRequest) -> Result<QueryResponse, ApiError> {
+        self.run_for(team, None, request).await
+    }
+
+    async fn run_for(
+        &self,
+        team: TeamId,
+        user: Option<UserId>,
+        request: QueryRequest,
+    ) -> Result<QueryResponse, ApiError> {
         let node = unwrap(&request.query);
         let Some(kind) = node.get("kind").and_then(Value::as_str) else {
             return Err(ApiError::invalid("query", "The query has no `kind`."));
         };
-        let target = self.target(team).await?;
+        let mut target = self.target(team).await?;
+        target.user = user;
         let max_age = match request.freshness {
             Freshness::CacheAllowed => None,
             Freshness::Recalculate => Some(Duration::ZERO),

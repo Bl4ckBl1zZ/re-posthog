@@ -37,12 +37,13 @@ Files have the number and a name; add ClickHouse ones to `crates/core/src/schema
   stored formats, not code. `docs/compat` has notes.
 
 ## Building
-Use VMs for builds and tests; there is one for every job, 8 cores each:
-`wsl -d rewrite -e dev boat-run <lane> '<path>' -- <cmd>`. It starts a VM if none is free (about
-a minute) and somebody else deletes idle ones, so never wait for a slot and never --start or
---stop. Send all checks that belong together as one job, since a new VM builds from zero. The VM
-gets the files that Git knows or does not ignore, nothing from C:, and gives back only its output.
-The PC has 4 slots (`dev run`): only for what needs files here, the reference PostHog, or images.
-At most two jobs at once per agent. Synthetic data only.
-Scripts of yours belong in your worktree or your own scratchpad, never in the shared `$TEMP`,
-where agents overwrite each other's files.
+Two places, both good. Take the one with the shorter queue:
+- PC: `wsl -d rewrite -e dev run --mem 3 <lane:port> '<path>' -- <cmd>`, 4 slots
+  (`dev slot --status`). First choice for small checks: your build folder is still there.
+- VM: `wsl -d rewrite -e dev boat-run <lane:port> '<path>' -- <cmd>`, 8 cores each
+  (`dev boat-run --status`). For whole suites, large data and browsers. The hours are limited, so
+  no trial runs there: check first that it compiles. Never --start or --stop. The VM gets the
+  files that Git knows or does not ignore, nothing from C:, and gives back only its output.
+Always use the installed `dev`, not a copy in a worktree. At most two jobs at once per agent.
+Synthetic data only. Scripts of yours belong in your worktree or your own scratchpad, never in
+the shared `$TEMP`, where agents overwrite each other's files.
