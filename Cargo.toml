@@ -95,7 +95,7 @@ regex-syntax = { version = "=0.8.11", default-features = false }
 proguard = "=5.9.0"
 reqwest = { version = "0.13.5", default-features = false, features = ["http2", "json", "query", "rustls", "stream"] }
 rust-embed = { version = "8.14.0", features = ["deterministic-timestamps", "mime-guess"] }
-rustix = { version = "1.1.7", features = ["fs"] }
+rustix = { version = "1.1.7", features = ["fs", "process"] }
 scrypt = "0.12.0"
 semver = "1.0.28"
 serde = { version = "1.0.230", features = ["derive", "rc"] }

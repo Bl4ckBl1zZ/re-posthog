@@ -35,8 +35,10 @@ const test = base.extend<Shop>({
   return cart.customer.name + total
 }
 `);
+    // Two callers: the function of one is put into it, and then the map of webpack leaves out its file.
     writeFileSync(join(app, "src/main.js"), `import { checkOut } from './cart.js'
 document.querySelector('#buy').addEventListener('click', () => checkOut({ items: [] }))
+document.querySelector('#buy').addEventListener('blur', () => checkOut({ items: [], customer: {} }))
 `);
     await use(app);
     rmSync(app, { recursive: true });

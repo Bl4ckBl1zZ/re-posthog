@@ -5215,12 +5215,13 @@ export interface components {
             /** Format: int64 */
             value: number;
         };
-        /** @description One of `status` and `assignee`, as `action` says. */
+        /** @description One of `status`, `severity` and `assignee`, as `action` says. */
         BulkChange: {
-            /** @description `set_status` or `assign` */
+            /** @description `set_status`, `set_severity` or `assign` */
             action: string;
             assignee?: components["schemas"]["Assignee"] | null;
             ids: string[];
+            severity?: components["schemas"]["Severity"] | null;
             status?: components["schemas"]["Status"] | null;
         };
         BulkDelete: {
@@ -6579,6 +6580,7 @@ export interface components {
             name: string;
             /** Format: date-time */
             resolved_at?: string | null;
+            severity?: components["schemas"]["Severity"] | null;
             status: components["schemas"]["Status"];
         };
         /** @description What is missing stays as it is. */
@@ -6752,6 +6754,8 @@ export interface components {
              * @default
              */
             search: string;
+            /** @default null */
+            severity: components["schemas"]["Severity"] | null;
             /** @default null */
             status: components["schemas"]["Status"] | null;
         };
@@ -8643,6 +8647,8 @@ export interface components {
              */
             used_today_bytes?: number | null;
         };
+        /** @enum {string} */
+        Severity: "low" | "medium" | "high" | "critical";
         Share: {
             /** Format: int64 */
             count: number;

@@ -86,8 +86,17 @@ fn read(properties: &BTreeMap<String, Box<RawValue>>, key: &str) -> Option<Value
 }
 
 fn read_text(properties: &BTreeMap<String, Box<RawValue>>, key: &str) -> Option<String> {
-    let text = read(properties, key)?.as_str()?.to_owned();
+    let text = read(properties, key)?.as_str()?.replace('\0', "\u{fffd}");
     (!text.is_empty()).then_some(text)
+}
+
+fn without_nul(value: &mut Value) {
+    match value {
+        Value::String(text) if text.contains('\0') => *text = text.replace('\0', "\u{fffd}"),
+        Value::Array(items) => items.iter_mut().for_each(without_nul),
+        Value::Object(fields) => fields.values_mut().for_each(without_nul),
+        _ => {}
+    }
 }
 
 impl Processor {
@@ -379,7 +388,11 @@ impl Work {
     fn read(item: &Item) -> Result<Self, Option<String>> {
         let properties = serde_json::from_str::<BTreeMap<String, Box<RawValue>>>(&item.properties);
         let mut properties = properties.map_err(|_| None)?;
-        let list = read(&properties, "$exception_list").unwrap_or_default();
+        let mut list = read(&properties, "$exception_list").unwrap_or_default();
+        // Postgres refuses it.
+        if item.properties.contains("\\u0000") {
+            without_nul(&mut list);
+        }
         let list = stack::parse(&list);
         let mut list = match list {
             Ok(list) => list,

@@ -1,6 +1,7 @@
 //! Against the lane's databases, with the real query engine.
 
 use std::sync::Arc;
+use std::time::Duration;
 
 use app_core::context::Context;
 use app_core::ids::UserId;
@@ -408,6 +409,44 @@ async fn uploaded_source_maps() {
         .await
         .unwrap();
     assert_eq!(frame(&gone)["resolved"], false);
+}
+
+/// Anybody can send these. One that Postgres refuses would stop the events of its project.
+#[tokio::test]
+async fn nul_in_any_field_of_a_frame() {
+    let s = setup().await;
+    for frame in [
+        json!({"platform": "web:javascript", "chunk_id": "a\0", "lineno": 1, "colno": 1}),
+        json!({"platform": "node:javascript", "chunk_id": "a\0", "lineno": 1, "colno": 1,
+            "context_line": "x"}),
+        json!({"platform": "java", "map_id": "a\0", "module": "\0", "function": "\0"}),
+        json!({"platform": "custom", "lang": "a\0", "lineno": 1, "context_line": "x"}),
+        json!({"platform": "a\0", "lineno": 1, "context_line": "x"}),
+        json!({"platform": "web:javascript", "filename": "https://a.invalid/\0.js\0",
+            "lineno": 1, "colno": 1}),
+    ] {
+        let event = json!({"$release_id": "\0", "$app_namespace": "\0", "$app_version": "\0",
+            "$issue_name": "\0", "$exception_list": [{"type": "E", "value": "v",
+                "module": "\0", "stacktrace": {"type": "raw", "frames": [frame]}}]});
+        assert!(s.process(&event, Utc::now()).await.is_some(), "{frame}");
+    }
+}
+
+#[tokio::test]
+async fn servers_that_do_not_answer_are_left_alone() {
+    let s = setup().await;
+    let server = MockServer::start().await;
+    let slow = ResponseTemplate::new(200).set_delay(Duration::from_secs(60));
+    Mock::given(path("/slow.js"))
+        .respond_with(slow)
+        .expect(1)
+        .mount(&server)
+        .await;
+    let event = browser(&format!("{}/slow.js", server.uri()), None);
+    s.process(&event, Utc::now()).await.unwrap();
+    let start = std::time::Instant::now();
+    s.process(&event, Utc::now()).await.unwrap();
+    assert!(start.elapsed() < Duration::from_secs(3));
 }
 
 #[tokio::test]

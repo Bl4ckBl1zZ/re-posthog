@@ -480,7 +480,11 @@ impl<'a> RawFrame<'a> {
             raw_id: self.id(),
             mangled_name: clean(self.function()),
             // Hermes has all code on one line.
-            line: if is_hermes { Some(1) } else { self.number("lineno") },
+            line: if is_hermes {
+                Some(1)
+            } else {
+                self.number("lineno")
+            },
             column: self.number("colno"),
             source: self.text("filename").map(clean),
             module: self.map_id().and(self.text("module")).map(clean),
@@ -794,7 +798,9 @@ mod tests {
         let hermes = |more: Value| {
             let mut raw = json!({"platform": "hermes", "filename": "main.jsbundle",
                 "function": "c", "colno": 82, "in_app": true});
-            raw.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+            raw.as_object_mut()
+                .unwrap()
+                .extend(more.as_object().unwrap().clone());
             frame(raw)
         };
         let nameless = hermes(json!({}));
