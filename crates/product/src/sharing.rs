@@ -425,15 +425,58 @@ fn is_open(context: &Context, link: &Link, token: &str, headers: &HeaderMap) -> 
     })
 }
 
-/// Only what is needed to draw it: no people, no addresses.
+/// The query as far as the page needs it to draw the result. Filters often have names and
+/// addresses of people or customers, and SQL tells how the data is built.
+fn public_query(query: &Value) -> Value {
+    const HIDDEN: [&str; 10] = [
+        "properties",
+        "fixedProperties",
+        "filters",
+        "variables",
+        "values",
+        "where",
+        "having",
+        "modifiers",
+        "pathsHogQLExpression",
+        "math_hogql",
+    ];
+    match query {
+        Value::Array(items) => items.iter().map(public_query).collect(),
+        Value::Object(map) => {
+            let shown = map.iter().filter(|(key, _)| !HIDDEN.contains(&key.as_str()));
+            let shown = shown.map(|(key, value)| match value {
+                // `query` of a SQL query is its text.
+                Value::String(_) if key == "query" => (key.clone(), Value::from("")),
+                value => (key.clone(), public_query(value)),
+            });
+            Value::Object(shown.collect())
+        }
+        other => other.clone(),
+    }
+}
+
+/// PostHog's results repeat the filters of each series. Rows of SQL stay as they are.
+fn public_result(result: &mut Value) {
+    let Value::Array(items) = result else { return };
+    for item in items {
+        if let Value::Object(map) = item {
+            for key in ["action", "filter", "persons", "persons_urls"] {
+                map.remove(key);
+            }
+        } else {
+            // Steps of a funnel, by breakdown.
+            public_result(item);
+        }
+    }
+}
+
+/// Only what is needed to draw it: no people, no addresses, no filters.
 fn public_insight(insight: &Value) -> Value {
     let shown = [
         "id",
         "short_id",
         "name",
         "description",
-        "query",
-        "tags",
         "result",
         "columns",
         "types",
@@ -445,7 +488,21 @@ fn public_insight(insight: &Value) -> Value {
     let fields = shown
         .iter()
         .filter_map(|key| Some(((*key).to_owned(), insight.get(*key)?.clone())));
-    Value::Object(fields.collect::<Map<_, _>>())
+    let mut shown = fields.collect::<Map<_, _>>();
+    public_answer(&insight["query"], &mut shown);
+    shown.insert("query".into(), public_query(&insight["query"]));
+    Value::Object(shown)
+}
+
+/// Cleans the fields of a result. An error can quote the query.
+fn public_answer(query: &Value, answer: &mut Map<String, Value>) {
+    let is_sql = query["source"]["kind"] == "HogQLQuery" || query["kind"] == "HogQLQuery";
+    if let Some(result) = answer.get_mut("result").filter(|_| !is_sql) {
+        public_result(result);
+    }
+    if let Some(error) = answer.get_mut("query_error").filter(|error| !error.is_null()) {
+        *error = json!({"code": "error", "detail": "This insight cannot be calculated now."});
+    }
 }
 
 /// What the link shows, with the last known results. The page asks for new ones by tile.
@@ -483,7 +540,7 @@ async fn open(
             });
         let tiles: Vec<_> = tiles.collect();
         shown["dashboard"] = json!({"id": id, "name": dashboard["name"],
-            "description": dashboard["description"], "filters": dashboard["filters"],
+            "description": dashboard["description"],
             "tiles": tiles});
     } else if let Some(id) = link.insight_id {
         let id = id.to_string();
@@ -537,7 +594,8 @@ async fn tile(
         variables,
     };
     // Strangers cannot make us calculate again and again.
-    let result = answer(&context, link.team_id, question, Refresh::Allowed).await?;
+    let mut result = answer(&context, link.team_id, question, Refresh::Allowed).await?;
+    public_answer(&query, &mut result);
     Ok(Json(result.into()))
 }
 

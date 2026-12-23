@@ -1,4 +1,4 @@
-import { useEffect, useMemo } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 
 import { useIsFetching, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
@@ -11,9 +11,11 @@ import { Banner } from '@/components/banner'
 import { Button, IconButton } from '@/components/button'
 import { ErrorState, Skeleton } from '@/components/states'
 import { TimeAgo } from '@/components/time'
+import type { Actors } from '@/features/insights/actors'
+import { InsightResult } from '@/features/insights/insight-result'
+import { PersonsPanel } from '@/features/insights/persons-panel'
 
 import { type InsightAnswer, type Tile, toInsightAnswer } from './api'
-import { InsightResult } from './insight-result'
 import { insightName } from './names'
 import { TileFrame, useWasSeen } from './tile'
 
@@ -31,7 +33,9 @@ export function InsightTile({ tile, spec, isStoredFor, actions, movable = false 
   const { team } = useCurrentProject()
   const { ref, seen } = useWasSeen()
   const run = useQueryRun(team.id, seen ? spec : null)
+  const [actors, setActors] = useState<Actors | null>(null)
   const { insight } = tile
+  // The list of persons knows nothing of filters of the dashboard, and would show others than were counted.
   const stored = isStoredFor && insight.last_refresh ? insight : null
   const answer: InsightAnswer | null = run.data ? toInsightAnswer(run.data) : stored
   const name = insightName(insight)
@@ -44,8 +48,8 @@ export function InsightTile({ tile, spec, isStoredFor, actions, movable = false 
         actions={actions}
         title={
           <Link
-            to="/project/$teamId/$"
-            params={{ teamId: team.id, _splat: `insights/${insight.short_id}` }}
+            to="/project/$teamId/insights/$shortId"
+            params={{ teamId: team.id, shortId: insight.short_id }}
             className="hover:underline"
           >
             {name}
@@ -71,8 +75,9 @@ export function InsightTile({ tile, spec, isStoredFor, actions, movable = false 
           </div>
         }
       >
-        {(height) => <TileResult answer={answer} error={run.error} isStopped={run.isCancelled} onRetry={run.refresh} insight={insight} name={name} height={height} timezone={team.timezone} />}
+        {(height) => <TileResult answer={answer} error={run.error} isStopped={run.isCancelled} onRetry={run.refresh} insight={insight} name={name} height={height} timezone={team.timezone} {...(!spec.filtersOverride && !spec.variablesOverride && { onPick: setActors })} />}
       </TileFrame>
+      <PersonsPanel teamId={team.id} actors={actors} onClose={() => setActors(null)} />
     </div>
   )
 }
@@ -86,16 +91,28 @@ interface TileResultProps {
   name: string
   height: number
   timezone: string
-  weekStart?: 0 | 1
+  /** Not on shared pages: visitors must not see persons. */
+  onPick?: ((actors: Actors) => void) | undefined
 }
 
-export function TileResult({ answer, error, isStopped = false, onRetry, insight, name, height, timezone, weekStart }: TileResultProps) {
+export function TileResult({ answer, error, isStopped = false, onRetry, insight, name, height, timezone, onPick }: TileResultProps) {
   const problem = error && explainQueryError(error)
   if (answer) {
     return (
       <div className="px-2 pb-1">
         {problem && <Banner tone="warning">Could not refresh: {problem.detail}</Banner>}
-        <InsightResult query={insight.query} answer={answer} title={name} height={height - 8} timezone={timezone} weekStart={weekStart} />
+        <InsightResult
+          query={insight.query}
+          results={answer.result}
+          columns={answer.columns}
+          title={name}
+          // Room for the legend and the notes below the drawing.
+          height={Math.max(120, height - 56)}
+          timezone={timezone}
+          computedAt={answer.last_refresh ?? undefined}
+          toolbar={false}
+          onPick={onPick}
+        />
       </div>
     )
   }
