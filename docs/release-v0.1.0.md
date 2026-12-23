@@ -14,8 +14,8 @@ migrations. The results below stay those of `1107cf16`; those of the new build a
 - The features of all three stages of the [plan](../PLAN.md) are built, with the gaps below.
 - In the tests that stopped programs, cut the power, filled disks or sent too much, no acknowledged event was lost or stored twice.
 - It stays within its budget of memory and CPU.
-- **Two serious security findings are open in `1107cf16`:** somebody who is signed in can use up the memory of the server or end the app.
-  Both are to be fixed before the release.
+- **Two serious security findings in `1107cf16`:** somebody who is signed in can use up the memory of the server, or end the app.
+  The first is fixed for the final build, the second is **OPEN**.
 - Of the server tests, **one failed again when repeated**: large results took a little more memory than its limit, which was then raised. Six others failed first and passed when repeated.
   Parts of the attack suite failed on 4 CPUs.
 - Install, backup, restore and update passed on x86. **On ARM it was only tried under emulation, and mostly in an earlier version.**
@@ -92,7 +92,7 @@ Done on 22 and 23 December by agents that also built parts of the program, not b
 from reading code. **It was never done as a whole on `1107cf16`:** they read the code of that time, not every line, and later
 single changes. On `1107cf16` only the attack suite ran.
 
-**Two high findings are open in `1107cf16`**, the first lines under *Open*. All other critical and high ones that the reviewers know of
+**Two high findings are open in `1107cf16`.** One is fixed after it, the other is the first line under *Open*. All other critical and high ones that the reviewers know of
 are fixed there. "Critical" and "high" are their own ratings:
 
 | Where | Found | Fixed in |
@@ -105,7 +105,15 @@ are fixed there. "Critical" and "high" are their own ratings:
 | Accounts | 6 high, in three checks: logins, resets of passwords, rights of keys | `e7446655`, `b9cbe1de`, `7e4df05e` |
 | Copy from PostHog | 3 high: odd or hostile data of the source | `53869793` |
 
-Fixed after `1107cf16`, so only in the final build, without a rating known here:
+Fixed after `1107cf16`, so only in the final build:
+
+- High if people of other owners have projects on the server, otherwise medium: a member could use up the memory of the server with rules for exceptions,
+  logs or traces. The patterns of all rules of a project now share a limit (`eb456773`, `0cd70517`). Rules over it do nothing, and the
+  data is stored. The move names such rules.
+- Not rated here: three ways in which a member could take much memory or many places at once, with correlations and paths of a funnel (`e224f6d9`), previews
+  of actions, survey results and AI traces (`9097389a`), and exports of persons (`09362f73`).
+
+And without a rating known here:
 
 - The gate can no longer be open to the world by mistake, no passwords of PostHog stay behind after the move is closed, and the folder for
   the reports of the move is closed to others (`af70eacc`).
@@ -118,8 +126,6 @@ that was built anew for each request (`5119dee2`).
 
 Open:
 
-- **OPEN, high, being fixed before the release:** somebody who is signed in can use up the memory of the server. Strangers cannot. High if people of other
-  owners have projects on the server, medium if all belong to one owner. The details follow once it is fixed.
 - **OPEN, high, being fixed before the release:** a member who may change exports can end the app. Strangers cannot. High if not all members are
   trusted, otherwise medium. The details follow once it is fixed.
 - **OPEN, running:** a reading of what changed late in error tracking, experiments, logs, capture, AI, flags, recordings and surveys.
@@ -190,8 +196,8 @@ stored and tried again. It also does not show the log on disk being trimmed, whi
 | The images, install, backup, restore, update | **OPEN** |
 
 **OPEN, to be confirmed on the final commit:** the part of the attack suite in which SDKs catch up will not be repeated. It needs a large
-machine. On `1107cf16` it passed with 8 CPUs, and failed twice with 4. The security fix changes how some logs and exceptions are handled when
-they arrive. The code that takes in and stores events is not meant to change, which is still to be checked.
+machine. On `1107cf16` it passed with 8 CPUs, and failed twice with 4. After `1107cf16` the rules changed that decide which
+logs, spans and exceptions are stored (`eb456773`, `0cd70517`). The code that takes in and stores events is not meant to change, which is still to be checked.
 
 ## Memory and CPU
 
@@ -284,7 +290,7 @@ The copy takes about 3.3 minutes for each million events, measured up to 6 milli
 
 ## Open before the release
 
-- [ ] **OPEN** The fixes of the two high findings of the security review
+- [ ] **OPEN** The fix of the second high finding of the security review
 - [ ] **OPEN** The end of the security review that still runs
 - [ ] **OPEN** Changes of persons under load on `1107cf16`
 - [ ] **OPEN** The run over 90 million events
