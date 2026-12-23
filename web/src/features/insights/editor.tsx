@@ -1,4 +1,5 @@
-import { Plus, X } from 'lucide-react'
+import { ChevronDown, ChevronRight, Plus, X } from 'lucide-react'
+import { useState } from 'react'
 
 import type { TrendResult } from '@/charts'
 import { Button, IconButton } from '@/components/button'
@@ -154,6 +155,24 @@ const SUMMARIES = [
 /** Displays without a series for each result. */
 const WITHOUT_LOOKS = ['BoldNumber', 'Metric', 'BoxPlot', 'CalendarHeatmap', 'TwoDimensionalHeatmap', 'WorldMap']
 
+/**
+ * Behind a button, unless one of them is set: they are many, and most people need none. Each switch
+ * also takes a while to draw.
+ */
+const RARE = [
+  'minDecimalPlaces',
+  'showMultipleYAxes',
+  'showTrendLines',
+  'showMovingAverage',
+  'showConfidenceIntervals',
+  'yAxisStartAtZero',
+  'yAxisMin',
+  'yAxisMax',
+  'xAxisLabel',
+  'yAxisLabel',
+  'showAlertThresholdLines',
+] as const satisfies (keyof TrendsFilter)[]
+
 function TrendsLook({ query, onChange, results }: EditorProps) {
   const filter = query.trendsFilter ?? {}
   const change = (next: Partial<TrendsFilter>) => onChange({ ...query, trendsFilter: without({ ...filter, ...next }) })
@@ -166,6 +185,8 @@ function TrendsLook({ query, onChange, results }: EditorProps) {
   const fromZero = filter.yAxisStartAtZero !== false
   const isShares = isStacked && filter.showPercentStackView === true
   const hasRange = hasAxes && !display.includes('Bar') && !isLog && !isShares
+  const rare = RARE.filter((key) => filter[key] !== undefined && filter[key] !== (key === 'yAxisStartAtZero')).length
+  const [isOpen, setIsOpen] = useState(rare > 0)
   return (
     <Section title="Look">
       <Setting label="Values">
@@ -182,9 +203,6 @@ function TrendsLook({ query, onChange, results }: EditorProps) {
       <Setting label="Decimals">
         <NumberBox label="Decimals" optional min={0} max={10} placeholder="Auto" value={filter.decimalPlaces} onChange={(decimalPlaces) => change({ decimalPlaces })} />
       </Setting>
-      <Setting label="Fewest decimals">
-        <NumberBox label="Fewest decimals" optional min={0} max={10} placeholder="Auto" value={filter.minDecimalPlaces} onChange={(minDecimalPlaces) => change({ minDecimalPlaces })} />
-      </Setting>
       {overTime && (query.interval ?? 'day') === 'day' && (
         <Setting label="Smoothing">
           <Select inline aria-label="Smoothing" options={SMOOTHING} value={String(filter.smoothingIntervals ?? 1)} onChange={(value) => change({ smoothingIntervals: value === '1' ? undefined : Number(value) })} />
@@ -199,51 +217,6 @@ function TrendsLook({ query, onChange, results }: EditorProps) {
       {hasAxes && (
         <Switch label="Show values on the chart" checked={filter.showValuesOnSeries ?? false} onChange={(on) => change({ showValuesOnSeries: on || undefined })} />
       )}
-      {hasAxes && !isStacked && (
-        <Switch label="Own axes for results of other sizes" checked={filter.showMultipleYAxes ?? false} onChange={(on) => change({ showMultipleYAxes: on || undefined })} />
-      )}
-      {isLines && !isLog && (
-        <>
-          <Switch label="Show trend lines" checked={filter.showTrendLines ?? false} onChange={(on) => change({ showTrendLines: on || undefined })} />
-          <Switch label="Show a moving average" checked={filter.showMovingAverage ?? false} onChange={(on) => change({ showMovingAverage: on || undefined })} />
-          {filter.showMovingAverage && (
-            <Setting label="Average of">
-              <NumberBox label="Periods of the moving average" min={2} max={100} value={movingAverageOf(query)} onChange={(movingAverageIntervals) => change({ movingAverageIntervals })} />
-              <span className="text-muted">periods</span>
-            </Setting>
-          )}
-          <Switch label="Show confidence bands" checked={filter.showConfidenceIntervals ?? false} onChange={(on) => change({ showConfidenceIntervals: on || undefined })} />
-          {filter.showConfidenceIntervals && (
-            <Setting label="Confidence">
-              <NumberBox label="Confidence in percent" whole={false} min={1} max={99.9} value={filter.confidenceLevel ?? CONFIDENCE} onChange={(confidenceLevel) => change({ confidenceLevel })} />
-              <span className="text-muted">%</span>
-            </Setting>
-          )}
-        </>
-      )}
-      {hasRange && (
-        <>
-          <Switch label="Start the axis at zero" checked={fromZero} onChange={(on) => change({ yAxisStartAtZero: on ? undefined : false })} />
-          {!fromZero && (
-            <Setting label="Axis from">
-              <NumberBox label="Lowest value of the axis" optional whole={false} placeholder="Auto" value={filter.yAxisMin} onChange={(yAxisMin) => change({ yAxisMin })} />
-            </Setting>
-          )}
-          <Setting label="Axis to">
-            <NumberBox label="Highest value of the axis" optional whole={false} placeholder="Auto" value={filter.yAxisMax} onChange={(yAxisMax) => change({ yAxisMax })} />
-          </Setting>
-        </>
-      )}
-      {hasAxes && (
-        <Setting label="Axis names">
-          <div className="w-20">
-            <Input aria-label="Name of the horizontal axis" placeholder="Below" value={filter.xAxisLabel ?? ''} onValueChange={(text) => change({ xAxisLabel: text || undefined })} />
-          </div>
-          <div className="w-20">
-            <Input aria-label="Name of the vertical axis" placeholder="Beside" value={filter.yAxisLabel ?? ''} onValueChange={(text) => change({ yAxisLabel: text || undefined })} />
-          </div>
-        </Setting>
-      )}
       {display === 'Metric' && (
         <>
           <Setting label="Number">
@@ -252,10 +225,67 @@ function TrendsLook({ query, onChange, results }: EditorProps) {
           <Switch label="Show the change" checked={filter.metricShowChange !== false} onChange={(on) => change({ metricShowChange: on ? undefined : false })} />
         </>
       )}
-      {hasAxes && (
-        <Switch label="Show the limits of its alerts" checked={filter.showAlertThresholdLines ?? false} onChange={(on) => change({ showAlertThresholdLines: on || undefined })} />
-      )}
       {overTime && <Goals goals={filter.goalLines ?? []} onChange={(goals) => change({ goalLines: goals.length > 0 ? goals : undefined })} />}
+      <div>
+        <Button size="sm" variant="ghost" aria-expanded={isOpen} icon={isOpen ? <ChevronDown size={14} aria-hidden /> : <ChevronRight size={14} aria-hidden />} onClick={() => setIsOpen(!isOpen)}>
+          {!isOpen && rare > 0 ? `More looks (${rare} set)` : 'More looks'}
+        </Button>
+      </div>
+      {isOpen && (
+        <>
+          {hasAxes && (
+            <Switch label="Show the limits of its alerts" checked={filter.showAlertThresholdLines ?? false} onChange={(on) => change({ showAlertThresholdLines: on || undefined })} />
+          )}
+          {hasAxes && !isStacked && (
+            <Switch label="Own axes for results of other sizes" checked={filter.showMultipleYAxes ?? false} onChange={(on) => change({ showMultipleYAxes: on || undefined })} />
+          )}
+          {isLines && !isLog && (
+            <>
+              <Switch label="Show trend lines" checked={filter.showTrendLines ?? false} onChange={(on) => change({ showTrendLines: on || undefined })} />
+              <Switch label="Show a moving average" checked={filter.showMovingAverage ?? false} onChange={(on) => change({ showMovingAverage: on || undefined })} />
+              {filter.showMovingAverage && (
+                <Setting label="Average of">
+                  <NumberBox label="Periods of the moving average" min={2} max={100} value={movingAverageOf(query)} onChange={(movingAverageIntervals) => change({ movingAverageIntervals })} />
+                  <span className="text-muted">periods</span>
+                </Setting>
+              )}
+              <Switch label="Show confidence bands" checked={filter.showConfidenceIntervals ?? false} onChange={(on) => change({ showConfidenceIntervals: on || undefined })} />
+              {filter.showConfidenceIntervals && (
+                <Setting label="Confidence">
+                  <NumberBox label="Confidence in percent" whole={false} min={1} max={99.9} value={filter.confidenceLevel ?? CONFIDENCE} onChange={(confidenceLevel) => change({ confidenceLevel })} />
+                  <span className="text-muted">%</span>
+                </Setting>
+              )}
+            </>
+          )}
+          {hasRange && (
+            <>
+              <Switch label="Start the axis at zero" checked={fromZero} onChange={(on) => change({ yAxisStartAtZero: on ? undefined : false })} />
+              {!fromZero && (
+                <Setting label="Axis from">
+                  <NumberBox label="Lowest value of the axis" optional whole={false} placeholder="Auto" value={filter.yAxisMin} onChange={(yAxisMin) => change({ yAxisMin })} />
+                </Setting>
+              )}
+              <Setting label="Axis to">
+                <NumberBox label="Highest value of the axis" optional whole={false} placeholder="Auto" value={filter.yAxisMax} onChange={(yAxisMax) => change({ yAxisMax })} />
+              </Setting>
+            </>
+          )}
+          {hasAxes && (
+            <Setting label="Axis names">
+              <div className="w-20">
+                <Input aria-label="Name of the horizontal axis" placeholder="Below" value={filter.xAxisLabel ?? ''} onValueChange={(text) => change({ xAxisLabel: text || undefined })} />
+              </div>
+              <div className="w-20">
+                <Input aria-label="Name of the vertical axis" placeholder="Beside" value={filter.yAxisLabel ?? ''} onValueChange={(text) => change({ yAxisLabel: text || undefined })} />
+              </div>
+            </Setting>
+          )}
+          <Setting label="Fewest decimals">
+            <NumberBox label="Fewest decimals" optional min={0} max={10} placeholder="Auto" value={filter.minDecimalPlaces} onChange={(minDecimalPlaces) => change({ minDecimalPlaces })} />
+          </Setting>
+        </>
+      )}
       {Array.isArray(results) && !WITHOUT_LOOKS.includes(display) && <ResultLooks query={query} onChange={onChange} results={results as TrendResult[]} />}
     </Section>
   )

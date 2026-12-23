@@ -86,6 +86,8 @@ test('the look of a result is stored, and nothing is calculated again', async ()
   await user.click(await screen.findByRole('menuitem', { name: 'Green' }))
   await user.type(looks.getByRole('textbox'), 'Visits')
   await user.click(screen.getByRole('switch', { name: 'Show values on the chart' }))
+  expect(screen.queryByRole('switch', { name: 'Start the axis at zero' })).toBeNull()
+  await user.click(screen.getByRole('button', { name: 'More looks' }))
   await user.click(screen.getByRole('switch', { name: 'Start the axis at zero' }))
   await user.type(screen.getByRole('spinbutton', { name: 'Lowest value of the axis' }), '5')
   await user.click(screen.getByRole('button', { name: 'Save' }))
@@ -101,6 +103,8 @@ test('the look of a result is stored, and nothing is calculated again', async ()
       },
     },
   })
+  await user.click(screen.getByRole('button', { name: 'More looks' }))
+  expect(screen.getByRole('button', { name: 'More looks (2 set)' })).toBeTruthy()
   expect(sent(world, 'POST', '/api/environments/1/query/')).toHaveLength(before)
 })
 

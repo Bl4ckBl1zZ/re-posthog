@@ -89,6 +89,7 @@ test("a trend with several events as one series, and how it looks", async ({ pag
   await looks.getByRole("combobox", { name: "Axis of Income" }).click();
   await page.getByRole("option", { name: "Right", exact: true }).click();
   await page.getByRole("switch", { name: "Show values on the chart" }).click();
+  await page.getByRole("button", { name: "More looks" }).click();
   await page.getByRole("switch", { name: "Show trend lines" }).click();
   await page.getByRole("textbox", { name: "Name of the vertical axis" }).fill("People");
   await save(page, "Search and pay");
@@ -209,6 +210,7 @@ test("the limits of its alerts are lines in a trend, on its page and on a dashbo
   await expect(chart).toBeVisible();
   const before = await chart.screenshot({ animations: "disabled" });
   const asked = page.waitForResponse((answer) => answer.url().includes(`/alerts/?insight=${insight.id}`));
+  await page.getByRole("button", { name: "More looks" }).click();
   await page.getByRole("switch", { name: "Show the limits of its alerts" }).click();
   expect((await (await asked).json()).results).toHaveLength(1);
   await expect.poll(async () => (await chart.screenshot({ animations: "disabled" })).equals(before)).toBe(false);
