@@ -54,8 +54,9 @@ another one are refused. A new server counts as another one, also with the old
 `.env`, until you restore one of those backups. Then it continues them, so the old
 server must not go on.
 
-Each backup also reads all stored recordings again, and repairs damaged ones if the app
-still has them. If a backup is killed, `/data/.backup-*` in the data volume can stay
+Each backup also reads a part of the stored recordings again, so that each is read about
+once a month, and repairs damaged ones if the app still has them. `verify` and `restore`
+read all that the backup needs. If a backup is killed, `/data/.backup-*` in the data volume can stay
 until the next one. It shares files with the running log: never open it as a log.
 
 Backups are not encrypted. They hold personal data.

@@ -129,16 +129,16 @@ async fn endpoint_runs_hogql() {
         ])
     );
     assert_eq!(answer["columns"], json!(["event", "timestamp"]));
-    assert_eq!(
-        answer["types"][0],
-        json!(["event", "LowCardinality(String)"])
-    );
+    assert_eq!(answer["types"][0], json!(["event", "String"]));
     assert_eq!(
         (&answer["hasMore"], &answer["is_cached"]),
         (&json!(false), &json!(false))
     );
     let (_, again) = post(&context, &path, Some(&auth), good.clone()).await;
     assert_eq!(again["is_cached"], true);
+    let other = format!("/api/projects/{}/query/", team.id);
+    let (_, same) = post(&context, &other, Some(&auth), good.clone()).await;
+    assert_eq!(same["results"], answer["results"]);
     let mut forced = good.clone();
     forced["refresh"] = "force_blocking".into();
     assert_eq!(

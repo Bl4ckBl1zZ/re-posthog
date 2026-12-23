@@ -16,6 +16,8 @@ RELATIVE = 1e-11   # floating point sums depend on the order of rows
 
 
 def differences(a, b, path=""):
+    if path.endswith("/has_more"):
+        a, b = a or False, b or False   # PostHog leaves it out if there cannot be more
     if is_error(a) or is_error(b):
         yield path, a, b   # also when both fail the same way
     elif isinstance(a, dict) and isinstance(b, dict):
@@ -72,6 +74,8 @@ class Accepted:
     a, b    optional: only for exactly these values
     sent    optional, for a person's property: true if each side has some value
             that this person really sent for it
+    near    optional, for numbers: the largest relative difference
+    cut     optional, for times: true if a is b without its fraction of a second
     """
 
     def __init__(self, text="", expected=None):
@@ -83,7 +87,7 @@ class Accepted:
                 raise ValueError(f"an accepted difference needs a real reason: {rule}")
             if len(parts) < 2 or not parts[0] or not parts[-1] or any(re.search(r"[*?\[]", part) for part in (parts[0], parts[-1])):
                 raise ValueError(f"too wide, name the section and the field: {rule.get('path')}")
-            if unknown := rule.keys() - {"path", "reason", "a", "b", "sent"}:
+            if unknown := rule.keys() - {"path", "reason", "a", "b", "sent", "near", "cut"}:
                 raise ValueError(f"unknown fields {unknown}")
         self.used = collections.Counter()
 
@@ -92,6 +96,10 @@ class Accepted:
             return None
         for index, rule in enumerate(self.rules):
             if not same_path(path, rule["path"]) or any(side in rule and rule[side] != value for side, value in (("a", a), ("b", b))):
+                continue
+            if "near" in rule and not (is_number(a) and is_number(b) and math.isclose(a, b, rel_tol=rule["near"])):
+                continue
+            if rule.get("cut") and not (isinstance(a, str) and isinstance(b, str) and a == re.sub(r"\.\d+", ".000", b)):
                 continue
             if rule.get("sent"):
                 key = rule["path"].rsplit("/", 1)[1]

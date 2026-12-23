@@ -33,7 +33,7 @@
 #   .partial-<id>/  not complete. A folder without SHA256SUMS is not either.
 
 RCLONE=ghcr.io/rclone/rclone:1.76.1@sha256:62dae32d3bf7a5d665b6bdb184ae8a154f94a4ef3481de0172d9f25768166134
-HELPER='' GUARD='' OWNER='' BACKUP_ID='' START_AGAIN=''
+HELPER='' WATCHER='' GUARD='' OWNER='' BACKUP_ID='' START_AGAIN=''
 # More options for the helper containers. The tests set labels with it.
 read -ra HELPER_OPTIONS <<< "${HELPER_OPTIONS:-}"
 
@@ -72,6 +72,7 @@ helper_stop() {
 on_exit() {
   local code=$?
   if [[ -n $GUARD ]]; then thaw || true; fi
+  if [[ -n $WATCHER ]]; then docker rm -f "$WATCHER" > /dev/null 2>&1 || true; fi
   if [[ -n $START_AGAIN ]]; then docker start "$APP" > /dev/null || true; fi
   # It has hard links to files that the app writes to.
   if ((code)) && [[ -n $HELPER ]]; then helper clean <<< 'rm -rf /data/.backup-*' 2> /dev/null || true; fi
@@ -123,6 +124,9 @@ backup() {
   [[ $keep =~ ^[1-9][0-9]*$ ]] || die "BACKUP_KEEP must be 1 or more"
   BACKUP_ID=$(date -u +%Y%m%dT%H%M%SZ)
   helper_start lock
+  if [[ -n $DOKPLOY && $BACKUPS/ == "${HERE%/code/*}"/code/* ]]; then
+    die "Dokploy deletes $BACKUPS on the next deployment. Set BACKUP_DIR to another absolute path there, and deploy."
+  fi
   OWNER=$(installation)
   helper own "$OWNER" <<< '[[ -s /backups/owner ]] || echo "$1" > /backups/owner; [[ $(cat /backups/owner) == "$1" ]]' ||
     foreign "$BACKUPS" BACKUP_DIR
@@ -289,17 +293,20 @@ freeze() {
   local pid
   pid=$(inspect "$APP" '{{.State.Pid}}')
   ((pid)) || return 1
+  # Sees the processes of the app, also if this script runs in a container.
+  WATCHER=$(docker run -d --rm --init --network none --memory 64m "${HELPER_OPTIONS[@]}" --pid "container:$APP" \
+    --entrypoint sleep "$(inspect "$POSTGRES" '{{.Config.Image}}')" 86400) || return 1
   # If this script is killed, the app still goes on. In a session of its own, so
   # that it is not killed too.
   setsid bash -c 'sleep "$1"; until docker kill --signal CONT "$2" || ! docker inspect "$2"; do sleep 1; done' _ \
     "$(setting PAUSE_LIMIT 30)" "$APP" > /dev/null 2>&1 9>&- &
   GUARD=$!
-  until [[ $(ps -o sid= -p "$GUARD" | tr -d ' ') == "$GUARD" ]]; do
+  until [[ $(cut -d' ' -f6 "/proc/$GUARD/stat") == "$GUARD" ]]; do
     kill -0 "$GUARD" || die "cannot guard the pause"
     sleep 0.01
   done
   if docker kill --signal STOP "$APP" > /dev/null 2>&1; then
-    for _ in {1..100}; do if stopped; then return 0; fi; sleep 0.05; done
+    if stopped 5; then return 0; fi
   fi
   thaw || true
   if [[ $(inspect "$APP" '{{.State.Pid}} {{.State.Status}}') == "$pid running" ]]; then die "the app could not be paused"; fi
@@ -307,11 +314,10 @@ freeze() {
 }
 
 # Every thread of the app stands still, also one that was writing.
-stopped() {
-  local pid states
-  pid=$(inspect "$APP" '{{.State.Pid}}')
-  states=$(sed -n 's/^State:[[:space:]]*//p' "/proc/$pid/task/"*/status 2> /dev/null) || return 1
-  [[ -n $states ]] && ! grep -qv '^T' <<< "$states"
+stopped() { # [seconds to wait]
+  docker exec "$WATCHER" timeout $((${1:-0} + 1)) bash -c 'until
+      states=$(sed -n "s/^State:[[:space:]]*//p" /proc/1/task/*/status) && [[ -n $states ]] && ! grep -qv "^T" <<< "$states"
+    do if (($1)); then sleep 0.02; else exit 1; fi; done' _ "${1:-0}" 2> /dev/null
 }
 
 # Lets the app go on. If that fails, the guard keeps trying.
@@ -320,6 +326,8 @@ thaw() {
   GUARD=''
   docker kill --signal CONT "$APP" > /dev/null 2>&1 || return 1
   kill -- "-$guard" 2> /dev/null || true
+  docker rm -f "$WATCHER" > /dev/null 2>&1 || true
+  WATCHER=''
 }
 
 backup_recordings() {
@@ -330,10 +338,30 @@ work=/backups/.recordings
 if [[ ! -d /data/blobs ]]; then exit 0; fi
 mkdir "$work"
 cd /backups/recordings
-# Stored files that still have the content they are named after.
-find . -type f -printf '%P\0' | nice xargs -r0 sha256sum -- | awk '
-  { if (substr($0, 67) == substr($1, 1, 2) "/" $1) print $1; else print substr($0, 70) > "/tmp/damaged" }' > /tmp/stored
-touch /tmp/damaged
+find . -type f -printf '%f\n' | sort > /tmp/stored
+# Stored files that no longer have the content they are named after. Reading all of
+# them each time takes too long, so each of the 256 folders is read again after 23
+# days: within a month, also with one backup a week. /backups/.checked has the times.
+mkdir -p /backups/.checked
+due=()
+for number in {0..255}; do
+  printf -v folder '%02x' "$number"
+  if [[ ! -d $folder ]]; then continue; fi
+  if [[ ! -e /backups/.checked/$folder ]]; then
+    # What is new was read just now. The first times are spread over the days.
+    touch -d "$((number % 23)) days ago" "/backups/.checked/$folder"
+  elif [[ -n $(find "/backups/.checked/$folder" -mmin +$((23 * 24 * 60 - 120))) ]]; then
+    due+=("$folder")
+  fi
+done
+: > /tmp/damaged
+if ((${#due[@]})); then
+  find "${due[@]}" -type f -print0 | nice xargs -r0 sha256sum -- |
+    awk 'substr($0, 70) != $1 { print substr($0, 70) }' | sort > /tmp/damaged
+  comm -23 /tmp/stored /tmp/damaged > /tmp/good
+  mv /tmp/good /tmp/stored
+  echo "read the recordings in ${#due[@]} of 256 folders again"
+fi
 newest=$(cd /backups && for id in 2*Z; do if [[ -s $id/SHA256SUMS ]]; then echo "$id"; fi; done | tail -1)
 if [[ -n $newest ]]; then cp "/backups/$newest/recordings.tsv" /tmp/known; else : > /tmp/known; fi
 (cd /data/blobs && find . -ignore_readdir_race -type f ! -name '.tmp-*' -printf '%P\t%s\t%T@\n') | sort > /tmp/now
@@ -368,6 +396,7 @@ done
 sort /tmp/damaged | comm -12 - /tmp/repaired | while read -r name; do
   echo "the stored recording $name was damaged and is repaired" >&2
 done
+for folder in "${due[@]}"; do touch "/backups/.checked/$folder"; done
 END
 }
 

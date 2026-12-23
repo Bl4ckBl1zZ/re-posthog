@@ -151,6 +151,7 @@ pull() {
 update() {
   local target=${1:-} old image back='' commit='' error id
   [[ -n $target ]] || die "which version? ./analytics update v1.2.3"
+  [[ -z $DOKPLOY ]] || die "Dokploy would undo this. Make a backup, then change ANALYTICS_IMAGE and the tag there, and deploy."
   old=$(setting ANALYTICS_IMAGE)
   [[ -n $old ]] || die "not installed: there is no .env"
   if [[ $target == *[:/]* ]]; then image=$target; else image=$REPOSITORY:$target; fi
@@ -167,8 +168,8 @@ update() {
     git -C "$HERE" fetch -q --tags || die "cannot fetch the new version of the files"
     git -C "$HERE" rev-parse -q --verify "refs/tags/$target" > /dev/null || die "there is no version $target"
     git -C "$HERE" diff --quiet HEAD || die "files here were changed. Use compose.override.yml, and undo with git."
-    if [[ $(sed -n 1p "$HERE/.update" 2> /dev/null) == "$old" ]]; then commit=$(sed -n 2p "$HERE/.update"); fi
-    printf '%s\n' "$old" "$commit" > "$HERE/.update"
+    if [[ $(sed -n 1p "$KEEP/.update" 2> /dev/null) == "$old" ]]; then commit=$(sed -n 2p "$KEEP/.update"); fi
+    printf '%s\n' "$old" "$commit" > "$KEEP/.update"
     back="git -C $HERE checkout -q $commit && "
   fi
   backup
@@ -178,7 +179,7 @@ update() {
   say "starting $image"
   # A new process, because these scripts may just have changed.
   if "$HERE/analytics" start-updated; then
-    rm -f "$HERE/.update"
+    rm -f "$KEEP/.update"
   else
     echo "The update failed. To go back to $old with all events since the backup:" >&2
     echo "  $back$HERE/analytics restore $id --with-version --keep-log --yes" >&2
@@ -218,7 +219,7 @@ shift || true
 if [[ $command != help && $command != --help && $command != install ]]; then check_docker; fi
 PROJECT=$(setting COMPOSE_PROJECT_NAME re-posthog)
 case $command in
-  install) lock; refuse_if_pending; install_stack "$@" ;;
+  install) lock; [[ -z $DOKPLOY ]] || die "press Deploy in Dokploy instead"; refuse_if_pending; install_stack "$@" ;;
   update) lock; refuse_if_pending; update "$@" ;;
   start-updated) start_updated ;;
   backup) lock; refuse_if_pending; backup ;;

@@ -8,6 +8,8 @@
 #   b = "new"
 #   sent = true                             # optional, for a person's property:
 #                                           # any value this person really sent
+#   near = 1e-7                             # optional: largest relative difference
+#   cut = true                              # optional: a is b without parts of a second
 #   reason = "Why users do not lose anything by it, with a link to the decision."
 #
 # The first entries are not about our app: PostHog differs from itself there.
@@ -25,3 +27,179 @@ equal runs. The value must still be one that this person sent."""
 path = "persons/*/properties/$pathname"
 sent = true
 reason = "The same as $current_url: stored only together with another change."
+
+# From here on: PostHog and our app.
+
+[[accept]]
+path = "persons/*/created_at"
+cut = true
+reason = "PostHog cuts the time at which a person was made to whole seconds. We keep the milliseconds of the event."
+
+[[accept]]
+path = "insights/funnel*/rows/*/average_conversion_time"
+near = 1e-9
+reason = "PostHog subtracts seconds since 1970 as floating point numbers, which are exact to 0.2 microseconds. We subtract whole microseconds."
+
+[[accept]]
+path = "insights/funnel*/rows/*/median_conversion_time"
+near = 1e-8
+reason = "PostHog subtracts seconds since 1970 as floating point numbers, which are exact to 0.2 microseconds. We subtract whole microseconds."
+
+[[accept]]
+path = "insights/funnel*/rows/*/*/average_conversion_time"
+near = 1e-9
+reason = "PostHog subtracts seconds since 1970 as floating point numbers, which are exact to 0.2 microseconds. We subtract whole microseconds."
+
+[[accept]]
+path = "insights/funnel*/rows/*/*/median_conversion_time"
+near = 1e-8
+reason = "PostHog subtracts seconds since 1970 as floating point numbers, which are exact to 0.2 microseconds. We subtract whole microseconds."
+
+[[accept]]
+path = "more/funnel*/rows/*/average_conversion_time"
+near = 1e-9
+reason = "PostHog subtracts seconds since 1970 as floating point numbers, which are exact to 0.2 microseconds. We subtract whole microseconds."
+
+[[accept]]
+path = "more/funnel*/rows/*/median_conversion_time"
+near = 1e-8
+reason = "PostHog subtracts seconds since 1970 as floating point numbers, which are exact to 0.2 microseconds. We subtract whole microseconds."
+
+[[accept]]
+path = "more/funnel*/rows/*/*/average_conversion_time"
+near = 1e-9
+reason = "PostHog subtracts seconds since 1970 as floating point numbers, which are exact to 0.2 microseconds. We subtract whole microseconds."
+
+[[accept]]
+path = "more/funnel*/rows/*/*/median_conversion_time"
+near = 1e-8
+reason = "PostHog subtracts seconds since 1970 as floating point numbers, which are exact to 0.2 microseconds. We subtract whole microseconds."
+
+[[accept]]
+path = "more/trends session duration/rows/0/count"
+a = 465641.61188257416
+b = 939.0142007753623
+reason = "Some sessions here have an event six weeks before all others. We cut sessions off 3 days around the range (docs/hogql.md), PostHog counts the six weeks. Without that event the averages calculated from traffic.py are ours."
+
+[[accept]]
+path = "more/trends session duration/rows/0/data/0"
+a = 141026.69753086418
+b = 201.62962962962962
+reason = "Some sessions here have an event six weeks before all others. We cut sessions off 3 days around the range (docs/hogql.md), PostHog counts the six weeks. Without that event the averages calculated from traffic.py are ours."
+
+[[accept]]
+path = "more/trends session duration/rows/0/data/1"
+a = 108564.78325123152
+b = 213.16256157635468
+reason = "Some sessions here have an event six weeks before all others. We cut sessions off 3 days around the range (docs/hogql.md), PostHog counts the six weeks. Without that event the averages calculated from traffic.py are ours."
+
+[[accept]]
+path = "more/trends session duration/rows/0/data/2"
+a = 215766.53110047846
+b = 240.62200956937798
+reason = "Some sessions here have an event six weeks before all others. We cut sessions off 3 days around the range (docs/hogql.md), PostHog counts the six weeks. Without that event the averages calculated from traffic.py are ours."
+
+[[accept]]
+path = "queries/text/rows/2/0"
+a = "a\\\"b\\\\c"
+b = "a\"b\\c"
+reason = "PostHog shows text from JSON with its escapes, a user sees the backslashes. We show the text itself (docs/hogql.md)."
+
+[[accept]]
+path = "queries/text/rows/4/0"
+a = "line\\nbreak"
+b = "line\nbreak"
+reason = "PostHog shows text from JSON with its escapes, a user sees the backslashes. We show the text itself (docs/hogql.md)."
+
+[[accept]]
+path = "queries/text/rows/6/0"
+a = "tab\\there"
+b = "tab\there"
+reason = "PostHog shows text from JSON with its escapes, a user sees the backslashes. We show the text itself (docs/hogql.md)."
+
+[[accept]]
+path = "queries/conditional/columns/0"
+a = "countIf(equals(properties.$browser, 'Chrome'))"
+b = "countIf(properties.$browser = 'Chrome')"
+reason = "Only the name of a column that the query does not name. PostHog writes the function behind an operator, we write what the user wrote."
+
+[[accept]]
+path = "queries/conditional/types/0/0"
+a = "countIf(equals(properties.$browser, 'Chrome'))"
+b = "countIf(properties.$browser = 'Chrome')"
+reason = "Only the name of a column that the query does not name. PostHog writes the function behind an operator, we write what the user wrote."
+
+[[accept]]
+path = "queries/conditional/columns/1"
+a = "countIf(equals(properties.$browser, NULL))"
+b = "countIf(isNull(properties.$browser))"
+reason = "Only the name of a column that the query does not name. PostHog writes the function behind an operator, we write what the user wrote."
+
+[[accept]]
+path = "queries/conditional/types/1/0"
+a = "countIf(equals(properties.$browser, NULL))"
+b = "countIf(isNull(properties.$browser))"
+reason = "Only the name of a column that the query does not name. PostHog writes the function behind an operator, we write what the user wrote."
+
+[[accept]]
+path = "queries/window function/columns/2"
+a = "sum(c) OVER (ORDER BY event ASC)"
+b = "sum(c) OVER (ORDER BY event)"
+reason = "Only the name of a column that the query does not name. PostHog writes the function behind an operator, we write what the user wrote."
+
+[[accept]]
+path = "queries/window function/types/2/0"
+a = "sum(c) OVER (ORDER BY event ASC)"
+b = "sum(c) OVER (ORDER BY event)"
+reason = "Only the name of a column that the query does not name. PostHog writes the function behind an operator, we write what the user wrote."
+
+[[accept]]
+path = "queries/events by name/types/2/0"
+a = "count(DISTINCT if(not(empty(override.distinct_id)), override.person_id, event_person_id))"
+b = "count(DISTINCT person_id)"
+reason = "Only a name in `types`. PostHog shows its internal expression there, we show the name of the column, the same as in `columns`."
+
+[[accept]]
+path = "queries/cohort */types/0/0"
+a = "count(DISTINCT if(not(empty(override.distinct_id)), override.person_id, event_person_id))"
+b = "count(DISTINCT person_id)"
+reason = "Only a name in `types`. PostHog shows its internal expression there, we show the name of the column, the same as in `columns`."
+
+[[accept]]
+path = "queries/sessions/types/1/0"
+a = "min(toTimeZone(timestamp, 'UTC'))"
+b = "min(timestamp)"
+reason = "Only a name in `types`. PostHog shows its internal expression there, we show the name of the column, the same as in `columns`."
+
+[[accept]]
+path = "queries/sessions/types/2/0"
+a = "max(toTimeZone(timestamp, 'UTC'))"
+b = "max(timestamp)"
+reason = "Only a name in `types`. PostHog shows its internal expression there, we show the name of the column, the same as in `columns`."
+
+[[accept]]
+path = "queries/groups/types/1/0"
+a = "sum(toFloat(toFloat(properties.amount)))"
+b = "sum(toFloat(properties.amount))"
+reason = "Only a name in `types`. PostHog shows its internal expression there, we show the name of the column, the same as in `columns`."
+
+[[accept]]
+path = "queries/json access/types/2/0"
+a = "max(toFloat(toFloat(properties.price)))"
+b = "max(toFloat(properties.price))"
+reason = "Only a name in `types`. PostHog shows its internal expression there, we show the name of the column, the same as in `columns`."
+
+[[accept]]
+path = "dashboards/insight */query/source/version"
+b = "(missing)"
+reason = "PostHog stamps saved queries with the version of its own query format, for its own upgrades. Users do not see it, and queries without it work."
+
+[[accept]]
+path = "dashboards/tile funnel*/*/average_conversion_time"
+near = 1e-9
+reason = "PostHog subtracts seconds since 1970 as floating point numbers, which are exact to 0.2 microseconds. We subtract whole microseconds."
+
+[[accept]]
+path = "dashboards/tile funnel*/*/median_conversion_time"
+near = 1e-8
+reason = "PostHog subtracts seconds since 1970 as floating point numbers, which are exact to 0.2 microseconds. We subtract whole microseconds."

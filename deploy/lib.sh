@@ -15,6 +15,13 @@ setting() {
   echo "${value:-${2:-}}"
 }
 
+# Dokploy deletes its checkout, in <stack>/code, on every deployment. What must stay
+# is next to it.
+# shellcheck disable=SC2034  # used by the other files
+DOKPLOY='' KEEP=$HERE
+# shellcheck disable=SC2034
+if [[ $HERE == */compose/*/code/* ]]; then DOKPLOY=1 KEEP=${HERE%/code/*}; fi
+
 set_setting() {
   local new
   # In .gitignore, for when it is left behind. The caller has the lock.
@@ -53,13 +60,13 @@ container_env() {
 
 # One command that changes something at a time. The lock lasts as long as this process.
 lock() {
-  exec 9> "$HERE/.lock"
+  exec 9> "$KEEP/.lock"
   flock -n 9 || die "another ./analytics command is running"
 }
 
 # HTTP status of a path of the app, asked through its published port.
 http_status() {
-  local address host port
+  local address host port status
   address=$(docker port "$(container app)" 8000/tcp 2>/dev/null | grep -v '^\[' | head -1) || true
   if [[ -n $address ]]; then
     host=${address%:*} port=${address##*:}
@@ -69,20 +76,32 @@ http_status() {
     host=$(inspect "$(container app)" '{{range .NetworkSettings.Networks}}{{println .IPAddress}}{{end}}' | head -1) port=8000
   fi
   # shellcheck disable=SC2016  # expanded by the inner shell
-  timeout 5 bash -c 'exec 3<> "/dev/tcp/$1/$2"
+  local ask='exec 3<> "/dev/tcp/$1/$2"
     printf "GET %s HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n" "$3" >&3
-    read -r _ status _ <&3; echo "$status"' _ "$host" "$port" "$1" 2>/dev/null || echo none
+    read -r _ status _ <&3; echo "$status"'
+  status=$(timeout 5 bash -c "$ask" _ "$host" "$port" "$1" 2>/dev/null) ||
+    # In a container, such as a scheduled job of Dokploy, that port is another one.
+    if [[ -e /.dockerenv ]]; then
+      status=$(timeout 20 docker run --rm --memory 64m "${HELPER_OPTIONS[@]}" --network "container:$(container app)" --entrypoint timeout \
+        "$(inspect "$(container postgres)" '{{.Config.Image}}')" 5 bash -c "$ask" _ 127.0.0.1 8000 "$1" 2>/dev/null) || true
+    fi
+  echo "${status:-none}"
 }
 
 # Waits until the app says that its databases are reachable and up to date.
 wait_ready() {
-  local deadline=$((SECONDS + $(setting READY_TIMEOUT 600))) status=
+  local deadline=$((SECONDS + $(setting READY_TIMEOUT 600))) status='' started=''
   while ((SECONDS < deadline)); do
     status=$(http_status /_ready)
     if [[ $status == 200 ]]; then return 0; fi
     if [[ $(inspect "$(container app)" '{{.RestartCount}}') -ge 5 ]]; then
       warn "the app keeps crashing"
       break
+    fi
+    # It tries again, which helps if a database went away meanwhile, but no other way.
+    if docker logs --since "$(inspect "$(container app)" '{{.State.StartedAt}}')" "$(container app)" 2>&1 | grep -qE 'executing migration|previously applied|waiting for the databases.*ClickHouse error'; then
+      started=${started:-$SECONDS}
+      if ((SECONDS > started + 30)); then warn "an update of the database schema fails"; break; fi
     fi
     sleep 1
   done
