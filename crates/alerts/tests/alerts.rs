@@ -120,7 +120,8 @@ impl Server {
     async fn with(results: Value, mail: bool) -> Self {
         let base = testing::context();
         testing::seed(&base).await;
-        let team = testing::new_team(&base).await;
+        let mut team = testing::new_team(&base).await;
+        team.timezone = "Europe/Berlin".into();
         let other = testing::new_team(&base).await;
         let mails = Arc::new(Mails::default());
         let jobs = RecordedJobs::default();
@@ -928,6 +929,37 @@ async fn a_report_goes_to_everyone_once() {
             .0,
         404
     );
+}
+
+/// 9 o'clock in Berlin is 8 in UTC in winter and 7 in summer. One of the two starts is
+/// always on the other side of the change.
+#[tokio::test]
+async fn reports_come_at_the_same_time_of_the_clock_all_year() {
+    use chrono::{DateTime, Timelike as _, Utc};
+    let server = Server::new().await;
+    for start in ["2026-01-05T08:00:00Z", "2026-07-06T07:00:00Z"] {
+        let body = json!({"start_date": start, "frequency": "daily", "byweekday": null});
+        let id = server.new_subscription(body).await["id"].to_string();
+        for _ in 0..2 {
+            let next: DateTime<Utc> = sqlx::query_scalar(
+                "SELECT next_delivery_date FROM subscriptions WHERE id::text = $1",
+            )
+            .bind(&id)
+            .fetch_one(&server.context.postgres)
+            .await
+            .unwrap();
+            let there = next.with_timezone(&chrono_tz::Europe::Berlin);
+            assert_eq!((there.hour(), there.minute()), (9, 0), "{next}");
+            // The job that sends one also finds the next one.
+            server
+                .make_due("subscriptions", "next_delivery_date", &id)
+                .await;
+            server
+                .run("subscriptions.find_due", json!({}))
+                .await
+                .unwrap();
+        }
+    }
 }
 
 #[tokio::test]

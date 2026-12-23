@@ -21,6 +21,7 @@ use crate::deliver::{self, MAX_INSIGHTS};
 use crate::destinations::seal;
 use crate::messages;
 use crate::recurrence::{FREQUENCIES, Rule, WEEKDAYS};
+use crate::schedule;
 use crate::shared::{self, Input, Page, Params, QueryOf, Range, access, log_change, user_json};
 
 const TAG: &str = "subscriptions";
@@ -62,11 +63,13 @@ macro_rules! columns {
 pub(crate) use columns;
 
 impl Record {
-    pub fn rule(&self) -> Rule<'_> {
+    /// `zone` is that of the project.
+    pub fn rule(&self, zone: &str) -> Rule<'_> {
         Rule {
             frequency: &self.frequency,
             interval: self.interval.unsigned_abs(),
             start: self.start_date,
+            zone: schedule::zone(zone),
             until: self.until_date,
             count: self.count,
             weekdays: self.byweekday.as_deref().filter(|days| !days.is_empty()),
@@ -121,7 +124,7 @@ pub struct SubscriptionInput {
     #[serde(deserialize_with = "given")]
     #[schema(value_type = Option<i32>)]
     count: Option<Option<i32>>,
-    /// The first date. Its time is that of all others, in UTC.
+    /// The first date. The others are at the same time in the time zone of the project.
     start_date: Option<DateTime<Utc>>,
     #[serde(deserialize_with = "given")]
     #[schema(value_type = Option<DateTime<Utc>>)]
@@ -180,7 +183,7 @@ impl From<Shown> for Subscription {
     fn from(shown: Shown) -> Self {
         let record = shown.record;
         Self {
-            summary: record.rule().summary(),
+            summary: record.rule("").summary(),
             id: record.id,
             resource_type: match record.insight_id {
                 Some(_) => "insight",
@@ -605,7 +608,7 @@ pub async fn create(
         deleted: false,
     };
     apply(&context, &access, &mut record, input).await?;
-    record.next_delivery_date = Some(next(&record)?);
+    record.next_delivery_date = Some(next(&record, &access.team.timezone)?);
     if send_now {
         messages::check_tests(&context.postgres, access.team.id).await?;
     }
@@ -645,8 +648,8 @@ pub async fn create(
     Ok((StatusCode::CREATED, Json(shown)))
 }
 
-fn next(record: &Record) -> Result<DateTime<Utc>, ApiError> {
-    let next = record.rule().after(Utc::now());
+fn next(record: &Record, zone: &str) -> Result<DateTime<Utc>, ApiError> {
+    let next = record.rule(zone).after(Utc::now());
     let detail = "With these settings, nothing would ever be sent.";
     next.ok_or(ApiError::invalid("start_date", detail))
 }
@@ -705,7 +708,7 @@ pub async fn update(
         )
     };
     if schedule(&record) != schedule(&before) || (is_on && !was_on) {
-        record.next_delivery_date = Some(next(&record)?);
+        record.next_delivery_date = Some(next(&record, &access.team.timezone)?);
     }
     store(&mut db, &record).await?;
     let is_other = !record.sends_like(&before) || (is_on && !was_on);

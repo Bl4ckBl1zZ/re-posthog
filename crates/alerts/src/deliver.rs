@@ -63,7 +63,10 @@ impl JobHandler for FindDue {
             .map_err(retry)?;
         for subscription in due {
             // Dates that were missed are not made up for.
-            let next = subscription.rule().after(Utc::now());
+            let team = context.teams.by_id(TeamId(subscription.team_id)).await;
+            let team = team.map_err(retry)?;
+            let zone = team.as_ref().map_or("", |team| &team.timezone);
+            let next = subscription.rule(zone).after(Utc::now());
             let moved = "UPDATE subscriptions SET next_delivery_date = $2 WHERE id = $1";
             let moved = sqlx::query(moved).bind(subscription.id).bind(next);
             moved.execute(&mut *db).await.map_err(retry)?;

@@ -72,6 +72,7 @@ const weekly: Subscription = {
   insight_short_id: null,
   dashboard: 21,
   resource_name: 'Marketing',
+  dashboard_export_insights: [],
   title: 'Monday numbers',
   target_type: 'email',
   target_value: 'robin@example.com,kim@example.com',

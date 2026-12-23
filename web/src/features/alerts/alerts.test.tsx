@@ -1,6 +1,7 @@
-import { screen, waitFor, within } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, test } from 'vitest'
 
+import { dashboards } from '@/features/dashboards/mock'
 import { fail, page } from '@/testing/mock'
 import { renderApp } from '@/testing/render'
 import { sent, type World } from '@/testing/world'
@@ -103,6 +104,29 @@ test('makes a subscription and sends one by hand', async () => {
   expect(await screen.findByText(/the server refused the message/)).toBeTruthy()
   await user.click(screen.getByRole('button', { name: 'Send one now' }))
   expect(await screen.findByText('On its way')).toBeTruthy()
+})
+
+test('sends chosen insights of a dashboard, at a time of the project', async () => {
+  const { user, world } = renderApp('/project/1/alerts?tab=subscriptions')
+  await user.click(await screen.findByRole('button', { name: 'New subscription' }))
+  const dialog = within(await screen.findByRole('dialog'))
+  await user.click(dialog.getByLabelText('Send'))
+  await user.click(await screen.findByRole('option', { name: 'A dashboard' }))
+  await user.click(dialog.getByLabelText('Dashboard'))
+  const [dashboard] = dashboards(world).items
+  await user.click(await screen.findByRole('option', { name: dashboard?.name ?? '' }))
+  await user.click(await dialog.findByLabelText('Its insights'))
+  await user.click(await screen.findByRole('option', { name: 'Orders this week' }))
+  await user.keyboard('{Escape}')
+  // 9 o'clock in Berlin, in summer.
+  fireEvent.change(dialog.getByLabelText('First time'), { target: { value: '2026-07-01T09:00' } })
+  await user.click(dialog.getByRole('button', { name: 'Create subscription' }))
+  await waitFor(() => expect(sent(world, 'POST', SUBSCRIPTIONS)).toHaveLength(1))
+  expect(sent(world, 'POST', SUBSCRIPTIONS)[0]).toMatchObject({
+    dashboard: dashboard?.id,
+    dashboard_export_insights: [12],
+    start_date: '2026-07-01T07:00:00.000Z',
+  })
 })
 
 test('shows that the list did not load', async () => {

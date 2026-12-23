@@ -1,7 +1,11 @@
 //! Repeating dates of subscriptions, a small part of iCalendar's rules with the results of
-//! `dateutil.rrule`, which PostHog uses. Everything is in UTC.
+//! `dateutil.rrule`, which PostHog uses. Unlike there, dates are those of the project's
+//! time zone, so a report comes at the same time of the clock in summer and in winter.
 
 use chrono::{DateTime, Datelike, Days, Months, NaiveDate, Utc, Weekday};
+use chrono_tz::Tz;
+
+use crate::schedule::at;
 
 pub const FREQUENCIES: [&str; 4] = ["daily", "weekly", "monthly", "yearly"];
 pub const WEEKDAYS: [&str; 7] = [
@@ -20,6 +24,7 @@ pub struct Rule<'a> {
     pub frequency: &'a str,
     pub interval: u32,
     pub start: DateTime<Utc>,
+    pub zone: Tz,
     pub until: Option<DateTime<Utc>>,
     pub count: Option<i32>,
     pub weekdays: Option<&'a [String]>,
@@ -40,7 +45,7 @@ impl Rule<'_> {
     /// The dates in the period that is `number` periods after the first, in order. `None`
     /// at the end of the calendar.
     fn period(&self, number: u32) -> Option<Vec<NaiveDate>> {
-        let start = self.start.date_naive();
+        let start = self.start.with_timezone(&self.zone).date_naive();
         let step = number.checked_mul(self.interval)?;
         let from = |first: NaiveDate, end: NaiveDate| {
             let days = first.iter_days().take_while(move |date| *date < end);
@@ -97,10 +102,11 @@ impl Rule<'_> {
     /// The first date after `time`.
     pub fn after(&self, time: DateTime<Utc>) -> Option<DateTime<Utc>> {
         let mut found = 0;
+        let time_of_day = self.start.with_timezone(&self.zone).time();
         // Years with leap days, days that fit no weekday: some periods have no date.
         for number in 0..100_000 {
             for date in self.period(number)? {
-                let date = date.and_time(self.start.time()).and_utc();
+                let date = at(self.zone, date, time_of_day);
                 if date < self.start {
                     continue;
                 }
@@ -175,6 +181,7 @@ mod tests {
             interval,
             // A Wednesday.
             start: time("2026-12-30T09:30:00Z"),
+            zone: Tz::UTC,
             until: None,
             count: None,
             weekdays: days,
@@ -228,6 +235,52 @@ mod tests {
             ..rule("yearly", 1, None)
         };
         assert_eq!(dates(&leap, 2), ["28-02-29", "32-02-29"]);
+    }
+
+    #[test]
+    fn the_time_of_the_clock_stays_when_summer_time_begins_and_ends() {
+        let times = |zone: Tz, start: &str, count: usize| {
+            let start = time(start);
+            let rule = Rule {
+                start,
+                zone,
+                ..rule("daily", 1, None)
+            };
+            let mut at = start - chrono::Duration::seconds(1);
+            let next = |_| {
+                at = rule.after(at)?;
+                Some(at.format("%m-%dT%H:%M").to_string())
+            };
+            (0..count).map_while(next).collect::<Vec<_>>()
+        };
+        // 9 o'clock in Berlin.
+        assert_eq!(
+            times(Tz::Europe__Berlin, "2026-03-28T08:00:00Z", 3),
+            ["03-28T08:00", "03-29T07:00", "03-30T07:00"]
+        );
+        assert_eq!(
+            times(Tz::Europe__Berlin, "2026-10-24T07:00:00Z", 3),
+            ["10-24T07:00", "10-25T08:00", "10-26T08:00"]
+        );
+        // Half past two is skipped once, and comes twice in October. Each day has one.
+        assert_eq!(
+            times(Tz::Europe__Berlin, "2026-03-28T01:30:00Z", 3),
+            ["03-28T01:30", "03-29T01:30", "03-30T00:30"]
+        );
+        assert_eq!(
+            times(Tz::Europe__Berlin, "2026-10-24T00:30:00Z", 3),
+            ["10-24T00:30", "10-25T00:30", "10-26T01:30"]
+        );
+        // It is Monday in Auckland while it still is Sunday in UTC.
+        let monday = ["monday".to_owned()];
+        let start = time("2026-12-27T20:00:00Z");
+        let rule = Rule {
+            start,
+            zone: Tz::Pacific__Auckland,
+            ..rule("weekly", 1, Some(&monday))
+        };
+        let next = rule.after(start - chrono::Duration::seconds(1));
+        assert_eq!(next, Some(start));
     }
 
     #[test]

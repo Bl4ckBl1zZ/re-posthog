@@ -180,6 +180,14 @@ pub fn notice(
     }
 }
 
+/// Checks one alert, if it is due when the job runs.
+pub fn job(alert: Uuid) -> NewJob {
+    let mut job = NewJob::new(KIND, json!({"alert": alert}));
+    job.unique_key = Some(alert.to_string());
+    job.max_attempts = 3;
+    job
+}
+
 pub struct FindDue;
 
 #[async_trait]
@@ -209,10 +217,7 @@ impl JobHandler for FindDue {
         .await
         .map_err(retry)?;
         for alert in due {
-            let mut job = NewJob::new(KIND, json!({"alert": alert}));
-            job.unique_key = Some(alert.to_string());
-            job.max_attempts = 3;
-            context.jobs.enqueue(job).await.map_err(retry)?;
+            context.jobs.enqueue(job(alert)).await.map_err(retry)?;
         }
         Ok(())
     }
