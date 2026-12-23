@@ -1,0 +1,84 @@
+# Optional: compose.yml with a fourth service in front, a Caddy that holds requests while
+# the app restarts or is replaced. `./analytics install --gate 127.0.0.1:8001` turns it on.
+# See "Events during an update or a restart" in docs/operations.md.
+name: re-posthog
+
+include: [compose.yml]
+
+services:
+  # Everything comes in here. It holds requests while the app restarts or is replaced,
+  # so SDKs that give up after a second lose nothing. It stays the same container then.
+  gate:
+    restart: unless-stopped
+    security_opt: ["no-new-privileges:true"]
+    logging:
+      driver: json-file
+      options: { max-size: 10m, max-file: "3" }
+    image: caddy:2.11.9@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7
+    # Compose cannot write a file into a container that is read-only.
+    command: [sh, -c, 'printenv CADDYFILE > /tmp/Caddyfile && exec caddy run --config /tmp/Caddyfile']
+    user: "65534:65534"
+    read_only: true
+    cap_drop: [ALL]
+    # The program does not start without it.
+    cap_add: [NET_BIND_SERVICE]
+    mem_limit: 192m
+    pids_limit: 256
+    ulimits:
+      nofile: { soft: 65536, hard: 65536 }
+    environment:
+      GOMEMLIMIT: 150MiB
+      CADDYFILE: |
+        {
+          admin off
+          auto_https off
+          persist_config off
+          log {
+            level WARN
+          }
+          servers {
+            # Keeps X-Forwarded-Proto and -Host of the proxy in front.
+            trusted_proxies static 0.0.0.0/0 ::/0
+          }
+        }
+        :8000 {
+          reverse_proxy ${GATE_UPSTREAM:-${COMPOSE_PROJECT_NAME}-app-1}:8000 {
+            # By this name, since in a panel other stacks can have an `app` in the same network.
+            # A request that found no app waits for it.
+            lb_try_duration 30s
+            lb_try_interval 100ms
+            # One that broke off is sent again if that does no harm: an event keeps its
+            # uuid, and a uuid is stored once. For that, bodies up to this size are kept.
+            request_buffers 1MiB
+            lb_retry_match {
+              method GET HEAD OPTIONS
+            }
+            lb_retry_match {
+              method POST
+              path /batch /batch/ /capture /capture/ /e /e/ /track /track/ /engage /engage/ /s /s/ /i/v0/* /i/v1/* /flags /flags/ /decide /decide/
+            }
+            # As the proxy in front sent it, so that TRUSTED_PROXIES is the same without a gate.
+            header_up X-Forwarded-For {header.X-Forwarded-For}
+            transport http {
+              dial_timeout 1s
+              # Shorter than the app keeps an idle connection.
+              keepalive 20s
+            }
+          }
+        }
+        :8001 {
+          respond 200
+        }
+    # Started after it, not started again with it.
+    depends_on: [app]
+    ports: ["${GATE_BIND:-127.0.0.1:8001}:8000"]
+    networks: [web]
+    tmpfs: ["/tmp:size=1m,mode=1777"]
+    healthcheck:
+      # Of the gate alone: a panel takes the domain away from an unhealthy container.
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:8001/"]
+      interval: 15s
+      timeout: 5s
+      retries: 4
+      start_period: 30s
+      start_interval: 500ms

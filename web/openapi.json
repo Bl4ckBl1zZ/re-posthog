@@ -27606,7 +27606,8 @@
             "format": "int64"
           },
           "is_legacy": {
-            "type": "boolean"
+            "type": "boolean",
+            "description": "Has metrics of a kind that PostHog had first. They give no results."
           },
           "metrics": {
             "type": "array",
@@ -31728,7 +31729,8 @@
                   "format": "int64"
                 },
                 "is_legacy": {
-                  "type": "boolean"
+                  "type": "boolean",
+                  "description": "Has metrics of a kind that PostHog had first. They give no results."
                 },
                 "metrics": {
                   "type": "array",

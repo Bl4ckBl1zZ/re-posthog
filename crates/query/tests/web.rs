@@ -424,14 +424,7 @@ async fn pages() {
             // What nobody knows is 0, as in PostHog.
             ["/home", [2, 1], [2, 1], [30.0, 0.0], [0.5, 1.0], 0.5],
             ["/pricing", [1, 0], [1, 0], [0.0, 0.0], [0.0, 0.0], 0.25],
-            [
-                "/user/<id>",
-                [1, 0],
-                [1, 0],
-                [20.0, 0.0],
-                [0.0, 0.0],
-                0.25
-            ],
+            ["/user/<id>", [1, 0], [1, 0], [20.0, 0.0], [0.0, 0.0], 0.25],
         ])
     );
     // The bounce rate stays that of the entry page when only one page is shown.

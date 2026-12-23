@@ -1,6 +1,6 @@
-import { entityName, isSeriesComplete } from '@/components/series/series'
+import { entityName, isEditableSeries, isSeriesComplete, seriesName } from '@/components/series/series'
 
-import type { Metric, Node } from './api'
+import type { AnyMetric, Metric, Node, OldMetric } from './api'
 
 const event = (): Node => ({ kind: 'EventsNode', event: null })
 
@@ -43,9 +43,34 @@ export function newMetric(type: Metric['metric_type'], { uuid, name, goal }: Kep
   }
 }
 
+/** Whether it is of a kind that nothing calculates any more. */
+export const isOld = (metric: AnyMetric): metric is OldMetric => metric.kind !== 'ExperimentMetric'
+
+const oldSeries = (metric: OldMetric): Node[] => (metric.count_query ?? metric.funnels_query)?.series ?? []
+
+/** A metric with the same events that can be calculated, to look at and save. */
+export function remake(old: OldMetric): Metric {
+  const series = oldSeries(old).filter(isEditableSeries)
+  const metric = newMetric(old.kind === 'ExperimentFunnelsQuery' ? 'funnel' : 'mean', old)
+  if (metric.metric_type === 'funnel' && series.length > 0) return { ...metric, series }
+  // Of several, only the first one counted.
+  if (metric.metric_type === 'mean' && series[0]) return { ...metric, source: series[0] }
+  return metric
+}
+
+/** Without what it was before, if somebody made it count something else. */
+export function afterEdit(before: AnyMetric | null, after: Metric): Metric {
+  if (before === null || isOld(before) || after.converted_from === undefined) return after
+  const counts = ({ name: _name, goal: _goal, ...rest }: Metric) => JSON.stringify(rest)
+  if (counts(before) === counts(after)) return after
+  const { converted_from: _before, ...rest } = after
+  return rest
+}
+
 /** The name somebody gave it, or what it measures. */
-export function metricName(metric: Metric): string {
+export function metricName(metric: AnyMetric): string {
   if (metric.name) return metric.name
+  if (isOld(metric)) return oldSeries(metric).map(seriesName).join(' → ') || 'Metric without a name'
   const name = (node: Node) => {
     const measure = node.math && node.math !== 'total' ? `${node.math_property ?? node.math_hogql ?? node.math} of ` : ''
     return `${measure}${entityName(node)}`

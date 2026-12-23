@@ -20,7 +20,7 @@ when it is solved. No row for what works as in PostHog.
 | A subquery in SQL cannot use columns of the query around it | Not built | An error | A join |
 | Exchange rates from 2025 on are others: ECB each working day, and U.S. Treasury each quarter for rare currencies. They end with the day of the release | PostHog pays a service, and a server here never downloads anything | Converted sums differ a little, for rare currencies more. The page says up to which day there are rates | Update to a newer version, [insights.md](insights.md#currencies) |
 | Insights cannot use tables of a data warehouse | No data warehouse | Such a series is an error | Send the data as events |
-| Two queries run at the same time, each with up to 60 s | Made for a small server | A large dashboard fills up tile by tile | Results are kept for some minutes, so the next person waits less |
+| Two queries run at the same time, each with up to 60 s. Only one of them may read all of the JSON, see the next row | Made for a small server | A large dashboard fills up tile by tile, and a second long query says that it waits | Results are kept for some minutes, so the next person waits less |
 | Filters on some `$` properties read all of the JSON: `$set`, `$insert_id`, `$device_id`, `$pageview_id`, `$groups`, stack traces, texts of AI and settings of the SDK. The full list is `LEFT_OUT` in `crates/query/src/hogql/schema.rs` | Nobody filters by most of them, and a copy would need much disk | The results are the same, but months of events take minutes, with up to 180 s | A property of your own, or a shorter time |
 | Retention by hour shows every hour when summer time ends | PostHog counts the hours by the local clock and leaves out the last one | One row more than PostHog for a period with that night | - |
 | Retention in 24-hour windows with a breakdown is empty if nobody begins | PostHog takes 1970 as the beginning of everyone else | No tables of zeros | - |
@@ -72,6 +72,7 @@ when it is solved. No row for what works as in PostHog.
 | Text from JSON has its escapes resolved | A user wants the text | `a"b` where PostHog shows `a\"b` | - |
 | `raw_events`, `raw_sessions` and the like are the tables without `raw_`; a recording is one row | No wrong double counting | `argMinMerge(first_url)` fails | The column alone |
 | `modifiers` and `samplingFactor` are ignored | Not needed for speed | Exact numbers where PostHog estimates | - |
+| With smoothing, the values of a breakdown that get a line of their own are chosen before the averages are rounded down | Exact rounding would need one more step over all values | Only if averages are small: a value with 1.9 on each of three days (shown as 1, 1, 1) comes before one with 1, 2, 2 | A higher limit of values |
 | A wrong date in a filter is an error | PostHog takes the current time, and nobody sees it | An error | Correct the date |
 | Sessions are looked for up to 3 days around the range | Speed | A "session" that lasted for weeks is cut | - |
 | `actionId`, `actionSteps` and `source` do not work in an `EventsQuery` | Not used by our pages | An error from the API | `matchesAction` in `where` |

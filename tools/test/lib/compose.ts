@@ -15,6 +15,7 @@ export const HERE = `${net}.1`;
 
 export class ComposeStack implements Running {
   readonly directUrl = `http://127.0.0.1:${port(0)}`;
+  private hasGate = false;
   private paths: Partial<Record<Service, string>> = {};
   private pids: Partial<Record<Service, number>> = {};
   private kills = new Map<Service, { last: number; before: number }>();
@@ -47,8 +48,7 @@ export class ComposeStack implements Running {
       ANALYTICS_IMAGE: image,
       PUBLIC_URL: this.directUrl,
       HTTP_BIND: `127.0.0.1:${port(0)}`,
-      // The gate alone.
-      TRUSTED_PROXIES: "1",
+      TRUSTED_PROXIES: "0",
       SECRET_KEY: randomBytes(32).toString("base64"),
       POSTGRES_PASSWORD: secret(),
       CLICKHOUSE_PASSWORD: secret(),
@@ -57,13 +57,21 @@ export class ComposeStack implements Running {
       BACKUP_DIR: join(dir, "backups"),
       ...env,
     };
-    const lines = Object.entries(settings).map(([key, value]) => `${key}=${value}`);
-    writeFileSync(join(dir, ".env"), lines.join("\n"), { mode: 0o600 });
+    const save = (more: Record<string, string> = {}) => {
+      const lines = Object.entries({ ...settings, ...more }).map(([key, value]) => `${key}=${value}`);
+      writeFileSync(join(dir, ".env"), lines.join("\n"), { mode: 0o600 });
+    };
+    save();
+    writeFileSync(join(dir, "override.json"), "{}");
+    // The gate in front of the app is optional.
+    const services = (await compose("config", "--services")).trim().split("\n");
+    this.hasGate = services.includes("gate");
+    if (this.hasGate) save({ TRUSTED_PROXIES: "1", ...env });
     // Two CPUs, as the smallest server that is supported.
     const labels = { job: "rewrite", lane: LANE };
     const each = (more: object) => ({ labels, ...more });
     const override = {
-      services: Object.fromEntries([...SERVICES, "gate"].map((service) => [service, each({ cpus: 2 })])),
+      services: Object.fromEntries(services.map((service) => [service, each({ cpus: 2 })])),
       networks: { web: each({ ipam: { config: [{ subnet: `${net}.0/24`, gateway: HERE }] } }), data: each({}) },
       volumes: Object.fromEntries(["app-data", "postgres-data", "clickhouse-data"].map((volume) => [volume, each({})])),
     };
@@ -115,6 +123,16 @@ export class ComposeStack implements Running {
   /** How often Docker had to start it again because it ended by itself. */
   async crashes(service: Service): Promise<number> {
     return Number(await run("docker", ["inspect", "-f", "{{.RestartCount}}", name(service)]));
+  }
+
+  /** The container in front of the app, if there is one. Nobody restarts it here, so it must never stop. */
+  async gate(): Promise<{ isRunning: boolean; restarts: number; memoryMb: number } | undefined> {
+    if (!this.hasGate) return undefined;
+    const format = "{{.Id}} {{.State.Running}} {{.RestartCount}}";
+    const [id, isRunning, restarts] = (await run("docker", ["inspect", "-f", format, `${project}-gate-1`])).trim().split(" ");
+    const path = `/sys/fs/cgroup/system.slice/docker-${id}.scope/memory.stat`;
+    const memory = existsSync(path) ? Number(readFileSync(path, "utf8").match(/^anon (\d+)/m)?.[1] ?? 0) : 0;
+    return { isRunning: isRunning === "true", restarts: Number(restarts), memoryMb: memory / 2 ** 20 };
   }
 
   sql = (text: string) =>

@@ -1,0 +1,351 @@
+65dc642c9b592678    422 three, ordered, 
+2279f554f8cf885e  15253 three, ordered, , people of 2
+1e90c6349e349fc2   5495 three, ordered, , people of -2
+becc05c51a160ff9    409 three, ordered, hour
+30ff711ddeb87edc   9923 three, ordered, hour, people of 2
+ce6905e22fabf224  10825 three, ordered, hour, people of -2
+d3ae73317657faf7    417 three, ordered, without other
+43dd6f11fca46b1e   9595 three, ordered, without other, people of 2
+cf77248fa39790ab  10579 three, ordered, without other, people of -2
+caf4ab7e59b97968    363 three, ordered, trend
+14b98b135e32ea4b    161 three, ordered, time
+e39ad2a0eeeb27fb   2234 three, ordered, first_touch
+2279f554f8cf885e  15253 three, ordered, first_touch, people of 2
+1e90c6349e349fc2   5495 three, ordered, first_touch, people of -2
+3df62a10fbe507d5   2250 three, ordered, last_touch
+2279f554f8cf885e  15253 three, ordered, last_touch, people of 2
+1e90c6349e349fc2   5495 three, ordered, last_touch, people of -2
+e1439d7b79d9dec6   2261 three, ordered, all_events
+2279f554f8cf885e  15253 three, ordered, all_events, people of 2
+1e90c6349e349fc2   5495 three, ordered, all_events, people of -2
+684c82f8daacf2af   2289 three, ordered, step
+2279f554f8cf885e  15253 three, ordered, step, people of 2
+1e90c6349e349fc2   5495 three, ordered, step, people of -2
+e67bf6f8b234f3a2    421 three, strict, 
+05cbe18c84a6af6d  13408 three, strict, , people of 2
+27be8939b12a03a1   7340 three, strict, , people of -2
+35a3fda6a5fdff22    417 three, strict, hour
+9c0ac1b44546caee   9308 three, strict, hour, people of 2
+d68119b3788ea98e  11440 three, strict, hour, people of -2
+56a4ec7153583ae2    417 three, strict, without other
+9c0ac1b44546caee   9308 three, strict, without other, people of 2
+eeecccf5db9e197d  11112 three, strict, without other, people of -2
+23469afc808a6832    362 three, strict, trend
+5de0ae7ead9e7b2b    149 three, strict, time
+b3dfeb2858c06bbf   2250 three, strict, first_touch
+05cbe18c84a6af6d  13408 three, strict, first_touch, people of 2
+27be8939b12a03a1   7340 three, strict, first_touch, people of -2
+98956d56c3c0f7d0   2233 three, strict, last_touch
+05cbe18c84a6af6d  13408 three, strict, last_touch, people of 2
+27be8939b12a03a1   7340 three, strict, last_touch, people of -2
+fde0e6f1b3367727   2249 three, strict, all_events
+05cbe18c84a6af6d  13408 three, strict, all_events, people of 2
+27be8939b12a03a1   7340 three, strict, all_events, people of -2
+8d4686aeeb33d46f   2251 three, strict, step
+05cbe18c84a6af6d  13408 three, strict, step, people of 2
+27be8939b12a03a1   7340 three, strict, step, people of -2
+f6b68dbd7326feca    460 three, unordered, 
+d37ee65ef5008ded  19517 three, unordered, , people of 2
+f4d9607f90e93441   3527 three, unordered, , people of -2
+bd232fd4a58a2058    457 three, unordered, hour
+afff643f5be14b34  15581 three, unordered, hour, people of 2
+3a0ed608cf48507c   7463 three, unordered, hour, people of -2
+791fdc728ab65f07    122 three, unordered, without other
+791fdc728ab65f07    122 three, unordered, without other, people of 2
+791fdc728ab65f07    122 three, unordered, without other, people of -2
+f9d5a08c732b9c8f    371 three, unordered, trend
+b8e1887039f3bde1    174 three, unordered, time
+c5d6fc970351fe17   2410 three, unordered, first_touch
+d37ee65ef5008ded  19517 three, unordered, first_touch, people of 2
+f4d9607f90e93441   3527 three, unordered, first_touch, people of -2
+f43dff47153a32a4   2409 three, unordered, last_touch
+d37ee65ef5008ded  19517 three, unordered, last_touch, people of 2
+f4d9607f90e93441   3527 three, unordered, last_touch, people of -2
+a3e78384bf63b739   2429 three, unordered, all_events
+d37ee65ef5008ded  19517 three, unordered, all_events, people of 2
+f4d9607f90e93441   3527 three, unordered, all_events, people of -2
+09503e3999b15701   2444 three, unordered, step
+d37ee65ef5008ded  19517 three, unordered, step, people of 2
+f4d9607f90e93441   3527 three, unordered, step, people of -2
+cac491d214bbe4d5    278 two alike, ordered, 
+e6fca9b784019039  16770 two alike, ordered, , people of 2
+0d6a46856ca5df03   3978 two alike, ordered, , people of -2
+3b3bf4bece0fddd3    274 two alike, ordered, hour
+705b54a78cb029e4  10866 two alike, ordered, hour, people of 2
+8266912dd08e1274   9882 two alike, ordered, hour, people of -2
+3925e838cabb0767    275 two alike, ordered, without other
+eeaded1746e44771  10456 two alike, ordered, without other, people of 2
+d77b0f8b95a554d8   9718 two alike, ordered, without other, people of -2
+edbce38f18c03477    369 two alike, ordered, trend
+97ded16ffa896564    185 two alike, ordered, time
+74147a6bff9f0015   1508 two alike, ordered, first_touch
+e6fca9b784019039  16770 two alike, ordered, first_touch, people of 2
+0d6a46856ca5df03   3978 two alike, ordered, first_touch, people of -2
+e0de190f8cb2f778   1508 two alike, ordered, last_touch
+e6fca9b784019039  16770 two alike, ordered, last_touch, people of 2
+0d6a46856ca5df03   3978 two alike, ordered, last_touch, people of -2
+00865a391486d6bb   1509 two alike, ordered, all_events
+e6fca9b784019039  16770 two alike, ordered, all_events, people of 2
+0d6a46856ca5df03   3978 two alike, ordered, all_events, people of -2
+2c9facf69fe5c7a7   1511 two alike, ordered, step
+e6fca9b784019039  16770 two alike, ordered, step, people of 2
+0d6a46856ca5df03   3978 two alike, ordered, step, people of -2
+54f197ad2642626d    277 two alike, strict, 
+dddb5301b4503677  13613 two alike, strict, , people of 2
+e6ebefe8d2290aed   7135 two alike, strict, , people of -2
+3ed3f7134a080e1d    264 two alike, strict, hour
+cb569fb6caaa5ea4   9718 two alike, strict, hour, people of 2
+7e71473f03171a96  11030 two alike, strict, hour, people of -2
+25a4b1c062fe7b0a    275 two alike, strict, without other
+8a8b43a95847302b   9800 two alike, strict, without other, people of 2
+e1259de0a4bee42d  10702 two alike, strict, without other, people of -2
+809e4ca4e8654c4e    367 two alike, strict, trend
+de6131ea4588c682    172 two alike, strict, time
+ff1d5556d676c8b4   1495 two alike, strict, first_touch
+dddb5301b4503677  13613 two alike, strict, first_touch, people of 2
+e6ebefe8d2290aed   7135 two alike, strict, first_touch, people of -2
+f519057ec2420c97   1493 two alike, strict, last_touch
+dddb5301b4503677  13613 two alike, strict, last_touch, people of 2
+e6ebefe8d2290aed   7135 two alike, strict, last_touch, people of -2
+563e01598077a512   1501 two alike, strict, all_events
+dddb5301b4503677  13613 two alike, strict, all_events, people of 2
+e6ebefe8d2290aed   7135 two alike, strict, all_events, people of -2
+ef6f783646ecf387   1507 two alike, strict, step
+dddb5301b4503677  13613 two alike, strict, step, people of 2
+e6ebefe8d2290aed   7135 two alike, strict, step, people of -2
+eed42473586dc059    303 two alike, unordered, 
+e6fca9b784019039  16770 two alike, unordered, , people of 2
+0d6a46856ca5df03   3978 two alike, unordered, , people of -2
+4d35c17a099c837b    299 two alike, unordered, hour
+705b54a78cb029e4  10866 two alike, unordered, hour, people of 2
+8266912dd08e1274   9882 two alike, unordered, hour, people of -2
+226bbdd147967281    299 two alike, unordered, without other
+a1f4dd97e357aa5c  10538 two alike, unordered, without other, people of 2
+a2fcbd9820418d9c   9841 two alike, unordered, without other, people of -2
+edbce38f18c03477    369 two alike, unordered, trend
+97ded16ffa896564    185 two alike, unordered, time
+7690e5e13b0e340b   1608 two alike, unordered, first_touch
+e6fca9b784019039  16770 two alike, unordered, first_touch, people of 2
+0d6a46856ca5df03   3978 two alike, unordered, first_touch, people of -2
+c4c2603cee20ff3c   1608 two alike, unordered, last_touch
+e6fca9b784019039  16770 two alike, unordered, last_touch, people of 2
+0d6a46856ca5df03   3978 two alike, unordered, last_touch, people of -2
+28c1f69739655301   1609 two alike, unordered, all_events
+e6fca9b784019039  16770 two alike, unordered, all_events, people of 2
+0d6a46856ca5df03   3978 two alike, unordered, all_events, people of -2
+8a07ec4ca5caf925   1611 two alike, unordered, step
+e6fca9b784019039  16770 two alike, unordered, step, people of 2
+0d6a46856ca5df03   3978 two alike, unordered, step, people of -2
+d945447691053e35    419 filtered, ordered, 
+910d78f5620411c9  11522 filtered, ordered, , people of 2
+4aea1536cee2a08f   9226 filtered, ordered, , people of -2
+6c8c61166e50613b    396 filtered, ordered, hour
+4577e4678e4281e1   6438 filtered, ordered, hour, people of 2
+42ed95727b2d840b  14310 filtered, ordered, hour, people of -2
+05360f452a135883    407 filtered, ordered, without other
+0116837776a2c79d   6110 filtered, ordered, without other, people of 2
+ff1e6a8c0848e9a2  14064 filtered, ordered, without other, people of -2
+4f6b721e332a183d    365 filtered, ordered, trend
+b147b7974fc43ac2    161 filtered, ordered, time
+82af1df51d95f201   2271 filtered, ordered, first_touch
+910d78f5620411c9  11522 filtered, ordered, first_touch, people of 2
+4aea1536cee2a08f   9226 filtered, ordered, first_touch, people of -2
+556b37cf165763ce   2243 filtered, ordered, last_touch
+910d78f5620411c9  11522 filtered, ordered, last_touch, people of 2
+4aea1536cee2a08f   9226 filtered, ordered, last_touch, people of -2
+71f8248d3a1a0451   2260 filtered, ordered, all_events
+910d78f5620411c9  11522 filtered, ordered, all_events, people of 2
+4aea1536cee2a08f   9226 filtered, ordered, all_events, people of -2
+bccc5c8b2a651f7f   2283 filtered, ordered, step
+910d78f5620411c9  11522 filtered, ordered, step, people of 2
+4aea1536cee2a08f   9226 filtered, ordered, step, people of -2
+03fd34613e3f8506    421 filtered, strict, 
+142478d7c69bcccb   8898 filtered, strict, , people of 2
+b8a8a163273936cd  11850 filtered, strict, , people of -2
+002d6ded4a735b18    417 filtered, strict, hour
+2a91c77428981422   5823 filtered, strict, hour, people of 2
+7ade027e9427f1e2  14925 filtered, strict, hour, people of -2
+30776f9e502936db    417 filtered, strict, without other
+a425d6b49c601e41   5864 filtered, strict, without other, people of 2
+3f613b69bce4dd54  14556 filtered, strict, without other, people of -2
+54cd2eb574e5b4bc    357 filtered, strict, trend
+8f7fb5d66e25f29d    128 filtered, strict, time
+befb680fe80b52b0   2238 filtered, strict, first_touch
+142478d7c69bcccb   8898 filtered, strict, first_touch, people of 2
+b8a8a163273936cd  11850 filtered, strict, first_touch, people of -2
+1e611179879eb39f   2238 filtered, strict, last_touch
+142478d7c69bcccb   8898 filtered, strict, last_touch, people of 2
+b8a8a163273936cd  11850 filtered, strict, last_touch, people of -2
+82d89c5b9b75eb25   2243 filtered, strict, all_events
+142478d7c69bcccb   8898 filtered, strict, all_events, people of 2
+b8a8a163273936cd  11850 filtered, strict, all_events, people of -2
+f75eebd766003f9c   2264 filtered, strict, step
+142478d7c69bcccb   8898 filtered, strict, step, people of 2
+b8a8a163273936cd  11850 filtered, strict, step, people of -2
+d4956405a5166d84    461 filtered, unordered, 
+2af9c1166d5e8a01  17467 filtered, unordered, , people of 2
+2597d5ddfdcffb4b   5003 filtered, unordered, , people of -2
+46bf9d150d63aab8    449 filtered, unordered, hour
+be44b3136bc61a94  13039 filtered, unordered, hour, people of 2
+40031f9802a0fba6   9431 filtered, unordered, hour, people of -2
+791fdc728ab65f07    122 filtered, unordered, without other
+791fdc728ab65f07    122 filtered, unordered, without other, people of 2
+791fdc728ab65f07    122 filtered, unordered, without other, people of -2
+6b3a4bea02bab84a    365 filtered, unordered, trend
+a26986bbd80f06f5    174 filtered, unordered, time
+1273ef0e5ef46fba   2418 filtered, unordered, first_touch
+2af9c1166d5e8a01  17467 filtered, unordered, first_touch, people of 2
+2597d5ddfdcffb4b   5003 filtered, unordered, first_touch, people of -2
+026354e7b138f2b4   2419 filtered, unordered, last_touch
+2af9c1166d5e8a01  17467 filtered, unordered, last_touch, people of 2
+2597d5ddfdcffb4b   5003 filtered, unordered, last_touch, people of -2
+df4cf801e4b7e198   2428 filtered, unordered, all_events
+2af9c1166d5e8a01  17467 filtered, unordered, all_events, people of 2
+2597d5ddfdcffb4b   5003 filtered, unordered, all_events, people of -2
+7b78c1b0208ea835   2444 filtered, unordered, step
+2af9c1166d5e8a01  17467 filtered, unordered, step, people of 2
+2597d5ddfdcffb4b   5003 filtered, unordered, step, people of -2
+33164db6a0a112c0    420 any, ordered, 
+59f29aa2e223bb49  19271 any, ordered, , people of 2
+b33df0dec8052205   1477 any, ordered, , people of -2
+b7579672672ad9fa    415 any, ordered, hour
+50802a42c8363d1c  15335 any, ordered, hour, people of 2
+73a3bad1a548e71e   5413 any, ordered, hour, people of -2
+e471ae63df8a6570    415 any, ordered, without other
+aa6ae2ca375a7091  14761 any, ordered, without other, people of 2
+73a3bad1a548e71e   5413 any, ordered, without other, people of -2
+e66b0de1596543cc    366 any, ordered, trend
+df87103775e9f454    172 any, ordered, time
+daa8dfcb58702b07   2235 any, ordered, first_touch
+59f29aa2e223bb49  19271 any, ordered, first_touch, people of 2
+b33df0dec8052205   1477 any, ordered, first_touch, people of -2
+c5a694ce0f3af941   2244 any, ordered, last_touch
+59f29aa2e223bb49  19271 any, ordered, last_touch, people of 2
+b33df0dec8052205   1477 any, ordered, last_touch, people of -2
+5226e32ba3ef21e7   2267 any, ordered, all_events
+59f29aa2e223bb49  19271 any, ordered, all_events, people of 2
+b33df0dec8052205   1477 any, ordered, all_events, people of -2
+468143f0f28225aa   2279 any, ordered, step
+59f29aa2e223bb49  19271 any, ordered, step, people of 2
+b33df0dec8052205   1477 any, ordered, step, people of -2
+33164db6a0a112c0    420 any, strict, 
+59f29aa2e223bb49  19271 any, strict, , people of 2
+b33df0dec8052205   1477 any, strict, , people of -2
+b7579672672ad9fa    415 any, strict, hour
+50802a42c8363d1c  15335 any, strict, hour, people of 2
+73a3bad1a548e71e   5413 any, strict, hour, people of -2
+e471ae63df8a6570    415 any, strict, without other
+aa6ae2ca375a7091  14761 any, strict, without other, people of 2
+73a3bad1a548e71e   5413 any, strict, without other, people of -2
+e66b0de1596543cc    366 any, strict, trend
+df87103775e9f454    172 any, strict, time
+daa8dfcb58702b07   2235 any, strict, first_touch
+59f29aa2e223bb49  19271 any, strict, first_touch, people of 2
+b33df0dec8052205   1477 any, strict, first_touch, people of -2
+c5a694ce0f3af941   2244 any, strict, last_touch
+59f29aa2e223bb49  19271 any, strict, last_touch, people of 2
+b33df0dec8052205   1477 any, strict, last_touch, people of -2
+5226e32ba3ef21e7   2267 any, strict, all_events
+59f29aa2e223bb49  19271 any, strict, all_events, people of 2
+b33df0dec8052205   1477 any, strict, all_events, people of -2
+468143f0f28225aa   2279 any, strict, step
+59f29aa2e223bb49  19271 any, strict, step, people of 2
+b33df0dec8052205   1477 any, strict, step, people of -2
+9043484c36766665    462 any, unordered, 
+5aff23444a04531b  20542 any, unordered, , people of 2
+a255059cd995c35e   2912 any, unordered, , people of -2
+6eb8babb53c4efe5    457 any, unordered, hour
+0e19d48fcae6d081  17877 any, unordered, hour, people of 2
+71d97b8eb2d622a2   5577 any, unordered, hour, people of -2
+791fdc728ab65f07    122 any, unordered, without other
+791fdc728ab65f07    122 any, unordered, without other, people of 2
+791fdc728ab65f07    122 any, unordered, without other, people of -2
+8553b143a745c53e    369 any, unordered, trend
+0d043a8595b9d092    174 any, unordered, time
+90094d3a874b8e0c   2413 any, unordered, first_touch
+5aff23444a04531b  20542 any, unordered, first_touch, people of 2
+a255059cd995c35e   2912 any, unordered, first_touch, people of -2
+e18131e0ce0c0b24   2403 any, unordered, last_touch
+5aff23444a04531b  20542 any, unordered, last_touch, people of 2
+a255059cd995c35e   2912 any, unordered, last_touch, people of -2
+08c7f9f2754a364c   2431 any, unordered, all_events
+5aff23444a04531b  20542 any, unordered, all_events, people of 2
+a255059cd995c35e   2912 any, unordered, all_events, people of -2
+d1b29bebbb5dddd5   2444 any, unordered, step
+5aff23444a04531b  20542 any, unordered, step, people of 2
+a255059cd995c35e   2912 any, unordered, step, people of -2
+52f1cc20a3fa1695    407 optional, ordered, 
+0a5de9048b2afb85  11850 optional, ordered, , people of 2
+a065b145a30c9383   8898 optional, ordered, , people of -2
+b4b031a9f0337a02    394 optional, ordered, hour
+3a716e7042d1dd41   6766 optional, ordered, hour, people of 2
+e6de620abaec856d  13982 optional, ordered, hour, people of -2
+ec07043805cbb888    403 optional, ordered, without other
+552b95537370aec4   6520 optional, ordered, without other, people of 2
+291cda068a93b7cc  13654 optional, ordered, without other, people of -2
+d84def975a8d426b    136 optional, ordered, trend
+d84def975a8d426b    136 optional, ordered, time
+347c94eaa8e76c85   2203 optional, ordered, first_touch
+0a5de9048b2afb85  11850 optional, ordered, first_touch, people of 2
+a065b145a30c9383   8898 optional, ordered, first_touch, people of -2
+456ce0c181cff936   2203 optional, ordered, last_touch
+0a5de9048b2afb85  11850 optional, ordered, last_touch, people of 2
+a065b145a30c9383   8898 optional, ordered, last_touch, people of -2
+591553ee2b6fe046   2201 optional, ordered, all_events
+0a5de9048b2afb85  11850 optional, ordered, all_events, people of 2
+a065b145a30c9383   8898 optional, ordered, all_events, people of -2
+ed6fa10b60946ad5   2224 optional, ordered, step
+0a5de9048b2afb85  11850 optional, ordered, step, people of 2
+a065b145a30c9383   8898 optional, ordered, step, people of -2
+164937418f3c0c5b    405 optional, strict, 
+79cf28e083b3e78e   9841 optional, strict, , people of 2
+f84f99ba2a29f6ea  10907 optional, strict, , people of -2
+40609358e1e8f82c    393 optional, strict, hour
+fe5a0366a14970ab   6520 optional, strict, hour, people of 2
+56b11df2e0b35c03  14228 optional, strict, hour, people of -2
+3c39b7ade81cf0ec    393 optional, strict, without other
+fe5a0366a14970ab   6520 optional, strict, without other, people of 2
+9a0df6bcb5fd7832  13900 optional, strict, without other, people of -2
+d84def975a8d426b    136 optional, strict, trend
+d84def975a8d426b    136 optional, strict, time
+11fd9d13bcd4126d   2189 optional, strict, first_touch
+79cf28e083b3e78e   9841 optional, strict, first_touch, people of 2
+f84f99ba2a29f6ea  10907 optional, strict, first_touch, people of -2
+fdf3dfd59ea700d0   2199 optional, strict, last_touch
+79cf28e083b3e78e   9841 optional, strict, last_touch, people of 2
+f84f99ba2a29f6ea  10907 optional, strict, last_touch, people of -2
+c4c0275f06edf64f   2218 optional, strict, all_events
+79cf28e083b3e78e   9841 optional, strict, all_events, people of 2
+f84f99ba2a29f6ea  10907 optional, strict, all_events, people of -2
+a16172b4c9c95c40   2224 optional, strict, step
+79cf28e083b3e78e   9841 optional, strict, step, people of 2
+f84f99ba2a29f6ea  10907 optional, strict, step, people of -2
+d84def975a8d426b    136 optional, unordered, 
+d84def975a8d426b    136 optional, unordered, , people of 2
+d84def975a8d426b    136 optional, unordered, , people of -2
+d84def975a8d426b    136 optional, unordered, hour
+d84def975a8d426b    136 optional, unordered, hour, people of 2
+d84def975a8d426b    136 optional, unordered, hour, people of -2
+791fdc728ab65f07    122 optional, unordered, without other
+791fdc728ab65f07    122 optional, unordered, without other, people of 2
+791fdc728ab65f07    122 optional, unordered, without other, people of -2
+d84def975a8d426b    136 optional, unordered, trend
+d84def975a8d426b    136 optional, unordered, time
+d84def975a8d426b    136 optional, unordered, first_touch
+d84def975a8d426b    136 optional, unordered, first_touch, people of 2
+d84def975a8d426b    136 optional, unordered, first_touch, people of -2
+d84def975a8d426b    136 optional, unordered, last_touch
+d84def975a8d426b    136 optional, unordered, last_touch, people of 2
+d84def975a8d426b    136 optional, unordered, last_touch, people of -2
+d84def975a8d426b    136 optional, unordered, all_events
+d84def975a8d426b    136 optional, unordered, all_events, people of 2
+d84def975a8d426b    136 optional, unordered, all_events, people of -2
+d84def975a8d426b    136 optional, unordered, step
+d84def975a8d426b    136 optional, unordered, step, people of 2
+d84def975a8d426b    136 optional, unordered, step, people of -2
+843670d51c0f6148    419 groups
+a9f4414bd7bae5f1    311 groups, people of 2
+09612b07b5ecb5a5      2 groups, people of -2
+09612b07b5ecb5a5      2 sessions
+09612b07b5ecb5a5      2 sessions, people of 2
+09612b07b5ecb5a5      2 sessions, people of -2

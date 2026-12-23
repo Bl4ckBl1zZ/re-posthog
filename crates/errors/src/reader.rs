@@ -17,10 +17,11 @@ use crate::symbols::script_and_map;
 pub const COMMAND: &str = "read-source-map";
 
 const TIME: Duration = Duration::from_secs(20);
-/// Address space.
+/// Or less, if the container has less: this process should end before all of its memory is
+/// used, as the server is in there too.
 const MEMORY: u64 = 2 << 30;
-/// Of the answer.
-const MAX_ANSWER: u64 = 512 << 20;
+/// Of the answer, which the server holds in its memory.
+pub const MAX_ANSWER: u64 = 160 << 20;
 /// Comes before the answer.
 const START: &[u8] = b"\0source map\0";
 const FAILED: &str = "The source map cannot be read";
@@ -39,7 +40,7 @@ fn answer() -> Option<()> {
         let (current, maximum) = (Some(most), Some(most));
         setrlimit(resource, Rlimit { current, maximum }).ok()
     };
-    limit(Resource::As, MEMORY)?;
+    limit(Resource::Data, memory())?;
     limit(Resource::Cpu, TIME.as_secs())?;
     limit(Resource::Core, 0)?;
     // Without memory this process is the one to end.
@@ -54,6 +55,12 @@ fn answer() -> Option<()> {
     let mut out = std::io::stdout().lock();
     out.write_all(&data).ok()?;
     out.flush().ok()
+}
+
+fn memory() -> u64 {
+    let container = std::fs::read_to_string("/sys/fs/cgroup/memory.max");
+    let container = container.ok().and_then(|text| text.trim().parse().ok());
+    container.map_or(MEMORY, |all: u64| (all / 5 * 3).min(MEMORY))
 }
 
 fn command() -> std::io::Result<Command> {
@@ -79,7 +86,7 @@ fn command() -> std::io::Result<Command> {
 }
 
 /// The quick form of a script and its map, which are packed as one text after the other.
-pub async fn read(plain: &[u8]) -> Result<Vec<u8>, &'static str> {
+pub async fn read(plain: Vec<u8>) -> Result<Vec<u8>, &'static str> {
     let work = async {
         let mut reader = command()?
             .stdin(Stdio::piped())
@@ -91,10 +98,10 @@ pub async fn read(plain: &[u8]) -> Result<Vec<u8>, &'static str> {
             return Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe));
         };
         let mut data = vec![];
-        let mut output = output.take(MAX_ANSWER);
+        let mut output = output.take(MAX_ANSWER + 1);
         let give = async move {
             // It may end before it has read everything.
-            let _ = input.write_all(plain).await;
+            let _ = input.write_all(&plain).await;
         };
         let ((), taken) = tokio::join!(give, output.read_to_end(&mut data));
         taken?;
@@ -109,6 +116,9 @@ pub async fn read(plain: &[u8]) -> Result<Vec<u8>, &'static str> {
         }
         Ok(Ok(done)) => done,
     };
+    if data.len() as u64 > MAX_ANSWER {
+        return Err("The source map is too large");
+    }
     let start = data.windows(START.len()).position(|part| part == START);
     let start = start.filter(|_| status.success()).ok_or(FAILED)?;
     data.drain(..start + START.len());

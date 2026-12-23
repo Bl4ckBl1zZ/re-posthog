@@ -537,3 +537,8 @@ reason = "PostHog orders and cuts the values of a funnel by the numbers of the s
 path = "people/new york trends 10/people"
 ours = "491372580a4b089e"
 reason = "PostHog lists everybody behind \"Other\", also those of the values with a line of their own (a TODO in its breakdown.py). We list those of the values without one. Counted again by H1 from the events, person by person."
+
+[[accept]]
+path = "random/berlin monday trends 10/rows"
+ours = "3deba4ea5b831d7a"
+reason = "PostHog names the first and the last interval of the previous period by the dates of the current one. We name the days that are counted, 13 to 29 October: counted again by H1 for one line from the events. All numbers are the same."

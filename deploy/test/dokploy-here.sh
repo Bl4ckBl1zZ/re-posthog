@@ -27,7 +27,7 @@ docker run -d --name "$name" --label job=rewrite --label lane=pack --privileged 
 for _ in {1..60}; do if docker exec "$name" docker info > /dev/null 2>&1; then break; fi; sleep 1; done
 docker exec "$name" docker info > /dev/null 2>&1 || { docker logs --tail 20 "$name"; exit 1; }
 docker save "$1" | docker exec -i "$name" docker load -q
-docker exec -e THROW_AWAY=1 "$name" bash /source/deploy/test/dokploy.sh "$1" || {
+docker exec -e THROW_AWAY=1 -e FORM="${FORM:-compose}" "$name" bash /source/deploy/test/dokploy.sh "$1" || {
   docker exec "$name" bash -c 'docker service ls; docker ps -a --format "{{.Names}} {{.Status}}"; free -m | head -2' || true
   exit 1
 }

@@ -20,7 +20,7 @@ use tokio_util::sync::CancellationToken;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::metric::with_link;
+use crate::metric::{CONVERTED_FROM, is_legacy, with_link};
 use crate::results::{Subject, metric};
 
 const FILL: &str = "experiment_results_fill";
@@ -75,7 +75,7 @@ impl Subject {
     fn fingerprint(&self, metric: &Value) -> String {
         let mut metric = metric.clone();
         if let Some(metric) = metric.as_object_mut() {
-            for name in ["uuid", "name", "goal", "fingerprint"] {
+            for name in ["uuid", "name", "goal", "fingerprint", CONVERTED_FROM] {
                 metric.remove(name);
             }
         }
@@ -194,6 +194,10 @@ impl Daily {
         // One metric that fails does not hold up the others.
         let mut failed = None;
         for (id, definition) in subject.metrics(&context.postgres).await? {
+            // The page says so. An error for each day would say no more.
+            if is_legacy(&definition) {
+                continue;
+            }
             let fingerprint = subject.fingerprint(&definition);
             let is_done: bool = sqlx::query_scalar(
                 "SELECT EXISTS (SELECT FROM experiment_results WHERE experiment_id = $1 \

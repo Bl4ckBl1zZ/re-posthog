@@ -2,6 +2,7 @@ import { X } from 'lucide-react'
 import { type ReactNode, useState } from 'react'
 
 import { useTeamId } from '@/app/session'
+import { Banner } from '@/components/banner'
 import { Button, IconButton } from '@/components/button'
 import { Dialog, DialogActions } from '@/components/dialog'
 import { Field, Input, TextField } from '@/components/field'
@@ -13,14 +14,14 @@ import { type Entity, EventPicker } from '@/components/series/event-picker'
 import { SeriesEditor } from '@/components/series/series-editor'
 import { isEditableSeries } from '@/components/series/series'
 
-import type { Breakdown, Metric, Node, TimeUnit } from './api'
-import { METRIC_TYPES, metricProblem, newMetric } from './metric'
+import type { AnyMetric, Breakdown, Metric, Node, TimeUnit } from './api'
+import { afterEdit, isOld, METRIC_TYPES, metricProblem, newMetric, remake } from './metric'
 
 interface MetricDialogProps {
   open: boolean
   onOpenChange: (open: boolean) => void
   title: string
-  metric: Metric | null
+  metric: AnyMetric | null
   /** A name is needed where the metric is found by it. */
   named?: boolean
   onSave: (metric: Metric) => void
@@ -40,7 +41,7 @@ type MetricFormProps = Omit<MetricDialogProps, 'open' | 'onOpenChange' | 'title'
 
 function MetricForm({ metric: saved, named = false, onSave, onCancel, pending, error }: MetricFormProps) {
   const teamId = useTeamId()
-  const [metric, setMetric] = useState<Metric>(saved ?? newMetric('funnel'))
+  const [metric, setMetric] = useState<Metric>(saved === null ? newMetric('funnel') : isOld(saved) ? remake(saved) : saved)
   const [problem, setProblem] = useState<string | null>(null)
   const type = METRIC_TYPES.find(({ value }) => value === metric.metric_type)
   return (
@@ -51,9 +52,15 @@ function MetricForm({ metric: saved, named = false, onSave, onCancel, pending, e
         const next = (name.trim() === '' ? rest : { ...rest, name: name.trim() }) as Metric
         const found = metricProblem(next)
         setProblem(found)
-        if (found === null) onSave(next)
+        if (found === null) onSave(afterEdit(saved, next))
       }}
     >
+      {saved !== null && isOld(saved) && (
+        <Banner>
+          These are the events of the old metric. Now people count from the moment they saw a variant, so the numbers are not
+          those that PostHog had.
+        </Banner>
+      )}
       <TextField label="Name" name="name" defaultValue={saved?.name ?? ''} required={named} {...(!named && { hint: 'Without one, it is named after its events.' })} />
       <div className="flex flex-wrap gap-4">
         <div className="min-w-48 flex-1">
@@ -155,6 +162,7 @@ function MetricFields({ teamId, metric, onChange }: FieldsProps) {
             <Select
               options={[
                 { value: 'ordered', label: 'One after the other' },
+                { value: 'strict', label: 'With no other step in between' },
                 { value: 'unordered', label: 'Any order' },
               ]}
               value={metric.funnel_order_type ?? 'ordered'}

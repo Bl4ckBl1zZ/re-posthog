@@ -1,6 +1,7 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, expect, test, vi } from 'vitest'
 
+import { experiments } from '@/features/experiments/mock'
 import { fail } from '@/testing/mock'
 import { renderApp } from '@/testing/render'
 import { sent, type World } from '@/testing/world'
@@ -81,6 +82,22 @@ test('events, a survey and an experiment', async () => {
   await waitFor(() => expect(bodies().filter(({ kind }) => kind === 'ExperimentQuery').length).toBeGreaterThan(0), SLOW)
   await screen.findByText('No survey is chosen', {}, SLOW)
   await screen.findByText('This experiment does not exist', {}, SLOW)
+})
+
+test('an old metric of an experiment has a note and no numbers', async () => {
+  const { world } = renderApp(
+    PAGE,
+    withWidgets({ Trial: { type: 'experiment_results', config: { experimentId: 1 } } }, (prepared) => {
+      const [item] = experiments(prepared).items
+      if (!item) return
+      item.metrics = [{ kind: 'ExperimentTrendsQuery', name: 'Old views' }]
+      item.metrics_secondary = []
+    }),
+  )
+  const metric = await screen.findByRole('region', { name: 'Old views' }, SLOW)
+  expect(within(metric).getByText(/older version of PostHog and cannot be calculated here/)).toBeTruthy()
+  expect(within(metric).queryByRole('table')).toBeNull()
+  expect(world.requests.filter(({ body }) => (body?.query as { kind?: string } | undefined)?.kind === 'ExperimentQuery')).toEqual([])
 })
 
 test('who may not see recordings does not see them here, and the others are still there', async () => {
