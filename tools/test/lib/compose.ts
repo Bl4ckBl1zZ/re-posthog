@@ -176,6 +176,9 @@ export class ComposeStack implements Running {
   sql = (text: string) =>
     run("docker", ["exec", "-i", name("postgres"), "psql", "-qAt", "-v", "ON_ERROR_STOP=1", "-U", "analytics", "-d", "analytics"], text);
 
+  clickhouse = (text: string) =>
+    run("docker", ["exec", "-i", name("clickhouse"), "sh", "-c", 'clickhouse-client --user analytics --password "$CLICKHOUSE_PASSWORD"'], text);
+
   logs = async (service: Service, lines = 200): Promise<string> => {
     // Both streams.
     const text = await quiet("sh", ["-c", `docker logs --tail ${lines} ${name(service)} 2>&1`]);

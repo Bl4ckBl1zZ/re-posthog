@@ -105,7 +105,9 @@ the server and the lists in `crates/api/tests/routes.rs`, so new routes are atta
 belongs in `tests/attack/world.ts`; the report names ids that nothing was made for.
 - *Isolation*: two organisations with one of each kind of thing. The second asks for everything of the first, with its own
   session and key, below the address of the first and below its own, and names its ids inside of requests and queries. No
-  answer may have anything of the first, and its rows in Postgres must be the same afterwards. Then a member tries
+  answer may have anything of the first, its rows in Postgres must be the same afterwards, none may be missing in ClickHouse,
+  and no deletion of them may wait. Routes that refuse those who may in the same way are listed as not proven, such as
+  for a body that does not fit; one that fits goes into `bodies` in `isolation.ts`. Then a member tries
   all that the settings of the organisation do not let members do (`rules.ts`).
 - *Routes*: each route, as nobody, with an invented key, and as a member without rights or with the public token. Bodies are large,
   deep, full of small values, packed bombs, of the wrong type, broken, or good. No answer may be a 5xx, and no request may

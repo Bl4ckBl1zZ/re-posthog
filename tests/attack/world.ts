@@ -47,6 +47,7 @@ function things(mark: string, ids: Map<string, string>): [string, object][] {
     ["llm_prompts/", { name: `${mark}-prompt`, prompt: name }],
     ["logs/views", { name, filters: {} }],
     ["tracing/views", { name, filters: {} }],
+    ["logs/sampling_rules", { name, enabled: false, rule_type: "rate_limit", config: { logs_per_second: 1000 } }],
     ["session_recordings/playlists", { name }],
     ["destinations", { name, template_id: "webhook", enabled: false, inputs: { url: "https://example.com/hook", headers: { "x-secret": mark } } }],
     ["batch_exports", { name, interval: "day", format: "jsonl", bucket: "b", enabled: false, access_key_id: "k", secret_access_key: mark }],
@@ -101,6 +102,9 @@ export async function makeWorld(stack: Sql, client: Client, origin: string, name
   const [dashboard, own] = [ids.get("dashboards/{id}"), ids.get("insights/{id}")];
   await ask("PATCH", `${base}dashboards/${dashboard}/`, { tiles: [{ insight: Number(own) }, { text: { body: mark } }] });
   for (const kind of [`dashboards/${dashboard}`, `insights/${own}`]) await ask("PATCH", `${base}${kind}/sharing`, { enabled: true });
+  // Not on the dashboard: strangers ask for that one by its link.
+  const password = await ask("POST", `${base}insights/${own}/sharing/passwords`, { note: mark, raw_password: `${mark}-password` });
+  ids.set("insights/{id}/sharing/passwords/{password}", String(password.id));
   const chunk = randomUUID();
   await ask("POST", `${base}error_tracking/symbol_sets/bulk_start_upload`, { symbol_sets: [{ chunk_id: chunk, content_length: 5 }] });
 

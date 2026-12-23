@@ -54,6 +54,7 @@ interface Measured {
 const measured: Measured[] = [];
 const statuses = new Map<number, number>();
 let missing: string[] = [];
+let unproven: string[] = [];
 const crowds: Crowd[] = [];
 const behind: Behind[] = [];
 let accountsLarge = "";
@@ -107,6 +108,8 @@ try {
     tried.problems.push(...(await otherDomain(client.now, b, member.cookie, member.apiKey)));
     problems.push(...tried.problems);
     console.log(`${clock()} rules of an organisation: ${tried.asked} requests, ${tried.problems.length} problems`);
+    unproven = await parts.unproven();
+    console.log(`${clock()} ${unproven.length} routes are not proven to refuse others`);
   }
 
   // The project under attack, and its weakest member. The events of `watched` are counted.
@@ -488,6 +491,9 @@ const lines = [
   "",
   ...table(worstOf((it) => it.ms)),
 ];
+if (unproven.length) {
+  lines.push("## Routes that answer others and those who may in the same way", "", "So it is not proven here that they refuse others.", "", ...unproven.map((one) => `- ${one}`), "");
+}
 if (crowds.length) {
   lines.push("## The same request of a stranger, 50 times at once", "", "| Request | Memory, MB | One answer, KB | ms | Answers |", "|---|---|---|---|---|");
   // The token is only for this run, but the table is easier to compare without it.
@@ -495,6 +501,6 @@ if (crowds.length) {
   lines.push(...[...crowds].sort((a, b) => b.mb - a.mb).map((one) => `| ${name(one)} | ${one.isGone ? "the app ended" : one.mb.toFixed(1)} | ${one.kb.toFixed(0)} | ${one.ms.toFixed(0)} | ${one.statuses} |`), "");
 }
 writeFileSync(join(directory, "report.md"), lines.join("\n"));
-writeFileSync(join(directory, "report.json"), JSON.stringify({ image, seed, quick, problems, facts, crowds, behind, usage, load, checked, missing, measured }, null, 1));
+writeFileSync(join(directory, "report.json"), JSON.stringify({ image, seed, quick, problems, facts, crowds, behind, usage, load, checked, missing, unproven, measured }, null, 1));
 console.log(lines.join("\n"));
 finish("attack", problems, directory);
