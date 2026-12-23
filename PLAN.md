@@ -29,7 +29,7 @@ Every area of v1, v2 and v3 is on master. All 1,371 server tests pass together a
 | docs/differences.md, currency rates to today | N7 | running |
 | Release for amd64 and arm64, migrations frozen, final report, clean-up | orchestrator, P1 | last |
 
-gate as a fourth service, since no data loss comes first. GitHub refuses runs (its billing). Production mirror, copy and cutover each need the user's approval.
+gate as a fourth service, since no data loss comes first. Later the same day: back to three services, since a proxy that waits (Traefik in Dokploy, Caddy) loses nothing either in the first measurement; the gate is optional and off, pending the Dokploy trial. GitHub refuses runs (its billing). Production mirror, copy and cutover each need the user's approval.
 
 ## Machine facts (measured 2026-12-22)
 - WSL distro `rewrite` (Ubuntu 24.04, systemd), disk in `C:\Users\user\rewrite\wsl`
