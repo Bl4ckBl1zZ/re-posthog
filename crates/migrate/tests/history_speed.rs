@@ -295,18 +295,39 @@ fn describe(name: &str, mut times: Vec<u128>) {
     );
 }
 
-/// A few events and a recording as large as they can be. Of the AI events the texts are.
-const LARGE: &str = r"
-INSERT INTO sharded_events (uuid, event, properties, timestamp, team_id, distinct_id, created_at, person_id, person_mode, _timestamp, inserted_at)
-SELECT toUUID('1a1a1a1a-0000-7000-8000-0000000000' || toString(10 + number)), 'large', '{\u0022text\u0022:\u0022' || repeat(toString(cityHash64(number)), 400000) || '\u0022}',
-  now() - INTERVAL 40 DAY, 1, 'user-1', now(), generateUUIDv4(), 'full', now(), now() FROM numbers(40) SETTINGS max_block_size = 1, max_threads = 1, max_insert_threads = 1, min_insert_block_size_rows = 1, min_insert_block_size_bytes = 1;
-INSERT INTO sharded_events (uuid, event, properties, timestamp, team_id, distinct_id, created_at, person_id, person_mode, _timestamp, inserted_at)
-SELECT toUUID('1b1b1b1b-0000-7000-8000-0000000000' || toString(10 + number)), '$ai_generation', '{\u0022$ai_trace_id\u0022:\u0022large\u0022}',
-  toStartOfHour(now()) - INTERVAL 5 DAY, 1, 'user-1', now(), generateUUIDv4(), 'full', now(), now() FROM numbers(20);
-INSERT INTO sharded_ai_events (uuid, event, timestamp, team_id, distinct_id, properties, trace_id, input, _timestamp)
-SELECT uuid, event, timestamp, team_id, distinct_id, '{}', 'large', '\u0022' || repeat(repeat(toString(cityHash64(uuid)), 100), 12000) || '\u0022', now()
-FROM sharded_events WHERE event = '$ai_generation' AND startsWith(toString(uuid), '1b1b1b1b') SETTINGS max_block_size = 1, max_threads = 1, max_insert_threads = 1, min_insert_block_size_rows = 1, min_insert_block_size_bytes = 1
-";
+/// Events as large as they can be: 40 with 8 MB of properties, and 20 AI events with a text of
+/// 24 MB. Each has a statement of its own, since the server holds a whole block in memory.
+fn large(database: &str) {
+    let columns = "uuid, event, properties, timestamp, team_id, distinct_id, created_at, \
+                   person_id, person_mode, _timestamp, inserted_at";
+    let rest = "1, 'user-1', now(), generateUUIDv4(), 'full', now(), now()";
+    for n in 10..50 {
+        clickhouse(
+            database,
+            &format!(
+                "INSERT INTO sharded_events ({columns}) SELECT \
+                 toUUID('1a1a1a1a-0000-7000-8000-0000000000{n}'), 'large', '{{\"text\":\"' || \
+                 repeat(toString(cityHash64({n})), 400000) || '\"}}', now() - INTERVAL 40 DAY, {rest}"
+            ),
+        );
+    }
+    for n in 10..30 {
+        let id = format!("toUUID('1b1b1b1b-0000-7000-8000-0000000000{n}')");
+        // Both rows need the same time.
+        let at = format!("toDateTime64(today() - 5, 6, 'UTC') + {n}");
+        clickhouse(
+            database,
+            &format!(
+                "INSERT INTO sharded_events ({columns}) SELECT {id}, '$ai_generation', \
+                 '{{\"$ai_trace_id\":\"large\"}}', {at}, {rest}; \
+                 INSERT INTO sharded_ai_events (uuid, event, timestamp, team_id, distinct_id, \
+                 properties, trace_id, input, _timestamp) SELECT {id}, '$ai_generation', {at}, 1, \
+                 'user-1', '{{}}', 'large', '\"' || \
+                 repeat(repeat(toString(cityHash64({n})), 100), 12000) || '\"', now()"
+            ),
+        );
+    }
+}
 
 /// What earlier parts have done, in files of the folder of the run.
 struct Parts {
@@ -545,7 +566,7 @@ async fn measure() {
         parts.set("texts", "");
     }
     if parts.get("large").is_none() {
-        clickhouse(&name, LARGE);
+        large(&name);
         parts.set("large", "");
     }
     println!(
