@@ -145,6 +145,18 @@ struct Note {
     changed_at: DateTime<Utc>,
     /// Data without rows and without a note has waited long enough.
     is_final: bool,
+    /// Which data that is: start, end, start, end.
+    unknown_parts: Vec<i64>,
+}
+
+impl Note {
+    fn waiting(&self) -> Vec<Range<u64>> {
+        let (parts, _) = self.unknown_parts.as_chunks();
+        parts
+            .iter()
+            .map(|[start, end]| start.unsigned_abs()..end.unsigned_abs())
+            .collect()
+    }
 }
 
 /// A file that is due.
@@ -206,8 +218,8 @@ async fn due(
     let _alone = store::lock_removal(context).await?;
     let notes: Vec<Note> = sqlx::query_as(
         "SELECT * FROM (SELECT location, coalesce(removed_at, unknown_since) AS since, \
-         changed_at, removed_at, coalesce(is_partial AND unknown_since <= $4, false) AS is_final \
-         FROM recording_files) file \
+         changed_at, removed_at, coalesce(is_partial AND unknown_since <= $4, false) AS is_final, \
+         unknown_parts FROM recording_files) file \
          WHERE ((removed_at <= $1 AND (changed_at <= $2 OR removed_at <= $3)) OR is_final) \
          AND (since, location) > ($5, $6) AND ($7::text[] IS NULL OR location = ANY($7)) \
          ORDER BY since, location LIMIT $8",
@@ -263,51 +275,61 @@ async fn erase_file(context: &Context, now: DateTime<Utc>, file: &Due) -> anyhow
     };
     // Rows from a backup can point past the end of a file that was made shorter since.
     let used = cut(&file.used, size);
-    let mut unknown = vec![];
-    // The parts that have waited were some of the file. If all rows are gone now, others
-    // were lost later.
-    let is_final = file.note.is_final && !used.is_empty();
-    if !is_final {
-        unknown = gaps(&[&used[..], &cut(&file.removed, size)[..]].concat(), size);
-    }
-    let mut written = 0;
+    let known = [&used[..], &cut(&file.removed, size)[..]].concat();
+    let waiting = cut(&file.note.waiting(), size);
+    let (mut written, mut unknown, mut old) = (0, gaps(&known, size), Bytes::new());
     if !used.is_empty() || !unknown.is_empty() {
-        let old = context.blobs.get(location, 0..size).await?;
+        old = context.blobs.get(location, 0..size).await?;
         // Zeros are what an earlier run left.
         unknown.retain(|range| old[indexes(range)].iter().any(|byte| *byte != 0));
-        let kept = [&used[..], &unknown[..]].concat();
-        if !kept.is_empty() {
-            let new = keep_ranges(&old, &kept);
-            if new != old {
-                written = new.len();
-                context.blobs.put(location, new).await?;
-                add(&COUNTERS.files_erased, 1);
-            }
-        }
+    }
+    // Only what has waited goes. Other rows can have been lost later.
+    let mut is_new = false;
+    if file.note.is_final {
+        unknown = without(&unknown, &waiting);
+        is_new = true;
     }
     if used.is_empty() && unknown.is_empty() {
         context.blobs.delete(location).await?;
         add(&COUNTERS.files_deleted, 1);
+    } else {
+        let new = keep_ranges(&old, &[&used[..], &unknown[..]].concat());
+        if new != old {
+            written = new.len();
+            context.blobs.put(location, new).await?;
+            add(&COUNTERS.files_erased, 1);
+        }
     }
     if unknown.is_empty() {
         forget(context, &file.note).await?;
-    } else {
-        tracing::error!(file = location, "rows of recordings are missing");
-        // The wait goes on if it had begun, and is not over.
-        let mut transaction = context.postgres.begin().await?;
-        let update = sqlx::query(
-            "UPDATE recording_files SET removed_at = NULL, is_partial = $3, \
-             unknown_since = CASE WHEN $5 THEN $4 ELSE coalesce(unknown_since, $4) END \
-             WHERE location = $1 AND changed_at = $2",
-        );
-        let update = update.bind(location).bind(file.note.changed_at);
-        let update = update.bind(!used.is_empty()).bind(now);
-        let update = update.bind(file.note.is_final);
-        if update.execute(&mut *transaction).await?.rows_affected() > 0 {
-            forget_ranges(&mut transaction, location).await?;
-        }
-        transaction.commit().await?;
+        return Ok(written);
     }
+    tracing::error!(file = location, "rows of recordings are missing");
+    // The wait goes on for what has begun it. The rest is found again after that, and then
+    // waits itself.
+    let mut parts = overlap(&unknown, &waiting);
+    if is_new || parts.is_empty() {
+        is_new = true;
+        parts.clone_from(&unknown);
+    }
+    // If not, all that is left waits, and `Clean` deletes the file.
+    let is_partial = !used.is_empty() || !without(&unknown, &parts).is_empty();
+    let parts: Vec<i64> = parts
+        .iter()
+        .flat_map(|range| [range.start as i64, range.end as i64])
+        .collect();
+    let mut transaction = context.postgres.begin().await?;
+    let update = sqlx::query(
+        "UPDATE recording_files SET removed_at = NULL, is_partial = $3, unknown_parts = $4, \
+         unknown_since = CASE WHEN $5 THEN $6 ELSE coalesce(unknown_since, $6) END \
+         WHERE location = $1 AND changed_at = $2",
+    );
+    let update = update.bind(location).bind(file.note.changed_at);
+    let update = update.bind(is_partial).bind(parts).bind(is_new).bind(now);
+    if update.execute(&mut *transaction).await?.rows_affected() > 0 {
+        forget_ranges(&mut transaction, location).await?;
+    }
+    transaction.commit().await?;
     Ok(written)
 }
 
@@ -352,6 +374,18 @@ fn gaps(ranges: &[Range<u64>], size: u64) -> Vec<Range<u64>> {
         gaps.push(at..size);
     }
     gaps
+}
+
+/// What is in both. Neither has ranges that overlap.
+fn overlap(some: &[Range<u64>], others: &[Range<u64>]) -> Vec<Range<u64>> {
+    let pairs = some.iter().flat_map(|a| others.iter().map(move |b| (a, b)));
+    let both = pairs.map(|(a, b)| a.start.max(b.start)..a.end.min(b.end));
+    both.filter(|range| range.start < range.end).collect()
+}
+
+fn without(some: &[Range<u64>], others: &[Range<u64>]) -> Vec<Range<u64>> {
+    let end = some.iter().map(|range| range.end).max().unwrap_or(0);
+    overlap(some, &gaps(others, end))
 }
 
 fn indexes(range: &Range<u64>) -> Range<usize> {
@@ -451,8 +485,8 @@ async fn forget_restored(context: &Context, used: &[String]) -> anyhow::Result<(
     let files = {
         let _alone = store::lock_removal(context).await?;
         let notes: Vec<Note> = sqlx::query_as(
-            "SELECT location, unknown_since AS since, changed_at, false AS is_final \
-             FROM recording_files \
+            "SELECT location, unknown_since AS since, changed_at, false AS is_final, \
+             unknown_parts FROM recording_files \
              WHERE is_partial AND unknown_since IS NOT NULL AND location = ANY($1)",
         )
         .bind(used)
@@ -476,13 +510,15 @@ async fn forget_restored(context: &Context, used: &[String]) -> anyhow::Result<(
             size,
         );
         let mut is_whole = true;
-        for gap in gaps {
+        // Others that were lost since then have not waited yet.
+        for gap in overlap(&gaps, &note.waiting()) {
             let data = context.blobs.get(&note.location, gap).await?;
             is_whole &= data.iter().all(|byte| *byte == 0);
         }
         if is_whole {
             sqlx::query(
-                "UPDATE recording_files SET is_partial = false WHERE location = $1 AND changed_at = $2",
+                "UPDATE recording_files SET is_partial = false, unknown_parts = '{}' \
+                 WHERE location = $1 AND changed_at = $2",
             )
             .bind(&note.location)
             .bind(note.changed_at)
@@ -532,7 +568,8 @@ async fn clean_page(
     sqlx::query(
         "INSERT INTO recording_files (location, unknown_since) \
          SELECT location, $2 FROM unnest($1::text[]) location ORDER BY location \
-         ON CONFLICT (location) DO UPDATE SET unknown_since = $2, is_partial = false \
+         ON CONFLICT (location) DO UPDATE SET unknown_since = $2, is_partial = false, \
+         unknown_parts = '{}' \
          WHERE recording_files.is_partial",
     )
     .bind(&unused)

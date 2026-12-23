@@ -23,6 +23,7 @@ use serde::Deserialize;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
+use crate::erase::MAX_ROUNDS;
 use crate::events::{Alone, Retry, TIMEOUT, settle};
 
 /// Overrides per run. About 40 MB of memory in ClickHouse.
@@ -128,8 +129,18 @@ pub(crate) async fn fold(context: &Context, stop: &CancellationToken) -> Result<
          AND person_id != joinGet('{table}', 'person_id', {JOINED})
          AND created_at <= fromUnixTimestamp64Micro({until})"
     );
-    let first = run(format!("SELECT version FROM events WHERE {wrong} LIMIT 1"));
-    if !first.rows::<serde::de::IgnoredAny>().await?.is_empty() {
+    // Until none is found: ClickHouse can lose a change and say that it is done, see
+    // `delete_rows`. Without the overrides, nothing would correct these events later.
+    let mut rounds = 0;
+    loop {
+        let first = run(format!("SELECT version FROM events WHERE {wrong} LIMIT 1"));
+        if first.rows::<serde::de::IgnoredAny>().await?.is_empty() {
+            break;
+        }
+        if rounds == MAX_ROUNDS {
+            return Err("there are still events to correct".into());
+        }
+        rounds += 1;
         let update = run(format!(
             "ALTER TABLE events UPDATE person_id = joinGet('{table}', 'person_id', {JOINED})
              WHERE {wrong}"

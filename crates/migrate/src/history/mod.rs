@@ -60,6 +60,7 @@ impl From<app_core::clickhouse::Error> for HistoryError {
             Error::Unreachable(_) => "is not reachable".into(),
             Error::Rejected { code, .. } => format!("answers error {code}"),
             Error::TooLarge => "got a request that is too large".into(),
+            Error::NotDeleted => "does not delete rows".into(),
             Error::Result(_) => "gives an unexpected answer".into(),
         })
     }

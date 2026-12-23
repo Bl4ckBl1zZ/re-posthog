@@ -184,6 +184,42 @@ Settings that must stay, because events could get lost or doubled without them:
 
 The rest of the configuration is only about size.
 
+## Deletes that ClickHouse loses
+Found with ClickHouse 26.8.72.6: if several `DELETE FROM` or `ALTER TABLE ... UPDATE` for one
+table are sent at the same time, one can be lost. It returns without an error and
+`system.mutations` says `is_done = 1`, but the rows stay as they were, for good. The same
+statement sent again works. With 8 clients it hit 6 of 720 deletes and 9 of 720 updates,
+with 2 clients none of 720. Changes that only wait for each other are safe.
+
+It looks like this: each change gets a number, and is added to the list a moment later. If
+one with a higher number is picked up in between, the table counts as changed up to that
+number, and the lower one is never done. The log of the server shows this order.
+
+So the app deletes with `ClickHouse::delete_rows` in `app_core`, which looks if the rows
+are gone and repeats the delete, and nothing is noted as deleted before that. The jobs
+that change stored events check in the same way, and one at a time. If you delete rows by
+hand, count them afterwards.
+
+To see if a new version still does it, with the image of `compose.yml`; an empty list
+three times in a row is a good sign:
+
+    docker run -d --rm --name lost --memory 2g -e CLICKHOUSE_SKIP_USER_SETUP=1 <image>
+    docker exec -i lost bash <<'EOF'
+    for round in 1 2 3; do
+      clickhouse-client -n -q "DROP TABLE IF EXISTS t SYNC;
+        CREATE TABLE t (id UInt32) ENGINE = MergeTree ORDER BY id;
+        INSERT INTO t SELECT number FROM numbers(240)"
+      for client in 0 1 2 3 4 5 6 7; do
+        for n in $(seq 0 29); do
+          echo "DELETE FROM t WHERE id = $((n * 8 + client)) SETTINGS lightweight_deletes_sync = 1;"
+        done | clickhouse-client -n &
+      done
+      wait
+      clickhouse-client -q "SELECT groupArray(id) AS lost FROM t"
+    done
+    EOF
+    docker stop lost
+
 ## State and numbers
 Someone who manages the installation finds "Instance" at the bottom of the menu: versions, how far ingestion is
 behind, the size of the log, disks and jobs. The same as JSON: `GET /api/instance/status`.

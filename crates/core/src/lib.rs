@@ -10,6 +10,7 @@ pub mod clickhouse;
 pub mod client;
 pub mod config;
 pub mod context;
+mod deletes;
 pub mod error;
 pub mod event;
 pub mod geoip;

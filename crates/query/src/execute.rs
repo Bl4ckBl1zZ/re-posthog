@@ -419,7 +419,9 @@ fn explain(error: clickhouse::Error, query: &Compiled) -> RunError {
             );
         }
         clickhouse::Error::Unreachable(_) => return RunError::Busy,
-        clickhouse::Error::Result(_) => return RunError::Other(error),
+        clickhouse::Error::Result(_) | clickhouse::Error::NotDeleted => {
+            return RunError::Other(error);
+        }
     };
     match code {
         159 | 160 | 209 => RunError::Limit(TOO_SLOW),
