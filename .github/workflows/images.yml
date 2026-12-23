@@ -3,7 +3,8 @@
 # `images` builds and tests both and keeps them for three days. The others build nothing
 # and take the arm64 image of such a run (`-f run=<id>`): `dokploy` tests the stack in a
 # real Dokploy, `update` an update from the image of an older run (`-f old=<id>`) under
-# load. `scripts` runs only the tests of the scripts.
+# load, `disks` full and broken disks (`-f parts="load broken"` for some of it).
+# `scripts` runs only the tests of the scripts.
 # A version tag also publishes: `push` puts both tested images on ghcr.io as
 # <tag>-amd64 and <tag>-arm64, and <tag> as the list of both, from which Docker takes
 # the one that fits the server. It only runs if everything passed on both.
@@ -11,9 +12,10 @@ name: Images
 on:
   workflow_dispatch:
     inputs:
-      test: { type: choice, options: [images, scripts, update, dokploy], default: images }
+      test: { type: choice, options: [images, scripts, update, dokploy, disks], default: images }
       run: { type: string, description: The run with the image to test }
       old: { type: string, description: The run with the older image }
+      parts: { type: string, default: load backup restore broken, description: Parts of the test of the disks }
   push:
     tags: ['v*']
 permissions:
@@ -101,6 +103,28 @@ jobs:
             docker tag analytics:test "analytics:$name"
           done
       - run: THROW_AWAY=1 bash deploy/test/dokploy.sh analytics:new
+  disks:
+    if: inputs.test == 'disks'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          RUN: ${{ inputs.run }}
+        run: |
+          for name in new; do
+            id=$RUN
+            gh run download "$id" -n image-arm64 -D "$RUNNER_TEMP/$name"
+            docker load -i "$RUNNER_TEMP/$name/image.tar.gz"
+            docker tag analytics:test "analytics:$name"
+          done
+      - env:
+          PARTS: ${{ inputs.parts }}
+        run: bash deploy/test/full-disk.sh analytics:new
   push:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [image, deploy]
