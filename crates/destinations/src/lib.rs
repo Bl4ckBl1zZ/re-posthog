@@ -6,6 +6,7 @@ mod export;
 mod export_http;
 pub mod filters;
 mod http;
+mod internal;
 mod reader;
 mod store;
 pub mod template;
@@ -32,6 +33,7 @@ pub fn jobs() -> Vec<Arc<dyn JobHandler>> {
         Arc::new(deliver::Deliver),
         Arc::new(deliver::CleanUp),
         Arc::new(reader::Late),
+        Arc::new(internal::InternalEvent),
         Arc::new(export::Schedule),
         Arc::new(export::Run),
     ]

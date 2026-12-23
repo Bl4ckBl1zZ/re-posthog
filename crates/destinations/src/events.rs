@@ -15,6 +15,8 @@ use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
+use crate::internal;
+
 /// Where an event is. Its time never changes, so it is found without a search.
 #[derive(Debug, Clone, PartialEq, serde::Serialize, Deserialize)]
 pub struct EventRef {
@@ -201,6 +203,20 @@ fn person_name(event: &Event) -> String {
 pub fn globals(site: &str, team: &Team, source: (&str, &str), event: &Event) -> Value {
     let project = format!("{site}/project/{}", team.id);
     let (id, name) = source;
+    let is_internal = internal::is_internal(&event.event);
+    let url = match is_internal {
+        true => internal::url(&project, event),
+        false => {
+            let time = encoded(&iso(event.timestamp));
+            format!("{project}/events/{}/{time}", event.uuid)
+        }
+    };
+    let person = json!({
+        "id": event.person_id,
+        "name": person_name(event),
+        "properties": event.person_properties,
+        "url": format!("{project}/person/{}", encoded(&event.distinct_id)),
+    });
     json!({
         "event": {
             "uuid": event.uuid,
@@ -209,14 +225,9 @@ pub fn globals(site: &str, team: &Team, source: (&str, &str), event: &Event) -> 
             "timestamp": iso(event.timestamp),
             "properties": event.properties,
             "elements_chain": event.elements_chain,
-            "url": format!("{project}/events/{}/{}", event.uuid, encoded(&iso(event.timestamp))),
+            "url": url,
         },
-        "person": {
-            "id": event.person_id,
-            "name": person_name(event),
-            "properties": event.person_properties,
-            "url": format!("{project}/person/{}", encoded(&event.distinct_id)),
-        },
+        "person": if is_internal { Value::Null } else { person },
         "project": {"id": team.id, "url": project},
         "source": {"name": name, "url": format!("{project}/destinations/{id}")},
         "groups": {},

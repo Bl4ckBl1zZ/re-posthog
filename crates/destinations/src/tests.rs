@@ -5,7 +5,7 @@ use std::sync::Arc;
 
 use app_core::context::Context;
 use app_core::event::{CapturedEvent, LogRecord as _};
-use app_core::jobs::{JobHandler, NewJob};
+use app_core::jobs::{JobError, JobHandler, NewJob};
 use app_core::log::{Consumer, Start, Stream};
 use app_core::teams::Team;
 use app_core::testing::{RecordedJobs, context_with, new_team, seed, team};
@@ -23,6 +23,7 @@ use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::deliver::Deliver;
 use crate::export;
+use crate::internal::InternalEvent;
 use crate::reader::Reader;
 
 struct World {
@@ -347,6 +348,87 @@ async fn an_event_that_ingestion_dropped_is_not_sent() {
     world.ingested().await;
     reader.step(true).await.unwrap();
     assert_eq!(world.take_jobs()[0].kind, "destinations.late");
+}
+
+#[tokio::test]
+async fn a_new_error_goes_only_to_those_who_chose_it() {
+    let world = World::new().await;
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+    let name = "$error_tracking_issue_created";
+    let make = async |filters: Value| {
+        let mut new = webhook(&server);
+        new["filters"] = filters;
+        new["inputs"]["body"] = json!({"who": "{person.name}", "url": "{event.url}",
+            "what": "{event.properties.name}"});
+        world.ok("POST", "destinations", new).await["id"].clone()
+    };
+    let chosen = make(json!({"events": [{"id": "paid"}, {"id": name}]})).await;
+    let everything = make(json!({})).await;
+    let all_events = make(json!({"events": [{"id": null}]})).await;
+    let other = make(json!({"events": [{"id": "$error_tracking_issue_spiking"}]})).await;
+    let not_this = make(
+        json!({"events": [{"id": name}], "properties": [{"type": "event",
+        "key": "name", "operator": "exact", "value": "RangeError"}]}),
+    )
+    .await;
+
+    // From outside, with the token that everybody can see.
+    world.send(&[name], true).await;
+    world.ingested().await;
+    let mut reader = Reader::new(world.context.clone());
+    reader.step(false).await.unwrap();
+    assert!(world.statuses(&chosen).await.is_empty(), "forged");
+    world.take_jobs();
+
+    let payload = json!({"team_id": world.team.id, "uuid": Uuid::now_v7(), "event": name,
+        "timestamp": Utc::now(), "distinct_id": "i1",
+        "properties": {"name": "TypeError", "fingerprint": "a b"}});
+    let run = async |payload: Value| {
+        let stop = CancellationToken::new();
+        InternalEvent.run(&world.context, payload, stop).await
+    };
+    run(payload.clone()).await.unwrap();
+    run(payload.clone()).await.unwrap();
+    for id in [&everything, &all_events, &other, &not_this] {
+        assert!(world.statuses(id).await.is_empty());
+    }
+    world.deliver(&chosen).await;
+    assert_eq!(world.statuses(&chosen).await, ["sent"]);
+    let received = server.received_requests().await.unwrap();
+    assert_eq!(received.len(), 1);
+    let body: Value = received[0].body_json().unwrap();
+    assert_eq!(
+        (&body["who"], &body["what"]),
+        (&Value::Null, &json!("TypeError"))
+    );
+    let page = format!(
+        "/project/{}/error_tracking/i1?fingerprint=a%20b",
+        world.team.id
+    );
+    assert!(body["url"].as_str().unwrap().ends_with(&page), "{body}");
+
+    // Another project's destinations never see it, and wrong payloads are not tried again.
+    let mut elsewhere = payload.clone();
+    (elsewhere["team_id"], elsewhere["uuid"]) = (1.into(), json!(Uuid::now_v7()));
+    run(elsewhere).await.unwrap();
+    assert_eq!(world.statuses(&chosen).await.len(), 1);
+    let mut unknown = payload;
+    unknown["event"] = "paid".into();
+    for wrong in [unknown, json!({"team_id": world.team.id})] {
+        assert!(matches!(run(wrong).await, Err(JobError::Fatal(_))));
+    }
+
+    let test = json!({"template_id": "webhook", "inputs": webhook(&server)["inputs"],
+        "filters": {"events": [{"id": name}]}});
+    let result = world.ok("POST", "destinations/test", test).await;
+    assert_eq!(
+        (&result["event"], &result["is_example"]),
+        (&json!(name), &json!(true))
+    );
 }
 
 #[tokio::test]

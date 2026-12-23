@@ -21097,6 +21097,7 @@
           "required",
           "secret",
           "default",
+          "issue_default",
           "choices"
         ],
         "properties": {
@@ -21111,6 +21112,10 @@
           },
           "description": {
             "type": "string"
+          },
+          "issue_default": {
+            "type": "object",
+            "description": "Instead of `default` if only events of error tracking are sent, or null."
           },
           "key": {
             "type": "string"

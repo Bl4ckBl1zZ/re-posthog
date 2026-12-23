@@ -30,8 +30,8 @@ import {
 } from './api'
 import { Deliveries } from './deliveries'
 import { StateBadge } from './destinations-page'
-import { completeFilters, FiltersEditor } from './filters'
-import { findMistakes, InputFields, toInputs, toTexts } from './inputs'
+import { completeFilters, FiltersEditor, isOnlyIssues } from './filters'
+import { findMistakes, InputFields, swapDefaults, toInputs, toTexts } from './inputs'
 
 function BackLink() {
   const teamId = useTeamId()
@@ -216,6 +216,11 @@ function Editor({ template, saved }: { template: Template; saved: Destination | 
   const [start, setStart] = useState(draft)
   const [showMistakes, setShowMistakes] = useState(false)
   const edit = (next: Partial<Draft>) => setDraft((before) => ({ ...before, ...next }))
+  const editFilters = (filters: Draft['filters']) => {
+    const toIssues = isOnlyIssues(filters)
+    const isSwap = toIssues !== isOnlyIssues(draft.filters)
+    edit({ filters, ...(isSwap && { texts: swapDefaults(template.inputs, draft.texts, toIssues) }) })
+  }
   const isDirty = JSON.stringify(draft) !== JSON.stringify(start)
   const mistakes = findMistakes(template.inputs, draft.texts)
   const hasMistakes = Object.keys(mistakes).length > 0
@@ -279,7 +284,7 @@ function Editor({ template, saved }: { template: Template; saved: Destination | 
           </div>
         </Panel>
         <Panel title="Which events" description="An event is sent once, with its person as it was then.">
-          <FiltersEditor teamId={teamId} filters={draft.filters} onChange={(filters) => edit({ filters })} />
+          <FiltersEditor teamId={teamId} filters={draft.filters} onChange={editFilters} />
         </Panel>
         {test.data && <TestAnswer result={test.data} />}
         <div className="flex flex-wrap gap-2">

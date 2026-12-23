@@ -43,6 +43,19 @@ export function toTexts(fields: readonly TemplateInput[], inputs: Inputs | null)
   )
 }
 
+/** Swaps default texts that nobody has changed when it becomes, or stops being, only about errors. */
+export function swapDefaults(fields: readonly TemplateInput[], texts: Texts, toIssues: boolean): Texts {
+  const usual = toTexts(fields, null)
+  const issues = toTexts(
+    fields.map((field) => ({ ...field, default: field.issue_default ?? field.default })),
+    null,
+  )
+  const [from, to] = toIssues ? [usual, issues] : [issues, usual]
+  return Object.fromEntries(
+    Object.entries(texts).map(([key, text]) => [key, text === from[key] ? (to[key] ?? text) : text]),
+  )
+}
+
 /** Why a text cannot be sent, by the key of the input. */
 export function findMistakes(fields: readonly TemplateInput[], texts: Texts): Record<string, string> {
   const mistakes: Record<string, string> = {}

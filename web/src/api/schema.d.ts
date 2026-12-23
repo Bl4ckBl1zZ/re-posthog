@@ -4723,6 +4723,8 @@ export interface components {
             choices: string[];
             default: Record<string, never>;
             description: string;
+            /** @description Instead of `default` if only events of error tracking are sent, or null. */
+            issue_default: Record<string, never>;
             key: string;
             label: string;
             required: boolean;

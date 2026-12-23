@@ -1,6 +1,6 @@
 # Destinations and batch exports
 
-Code: `crates/destinations`, `web/src/features/destinations`, tables in migration 0013.
+Code: `crates/destinations`, `web/src/features/destinations`, tables in migrations 0013 and 0026.
 
 ## How an event gets out
 1. The reader has a position of its own in the log (`Consumer::Destinations`). It reads only what
@@ -27,6 +27,18 @@ Code: `crates/destinations`, `web/src/features/destinations`, tables in migratio
 Private addresses are refused when an address is saved, and when its name is looked up, unless
 `ALLOW_PRIVATE_NETWORK` is set. Redirects are not followed. E-mail needs `SMTP_URL`. Secrets are
 encrypted, never shown again, and have to be entered again when the address changes to another server.
+
+## Events of error tracking
+`$error_tracking_issue_created`, `$error_tracking_issue_reopened` and `$error_tracking_issue_spiking` come
+from the server itself, through the job `destinations.internal_event` (`internal.rs`):
+`{"team_id": 1, "uuid": "<v7>", "event": "...", "timestamp": "...", "distinct_id": "<issue id>", "properties": {}}`.
+A job with the same uuid is sent once.
+
+- Only destinations whose filters name such an event get it, not those for every event.
+- `person` is null, and `event.url` is the page of the issue.
+- They are not in ClickHouse. `event_data` of the delivery has their data, and is deleted with it
+  after 7 days.
+- Events with these names from outside are left out, since anybody with the public token could send them.
 
 ## Filters
 PostHog's format: `events`, `actions`, `properties`, `filter_test_accounts`. They work on properties of

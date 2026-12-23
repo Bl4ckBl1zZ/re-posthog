@@ -26,6 +26,7 @@ use uuid::Uuid;
 
 use crate::events::{self, EventRef};
 use crate::filters::{self, Filter, FilterError};
+use crate::internal;
 use crate::store::{deliver_job, switch_off};
 
 /// Of one read of the log.
@@ -62,9 +63,9 @@ struct Head {
 
 impl LogRecord for Head {}
 
-struct Active {
-    id: Uuid,
-    filter: Filter,
+pub struct Active {
+    pub id: Uuid,
+    pub filter: Filter,
 }
 
 pub struct Reader {
@@ -164,8 +165,8 @@ impl Reader {
             let Ok(head) = Head::decode(&record.payload) else {
                 continue;
             };
-            // Copies of old events, for which nobody waits.
-            if head.historical_migration {
+            // Copies of old events, for which nobody waits, and forged events of the server.
+            if head.historical_migration || internal::is_internal(&head.event) {
                 continue;
             }
             let team = match teams.get(&head.token) {
@@ -217,7 +218,7 @@ impl Reader {
 
 /// With compiled filters, by team. One whose filters do not work any more is switched
 /// off, so that somebody sees it.
-async fn active(
+pub async fn active(
     context: &Context,
     team: Option<TeamId>,
 ) -> Result<HashMap<TeamId, Vec<Active>>, ApiError> {

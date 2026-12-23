@@ -42,6 +42,25 @@ test('makes a webhook, after a mistake', async () => {
   expect(made?.inputs['body']).toEqual({ event: '{event}', person: '{person}' })
 })
 
+test('sends new errors, with a text for them', async () => {
+  const { user, state } = open('/project/1/destinations/new?template=slack')
+  const text = await screen.findByRole<HTMLTextAreaElement>('textbox', { name: 'Message' })
+  const box = screen.getByRole('checkbox', { name: 'New error' })
+  await user.click(box)
+  expect(text.value).toBe('New error: {event.properties.name}')
+  await user.click(box)
+  expect(text.value).toBe('*{person.name}* did _{event.event}_')
+  await user.type(text, '!')
+  await user.click(box)
+  expect(text.value).toBe('*{person.name}* did _{event.event}_!')
+  await user.type(screen.getByLabelText('Webhook address'), 'https://a.example/x')
+  await user.click(screen.getByRole('button', { name: 'Create destination' }))
+  await screen.findByRole('heading', { name: 'Slack', level: 1 })
+  expect(state().items.at(-1)?.filters.events).toEqual([
+    { id: '$error_tracking_issue_created', name: '$error_tracking_issue_created', type: 'events' },
+  ])
+})
+
 test('sends a test and saves a change without touching the secret', async () => {
   const { user, state } = open('/project/1/destinations/a1')
   const text = await screen.findByRole('textbox', { name: 'Message' })
@@ -94,6 +113,7 @@ test('inputs become text and back', () => {
     required: false,
     secret,
     default: null,
+    issue_default: null,
     choices: [],
   })
   const fields = [field('body', 'json'), field('headers', 'dictionary'), field('token', 'string', true)]

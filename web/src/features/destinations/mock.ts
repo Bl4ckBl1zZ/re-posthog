@@ -11,6 +11,7 @@ const input = (key: string, type: TemplateInput['type'], label: string, more: Pa
   required: false,
   secret: false,
   default: null,
+  issue_default: null,
   choices: [],
   ...more,
 })
@@ -34,7 +35,7 @@ const TEMPLATES: Template[] = [
     description: 'Posts to a channel.',
     inputs: [
       input('url', 'string', 'Webhook address', { required: true, secret: true }),
-      input('text', 'text', 'Message', { required: true, default: '*{person.name}* did _{event.event}_' }),
+      input('text', 'text', 'Message', { required: true, default: '*{person.name}* did _{event.event}_', issue_default: 'New error: {event.properties.name}' }),
     ],
   },
 ]

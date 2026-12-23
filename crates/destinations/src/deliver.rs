@@ -18,6 +18,7 @@ use uuid::Uuid;
 
 use crate::events::{self, Event, EventRef};
 use crate::filters::unavailable;
+use crate::internal;
 use crate::reader::globals;
 use crate::store::{COLUMNS, DELIVER, Destination, deliver_job, switch_off};
 use crate::template;
@@ -54,6 +55,8 @@ struct Delivery {
     event_uuid: Uuid,
     event: String,
     event_timestamp: DateTime<Utc>,
+    /// Of an event of the server itself.
+    event_data: Option<Value>,
     attempts: i32,
     /// An attempt was begun and never finished, for example because the server stopped. It
     /// may have arrived.
@@ -174,7 +177,7 @@ async fn deliver(context: &Context, id: Uuid, stop: &CancellationToken) -> Resul
     let mut in_a_row = 0;
     while started.elapsed() < RUN && !stop.is_cancelled() && in_a_row < PAUSED_AFTER {
         let due: Vec<Delivery> = sqlx::query_as(
-            "SELECT id, event_uuid, event, event_timestamp, attempts,
+            "SELECT id, event_uuid, event, event_timestamp, event_data, attempts,
                  attempts > 0 AND error IS NULL AS is_interrupted
              FROM destination_deliveries
              WHERE destination_id = $1 AND status = 'pending' AND next_at <= now()
@@ -189,6 +192,7 @@ async fn deliver(context: &Context, id: Uuid, stop: &CancellationToken) -> Resul
         }
         let refs: Vec<EventRef> = due
             .iter()
+            .filter(|delivery| delivery.event_data.is_none())
             .map(|delivery| EventRef {
                 uuid: delivery.event_uuid,
                 event: delivery.event.clone(),
@@ -196,7 +200,15 @@ async fn deliver(context: &Context, id: Uuid, stop: &CancellationToken) -> Resul
             })
             .collect();
         let events = events::load(&context.clickhouse, destination.team_id, &refs).await;
-        let events = events.map_err(unavailable)?;
+        let mut events = events.map_err(unavailable)?;
+        for delivery in &due {
+            let Some(data) = delivery.event_data.clone() else {
+                continue;
+            };
+            let (uuid, time) = (delivery.event_uuid, delivery.event_timestamp);
+            let event = internal::stored(uuid, &delivery.event, time, data);
+            events.extend(event.map(|event| (uuid, event)));
+        }
         let (plan, events) = (&plan, &events);
         // What was begun is always finished: nobody knows what became of a request that is
         // dropped.

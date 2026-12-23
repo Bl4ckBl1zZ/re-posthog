@@ -11,6 +11,8 @@ export interface TemplateInput {
   required: boolean
   secret: boolean
   default: unknown
+  /** Instead of `default` if only events of error tracking are sent, or null. */
+  issue_default: unknown
   choices: string[]
 }
 

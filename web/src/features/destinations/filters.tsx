@@ -4,7 +4,7 @@ import { useState } from 'react'
 import { Button, IconButton } from '@/components/button'
 import { isComplete, PropertyFilterEditor } from '@/components/property-filter'
 import { type Entity, EventPicker } from '@/components/series/event-picker'
-import { Switch } from '@/components/switch'
+import { Checkbox, Switch } from '@/components/switch'
 
 import type { DestinationFilters } from './api'
 
@@ -13,6 +13,18 @@ export const completeFilters = (filters: DestinationFilters): DestinationFilters
   ...filters,
   properties: (filters.properties ?? []).filter(isComplete),
 })
+
+/** The server sends these itself. They have no person. */
+const ISSUE_EVENTS: readonly (readonly [id: string, label: string])[] = [
+  ['$error_tracking_issue_created', 'New error'],
+  ['$error_tracking_issue_reopened', 'An error is back'],
+  ['$error_tracking_issue_spiking', 'Many more errors than usual'],
+]
+const isIssueEvent = (id: string | null) => ISSUE_EVENTS.some(([name]) => name === id)
+
+/** Whether nothing but events of error tracking is sent. */
+export const isOnlyIssues = ({ events = [], actions = [] }: DestinationFilters) =>
+  events.length > 0 && actions.length === 0 && events.every(({ id }) => isIssueEvent(id))
 
 interface FiltersEditorProps {
   teamId: number
@@ -38,12 +50,16 @@ export function FiltersEditor({ teamId, filters, onChange }: FiltersEditorProps)
     }
   }
   const chosen = [
-    ...events.map((event, index) => ({
-      key: `event ${String(event.id)}`,
-      name: event.id ?? 'All events',
-      note: event.properties?.length ? 'with conditions of its own' : null,
-      remove: () => onChange({ ...filters, events: events.toSpliced(index, 1) }),
-    })),
+    ...events.flatMap((event, index) =>
+      isIssueEvent(event.id)
+        ? []
+        : {
+            key: `event ${String(event.id)}`,
+            name: event.id ?? 'All events',
+            note: event.properties?.length ? 'with conditions of its own' : null,
+            remove: () => onChange({ ...filters, events: events.toSpliced(index, 1) }),
+          },
+    ),
     ...actions.map((action, index) => ({
       key: `action ${action.id}`,
       name: action.name ?? `Action ${action.id}`,
@@ -55,7 +71,9 @@ export function FiltersEditor({ teamId, filters, onChange }: FiltersEditorProps)
     <div className="flex flex-col gap-4">
       <div className="flex flex-col items-start gap-2">
         <h3 className="font-medium">Events</h3>
-        {chosen.length === 0 && !adding && <p className="text-muted">Every event is sent. Pick some to send only those.</p>}
+        {events.length + actions.length === 0 && !adding && (
+          <p className="text-muted">Every event is sent. Pick some to send only those.</p>
+        )}
         {chosen.length > 0 && (
           <ul aria-label="Events that are sent" className="flex flex-wrap gap-2">
             {chosen.map(({ key, name, note, remove }) => (
@@ -76,6 +94,27 @@ export function FiltersEditor({ teamId, filters, onChange }: FiltersEditorProps)
             Add event
           </Button>
         )}
+      </div>
+      <div role="group" aria-label="From error tracking" className="flex flex-col gap-2">
+        <h3 className="font-medium">From error tracking</h3>
+        {ISSUE_EVENTS.map(([id, label]) => (
+          <Checkbox
+            key={id}
+            label={label}
+            checked={events.some((event) => event.id === id)}
+            onChange={(checked) =>
+              onChange({
+                ...filters,
+                events: checked
+                  ? [...events, { id, name: id, type: 'events' }]
+                  : events.filter((event) => event.id !== id),
+              })
+            }
+          />
+        ))}
+        <p className="text-xs text-muted">
+          Sent only if ticked here. They have no person, so conditions on persons do not match them.
+        </p>
       </div>
       <div className="flex flex-col gap-2">
         <h3 className="font-medium">Conditions</h3>

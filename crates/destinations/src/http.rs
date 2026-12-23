@@ -23,6 +23,7 @@ use uuid::Uuid;
 use crate::deliver::Plan;
 use crate::events;
 use crate::filters::{self, Filter, FilterError, Members, unavailable};
+use crate::internal;
 use crate::store::{COLUMNS, Destination, deliver_job, seal};
 use crate::templates::{self, Template};
 
@@ -631,10 +632,14 @@ async fn test(
     let members: Members = filters::members(&context, team, &filter.cohorts(), &persons).await?;
     let found = latest
         .into_iter()
+        .filter(|event| !internal::is_internal(&event.event))
         .find(|event| filter.matches(event, &members));
     let is_example = found.is_none();
     let name = names.as_ref().and_then(|names| names.first());
-    let event = found.unwrap_or_else(|| events::example(name.map(String::as_str)));
+    let event = found.unwrap_or_else(|| match name {
+        Some(name) if internal::is_internal(name) => internal::example(name),
+        name => events::example(name.map(String::as_str)),
+    });
 
     let (id, title) = old.map_or((Uuid::new_v4(), "Test".into()), |old| (old.id, old.name));
     let plan = Plan::new(access.team.clone(), id, title, template, inputs);
