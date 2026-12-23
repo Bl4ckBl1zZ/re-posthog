@@ -39,6 +39,14 @@ async fn run() -> anyhow::Result<()> {
     match words[..] {
         [] | ["serve"] => serve().await,
         ["health"] => health().await,
+        ["--version" | "version"] => {
+            writeln!(std::io::stdout(), "{}", app_api::selftest::version())?;
+            Ok(())
+        }
+        ["selftest"] => {
+            write!(std::io::stdout(), "{}", app_api::selftest::run()?)?;
+            Ok(())
+        }
         ["openapi"] => {
             let doc = app_api::openapi().to_pretty_json()?;
             writeln!(std::io::stdout(), "{doc}")?;
@@ -51,7 +59,7 @@ async fn run() -> anyhow::Result<()> {
         ["log", "accept"] => accept_log().await,
         ["sessions", "rebuild"] => rebuild_sessions().await,
         _ => bail!(
-            "unknown command; use `serve`, `health`, `migrate`, `openapi`, \
+            "unknown command; use `serve`, `health`, `--version`, `selftest`, `migrate`, `openapi`, \
              `reset-password <email>`, `make-admin <email>`, `log accept`, `log reset --to-copy <directory>` or \
              `sessions rebuild`"
         ),

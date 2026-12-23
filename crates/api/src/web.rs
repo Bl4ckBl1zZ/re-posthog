@@ -13,6 +13,11 @@ struct Dist;
 /// Changes whenever the embedded files change.
 pub const VERSION: &str = env!("WEB_APP_HASH");
 
+/// Rust-only builds work without the web app.
+pub fn has_page() -> bool {
+    Dist::get("index.html").is_some()
+}
+
 /// First path segments that belong to the API and the SDKs. An SDK must never
 /// get a page: it would take the 200 for a stored event.
 const RESERVED: [&str; 17] = [

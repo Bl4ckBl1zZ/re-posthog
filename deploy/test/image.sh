@@ -20,6 +20,10 @@ others=$(grep -vxE '\.dockerenv|dev/console|etc/(hostname|hosts|mtab|resolv.conf
 revision=$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")
 docker image inspect -f '{{json .Config.Env}}' "$image" | grep -qF "ANALYTICS_COMMIT=${revision:-unknown}\"" || fail 'the label and the server name different commits'
 
+# For the first start on a new server: no network, no volume, no settings.
+docker run --rm --label job=rewrite --label lane=pack --network none --read-only --cap-drop ALL --memory 256m "$image" selftest > "$work/selftest" || fail 'the self test fails'
+grep -q '^self test: ok' "$work/selftest" || fail "self test: $(cat "$work/selftest")"
+
 # The same restrictions as in compose.yml.
 cat > "$work/run" <<END
 #!/bin/sh
