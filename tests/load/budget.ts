@@ -1,21 +1,25 @@
 // The budgets of docs/architecture.md on one stack with 2 CPUs and 4 GB in all: idle,
 // the average load of 15 million events a month, and bursts, while somebody uses the
-// queries. `--minutes N` sets the length of the long parts, 10 by default.
+// queries. `--minutes N` sets the length of the long parts, 10 by default. `--events 15`
+// makes a project with 15 million events first, and the queries are about that one.
+// `--cpus 0.8` gives the stack less time on the 2 CPUs, as if they were slower.
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { cpus } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Api } from "../../tools/test/lib/api.ts";
 import { check, generate, judge, type CheckReport, type LoadReport } from "../../tools/test/lib/load.ts";
-import { app, finish, minutes as given, seed } from "../../tools/test/lib/options.ts";
+import { app, cpuLimit, finish, millions, minutes as given, seed } from "../../tools/test/lib/options.ts";
 import { Sampler } from "../../tools/test/lib/sampler.ts";
 import { LOAD_FLAGS, seedAccounts, seedFlags, type Accounts, type Team } from "../../tools/test/lib/seed.ts";
 import { results, SERVICES, Stack } from "../../tools/test/lib/stack.ts";
+import { seedLarge } from "../persons/seed.ts";
 
 const minutes = given ?? 10;
 /** 15 million in 30 days. */
 const AVERAGE = 15e6 / (30 * 86_400);
 const BURST = 500;
+const LIMITS = { cpus: cpuLimit, memoryMb: 4096 };
 /** Seconds until all events of a part must be visible. */
 const SETTLE = 60;
 
@@ -49,9 +53,9 @@ const directory = results("budget");
 const problems: string[] = [];
 const parts: Part[] = [];
 console.log(`budget: ${minutes} min for each part, seed ${seed}, results in ${directory}`);
-const stack = await Stack.start({ ...app, limits: { cpus: 2, memoryMb: 4096 }, diskGb: 20 });
+const stack = await Stack.start({ ...app, limits: millions ? undefined : LIMITS, diskGb: 30 });
 
-async function part(name: string, length: number, rate?: number, accounts?: Accounts, team?: Team) {
+async function part(name: string, length: number, rate?: number, accounts?: Accounts, team?: Team, asked = team) {
   const own = join(directory, name.replaceAll(" ", "-"));
   mkdirSync(own);
   const sampler = new Sampler(stack, own);
@@ -59,7 +63,7 @@ async function part(name: string, length: number, rate?: number, accounts?: Acco
   let load: LoadReport | undefined;
   let checked: CheckReport | undefined;
   await sampler.begin();
-  if (!rate || !accounts || !team) await sleep(length * 1000);
+  if (!rate || !accounts || !team || !asked) await sleep(length * 1000);
   else {
     const api = new Api(stack.directUrl, accounts);
     let isRunning = true;
@@ -69,7 +73,7 @@ async function part(name: string, length: number, rate?: number, accounts?: Acco
         for (const [what, query] of Object.entries(QUERIES)) {
           const begin = performance.now();
           try {
-            await api.run(team, query);
+            await api.run(asked, query);
             queries.set(what, [...(queries.get(what) ?? []), performance.now() - begin]);
           } catch (error) {
             problems.push(`${name}: ${what}: ${error}`);
@@ -104,13 +108,26 @@ async function part(name: string, length: number, rate?: number, accounts?: Acco
 }
 
 try {
-  const accounts = await seedAccounts(stack, ["average", "burst"]);
-  const [average, burst] = accounts.teams;
+  const accounts = await seedAccounts(stack, ["large", "average", "burst"]);
+  const [large, average, burst] = accounts.teams;
   for (const team of accounts.teams) await seedFlags(stack, team, LOAD_FLAGS);
+  if (millions) {
+    const begin = Date.now();
+    const persons = Math.round(millions * 20_000);
+    await seedLarge(stack, accounts, { persons, groups: 10_000, events: millions * 1e6, overrides: Math.round(persons / 4) });
+    // From here on like the server that it is for, with empty caches.
+    await stack.limit(LIMITS);
+    for (const service of ["app", "postgres", "clickhouse"] as const) await stack.kill(service);
+    for (const service of ["postgres", "clickhouse", "app"] as const) {
+      await stack.startService(service);
+      await stack.ready(service, 300);
+    }
+    console.log(`filled after ${Math.round((Date.now() - begin) / 1000)} s`);
+  }
   await sleep(60_000);
   await part("idle", minutes * 60);
-  await part("average", minutes * 30, AVERAGE, accounts, average);
-  await part("burst", minutes * 60, BURST, accounts, burst);
+  await part("average", minutes * 30, AVERAGE, accounts, average, millions ? large : average);
+  await part("burst", minutes * 60, BURST, accounts, burst, millions ? large : burst);
   // Merges go on for a while.
   await sleep(60_000);
   await part("idle after the load", minutes * 20);
@@ -134,7 +151,7 @@ const model = readFileSync("/proc/cpuinfo", "utf8").match(/^model name\s*: (.*)$
 const lines = [
   "# Budgets",
   "",
-  `${new Date().toISOString()}, seed ${seed}, ${minutes} min idle and of bursts, half of it average load. The stack is limited to 2 CPUs and 4 GB in all.`,
+  `${new Date().toISOString()}, seed ${seed}, ${minutes} min idle and of bursts, half of it average load. The stack is limited to ${cpuLimit === 2 ? "2 CPUs" : `the time of ${cpuLimit} CPUs on 2`} and 4 GB in all. ${millions ? `It held ${millions} million events before, and the queries are about them.` : "It was empty before."}`,
   `Machine: ${model}, ${cpus().length} CPUs${cpus().length > 2 ? "" : ", which the load generator and the checks share with the stack"}.`,
   "",
   problems.length ? "**Failed**" : "**Passed**",

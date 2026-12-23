@@ -6,6 +6,8 @@ export interface FlagSnippet {
   /** Evaluates flags itself when it has a server key. */
   isServer: boolean
   code: string
+  /** The same for versions before the call in `code`. */
+  older?: { before: string; code: string }
   /** How it gets the rules, to evaluate flags without a request for each. */
   local?: string
 }
@@ -69,9 +71,19 @@ export function flagSnippets({ key, kind, variant, hasPayload, group, host, toke
       label: 'Node.js',
       isServer: true,
       code: lines(
-        `const ${many ? 'variant' : 'isEnabled'} = await posthog.${many ? 'getFeatureFlag' : 'isFeatureEnabled'}(${k}, 'distinct id'${g === null ? '' : `, {`}`,
-        g !== null && `  groups: { ${g}: 'id of the group' },\n}`,
-      ).trimEnd() + ')' + (hasPayload ? `\nconst payload = await posthog.getFeatureFlagPayload(${k}, 'distinct id')` : ''),
+        `const flags = await posthog.evaluateFlags('distinct id'${g === null ? '' : `, { groups: { ${g}: 'id of the group' } }`})`,
+        `if (${many ? `flags.getFlag(${k}) === ${v}` : `flags.isEnabled(${k})`}) {`,
+        `  // Show the feature`,
+        `}`,
+        hasPayload && `const payload = flags.getFlagPayload(${k})`,
+      ),
+      older: {
+        before: '5.33.0',
+        code: lines(
+          `const ${many ? 'variant' : 'isEnabled'} = await posthog.${many ? 'getFeatureFlag' : 'isFeatureEnabled'}(${k}, 'distinct id'${g === null ? '' : `, {`}`,
+          g !== null && `  groups: { ${g}: 'id of the group' },\n}`,
+        ).trimEnd() + ')' + (hasPayload ? `\nconst payload = await posthog.getFeatureFlagPayload(${k}, 'distinct id')` : ''),
+      },
       local: lines(
         `import { PostHog } from 'posthog-node'`,
         '',
@@ -86,9 +98,18 @@ export function flagSnippets({ key, kind, variant, hasPayload, group, host, toke
       label: 'Python',
       isServer: true,
       code: lines(
-        `${many ? 'variant' : 'is_enabled'} = posthog.${many ? 'get_feature_flag' : 'feature_enabled'}(${k}, "distinct id"${g === null ? '' : `, groups={${g}: "id of the group"}`})`,
-        hasPayload && `payload = posthog.get_feature_flag_payload(${k}, "distinct id")`,
+        `flags = posthog.evaluate_flags("distinct id"${g === null ? '' : `, groups={${g}: "id of the group"}`})`,
+        `if ${many ? `flags.get_flag(${k}) == ${v}` : `flags.is_enabled(${k})`}:`,
+        `    pass  # Show the feature`,
+        hasPayload && `payload = flags.get_flag_payload(${k})`,
       ),
+      older: {
+        before: '7.14.0',
+        code: lines(
+          `${many ? 'variant' : 'is_enabled'} = posthog.${many ? 'get_feature_flag' : 'feature_enabled'}(${k}, "distinct id"${g === null ? '' : `, groups={${g}: "id of the group"}`})`,
+          hasPayload && `payload = posthog.get_feature_flag_payload(${k}, "distinct id")`,
+        ),
+      },
       local: lines(
         `import os`,
         `from posthog import Posthog`,
@@ -104,14 +125,34 @@ export function flagSnippets({ key, kind, variant, hasPayload, group, host, toke
       id: 'php',
       label: 'PHP',
       isServer: true,
-      code: `$result = PostHog::${many ? 'getFeatureFlag' : 'isFeatureEnabled'}('${key}', 'distinct id'${group === null ? '' : `, ['${group}' => 'id of the group']`});`,
+      code: lines(
+        `$flags = PostHog::evaluateFlags('distinct id'${group === null ? '' : `, ['${group}' => 'id of the group']`});`,
+        `if (${many ? `$flags->getFlag('${key}') === '${variant}'` : `$flags->isEnabled('${key}')`}) {`,
+        `    // Show the feature`,
+        `}`,
+        hasPayload && `$payload = $flags->getFlagPayload('${key}');`,
+      ),
+      older: {
+        before: '4.3.0',
+        code: `$result = PostHog::${many ? 'getFeatureFlag' : 'isFeatureEnabled'}('${key}', 'distinct id'${group === null ? '' : `, ['${group}' => 'id of the group']`});`,
+      },
       local: `PostHog::init(${t}, ['host' => ${h}], null, getenv('POSTHOG_SERVER_KEY'));`,
     },
     {
       id: 'ruby',
       label: 'Ruby',
       isServer: true,
-      code: `result = posthog.${many ? 'get_feature_flag' : 'is_feature_enabled'}(${k}, "distinct id"${g === null ? '' : `, groups: { ${g} => "id of the group" }`})`,
+      code: lines(
+        `flags = posthog.evaluate_flags("distinct id"${g === null ? '' : `, groups: { ${g} => "id of the group" }`})`,
+        `if ${many ? `flags.get_flag(${k}) == ${v}` : `flags.enabled?(${k})`}`,
+        `  # Show the feature`,
+        `end`,
+        hasPayload && `payload = flags.get_flag_payload(${k})`,
+      ),
+      older: {
+        before: '3.7.0',
+        code: `result = posthog.${many ? 'get_feature_flag' : 'is_feature_enabled'}(${k}, "distinct id"${g === null ? '' : `, groups: { ${g} => "id of the group" }`})`,
+      },
       local: lines(
         `posthog = PostHog::Client.new(`,
         `  api_key: ${t},`,
@@ -125,12 +166,25 @@ export function flagSnippets({ key, kind, variant, hasPayload, group, host, toke
       label: 'Go',
       isServer: true,
       code: lines(
-        `result, err := client.${many ? 'GetFeatureFlag' : 'IsFeatureEnabled'}(posthog.FeatureFlagPayload{`,
-        `    Key:        ${k},`,
+        `flags, err := client.EvaluateFlags(posthog.EvaluateFlagsPayload{`,
         `    DistinctId: "distinct id",`,
         g !== null && `    Groups:     posthog.NewGroups().Set(${g}, "id of the group"),`,
         `})`,
+        `if err == nil && ${many ? `flags.GetFlag(${k}) == ${v}` : `flags.IsEnabled(${k})`} {`,
+        `    // Show the feature`,
+        `}`,
+        hasPayload && `payload := flags.GetFlagPayload(${k})`,
       ),
+      older: {
+        before: '1.12.5',
+        code: lines(
+          `result, err := client.${many ? 'GetFeatureFlag' : 'IsFeatureEnabled'}(posthog.FeatureFlagPayload{`,
+          `    Key:        ${k},`,
+          `    DistinctId: "distinct id",`,
+          g !== null && `    Groups:     posthog.NewGroups().Set(${g}, "id of the group"),`,
+          `})`,
+        ),
+      },
       local: lines(
         `client, err := posthog.NewWithConfig(${t}, posthog.Config{`,
         `    Endpoint:       ${h},`,

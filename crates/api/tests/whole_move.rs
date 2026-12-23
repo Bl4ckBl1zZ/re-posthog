@@ -219,7 +219,9 @@ impl World {
         let target = PgPool::connect(&database).await.unwrap();
         let ours = our_clickhouse(&name);
         app_core::schema::migrate_postgres(&target).await.unwrap();
-        app_core::schema::migrate_clickhouse(&ours).await.unwrap();
+        app_core::schema::migrate_clickhouse(&target, &ours)
+            .await
+            .unwrap();
         let get = |wanted: &str| {
             let found = source.iter().find(|(name, _)| name == wanted);
             found.map(|(_, value)| value.clone()).unwrap_or_default()
