@@ -1,0 +1,301 @@
+//! `migrate copy --events`, `migrate copy --recordings` and `migrate verify --events`.
+//!
+//! - [`events`]: events by environment and day. [`verify`]: compares both sides.
+//! - [`deletes`]: what must not be copied, because somebody asked to erase it.
+//! - [`overrides`]: persons that were merged after their events were stored.
+//! - [`recordings`]: recordings out of the object stores of the source.
+//!
+//! All of it can be stopped anywhere and repeated: a page is stored at the target
+//! before its position is saved, and storing it again changes nothing. The source is
+//! only read, within the limits of [`crate::source`].
+
+mod deletes;
+mod events;
+mod offline;
+mod overrides;
+mod recordings;
+mod verify;
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use app_core::clickhouse::ClickHouse;
+use app_core::ids::TeamId;
+use chrono::{DateTime, Utc};
+use serde::{Deserialize, Serialize};
+use sqlx::PgPool;
+
+use crate::cli::Say;
+use crate::config::Config;
+use crate::progress::{
+    Finding, Fingerprint, Progress as _, ProgressError, Severity, TargetProgress, Unit, UnitId,
+};
+use crate::report::{Report, Section};
+use crate::schema::{ChTable, SourceSchema};
+use crate::source::{Source, SourceError};
+
+#[derive(Debug, thiserror::Error)]
+pub enum HistoryError {
+    #[error(transparent)]
+    Source(#[from] SourceError),
+    #[error(transparent)]
+    Progress(#[from] ProgressError),
+    /// Never with what the server says: that can hold data.
+    #[error("the target ClickHouse {0}")]
+    ClickHouse(String),
+    #[error("{0}")]
+    Other(String),
+}
+
+impl From<sqlx::Error> for HistoryError {
+    fn from(error: sqlx::Error) -> Self {
+        Self::Progress(error.into())
+    }
+}
+
+impl From<app_core::clickhouse::Error> for HistoryError {
+    fn from(error: app_core::clickhouse::Error) -> Self {
+        use app_core::clickhouse::Error;
+        Self::ClickHouse(match error {
+            Error::Unreachable(_) => "is not reachable".into(),
+            Error::Rejected { code, .. } => format!("answers error {code}"),
+            Error::TooLarge => "got a request that is too large".into(),
+            Error::Result(_) => "gives an unexpected answer".into(),
+        })
+    }
+}
+
+type Result<T, E = HistoryError> = std::result::Result<T, E>;
+
+/// Environments of the source.
+#[derive(Debug, Default)]
+struct Teams {
+    /// By their id at the source: the id here.
+    copied: BTreeMap<i64, TeamId>,
+    /// Are being deleted at the source.
+    leaving: BTreeSet<i64>,
+    /// Exist at the source, but not here.
+    missing: BTreeSet<i64>,
+}
+
+struct History<'a> {
+    config: &'a Config,
+    target: &'a app_core::config::Config,
+    source: &'a Source,
+    schema: SourceSchema,
+    progress: &'a TargetProgress,
+    postgres: PgPool,
+    clickhouse: ClickHouse,
+    teams: Teams,
+    say: &'a Say,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub enum Step {
+    CopyEvents,
+    CopyRecordings,
+    VerifyEvents,
+}
+
+impl Step {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::CopyEvents => events::STEP,
+            Self::CopyRecordings => recordings::STEP,
+            Self::VerifyEvents => verify::STEP,
+        }
+    }
+}
+
+pub async fn run(
+    config: &Config,
+    target: &app_core::config::Config,
+    source: &Source,
+    progress: &TargetProgress,
+    step: Step,
+    say: &Say,
+) -> Result<Report> {
+    let started = Utc::now();
+    let postgres = progress.pool().clone();
+    let person_table = config.posthog_setting("PERSON_TABLE_NAME");
+    let schema = SourceSchema::read(source, person_table).await?;
+    let teams = teams(source, &schema, &postgres).await?;
+    let history = History {
+        clickhouse: ClickHouse::new(target.clickhouse.clone())?,
+        config,
+        target,
+        source,
+        schema,
+        progress,
+        postgres,
+        teams,
+        say,
+    };
+    let section = match step {
+        Step::CopyEvents => events::copy(&history).await,
+        Step::CopyRecordings => recordings::copy(&history).await,
+        Step::VerifyEvents => verify::events(&history).await,
+    };
+    let mut section = section?;
+    progress.finish(step.name()).await?;
+    let mut findings = progress.findings().await?;
+    findings.retain(|finding| finding.step == step.name());
+    section.findings = findings.iter().map(|found| found.finding.clone()).collect();
+    section.clean(&config.redactor());
+    let name = &config.source_name;
+    let mut report = Report::new(step.name(), name, started, vec![section], findings);
+    report.paused_seconds = source.gate.paused().as_secs();
+    Ok(report)
+}
+
+/// Environments are the same if they have the same token.
+async fn teams(source: &Source, schema: &SourceSchema, target: &PgPool) -> Result<Teams> {
+    let leaving = if schema.main.tables.contains_key("posthog_asyncdeletion") {
+        "EXISTS (SELECT 1 FROM posthog_asyncdeletion d WHERE d.team_id = t.id \
+         AND d.deletion_type = 0 AND d.delete_verified_at IS NULL)"
+    } else {
+        "false"
+    };
+    let sql = format!("SELECT t.id::bigint, t.api_token::text, {leaving} FROM posthog_team t");
+    let there: Vec<(i64, String, bool)> = source.postgres.query(sql).all().await?;
+    let here: Vec<(String, i64)> = sqlx::query_as("SELECT api_token, id FROM teams")
+        .fetch_all(target)
+        .await?;
+    let here: BTreeMap<String, i64> = here.into_iter().collect();
+    let mut teams = Teams::default();
+    for (id, token, is_leaving) in there {
+        if is_leaving {
+            teams.leaving.insert(id);
+        } else if let Some(team) = here.get(&token) {
+            teams.copied.insert(id, TeamId(*team));
+        } else {
+            teams.missing.insert(id);
+        }
+    }
+    Ok(teams)
+}
+
+impl History<'_> {
+    fn say(&self, text: &str) {
+        (self.say)(text);
+    }
+
+    fn events(&self) -> Result<&ChTable> {
+        let table = self.schema.clickhouse.data("events");
+        table.ok_or_else(|| HistoryError::Other("the source has no table with events".into()))
+    }
+
+    /// Says why an environment is not copied, or gives its id here. What is left out is
+    /// noted with its number of things.
+    fn team(&self, id: i64, things: &'static str, count: i64, notes: &mut Notes) -> Option<TeamId> {
+        if let Some(team) = self.teams.copied.get(&id) {
+            return Some(*team);
+        }
+        let item = format!("environment {id}");
+        let (severity, reason) = if self.teams.leaving.contains(&id) {
+            (
+                Severity::Warning,
+                "is being deleted at the source. Nothing of it is copied",
+            )
+        } else if self.teams.missing.contains(&id) {
+            let reason = "is not here, so nothing of it was copied. Copy the projects first";
+            (Severity::Blocker, reason)
+        } else {
+            let reason = "no longer exists at the source, but still has data. It is not copied";
+            (Severity::Warning, reason)
+        };
+        notes.found.push(Finding {
+            severity,
+            entity: things.into(),
+            item,
+            reason: reason.into(),
+            count,
+            ids: Some(Fingerprint::of([id])),
+        });
+        None
+    }
+
+    async fn save_notes(&self, entity: &str, step: &str, notes: &Notes) -> Result<()> {
+        let unit = Unit {
+            completed_at: Some(Utc::now()),
+            ..Unit::default()
+        };
+        let id = UnitId::new(entity, "notes");
+        self.progress.save(&id, &unit, step, &notes.found).await?;
+        Ok(())
+    }
+}
+
+/// Findings that belong to a whole run.
+#[derive(Default)]
+struct Notes {
+    found: Vec<Finding>,
+}
+
+/// Things that a unit has left out or changed, by reason. Saved with its position.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+struct Tally(BTreeMap<String, Counted>);
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Counted {
+    severity: Severity,
+    count: i64,
+    ids: Fingerprint,
+}
+
+impl Tally {
+    fn add(&mut self, (severity, reason): (Severity, &str), id: impl ToString) {
+        let id = Fingerprint::of([id]);
+        let counted = self.0.entry(reason.to_owned()).or_insert(Counted {
+            severity,
+            count: 0,
+            ids: Fingerprint(0),
+        });
+        counted.count += 1;
+        counted.ids = counted.ids.and(id);
+    }
+
+    fn findings(&self, entity: &str, item: &str) -> Vec<Finding> {
+        let findings = self.0.iter().map(|(reason, counted)| Finding {
+            severity: counted.severity,
+            entity: entity.into(),
+            item: item.into(),
+            reason: reason.clone(),
+            count: counted.count,
+            ids: Some(counted.ids),
+        });
+        findings.collect()
+    }
+}
+
+fn from_micros(micros: i64) -> DateTime<Utc> {
+    DateTime::from_timestamp_micros(micros).unwrap_or_default()
+}
+
+/// Rows of units per environment, for the report. Names of units start with it.
+fn by_team(units: &BTreeMap<String, Unit>) -> BTreeMap<i64, [i64; 4]> {
+    let mut teams: BTreeMap<i64, [i64; 4]> = BTreeMap::new();
+    for (name, unit) in units {
+        let Some(team) = name.split('/').next().and_then(|id| id.parse().ok()) else {
+            continue;
+        };
+        let sums = teams.entry(team).or_default();
+        for (sum, add) in sums
+            .iter_mut()
+            .zip([1, unit.read, unit.written, unit.skipped])
+        {
+            *sum += add;
+        }
+    }
+    teams
+}
+
+fn copied_table(section: &mut Section, units: &BTreeMap<String, Unit>, things: &str) {
+    let teams = by_team(units);
+    let rows = teams.iter().map(|(team, sums)| {
+        let mut row = vec![serde_json::json!(team)];
+        row.extend(sums.iter().map(|sum| serde_json::json!(sum)));
+        row
+    });
+    let columns = ["environment", "days", "read", "copied", "left out"];
+    section.whole_table(things, &columns, rows.collect());
+}

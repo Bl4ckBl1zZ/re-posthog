@@ -7,6 +7,7 @@
 //! - [`progress`], [`report`]: units that can be resumed, findings, output.
 //! - [`check`]: `migrate check`.
 //! - [`copy`], [`verify`], [`cutover`]: the commands of these names.
+//! - [`history`]: `migrate copy --events`, `--recordings` and `migrate verify --events`.
 //! - [`convert`]: stored insights, dashboards, cohorts, actions and flags in our format.
 
 pub mod check;
@@ -17,6 +18,7 @@ pub mod copy;
 pub mod crypto;
 pub mod cutover;
 pub mod hashes;
+pub mod history;
 pub mod progress;
 pub mod report;
 pub mod schema;

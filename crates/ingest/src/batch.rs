@@ -24,7 +24,7 @@ use crate::json::{Object, clean};
 use crate::metrics::COUNTERS;
 use crate::plan::{Plan, PlannedTeam};
 use crate::retry::{Cause, json_cause, until_done};
-use crate::rows::{self, Row, Rows};
+use crate::rows::{self, Row, Rows, live_version};
 use crate::rules::{self, Built, Skip, Surroundings};
 use crate::warnings::Warnings;
 use crate::window::{COOKIELESS, Key, key, other_day};
@@ -737,6 +737,7 @@ impl Consumer {
                 event: &built.event,
                 distinct_id: &built.distinct_id,
                 timestamp: built.timestamp,
+                version: live_version(captured.received_at),
                 received_at: captured.received_at,
                 properties: &built.properties,
                 elements_chain: &built.elements_chain,

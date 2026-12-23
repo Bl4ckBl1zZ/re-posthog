@@ -11,6 +11,7 @@ use crate::check::{self, CheckError};
 use crate::config::{Config, ConfigError, HELP};
 use crate::copy::{self, CopyError};
 use crate::cutover;
+use crate::history::{self, HistoryError, Step};
 use crate::progress::{MemoryProgress, Progress, ProgressError, TargetProgress};
 use crate::report::{Report, exit};
 use crate::source::{Gate, Source, SourceError};
@@ -57,10 +58,11 @@ enum Command {
     /// Can be repeated until the cutover: a later run brings what has changed at the source.
     /// What somebody has changed at the new instance stays. Exit codes as for `check`.
     Copy {
-        /// The history of events instead of the app data.
+        /// The history of events instead of the app data. Can be stopped at any time, and
+        /// later runs copy what has arrived since. Events that came here directly stay.
         #[arg(long, conflicts_with = "recordings")]
         events: bool,
-        /// Recordings instead of the app data.
+        /// Recordings, out of the object stores, instead of the app data.
         #[arg(long)]
         recordings: bool,
         /// What to print.
@@ -70,6 +72,9 @@ enum Command {
     /// Compares the copy with the source: rows, a sample of persons, the results of flags for
     /// them, and saved insights.
     Verify {
+        /// The history of events instead: by environment, day and name.
+        #[arg(long)]
+        events: bool,
         /// What to print.
         #[arg(long, value_enum, default_value_t = Format::Text)]
         format: Format,
@@ -113,6 +118,8 @@ enum CliError {
     Check(#[from] CheckError),
     #[error(transparent)]
     Copy(#[from] CopyError),
+    #[error(transparent)]
+    History(HistoryError),
     #[error("cannot write the file given with --json: {0}")]
     Report(std::io::ErrorKind),
     #[error("cannot write the output: {0}")]
@@ -124,6 +131,16 @@ enum CliError {
 impl From<ProgressError> for CliError {
     fn from(error: ProgressError) -> Self {
         Self::Check(error.into())
+    }
+}
+
+impl From<HistoryError> for CliError {
+    fn from(error: HistoryError) -> Self {
+        match error {
+            HistoryError::Source(error) => Self::Check(error.into()),
+            HistoryError::Progress(error) => Self::Check(error.into()),
+            error => Self::History(error),
+        }
     }
 }
 
@@ -269,6 +286,20 @@ fn print(report: &Report, format: Format, out: &mut (dyn Write + Send)) -> Resul
     Ok(report.exit_code)
 }
 
+async fn run_history(
+    step: Step,
+    config: &Config,
+    source: &Source,
+    progress: &TargetProgress,
+    say: &Say,
+) -> Result<Report, CliError> {
+    let target = config.target.as_ref().ok_or(CliError::Usage(NEED_TARGET))?;
+    Ok(history::run(config, target, source, progress, step, say).await?)
+}
+
+const NEED_TARGET: &str =
+    "there is no target: set DATABASE_URL and the other settings of the new instance";
+
 async fn work(
     command: Command,
     config: &Config,
@@ -277,7 +308,6 @@ async fn work(
     say: &Say,
     cancel: CancellationToken,
 ) -> Result<u8, CliError> {
-    let need = "there is no target: set DATABASE_URL and the other settings of the new instance";
     match command {
         Command::Check {
             fresh,
@@ -308,21 +338,39 @@ async fn work(
             }
             print(&report, format, out)
         }
-        // These two parts have modules of their own: see `docs/compat/migration/03`.
-        Command::Copy { events: true, .. } => {
-            Err(CliError::Usage("the copy of events is not built yet"))
-        }
         Command::Copy {
-            recordings: true, ..
-        } => Err(CliError::Usage("the copy of recordings is not built yet")),
+            events,
+            recordings,
+            format,
+        } if events || recordings => {
+            let target = target.ok_or(CliError::Usage(NEED_TARGET))?;
+            let source = connect(config, say, cancel).await?;
+            let step = if events {
+                Step::CopyEvents
+            } else {
+                Step::CopyRecordings
+            };
+            let report = run_history(step, config, &source, &target, say).await?;
+            print(&report, format, out)
+        }
+        Command::Verify {
+            events: true,
+            format,
+        } => {
+            let target = target.ok_or(CliError::Usage(NEED_TARGET))?;
+            let source = connect(config, say, cancel).await?;
+            let step = Step::VerifyEvents;
+            let report = run_history(step, config, &source, &target, say).await?;
+            print(&report, format, out)
+        }
         Command::Copy { format, .. } => {
-            let target = target.ok_or(CliError::Usage(need))?;
+            let target = target.ok_or(CliError::Usage(NEED_TARGET))?;
             let source = connect(config, say, cancel).await?;
             let report = copy::run(config, &source, &target, say).await?;
             print(&report, format, out)
         }
-        Command::Verify { format } => {
-            let target = target.ok_or(CliError::Usage(need))?;
+        Command::Verify { format, .. } => {
+            let target = target.ok_or(CliError::Usage(NEED_TARGET))?;
             let source = connect(config, say, cancel).await?;
             let report = verify::run(config, &source, &target, say).await?;
             print(&report, format, out)
@@ -331,12 +379,18 @@ async fn work(
             finish,
             without_history,
         } => {
-            let target = target.ok_or(CliError::Usage(need))?;
+            let target = target.ok_or(CliError::Usage(NEED_TARGET))?;
             let mut open = cutover::open(&target, without_history).await?;
             if finish && open.is_empty() {
                 let source = connect(config, say, cancel).await?;
                 copy::run(config, &source, &target, say).await?;
                 verify::run(config, &source, &target, say).await?;
+                if !without_history {
+                    // What has arrived there since the last copy.
+                    for step in [Step::CopyEvents, Step::VerifyEvents, Step::CopyRecordings] {
+                        run_history(step, config, &source, &target, say).await?;
+                    }
+                }
                 // The last copy can have found something new.
                 open = cutover::open(&target, without_history).await?;
                 if open.is_empty() {
@@ -357,12 +411,12 @@ async fn work(
             Ok(exit::BLOCKED)
         }
         Command::Rollback => {
-            let target = target.ok_or(CliError::Usage(need))?;
+            let target = target.ok_or(CliError::Usage(NEED_TARGET))?;
             writeln!(out, "{}", cutover::guide(&target).await?)?;
             Ok(exit::CLEAN)
         }
         Command::Findings => {
-            let target = target.ok_or(CliError::Usage(need))?;
+            let target = target.ok_or(CliError::Usage(NEED_TARGET))?;
             for finding in target.findings().await? {
                 let accepted = finding.accepted_at.map_or("", |_| ", accepted");
                 let item = &finding.finding.item;
@@ -385,7 +439,7 @@ async fn work(
             Ok(exit::CLEAN)
         }
         Command::Accept { ids } => {
-            let target = target.ok_or(CliError::Usage(need))?;
+            let target = target.ok_or(CliError::Usage(NEED_TARGET))?;
             let known = target.findings().await?;
             if ids.iter().any(|id| known.iter().all(|f| f.id != *id)) {
                 return Err(CliError::Usage("there is no finding with this number"));
