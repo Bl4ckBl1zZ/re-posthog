@@ -48,6 +48,14 @@ describe('reading', () => {
     expect(items.map(({ event }) => event.data)).toEqual([page, { source: 0, attributes: [{ id: 1, attributes: {} }] }, page])
   })
 
+  test('a recording has a limit for all that is compressed in it', async () => {
+    const line = (timestamp: number) => JSON.stringify(['a', { type: 2, timestamp, cv: '2024-10', data: latin({ node: 'x'.repeat(1000) }) }])
+    const room = { left: 2500 }
+    const first = await readSnapshots([line(1), line(2)].join('\n'), room)
+    const second = await readSnapshots(`${line(3)}\n["a",{"type":4,"timestamp":4,"data":{}}]`, room)
+    expect([first.items.length, first.damaged, second.items.length, second.damaged]).toEqual([2, 0, 1, 1])
+  })
+
   test('mobile screens become pages', async () => {
     const box = { id: 101, type: 'div', x: 1, y: 2, width: 30, height: 40, style: { color: 'red;x:y' }, childWireframes: [{ id: 102, type: 'text', text: 'Hi', width: 9, height: 9 }] }
     const lines = [
