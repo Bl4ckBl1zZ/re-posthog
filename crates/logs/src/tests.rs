@@ -1527,13 +1527,14 @@ async fn a_batch_whose_token_is_forgotten_is_stored_once() {
     let store = async |end: u64, token: &str, is_again: bool| {
         let batch = s.context.log.read(STREAM, 0, Some(end), 1 << 20).await;
         let token = format!("{token}-{}", s.team.id);
+        let mut buckets = Default::default();
         let done = consumer::process(
             &s.context,
             FAST,
             batch.unwrap(),
             end,
             (&token, is_again),
-            &mut Default::default(),
+            &mut buckets,
         );
         done.await.unwrap();
         let (logs, spans, _) = stored(&s).await;

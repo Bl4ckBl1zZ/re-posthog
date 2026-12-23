@@ -240,14 +240,11 @@ async fn missing(
     struct Found {
         uuid: Uuid,
     }
-    let lines = || {
-        rows.split_inclusive(|byte| *byte == b'\n')
-            .map(|line| Ok((line, serde_json::from_slice::<Row>(line)?)))
-    };
+    let lines = || rows.split_inclusive(|byte| *byte == b'\n');
     let mut teams = BTreeSet::new();
     let (mut times, mut arrived) = (Span::default(), Span::default());
-    for row in lines() {
-        let (_, row): (_, Row) = row?;
+    for line in lines() {
+        let row: Row = serde_json::from_slice(line)?;
         teams.insert(row.team_id);
         times.add(row.timestamp);
         arrived.add(row.observed_timestamp);
@@ -274,8 +271,8 @@ async fn missing(
     let found: Vec<Found> = found.rows().await?;
     let found: HashSet<Uuid> = found.into_iter().map(|row| row.uuid).collect();
     let (mut left, mut count) = (vec![], 0);
-    for row in lines() {
-        let (line, row): (_, Row) = row?;
+    for line in lines() {
+        let row: Row = serde_json::from_slice(line)?;
         if found.contains(&row.uuid) {
             count += 1;
         } else {
