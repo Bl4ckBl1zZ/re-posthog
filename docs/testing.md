@@ -127,10 +127,13 @@ belongs in `tests/attack/world.ts`; the report names ids that nothing was made f
   take more than 200 MB. The report lists what takes the most memory for each byte.
 - *Crowd*: pages, scripts, settings and documents for anybody, each 50 times in the same moment: at most 200 MB for all.
 - *Cases*: one file each in `tests/attack/cases` for what the general shapes do not find, see `case.ts`. `--only cases/NAME` runs one.
+  `dense` sends bodies that are small when sent and large once read to every route with a public token.
   `slow` holds ten kinds of requests open that never end, 16,000 connections in all: at most 65 % of the memory limit.
 - *Calm*: how long events take when nobody attacks. Give it an older image to compare.
 - *Pressure*: the same while the slow connections come from 10 addresses, then from 750. No event may be lost or doubled.
 - *Backend*: posthog-node and posthog-python catch up from one address while the server refuses some of it: nothing is lost.
+  It needs 8 CPUs, since the attackers share them with the server: there the SDKs take about 30 s for 12,000 events, with 4 CPUs
+  posthog-node takes 5 to 8 minutes and posthog-python over 10.
 - *Proxy*: Traefik, as in Dokploy, and Caddy in front. One client gets an answer before its body is read (401, 404, 413, 429), and
   at once another sends events on the connection that the proxy kept: they must be taken.
 - *Flood*: all that at once with 200 slow connections, for `--minutes`. The app stays below 90 % of its memory limit and does not

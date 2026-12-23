@@ -8,6 +8,8 @@ import { LANE_DIR, port, run } from "../../tools/test/lib/stack.ts";
 const ADDRESS = "203.0.113.5";
 const ROUNDS = 2;
 const EVENTS = 6000;
+/** Seconds. Long, so that slow and lost can be told apart. */
+const LONGEST = 600;
 
 export interface Backend {
   name: string;
@@ -15,6 +17,7 @@ export interface Backend {
   /** That the SDK gave up. */
   errors: number | string;
   statuses: Record<string, number>;
+  seconds: number;
 }
 
 /** Runs both at the same time. The app has to trust one proxy, which is this one. */
@@ -32,12 +35,14 @@ export async function backends(app: string, token: string): Promise<Backend[]> {
       });
       proxy.on("exit", () => reject(new Error("the proxy ended")));
     });
+    const from = Date.now();
+    const seconds = () => Math.round((Date.now() - from) / 1000);
     try {
-      const output = await run("timeout", ["240", command, script, `http://127.0.0.1:${own}`, token, String(ROUNDS), String(EVENTS)]);
+      const output = await run("timeout", [String(LONGEST), command, script, `http://127.0.0.1:${own}`, token, String(ROUNDS), String(EVENTS)]);
       const { errors } = JSON.parse(output.trim().split("\n").at(-1) ?? "{}");
-      return { name, sent: ROUNDS * EVENTS, errors, statuses };
+      return { name, sent: ROUNDS * EVENTS, errors, statuses, seconds: seconds() };
     } catch (error) {
-      return { name, sent: ROUNDS * EVENTS, errors: `it did not end well: ${String(error).slice(0, 300)}`, statuses };
+      return { name, sent: ROUNDS * EVENTS, errors: `it did not end well: ${String(error).slice(0, 300)}`, statuses, seconds: seconds() };
     } finally {
       proxy.kill();
     }

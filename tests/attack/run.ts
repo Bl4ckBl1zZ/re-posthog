@@ -307,7 +307,7 @@ try {
       }
       return JSON.parse(answer.text).results?.[0] ?? [0, 0];
     };
-    for (const { name, sent, errors, statuses } of all) {
+    for (const { name, sent, errors, statuses, seconds } of all) {
       const end = Date.now() + 60_000;
       let [rows, events] = await count(name);
       while (events < sent && Date.now() < end) {
@@ -316,7 +316,7 @@ try {
       }
       if (typeof errors === "string") problems.push(`posthog-${name}: ${errors}`);
       if (rows !== sent || events !== sent) problems.push(`posthog-${name} sent ${sent} events after an outage, and ${events} are there in ${rows} rows`);
-      facts.push([`posthog-${name} after an outage, from one address: sent / there / rows / given up`, `${sent} / ${events} / ${rows} / ${errors}, answers ${JSON.stringify(statuses)}`]);
+      facts.push([`posthog-${name} after an outage, from one address: sent / there / rows / given up`, `${sent} / ${events} / ${rows} / ${errors}, after ${seconds} s, answers ${JSON.stringify(statuses)}`]);
     }
     console.log(`${clock()} backends are done`);
   }
@@ -338,7 +338,9 @@ try {
     await sampler.begin();
     const end = Date.now() + FLOOD * 1000;
     const isOver = () => Date.now() > end;
-    const events = generate(stack, watched, directory, seed, [{ seconds: FLOOD + 5, from: RATE, to: RATE }], { attempts: 100_000, "max-delay-ms": 2000, grace: 120 });
+    // Not the events of the slow requests, which are in the same project.
+    const own = seed + 100;
+    const events = generate(stack, watched, directory, own, [{ seconds: FLOOD + 5, from: RATE, to: RATE }], { attempts: 100_000, "max-delay-ms": 2000, grace: 120 });
     events.catch(() => {});
 
     // The worst of what was measured, and anything.
@@ -399,7 +401,7 @@ try {
     ]);
     crowd.close();
     load = await events;
-    checked = await check(stack, accounts, watched, directory, seed, 300);
+    checked = await check(stack, accounts, watched, directory, own, 300);
     usage = await sampler.end();
     others.sort((a, b) => a - b);
     const at = (share: number) => others[Math.floor((others.length - 1) * share)] ?? 0;
