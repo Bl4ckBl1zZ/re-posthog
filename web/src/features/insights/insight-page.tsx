@@ -8,6 +8,7 @@ import { type QueryNode, useQueryRun } from '@/api/query'
 import { ApiError } from '@/api/request'
 import { useCurrentProject, useTeamId } from '@/app/session'
 import { Badge } from '@/components/badge'
+import { Banner } from '@/components/banner'
 import { Button, IconButton, LinkButton } from '@/components/button'
 import { CodeEditor } from '@/components/code-editor'
 import { ConfirmDialog } from '@/components/dialog'
@@ -239,6 +240,12 @@ function InsightEditor({ insight, type, q }: InsightEditorProps) {
         }
       />
       <div className="flex min-w-0 flex-col gap-4">
+        {['kept_only', 'failed'].includes(insight?.import_outcome ?? '') && (
+          <Banner tone="warning">
+            This insight was copied from PostHog, and part of it could not be read or is not supported here. Its numbers may
+            differ. Check its settings and save it to hide this message.
+          </Banner>
+        )}
         {isInsightQuery(source) && <KindPicker query={source} onChange={change} />}
         <div className="grid min-w-0 items-start gap-4 lg:grid-cols-[22rem_minmax(0,1fr)]">
           <div className="order-2 min-w-0 lg:order-1">

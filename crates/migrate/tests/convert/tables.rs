@@ -86,26 +86,22 @@ fn kind_of_insight() {
         (json!({"insight": "FUNNELS"}), "FunnelsQuery", Ready),
         (json!({"insight": "RETENTION"}), "RetentionQuery", Ready),
         (json!({"insight": "PATHS"}), "PathsQuery", Ready),
-        (
-            json!({"insight": "STICKINESS"}),
-            "StickinessQuery",
-            KeptOnly,
-        ),
-        (json!({"insight": "LIFECYCLE"}), "LifecycleQuery", KeptOnly),
+        (json!({"insight": "STICKINESS"}), "StickinessQuery", Ready),
+        (json!({"insight": "LIFECYCLE"}), "LifecycleQuery", Ready),
         (
             json!({"insight": "TRENDS", "shown_as": "Stickiness"}),
             "StickinessQuery",
-            KeptOnly,
+            Ready,
         ),
         (
             json!({"insight": "TRENDS", "shown_as": "Lifecycle"}),
             "LifecycleQuery",
-            KeptOnly,
+            Ready,
         ),
         (
             json!({"insight": "FUNNELS", "shown_as": "Stickiness"}),
             "StickinessQuery",
-            KeptOnly,
+            Ready,
         ),
         (
             json!({"insight": "SESSIONS", "session": "avg"}),

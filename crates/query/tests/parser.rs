@@ -152,9 +152,9 @@ fn errors_say_where_and_what_to_do() {
             "Expected the end of the query, but found `&`. (line 3, column 9) Write `AND`.",
         ),
         (
-            "select * from numbers(10)",
-            "Table functions such as `numbers()` are not supported. (line 1, column 15) \
-             Use `SELECT arrayJoin(range(n))` for a series of numbers.",
+            "select * from remote(10)",
+            "Table functions such as `remote()` are not supported. (line 1, column 15) \
+             For a series of numbers, write `numbers(n)`.",
         ),
         (
             "select <a href='x'>b</i> from events",

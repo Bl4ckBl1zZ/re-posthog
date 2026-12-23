@@ -1309,3 +1309,27 @@ async fn an_organisation_can_turn_links_off() {
     set(false).await;
     api.ok("PATCH", &path, json!({"enabled": false})).await;
 }
+
+/// What the copy from PostHog could not read is said until someone changes the query.
+#[tokio::test]
+async fn copied_in_part() {
+    let api = Api::start().await;
+    let query = json!({"kind": "InsightVizNode", "source": {"kind": "TrendsQuery", "series": []}});
+    let made = api.ok("POST", "insights/", json!({"query": query})).await;
+    assert_eq!(made["import_outcome"], Value::Null);
+    sqlx::query("UPDATE insights SET imported_filters = $2 WHERE id = $1")
+        .bind(made["id"].as_i64())
+        .bind(json!({"outcome": "kept_only", "query": query}))
+        .execute(&api.context.postgres)
+        .await
+        .unwrap();
+    let one = format!("insights/{}/", made["short_id"].as_str().unwrap());
+    for (change, outcome) in [
+        (json!({"name": "Visits"}), "kept_only"),
+        (json!({"query": query}), "edited"),
+    ] {
+        api.ok("PATCH", &one, change).await;
+        let opened = api.ok("GET", &one, Value::Null).await;
+        assert_eq!(opened["import_outcome"], outcome);
+    }
+}

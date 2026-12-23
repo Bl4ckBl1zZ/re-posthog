@@ -157,6 +157,7 @@ All of these give an error that says so, with its position:
 - Tags such as `<a href={properties.$current_url}>Open</a>` give a list, `["__hx_tag", "a", "href", ...]`.
   The web app draws `a`, `b`, `strong`, `em`, `i`, `Sparkline` and `RecordingButton`, and shows the content
   of the others. Links open only if they are `https`, `http` or `mailto`.
+- `numbers(n)` and `numbers(first, n)` are the only table functions.
 - `{% %}` templates do not exist.
 - `modifiers` are ignored.
 - `NULL LIKE NULL` is false when neither side is a constant.

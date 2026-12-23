@@ -162,3 +162,10 @@ test('trends as a box plot and as heat maps', async () => {
   await choose('Spread of a number')
   expect(await screen.findByText('A numeric property must be selected for box plot.')).toBeTruthy()
 })
+
+test('says that a copied insight lost something', async () => {
+  renderApp('/project/1/insights/insight1', (world) => {
+    Object.assign(insights(world).items[0]!, { import_outcome: 'kept_only' })
+  })
+  expect(await screen.findByText(/part of it could not be read/)).toBeTruthy()
+})
