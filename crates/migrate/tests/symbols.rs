@@ -36,8 +36,7 @@ fn main() -> ExitCode {
     if filters.clone().next().is_some() && !filters.any(|filter| NAME.contains(filter.as_str())) {
         return ExitCode::SUCCESS;
     }
-    let runtime = tokio::runtime::Builder::new_multi_thread().enable_all();
-    let runtime = { runtime }.build().unwrap();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
     runtime.block_on(copied_symbols_are_used());
     ExitCode::SUCCESS
 }
