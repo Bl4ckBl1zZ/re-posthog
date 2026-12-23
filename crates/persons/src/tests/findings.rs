@@ -393,7 +393,7 @@ async fn a_busy_team_does_not_block_the_others() {
     // Nor do people wait long for an answer.
     let access = setup.access(setup.team());
     let edit = edit::delete(&setup.context, &access, ids(&["p"]), false);
-    let edit = timeout(Duration::from_secs(12), edit).await;
+    let edit = timeout(Duration::from_secs(27), edit).await;
     assert!(
         matches!(edit, Ok(Err(ApiError::Unavailable(_)))),
         "{edit:?}"
@@ -415,11 +415,29 @@ async fn waiting_for_another_process_ends() {
     let _other = hold_team(&setup).await;
     let access = setup.access(setup.team());
     let edit = edit::delete(&setup.context, &access, ids(&["p"]), false);
-    let edit = timeout(Duration::from_secs(12), edit).await;
+    let edit = timeout(Duration::from_secs(27), edit).await;
     assert!(
         matches!(edit, Ok(Err(ApiError::Unavailable(_)))),
         "{edit:?}"
     );
+    setup.finish().await;
+}
+
+/// A batch of events was seen to take more than 5 seconds.
+#[tokio::test]
+async fn a_change_waits_for_a_slow_batch() {
+    let setup = Setup::new().await;
+    setup.apply(vec![change("p", 0, json!({}))]).await;
+    let mut other = hold_team(&setup).await;
+    let access = setup.access(setup.team());
+    let edit = edit::delete(&setup.context, &access, ids(&["p"]), false);
+    let batch = async {
+        sleep(Duration::from_secs(8)).await;
+        let unlock = sqlx::query("SELECT pg_advisory_unlock_all()");
+        unlock.execute(&mut other).await.unwrap();
+    };
+    let (edit, ()) = tokio::join!(edit, batch);
+    edit.unwrap();
     setup.finish().await;
 }
 

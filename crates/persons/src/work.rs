@@ -40,8 +40,9 @@ pub(crate) fn is_first_value(key: &str) -> bool {
 
 /// How long events and imports wait for their turn. Their callers try again.
 pub(crate) const PATIENT: Duration = Duration::from_secs(60);
-/// How long a person waits for an answer.
-pub(crate) const BRIEF: Duration = Duration::from_secs(5);
+/// How long a person waits for an answer. A batch of events can take several seconds if
+/// the disk is slow, and so can the deletion of many persons.
+pub(crate) const BRIEF: Duration = Duration::from_secs(20);
 
 /// The hash of `id` in the table `detached_distinct_ids`. `$1` is the team.
 const ID_HASH: &str =
