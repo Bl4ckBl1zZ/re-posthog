@@ -39,7 +39,7 @@ These are others:
 
 ### Things that are missing
 
-1. **Countries and cities** of new events, until you set up a file for them: [install.md](install.md#3-countries-and-cities).
+1. **Regions** of new events, such as states, until you use a file of MaxMind: [install.md](install.md#3-countries-and-cities). Countries and cities are there.
 2. **Whole products:** heatmaps and the toolbar, data warehouse, notebooks, workflows, the AI assistant in the app. [All of them](#not-built).
 3. **Recordings** have no comments. Of saved filters from PostHog some parts are left out, and the playlist names them.
 4. **Transformations** and apps that change events when they arrive.
