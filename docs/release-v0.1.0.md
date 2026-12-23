@@ -84,37 +84,40 @@ Found by reading code and tests at `7fc77b15`; [completeness.md](completeness.md
 
 ### Security review
 
-Done on 23 December by agents that also built parts of the program, not by somebody from outside. **It was never done as a
-whole on `1107cf16`:** they read the code of that morning, some parts only for SQL and foreign ids, and later single changes.
-On `1107cf16` only the attack suite ran.
+Done on 22 and 23 December by agents that also built parts of the program, not by somebody from outside. Nearly all findings came
+from reading code. **It was never done as a whole on `1107cf16`:** they read the code of that time, not every line, and later
+single changes. On `1107cf16` only the attack suite ran.
 
-Three findings were rated high in the main review, and all three are fixed. The severities are the reviewer's.
+All critical and high findings that the reviewers know of are fixed, and the fixes are in `1107cf16`. "Critical" and "high" are their own ratings:
 
-| Found and fixed | Severity | Where |
+| Where | Found | Fixed in |
 |---|---|---|
-| Small requests with AI calls that took gigabytes of memory | High | `1e73f65c`, `cb5c1362` |
-| Slow connections of strangers that used up the memory | High | `96e1db1b` |
-| Small packed uploads of logs and traces that could end the app. The same count now holds for AI calls and flags. New in `1107cf16` | High | `a85cd8fe`, `ba32185e` |
-| Large requests without a login, and a document that was built anew for each request | Medium, or not known | `f4fd9db0`, `30a6defe`, `5119dee2` |
-| Recorded pages could learn the address of the player | Medium | `f3541e31` |
-| Issues assigned to people without access, invitations past the rules of the organisation | Medium | `47983839`, `b7c2c49b` |
-| Templates of destinations, and formulas in exported survey answers | Low | `cc547ec0`, `e3cbe7c0` |
-| Logins, resets of passwords, rights of keys, passwords of shared links | Not known | `e7446655`, `b9cbe1de`, `7e4df05e`, `50c2ab43` |
-| Uploaded source maps and symbols that could end the server or hold up those of others | Not known | `d18b65bd`, `7da046d1`, `3f95032a` |
+| Error tracking | 1 critical: a script from a stranger could end the server. 5 high: exceptions, source maps and names of functions that held up others or filled the memory | `d18b65bd`, `7da046d1`, `2a55ef00`, `62449fd3` |
+| AI calls | 2 high: small requests that took gigabytes of memory | `1e73f65c`, `cb5c1362` |
+| Logs, traces, flags | 1 high: small packed uploads that could end the app. New in `1107cf16` | `a85cd8fe`, `ba32185e` |
+| Slow connections of strangers | 1 high: they used up the memory | `96e1db1b` |
+| Persons and destinations | 2 high: memory for many large persons or events | `b7cab482`, `ae809138`; for destinations no commit was named |
+| Accounts | 6 high, in three checks: logins, resets of passwords, rights of keys | `e7446655`, `b9cbe1de`, `7e4df05e` |
+| Copy from PostHog | 3 high: odd or hostile data of the source | `53869793` |
+
+Findings of medium severity were fixed too. Among them: recorded pages that could learn the address of the player (`f3541e31`), issues
+assigned to people without access (`47983839`), invitations past the rules of the organisation (`b7c2c49b`), and a document
+that was built anew for each request (`5119dee2`).
 
 Open:
 
-- No high finding is known to the main reviewer. **OPEN:** the list of the second reviewer, for accounts and error tracking.
-- **Requests that the server sends to others** (destinations, alerts, source maps, storage) were built and tested by their author,
-  and no separate review of them is known. Tests show that private addresses are refused, also behind a name or a redirect.
-  Addresses that only the administrator sets are left out on purpose, such as databases, mail and the source of a move.
-  They were tried with stand-ins, never with real accounts of Slack, Discord, Teams or Amazon S3.
+- **OPEN, running:** a reading of what changed late in error tracking, experiments, logs, capture, AI, flags, recordings and surveys, and a
+  first separate review of the requests that the server sends to others (destinations, alerts, source maps, storage). So far
+  only their author had read and tested these.
+- **Not read in full by the second reviewer:** the web app, the queries, the calculation of cohorts, the deployment, and parts of the move.
 - Medium or lower: the slow connections under [Limits](#known-limits). Not rated: the large join there.
 - Low: recordings load pictures from other servers if the viewer turns that on. A stranger can use up the [mails for a new
-  password](operations.md#accounts) of an address. An invitation can tell a member who belongs to the organisation.
+  password](operations.md#accounts) of an address. An invitation can tell a member who belongs to the organisation. One exception
+  with hard names of Rust functions can take 2 s.
 - Two libraries for dates and time zones are no longer maintained. No hole in them was known when they were looked at.
 - Not proven or not measured: the 14 routes above, and bodies that grow when unpacked for source maps and for one old way
   of packing (lz-string).
+- Requests to others were never tried with real accounts of Slack, Discord, Teams or Amazon S3, only with stand-ins.
 
 ### Install, backup and update
 
