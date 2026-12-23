@@ -12,7 +12,7 @@ use serde_json::{Map, Value, json};
 use sqlx::{PgConnection, Row};
 use utoipa::ToSchema;
 
-use crate::record::{Record, columns, log_change};
+use crate::record::{Document, Record, columns, log_change};
 use crate::sdk::REDACTED;
 use crate::store::{Deadline, store};
 use crate::{PAYLOAD_PURPOSE, filters, model};
@@ -202,7 +202,12 @@ pub async fn create(
         "CASE WHEN $13 THEN now() END, $14) RETURNING ",
         columns!()
     );
-    let created = bind(sqlx::query_as(INSERT).bind(team.id), &next).bind(user);
+    let created = bind(
+        sqlx::query_as(INSERT).bind(team.id),
+        &next,
+        Some(&next.filters),
+    )
+    .bind(user);
     let created: Record = created.fetch_one(&mut *connection).await.map_err(taken)?;
     log_change(connection, team, user, None, &created).await?;
     Ok(created)
@@ -225,7 +230,7 @@ pub async fn update(
     let edit = Edit::new(connection, context, team, current.clone(), false).await?;
     let next = edit.apply(change).await?;
     const UPDATE: &str = concat!(
-        "UPDATE feature_flags SET key = $2, name = $3, filters = $4, active = $5, ",
+        "UPDATE feature_flags SET key = $2, name = $3, filters = coalesce($4, filters), active = $5, ",
         "ensure_experience_continuity = $6, evaluation_runtime = $7, bucketing_identifier = $8, ",
         "is_remote_configuration = $9, has_encrypted_payloads = $10, evaluation_contexts = $11, ",
         "tags = $12, archived_at = CASE WHEN $13 THEN coalesce(archived_at, now()) END, ",
@@ -233,7 +238,9 @@ pub async fn update(
         "version = version + 1, updated_at = now() WHERE team_id = $1 AND id = $15 RETURNING ",
         columns!()
     );
-    let updated = bind(sqlx::query_as(UPDATE).bind(team.id), &next)
+    // What cannot be read stays as it is until somebody replaces it.
+    let new_filters = Some(&next.filters).filter(|new| **new != current.filters);
+    let updated = bind(sqlx::query_as(UPDATE).bind(team.id), &next, new_filters)
         .bind(next.deleted)
         .bind(id);
     let updated: Record = updated.fetch_one(&mut *connection).await.map_err(taken)?;
@@ -244,11 +251,11 @@ pub async fn update(
 type Query<'q> = sqlx::query::QueryAs<'q, sqlx::Postgres, Record, sqlx::postgres::PgArguments>;
 
 /// `$2` to `$13`.
-fn bind<'q>(query: Query<'q>, flag: &'q Record) -> Query<'q> {
+fn bind<'q>(query: Query<'q>, flag: &'q Record, filters: Option<&'q Value>) -> Query<'q> {
     query
         .bind(&flag.key)
         .bind(&flag.name)
-        .bind(&flag.filters)
+        .bind(filters)
         .bind(flag.active)
         .bind(flag.ensure_experience_continuity)
         .bind(&flag.evaluation_runtime)
@@ -380,7 +387,7 @@ impl<'a> Edit<'a> {
             .await?;
         let mut others = BTreeMap::new();
         for row in rows {
-            let filters: Value = row.try_get("filters")?;
+            let Document(filters) = row.try_get("filters")?;
             let other = Other {
                 key: row.try_get("key")?,
                 active: row.try_get("active")?,
@@ -717,7 +724,7 @@ impl<'a> Edit<'a> {
             .await?;
         let mut cohorts = HashMap::new();
         for row in &rows {
-            let filters: Value = row.try_get("filters")?;
+            let Document(filters) = row.try_get("filters")?;
             let name: String = row.try_get("name")?;
             let is_static: bool = row.try_get("is_static")?;
             let deleted: bool = row.try_get("deleted")?;

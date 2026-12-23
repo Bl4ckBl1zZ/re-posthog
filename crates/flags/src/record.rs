@@ -8,6 +8,7 @@ use app_core::teams::Team;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use sqlx::types::Json;
 use sqlx::{PgConnection, PgPool};
 use utoipa::{IntoParams, ToSchema};
 
@@ -47,6 +48,34 @@ macro_rules! columns {
 }
 pub(crate) use columns;
 
+/// Stored JSON, or null if serde cannot hold it: a number is out of range, or it is nested
+/// too deeply. One such document must not block all others.
+#[derive(Debug)]
+pub struct Document(pub Value);
+
+impl From<Document> for Value {
+    fn from(document: Document) -> Self {
+        document.0
+    }
+}
+
+impl sqlx::Type<sqlx::Postgres> for Document {
+    fn type_info() -> sqlx::postgres::PgTypeInfo {
+        <Json<Value> as sqlx::Type<sqlx::Postgres>>::type_info()
+    }
+
+    fn compatible(ty: &sqlx::postgres::PgTypeInfo) -> bool {
+        <Json<Value> as sqlx::Type<sqlx::Postgres>>::compatible(ty)
+    }
+}
+
+impl<'r> sqlx::Decode<'r, sqlx::Postgres> for Document {
+    fn decode(value: sqlx::postgres::PgValueRef<'r>) -> Result<Self, sqlx::error::BoxDynError> {
+        let decoded = <Json<Value> as sqlx::Decode<sqlx::Postgres>>::decode(value);
+        Ok(Self(decoded.map_or(Value::Null, |Json(value)| value)))
+    }
+}
+
 /// A row of `feature_flags`.
 #[derive(Debug, Clone, sqlx::FromRow)]
 pub struct Record {
@@ -54,6 +83,7 @@ pub struct Record {
     pub team_id: i64,
     pub key: String,
     pub name: String,
+    #[sqlx(try_from = "Document")]
     pub filters: Value,
     pub active: bool,
     pub ensure_experience_continuity: bool,
@@ -81,6 +111,9 @@ pub struct FeatureFlag {
     /// Conditions, variants and payloads. Encrypted payloads are never shown.
     #[schema(value_type = Object)]
     pub filters: Value,
+    /// The stored filters cannot be read, so the flag gives no answer. It can be disabled
+    /// or get new ones.
+    pub broken: bool,
     pub active: bool,
     pub archived: bool,
     pub deleted: bool,
@@ -196,6 +229,7 @@ impl Record {
     pub fn show(self, can_edit: bool) -> FeatureFlag {
         FeatureFlag {
             status: self.status().into(),
+            broken: model::read_filters(&self.filters).is_none(),
             filters: self.visible_filters(),
             id: self.id,
             name: self.name,

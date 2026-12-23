@@ -114,6 +114,14 @@ impl Api {
         body["flags"].clone()
     }
 
+    /// Also when other flags cannot be read.
+    async fn evaluate_key(&self, key: &str) -> Value {
+        let body = json!({"token": self.team.api_token, "distinct_id": "user"});
+        let body = body.to_string();
+        let (_, answer) = self.send(None, "POST", "/flags/?v=2", &body).await;
+        answer["flags"][key]["enabled"].clone()
+    }
+
     async fn person(&self, distinct_id: &str, properties: Value) -> uuid::Uuid {
         sqlx::query_scalar(
             "WITH p AS (INSERT INTO persons (team_id, uuid, properties, created_at) \
@@ -1145,6 +1153,52 @@ async fn unreadable_filters() {
     assert_eq!(keys, ["good"]);
     // So that SDKs keep the last value of the others.
     assert_eq!(answer["errorsWhileComputingFlags"], true);
+
+    // JSON that serde cannot hold does not block the other flags.
+    let deep = format!("{}{}", "[".repeat(140), "]".repeat(140));
+    for (index, value) in ["1e400", &deep].into_iter().enumerate() {
+        let stored = format!(r#"{{"groups": [{{"properties": [{{"value": {value}}}]}}]}}"#);
+        let id: i64 = sqlx::query_scalar(
+            "INSERT INTO feature_flags (team_id, key, filters) VALUES ($1, $2, $3::jsonb) \
+             RETURNING id",
+        )
+        .bind(api.team.id)
+        .bind(format!("undecodable-{index}"))
+        .bind(stored)
+        .fetch_one(&api.context.postgres)
+        .await
+        .unwrap();
+        let id = json!(id);
+        let list = api.get("").await;
+        let flags = list["results"].as_array().unwrap();
+        let shown = flags.iter().find(|flag| flag["id"] == id).unwrap();
+        assert_eq!(
+            (&shown["broken"], &shown["filters"]),
+            (&json!(true), &Value::Null)
+        );
+        let good = flags.iter().find(|flag| flag["key"] == "good").unwrap();
+        assert_eq!(good["broken"], false);
+        api.create(json!({"key": format!("new-{index}"), "filters": everybody()}))
+            .await;
+
+        let stored = async || -> String {
+            sqlx::query_scalar("SELECT filters::text FROM feature_flags WHERE id = $1")
+                .bind(id.as_i64())
+                .fetch_one(&api.context.postgres)
+                .await
+                .unwrap()
+        };
+        let before = stored().await;
+        let disabled = api.patch(&id, json!({"active": false})).await;
+        assert_eq!(disabled["active"], false);
+        assert_eq!(stored().await, before, "nothing is lost by that");
+        let replaced = json!({"active": true, "filters": everybody()});
+        assert_eq!(api.patch(&id, replaced).await["broken"], false);
+        assert_eq!(
+            api.evaluate_key(&format!("undecodable-{index}")).await,
+            true
+        );
+    }
 }
 
 /// Our server sees nobody in such a cohort, as PostHog's. SDKs that evaluate flags
