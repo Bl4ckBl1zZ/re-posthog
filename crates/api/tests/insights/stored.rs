@@ -4,7 +4,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
-use app_migrate::convert::{Outcome, convert_insight};
+use app_migrate::convert::{NoteKind, Outcome, convert_insight};
 use futures::{StreamExt as _, stream};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -119,6 +119,8 @@ struct Case {
     fate: Fate,
     outcome: Outcome,
     message: String,
+    /// What the converter could not carry, and what it did not keep.
+    lost: Vec<String>,
     /// It has a result, but there is nothing in it.
     is_empty: bool,
 }
@@ -142,6 +144,12 @@ impl Project<'_> {
             _ => convert_insight(None, Some(&stored)),
         };
         let outcome = conversion.outcome;
+        let lossy = conversion.notes.iter().filter(|note| note.kind == NoteKind::Lossy);
+        let lost = conversion.lost.iter().map(|note| ("lost", note));
+        let lost = lost.chain(lossy.map(|note| ("lossy", note)));
+        let lost = lost
+            .map(|(what, note)| format!("{what} {}: {}", note.path, note.message))
+            .collect();
         let notes: Vec<_> = conversion
             .notes
             .iter()
@@ -161,6 +169,7 @@ impl Project<'_> {
             fate,
             outcome,
             message,
+            lost,
             is_empty,
         }
     }
@@ -323,8 +332,12 @@ async fn stored_insights_survive() {
         .map(|case| {
             let empty = if case.is_empty { "empty" } else { "" };
             format!(
-                "{:?}\t{:?}\t{empty}\t{}\t{}",
-                case.fate, case.outcome, case.id, case.message
+                "{:?}\t{:?}\t{empty}\t{}\t{}\t{}",
+                case.fate,
+                case.outcome,
+                case.id,
+                case.message,
+                case.lost.join("; ")
             )
         })
         .collect();

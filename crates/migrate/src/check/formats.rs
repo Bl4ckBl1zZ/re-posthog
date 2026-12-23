@@ -132,6 +132,7 @@ mod tests {
                     message: "because".into(),
                 })
                 .collect(),
+            lost: vec![],
         };
         let mut formats = Formats::default();
         formats.add(
