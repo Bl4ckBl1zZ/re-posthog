@@ -354,7 +354,7 @@ try {
   await stack.settle();
   begin = Date.now();
   // Longer than SDKs try, so that the run shows what the server does with everything.
-  const options = { attempts: 100_000, "max-delay-ms": 2000, grace: 90, resend: 0.02, "others-per-event": 0.01, ...(scripts && { scripts }) };
+  const options = { attempts: 100_000, "max-delay-ms": 2000, grace: 90, resend: 0.02, "others-per-event": standin ? 0 : 0.01, ...(scripts && { scripts }) };
   const loading = generate(stack, team, directory, seed, [{ seconds: duration, from: RATE, to: RATE }], options);
   loading.catch(() => {});
   await sleep(3000);
@@ -380,7 +380,8 @@ try {
   }
   load = await loading;
   if (isUp) checked = await check(stack, accounts, team, directory, seed, quick && !asked ? 90 : 600, chosen.includes(CLOCK) ? 3 * DAY : 0);
-  if (isUp) await checkOthers(load, quick && !asked ? 90 : 600);
+  // The stand-in knows events and recordings only.
+  if (isUp && !standin) await checkOthers(load, quick && !asked ? 90 : 600);
   for (const service of stack.parts) writeFileSync(join(directory, `${service}.log`), await stack.logs(service, 5000));
 } finally {
   await Stack.clean();
