@@ -7,7 +7,7 @@ import { useGroupTypes } from '@/components/property-filter/api'
 import { Select } from '@/components/select'
 import { Switch } from '@/components/switch'
 
-import { type GoalLine, type InsightQuery, type TrendsFilter, without } from './query'
+import { type DrawnFilter, drawnLike, type GoalLine, type InsightQuery, type TrendsFilter, without } from './query'
 
 export interface EditorProps {
   teamId: number
@@ -89,6 +89,35 @@ const LEVELS = [
 ]
 
 type NotesShown = Pick<TrendsFilter, 'showAnnotations' | 'annotationsScope'>
+
+const PLACES = [
+  { value: 'top', label: 'Above' },
+  { value: 'bottom', label: 'Below' },
+  { value: 'left', label: 'Left' },
+  { value: 'right', label: 'Right' },
+]
+
+interface DrawingProps {
+  filter: DrawnFilter
+  /** Whether there are lines, which can be curves. */
+  hasLines: boolean
+  onChange: (next: Pick<DrawnFilter, 'showLegend' | 'legendPosition' | 'chartStyle'>) => void
+}
+
+/** The place of the legend, and the form of the lines. */
+export function Drawing({ filter, hasLines, onChange }: DrawingProps) {
+  const { smooth, legendPosition = 'top' } = drawnLike(filter)
+  return (
+    <>
+      <Setting label="Legend">
+        <Select inline aria-label="Place of the legend" options={PLACES} value={legendPosition} onChange={(place) => onChange({ showLegend: true, legendPosition: place })} />
+      </Setting>
+      {hasLines && (
+        <Switch label="Smooth lines" checked={smooth} onChange={(on) => onChange({ chartStyle: { ...filter.chartStyle, curve: on ? 'smooth' : 'linear' } })} />
+      )}
+    </>
+  )
+}
 
 export function Notes({ filter, onChange }: { filter: NotesShown; onChange: (next: NotesShown) => void }) {
   const isOn = filter.showAnnotations !== false

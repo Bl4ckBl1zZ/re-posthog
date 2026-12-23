@@ -23,6 +23,44 @@ const MIGRATION: &str = include_str!("../../../migrations/clickhouse/0013_sessio
 /// Days that the daily check compares. Later changes of older events are marked.
 const CHECKED_DAYS: u32 = 3;
 
+/// Events whose sessions are made in one query. Half a million took 180 MB, and five million
+/// more than the 1 GB that a query may have.
+const EVENTS_AT_ONCE: u64 = if cfg!(test) { 1_000 } else { 1_000_000 };
+
+/// How many parts the events that meet `condition` need.
+async fn parts<'a>(
+    clickhouse: &'a ClickHouse,
+    condition: &str,
+    with: impl Fn(Statement<'a>) -> Statement<'a>,
+) -> Result<u64, Retry> {
+    #[derive(Deserialize)]
+    struct Count {
+        parts: u32,
+    }
+    let sql = format!(
+        "SELECT toUInt32(greatest(1, intDiv(count() + {EVENTS_AT_ONCE} - 1, {EVENTS_AT_ONCE}))) AS parts
+         FROM events AS e WHERE ({condition}) AND e.session_id != ''"
+    );
+    let counted = with(limited(clickhouse.statement(sql))).rows::<Count>();
+    Ok(counted.await?.first().map_or(1, |row| row.parts.into()))
+}
+
+/// Adds the sessions of the events that meet `condition`, some of them at a time. `with` gives
+/// the parameters of the condition.
+async fn make<'a>(
+    clickhouse: &'a ClickHouse,
+    condition: &str,
+    with: impl Fn(Statement<'a>) -> Statement<'a>,
+) -> Result<(), Retry> {
+    let parts = parts(clickhouse, condition, &with).await?;
+    for part in 0..parts {
+        let part = format!("({condition}) AND cityHash64(e.session_id) % {parts} = {part}");
+        let add = format!("INSERT INTO sessions {}", made_from_events(&part));
+        with(limited(clickhouse.statement(add))).execute().await?;
+    }
+    Ok(())
+}
+
 /// The view's query, for the events that meet `condition`.
 fn made_from_events(condition: &str) -> String {
     let view = MIGRATION
@@ -124,8 +162,10 @@ pub(crate) async fn refresh(
         let condition = format!(
             "toDate(timestamp) = {{day:Date}} AND (team_id, cityHash64(e.session_id)) IN ({marks})"
         );
-        let add = format!("INSERT INTO sessions {}", made_from_events(&condition));
-        run(add).execute().await?;
+        make(clickhouse, &condition, |statement| {
+            statement.param("day", &day).param("until", &until)
+        })
+        .await?;
         let done = "ALTER TABLE sessions_changed DELETE WHERE day = {day:Date}
              AND marked_at <= fromUnixTimestamp64Micro({until:Int64}, 'UTC')";
         alone.change(run(done.into()), stop).await?;
@@ -143,12 +183,10 @@ struct Different {
 /// A query for sessions that differ from their events. `events` and `sessions` are
 /// conditions for the same part of both.
 fn differing(events: &str, sessions: &str) -> String {
-    // The states of argMin are compared by their value.
     let row =
         "cityHash64(distinct_id, person_id, started_at, ended_at, arraySort(pages), is_clicked,
         ifNull(least_page, 0), ifNull(greatest_page, 0),
-        finalizeAggregation(first_event), ifNull(finalizeAggregation(entry_url), '-'),
-        ifNull(finalizeAggregation(end_url), '-'), finalizeAggregation(click_url))";
+        first_event, entry_url, end_url, click_url)";
     let from_events = made_from_events(events);
     format!(
         "SELECT toString(day) AS day, team_id, session_key FROM (
@@ -167,17 +205,27 @@ async fn compare(clickhouse: &ClickHouse, days: u32) -> Result<usize, Retry> {
     let mut marked = 0;
     for ago in 0..days {
         let of_day = format!("toDate(timestamp) = toDate(now('UTC')) - {ago}");
-        // Events that are arriving now can be in one of both only.
-        let sql = format!(
-            "SELECT day, toString(team_id) AS team_id, toString(session_key) AS session_key
-             FROM ({}) WHERE (team_id, session_key) NOT IN (
-                 SELECT team_id, cityHash64(session_id) FROM events
-                 WHERE {of_day} AND created_at >= now() - INTERVAL 1 HOUR AND session_id != '')
-             LIMIT 100000",
-            differing(&of_day, &format!("day = toDate(now('UTC')) - {ago}"))
-        );
-        let found = limited(clickhouse.statement(sql)).rows::<Different>();
-        let found = found.await?;
+        let parts = parts(clickhouse, &of_day, |statement| statement).await?;
+        let mut found = vec![];
+        for part in 0..parts {
+            // Events that are arriving now can be in one of both only.
+            let sql = format!(
+                "SELECT day, toString(team_id) AS team_id, toString(session_key) AS session_key
+                 FROM ({}) WHERE (team_id, session_key) NOT IN (
+                     SELECT team_id, cityHash64(session_id) FROM events
+                     WHERE {of_day} AND created_at >= now() - INTERVAL 1 HOUR AND session_id != '')
+                 LIMIT 100000",
+                differing(
+                    &format!("{of_day} AND cityHash64(e.session_id) % {parts} = {part}"),
+                    &format!("day = toDate(now('UTC')) - {ago} AND session_key % {parts} = {part}"),
+                )
+            );
+            found.extend(
+                limited(clickhouse.statement(sql))
+                    .rows::<Different>()
+                    .await?,
+            );
+        }
         for part in found.chunks(2_000) {
             let rows = part.iter().map(|one| {
                 let Different {
@@ -227,11 +275,12 @@ async fn fill(clickhouse: &ClickHouse, stop: &CancellationToken) -> Result<(), R
          WHERE session_id != '' ORDER BY day DESC",
     );
     for Day { day } in days.timeout(TIMEOUT).rows::<Day>().await? {
-        let query = made_from_events("toDate(timestamp) = {day:Date}");
-        let add = clickhouse.statement(format!("INSERT INTO sessions {query}"));
+        let make = make(clickhouse, "toDate(timestamp) = {day:Date}", |statement| {
+            statement.param("day", &day)
+        });
         tokio::select! {
             () = stop.cancelled() => return Err("stopped".into()),
-            done = limited(add).param("day", &day).execute() => { done?; }
+            done = make => { done?; }
         }
     }
     let ready = "INSERT INTO sessions_ready VALUES (now64(6, 'UTC'))";

@@ -23,6 +23,8 @@ export interface FunnelGroup {
   previous: boolean
   breakdown_value: BreakdownValue | undefined
   slot: number
+  /** In place of that of the slot. */
+  color?: string
   steps: FunnelBar[]
 }
 
@@ -86,17 +88,18 @@ export function readFunnel(results: FunnelStepsResult, optional: readonly number
   // A colour that was chosen does not move the value.
   const place = slots(named.map(({ look: _look, ...group }) => group))
   const groups = named
-    .map(({ look: _look, ...group }, index) => ({ ...group, slot: slot[index]!, place: place[index]! }))
+    .map(({ look, ...group }, index) => ({ ...group, ...(look?.color && { color: look.color }), slot: slot[index]!, place: place[index]! }))
     .sort((a, b) => a.place - b.place || Number(a.previous) - Number(b.previous))
   return {
     names: (groups[0]?.steps ?? []).map(({ custom_name, name }, index) => `${custom_name || name || 'All events'}${optional.includes(index) ? ' (optional)' : ''}`),
-    groups: groups.map(({ steps, slot, previous, breakdown_value, place: _place, ...rest }) => {
+    groups: groups.map(({ steps, slot, color, previous, breakdown_value, place: _place, ...rest }) => {
       return {
         key: seriesKey({ ...rest, breakdown_value }),
         label: broken ? breakdownLabel(steps[0]!.breakdown ?? breakdown_value) : 'All',
         previous,
         breakdown_value: broken ? breakdown_value : undefined,
         slot,
+        ...(color && { color }),
         steps: steps.map((step, index) => {
           const first = steps[0]!.count
           const required = steps.findLastIndex((_, place) => place < index && !optional.includes(place))

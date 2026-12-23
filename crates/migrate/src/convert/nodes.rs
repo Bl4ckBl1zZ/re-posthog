@@ -272,11 +272,8 @@ impl Walker<'_> {
                         self.bad(&join(path, key), "missing");
                     }
                 }
-                // SQL charts draw any colour, trends only those of our palette.
-                if owner != "ResultCustomizationByValue" || !path.contains("chartSettings") {
-                    let looks = map.keys().filter_map(|key| lost_look(owner, key, map));
-                    self.notes.looks.extend(looks);
-                }
+                let looks = map.keys().filter_map(|key| lost_look(owner, key, map));
+                self.notes.looks.extend(looks);
                 let others = schema.get("additionalProperties");
                 let keys: Vec<_> = map.keys().cloned().collect();
                 for (i, (key, value)) in map.iter_mut().enumerate() {

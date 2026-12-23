@@ -1297,6 +1297,34 @@ impl Compiler<'_> {
         Ok(Typed::new(channel, Type::new(Base::String)))
     }
 
+    /// `sessionStartOfPeriods(first, last, first, last)` for web analytics: see
+    /// [`TableUse::period_start`].
+    fn period_start(&mut self, args: &[Expr], span: Span) -> Result<Typed> {
+        let args = args.iter().map(|arg| Ok(self.raw(arg)?.sql));
+        let args: Vec<Sql> = args.collect::<Result<_>>()?;
+        let (periods, rest) = args.as_chunks::<2>();
+        if periods.is_empty() || !rest.is_empty() {
+            let message = "`sessionStartOfPeriods` needs two times for each period.";
+            return Err(Error::new(message, span));
+        }
+        if !args.iter().all(Sql::is_constant) {
+            let message = "The times of `sessionStartOfPeriods` cannot depend on a row.";
+            return Err(Error::new(message, span));
+        }
+        let periods = periods.iter().cloned().map(<(Sql, Sql)>::from).collect();
+        let scope = self.scopes.last_mut();
+        match scope.and_then(|scope| scope.bindings.first_mut()) {
+            Some(Binding::Table(_, table)) if table.view == View::Events => {
+                let (sql, kind) = table.period_start(&mut self.shared, periods, span)?;
+                Ok(Typed::new(sql, kind))
+            }
+            _ => Err(Error::new(
+                "`sessionStartOfPeriods` needs `FROM events`.",
+                span,
+            )),
+        }
+    }
+
     /// `matchesAction('Signed up')`, also with the id of the action.
     fn matches_action(&mut self, args: &[Expr], span: Span) -> Result<Typed> {
         let env = self.shared.env;
@@ -1942,6 +1970,9 @@ impl Compiler<'_> {
             }
             if call.name == "channelType" {
                 return self.channel(&call.args, span);
+            }
+            if call.name == "sessionStartOfPeriods" {
+                return self.period_start(&call.args, span);
             }
             if let Some(property) = bots::function(&call.name) {
                 let [agent, ..] = call.args.as_slice() else {

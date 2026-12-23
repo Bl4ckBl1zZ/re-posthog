@@ -326,7 +326,8 @@ async fn remove_old_sessions(
     };
     let is_old = "SELECT 1 FROM schema_migrations WHERE name = '0013_sessions' AND NOT EXISTS (
             SELECT 1 FROM system.columns
-            WHERE database = currentDatabase() AND table = 'sessions' AND name = 'apart') LIMIT 1";
+            WHERE database = currentDatabase() AND table = 'sessions' AND name = 'click_url'
+                AND type LIKE 'SimpleAggregateFunction%') LIMIT 1";
     if run(is_old).await?.is_empty() {
         return Ok(());
     }

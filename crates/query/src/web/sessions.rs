@@ -2,7 +2,7 @@
 
 use chrono::{DateTime, Duration, Utc};
 
-use super::{Built, Pick, Web, in_session, is_page, session_start, timestamp};
+use super::{Built, Pick, Web, in_session, is_page, timestamp};
 use crate::filters::is_empty;
 use crate::hogql::ast::{CompareOp, Expr, Query};
 use crate::hogql::build::*;
@@ -105,7 +105,7 @@ impl Web {
             // Always the same one, if there are several.
             parse_expr("argMin(person_id, tuple(timestamp, cityHash64(distinct_id)))")?
                 .named("w_person"),
-            call("any", [session_start()]).named("w_start"),
+            call("any", [self.session_start()]).named("w_start"),
             parse_expr("count()")?.named("w_views"),
         ]);
         for (name, value) in more {

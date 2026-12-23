@@ -343,9 +343,7 @@ test('finds lost looks deep in a SQL insight, and none that look the same', () =
   const chart = (settings: object) => ({ kind: 'DataVisualizationNode', display: 'ActionsBar', source: { kind: 'HogQLQuery', query: 'SELECT 1' }, chartSettings: settings })
   const axis = (settings: object) => ({ yAxis: [{ column: 'n', settings }] })
   expect(lostLooks(chart(axis({ formatting: { suffix: '%' }, display: { label: 'Orders', excludeFromTotal: true } })))).toEqual(['total in the list of values at the pointer'])
-  const byValue = { resultCustomizations: { a: { assignmentBy: 'value', customColor: '#123456' } } }
-  expect(lostLooks(chart({ leftYAxisSettings: { scale: 'logarithmic' }, ...byValue }))).toEqual([])
-  expect(lostLooks({ kind: 'TrendsQuery', trendsFilter: byValue })).toEqual(["a colour of one's own for a result"])
+  expect(lostLooks(chart({ leftYAxisSettings: { scale: 'logarithmic' } }))).toEqual([])
   const same = { ...axis({ formatting: { suffix: '', style: 'none' }, display: { trendLine: false } }), legendPosition: 'right', goalLines: [] }
   expect(lostLooks(chart(same))).toEqual([])
   expect(lostLooks({ ...chart({ heatmap: { nullLabel: '-', sortColumn: '' } }), tableSettings: { pinnedColumns: ['n'] } })).toEqual([

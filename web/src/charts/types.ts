@@ -238,6 +238,8 @@ export interface Annotation {
   content: string
 }
 
+export type LegendPosition = 'top' | 'bottom' | 'left' | 'right'
+
 /** Props every chart takes. */
 export interface ChartProps {
   /** Accessible name and file name of exports. Not drawn; the card shows it. */
@@ -247,6 +249,8 @@ export interface ChartProps {
   locale?: string
   /** Keeps the current drawing, faded, while new data loads. */
   loading?: boolean
+  /** Default top. One beside the chart goes below or above it where there is no room. */
+  legendPosition?: LegendPosition | undefined
   /** Buttons for table view and export. Default true. */
   toolbar?: boolean
 }

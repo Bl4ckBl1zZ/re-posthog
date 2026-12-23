@@ -124,6 +124,19 @@ async fn compare(context: &Context, env: &Environment, what: &str) {
             .to_owned(),
         "SELECT session.$session_duration > 60, session.session_id = '', count() FROM events GROUP BY 1, 2 ORDER BY 1, 2"
             .to_owned(),
+        // Periods that touch, that overlap, and with a gap between them.
+        "WITH sessionStartOfPeriods(toDateTime('2024-01-30'), toDateTime('2024-01-30 23:59:59'), toDateTime('2024-01-29'), toDateTime('2024-01-29 23:59:59')) AS start \
+         SELECT uuid, start >= toDateTime('2024-01-30') AND start <= toDateTime('2024-01-30 23:59:59'), start >= toDateTime('2024-01-29') AND start <= toDateTime('2024-01-29 23:59:59') \
+         FROM events WHERE timestamp >= toDateTime('2024-01-29') AND timestamp <= toDateTime('2024-01-30 23:59:59') ORDER BY uuid"
+            .to_owned(),
+        "WITH sessionStartOfPeriods(toDateTime('2024-01-30'), toDateTime('2024-02-01 12:00:00'), toDateTime('2024-01-29'), toDateTime('2024-01-31 12:00:00')) AS start \
+         SELECT uuid, start >= toDateTime('2024-01-30') AND start <= toDateTime('2024-02-01 12:00:00'), start >= toDateTime('2024-01-29') AND start <= toDateTime('2024-01-31 12:00:00') \
+         FROM events WHERE timestamp >= toDateTime('2024-01-29') AND timestamp <= toDateTime('2024-02-01 12:00:00') ORDER BY uuid"
+            .to_owned(),
+        "WITH sessionStartOfPeriods(toDateTime('2024-01-31 06:00:00'), toDateTime('2024-02-01'), toDateTime('2024-01-29'), toDateTime('2024-01-29 18:00:00')) AS start \
+         SELECT uuid, start >= toDateTime('2024-01-31 06:00:00') AND start <= toDateTime('2024-02-01'), start >= toDateTime('2024-01-29') AND start <= toDateTime('2024-01-29 18:00:00') \
+         FROM events WHERE timestamp >= toDateTime('2024-01-29') AND timestamp <= toDateTime('2024-02-01') ORDER BY uuid"
+            .to_owned(),
         // Not all of it is stored.
         "SELECT session_id, $is_bounce, $pageview_count, $urls = [] FROM sessions ORDER BY session_id".to_owned(),
     ] {

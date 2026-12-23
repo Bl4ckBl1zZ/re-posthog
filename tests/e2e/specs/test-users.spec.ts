@@ -47,11 +47,12 @@ test("what is new leaves out internal and test users, once the project says so",
     await expect(leaveOut).toBeChecked();
   }
 
+  // As in PostHog, web analytics starts with everybody.
   await page.goto(`${project}/web`);
-  await expect(leaveOut).toBeChecked();
-  await expect(page.getByRole("region", { name: "Summary" }).getByRole("button", { name: /^Visitors 2/ })).toBeVisible();
-  await leaveOut.click();
   await expect(page.getByRole("region", { name: "Summary" }).getByRole("button", { name: /^Visitors 3/ })).toBeVisible();
+  await expect(leaveOut).not.toBeChecked();
+  await leaveOut.click();
+  await expect(page.getByRole("region", { name: "Summary" }).getByRole("button", { name: /^Visitors 2/ })).toBeVisible();
 
   await page.goto(`${project}/activity/explore`);
   await expect(leaveOut).toBeChecked();

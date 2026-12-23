@@ -1,8 +1,9 @@
 import { useMemo } from 'react'
 
 import type { QueryNode } from '@/api/query'
-import { type Annotation, BarChart, CategoryChart, type GoalLine, PieChart, SingleNumber, TimeSeriesChart } from '@/charts'
+import { type Annotation, BarChart, CategoryChart, type GoalLine, type LegendPosition, PieChart, SingleNumber, TimeSeriesChart } from '@/charts'
 import { EmptyState } from '@/components/states'
+import { LEGEND_PLACES } from '@/features/insights/query'
 
 import { byName, byRow, type Choice, choose, isNumeric, isTime, type Looks, overTime, parts, type Rows, typesOf } from './chart-data'
 import { fitLooks, formatOf, goalsOf, type SeriesKind } from './looks'
@@ -50,7 +51,7 @@ export function SqlChart({ data, choice, display, looks, title, timezone, comput
   const [first] = choice.y
   if (data.rows.length === 0) return <EmptyState title="No rows">There is nothing to draw.</EmptyState>
   if (first === undefined) return <EmptyState title="No column with numbers">Add one to the query, such as count().</EmptyState>
-  const common = { title, height, ...(toolbar !== undefined && { toolbar }), ...(looks.look.showLegend === false && { legend: false }) }
+  const common = { title, height, ...(toolbar !== undefined && { toolbar }), ...(looks.look.showLegend === false && { legend: false }), legendPosition: LEGEND_PLACES.find((place) => place === looks.look.legendPosition) }
   if (display === 'BoldNumber') {
     const [one] = byRow({ ...data, rows: data.rows.slice(0, 1) }, { ...choice, y: [first] }).results
     return (
@@ -71,7 +72,7 @@ type AxesProps = Pick<SqlChartProps, 'data' | 'choice' | 'looks' | 'timezone' | 
   display: Exclude<Drawn, 'ActionsPie' | 'ActionsDonut' | 'BoldNumber'>
   lines: readonly GoalLine[]
   notes: readonly Annotation[]
-  common: { title: string; height: number; toolbar?: boolean; legend?: boolean }
+  common: { title: string; height: number; toolbar?: boolean; legend?: boolean; legendPosition: LegendPosition | undefined }
 }
 
 /** Lines, areas and bars. */
@@ -114,6 +115,7 @@ function Axes({ data, choice, display, looks, timezone, computedAt, lines, notes
     goalLines: [...goalsOf(look, results, percent), ...lines],
     showValues: look.showValuesOnSeries === true,
     average: averageOf(look),
+    smooth: look.chartStyle?.curve === 'smooth',
   }
   return (
     <>

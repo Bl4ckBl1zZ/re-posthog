@@ -171,6 +171,21 @@ impl Web {
         }
     }
 
+    /// When the session of an event began. Only for asking whether that is in one of the
+    /// periods: it can be another time of the same ones.
+    fn session_start(&self) -> Expr {
+        let ranges = [Some(&self.current), self.previous.as_ref()];
+        let ranges = || ranges.into_iter().flatten();
+        if ranges().any(|range| range.days_of_week.is_some() || range.only_ends) {
+            return field(["session", "$start_timestamp"]);
+        }
+        let limits = ranges().flat_map(|range| [range.moment(range.first()), range.end()]);
+        call(
+            "sessionStartOfPeriods",
+            limits.map(Expr::from).collect::<Vec<_>>(),
+        )
+    }
+
     /// `time` is in one of the periods.
     fn during(&self, time: &Expr) -> Expr {
         if self.previous.is_none() {
@@ -261,11 +276,6 @@ fn is_page() -> Expr {
 
 fn in_session() -> Expr {
     compare(CompareOp::NotEq, field(["$session_id"]), "")
-}
-
-/// When the session of an event began.
-fn session_start() -> Expr {
-    field(["session", "$start_timestamp"])
 }
 
 fn timestamp() -> Expr {

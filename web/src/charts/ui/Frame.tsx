@@ -27,7 +27,7 @@ interface FrameProps {
 
 /** Everything around a drawing: legend, table view, export, and waiting until it is on screen. */
 export function Frame({ chart, table, legend, notes = [], credit, empty = false, isTable = false, scrolls = false, children }: FrameProps) {
-  const { title, height = DEFAULT_HEIGHT, loading = false, toolbar = true } = chart
+  const { title, height = DEFAULT_HEIGHT, loading = false, toolbar = true, legendPosition = 'top' } = chart
   const root = useRef<HTMLElement>(null)
   const body = useRef<HTMLDivElement>(null)
   const seen = useSeen(root)
@@ -35,6 +35,8 @@ export function Frame({ chart, table, legend, notes = [], credit, empty = false,
   const [asTable, setAsTable] = useState(false)
   const [failed, setFailed] = useState(false)
   const caution = use(ChartCaution)
+  const isBeside = legendPosition === 'left' || legendPosition === 'right'
+  const aside = legendPosition !== 'top' && !asTable && legend
   const texts = notes.filter((note) => typeof note === 'string')
   const exportPng = () => {
     if (!root.current) return
@@ -46,9 +48,9 @@ export function Frame({ chart, table, legend, notes = [], credit, empty = false,
   }
   return (
     <figure className="chart" ref={root} aria-label={title} aria-busy={loading}>
-      {(toolbar || legend) && (
+      {(toolbar || (legend && legendPosition === 'top')) && (
         <div className="chart-head">
-          {!asTable && legend}
+          {!asTable && legendPosition === 'top' && legend}
           {toolbar && !empty && (
             <div className="chart-tools" data-no-export>
               {!isTable && (
@@ -71,19 +73,26 @@ export function Frame({ chart, table, legend, notes = [], credit, empty = false,
           )}
         </div>
       )}
-      <div
-        className="chart-body"
-        ref={body}
-        style={{ height }}
-        data-loading={loading}
-        {...(scrolls && !empty && { tabIndex: 0, role: 'group', 'aria-label': title })}
-      >
-        {empty ? (
-          <div className="chart-empty">{loading ? 'Loading…' : 'No data for this period'}</div>
-        ) : !seen || width === 0 ? null : asTable ? (
-          <DataTable data={table()} label={title} />
-        ) : (
-          children(width, height)
+      <div className="chart-middle" data-legend={aside ? legendPosition : undefined}>
+        <div
+          className="chart-body"
+          ref={body}
+          style={{ height }}
+          data-loading={loading}
+          {...(scrolls && !empty && { tabIndex: 0, role: 'group', 'aria-label': title })}
+        >
+          {empty ? (
+            <div className="chart-empty">{loading ? 'Loading…' : 'No data for this period'}</div>
+          ) : !seen || width === 0 ? null : asTable ? (
+            <DataTable data={table()} label={title} />
+          ) : (
+            children(width, height)
+          )}
+        </div>
+        {aside && (
+          <div className="chart-aside" style={isBeside ? { maxHeight: height } : undefined}>
+            {aside}
+          </div>
         )}
       </div>
       {!empty && !asTable && texts.length > 0 && <p className="chart-notes">{texts.join(' · ')}</p>}

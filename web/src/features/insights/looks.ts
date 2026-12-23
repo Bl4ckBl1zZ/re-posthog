@@ -1,12 +1,16 @@
 /** The colours, names and axes that somebody gave to single results, stored as PostHog does. */
 import { axesBySize, type BreakdownValue, type ResultLook, seriesKey, type TrendResult } from '@/charts'
 
+import { colorLook } from '@/features/sql/looks'
+
 import { displayOf, formulasOf, type InsightQuery, type TrendsFilter, without } from './query'
 
 export interface Customization {
   assignmentBy?: string | undefined
   /** `preset-1` to `preset-15`. */
   color?: string | undefined
+  /** Any colour, in place of `color`. */
+  customColor?: string | undefined
   hidden?: boolean | undefined
   /** Only for results that are found by their value. */
   label?: string | undefined
@@ -105,8 +109,8 @@ export function withLooks(query: InsightQuery, results: readonly TrendResult[]):
   const chosen = customizationsOf(query, results)
   const axes = axesOf(query, results, chosen)
   return results.map((result, index) => {
-    const { color, label } = chosen[index]!
-    const look = without({ slot: slotOf(color), label: label || undefined, axis: axes?.[index] }) as ResultLook
+    const { color, customColor, label } = chosen[index]!
+    const look = without({ slot: slotOf(color), ...colorLook(customColor), label: label || undefined, axis: axes?.[index] }) as ResultLook
     return Object.keys(look).length > 0 ? { ...result, look } : result
   })
 }

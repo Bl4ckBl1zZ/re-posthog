@@ -24,6 +24,8 @@ export interface StickinessChartProps extends ChartProps, LegendProps, Pick<Seri
    */
   cumulative?: boolean
   display?: 'line' | 'bar'
+  /** Curves instead of straight lines between the points. */
+  smooth?: boolean
   onPointClick?: (point: StickinessPoint) => void
 }
 

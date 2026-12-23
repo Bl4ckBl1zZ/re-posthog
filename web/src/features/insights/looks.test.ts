@@ -3,7 +3,7 @@ import { expect, test } from 'vitest'
 import type { TrendResult } from '@/charts'
 
 import { customizationsOf, customize, customizeBy, hiddenOf, withLooks } from './looks'
-import { defaultQuery, type InsightQuery, runnable, type TrendsFilter } from './query'
+import { defaultQuery, drawnLike, type InsightQuery, runnable, type TrendsFilter } from './query'
 
 const trends = (trendsFilter: TrendsFilter = {}): InsightQuery => ({ ...defaultQuery('TrendsQuery'), trendsFilter })
 const result = (order: number, data: number[], more: Partial<TrendResult> = {}): TrendResult => ({ label: `event ${order}`, order, data, days: [], count: 0, ...more })
@@ -61,4 +61,16 @@ test('the only result cannot be hidden, and looks are not sent to the server', (
   expect(hiddenOf(query, plain)).toEqual(['[0,null]'])
   expect(hiddenOf(query, plain.slice(0, 1))).toEqual([])
   expect(runnable(query)).toEqual(runnable(trends({ display: 'ActionsLineGraph' })))
+})
+
+test('any colour is drawn, and text that is none is not', () => {
+  const colour = (customColor: string) => withLooks(trends({ resultCustomizations: { '{"series":0}': { color: 'preset-2', customColor } } }), plain)[0]!.look
+  expect(colour('#12ab34')).toEqual({ slot: 1, color: '#12ab34' })
+  expect(colour('url(#x)')).toEqual({ slot: 1 })
+})
+
+test('a stored legend has its place only if it is switched on, and lines are straight unless told otherwise', () => {
+  expect(drawnLike({ showLegend: true, legendPosition: 'left', chartStyle: { curve: 'smooth' } })).toEqual({ smooth: true, legendPosition: 'left' })
+  expect(drawnLike({ legendPosition: 'left', chartStyle: null })).toEqual({ smooth: false })
+  expect(drawnLike({ showLegend: true, legendPosition: 'middle' })).toEqual({ smooth: false })
 })

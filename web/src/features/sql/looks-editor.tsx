@@ -6,7 +6,7 @@ import { Input } from '@/components/field'
 import { Menu, MenuItem } from '@/components/menu'
 import { Select } from '@/components/select'
 import { Switch } from '@/components/switch'
-import { Goals, NumberBox, Setting } from '@/features/insights/parts'
+import { Drawing, Goals, NumberBox, Setting } from '@/features/insights/parts'
 
 import { type Choice, isNumeric, isTime, type Rows, toLabel } from './chart-data'
 import {
@@ -268,6 +268,9 @@ export function ChartLooks({ data, choice, display, looks, onChange }: ChartLook
               <Switch label="A colour for each bar" checked={look.colorBarsByCategory === true} onChange={(on) => change({ colorBarsByCategory: on || undefined })} />
             )}
           </div>
+          {look.showLegend !== false && (
+            <Drawing filter={{ ...look, showLegend: true }} hasLines={display === 'ActionsLineGraph' || display === 'ActionsAreaGraph'} onChange={change} />
+          )}
           {hasAxes && (
             <>
               <Setting label="Name below">

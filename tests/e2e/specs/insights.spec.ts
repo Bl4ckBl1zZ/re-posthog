@@ -92,9 +92,24 @@ test("a trend with several events as one series, and how it looks", async ({ pag
   await page.getByRole("button", { name: "More looks" }).click();
   await page.getByRole("switch", { name: "Show trend lines" }).click();
   await page.getByRole("textbox", { name: "Name of the vertical axis" }).fill("People");
+  await page.getByRole("combobox", { name: "Place of the legend" }).click();
+  await page.getByRole("option", { name: "Right", exact: true }).click();
+  await page.getByRole("switch", { name: "Smooth lines" }).click();
   await save(page, "Search and pay");
   await page.reload();
   await expect(page.getByRole("switch", { name: "Show values on the chart" })).toBeChecked();
+  // Beside the drawing, or below it on a phone.
+  const place = async () => {
+    const [legend, chart] = await Promise.all([page.getByRole("list", { name: "Series" }).boundingBox(), page.getByRole("figure").locator("canvas").boundingBox()]);
+    if (!legend || !chart) return "missing";
+    return legend.x >= chart.x + chart.width ? "beside" : legend.y >= chart.y + chart.height ? "below" : "over";
+  };
+  const screen = page.viewportSize()!;
+  await expect.poll(place).toBe("beside");
+  await page.setViewportSize({ width: 390, height: 844 });
+  await expect.poll(place).toBe("below");
+  await page.setViewportSize(screen);
+  await expect.poll(place).toBe("beside");
   await shot("insight-trend");
   await expect.poll(async () => (await columns(page, "Visitors", "Income")).slice(4)).toEqual([["2", "0"], ["2", "700"], ["1", "100"], ["0", "0"]]);
 
@@ -106,6 +121,9 @@ test("a trend with several events as one series, and how it looks", async ({ pag
     showValuesOnSeries: true,
     showTrendLines: true,
     yAxisLabel: "People",
+    showLegend: true,
+    legendPosition: "right",
+    chartStyle: { curve: "smooth" },
     resultCustomizations: {
       '{"series":0}': { assignmentBy: "value", label: "Visitors" },
       '{"series":1}': { assignmentBy: "value", label: "Income", color: "preset-6", yAxisPosition: "right" },

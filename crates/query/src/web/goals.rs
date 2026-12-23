@@ -4,9 +4,7 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
-use super::{
-    Built, Found, Pick, Results, Web, ask, columns, in_session, is_page, session_start, timestamp,
-};
+use super::{Built, Found, Pick, Results, Web, ask, columns, in_session, is_page, timestamp};
 use crate::hogql::Action;
 use crate::hogql::ast::{Expr, Query};
 use crate::hogql::build::*;
@@ -25,7 +23,7 @@ fn build(web: &Web) -> Built<(Query, ())> {
     let time = timestamp();
     let (now, before) = (web.now(&time), web.before(&time));
     let people = |when: Expr| call("uniqIf", [field(["person_id"]), when]);
-    let start = session_start();
+    let start = web.session_start();
     let mut query = select([
         people(web.now(&start)).named("n"),
         people(web.before(&start)).named("b"),

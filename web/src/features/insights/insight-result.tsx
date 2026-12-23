@@ -50,6 +50,7 @@ import { hiddenOf, isStacked as isStack, withLooks } from './looks'
 import {
   CONFIDENCE,
   displayOf,
+  drawnLike,
   type InsightQuery,
   isInsightQuery,
   movingAverageOf,
@@ -183,6 +184,7 @@ function Chart(props: PartProps) {
           cumulative={computedAs === 'cumulative'}
           display={display?.includes('Bar') ? 'bar' : 'line'}
           showValues={query.stickinessFilter?.showValuesOnSeries === true}
+          {...drawnLike(query.stickinessFilter ?? {})}
           {...pick(stickinessActors)}
         />
       )
@@ -190,7 +192,18 @@ function Chart(props: PartProps) {
     case 'LifecycleQuery': {
       const { toggledLifecycles: shown, showValuesOnSeries, stacked } = query.lifecycleFilter ?? {}
       const list = (results as LifecycleResult[]).filter(({ status }) => !shown || shown.includes(status))
-      return <LifecycleChart {...chart} {...time} interval={interval} results={list} showValues={showValuesOnSeries === true} stacked={stacked !== false} {...pick(lifecycleActors)} />
+      return (
+        <LifecycleChart
+          {...chart}
+          {...time}
+          legendPosition={drawnLike(query.lifecycleFilter ?? {}).legendPosition}
+          interval={interval}
+          results={list}
+          showValues={showValuesOnSeries === true}
+          stacked={stacked !== false}
+          {...pick(lifecycleActors)}
+        />
+      )
     }
   }
 }
@@ -209,7 +222,8 @@ function Funnel({ query, results, title, height, toolbar = true, timezone, compu
     if (funnelVizType === 'time_to_convert') return []
     return funnelVizType === 'trends' ? withFunnelColors(filter, results as FunnelTrendResult[]) : withStepColors(filter, results as FunnelStepsResult)
   }, [filter, funnelVizType, results])
-  const chart = { title, toolbar, ...(height !== undefined && { height }) }
+  const { smooth, legendPosition } = drawnLike(filter)
+  const chart = { title, toolbar, legendPosition, ...(height !== undefined && { height }) }
   const stored = useMemo(() => (funnelVizType === 'time_to_convert' ? [] : hiddenInFunnel(filter, results as FunnelTrendResult[])), [filter, funnelVizType, results])
   const legend = useStoredHidden(stored)
   const pick = <Point,>(find: (query: InsightQuery, point: Point) => Actors | null) =>
@@ -233,6 +247,7 @@ function Funnel({ query, results, title, height, toolbar = true, timezone, compu
         results={colored as FunnelTrendResult[]}
         annotations={notes}
         goalLines={goals(goalLines)}
+        smooth={smooth}
         showValues={filter.showValuesOnSeries === true}
         trends={filter.showTrendLines === true}
         {...pick(funnelActors.trend)}
@@ -264,7 +279,8 @@ function Trends({ query, results, title, height, toolbar = true, timezone, compu
   const display = displayOf(query)
   const filter = query.trendsFilter ?? {}
   const format = formatOf(query)
-  const chart = { title, toolbar, format, ...(height !== undefined && { height }) }
+  const { smooth, legendPosition } = drawnLike(filter)
+  const chart = { title, toolbar, format, legendPosition, ...(height !== undefined && { height }) }
   const time = { timezone, ...(computedAt !== undefined && { computedAt }) }
   const choose = (point: TrendPoint) => {
     const actors = trendActors(query, point)
@@ -370,6 +386,7 @@ function Trends({ query, results, title, height, toolbar = true, timezone, compu
           log={filter.yAxisScaleType === 'log10'}
           goalLines={[...goals(filter.goalLines), ...(filter.showAlertThresholdLines === true ? lines : [])]}
           annotations={notes}
+          smooth={smooth}
           showValues={filter.showValuesOnSeries === true}
           names={names}
           range={range}

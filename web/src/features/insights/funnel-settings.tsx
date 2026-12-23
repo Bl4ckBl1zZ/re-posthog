@@ -9,7 +9,7 @@ import { EventPicker } from '@/components/series/event-picker'
 import { isEditableSeries, seriesName } from '@/components/series/series'
 import { SeriesEditor } from '@/components/series/series-editor'
 
-import { AggregationSetting, type EditorProps, Goals, Notes, NumberBox, Section, Setting } from './parts'
+import { AggregationSetting, type EditorProps, Drawing, Goals, Notes, NumberBox, Section, Setting } from './parts'
 import { canBeOptional, type Exclusion, type FunnelsFilter, isOptional, without, withOptional } from './query'
 
 const VIEWS = [
@@ -162,6 +162,7 @@ export function FunnelSettings(props: EditorProps) {
           <>
             <Goals goals={filter.goalLines ?? []} onChange={(goals) => change({ goalLines: goals.length > 0 ? goals : undefined })} />
             <Notes filter={filter} onChange={change} />
+            <Drawing filter={filter} hasLines onChange={change} />
           </>
         )}
       </Section>

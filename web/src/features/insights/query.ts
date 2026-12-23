@@ -33,7 +33,23 @@ export interface FormulaNode {
   custom_name?: string | undefined
 }
 
-export interface TrendsFilter {
+/** How a chart is drawn, in the filter of each kind of insight. */
+export interface DrawnFilter {
+  showLegend?: boolean | undefined
+  /** Only with `showLegend`. */
+  legendPosition?: string | undefined
+  chartStyle?: { curve?: string | undefined; [key: string]: unknown } | null | undefined
+}
+
+export const LEGEND_PLACES = ['top', 'bottom', 'left', 'right'] as const
+
+/** What a chart gets of these. PostHog only looks at the place of a legend that is switched on. */
+export function drawnLike({ showLegend, legendPosition, chartStyle }: DrawnFilter) {
+  const place = LEGEND_PLACES.find((one) => one === legendPosition)
+  return { smooth: chartStyle?.curve === 'smooth', ...(showLegend === true && place && { legendPosition: place }) }
+}
+
+export interface TrendsFilter extends DrawnFilter {
   display?: string | undefined
   formula?: string | undefined
   formulas?: string[] | undefined
@@ -76,7 +92,7 @@ export interface TrendsFilter {
 
 export type Exclusion = SeriesNode & { funnelFromStep: number; funnelToStep: number }
 
-export interface FunnelsFilter {
+export interface FunnelsFilter extends DrawnFilter {
   /** Default true. */
   showAnnotations?: boolean | undefined
   /** Only those of one level. */
@@ -168,14 +184,14 @@ export interface FunnelPathsFilter {
   [key: string]: unknown
 }
 
-export interface StickinessFilter {
+export interface StickinessFilter extends DrawnFilter {
   display?: string | undefined
   computedAs?: string | undefined
   stickinessCriteria?: { operator: string; value: number } | undefined
   [key: string]: unknown
 }
 
-export interface LifecycleFilter {
+export interface LifecycleFilter extends DrawnFilter {
   toggledLifecycles?: string[] | undefined
   [key: string]: unknown
 }
@@ -410,6 +426,8 @@ const DRAWING: Record<string, readonly string[]> = {
     'showAlertThresholdLines',
     'showAnnotations',
     'annotationsScope',
+    'legendPosition',
+    'chartStyle',
     'movingAverageIntervals',
     'metricSummary',
     'metricShowChange',
@@ -427,6 +445,9 @@ const DRAWING: Record<string, readonly string[]> = {
     'showTrendLines',
     'showAnnotations',
     'annotationsScope',
+    'showLegend',
+    'legendPosition',
+    'chartStyle',
   ],
   retentionFilter: [
     'display',
@@ -439,8 +460,8 @@ const DRAWING: Record<string, readonly string[]> = {
     'showTrendLines',
   ],
   pathsFilter: ['showFullUrls'],
-  stickinessFilter: ['display', 'showValuesOnSeries'],
-  lifecycleFilter: ['toggledLifecycles', 'showValuesOnSeries', 'stacked'],
+  stickinessFilter: ['display', 'showValuesOnSeries', 'showLegend', 'legendPosition', 'chartStyle'],
+  lifecycleFilter: ['toggledLifecycles', 'showValuesOnSeries', 'stacked', 'showLegend', 'legendPosition'],
 }
 
 /** What is sent to the server. `null` while something is missing. */
