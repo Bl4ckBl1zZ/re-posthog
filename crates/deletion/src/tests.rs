@@ -84,7 +84,12 @@ async fn is_live(context: &Context, team: &Team) -> bool {
 async fn fill(context: &Context, team: &Team) {
     for table in clickhouse_tables(context).await.unwrap() {
         let insert = format!("INSERT INTO `{table}` (team_id) VALUES ({})", team.id);
-        context.clickhouse.statement(insert).execute().await.unwrap();
+        context
+            .clickhouse
+            .statement(insert)
+            .execute()
+            .await
+            .unwrap();
     }
     sql(
         context,
@@ -163,7 +168,9 @@ async fn everything_of_a_project_goes_and_nothing_else() {
 #[tokio::test]
 async fn a_cancelled_deletion_deletes_nothing() {
     let (context, team, _) = start().await;
-    let project = ask(&context, What::Project(team.project_id.0)).await.unwrap();
+    let project = ask(&context, What::Project(team.project_id.0))
+        .await
+        .unwrap();
     let environment = ask(&context, What::Team(team.id.0)).await.unwrap();
     assert_eq!(environment.project_ids, [0_i64; 0]);
     let send = async |id: i64, auth: Option<&str>| {
@@ -191,7 +198,9 @@ async fn a_cancelled_deletion_deletes_nothing() {
     assert!(is_live(&context, &team).await);
 
     // The mark is what counts, also if the row says something else.
-    let again = ask(&context, What::Project(team.project_id.0)).await.unwrap();
+    let again = ask(&context, What::Project(team.project_id.0))
+        .await
+        .unwrap();
     assert_ne!(again.id, project.id);
     let unmark = "UPDATE projects SET deletion_requested_at = NULL WHERE id = $P";
     sql(&context, unmark, &team).await;
@@ -203,9 +212,15 @@ async fn a_cancelled_deletion_deletes_nothing() {
     run(&context, last.id).await.unwrap();
     assert_eq!(send(last.id, admin).await, 409);
 
-    let app = crate::routes().split_for_parts().0.with_state(context.clone());
+    let app = crate::routes()
+        .split_for_parts()
+        .0
+        .with_state(context.clone());
     let list = Request::get("/api/instance/deletions").header("authorization", "Test 1 instance");
-    let list = app.oneshot(list.body(Body::empty()).unwrap()).await.unwrap();
+    let list = app
+        .oneshot(list.body(Body::empty()).unwrap())
+        .await
+        .unwrap();
     let list = list.into_body().collect().await.unwrap().to_bytes();
     let list: Value = serde_json::from_slice(&list).unwrap();
     let mut listed = list["results"].as_array().unwrap().iter();
