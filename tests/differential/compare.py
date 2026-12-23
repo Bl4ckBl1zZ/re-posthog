@@ -5,6 +5,7 @@ accepted.toml names its path and says why it is fine.
 
 import collections
 import copy
+import datetime
 import fnmatch
 import hashlib
 import json
@@ -89,6 +90,7 @@ class Accepted:
     near    optional, for numbers: the largest relative difference
     within  optional, for numbers: the largest difference
     more    optional, for lists: true if a has all that b has, and more
+    null    optional: true if a has nothing there, which TOML cannot say
     cut     optional, for times: true if a is b without its fraction of a second, or with .000
     lost_hour     optional, for the rows of retention: see `is_lost_hour`
     only_zeros    optional, for the rows of retention: see `has_only_more_zeros`
@@ -109,7 +111,7 @@ class Accepted:
                 raise ValueError(f"an accepted difference needs a real reason: {rule}")
             if len(parts) < 2 or not parts[0] or not parts[-1] or any(re.search(r"[*?\[]", part) for part in (parts[0], parts[-1])):
                 raise ValueError(f"too wide, name the section and the field: {rule.get('path')}")
-            if unknown := rule.keys() - {"path", "reason", "a", "b", "sent", "near", "cut", "within", "more", "lost_hour", "only_zeros", "ranked_by_all", "ours"}:
+            if unknown := rule.keys() - {"path", "reason", "a", "b", "sent", "near", "null", "cut", "within", "more", "lost_hour", "only_zeros", "ranked_by_all", "ours"}:
                 raise ValueError(f"unknown fields {unknown}")
             if "ours" in rule and parts[-1] not in ("rows", "people"):
                 raise ValueError(f"`ours` is for rows or people: {rule['path']}")
@@ -133,6 +135,8 @@ class Accepted:
             if "within" in rule and not (is_number(a) and is_number(b) and abs(a - b) <= rule["within"]):
                 continue
             if rule.get("more") and not has_all(a, b):
+                continue
+            if rule.get("null") and a is not None:
                 continue
             if rule.get("cut") and not (isinstance(a, str) and isinstance(b, str) and a in (re.sub(r"\.\d+", ".000", b), re.sub(r"\.\d+", "", b))):
                 continue
@@ -326,7 +330,15 @@ def compare(a, b, accepted=None, sections=None):
             for name in sides[0].keys() & sides[1].keys():
                 if in_order_of(sides[0][name], sides[1][name]):
                     accepted.reordered.add(f"{section}/{name}")
-        if section == "sql":
+        if section in PAGES:
+            sides = [tidy_page(side) for side in sides]
+            if section == "asked":
+                sides = [{name: tidy_people(answer) for name, answer in side.items()} for side in sides]
+            if section == "errors":
+                sides = [{name: tidy_shares(answer) if name == "each issue" else answer for name, answer in side.items()} for side in sides]
+            for name in sides[0].keys() & sides[1].keys():
+                name_like(sides[0][name], sides[1][name])
+        if section == "sql" or section in PAGES:
             sides = [sides[0], copy.deepcopy(sides[1])]
             for name in sides[0].keys() & sides[1].keys():
                 if keys_in_order_of(sides[0][name], sides[1][name]):
@@ -388,6 +400,58 @@ def tidy_rows(value):
         kept["columns"] = kept["columns"][:-1]
         kept["rows"] = [row[:-1] if row[-1:] == [""] else row for row in kept["rows"]]
     return kept
+
+
+PAGES = ("ai", "errors", "bots", "replays", "asked")
+NOTHING = "$$_posthog_breakdown_null_$$"
+
+
+def tidy_page(value):
+    """As `tidy_rows`. And times that are written in two ways are the same."""
+    if isinstance(value, list):
+        return [tidy_page(one) for one in value]
+    if isinstance(value, dict):
+        return {key: tidy_page(one) for key, one in tidy_rows(value).items()}
+    if isinstance(value, str) and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(\.\d+)?(Z|[+-]\d\d:\d\d)", value):
+        return datetime.datetime.fromisoformat(value).astimezone(datetime.timezone.utc).isoformat()
+    return value
+
+
+def tidy_shares(answer):
+    """The values of the properties of each issue, without the number of events that have
+    none, which our app leaves out. Of the ten most frequent ones, those with the smallest
+    number are left out: which of the equal ones are among the ten is chance."""
+    def tidy(shares):
+        least = min(count for _, count in shares) if len(shares) >= 9 else 0
+        return [one for one in shares if one[0] != NOTHING and one[1] > least]
+    if not isinstance(answer, dict) or not isinstance(answer.get("rows"), list):
+        return answer
+    return {**answer, "rows": [{key: tidy(one) if isinstance(one, list) else one for key, one in row.items()} for row in answer["rows"]]}
+
+
+def tidy_people(answer):
+    """Who is behind a number, in one order: the question names none. Of somebody without a
+    profile there is only an id, which is another one in each project. What a person has is
+    compared in `persons`."""
+    if not isinstance(answer, dict) or answer.get("columns") != ["person"]:
+        return answer
+    return {**answer, "rows": sorted(["nobody known"] if one.get("is_unresolved") else sorted(one["distinct_ids"]) for one, *_ in answer["rows"])}
+
+
+def name_like(a, b):
+    """For SQL. PostHog names a column without a name by its own way to write the formula.
+    Ours is as it was asked. And whole numbers are of another size. Neither changes a
+    value: a column with a name, and all other types, stay as they are."""
+    if not all(isinstance(side, dict) and isinstance(side.get("columns"), list) for side in (a, b)):
+        return
+    for place, (left, right) in enumerate(zip(a["columns"], b["columns"])):
+        if isinstance(right, str) and not re.fullmatch(r"[\w$.]+", right) and len(a["columns"]) == len(b["columns"]):
+            b["columns"][place] = left
+    def plain(kind):
+        return re.sub(r"\bU?Int\d+\b", "Int64", re.sub(r"Nullable\(([^()]*)\)", r"\1", kind))
+    kinds = [side.get("types") for side in (a, b)]
+    if all(isinstance(one, list) for one in kinds) and len(kinds[0]) == len(kinds[1]):
+        b["types"] = [left if plain(left) == plain(right) else right for left, right in zip(*kinds)]
 
 
 def in_order_of(a, b):

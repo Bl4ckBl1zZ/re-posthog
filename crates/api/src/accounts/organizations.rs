@@ -57,6 +57,8 @@ pub struct Organization {
     members_can_see_org_members: bool,
     /// Without it no link works for people without an account. Pages of surveys do.
     allow_publicly_shared_resources: bool,
+    /// New projects and environments do not keep the addresses of clients.
+    default_anonymize_ips: bool,
     /// Only people with an address of these domains get in. Empty: everybody can. With a mail
     /// server, invites then only go out by mail. Without one nobody proves an address.
     allowed_domains: Vec<String>,
@@ -115,7 +117,7 @@ impl Accounts {
             "SELECT o.id, o.name, o.slug, o.created_at, o.enforce_2fa,
                  o.members_can_create_projects, o.members_can_invite,
                  o.members_can_use_personal_api_keys, o.members_can_see_org_members,
-                 o.allow_publicly_shared_resources,
+                 o.allow_publicly_shared_resources, o.default_anonymize_ips,
                  coalesce(o.allowed_domains, '{}') AS allowed_domains,
                  m.level AS membership_level,
                  (SELECT count(*) FROM organization_members
@@ -274,6 +276,8 @@ pub struct UpdateOrganization {
     members_can_use_personal_api_keys: Option<bool>,
     members_can_see_org_members: Option<bool>,
     allow_publicly_shared_resources: Option<bool>,
+    /// Changes nothing for environments that exist.
+    default_anonymize_ips: Option<bool>,
     /// Such as `example.com`, which does not include `mail.example.com`. Has to include that
     /// of the caller. Empty: everybody can get in.
     allowed_domains: Option<Vec<String>>,
@@ -335,6 +339,7 @@ pub async fn update(
         "members_can_use_personal_api_keys": input.members_can_use_personal_api_keys,
         "members_can_see_org_members": input.members_can_see_org_members,
         "allow_publicly_shared_resources": input.allow_publicly_shared_resources,
+        "default_anonymize_ips": input.default_anonymize_ips,
         "allowed_domains": domains,
     });
     let mut changes = Map::new();
@@ -367,7 +372,8 @@ pub async fn update(
              members_can_see_org_members = coalesce($7, members_can_see_org_members),
              allow_publicly_shared_resources = coalesce($8, allow_publicly_shared_resources),
              allowed_domains = CASE WHEN $9::text[] IS NULL THEN allowed_domains
-                 ELSE nullif($9, '{}') END
+                 ELSE nullif($9, '{}') END,
+             default_anonymize_ips = coalesce($10, default_anonymize_ips)
          WHERE id = $1",
     )
     .bind(access.id)
@@ -379,6 +385,7 @@ pub async fn update(
     .bind(input.members_can_see_org_members)
     .bind(input.allow_publicly_shared_resources)
     .bind(domains)
+    .bind(input.default_anonymize_ips)
     .execute(&mut *db)
     .await?;
     if input.members_can_invite == Some(false) {

@@ -26,14 +26,16 @@ session with `sessionId` and the like. More names can be set under Logs, Setting
 ## What happens to an upload
 
 It is on the disk log before the answer, so nothing that was accepted is lost. A batch that is
-processed again after a crash changes nothing. A client that got no answer
+processed again after a crash or a power cut stores only what is missing. Just the numbers by which
+the suggestions in filters are sorted can be too high then. A client that got no answer
 sends the same upload again, and so does the gate in front after a crash. Such a repeat within 6
 hours is left out, here and in the mirror. It is known by its content: the bytes after unpacking,
 the project and the kind. Two equal lines in one upload stay two.
 
 An upload is only taken for a repeat if something in it cannot be there twice: the id of a span,
 or a time finer than a second. If all its lines have no time, or whole seconds, nothing tells a
-repeat from another equal line. Then both are stored, since a line too many is better than one
+repeat from another equal line. The SDKs of OpenTelemetry send finer times, and spans always have
+an id, so this is only for programs that write uploads themselves. Then both are stored, since a line too many is better than one
 too few. Clients that repeat with other bytes, such as in another order, also give two.
 
 A time that is older than 24 hours, or more than a day ahead, is replaced by the time of arrival.
@@ -60,7 +62,8 @@ WHERE severity_text = 'error' AND timestamp > now() - INTERVAL 1 DAY
 GROUP BY service_name ORDER BY errors DESC
 ```
 
-A name with dots needs the brackets. Attributes are text, and empty if one is missing.
+A name with dots needs the brackets. Attributes are text, and NULL if one is missing.
+As in PostHog, an API key with `query:read` can read logs and spans by SQL without `logs:read`.
 
 ## Columns, patterns and CSV
 
@@ -83,12 +86,15 @@ warns about logs that it kept and this instance left out.
 
 **Alert** on the logs page counts what matches the current filters in the last 5 minutes to a
 day, and fires above or below a number. It makes an insight with the query and an alert on it,
-so e-mail, webhooks, snoozing and quiet times work as for other alerts. The query can be changed
+so e-mail, webhooks, snoozing and quiet times work as for other alerts. It tells once, when it
+starts to fire. The query can be changed
 like that of any insight.
 
 ## Differences from PostHog
 
-- An alert is checked every 2 or 15 minutes. It cannot ask for "3 of the last 5 checks".
+- An alert is checked every 2 or 15 minutes, or every hour, and does not tell when it ends. Those
+  that are copied can ask for "3 of the last 5 checks", new ones cannot. None fires for each
+  service by itself.
 
 - `trace_id` and `span_id` in SQL are upper-case hex, and not Base64.
 - The message of the status of a span is kept.

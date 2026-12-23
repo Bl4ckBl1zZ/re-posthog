@@ -14,7 +14,7 @@ export type Level = (typeof LEVELS)[keyof typeof LEVELS]
 export type TeamSummary = Pick<Schemas['EnvironmentBasic'], 'id' | 'project_id' | 'name' | 'api_token' | 'timezone' | 'test_account_filters_default_checked'>
 
 /** The level is admin for project admins as well, who may be plain members of the organisation. */
-export type ProjectSummary = Pick<Schemas['Project'], 'id' | 'name' | 'effective_membership_level'> & {
+export type ProjectSummary = Pick<Schemas['Project'], 'id' | 'name' | 'is_private' | 'effective_membership_level'> & {
   environments: TeamSummary[]
 }
 
@@ -30,6 +30,7 @@ export type Organization = OrganizationSummary &
     | 'members_can_use_personal_api_keys'
     | 'members_can_see_org_members'
     | 'allow_publicly_shared_resources'
+    | 'default_anonymize_ips'
     | 'allowed_domains'
     | 'created_at'
   > & { projects: ProjectSummary[]; teams: TeamSummary[] }
@@ -51,6 +52,8 @@ export type Me = Pick<
   can_create_organizations?: boolean
   /** Becomes the address when the link that was sent there is opened. */
   pending_email?: string | null
+  /** What this app keeps for the person. */
+  settings?: { theme?: string }
   /** The environment used last. */
   team?: TeamSummary | null
 }

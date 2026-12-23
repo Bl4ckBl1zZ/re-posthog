@@ -548,6 +548,30 @@ async fn exceptions_only_read_the_person() {
     assert!(rows.iter().all(|row| row.person_mode == "full"));
 }
 
+/// They are for the filters, and tell queries that this one is true or false.
+#[tokio::test]
+async fn properties_of_grouped_exceptions_are_known() {
+    let world = world(|_| {}).await;
+    let (context, team) = (&world.context, &world.team);
+    let list = json!({"$exception_list": [{"type": "E", "value": "v"}]});
+    append(&*context.log, &[event(team, "$exception", "d", 0, &list)]).await;
+    drain(context, fast()).await;
+    let found: Vec<(String, Option<String>)> = sqlx::query_as(
+        "SELECT name, property_type FROM property_definitions \
+         WHERE project_id = $1 AND name IN ('$exception_handled', '$exception_types') ORDER BY name",
+    )
+    .bind(team.project_id)
+    .fetch_all(&context.postgres)
+    .await
+    .unwrap();
+    let boolean = Some("Boolean".to_owned());
+    let wanted = [
+        ("$exception_handled".to_owned(), boolean),
+        ("$exception_types".to_owned(), None),
+    ];
+    assert_eq!(found, wanted);
+}
+
 /// The version before can read nothing that this one writes. It must not throw it away.
 #[tokio::test]
 async fn records_of_a_newer_version_wait() {

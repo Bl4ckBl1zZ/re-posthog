@@ -9,6 +9,7 @@ use std::time::Duration;
 use app_capture::disk_log::Level;
 use app_core::context::Context;
 use app_core::error::{ApiError, ErrorBody};
+use app_core::geoip::GeoIpStatus;
 use axum::extract::State;
 use axum::http::{HeaderMap, header};
 use axum::response::IntoResponse;
@@ -49,8 +50,33 @@ struct InstanceStatus {
     /// The largest tables of both databases.
     tables: Vec<Table>,
     can_send_mail: bool,
+    places: Places,
     /// Where files are kept: `disk` or `s3`.
     files_in: &'static str,
+}
+
+/// Which file says where an address is, for the countries and cities of new events.
+#[derive(Debug, Serialize, ToSchema)]
+struct Places {
+    /// Such as `DBIP-City-Lite`, or null.
+    database: Option<String>,
+    /// When it was made, in seconds since 1970.
+    made_at: Option<u64>,
+    /// It came with the server, and is not from `GEOIP_DATABASE`.
+    is_built_in: bool,
+    /// What somebody has to do about it, if anything.
+    warning: Option<String>,
+}
+
+impl From<GeoIpStatus> for Places {
+    fn from(status: GeoIpStatus) -> Self {
+        Self {
+            warning: status.warning(),
+            database: status.database,
+            made_at: status.made_at,
+            is_built_in: status.is_built_in,
+        }
+    }
 }
 
 #[derive(Debug, Serialize, ToSchema)]
@@ -311,6 +337,7 @@ async fn status(
         disks,
         tables,
         can_send_mail: context.config.email.is_some(),
+        places: context.geoip.status().into(),
         files_in: if context.config.s3.is_some() {
             "s3"
         } else {

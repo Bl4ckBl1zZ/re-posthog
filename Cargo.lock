@@ -295,6 +295,7 @@ dependencies = [
  "flate2",
  "form_urlencoded",
  "futures",
+ "http-body",
  "http-body-util",
  "jiff 0.1.29",
  "lz-str",

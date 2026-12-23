@@ -499,7 +499,13 @@ impl Consumer {
                 let one = &mut pending[at];
                 match outcome {
                     app_errors::Outcome::AsItWas => one.built.properties = item.properties,
-                    app_errors::Outcome::Stored(properties) => one.built.properties = properties,
+                    app_errors::Outcome::Stored(properties) => {
+                        // Its own properties too, such as the issue and the types.
+                        let all = Object::parse(&properties).unwrap_or_default();
+                        let (name, at) = (app_errors::EVENT, one.captured.received_at);
+                        self.definitions.add(project, name, None, at, &all);
+                        one.built.properties = properties;
+                    }
                     app_errors::Outcome::Dropped => {
                         COUNTERS.skipped("suppressed_error");
                         dropped.insert(one.offset);

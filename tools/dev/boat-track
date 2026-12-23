@@ -1,0 +1,98 @@
+#!/usr/bin/env python3
+"""Tell the usage log of the `boat-dev` skill about our VMs, so that its report has them.
+
+    boat-track <state directory> <boat> <log.jsonl>
+
+boat-run starts it in the background. It compares our ledger with the log and adds what is
+missing, a `new` and a `delete` for each VM, in the format of the skill's track.mjs. So it
+does not matter which version of boat-run made or deleted a VM. It changes nothing of ours
+and takes no lock of boat-run.
+"""
+import fcntl
+import json
+import os
+import re
+import subprocess
+import sys
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+
+state, boat, log = sys.argv[1:]
+MEMORY = {"small": 3910, "default": 7936, "large": 15990}
+CORES = {"small": 2, "default": 4, "large": 8}
+RATE = {"small": 0.5, "default": 1, "large": 2}  # what an hour counts as
+
+
+def stamp(time):
+    return time.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+
+def usage(vm):
+    try:
+        out = subprocess.run([boat, "--no-update", "--json", "usage", vm], stdin=subprocess.DEVNULL,
+                             capture_output=True, text=True, timeout=60).stdout
+        return json.loads(out)
+    except (subprocess.TimeoutExpired, ValueError):
+        return None
+
+
+def measured(jobs, size):
+    """One line for all jobs of a VM: averages by their time, and the highest peaks."""
+    known = [j for j in jobs if j[6] != "-"]
+    time = sum(int(j[3]) for j in known)
+    if not known or not time or size not in CORES:
+        return None
+    mean = lambda field: sum(float(j[field]) * int(j[3]) for j in known) / time
+    most = lambda field: max(int(j[field]) for j in known)
+    return {"cores": CORES[size], "avgCores": round(mean(6), 1), "allBusyPct": round(mean(7)), "peakMemMB": most(8),
+            "memMB": MEMORY[size], "peakDiskMB": most(9), "oomKills": sum(int(j[10]) for j in known)}
+
+
+os.makedirs(os.path.dirname(log), exist_ok=True)
+lock = open(os.path.join(state, "track.lock"), "a")
+try:
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+except BlockingIOError:
+    sys.exit(0)  # the next one adds what is missing
+
+seen = set()
+if os.path.exists(log):
+    for line in open(log, encoding="utf-8"):
+        try:
+            entry = json.loads(line)
+            seen.add((entry.get("event"), entry.get("id")))
+        except ValueError:
+            pass
+jobs = {}
+if os.path.exists(os.path.join(state, "jobs.log")):
+    for line in open(os.path.join(state, "jobs.log"), encoding="utf-8"):
+        fields = line.split()
+        if len(fields) == 13:
+            jobs.setdefault(fields[11], []).append(fields)
+
+missing = []
+for line in open(os.path.join(state, "vms-v2"), encoding="utf-8"):
+    vm, _, seconds = line.strip().partition(" ")
+    if re.fullmatch(r"bx_\w+", vm) and (("new", vm) not in seen or seconds != "-" and ("delete", vm) not in seen):
+        missing.append((vm, seconds))
+with ThreadPoolExecutor(8) as pool:
+    answers = list(pool.map(usage, [vm for vm, _ in missing]))
+
+lines = []
+for (vm, seconds), answer in zip(missing, answers):
+    if not answer:
+        continue  # again next time
+    size = answer.get("sandboxType")
+    since = datetime.now(timezone.utc)
+    if answer.get("since"):
+        since = datetime.fromisoformat(answer["since"].replace("Z", "+00:00"))
+    if ("new", vm) not in seen:
+        lines.append({"at": stamp(since), "event": "new", "id": vm, "task": "re-posthog", "type": size,
+                      "cwd": "C:\\Users\\user\\.t3\\projects\\re-posthog"})
+    if seconds != "-":
+        end = since + timedelta(seconds=int(seconds) / RATE.get(size, 1))
+        lines.append({"at": stamp(end), "event": "delete", "id": vm, "used": measured(jobs.get(vm, []), size),
+                      "dollars": int(seconds) / 100000, "type": size})
+if lines:
+    with open(log, "a", encoding="utf-8", newline="\n") as file:
+        file.write("".join(json.dumps(line, separators=(",", ":")) + "\n" for line in lines))

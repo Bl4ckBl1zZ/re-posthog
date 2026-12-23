@@ -2,7 +2,7 @@ import { useState } from 'react'
 
 import { type QueryRun, useQueryRun } from '@/api/query'
 import { useTeamId } from '@/app/session'
-import { formatDuration, formatShare, WorldMap } from '@/charts'
+import { formatDuration, formatShare, PlacesCredit, WorldMap } from '@/charts'
 import { QueryView } from '@/components/query-view'
 import { Select } from '@/components/select'
 import { EmptyState } from '@/components/states'
@@ -215,6 +215,11 @@ export function BreakdownPanel({
           <CountryMap breakdown={breakdown} />
         ) : (
           <BreakdownTable key={breakdown.id} breakdown={breakdown} />
+        )}
+        {['Country', 'Region', 'City'].includes(breakdown.id) && (
+          <p className="px-4 py-2 text-xs text-muted">
+            <PlacesCredit />
+          </p>
         )}
       </WhenSeen>
     </section>

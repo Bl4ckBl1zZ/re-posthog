@@ -8,6 +8,7 @@ import { Button, LinkButton } from '@/components/button'
 import { DateRangePicker } from '@/components/date-range-picker'
 import { PageHeader } from '@/components/page'
 import { EmptyState } from '@/components/states'
+import { PickBox } from '@/components/switch'
 import { toast } from '@/components/toast'
 
 import { listRecordings, type Recording } from './api'
@@ -119,14 +120,7 @@ export function ListPage() {
         action={{
           header: 'Select',
           cell: (row) => (
-            <input
-              type="checkbox"
-              aria-label={`Select the recording of ${row.person_name ?? row.distinct_id}`}
-              checked={picked.has(row.id)}
-              onChange={() => toggle(row)}
-              // Above the link that covers the row.
-              className="relative z-1 size-4 align-middle accent-accent"
-            />
+            <PickBox label={`Select the recording of ${row.person_name ?? row.distinct_id}`} checked={picked.has(row.id)} onChange={() => toggle(row)} />
           ),
         }}
         empty={

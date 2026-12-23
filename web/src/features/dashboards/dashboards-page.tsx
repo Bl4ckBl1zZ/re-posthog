@@ -11,6 +11,7 @@ import { TextField } from '@/components/field'
 import { Menu, MenuItem, MenuSeparator } from '@/components/menu'
 import { PageHeader, Panel } from '@/components/page'
 import { EmptyState } from '@/components/states'
+import { PickBox } from '@/components/switch'
 import { DataTable } from '@/components/table'
 import { TimeAgo } from '@/components/time'
 import { toast } from '@/components/toast'
@@ -116,13 +117,7 @@ export function DashboardsPage() {
               hideHeader: true,
               width: '2rem',
               cell: ({ id, name }) => (
-                <input
-                  type="checkbox"
-                  aria-label={`Select ${name || 'Untitled'}`}
-                  checked={picked.has(id)}
-                  onChange={() => toggle(id)}
-                  className="block size-4 accent-accent"
-                />
+                <PickBox label={`Select ${name || 'Untitled'}`} checked={picked.has(id)} onChange={() => toggle(id)} />
               ),
             },
             {

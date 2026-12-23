@@ -138,7 +138,7 @@ pub enum RunError {
 const TOO_SLOW: &str = "The query took too long. Use a shorter time range or fewer columns.";
 const JOINED_BY_CONSTANT: &str =
     "The `ON` of a join must compare a column of each table, not a fixed value.";
-const TOO_LARGE: &str = "The result is too large. Use a lower limit or fewer columns.";
+pub(crate) const TOO_LARGE: &str = "The result is too large. Use a lower limit or fewer columns.";
 
 #[derive(Deserialize)]
 struct Body {

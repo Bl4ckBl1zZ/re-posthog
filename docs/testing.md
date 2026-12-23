@@ -23,6 +23,8 @@ The command builds what it needs and exits with 0 if all is well. It works in Gi
 | `persons` | A million persons and 15 million events: how long people wait on the person pages, and whether the jobs and the outbox keep up, while 500 events a second arrive. `--only group:` measures only the pages with that in their name. The slowest are those of a group, and their worst case is at the limit of 2 s: its events took 0.45 s (median) and 2.01 s at most, its people 1.47 and 1.95 s (23 December 2026) | After changes to persons, groups or their jobs | 30 min | A VM |
 | `load month` | A day of 15 million events a month, in one hour | Before a release | 62 min | **Alone** |
 | `soak` | The real image with `deploy/compose.yml` and everything at once, for leaks and backlogs | Before a release, and `--minutes 3` after changes to jobs or destinations | 6 h | 1 slot, `--mem 5` |
+| `attack --quick` | The real image with `deploy/compose.yml`, attacked by strangers and by the weakest member; two organisations that try to reach each other | After changes to routes, to what they accept, or to rights | about 2 min after the image | 1 slot, `--mem 5` |
+| `attack` | The same with every shape for every route, and 5 min of all at once | Before a release | see its report | 1 slot, `--mem 5` |
 | `skipped <part>` | The [skipped tests](#skipped-tests) that nothing else runs | Before a release, and after changes to what they test | 1 to 12 min each, `ingest` longer | A VM |
 | `faults` | That the suites find mistakes, see below | After changes to these tools | 20 min | 1 slot, in parts: `--cases 0,1` |
 
@@ -98,6 +100,38 @@ exceptions and 841 webhook calls, none missing or doubled. The app used up to 46
 Postgres 85 and ClickHouse 251. Not run yet: 6 hours. The disk log takes 2.35 GB for a million of these events, since it
 keeps them for 48 hours.
 
+**Attack** has nine parts, which `--only isolation,routes,crowd,cases,pressure,calm,backend,proxy,flood` picks from. It takes the routes from the OpenAPI document of
+the server and the lists in `crates/api/tests/routes.rs`, so new routes are attacked by themselves. A new kind of thing
+belongs in `tests/attack/world.ts`; the report names ids that nothing was made for.
+- *Isolation*: two organisations with one of each kind of thing. The second asks for everything of the first, with its own
+  session and key, below the address of the first and below its own, and names its ids inside of requests and queries. No
+  answer may have anything of the first, and its rows in Postgres must be the same afterwards. Then a member tries
+  all that the settings of the organisation do not let members do (`rules.ts`).
+- *Routes*: each route, as nobody, with an invented key, and as a member without rights or with the public token. Bodies are large,
+  deep, full of small values, packed bombs, of the wrong type, broken, or good. No answer may be a 5xx, and no request may
+  take more than 200 MB. The report lists what takes the most memory for each byte.
+- *Crowd*: pages, scripts, settings and documents for anybody, each 50 times in the same moment: at most 200 MB for all.
+- *Cases*: one file each in `tests/attack/cases` for what the general shapes do not find, see `case.ts`. `--only cases/NAME` runs one.
+  `slow` holds ten kinds of requests open that never end, 16,000 connections in all: at most 65 % of the memory limit.
+- *Calm*: how long events take when nobody attacks. Give it an older image to compare.
+- *Pressure*: the same while the slow connections come from 10 addresses, then from 750. No event may be lost or doubled.
+- *Backend*: posthog-node and posthog-python catch up from one address while the server refuses some of it: nothing is lost.
+- *Proxy*: Traefik, as in Dokploy, and Caddy in front. One client gets an answer before its body is read (401, 404, 413, 429), and
+  at once another sends events on the connection that the proxy kept: they must be taken.
+- *Flood*: all that at once with 200 slow connections, for `--minutes`. The app stays below 90 % of its memory limit and does not
+  end or panic, others get answers within 5 s, every acknowledged event is there once, and the log has nothing of what was sent.
+
+These holes were found by hand and are part of it now:
+- One request with AI spans copied what they share for each span: 5 KB took 1 GB (`many spans of one resource`).
+- Strangers could send 2 MB of small values to any route, 60 MB in memory, before the key was looked at (`many small values`).
+- `/flags` read the same without a common limit, also packed (`small values, gzip`).
+- A template of a destination could name an event thousands of times (test `an_event_cannot_be_multiplied`).
+- `/api/openapi.json` was built anew for each request, 65 MB for 57 bytes (part *Crowd*).
+- An answer before the end of the body closed the connection without a word, and behind a proxy the request of somebody else
+  failed (part *Proxy*, test `answers_say_whether_the_connection_ends`).
+- Bodies and heads that never end had no common limit: 600 requests of 1 MB took all of the 768 MB (`cases/slow`).
+- Exports of surveys had formulas behind spaces (test `cells` in `surveys/src/results.rs`).
+
 ## Results of the loss tests
 
 23 December 2026. The question: is every event that the server acknowledged in ClickHouse, once, whatever breaks? The real
@@ -168,6 +202,7 @@ is missing or gone (`tests/skipped.rs`, which calls `tools/test/skipped list`). 
 | `app-migrate::history_speed measure` | Takes an hour | `tools/test/history-speed` | Run by A3 with 60 million events, result to come |
 | `app-ai::large_texts a_day_with_large_prompts` | Takes minutes, and measures | By hand: `cargo nextest run -p app-ai --test large_texts --run-ignored only` | Result to come |
 | `app-migrate::history many_large_events_on_one_day` | Takes minutes, with 2,000 events most of an hour | By hand: `LARGE_EVENTS=2000 cargo nextest run -p app-migrate --run-ignored only -E 'test(many_large)'` | Result to come |
+| `app-migrate::history_speed measure_logs` | Takes half an hour | `LOGS=20000000 tools/test/history-speed` | Result to come |
 | `app-tests::differential answers_like_posthog` | Compares with stored answers of PostHog, takes minutes | By hand: `tests/differential/README.md` | Run by H1 on 23 December, 12:55, on master with the fourth snapshot, as `PLAN.md` says: 0 differences, 1,539 accepted by a rule. Not covered: recordings, bots, AI events, issues |
 | `app-api::whole_move stand_in` | No test: the old instance for `move.sh`, until it is killed | `deploy/test/move.sh` | See the result there |
 | `app-api::whole_move real` | Needs a real PostHog. The normal run has it with a stand-in: `dry_run` | `tests/reference/session` | Passed on 23 December at 09:39 and, with the way back, at 12:27, with made-up data: `PLAN.md`, and the marks that `session` leaves for each step |

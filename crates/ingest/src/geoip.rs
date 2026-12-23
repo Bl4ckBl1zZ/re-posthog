@@ -7,7 +7,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 use std::time::{Duration, Instant, SystemTime};
 
-use app_core::geoip::GeoIp;
+use app_core::geoip::{GeoIp, GeoIpStatus};
 use app_core::persons::Properties;
 use maxminddb::{MaxMindDbError, Reader, WithinOptions};
 use serde::Deserialize;
@@ -15,13 +15,23 @@ use serde_json::Value;
 
 type Version = (SystemTime, u64);
 
+/// The database that is a part of the program, see `build.rs`.
+#[cfg(built_in_places)]
+static BUILT_IN: &[u8] = include_bytes!(env!("GEOIP_FILE"));
+#[cfg(not(built_in_places))]
+static BUILT_IN: &[u8] = &[];
+
+/// Uses the file of the operator, or the built-in one if there is none that works.
+///
 /// Reads the file into memory, and again when it has changed. While it checks a new file,
-/// both are in memory: for a few seconds once per update, that is about 60 MB more for
-/// the city database. Without the old one, events would have no place meanwhile.
+/// both are in memory: for a few seconds once per update, that is 125 MB more for
+/// the city database. Without the old one, events would have other places meanwhile.
+/// It cannot stay on the disk like the built-in one: somebody can write over it.
 #[derive(Clone)]
 pub struct MaxMind(Arc<Inner>);
 
 struct Inner {
+    built_in: Option<Reader<&'static [u8]>>,
     path: PathBuf,
     every: Duration,
     reader: RwLock<Option<Arc<Reader<Vec<u8>>>>>,
@@ -33,28 +43,40 @@ struct Seen {
     /// Also of a file that could not be read, so that it is reported once.
     version: Option<Version>,
     looked_at: Instant,
+    problem: Option<String>,
 }
 
 impl MaxMind {
-    /// Without a path, no address is known. A file that is missing or broken is
-    /// reported and not an error: it can still come.
+    /// A file that is missing or broken is reported and not an error: it can still come.
     pub fn open(path: Option<&Path>) -> Self {
-        Self::open_every(path, Duration::from_secs(60))
+        Self::open_every(path, Duration::from_secs(60), BUILT_IN)
     }
 
-    fn open_every(path: Option<&Path>, every: Duration) -> Self {
+    fn open_every(path: Option<&Path>, every: Duration, built_in: &'static [u8]) -> Self {
+        // Not verified, which would read all of it: the build has checked its bytes.
+        let built_in = (!built_in.is_empty()).then(|| Reader::from_source(built_in));
+        let built_in = built_in.and_then(|reader| {
+            reader
+                .inspect_err(|error| tracing::error!(%error, "the built-in places are not valid"))
+                .ok()
+        });
         let geoip = Self(Arc::new(Inner {
+            built_in,
             path: path.map(Path::to_owned).unwrap_or_default(),
             every: if path.is_some() { every } else { Duration::MAX },
             reader: RwLock::default(),
             seen: Mutex::new(Seen {
                 version: None,
                 looked_at: Instant::now(),
+                problem: None,
             }),
             is_loading: AtomicBool::new(false),
         }));
         if path.is_some() {
             geoip.0.load();
+        }
+        if let Some(warning) = geoip.status().warning() {
+            tracing::warn!("{warning}");
         }
         geoip
     }
@@ -92,6 +114,11 @@ pub fn names_in(path: &Path) -> Option<BTreeSet<String>> {
 }
 
 impl Inner {
+    fn own(&self) -> Option<Arc<Reader<Vec<u8>>>> {
+        let reader = self.reader.read().unwrap_or_else(PoisonError::into_inner);
+        reader.clone()
+    }
+
     fn load(&self) {
         let version = std::fs::metadata(&self.path)
             .and_then(|metadata| Ok((metadata.modified()?, metadata.len())));
@@ -101,7 +128,13 @@ impl Inner {
             Ok(version) => version,
             Err(error) => {
                 // The one in memory stays.
-                tracing::warn!(%error, "cannot read the GeoIP database");
+                let problem = error.to_string();
+                if seen.problem.as_ref() != Some(&problem) {
+                    tracing::warn!(%error, "cannot read the GeoIP database");
+                    seen.problem = Some(problem);
+                }
+                // Read again when it is back, also if it has not changed.
+                seen.version = None;
                 return;
             }
         };
@@ -112,7 +145,13 @@ impl Inner {
         drop(seen);
         let reader = Reader::open_readfile(&self.path);
         // A file that was copied only in part can open and then have broken places.
-        match reader.and_then(|reader| reader.verify().map(|()| reader)) {
+        let checked = reader.and_then(|reader| reader.verify().map(|()| reader));
+        let problem = checked.as_ref().err().map(ToString::to_string);
+        self.seen
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .problem = problem;
+        match checked {
             Ok(reader) => {
                 let kind = &reader.metadata().database_type;
                 tracing::info!(kind, "GeoIP database loaded");
@@ -127,14 +166,28 @@ impl Inner {
 impl GeoIp for MaxMind {
     fn properties(&self, ip: IpAddr) -> Properties {
         self.refresh();
-        let reader = self
-            .0
-            .reader
-            .read()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone();
-        let found = reader.map(|reader| find(&reader, ip));
-        found.and_then(Result::ok).unwrap_or_default()
+        let found = match (self.0.own(), &self.0.built_in) {
+            (Some(own), _) => find(&own, ip),
+            (None, Some(built_in)) => find(built_in, ip),
+            (None, None) => return Properties::new(),
+        };
+        found.unwrap_or_default()
+    }
+
+    fn status(&self) -> GeoIpStatus {
+        let seen = self.0.seen.lock().unwrap_or_else(PoisonError::into_inner);
+        let problem = seen.problem.clone();
+        drop(seen);
+        let own = self.0.own();
+        let metadata = own.as_ref().map(|reader| reader.metadata());
+        let built_in = self.0.built_in.as_ref().map(Reader::metadata);
+        let used = metadata.or(built_in);
+        GeoIpStatus {
+            database: used.map(|metadata| metadata.database_type.clone()),
+            made_at: used.map(|metadata| metadata.build_epoch),
+            is_built_in: own.is_none() && used.is_some(),
+            problem,
+        }
     }
 }
 
@@ -174,7 +227,7 @@ struct Location {
     time_zone: Option<Value>,
 }
 
-fn find(reader: &Reader<Vec<u8>>, ip: IpAddr) -> Result<Properties, MaxMindDbError> {
+fn find<S: AsRef<[u8]>>(reader: &Reader<S>, ip: IpAddr) -> Result<Properties, MaxMindDbError> {
     // An IPv4 address that came in over an IPv6 socket.
     let place = reader.lookup(ip.to_canonical())?.decode::<Place>()?;
     Ok(place.map(properties_of).unwrap_or_default())
@@ -341,7 +394,7 @@ mod tests {
         let country = |code: &str| json!({"country": {"iso_code": code}});
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("country.mmdb");
-        let geoip = MaxMind::open_every(Some(&path), Duration::ZERO);
+        let geoip = MaxMind::open_every(Some(&path), Duration::ZERO, &[]);
         let code = || {
             geoip
                 .properties(ip("203.0.113.7"))
@@ -378,6 +431,75 @@ mod tests {
 
     #[test]
     fn without_a_database_nothing_is_known() {
-        assert!(MaxMind::open(None).properties(ip("203.0.113.7")).is_empty());
+        let geoip = MaxMind::open_every(None, Duration::ZERO, &[]);
+        assert!(geoip.properties(ip("203.0.113.7")).is_empty());
+        let status = geoip.status();
+        assert_eq!(status, GeoIpStatus::default());
+        assert!(
+            status
+                .warning()
+                .unwrap()
+                .starts_with("new events get no country")
+        );
+    }
+
+    #[test]
+    fn the_file_of_the_operator_wins_over_the_built_in_one() {
+        let country = |code: &str| {
+            let place = json!({"country": {"iso_code": code}});
+            database([203, 0, 113], &place)
+        };
+        let built_in: &'static [u8] = country("BI").leak();
+        let code = |geoip: &MaxMind| {
+            geoip
+                .properties(ip("203.0.113.7"))
+                .remove("$geoip_country_code")
+        };
+        let geoip = MaxMind::open_every(None, Duration::ZERO, built_in);
+        assert_eq!(code(&geoip), Some("BI".into()));
+        let status = geoip.status();
+        assert_eq!(status.database.as_deref(), Some("Test-City"));
+        assert_eq!(status.made_at, Some(1_750_000_000));
+        assert!(status.is_built_in && status.warning().is_none());
+
+        let directory = tempfile::tempdir().unwrap();
+        let path = directory.path().join("own.mmdb");
+        // Missing, then broken, then good, then broken again.
+        let open = || MaxMind::open_every(Some(&path), Duration::MAX, built_in);
+        let geoip = open();
+        assert_eq!(code(&geoip), Some("BI".into()));
+        assert!(
+            geoip
+                .status()
+                .warning()
+                .unwrap()
+                .ends_with("The built-in one is used instead")
+        );
+        std::fs::write(&path, &country("OW")[..100]).unwrap();
+        assert_eq!(code(&open()), Some("BI".into()));
+        assert!(
+            open()
+                .status()
+                .warning()
+                .unwrap()
+                .contains("GEOIP_DATABASE")
+        );
+        std::fs::write(&path, country("OW")).unwrap();
+        let geoip = open();
+        assert_eq!(code(&geoip), Some("OW".into()));
+        assert!(!geoip.status().is_built_in && geoip.status().warning().is_none());
+        std::fs::write(&path, &country("OW")[..100]).unwrap();
+        geoip.0.load();
+        assert_eq!(code(&geoip), Some("OW".into()));
+        assert!(
+            geoip
+                .status()
+                .warning()
+                .unwrap()
+                .ends_with("The version from before is still used")
+        );
+        // What the file does not know, the built-in one is not asked for.
+        std::fs::write(&path, database([198, 51, 100], &json!({}))).unwrap();
+        assert_eq!(code(&open()), None);
     }
 }

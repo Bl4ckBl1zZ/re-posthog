@@ -134,7 +134,7 @@ Those were VMs with 4 CPUs. A new VM is ready after about 30 s, and the source i
   back to 60 when it starts. A job that outlasts its VM fails with exit 3. When its time is over,
   everything on it is gone.
 - A build folder has 2 to 9 GB, and nothing deletes it before the VM. A VM with under 12 GB free gets no job
-  and no more time, but keeps its place.
+  and no more time, and is deleted when its job ends.
 - If a VM's disk has under 1 GB free at any time during a job, the script says so,
   and a job that failed exits with 3 instead of its own code. Run it again.
 - A job runs only on the source that was just sent; the VM checks its sha256.
@@ -142,12 +142,18 @@ Those were VMs with 4 CPUs. A new VM is ready after about 30 s, and the source i
   `/home/dev/state/boat/first` get a new VM or more time on one. The script refuses to start or extend a VM beyond these. The time that
   running VMs have left counts as used. If it cannot create one, the job waits for
   a VM that is there.
+- All lanes use the folder `/home/dev/lanes/vm` on a VM, since cargo builds anew what comes from another
+  path; `/home/dev/lanes/<lane>` points there.
 - It sends only what git tracks or does not ignore, without `.git` and without
   nested repositories. It refuses untracked files named like credentials: `.env*`,
   `*.pem`, `*.key`, `credentials*.json`, `id_*`. `git add` a harmless one.
 - `/home/dev/state/boat/vms-v2` lists the VMs it made and their hours, as boat.dev counts them. If `vms-v2` is
   missing, or a VM has our label but is not in it, the script refuses to do
   anything; tell the orchestrator. `provision.sh` makes the file on a new machine.
+- `/home/dev/state/boat/max` with, for example, `16 6` changes the 12 and 4 without a new version, also for jobs that wait.
+- Each VM has the labels `tracked=1` and `task=re-posthog`, and `boat-track` writes its start, end, cost
+  and use to the log of the user's skill boat-dev, `C:\Users\user\.boat-usage\log.jsonl`. For all VMs of the
+  account: `node ~/.claude/skills/boat-dev/scripts/track.mjs report`.
 - `jobs.log` beside it has a line for each job, also for those that were cancelled or lost their VM: when,
   lane, size, seconds, exit code, seconds billed, cores used on average, % of the time with all
   cores busy, most memory and disk in MB, processes killed for lack of memory, VM, and `ended`,

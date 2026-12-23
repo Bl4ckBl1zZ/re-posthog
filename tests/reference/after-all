@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# The step `issues` of crates/api/tests/whole_move.rs calls it: after-all OLD.json NEW.json
+# ISSUES has the file that `moved_issues.py before` made at the old server.
+set -euo pipefail
+here=$(dirname "$(readlink -f "$0")")/../differential
+exec python3 -I "$here/moved_issues.py" after "$2" "${ISSUES:?the file of moved_issues.py before}"

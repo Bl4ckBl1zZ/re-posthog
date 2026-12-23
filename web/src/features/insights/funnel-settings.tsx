@@ -2,7 +2,7 @@ import { Plus, X } from 'lucide-react'
 import { useState } from 'react'
 
 import { Button, IconButton } from '@/components/button'
-import { Checkbox } from '@/components/switch'
+import { Checkbox, Switch } from '@/components/switch'
 import { Input } from '@/components/field'
 import { Select } from '@/components/select'
 import { EventPicker } from '@/components/series/event-picker'
@@ -30,6 +30,13 @@ const REFERENCES = [
 const LAYOUTS = [
   { value: 'vertical', label: 'Left to right' },
   { value: 'horizontal', label: 'Top to bottom' },
+]
+const BY_SIZE = 'size'
+const SORTINGS = [
+  { value: BY_SIZE, label: 'Largest first' },
+  { value: 'breakdown_value', label: 'By name' },
+  { value: '-total_conversion', label: 'Highest conversion first' },
+  { value: 'total_conversion', label: 'Lowest conversion first' },
 ]
 const ATTRIBUTIONS = [
   { value: 'first_touch', label: 'First step' },
@@ -132,6 +139,24 @@ export function FunnelSettings(props: EditorProps) {
               <Select inline aria-label="Step of the breakdown" options={steps} value={String(filter.breakdownAttributionValue ?? 0)} onChange={(value) => change({ breakdownAttributionValue: Number(value) })} />
             )}
           </Setting>
+        )}
+        {hasBreakdown && view === 'steps' && (
+          <Setting label="Order of values">
+            <Select
+              inline
+              aria-label="Order of the breakdown values"
+              // PostHog has more, such as the time of a step.
+              options={filter.breakdownSorting && !SORTINGS.some(({ value }) => value === filter.breakdownSorting) ? [...SORTINGS, { value: filter.breakdownSorting, label: 'As in PostHog' }] : SORTINGS}
+              value={filter.breakdownSorting || BY_SIZE}
+              onChange={(value) => change({ breakdownSorting: value === BY_SIZE ? undefined : value })}
+            />
+          </Setting>
+        )}
+        {view === 'trends' && (
+          <>
+            <Switch label="Show values on the chart" checked={filter.showValuesOnSeries ?? false} onChange={(on) => change({ showValuesOnSeries: on || undefined })} />
+            <Switch label="Trend lines" checked={filter.showTrendLines ?? false} onChange={(on) => change({ showTrendLines: on || undefined })} />
+          </>
         )}
         {view === 'trends' && (
           <>

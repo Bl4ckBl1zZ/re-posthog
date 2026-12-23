@@ -105,6 +105,7 @@ function RightsPanel() {
     members_can_use_personal_api_keys: organization.members_can_use_personal_api_keys,
     members_can_see_org_members: organization.members_can_see_org_members,
     allow_publicly_shared_resources: organization.allow_publicly_shared_resources,
+    default_anonymize_ips: organization.default_anonymize_ips,
     domains: organization.allowed_domains.join('\n'),
   })
   const save = useMutation({
@@ -154,6 +155,11 @@ function RightsPanel() {
             'allow_publicly_shared_resources',
             'Links for people without an account',
             'For everybody, also administrators. Turning this off closes all links to dashboards, insights and recordings. They open again when you turn it on. Pages of surveys stay open.',
+          )}
+          {toggle(
+            'default_anonymize_ips',
+            'New projects drop IP addresses',
+            'Projects that exist keep their own setting. Change it there.',
           )}
           <Field
             label="Only let in these e-mail domains"

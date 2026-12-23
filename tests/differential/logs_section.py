@@ -276,7 +276,7 @@ class Ask:
         return sorted(str(row.get("name", row.get("id"))) for row in rows)
 
     def spans(self, **query):
-        answer = self.post("/tracing/spans/query/", **{"limit": 30, "prefetchSpans": 0, **query})
+        answer = self.post("/tracing/spans/query/", **{"limit": 30, **query})
         return {"rows": self.rows(answer, SPAN), "more": answer.get("hasMore")}
 
     def span_count(self, *filters, **query):
@@ -352,8 +352,8 @@ SQL = {
     "resource": "SELECT resource_attributes['host.name'] AS host, uniq(attributes['tenant']) FROM logs WHERE ours GROUP BY host ORDER BY host",
     "text": "SELECT count(), max(length(body)) FROM logs WHERE ours AND body ILIKE '%refused%'",
     "missing attribute": "SELECT count() FROM logs WHERE ours AND attributes['nobody has it'] = ''",
-    "spans": "SELECT name, count(), min(duration_nano), max(duration_nano) FROM trace_spans WHERE ours GROUP BY name ORDER BY name",
-    "failed spans": "SELECT service_name, countIf(status_code = 2), countIf(is_root_span) FROM trace_spans WHERE ours GROUP BY 1 ORDER BY 1",
+    "spans": "SELECT name, count(), min(duration_nano), max(duration_nano) FROM posthog.trace_spans WHERE ours GROUP BY name ORDER BY name",
+    "failed spans": "SELECT service_name, countIf(status_code = 2), countIf(is_root_span) FROM posthog.trace_spans WHERE ours GROUP BY 1 ORDER BY 1",
 }
 
 

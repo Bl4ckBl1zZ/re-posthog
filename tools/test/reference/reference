@@ -245,12 +245,15 @@ start_stack() {
   say "ready after $((SECONDS - began)) s, credentials in $HOME_DIR/$1.json"
 }
 
-# Stops the job when Windows runs short of memory.
+# Stops the job when Windows runs short of memory: at once under MIN_FREE_MB, and after more
+# than a minute under REFERENCE_KEEP_FREE_MB, if that is given.
 watchdog() {
-  local free
+  local free short=0
   while sleep 20; do
     free=$(free_mb) || continue
-    if [[ -n $free ]] && ((free < MIN_FREE_MB)); then
+    [[ -n $free ]] || continue
+    if ((free < ${REFERENCE_KEEP_FREE_MB:-0})); then short=$((short + 1)); else short=0; fi
+    if ((free < MIN_FREE_MB || short > 3)); then
       say "Windows has only $free MB free, stopping"
       kill -TERM "$1"
       return

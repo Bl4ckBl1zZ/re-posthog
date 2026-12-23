@@ -22,6 +22,8 @@ export interface RetentionProps extends ChartProps, TimeProps {
   reference?: 'total' | 'previous'
   /** Average over cohorts: each counts the same (default, as in PostHog), or by its size. */
   mean?: 'simple' | 'weighted'
+  /** The number of the first period, 0 or 1. Default 0. */
+  start?: number
   /** Names for breakdown values. PostHog's result only has the id of a cohort. */
   breakdownNames?: Readonly<Record<string, string>>
   /** For queries that sum or average a property. */
@@ -32,15 +34,15 @@ export interface RetentionProps extends ChartProps, TimeProps {
 const PERCENT: ValueFormat = { kind: 'percentage', decimals: 1 }
 
 export function useRetention(props: RetentionProps) {
-  const { results, interval, reference = 'total', mean = 'simple', breakdownNames } = props
+  const { results, interval, reference = 'total', mean = 'simple', breakdownNames, start = 0 } = props
   const { timezone, weekStart, computedAt, locale } = props
   const [mounted] = useState(() => new Date().toISOString())
   const now = computedAt ?? mounted
   return useMemo(() => {
     const time = { timezone, computedAt: now, ...(weekStart === undefined ? {} : { weekStart }) }
-    const retention = readRetention(results, interval, reference, time, locale, breakdownNames)
+    const retention = readRetention(results, interval, reference, time, locale, breakdownNames, start)
     return { retention, mean: meanRetention(retention, mean) }
-  }, [results, interval, reference, mean, breakdownNames, timezone, weekStart, now, locale])
+  }, [results, interval, reference, mean, breakdownNames, start, timezone, weekStart, now, locale])
 }
 
 export function RetentionTable(props: RetentionProps) {

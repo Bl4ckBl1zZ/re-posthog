@@ -26,6 +26,7 @@ const VITAL: &[(&str, &[&str])] = &[
             "members_can_see_org_members",
             "allow_publicly_shared_resources",
             "allowed_domains",
+            "default_anonymize_ips",
         ],
     ),
     ("teams", &["api_token", "project_id"]),

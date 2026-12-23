@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use app_core::event_filter::{self, EventFilter};
 use chrono::Duration;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
@@ -206,13 +207,16 @@ pub const ACCOUNTS: &[Spec] = &[
     },
     Spec {
         source: "posthog_user",
-        sides: &[],
+        sides: &[
+            side(DEVICES, "user_id", "id"),
+            side(PASSKEYS, "user_id", "id"),
+        ],
         make: user,
         target: Target {
             entity: "users",
             table: "users",
             gone: Gone::Tell,
-            quiet: &["password_hash"],
+            quiet: &["password_hash", "second_factor_due", "settings"],
             ..PLAIN
         },
     },
@@ -245,7 +249,7 @@ pub const ACCOUNTS: &[Spec] = &[
 pub const THINGS: &[Spec] = &[
     Spec {
         source: "posthog_team",
-        sides: &[],
+        sides: &[side(FILTERS, "team_id", "id")],
         make: team,
         target: Target {
             entity: "teams",
@@ -479,7 +483,14 @@ pub const PRODUCT: &[Spec] = &[
         target: Target {
             entity: "insights",
             table: "insights",
-            refs: &[TEAM, AUTHOR],
+            refs: &[
+                TEAM,
+                AUTHOR,
+                Ref {
+                    column: "last_modified_by",
+                    ..AUTHOR
+                },
+            ],
             ..PLAIN
         },
     },
@@ -726,6 +737,8 @@ pub const PRODUCT: &[Spec] = &[
 /// The products that came later, one file for each, in the order in which they refer to
 /// each other. They are copied after all of [`PRODUCT`].
 const LATER: &[&[Spec]] = &[
+    // Before the channels, which are for both kinds of alerts.
+    super::logs_alerts::SPECS,
     super::alerts::SPECS,
     super::subscriptions::SPECS,
     super::destinations::SPECS,
@@ -788,6 +801,10 @@ pub const NUMBERED: &[(&str, &[&str])] = &[
 ];
 
 const DOMAINS: &str = "posthog_organizationdomain";
+const DEVICES: &str = "otp_totp_totpdevice";
+const PASSKEYS: &str = "posthog_webauthncredential";
+/// Rules for events that are dropped when they arrive.
+const FILTERS: &str = "posthog_eventfilterconfig";
 
 fn organisation(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
     let id = old.id("id");
@@ -817,6 +834,7 @@ fn organisation(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
         "members_can_see_org_members": is_allowed("members_can_see_org_members"),
         "allow_publicly_shared_resources": is_allowed("allow_publicly_shared_resources"),
         "allowed_domains": domains,
+        "default_anonymize_ips": old.is("default_anonymize_ips"),
         "name": old.any_text(&["name"]),
         "slug": old.text("slug").unwrap_or(&id),
         "enforce_2fa": old.is("enforce_2fa"),
@@ -827,6 +845,21 @@ fn organisation(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
 /// Whose account was deleted here does not come back.
 pub const ERASED: &str = "have the address of somebody who has deleted their account here. That address was not \
                       copied. Delete them at the source too";
+
+/// What the web app keeps for a person. Mails that somebody has turned off at PostHog are not
+/// sent here, and what they turned off is kept for the day when one of them is.
+fn personal(old: &Old) -> Value {
+    let mut settings = serde_json::Map::new();
+    if let Some(theme @ ("light" | "dark" | "system")) = old.text("theme_mode") {
+        settings.insert("theme".into(), json!(theme));
+    }
+    if let Some(mails) = given(old.get("partial_notification_settings"))
+        && !is_blank(mails)
+    {
+        settings.insert("posthog_notifications".into(), mails.clone());
+    }
+    Value::Object(settings)
+}
 
 fn user(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
     // One that was copied before is known to be deleted.
@@ -839,6 +872,25 @@ fn user(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
     }
     let names = [old.any_text(&["first_name"]), old.any_text(&["last_name"])];
     let password = old.text("password").filter(|text| !text.starts_with('!'));
+    let mut devices = cx.side(DEVICES, "user_id", old).iter();
+    let has_device = devices.any(|device| device.is("confirmed"));
+    let mut passkeys = cx.side(PASSKEYS, "user_id", old).iter();
+    let only_passkey = old.is("passkeys_enabled_for_2fa")
+        && !has_device
+        && passkeys.any(|passkey| passkey.get("verified") != &json!(false));
+    // Without the passkey the password alone would let somebody in, who may have stolen it.
+    let password = password.filter(|_| !only_passkey);
+    if only_passkey && old.is("is_active") {
+        let id = old.id("id");
+        let reason = "have a passkey as their only second factor, which does not work here. They \
+                      were copied without their password, so that it is not enough alone: they \
+                      need a link to set a new one, and then set up an authenticator app";
+        cx.notes.add(Warning, "", reason, &id);
+        let name = names.join(" ");
+        let todo = "Send these people a link for a new password (Members and invites): their second \
+                    factor was a passkey";
+        cx.todo(old, name.trim(), &format!("user {id}"), todo);
+    }
     // Null: from before addresses were checked.
     let is_verified = old.get("is_email_verified").as_bool() != Some(false);
     one(json!({
@@ -847,6 +899,8 @@ fn user(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
         "email": old.any_text(&["email"]),
         "name": names.join(" ").trim(),
         "password_hash": password,
+        "second_factor_due": only_passkey,
+        "settings": personal(old),
         "is_active": old.is("is_active"),
         "is_instance_admin": old.is("is_staff"),
         "email_verified_at": is_verified.then(|| old.time(&["date_joined"])),
@@ -941,7 +995,7 @@ fn team(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
         return Vec::new();
     }
     let known = KNOWN.get("posthog_team").map(|table| &table.columns);
-    let settings: Map<String, Value> = old
+    let mut settings: Map<String, Value> = old
         .0
         .iter()
         .filter(|(name, value)| {
@@ -951,6 +1005,17 @@ fn team(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
         })
         .map(|(name, value)| (name.clone(), value.clone()))
         .collect();
+    let filter = cx.side(FILTERS, "team_id", old).first();
+    let filter = filter.filter(|filter| filter.text("mode") == Some("live"));
+    if let Some(tree) = filter.and_then(|filter| given(filter.get("filter_tree"))) {
+        if EventFilter::parse(tree).is_some() {
+            settings.insert(event_filter::SETTING.into(), tree.clone());
+        } else {
+            let reason = "have a filter that drops events, and it cannot be read. All events are \
+                          stored here";
+            cx.notes.add(Warning, "", reason, id);
+        }
+    }
     let mode = old.get("modifiers")["personsOnEventsMode"].as_str();
     let is_current = !mode
         .unwrap_or(cx.env.person_mode)
@@ -1429,6 +1494,8 @@ fn insight(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
         "created_by": old.get("created_by_id"),
         "created_at": old.time(&["created_at", "last_modified_at"]),
         "updated_at": old.time(&["last_modified_at", "updated_at", "created_at"]),
+        "last_modified_at": old.time(&["last_modified_at", "updated_at", "created_at"]),
+        "last_modified_by": old.get("last_modified_by_id"),
     }))
 }
 
@@ -1681,6 +1748,7 @@ fn annotation(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
         "insight_id": insight,
         "content": old.any_text(&["content", "emoji"]),
         "date_marker": old.time(&["date_marker", "created_at"]),
+        "hidden": old.is("hidden_in_user_interface"),
         "created_by": old.get("created_by_id"),
         "created_at": old.time(&["created_at", "date_marker"]),
     }))
@@ -1755,9 +1823,13 @@ fn event_property(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
     }))
 }
 
-fn playlist(_: &mut Cx<'_>, old: &Old) -> Vec<Row> {
+fn playlist(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
     if old.is("deleted") {
         return Vec::new();
+    }
+    if old.is("pinned") {
+        let reason = "were pinned to the top of the list, which the new instance does not do";
+        cx.notes.add(Info, "", reason, old.id("id"));
     }
     one(json!({
         "id": old.get("id"),

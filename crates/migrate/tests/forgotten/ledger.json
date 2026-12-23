@@ -22,6 +22,14 @@
         "verified_by_id"
       ]
     },
+    "logs_logsalertconfiguration": {
+      "own": [
+        "consecutive_failures",
+        "first_enabled_at",
+        "next_check_at",
+        "owner_changed_at"
+      ]
+    },
     "logs_teamlogsconfig": {
       "elsewhere": {
         "logs_distinct_id_attribute_key": "PostHog has put it into the list",
@@ -81,9 +89,6 @@
       "elsewhere": {
         "recording_id": "the copy names those of a recording"
       },
-      "lost": {
-        "hidden_in_user_interface": "hidden ones are shown after the move. There is a column for it here"
-      },
       "own": [
         "creation_type",
         "apply_all",
@@ -97,12 +102,6 @@
       ]
     },
     "posthog_batchexport": {
-      "lost": {
-        "end_at": "does not run after",
-        "interval_offset": "hour or day at which it runs",
-        "start_at": "does not run before",
-        "timezone": "zone of the day of an export"
-      },
       "own": [
         "source_id",
         "last_paused_at",
@@ -154,9 +153,6 @@
       ]
     },
     "posthog_dashboarditem": {
-      "lost": {
-        "last_modified_by_id": "who has changed it last. There is a column for it here"
-      },
       "own": [
         "filters_hash",
         "query_metadata",
@@ -257,16 +253,17 @@
     },
     "posthog_eventdefinition": {
       "lost": {
-        "enforcement_mode": "refuses events that do not fit their schema",
-        "ingestion_stopped_at": "event that is dropped when it arrives",
-        "promoted_property": "property shown next to the event",
-        "scheduled_deletion_at": "event that is about to be deleted"
+        "promoted_property": "property shown next to the event"
       },
       "own": [
         "volume_30_day",
         "query_usage_30_day",
         "team_id"
-      ]
+      ],
+      "elsewhere": {
+        "ingestion_stopped_at": "the event filter of the environment drops these events, and it is copied",
+        "scheduled_deletion_at": "the event filter of the environment drops these events, and it is copied"
+      }
     },
     "posthog_experiment": {
       "elsewhere": {
@@ -288,7 +285,6 @@
       "lost": {
         "has_enriched_analytics": "more events about its use",
         "last_modified_by_id": "who has changed it last",
-        "rollback_conditions": "switches the flag off by itself when errors or a number rise",
         "usage_dashboard_id": "link to the dashboard with its use"
       },
       "own": [
@@ -365,7 +361,6 @@
         "default_role_id": "check access: there are no roles"
       },
       "lost": {
-        "default_anonymize_ips": "new projects drop client addresses",
         "default_experiment_stats_method": "method of new experiments",
         "is_ai_data_processing_approved": "whether AI may see the data",
         "is_member_join_email_enabled": "mail to members when somebody joins",
@@ -494,9 +489,6 @@
       }
     },
     "posthog_sessionrecordingplaylist": {
-      "lost": {
-        "pinned": "pinned at the top of the list"
-      },
       "own": [
         "last_modified_at",
         "is_static",
@@ -569,10 +561,7 @@
       "lost": {
         "events_column_config": "columns of the list of events",
         "hedgehog_config": "the hedgehog",
-        "partial_notification_settings": "which mails somebody has turned off",
-        "passkeys_enabled_for_2fa": "a passkey as second factor: without a device for codes the password alone is enough here",
         "shortcut_position": "place of the shortcuts",
-        "theme_mode": "light or dark",
         "toolbar_mode": "toolbar on or off",
         "ui_configuration": "settings of the SQL editor and others"
       },
@@ -632,11 +621,6 @@
         "version"
       ]
     },
-    "annotations": {
-      "lost": {
-        "hidden": "hidden ones are shown after the move"
-      }
-    },
     "batch_exports": {
       "own": [
         "deleted_at",
@@ -681,9 +665,6 @@
       ]
     },
     "insights": {
-      "lost": {
-        "last_modified_by": "who has changed it last"
-      },
       "own": [
         "deleted_at"
       ]

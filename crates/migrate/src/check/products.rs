@@ -7,7 +7,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::instance::COPIED;
-use super::{CheckError, Ctx, answer};
+use super::{CheckError, Ctx, Look, answer, look};
+use crate::progress::Severity;
 use crate::report::{Found, Section, bytes};
 use crate::schema::ChTable;
 use crate::source::{SourceError, ident};
@@ -64,8 +65,8 @@ pub const PRODUCTS: &[Product] = &[
         tables: |name| name == "logs" || numbered(name, "logs"),
         events: None,
         postgres: |name| name.starts_with("logs_"),
-        left_behind: "alerts on logs, rules for retention and metrics, and signing secrets are not \
-                      copied",
+        left_behind: "rules for retention and metrics, signing secrets, and the history of alerts are \
+                      not copied",
         command: Some("migrate copy --logs"),
     },
     Product {
@@ -271,6 +272,22 @@ pub async fn left_behind(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), Che
         let teams = Found::of(teams.into_iter().map(|(id,)| id));
         section.warn("teams", "heatmaps", reason, teams);
     }
+    // Until crates/query uses them. The copy brings the values already.
+    let web = [Look {
+        table: "posthog_team",
+        column: "modifiers",
+        condition: "EXISTS (SELECT 1 FROM jsonb_each(CASE WHEN jsonb_typeof(modifiers) = 'object' \
+                    THEN modifiers ELSE '{}' END) v WHERE v.key IN ('bounceRateDurationSeconds', \
+                    'bounceRatePageViewMode', 'customBotDefinitions', 'cookielessTrafficIsRegular') \
+                    AND v.value NOT IN ('null', 'false', '[]', '10', '\"count_pageviews\"'))",
+        severity: Severity::Warning,
+        entity: "teams",
+        reason: "have their own rules for web analytics: when a visit counts as a bounce \
+                 (bounceRateDurationSeconds, bounceRatePageViewMode) or what counts as a bot \
+                 (customBotDefinitions, cookielessTrafficIsRegular). They are copied but not used \
+                 yet, so bounce rates and visitors can differ",
+    }];
+    look(ctx, section, &web).await?;
     if let Some(table) = ctx.schema.clickhouse.data("heatmaps") {
         let rows = ctx.rows(section, table);
         section.warn(
@@ -513,6 +530,17 @@ pub async fn transformations(ctx: &Ctx<'_>, section: &mut Section) -> Result<(),
         let reason = "active plugins, which may change events when they arrive";
         section.warn("transformations", PLUGINS, reason, count);
     }
+    let rejects = [Look {
+        table: "posthog_eventdefinition",
+        column: "enforcement_mode",
+        condition: "enforcement_mode = 'reject'",
+        severity: Severity::Warning,
+        entity: "events",
+        reason: "are refused by PostHog if a required property is missing or has another type. The \
+                 new instance stores all of them. Correct what sends such events, or filter them \
+                 out in insights",
+    }];
+    look(ctx, section, &rejects).await?;
     // 2.5, point 12.
     let setting = |name: &str| ctx.config.posthog_setting(name);
     let days = setting("HISTORICAL_REROUTING_THRESHOLD_DAYS")

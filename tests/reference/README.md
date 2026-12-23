@@ -56,6 +56,10 @@ all sets too, also the migration source.
 `/home/dev/reference/<set>.json` has the address, project token, personal API key
 and login. Everything in it is made up on this machine.
 
+`tests/reference/window` records the snapshots of `--kind full`, of `asked` and of logs in one start.
+`tests/reference/after-move` compares what a team sees after a move: the test `whole_move` calls it in its
+step `ask` if `AFTER_MOVE` has its path.
+
 ## Migration source
 
     wsl -d rewrite -e bash tools/test/reference/migration-source create --events 20000 --recordings 60
@@ -88,3 +92,7 @@ Everything is downloaded, nothing is copied into this repository or shipped.
 
 Images on Docker Hub come from Google's public mirror, because Docker Hub limits
 anonymous downloads. The digests are Docker Hub's.
+
+`runbook FOLDER <program>` follows [the runbook of the move](../../docs/move-runbook.md) literally with this PostHog
+as the old one, through `deploy/test/move.sh`, and gives each step only the services that it needs. It comes after
+`session`. With `REFERENCE_KEEP_FREE_MB=10240` a run stops when Windows has less than that for more than a minute.

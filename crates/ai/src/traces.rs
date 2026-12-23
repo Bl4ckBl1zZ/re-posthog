@@ -231,6 +231,15 @@ fn json_text<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Box<RawValue>
 }
 
 pub(crate) fn unreadable(error: clickhouse::Error) -> ApiError {
+    if matches!(error, clickhouse::Error::Rejected { code: 241, .. }) {
+        let text =
+            "This needs too much memory, such as for very long prompts. Choose a shorter time.";
+        return ApiError::Invalid {
+            code: "query_limit",
+            detail: text.into(),
+            attr: None,
+        };
+    }
     if error.is_temporary() {
         tracing::warn!(%error, "an AI query failed");
         return ApiError::Unavailable("The query took too long. Try a shorter time.".into());
@@ -402,8 +411,8 @@ async fn overview(
     let errors = range.rows(
         &context,
         format!(
-            "SELECT if(JSONExtractString(properties, '$ai_error_normalized') != '', \
-                 JSONExtractString(properties, '$ai_error_normalized'), \
+            "SELECT if(JSONExtractString(p_dollar, '$ai_error_normalized') != '', \
+                 JSONExtractString(p_dollar, '$ai_error_normalized'), \
                  substringUTF8({ERROR}, 1, 300)) AS message, \
              count() AS count, {last} AS last_seen, any(ai_trace_id) AS trace_id \
              {from} AND ai_is_error GROUP BY message ORDER BY count DESC, message LIMIT 50"
@@ -412,11 +421,11 @@ async fn overview(
     let tools = range.rows(
         &context,
         format!(
-            "SELECT arrayJoin(splitByChar(',', JSONExtractString(properties, '$ai_tools_called'))) \
+            "SELECT arrayJoin(splitByChar(',', JSONExtractString(p_dollar, '$ai_tools_called'))) \
                  AS tool, count() AS calls, uniqExactIf(ai_trace_id, ai_trace_id != '') AS traces, \
                  uniqExact(distinct_id) AS users, {last} AS last_seen {from} \
              AND event = '$ai_generation' \
-             AND JSONExtractString(properties, '$ai_tools_called') != '' \
+             AND JSONExtractString(p_dollar, '$ai_tools_called') != '' \
              GROUP BY tool ORDER BY calls DESC, tool LIMIT 50"
         ),
     );
@@ -434,22 +443,23 @@ async fn overview(
     }))
 }
 
-/// The text, or the message inside of an object.
-const ERROR: &str = "multiIf(JSONType(properties, '$ai_error') = 'String', \
-    JSONExtractString(properties, '$ai_error'), \
-    JSONExtractString(properties, '$ai_error', 'message') != '', \
-    JSONExtractString(properties, '$ai_error', 'message'), \
-    JSONExtractRaw(properties, '$ai_error') IN ('', 'null'), 'Unknown error', \
-    JSONExtractRaw(properties, '$ai_error'))";
+/// The text, or the message inside of an object. Like all here it reads `p_dollar`, which has
+/// the properties without prompts and answers: those can be too large to read for a list.
+const ERROR: &str = "multiIf(JSONType(p_dollar, '$ai_error') = 'String', \
+    JSONExtractString(p_dollar, '$ai_error'), \
+    JSONExtractString(p_dollar, '$ai_error', 'message') != '', \
+    JSONExtractString(p_dollar, '$ai_error', 'message'), \
+    JSONExtractRaw(p_dollar, '$ai_error') IN ('', 'null'), 'Unknown error', \
+    JSONExtractRaw(p_dollar, '$ai_error'))";
 
 /// The first name that is there.
-const NAME: &str = "coalesce(nullIf(JSONExtractString(properties, '$ai_span_name'), ''), \
-    nullIf(JSONExtractString(properties, '$ai_trace_name'), ''), '')";
+const NAME: &str = "coalesce(nullIf(JSONExtractString(p_dollar, '$ai_span_name'), ''), \
+    nullIf(JSONExtractString(p_dollar, '$ai_trace_name'), ''), '')";
 
 /// The columns of [`Trace`], for events grouped by trace. The time of a trace is that of
 /// its `$ai_trace` event, or the sum of what has no parent.
 fn trace_columns() -> String {
-    let parent = "JSONExtractString(properties, '$ai_parent_id')";
+    let parent = "ifNull(p_ai_parent_id, '')";
     let started = iso("min(timestamp)");
     format!(
         "ai_trace_id AS id, \
@@ -508,7 +518,7 @@ async fn traces(
     // Of the whole trace, also if only one of its events is what is looked for.
     let errors = if filters.errors { "AND errors > 0" } else { "" };
     let sql = format!(
-        "SELECT {columns} FROM (SELECT *, ai_trace_id, ai_session_id, ai_model, ai_cost, \
+        "SELECT {columns} FROM (SELECT event, timestamp, p_ai_parent_id, ai_trace_id, ai_session_id, ai_model, ai_cost, \
              ai_input_tokens, ai_output_tokens, ai_latency, ai_is_error, {NAME} AS called, distinct_id AS person \
              FROM events FINAL WHERE {within} AND ai_trace_id != '') \
          GROUP BY ai_trace_id \
@@ -548,12 +558,12 @@ async fn trace(
     let condition = "team_id = {team:Int64} AND startsWith(event, '$ai_') \
         AND p_ai_trace_id = {id:String}";
     let summary = format!(
-        "SELECT {} FROM (SELECT *, ai_trace_id, ai_session_id, ai_model, ai_cost, \
+        "SELECT {} FROM (SELECT event, timestamp, p_ai_parent_id, ai_trace_id, ai_session_id, ai_model, ai_cost, \
              ai_input_tokens, ai_output_tokens, ai_latency, ai_is_error, {NAME} AS called, distinct_id AS person \
              FROM events FINAL WHERE {condition}) GROUP BY ai_trace_id",
         trace_columns()
     );
-    let text = |key: &str| format!("JSONExtractString(properties, '{key}')");
+    let text = |key: &str| format!("JSONExtractString(p_dollar, '{key}')");
     let events = format!(
         "SELECT uuid, event, {time} AS timestamp, \
              if({span} != '', {span}, {generation}) AS span_id, {parent} AS parent_id, \
@@ -565,7 +575,7 @@ async fn trace(
         time = iso("events.timestamp"),
         span = text("$ai_span_id"),
         generation = text("$ai_generation_id"),
-        parent = text("$ai_parent_id"),
+        parent = "ifNull(p_ai_parent_id, '')",
         more = MAX_EVENTS + 1,
     );
     let summary = statement(&context, summary)
@@ -598,10 +608,14 @@ async fn event(
 ) -> Result<Json<EventDetail>, ApiError> {
     let access = access(&context, &headers, &team).await?;
     let id: Uuid = id.parse().map_err(|_| ApiError::NotFound)?;
+    // `FINAL` would read the texts of all events around it. This finds the newest version and
+    // then reads only that.
+    let which = "team_id = {team:Int64} AND uuid = {id:UUID} AND startsWith(event, '$ai_')";
     let sql = format!(
-        "SELECT uuid, event, {} AS timestamp, distinct_id, properties FROM events FINAL \
-         WHERE team_id = {{team:Int64}} AND uuid = {{id:UUID}} AND startsWith(event, '$ai_') \
-         LIMIT 1",
+        "SELECT uuid, event, {} AS timestamp, distinct_id, properties FROM events \
+         WHERE {which} AND (toDate(events.timestamp), event, distinct_id, version) IN ( \
+             SELECT toDate(events.timestamp), event, distinct_id, version FROM events \
+             WHERE {which} ORDER BY version DESC LIMIT 1) LIMIT 1",
         iso("events.timestamp")
     );
     let statement = statement(&context, sql).param("team", access.team.id.0);
@@ -688,7 +702,7 @@ async fn events(
             errors: filters.errors,
         },
     )?;
-    let text = |key: &str| format!("JSONExtractString(properties, '{key}')");
+    let text = |key: &str| format!("JSONExtractString(p_dollar, '{key}')");
     // Sorted without the properties, which are read for one page only.
     let sql = format!(
         "SELECT uuid, event, {time} AS timestamp, ai_trace_id AS trace_id, {NAME} AS name, \
@@ -696,7 +710,7 @@ async fn events(
              ai_input_tokens AS input_tokens, ai_output_tokens AS output_tokens, \
              ai_latency AS latency, ai_is_error AS is_error, \
              multiIf(event = '$ai_feedback', {feedback}, event = '$ai_metric', \
-                 concat({metric}, ': ', trim(BOTH '\"' FROM JSONExtractRaw(properties, '$ai_metric_value'))), \
+                 concat({metric}, ': ', trim(BOTH '\"' FROM JSONExtractRaw(p_dollar, '$ai_metric_value'))), \
                  '') AS text \
          FROM events FINAL WHERE {condition} AND event = {{event:String}} \
              AND ({{trace:String}} = '' OR ai_trace_id = {{trace:String}}) \

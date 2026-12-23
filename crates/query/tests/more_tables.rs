@@ -48,7 +48,7 @@ async fn logs_and_spans() {
     for (hogql, expected) in [
         (
             line.as_str(),
-            r#"[["it broke","it broke","error",17,"/pay","/pay","","a1"]]"#,
+            r#"[["it broke","it broke","error",17,"/pay","/pay",null,"a1"]]"#,
         ),
         // The saved insight that PostHog makes for its traces.
         (

@@ -86,6 +86,11 @@ export const mock: MockFeature = (world) => {
       )
       return cursorPage(request, found, 25)
     },
+    'POST /api/projects/:team/persons/batch_by_distinct_ids/': ({ body, params }) => {
+      const owner = (id: string) => (params.team === '1' ? state.persons.find((item) => item.distinct_ids.includes(id)) : undefined)
+      const found = (body.distinct_ids as string[]).flatMap((id) => (owner(id) ? [[id, owner(id)] as const] : []))
+      return { results: Object.fromEntries(found), left_out: [] }
+    },
     'POST /api/projects/:team/persons/bulk_delete/': ({ body }) => {
       const before = state.persons.length
       state.persons = state.persons.filter((item) => !(body.ids as string[]).includes(item.uuid))

@@ -51,7 +51,7 @@ export function LogsAlertDialog({ filter, onClose }: { filter: LogsFilter; onClo
         threshold: {
           configuration: { type: 'absolute', bounds: { lower: null, upper: null, [rule]: Number(limit) } },
         },
-        config: { type: 'HogQLAlertConfig' },
+        config: { type: 'HogQLAlertConfig', once: true },
         detector_config: null,
         calculation_interval: Number(minutes) < 15 ? 'real_time' : 'every_15_minutes',
         schedule_start_time: null,
@@ -66,8 +66,8 @@ export function LogsAlertDialog({ filter, onClose }: { filter: LogsFilter; onClo
     <Dialog open closable={!save.isPending} onOpenChange={(open) => !open && onClose()} title="New alert on logs">
       <Form<{ name: string; limit: string }> onSubmit={save.mutate} error={save.error}>
         <p className="text-muted">
-          It counts the logs that match the current filters, without the time range. You get an e-mail, and can add
-          other channels next.
+          It counts the logs that match the current filters, without the time range. You get one e-mail when it starts,
+          and can add other channels next.
         </p>
         <TextField label="Name" name="name" required autoFocus maxLength={255} />
         <Field label="Fires when there are">

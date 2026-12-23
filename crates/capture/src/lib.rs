@@ -13,6 +13,7 @@ use tokio_util::sync::CancellationToken;
 use utoipa_axum::router::OpenApiRouter;
 
 mod ai;
+mod arriving;
 mod body;
 mod fields;
 mod http;
@@ -28,6 +29,7 @@ mod upload;
 mod v0;
 mod v1;
 
+pub use arriving::{Arriving, Counted};
 pub use http::{MIRRORED, cors, is_mirrored, token_problem};
 pub use intake::Settings;
 pub use upload::{Limits as UploadLimits, UploadError, Uploads};
@@ -45,7 +47,7 @@ pub use upload::{Limits as UploadLimits, UploadError, Uploads};
 /// - `header_read_timeout` with a timer for HTTP/1, for clients that open a connection
 ///   and send no request. Bodies have their own limits, in [`Settings`].
 pub fn routes() -> OpenApiRouter<Context> {
-    routes_with(Settings::default())
+    routes_with(Settings::shared())
 }
 
 /// The same with other limits. The paths are not in the OpenAPI document, because

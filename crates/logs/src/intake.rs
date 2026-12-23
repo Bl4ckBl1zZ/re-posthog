@@ -43,10 +43,7 @@ struct Shared {
 /// The paths are not in the OpenAPI document, because only SDKs use them.
 pub fn routes() -> OpenApiRouter<Context> {
     let shared = Arc::new(Shared {
-        uploads: Uploads::new(app_capture::Settings {
-            in_flight_bytes: IN_FLIGHT,
-            ..app_capture::Settings::default()
-        }),
+        uploads: Uploads::new(app_capture::Settings::part(IN_FLIGHT)),
         usage: Usage::default(),
     });
     let mut router = OpenApiRouter::new();

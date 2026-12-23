@@ -11,7 +11,8 @@ use futures::StreamExt as _;
 use tokio::time::{Instant, timeout, timeout_at};
 use zstd::stream::raw::{DParameter, InBuffer, Operation as _, OutBuffer};
 
-use crate::intake::{Hold, INLINE_BYTES, Intake, Place, Refused};
+use crate::arriving::{Busy, LOOK, Pace, TINY_TIME};
+use crate::intake::{Hold, INLINE_BYTES, Intake, Place, Refused, TINY_BYTES};
 
 /// Enough to recognise a format and the memory that it needs.
 const HEAD_BYTES: usize = 18;
@@ -27,12 +28,6 @@ const DRAIN: Duration = Duration::from_secs(5);
 /// How long a body that is still arriving keeps its [`Place`]. A slow client then
 /// goes on without one: it must not keep others out by what it only announced.
 const PLACE_TIME: Duration = Duration::from_secs(2);
-
-/// While memory is short, a body must bring this many bytes in this time: 2 KiB/s, less
-/// than the slowest phones do. Otherwise clients that send nothing, or a byte now and
-/// then, could keep the memory for minutes.
-const PACE_TIME: Duration = Duration::from_secs(5);
-const PACE_BYTES: usize = 10 * 1024;
 
 /// How much larger a body gets if it does not tell.
 const USUAL_FACTOR: usize = 10;
@@ -439,13 +434,15 @@ pub async fn receive(intake: &Intake, body: Body, limit: usize) -> Result<Receiv
     let result = if size.lower() > limit as u64 {
         Err(BodyError::TooLarge(limit))
     } else {
-        match intake.admit() {
+        // The kernel keeps what comes meanwhile, so large ones do not wait.
+        let announced = usize::try_from(size.lower()).unwrap_or(usize::MAX);
+        match wait(announced, || intake.admit().map_err(BodyError::from)).await {
             Ok(hold) => {
                 let mut buffer = Buffer::new(hold, limit);
                 buffer.announced = size.exact().and_then(|size| usize::try_from(size).ok());
                 read(intake, buffer, &mut stream).await
             }
-            Err(refused) => Err(refused.into()),
+            Err(refused) => Err(refused),
         }
     };
     if let Err(BodyError::TooLarge(_) | BodyError::Busy) = result {
@@ -460,6 +457,22 @@ pub async fn discard(body: Body, limit: usize) {
     drain(&mut body.into_data_stream(), limit).await;
 }
 
+/// Tries it again for a while if it is about a request of `size` that is small.
+async fn wait<T>(
+    size: usize,
+    mut attempt: impl FnMut() -> Result<T, BodyError>,
+) -> Result<T, BodyError> {
+    let end = Instant::now() + TINY_TIME;
+    loop {
+        match attempt() {
+            Err(BodyError::Busy) if size <= TINY_BYTES / 2 && Instant::now() < end => {
+                tokio::time::sleep(Duration::from_millis(50)).await;
+            }
+            result => return result,
+        }
+    }
+}
+
 async fn read(
     intake: &Intake,
     mut buffer: Buffer,
@@ -467,12 +480,11 @@ async fn read(
 ) -> Result<Received, BodyError> {
     let started = Instant::now();
     let deadline = started + intake.settings.body_timeout;
-    let mut last = started;
-    let mut pace = (started, 0);
+    let mut pace = Pace::new(started, buffer.announced);
     let mut place = None;
     loop {
-        let idle = last + intake.settings.idle_timeout;
-        let mut until = deadline.min(idle).min(pace.0 + PACE_TIME);
+        let idle = pace.last() + intake.settings.idle_timeout;
+        let mut until = deadline.min(idle).min(Instant::now() + LOOK);
         if place.is_some() {
             until = until.min(started + PLACE_TIME);
         }
@@ -481,15 +493,20 @@ async fn read(
         let before = buffer.data.len();
         match next {
             Ok(Some(chunk)) => {
-                let chunk = chunk.map_err(|_| BodyError::Closed)?;
+                let chunk = chunk.map_err(|error| match Busy::is_in(&error) {
+                    true => BodyError::Busy,
+                    false => BodyError::Closed,
+                })?;
                 let total = before + chunk.len();
                 let is_large = before <= INLINE_BYTES && total > INLINE_BYTES;
                 if is_large && now < started + PLACE_TIME {
                     let size = buffer.announced.unwrap_or(total).max(total);
                     place = Some(intake.budget.place(size)?);
                 }
-                buffer.push(&chunk)?;
-                last = now;
+                wait(total, || buffer.push(&chunk)).await?;
+                let after = Instant::now();
+                pace.skip(after - now);
+                pace.add(chunk.len(), after);
             }
             Ok(None) => return Ok(Received { buffer, place }),
             Err(_) if now >= deadline || now >= idle => return Err(BodyError::Stalled(before)),
@@ -498,12 +515,8 @@ async fn read(
         if now >= started + PLACE_TIME {
             place = None;
         }
-        if now >= pace.0 + PACE_TIME {
-            let total = buffer.data.len();
-            if total - pace.1 < PACE_BYTES && intake.budget.is_tight() {
-                return Err(BodyError::Stalled(total));
-            }
-            pace = (now, total);
+        if pace.is_too_slow(&intake.budget, Instant::now()) {
+            return Err(BodyError::Stalled(buffer.data.len()));
         }
     }
 }

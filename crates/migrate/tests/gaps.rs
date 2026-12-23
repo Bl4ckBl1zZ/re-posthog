@@ -837,6 +837,49 @@ async fn flags_with_cohorts_that_depend_on_events() {
     );
 }
 
+/// What the source does at its own times and the new instance does not.
+#[tokio::test(flavor = "multi_thread")]
+async fn times_of_exports_and_flags_that_switch_themselves_off() {
+    let fixture = Fixture::new("own_times").await;
+    fixture
+        .sql(
+            r#"ALTER TABLE posthog_featureflag ADD rollback_conditions jsonb;
+            INSERT INTO posthog_featureflag (id, team_id, key, name, filters, active, created_at, rollback_conditions) VALUES
+              (30, 1, 'f30', '', '{"groups": []}', true, now(), '[{"threshold": 5}]'),
+              (31, 1, 'f31', '', '{"groups": []}', true, now(), '[]'),
+              (32, 1, 'f32', '', '{"groups": []}', true, now(), 'null'),
+              (33, 1, 'f33', '', '{"groups": []}', false, now(), '[{"threshold": 5}]');
+            CREATE TABLE posthog_batchexportdestination (id int PRIMARY KEY, type varchar(64), config jsonb);
+            INSERT INTO posthog_batchexportdestination VALUES (1, 'S3', '{}'), (2, 'Snowflake', '{}');
+            CREATE TABLE posthog_batchexport (id int PRIMARY KEY, team_id int, name text, destination_id int,
+              "interval" varchar(64), paused bool, deleted bool, timezone varchar(240) NOT NULL DEFAULT 'UTC',
+              interval_offset int, start_at timestamptz, end_at timestamptz);
+            INSERT INTO posthog_batchexport VALUES
+              (1, 1, 'zone', 1, 'day', false, false, 'Europe/Berlin', NULL, NULL, NULL),
+              (2, 1, 'hour', 1, 'week', false, false, 'UTC', 3600, NULL, NULL),
+              (3, 1, 'later', 1, 'hour', false, false, 'UTC', NULL, '2100-01-01Z', NULL),
+              (4, 1, 'ends', 1, 'hour', false, false, 'UTC', NULL, NULL, '2100-01-01Z'),
+              (5, 1, 'began', 1, 'day', false, false, 'UTC', 0, '2020-01-01Z', NULL),
+              (6, 1, 'hourly', 1, 'hour', false, false, 'Europe/Berlin', NULL, NULL, NULL),
+              (7, 1, 'elsewhere', 2, 'day', false, false, 'Europe/Berlin', NULL, NULL, NULL),
+              (8, 1, 'off', 1, 'day', true, false, 'Europe/Berlin', NULL, NULL, NULL)"#,
+        )
+        .await;
+    let report = fixture.check().await;
+    expect(&report, &["warning batch_exports [times]", "(4)"]);
+    expect(&report, &["warning flags [rollback_conditions]", "(1)"]);
+    // An older version, with only some of the columns.
+    fixture
+        .sql(
+            "ALTER TABLE posthog_featureflag DROP rollback_conditions; \
+             ALTER TABLE posthog_batchexport DROP timezone, DROP interval_offset",
+        )
+        .await;
+    let report = fixture.check().await;
+    expect(&report, &["warning batch_exports [times]", "(2)"]);
+    assert!(matching(&report, &["rollback_conditions"]).is_empty());
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn people_who_will_be_shut_out() {
     let fixture = Fixture::new("shut_out").await;

@@ -172,8 +172,13 @@ fn subscriber(_: &mut Cx<'_>, old: &Old) -> Vec<Row> {
 const SLACK: &str =
     "Open the alert and enter the address of an incoming webhook for this channel in Slack.";
 
-/// The events of insight alerts. Others, such as the end of one, have no message here.
-const FIRES: [&str; 2] = ["$insight_alert_firing", "$insight_alert_incident_opened"];
+/// The events of alerts. Others, such as the end of one, have no message here.
+const FIRES: [&str; 4] = [
+    "$insight_alert_firing",
+    "$insight_alert_incident_opened",
+    "$logs_alert_firing",
+    "$logs_alert_incident_opened",
+];
 
 /// The names of the events that a function waits for.
 fn events(old: &Old) -> impl Iterator<Item = &str> {
@@ -184,10 +189,11 @@ fn events(old: &Old) -> impl Iterator<Item = &str> {
     events.filter_map(|event| event["id"].as_str())
 }
 
-/// Whether a function tells of an insight alert, so it is not a destination.
+/// Whether a function tells of an alert on an insight or on logs, so it is not a destination.
 pub fn is_channel(old: &Old) -> bool {
     old.text("type") == Some("internal_destination")
-        && events(old).any(|name| name.starts_with("$insight_alert_"))
+        && events(old)
+            .any(|name| name.starts_with("$insight_alert_") || name.starts_with("$logs_alert_"))
 }
 
 fn channel(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
@@ -203,7 +209,10 @@ fn channel(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
         return left("were switched off, and channels of alerts cannot be off here. Not copied");
     }
     if !events(old).any(|name| FIRES.contains(&name)) {
-        return left("only tell when an alert ends, which the new instance does not. Not copied");
+        return left(
+            "only tell when an alert ends or breaks. The new instance tells that in the channels \
+             that hear of its start, or not at all. Not copied",
+        );
     }
     let properties = old.get("filters")["properties"].as_array();
     let alert = properties.into_iter().flatten().find_map(|property| {

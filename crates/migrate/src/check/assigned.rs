@@ -137,11 +137,6 @@ const LEFT: &[(&str, &str)] = &[
 const LEFT_NEWER: &[(&str, &str)] = &[
     ("posthog_filesystemshortcut", "shortcuts of the sidebar"),
     (
-        "posthog_eventfilterconfig",
-        "filters that drop events when they arrive. The new instance stores such events: stop \
-         sending them, or drop them in front of it",
-    ),
-    (
         "posthog_eventfilterpipelineoverride",
         "switches that drop all events of an environment. The new instance stores them",
     ),
@@ -169,6 +164,9 @@ const LEFT_NEWER: &[(&str, &str)] = &[
         "rules for flags: tags that they need, and the hosts that may ask for them",
     ),
 ];
+
+/// Newer than the map, and copied all the same: filters that drop events when they arrive.
+const COPIED_NEWER: &[&str] = &["posthog_eventfilterconfig"];
 
 /// Newer than the map too. PostHog fills them by itself, and nothing of a user is in them.
 const BY_ITSELF: &[&str] = &[
@@ -209,7 +207,7 @@ enum Fate {
 }
 
 fn fate(table: &str) -> Option<Fate> {
-    if COPIED.contains(&table) {
+    if COPIED.contains(&table) || COPIED_NEWER.contains(&table) {
         return Some(Fate::Copied);
     }
     if CHECKED.iter().any(|(name, _)| *name == table) {

@@ -5152,7 +5152,11 @@ export interface components {
             calculation_interval: string | null;
             /** @description `{"type": "absolute_value" | "relative_increase" | "relative_decrease"}` */
             condition?: Record<string, never> | null;
-            /** @description `TrendsAlertConfig`, `HogQLAlertConfig` or `FunnelsAlertConfig`, by its `type`. */
+            /**
+             * @description `TrendsAlertConfig`, `HogQLAlertConfig` or `FunnelsAlertConfig`, by its `type`.
+             *     With `"once": true` only the first check that fires sends messages, until the alert has
+             *     ended, and the next one not before `cooldown_minutes`.
+             */
             config?: Record<string, never> | null;
             /**
              * @description Finds unusual values instead of comparing with limits: `{"type": "zscore" | "mad" |
@@ -6781,6 +6785,7 @@ export interface components {
             /** @description Why the log refuses everything until the server is started again. */
             log_failure?: string | null;
             persons: components["schemas"]["PersonStatus"];
+            places: components["schemas"]["Places"];
             postgres: components["schemas"]["DatabaseStatus"];
             recordings?: components["schemas"]["RecordingStatus"] | null;
             /** @description The largest tables of both databases. */
@@ -7305,7 +7310,7 @@ export interface components {
             base_version: number;
             /** @description Stays as it was if left out. `null` removes it. */
             config?: Record<string, never> | null;
-            /** @description Changes to the text, instead of `prompt`. */
+            /** @description Changes to the text, instead of `prompt`. At most 100. */
             edits?: components["schemas"]["Edit"][] | null;
             prompt?: Record<string, never> | null;
             version_description?: string | null;
@@ -7360,6 +7365,8 @@ export interface components {
             allowed_domains: string[];
             /** Format: date-time */
             created_at: string;
+            /** @description New projects and environments do not keep the addresses of clients. */
+            default_anonymize_ips: boolean;
             /** @description Members without a second factor cannot access the organisation. */
             enforce_2fa: boolean;
             /** Format: uuid */
@@ -8282,6 +8289,20 @@ export interface components {
                 [key: string]: components["schemas"]["Person"];
             };
         };
+        /** @description Which file says where an address is, for the countries and cities of new events. */
+        Places: {
+            /** @description Such as `DBIP-City-Lite`, or null. */
+            database?: string | null;
+            /** @description It came with the server, and is not from `GEOIP_DATABASE`. */
+            is_built_in: boolean;
+            /**
+             * Format: int64
+             * @description When it was made, in seconds since 1970.
+             */
+            made_at?: number | null;
+            /** @description What somebody has to do about it, if anything. */
+            warning?: string | null;
+        };
         Plan: {
             baseline_stats?: components["schemas"]["Baseline"] | null;
             /**
@@ -8428,7 +8449,9 @@ export interface components {
             version_description?: string | null;
         };
         PromptList: {
+            /** Format: int64 */
             count: number;
+            /** @description Address of the next page. With many long texts a page has fewer than `limit`. */
             next?: string | null;
             previous?: string | null;
             results: components["schemas"]["Prompt"][];
@@ -8750,7 +8773,7 @@ export interface components {
             prompt: components["schemas"]["Prompt"];
             /** @description Prompts that contain this one, in the newest version or in one with a label. */
             referenced_by: components["schemas"]["Reference"][];
-            /** @description The newest first, at most 1000. */
+            /** @description The newest first, at most 1000, and fewer if they are long. */
             versions: components["schemas"]["Prompt"][];
         };
         Response: {
@@ -9850,6 +9873,8 @@ export interface components {
              *     of the caller. Empty: everybody can get in.
              */
             allowed_domains?: string[] | null;
+            /** @description Changes nothing for environments that exist. */
+            default_anonymize_ips?: boolean | null;
             /** @description Only someone with a second factor can turn this on. */
             enforce_2fa?: boolean | null;
             members_can_create_projects?: boolean | null;

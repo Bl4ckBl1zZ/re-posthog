@@ -128,6 +128,11 @@ export function Combobox({
     >
       <Base.Trigger
         aria-label={ariaLabel}
+        // A letter would choose the first option that begins with it, without a word: also the first
+        // one that somebody types before the box to search in is there.
+        onKeyDown={(event) => {
+          if (event.key.length === 1 && event.key !== ' ') event.preventBaseUIHandler()
+        }}
         className={cx(CONTROL, 'flex items-center gap-2 text-left', inline ? 'w-auto max-w-full' : 'w-full')}
       >
         {icon}

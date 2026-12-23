@@ -110,17 +110,29 @@ What remains:
 - The first update after an upgrade of Docker Compose can replace all containers, because the new
   version may compare them in another way. It took 14 s in a test.
 
-**The gate** is an optional fourth service, a Caddy with a limit of 192 MB, usually about 20 MB. It
+**The gate** is an optional fourth service, a Caddy with a limit of 384 MB, usually about 20 MB. It
 holds requests in front of the app, and an update does not replace it.
 
     ./analytics install --gate 127.0.0.1:8001     # then let the proxy use this address
     ./analytics install --gate off                # after the proxy uses the app again
 
 Neither restarts the app, and both addresses work at the same time, so nothing is lost if the
-proxy is changed in between. `TRUSTED_PROXIES` stays as it is. It has about 1,000 connections, so
-that what it holds fits in its memory; somebody who opens more while the app is away makes others
-wait. In Dokploy, choose `deploy/compose.gate.yml` as the compose path and the service `gate` for
+proxy is changed in between. `TRUSTED_PROXIES` stays as it is. In Dokploy, choose `deploy/compose.gate.yml` as the compose path and the service `gate` for
 the domain, and leave `TRAEFIK_HOST` empty.
+
+What strangers can do to the gate, measured for 20 s with a small server in place of the app, which was also away for 10 s:
+
+| Slow connections | Memory | Others |
+|---|---|---|
+| 2,000 with 300 KB of headers | 122 MB | served within 1.3 s |
+| 600 with bodies of 1 MB | 77 MB | served within 1 s |
+| 2,000 with bodies of 60 KB | 183 MB | served within 1.1 s |
+| 4,000 without a request | 49 MB | served within 1 s |
+| Half of all these at once, and 1,000 that leave large answers | 238 MB | wait up to 20 s, as all 2,000 places are taken |
+| 2,000 that ask for 700 KB and do not take it | over 384 MB | **the gate ends**, and Docker starts it again |
+
+While the app is away, a few requests get a 502 after 10 s. A higher limit in `deploy/compose.gate.yml` helps against the
+last line.
 
 ## When the databases do not work
 
@@ -341,6 +353,58 @@ as it takes if they are of a newer version of the server.
 - The token of a project is public, as it is in your pages. With it, anybody can send events and invent persons and names of
   events, but read nothing except flags, surveys and settings of the SDK. As in PostHog, there is no limit on events.
 
+## Large and slow requests
+All that is still on its way to the app shares 192 MB: events, recordings, logs, flags and the API. For events, recordings
+and logs that also covers what a body becomes, until it is on the disk. Flags and the API get at most 64 MB of it together,
+logs 96 MB, and events always have a quarter that no other kind can take.
+- **Normally** a body may pause for 30 s and take 120 s. A recording of 1 MB arrives at 9 KB/s, one of 5 MB at 44 KB/s.
+  posthog-js itself gives up after 60 s.
+- **When half of it is used**, a body must bring 10 KB in 5 s (2 KB/s).
+- **When five eighths are used**, it must not pause for 2 s either.
+- A body of up to 64 KB, such as events that a page sends when it is left, has 10 s before both, and is not refused for the
+  share of its address.
+- **While half is used**, one public address gets at most a quarter of all.
+- Very large uploads take turns: 3 of 24 MB can arrive at the same moment, or 50 of 1 MB. Others get 503 and come later.
+- What has to go gets 503 with `Retry-After`, or 408 on `/i/v1/`. SDKs send it again, see
+  [client-behaviour.md](compat/sdk/client-behaviour.md). A small request waits up to 4 s for room before that.
+- The head of a request can have 32 KB, then the answer is 431.
+
+**Connections** share 128 MB: 16 KB for one that nobody uses, so about 8,000 of them, and more while a request or an answer
+is on its way. When there is no room for a new one, others close: first those of addresses that have more than half of what
+each could have, or over a sixteenth of the room, then idle ones, then those whose request does not come, then the slowest.
+Such an address gets a new connection only in place of one that it has, and none if it has over 640 KB, which no browser
+reaches. The same happens when the kernel has over 96 MB for the connections, such as answers that nobody takes. With a
+proxy in front (`TRUSTED_PROXIES` over 0) no address goes first, since all connections come from the proxy. The app speaks
+HTTP/1.1 only. Its buffers for a connection are small: without a proxy, a client 100 ms away sends at most about 1.3 MB/s,
+and gets half of that. A recording of 20 MB then takes 16 s. With a proxy on the same machine this does not matter.
+
+During such an attack from many addresses, a browser that connects directly can lose something too: with several new
+connections at once, the last one can close the first before its request has come, and the rest of a large answer can be cut
+off for a slow client. With a proxy in front, the first cannot happen.
+
+With 64 MB for flags that were read, and about 100 MB when nobody asks, all of this is at most about 480 MB of the 768.
+
+`TRUSTED_PROXIES` has to be right for the share of an address. Without it all clients come from the proxy. A private address
+has no share. If it is a public one, such as that of Cloudflare, all clients together count as one, and large requests are
+refused earlier while memory is short. An IPv6 address counts together with its /64. People behind one public address, as in
+an office, share what it gets: one of them who uses it up is in the way of the others, but only while there is no room.
+
+**The memory of Traefik** is not part of this. It takes heads of up to 1 MB for each connection before the app sees anything.
+From version 3.8 it can be told to take less, in its own file: in Dokploy *Traefik File System*, `traefik.yml`, then restart
+Traefik. This is for all sites behind it, so another site that needs larger heads decides the number:
+
+    entryPoints:
+      websecure:
+        http:
+          maxHeaderBytes: 32768
+        transport:
+          respondingTimeouts:
+            readTimeout: 120s
+
+Add the same to `web`, and keep what is already there. Older versions do not start with a setting that they do not know;
+`docker exec dokploy-traefik traefik version` shows yours. `readTimeout` is for the whole request: a shorter one breaks large
+uploads of phones.
+
 ## Events that cannot be read
 If a disk loses data, some events that wait on it can become unreadable. The server first reads out every event that is
 still whole, before and after the damage, and stores it as usual. Only the rest is kept, as files in `DATA_DIR`:
@@ -552,7 +616,7 @@ them for a shorter time.
 
 ## State and numbers
 Someone who manages the installation finds "Instance" at the bottom of the menu: versions, how far ingestion is
-behind, the size of the log, disks and jobs. The same as JSON: `GET /api/instance/status`.
+behind, the size of the log, disks and jobs, and which file says where addresses are. The same as JSON: `GET /api/instance/status`.
 
 `GET /_metrics` has the numbers of all modules for Prometheus. It needs a personal API key of an instance admin with
 full access, as a bearer token:

@@ -314,6 +314,19 @@ impl<'de> Deserialize<'de> for AnyValue {
     }
 }
 
+/// The value of an attribute as PostHog keeps it, so that a filter finds new ones and those
+/// that were copied from there: 440.0 is `440`, and bytes are base64 without quotes.
+pub fn attribute_text(value: Value) -> String {
+    let whole = value.as_f64().filter(|_| value.is_f64());
+    let whole = whole.filter(|number| number.fract() == 0.0 && number.abs() < 1e15);
+    match (whole, value) {
+        (Some(number), _) => format!("{number:.0}"),
+        (_, Value::Null) => String::new(),
+        (_, Value::String(text)) => text,
+        (_, value) => value.to_string(),
+    }
+}
+
 impl AnyValue {
     pub fn into_json(self) -> Value {
         match self.value {
@@ -332,6 +345,10 @@ impl AnyValue {
             }
             Some(Any::Bytes(bytes)) => BASE64_STANDARD.encode(bytes).into(),
         }
+    }
+
+    pub fn into_attribute(self) -> String {
+        attribute_text(self.into_json())
     }
 
     /// Text as it is, everything else as JSON.
@@ -502,4 +519,22 @@ pub fn parse<R: Request>(body: &[u8]) -> Result<R, String> {
         all.append(part.map_err(|error| error.to_string())?);
     }
     Ok(all)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn attributes_are_as_in_posthog() {
+        let text = |value: Any| AnyValue { value: Some(value) }.into_attribute();
+        assert_eq!(text(Any::Double(440.0)), "440");
+        assert_eq!(text(Any::Double(-3.0)), "-3");
+        assert_eq!(text(Any::Double(440.125)), "440.125");
+        assert_eq!(text(Any::Int(440)), "440");
+        assert_eq!(text(Any::Bool(true)), "true");
+        assert_eq!(text(Any::Text("440.0".into())), "440.0");
+        assert_eq!(text(Any::Bytes(b"\x00\x01binary".to_vec())), "AAFiaW5hcnk=");
+        assert_eq!(AnyValue { value: None }.into_attribute(), "");
+    }
 }

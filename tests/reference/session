@@ -62,6 +62,12 @@ some() {
     python3 -I "$repo/tests/differential/diff.py" collect --to "$REFERENCE_CREDENTIALS" -o "$folder/some/answers.json.gz" \
       --parts "$folder/some" --stage ask "${options[@]}"
 }
+# What PostHog says about a question that it cannot answer is only in its log.
+ask_again() {
+  python3 -I "$repo/tests/differential/ask_again.py" "$REFERENCE_CREDENTIALS" "$RECORDED" && return 0
+  docker logs --tail 400 "$(docker ps -aq --filter label=reference --filter label=com.docker.compose.service=web)" >"$folder/refused-web.log" 2>&1
+  return 1
+}
 mirror() { lane ingest:22600 && cd "$repo" && "$MIRROR" --ignored --nocapture; }
 
 if [[ ${1:-} != inside ]]; then
@@ -82,8 +88,8 @@ if [[ ${1:-} != inside ]]; then
   if [[ -e $folder/recorded.done ]]; then
     # The stage of the first step that is left.
     first=databases
-    for next in definitions:prepare refused:ask ${QUESTIONS:+questions:ask} recordings:rehearsal schema:databases move-copy:databases move-mirror:ingest mirror:ingest \
-      move-history:ingest move-ask:verify flags:verify move-finish:ingest move-back:ingest; do
+    for next in ${RECORDED:+again-asked:everything} ${MOVE:+issues-before:everything} definitions:prepare refused:ask ${QUESTIONS:+questions:ask} recordings:rehearsal schema:databases move-copy:databases move-mirror:ingest mirror:ingest \
+      move-history:ingest move-ask:verify flags:verify move-finish:ingest move-back:ingest move-issues:ingest; do
       if [[ ! -e $folder/${next%:*}.done ]]; then first=${next#*:}; break; fi
     done
   fi
@@ -102,6 +108,15 @@ if [[ ! -e $folder/recorded.done ]]; then
   touch "$folder/recorded.done"
 fi
 if [[ ${ONLY:-} == recording ]]; then exit "$failed"; fi
+# RECORDED=<the folder of tests/reference/window>: what was refused there is asked again, and
+# after the move our server is compared with it (after-move).
+if [[ -n ${RECORDED:-} ]]; then
+  step again-asked everything ask_again || true
+  export AFTER_MOVE=$here/after-move FOLDER=$folder/after-move
+fi
+# The same exceptions there now and here in the end, see tests/differential/moved_issues.py.
+export ISSUES=$folder/issues.json AFTER_ALL=$here/after-all
+[[ -z ${MOVE:-} ]] || step issues-before everything python3 -I "$repo/tests/differential/moved_issues.py" before "$REFERENCE_CREDENTIALS" "$ISSUES" || unset AFTER_ALL
 step definitions prepare "${definitions[@]}" || true
 step refused ask again || true
 [[ -z ${QUESTIONS:-} ]] || step questions ask some || true
@@ -123,5 +138,6 @@ fi
 step flags verify python3 -I "$here/ask_flags.py" "$folder/flags.json" || true
 ((!moving)) || step move-finish ingest move finish || moving=0
 ((!moving)) || step move-back ingest move back || moving=0
+[[ -z ${AFTER_ALL:-} ]] || ((!moving)) || step move-issues ingest move issues || moving=0
 begin "the end"
 exit "$failed"

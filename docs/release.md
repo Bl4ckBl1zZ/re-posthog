@@ -18,12 +18,23 @@ The worktree is copied when the job starts, so a job that waits can still get a 
 The commit is in the label `org.opencontainers.image.revision`, in `GET /_health`, in the
 menu of the account and in the first line of the log.
 
+**Places of addresses.** The program has DB-IP City Lite in it: 125 MB, or 57 MB of what a server downloads for
+each version. A new one comes each month, and its maker keeps only the last two. So before each release:
+
+    tools/release --places             # month and checksum in the Dockerfile
+    git commit -m 'Places of 2027-01' Dockerfile
+    PLACES=yes tools/release
+
+Without `PLACES=yes`, an image has none, which is fine for tests. `--push` refuses that, and one that is older than the last month. An old version can only be built again while the builder still
+has its file in the cache.
+
 Before `--push`, test the image that will be published:
 
 | Test | Time |
 |---|---|
 | `deploy/test/page.sh <image>`: every command and file of [install.md](install.md) on an empty machine, taken from the page | 75 s |
 | `deploy/test/real.sh <image>`: install, backup, restore, a new server | 2 min |
+| `deploy/test/places.sh <image>`: countries and cities of a fresh install, and a file of the operator. For both images | 1 min |
 | `deploy/test/update-real.sh <old image> <image>`: update under load, back, a migration that fails | 3 min |
 | `deploy/test/log-real.sh <old image> <image>`: parts of the data that do not fit together | 3 min |
 | `deploy/test/gap.sh <image>`: what real SDKs lose during a restart and an update, with and without the gate. Needs Node, Chromium and Python with `posthog` | 90 s |

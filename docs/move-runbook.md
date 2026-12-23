@@ -22,8 +22,9 @@ decision 2.** From there every event of your apps and every flag comes from the 
 | 9 Do by hand what cannot be copied | up to an hour of yours | Not touched |
 | 10 Keep both | two weeks | Gets a copy of every event |
 
-**State of this page:** its commands were run as they stand here on a test server up to decision 2, with made-up
-data. The steps from the mirror on are still being tried in this form. Do not use them before this note is gone.
+**State of this page:** all its commands were run as they stand here on a test server, from the first to the last,
+with a few made-up events beside a stand-in for PostHog. The switch of the address was tested apart from them, in a
+Dokploy. Not yet run: the page beside a whole, real PostHog.
 
 Replace these names everywhere on this page:
 
@@ -257,7 +258,8 @@ or to name another person, right after the copy:
 What people do in PostHog meanwhile, and events of the last minutes, can differ: copy again, then compare
 again. [Step 8](#8-verify) says how to read the result.
 
-You can log in at `https://new.example.com` with your PostHog password now, and look around. **Change
+You can log in at `https://new.example.com` with your PostHog password now, and look around. (If a
+passkey is your only second factor, set up an authenticator app at PostHog and copy again first.) **Change
 nothing here yet**, and leave alerts and destinations off.
 
 ## DECISION 2: mirror and switch
@@ -285,7 +287,7 @@ Test it with the token of one of your projects:
 cd "/etc/dokploy/compose/$NEW/code/deploy"
 TOKEN=phc_your_project_token
 curl -sS -H 'content-type: application/json' https://new.example.com/batch/ \
-  -d "{\"api_key\": \"$TOKEN\", \"batch\": [{\"event\": \"move_test\", \"distinct_id\": \"move-test\"}]}"
+  -d "{\"api_key\": \"$TOKEN\", \"batch\": [{\"event\": \"move_test\", \"distinct_id\": \"move-test\"}]}"; echo
 sleep 60
 docker exec "$OLD-clickhouse-1" clickhouse-client -d posthog -q "SELECT count() FROM events WHERE event = 'move_test'"
 ```
@@ -299,8 +301,10 @@ docker logs --since 10m "$NEW-app-1" 2>&1 | grep -i mirror
 
 Then `MIRROR_URL` is wrong, or a firewall keeps the containers of this server from its own address.
 
-**6b. Switch the address.** Both instances run all the time, and PostHog is not touched. *This order is being
-tested with a request every 50 ms. It is not proven yet.*
+**6b. Switch the address.** Both instances run all the time, and PostHog is not touched. Tested in a
+Dokploy with 20 requests a second, there and back several times: none of 1,481 failed, and the slowest took a second.
+The old product was a small stand-in there and not a PostHog. More about it:
+[install.md](install.md#an-address-that-another-product-has).
 
 1. In the *Environment* of the new service, change these two lines, and deploy it:
 
@@ -312,7 +316,7 @@ tested with a request every 50 ms. It is not proven yet.*
 
 ```bash
 cd "/etc/dokploy/compose/$NEW/code/deploy"
-curl -sS https://analytics.example.com/_ready
+curl -sS https://analytics.example.com/_ready; echo
 curl -sS -o /dev/null -w '%{http_code}\n' https://old.example.com/_health
 ```
 
@@ -322,12 +326,19 @@ instance for hours. Nothing is lost by that: the next copies bring it.
 
 From now on, change flags, insights and dashboards **only in the new instance**.
 
-**6c. Let in who has no password.** Do this right after the switch, and tell these people before it. There is no social login, no SAML and there are no passkeys here. People with a password use
-that. `check` lists the numbers of those who have none (`users who need a link to set a password`). This
-shows their addresses:
+**6c. Let in who has no password here.** Do this right after the switch, and tell these people before it. There is no
+social login, no SAML and there are no passkeys here. People with a password use that. Two groups have none:
+
+- who never had one at PostHog. `check` lists their numbers (`users who need a link to set a password`);
+- whose only second factor is a passkey (`users with only a passkey as second factor`). Their password is not
+  copied, since it would be enough alone here. Whoever sets up an authenticator app at PostHog before the last copy
+  keeps the password and needs nothing. The others set one up here, after the new password.
+
+This shows their addresses. In place of `0`, write the numbers of the second group from the newest `check`, such as
+`4, 8`:
 
 ```bash
-docker exec "$OLD-db-1" psql -U posthog -d posthog -c "SELECT id, email FROM posthog_user WHERE is_active AND (password = '' OR left(password, 1) = chr(33))"
+docker exec "$OLD-db-1" psql -U posthog -d posthog -c "SELECT id, email FROM posthog_user WHERE is_active AND (password = '' OR left(password, 1) = chr(33) OR id IN (0))"
 ```
 
 **They are locked out until they have a password.** If the new instance can send mail (`SMTP_URL`), tell them to use
@@ -453,10 +464,12 @@ The numbers and pages that differ are in [differences.md](differences.md), in th
 |---|---|
 | Sign-in | Everybody once more. The same password, the same authenticator app and backup codes |
 | Who has no password, since they used Google, GitHub, SAML or a passkey | Needs a new password once: step 6c. `check` says how many |
+| Whose only second factor is a passkey | Needs a new password and an authenticator app: step 6c. Not if the app is set up at PostHog before the last copy |
 | Old links and bookmarks | Lead to the page with the same content. Public links and invitations work |
 | Pages and menu | Look different |
 | Slack | Silent until each channel has the address of an incoming webhook: step 9 |
-| Batch exports | Off until somebody has checked them and switched them on: step 9 |
+| Batch exports | Off until somebody has checked them and switched them on: step 9. Here they run for whole hours or days in UTC: an hour or a time zone of their own, a first and a last day do not come along. The list of step 9 names them |
+| Flags that switch themselves off, such as after many errors | They stay on. Only older versions of PostHog do that. `check` counts them |
 | Destinations without a template here, such as CRMs and ads | Off or missing: step 9 |
 | Alerts, reports, webhooks | Come from the new instance after the cutover. Reports have tables and no pictures |
 | Countries and cities of new events | Missing without a file, or without regions: step 2 |

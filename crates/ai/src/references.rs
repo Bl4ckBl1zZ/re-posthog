@@ -75,7 +75,10 @@ pub async fn referenced_by(
     name: &str,
 ) -> Result<Vec<Reference>, ApiError> {
     let rows: Vec<(String, String)> = sqlx::query_as(
-        "SELECT p.name, p.prompt #>> '{}' FROM ai_prompts p \
+        // Only the references, as the texts can be long and many.
+        "SELECT DISTINCT p.name, tag[1] FROM ai_prompts p \
+             CROSS JOIN LATERAL regexp_matches(p.prompt #>> '{}', \
+                 '@@@prompt:name=[A-Za-z0-9_-]+\\|[a-z]+=[a-z0-9._-]+@@@', 'g') tag \
          WHERE p.team_id = $1 AND p.archived_at IS NULL AND p.name <> $2 \
              AND strpos(p.prompt #>> '{}', '@@@prompt:name=' || $2 || '|') > 0 \
              AND (EXISTS (SELECT FROM ai_prompt_labels l WHERE l.prompt_id = p.id) \
@@ -87,8 +90,8 @@ pub async fn referenced_by(
     .fetch_all(connection)
     .await?;
     let mut found = BTreeSet::new();
-    for (parent, text) in &rows {
-        for tag in TAG.captures_iter(text).map(|tag| read(&tag)) {
+    for (parent, tags) in &rows {
+        for tag in TAG.captures_iter(tags).map(|tag| read(&tag)) {
             if tag.name == name {
                 let name = parent.clone();
                 found.insert(Reference { name, ..tag });

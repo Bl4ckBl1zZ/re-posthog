@@ -21,6 +21,7 @@ import { type Column, DataTable } from '@/components/table'
 import { Tabs } from '@/components/tabs'
 import { TimeAgo } from '@/components/time'
 import { toast } from '@/components/toast'
+import { PersonName } from '@/features/persons/person-name'
 import { formatDateTime, formatNumber } from '@/lib/format'
 
 import {
@@ -317,11 +318,11 @@ function Body({ issue, scope }: { issue: IssueDetail; scope: Scope }) {
     },
     {
       id: 'person',
-      header: 'Distinct ID',
+      header: 'Person',
       belowOnPhone: true,
-      cell: (row) => <span className="font-mono text-xs wrap-anywhere">{row.distinct_id}</span>,
+      cell: (row) => <PersonName teamId={team.id} distinctId={row.distinct_id} />,
     },
-    { id: 'page', header: 'Page', belowOnPhone: true, cell: ({ properties }) => <Text value={properties.$current_url} /> },
+    { id: 'page', header: 'Page', belowOnPhone: true, cell: ({ properties }) => <PagePath url={properties.$current_url} /> },
     { id: 'browser', header: 'Browser', belowOnPhone: true, cell: ({ properties }) => <Text value={properties.$browser} /> },
     { id: 'release', header: 'Release', belowOnPhone: true, cell: ({ properties }) => <Text value={releaseOf(properties)} /> },
     {
@@ -375,6 +376,18 @@ function Body({ issue, scope }: { issue: IssueDetail; scope: Scope }) {
   )
 }
 
+/** The host is the same in most rows, and would leave no room for the others. */
+function PagePath({ url }: { url: unknown }) {
+  const parsed = typeof url === 'string' ? URL.parse(url) : null
+  return parsed ? (
+    <span title={parsed.href} className="wrap-anywhere">
+      {parsed.pathname}
+    </span>
+  ) : (
+    <Text value={url} />
+  )
+}
+
 const Text = ({ value }: { value: unknown }) =>
   typeof value === 'string' && value !== '' ? <span className="wrap-anywhere">{value}</span> : null
 
@@ -411,7 +424,7 @@ function EventPanel({ event }: { event: IssueEvent }) {
   return (
     <Panel
       title={formatDateTime(event.timestamp, team.timezone)}
-      description={<span className="wrap-anywhere">{event.distinct_id}</span>}
+      description={<PersonName teamId={team.id} distinctId={event.distinct_id} />}
       actions={
         <>
           {event.has_recording && <Recording event={event} />}

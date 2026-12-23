@@ -7,6 +7,7 @@ import { textWidth, truncate } from './core/measure'
 import { single } from './series/trends'
 import { BREAKDOWN_OTHER, type ChartProps, type TrendPoint, type TrendResult, type ValueFormat } from './types'
 import { Frame } from './ui/Frame'
+import { PlacesCredit } from './ui/PlacesCredit'
 import { MarkPlot, type Mark } from './ui/Plot'
 
 export interface WorldMapProps extends ChartProps {
@@ -67,6 +68,7 @@ export function WorldMap({ results, format, onPointClick, ...props }: WorldMapPr
     <Frame
       chart={props}
       empty={!rows.length}
+      credit={<PlacesCredit />}
       table={() => ({
         columns: ['Country', 'Code', 'Value', 'Share'],
         rows: rows.map(({ code, value }) => [

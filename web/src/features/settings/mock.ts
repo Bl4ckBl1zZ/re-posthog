@@ -233,6 +233,7 @@ export const mock: MockFeature = (world) => {
       const project = {
         id,
         name: String(body.name),
+        is_private: false,
         effective_membership_level: Math.max(owner.membership_level, LEVELS.admin),
         environments: [team],
       }

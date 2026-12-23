@@ -3,6 +3,9 @@
 # Usage: tools/release [arm64|amd64 ...]            build and test, as analytics:<arch>
 #        tools/release --push <image>:<tag>         publish what was built: <tag>-arm64,
 #                                                   <tag>-amd64, and <tag> for both
+#        tools/release --places                     puts the newest places of addresses into
+#                                                   the Dockerfile: before each release, commit it
+# For a release, PLACES=yes puts the places of addresses into the program: 125 MB.
 # Nothing is compiled under emulation. The builder may use 4 GB (BUILD_MEMORY) and
 # compiles 3 crates at once (BUILD_JOBS): one of them can take more than 1 GB, and
 # with too little memory for all of them the build takes hours. The first build takes about half an hour
@@ -18,7 +21,22 @@ exec 9> "/tmp/$builder.lock"
 flock 9
 native=$(docker version -f '{{.Server.Arch}}')
 
+if [[ ${1:-} == --places ]]; then
+  month=$(date -u +%Y-%m) file=$(mktemp) page=$(mktemp)
+  trap 'rm -f "$file" "$page"' EXIT
+  curl -fsS --retry 3 -o "$file" "https://download.db-ip.com/free/dbip-city-lite-$month.mmdb.gz"
+  # The page of the maker has the SHA-1 of the content.
+  curl -fsS --retry 3 -A Mozilla/5.0 -o "$page" https://db-ip.com/db/download/ip-to-city-lite
+  sum=$(gunzip -c "$file" | sha1sum | cut -d' ' -f1)
+  grep -q "$sum" "$page" || { echo "the page of the maker does not have the checksum of this file, $sum" >&2; exit 1; }
+  sed -i "s/^ARG PLACES_MONTH=.*/ARG PLACES_MONTH=$month/; s/^ARG PLACES_SHA256=.*/ARG PLACES_SHA256=$(sha256sum "$file" | cut -d' ' -f1)/" Dockerfile
+  grep '^ARG PLACES' Dockerfile
+  exit
+fi
 if [[ ${1:-} == --push ]]; then
+  month=$(sed -n 's/^ARG PLACES_MONTH=//p' Dockerfile)
+  [[ $month == "$(date -u +%Y-%m)" || $month == "$(date -u -d "$(date -u +%Y-%m-15) -1 month" +%Y-%m)" ]] ||
+    { echo "the places of addresses are of $month. Run tools/release --places, commit, and build again" >&2; exit 1; }
   image=$2 tag=${2##*:}
   about() { docker image inspect -f "$2" "$1" 2> /dev/null; }
   # The images must be those of the version, so that its files and its program belong together.
@@ -30,6 +48,7 @@ if [[ ${1:-} == --push ]]; then
       { echo "$name was not tested here" >&2; exit 1; }
     built=$(about "$name" '{{index .Config.Labels "org.opencontainers.image.revision"}}')
     [[ $built == "$commit" ]] || { echo "$name was built from $built, and $tag is $commit" >&2; exit 1; }
+    [[ $(about "$name" '{{index .Config.Labels "places"}}') == yes ]] || { echo "$name has no places of addresses. Build it with PLACES=yes" >&2; exit 1; }
     [[ $(about "$name" '{{.Architecture}}') == "$arch" ]] || { echo "$name is for another platform" >&2; exit 1; }
   done
   for arch in arm64 amd64; do
@@ -58,7 +77,7 @@ for arch in "${architectures[@]}"; do
   started=$SECONDS
   # File times in the image, so that the same sources give the same image.
   SOURCE_DATE_EPOCH=315532800 docker buildx build --builder "$builder" --platform "linux/$arch" --load --provenance=false --progress plain \
-    --build-arg CARGO_BUILD_JOBS="${BUILD_JOBS:-3}" --build-arg COMMIT="$commit" --label "org.opencontainers.image.revision=$commit" \
+    --build-arg CARGO_BUILD_JOBS="${BUILD_JOBS:-3}" --build-arg COMMIT="$commit" --build-arg PLACES="${PLACES:-no}" --label "org.opencontainers.image.revision=$commit" \
     --label org.opencontainers.image.source=https://github.com/Bl4ckBl1zZ/re-posthog -t "analytics:$arch" .
   echo "==> built in $((SECONDS - started)) s"
   if [[ $arch == "$native" ]] || docker run --rm --platform "linux/$arch" "analytics:$arch" openapi > /dev/null 2>&1; then

@@ -766,7 +766,11 @@ async fn traces_with_their_spans() {
             json!({"query": {}}),
         )
         .await;
-    assert_eq!(lengths["results"].as_array().unwrap().len(), 2);
+    let lengths = lengths["results"].as_array().unwrap().iter();
+    let lengths: Vec<_> = lengths
+        .map(|bar| bar["bucket_ns"].as_u64().unwrap())
+        .collect();
+    assert_eq!(lengths, [5_000_000, 100_000_000]);
     let bars = s
         .ok("POST", "tracing/spans/sparkline/", json!({"query": {}}))
         .await;
@@ -1228,11 +1232,14 @@ async fn a_filter_as_sql_finds_the_same() {
     use app_query::hogql::{Environment, Options, compile, parse_query};
     let s = setup().await;
     let odd = "it's 100%_ \\ {x:String}";
+    let mut last = log(8, "warn", "none", json!({"a\\'b": "end\\"}));
+    last["traceId"] = "0af7651916cd43dd8448eb211c80319c".into();
+    last["eventName"] = "paid".into();
     let sent = vec![
         log(5, "error", odd, json!({"n": 7, "a": "x", "o'k": "y"})),
         log(6, "error", "Plain", json!({"n": 20, "a": ""})),
         log(7, "info", "other", json!({"a": "xy"})),
-        log(8, "warn", "none", json!({})),
+        last,
         log(20_000, "error", "too old", json!({"a": "x"})),
     ];
     s.store("/i/v1/logs", logs("shop", sent)).await;
@@ -1255,6 +1262,18 @@ async fn a_filter_as_sql_finds_the_same() {
         (filter("log_attribute", "n", "gt", json!(7)), 1),
         (filter("log_attribute", "n", "lte", json!("7")), 1),
         (filter("log_attribute", "o'k", "exact", json!("y")), 1),
+        (filter("log_attribute", "a\\'b", "exact", json!("end\\")), 1),
+        (filter("log_attribute", "a\\'b", "is_set", Value::Null), 1),
+        (
+            filter(
+                "log",
+                "trace_id",
+                "exact",
+                json!("0af7651916cd43dd8448eb211c80319c"),
+            ),
+            1,
+        ),
+        (filter("log", "event_name", "exact", json!("paid")), 1),
         (
             filter("log_resource_attribute", "host", "exact", json!("a1")),
             4,
@@ -1288,6 +1307,45 @@ async fn a_filter_as_sql_finds_the_same() {
         let body = json!({"query": query});
         let (status, _) = s.call(&auth, "POST", "logs/alert_query/", body).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+}
+
+/// "3 of the last 5 checks" of PostHog.
+#[tokio::test]
+async fn bad_checks_are_counted() {
+    use crate::hogql::{Checks, bad_checks};
+    use app_query::execute::{Database, Limits, execute};
+    use app_query::hogql::{Environment, Options, compile, parse_query};
+    let s = setup().await;
+    // In checks of the last 5 minutes, 5 minutes apart: 2, 0, 3, 1 and 0 logs.
+    let ago = [60, 120, 660, 700, 720, 1000];
+    let sent = ago.map(|ago| log(ago, "error", "x", json!({})));
+    s.store("/i/v1/logs", logs("shop", sent.to_vec())).await;
+    for (is_above, limit, every, count, expected) in [
+        (true, 0, 5, 5, 3),
+        (true, 1, 5, 5, 2),
+        (true, 1, 5, 2, 1),
+        // The latest check is good, so the others do not count.
+        (true, 2, 5, 5, 0),
+        (false, 3, 5, 5, 4),
+        (false, 2, 5, 5, 0),
+    ] {
+        let checks = Checks {
+            minutes: 5,
+            every,
+            count,
+            is_above,
+            limit,
+        };
+        let sql = bad_checks(&json!({"severityLevels": ["error"]}), &checks).unwrap();
+        let query = parse_query(&sql).unwrap();
+        let env = Environment::new(s.team.id);
+        let compiled = compile(&query, &env, &Options::default());
+        let compiled = compiled.unwrap_or_else(|error| panic!("{sql}: {error:?}"));
+        let database = Database::of(&s.context);
+        let rows = execute(&database, &compiled, env.timezone, Limits::default()).await;
+        let rows = rows.unwrap_or_else(|error| panic!("{sql}: {error:?}")).rows;
+        assert_eq!(rows, [[json!(expected)]], "{sql}");
     }
 }
 
@@ -1444,6 +1502,74 @@ async fn an_upload_that_is_sent_again_is_stored_once() {
     let sql = format!("SELECT count() FROM logs WHERE team_id = {}", s.other.id);
     let rows = s.context.clickhouse.statement(sql).execute().await.unwrap();
     assert_eq!(&*rows, b"2\n");
+}
+
+/// After a power cut ClickHouse can have the rows of a batch and not its token. Another token
+/// is the same for it.
+#[tokio::test]
+async fn a_batch_whose_token_is_forgotten_is_stored_once() {
+    let s = setup().await;
+    let token = &s.team.api_token;
+    let mut ends = vec![];
+    for n in 0..2 {
+        let lines = [
+            log(1, "info", "it's\n", json!({"n": n})),
+            log(90_000, "info", "old", json!({})),
+        ];
+        let body = logs("a", lines.to_vec()).to_string();
+        send(&s.context, "/i/v1/logs", token, body).await;
+        let name = format!("a{n}");
+        let spans = json!([span(1, 0, &name, 0, 5)]);
+        let spans = json!({"resourceSpans": [{"scopeSpans": [{"spans": spans}]}]});
+        send(&s.context, "/i/v1/traces", token, spans.to_string()).await;
+        ends.push(s.context.log.bounds(STREAM).await.unwrap().end);
+    }
+    let store = async |end: u64, token: &str, is_again: bool| {
+        let batch = s.context.log.read(STREAM, 0, Some(end), 1 << 20).await;
+        let token = format!("{token}-{}", s.team.id);
+        let mut buckets = Default::default();
+        let done = consumer::process(
+            &s.context,
+            FAST,
+            batch.unwrap(),
+            end,
+            (&token, is_again),
+            &mut buckets,
+        );
+        done.await.unwrap();
+        let (logs, spans, _) = stored(&s).await;
+        (logs, spans)
+    };
+    assert_eq!(store(ends[0], "one", false).await, (2, 1));
+    assert_eq!(store(ends[0], "two", true).await, (2, 1));
+    // Only a part of the batch is there.
+    assert_eq!(store(ends[1], "three", true).await, (4, 2));
+    assert_eq!(store(ends[1], "four", true).await, (4, 2));
+}
+
+/// Nothing is said about what is there while an insert of the same batch still runs.
+#[tokio::test]
+async fn a_batch_waits_for_its_insert_that_still_runs() {
+    let s = setup().await;
+    let token = format!("slow-{}", s.team.id);
+    let clickhouse = s.context.clickhouse.clone();
+    let slow = clickhouse
+        .statement(
+            "INSERT INTO logs (team_id, uuid, timestamp, expires_at) SELECT 0, generateUUIDv4(), \
+             now(), now() - sleepEachRow(1) FROM numbers(3) SETTINGS max_block_size = 1",
+        )
+        .setting("insert_deduplication_token", &token);
+    let start = std::time::Instant::now();
+    let wait = async {
+        tokio::time::sleep(Duration::from_millis(700)).await;
+        consumer::wait_for_insert(&s.context.clickhouse, &token)
+            .await
+            .unwrap();
+        start.elapsed()
+    };
+    let (done, waited) = tokio::join!(slow.execute(), wait);
+    done.unwrap();
+    assert!(waited > Duration::from_secs(2), "{waited:?}");
 }
 
 /// The writer stops at each place where it waits, with a repeat in the same batch.

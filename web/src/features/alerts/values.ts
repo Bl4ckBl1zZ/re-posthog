@@ -16,6 +16,8 @@ export interface AlertValues {
   ongoing: boolean
   column: string
   rows: string
+  /** One message until it has ended, and not one at each check. */
+  once: boolean
   interval: CheckInterval
   time: string
   quietFrom: string
@@ -63,6 +65,7 @@ export function toValues(alert: Alert | null, me: string): AlertValues {
     ongoing: config?.check_ongoing_interval === true,
     column: text(config?.column),
     rows: text(config?.evaluation) || 'last_row',
+    once: config?.once === true,
     interval: alert?.calculation_interval ?? 'daily',
     time: alert?.schedule_start_time ?? '',
     quietFrom: quiet?.start ?? '',
@@ -82,6 +85,7 @@ export function toInput(values: AlertValues, kind: InsightKind | null, old: Aler
     return typed.trim() === '' || Number.isNaN(value) ? null : percent ? value / 100 : value
   }
   const kept = old?.config && kindOfConfig(old.config.type) === kind ? old.config : null
+  const once = values.once || kept?.once !== undefined ? { once: values.once } : null
   const ongoing = { check_ongoing_interval: values.ongoing }
   const otherWindows = old?.schedule_restriction?.blocked_windows.slice(1) ?? []
   const hasQuiet = values.quietFrom !== '' && values.quietTo !== ''
@@ -108,11 +112,11 @@ export function toInput(values: AlertValues, kind: InsightKind | null, old: Aler
       : null,
     config:
       kind === 'TrendsQuery'
-        ? { ...kept, type: 'TrendsAlertConfig', series_index: Math.max(0, Number(values.series) - 1), ...ongoing }
+        ? { ...kept, type: 'TrendsAlertConfig', series_index: Math.max(0, Number(values.series) - 1), ...ongoing, ...once }
         : kind === 'HogQLQuery'
-          ? { ...kept, type: 'HogQLAlertConfig', column: values.column || null, evaluation: values.rows }
+          ? { ...kept, type: 'HogQLAlertConfig', column: values.column || null, evaluation: values.rows, ...once }
           : kind === 'FunnelsQuery'
-            ? { ...kept, type: 'FunnelsAlertConfig' }
+            ? { ...kept, type: 'FunnelsAlertConfig', ...once }
             : null,
     calculation_interval: values.interval,
     schedule_start_time: values.time || null,

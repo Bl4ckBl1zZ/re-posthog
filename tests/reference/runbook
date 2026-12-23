@@ -1,0 +1,57 @@
+#!/usr/bin/env bash
+# Follows docs/move-runbook.md literally (deploy/test/move.sh) with the reference as the old PostHog:
+#   REFERENCE_KEEP_FREE_MB=10240 bash tests/reference/runbook FOLDER <program>
+# FOLDER, in the distro, gets a new folder for each run. After `session`, never at the same time.
+# The program is the release one, built on Ubuntu as in this distro. VERIFY_DAYS as in move.sh.
+set -euo pipefail
+here=$(dirname "$(readlink -f "$0")")
+repo=$(readlink -f "$here/../..")
+reference=$repo/tools/test/reference/reference
+# Which services of PostHog a step needs. The first comparison is a part of `first-copy`,
+# and asks for flags and insights. Its flag service also has the file for countries.
+stage_of() {
+  case $1 in
+    prepare | settings | first-copy | switch | verify | verify-again) echo verify ;;
+    mirror) echo ingest ;;
+    check | copy | cutover | back | copy-again | cutover-again | close) echo databases ;;
+    *) echo "runbook: no stage for the step $1" >&2; return 1 ;;
+  esac
+}
+# What a run that did not reach its end has left in the reference.
+clean() {
+  docker exec -i "$OLD_PROJECT-db-1" psql -q -U posthog -d posthog -v ON_ERROR_STOP=1 <<'SQL'
+DO $$ BEGIN
+  IF EXISTS (SELECT FROM pg_roles WHERE rolname = 'migrate') THEN DROP OWNED BY migrate; DROP ROLE migrate; END IF;
+END $$;
+SQL
+  docker exec "$OLD_PROJECT-clickhouse-1" clickhouse-client --multiquery -q "DROP USER IF EXISTS migrate;
+    ALTER TABLE posthog.sharded_events DELETE WHERE event = 'move_test' SETTINGS mutations_sync = 2"
+}
+case ${1:-} in
+  hook)
+    stage=$(stage_of "$2")
+    echo "== step $2 at $(date +%T), with stage $stage"
+    if [[ $(cat "$FOLDER/stage") != "$stage" ]]; then
+      bash "$reference" stage "$stage"
+      echo "$stage" >"$FOLDER/stage"
+    fi
+    if [[ $2 == prepare ]]; then clean; fi
+    ;;
+  inside)
+    export FOLDER=$2
+    echo verify >"$FOLDER/stage"
+    of() { python3 -I -c 'import json, sys; print(json.load(open(sys.argv[1]))[sys.argv[2]])' "$REFERENCE_CREDENTIALS" "$1"; }
+    OLD_URL=$(of base_url) OLD_TOKEN=$(of token) OLD_KEY=$(of api_key) ADMIN=$(of email)
+    export OLD_PROJECT=posthog-ref-rehearsal OLD_URL OLD_TOKEN OLD_KEY ADMIN PERSON=$ADMIN LANE=h PORT=20750 \
+      BASE=$FOLDER/dokploy HOOK="bash $here/runbook hook"
+    bash "$repo/deploy/test/move.sh" "$3"
+    ;;
+  *)
+    folder=${1:?a folder} program=${2:?the program}
+    case $folder in /mnt/* | [!/]*) echo "runbook: the folder must be in the distro, with its whole path" >&2; exit 2 ;; esac
+    [[ -x $program ]] || { echo "runbook: no program $program" >&2; exit 2; }
+    folder=$folder/runbook-$(date +%m%d-%H%M%S)
+    mkdir -p "$folder"
+    exec bash "$reference" run --set rehearsal --stage verify -- bash "$here/runbook" inside "$folder" "$(readlink -f "$program")"
+    ;;
+esac

@@ -446,3 +446,75 @@ async fn strangers_cannot_send_much() {
     let answer = post(&person.cookie, path, body(100_000), true).await;
     assert_ne!(answer.status, 401);
 }
+
+/// Somebody whose second factor at PostHog was a passkey.
+#[tokio::test]
+async fn whoever_lost_a_passkey_sets_up_an_authenticator_app_first() {
+    let server = Server::new(false).await;
+    let organization = server.organization().await;
+    let (_, teams) = server.project(organization, false, 1).await;
+    let member = server.member(organization, 1).await;
+    let key = server.personal_key(member.id, &["*"], None, None).await;
+    let due = "UPDATE users SET second_factor_due = true WHERE id = $1";
+    sqlx::query(due)
+        .bind(member.id)
+        .execute(&server.pool)
+        .await
+        .unwrap();
+    let environment = format!("/api/environments/{}/", teams[0]);
+    let refused = server.get(&member.cookie, &environment).await;
+    refused.expect(403);
+    let me = server.get(&member.cookie, "/api/users/@me/").await;
+    let me = me.expect(200).body;
+    // So the web app shows the page that sets one up.
+    assert!(me["organization"].is_null() && me["organization_refusal"].is_null());
+    assert_eq!(me["is_2fa_enabled"], false);
+    // A key never needed one, and what uses it goes on.
+    server.get(&key, &environment).await.expect(200);
+
+    let secret = server.second_factor(member.id).await;
+    let open = "UPDATE totp_devices SET confirmed_at = NULL WHERE user_id = $1";
+    sqlx::query(open)
+        .bind(member.id)
+        .execute(&server.pool)
+        .await
+        .unwrap();
+    server.get(&member.cookie, &environment).await.expect(403);
+    let token = json!({ "token": crate::support::code(&secret, 0) });
+    let set_up = server.post(&member.cookie, "/api/users/@me/two_factor_validate/", token);
+    set_up.await.expect(200);
+    server.get(&member.cookie, &environment).await.expect(200);
+    // From now on it is up to them.
+    let off = json!({ "current_password": crate::support::PASSWORD });
+    let off = server.post(&member.cookie, "/api/users/@me/two_factor_disable/", off);
+    off.await.expect(200);
+    server.get(&member.cookie, &environment).await.expect(200);
+}
+
+#[tokio::test]
+async fn new_projects_start_with_the_choice_about_client_addresses() {
+    let server = Server::new(false).await;
+    let organization = server.organization().await;
+    let owner = server.member(organization, 15).await;
+    let path = format!("/api/organizations/{organization}/");
+    for drops in [true, false] {
+        let choice = json!({ "default_anonymize_ips": drops });
+        let changed = server.call(&owner.cookie, "PATCH", &path, choice).await;
+        assert_eq!(changed.expect(200).body["default_anonymize_ips"], drops);
+        let name = json!({ "name": "New" });
+        let project = server
+            .post(&owner.cookie, &format!("{path}projects/"), name.clone())
+            .await
+            .expect(201)
+            .body;
+        let more = format!("/api/projects/{}/environments/", project["id"]);
+        server.post(&owner.cookie, &more, name).await.expect(201);
+        let kept = "SELECT anonymize_ips FROM teams WHERE project_id = $1";
+        let kept: Vec<bool> = sqlx::query_scalar(kept)
+            .bind(project["id"].as_i64())
+            .fetch_all(&server.pool)
+            .await
+            .unwrap();
+        assert_eq!(kept, [drops, drops]);
+    }
+}

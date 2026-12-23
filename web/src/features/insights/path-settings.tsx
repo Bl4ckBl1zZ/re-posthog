@@ -81,6 +81,12 @@ export function PathSettings(props: EditorProps) {
           checked={filter.stripQueryString ?? false}
           onChange={(on) => change({ stripQueryString: on || undefined })}
         />
+        <Switch
+          label="Show whole addresses"
+          hint="Otherwise the chart leaves out what all of them begin with."
+          checked={filter.showFullUrls ?? false}
+          onChange={(on) => change({ showFullUrls: on || undefined })}
+        />
         <Setting label="Steps">
           <NumberBox label="Number of steps" min={2} max={20} value={filter.stepLimit ?? 5} onChange={(stepLimit) => change({ stepLimit })} />
         </Setting>

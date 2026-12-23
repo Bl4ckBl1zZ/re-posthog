@@ -159,6 +159,9 @@ describe('values of the form', () => {
       schedule_restriction: other.schedule_restriction,
     })
     expect(difference(input, { ...input, name: 'before' })).toEqual({ name: other.name })
+    const once = { ...other, config: { ...other.config, once: true, cooldown_minutes: 30 } }
+    expect(toInput(toValues(once, 'me'), 'HogQLQuery', once).config).toEqual(once.config)
+    expect(toInput({ ...toValues(once, 'me'), once: false }, 'HogQLQuery', once).config).toMatchObject({ once: false })
   })
 
   test('percent is a part of one on the server', () => {

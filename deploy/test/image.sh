@@ -14,7 +14,8 @@ tar -tf "$work/tar" | grep -v '/$' | sort > "$work/files"
 docker rm "$id" > /dev/null
 # Docker itself adds the empty files in /dev and /etc.
 others=$(grep -vxE '\.dockerenv|dev/console|etc/(hostname|hosts|mtab|resolv.conf)' "$work/files" | tr '\n' ' ')
-[[ $others == 'analytics etc/ssl/certs/ca-certificates.crt ' ]] || fail "unexpected files: $others"
+[[ $others == 'NOTICE analytics etc/ssl/certs/ca-certificates.crt ' ]] || fail "unexpected files: $others"
+tar -xOf "$work/tar" NOTICE | grep -q 'https://db-ip.com' || fail 'NOTICE does not name the maker of the places'
 [[ $(docker image inspect -f '{{.Config.User}}' "$image") == 65532:65532 ]] || fail 'runs as root'
 
 revision=$(docker image inspect -f '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$image")

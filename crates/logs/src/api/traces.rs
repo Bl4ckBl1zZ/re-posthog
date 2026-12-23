@@ -400,8 +400,11 @@ pub(crate) async fn duration_histogram(
     if query["rootSpans"] != false {
         filter.push("is_root_span".into());
     }
+    // 1, 2, 5, 10, 20, 50 and so on, as PostHog's.
     let sql = format!(
-        "SELECT roundToExp2(duration_nano) AS bucket_ns, service_name AS service, \
+        "WITH toUInt64(round(exp10(floor(log10(greatest(duration_nano, 1)))))) AS decade \
+         SELECT decade * multiIf(duration_nano < 2 * decade, 1, duration_nano < 5 * decade, 2, 5) \
+         AS bucket_ns, service_name AS service, \
          count() AS count FROM trace_spans WHERE {} GROUP BY bucket_ns, service \
          ORDER BY bucket_ns, count DESC LIMIT 10 BY bucket_ns LIMIT 10000",
         filter.sql()

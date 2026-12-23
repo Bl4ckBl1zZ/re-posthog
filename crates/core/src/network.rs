@@ -102,6 +102,27 @@ fn embedded(address: Ipv6Addr) -> Option<Ipv4Addr> {
     ))
 }
 
+/// Whether an address is one of this machine or of a network that only few can be in. A proxy
+/// in front of the server has one, and then all clients seem to have it.
+pub fn is_near(address: IpAddr) -> bool {
+    match address.to_canonical() {
+        IpAddr::V4(address) => {
+            let [a, b, ..] = address.octets();
+            address.is_private()
+                || address.is_loopback()
+                || address.is_link_local()
+                || address.is_unspecified()
+                || (a == 100 && (64..128).contains(&b))
+        }
+        IpAddr::V6(address) => {
+            address.is_loopback()
+                || address.is_unspecified()
+                || address.is_unique_local()
+                || address.is_unicast_link_local()
+        }
+    }
+}
+
 /// Whether an address belongs to somebody on the internet.
 pub fn is_public(address: IpAddr) -> bool {
     match address {

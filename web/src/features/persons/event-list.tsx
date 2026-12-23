@@ -68,7 +68,7 @@ export function EventList({ label, scope }: { label: string; scope: Partial<Quer
       id: 'id',
       header: 'Distinct ID',
       belowOnPhone: true,
-      cell: (row) => <span className="font-mono text-xs wrap-anywhere">{row[3]}</span>,
+      cell: (row) => <span title={row[3]} className="font-mono text-xs wrap-anywhere sm:block sm:max-w-72 sm:truncate">{row[3]}</span>,
     },
   ]
   const properties = selected?.[5]

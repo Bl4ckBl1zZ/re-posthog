@@ -40,6 +40,8 @@ export function readRetention(
   locale?: string,
   /** Names to show for breakdown values, such as those of cohorts by their id. */
   names?: Readonly<Record<string, string>>,
+  /** The number of the first period. */
+  start = 0,
 ): Retention {
   const now = computedAt === undefined ? Date.now() : Date.parse(computedAt)
   const amounts = results.some(({ values }) => values.some(({ aggregation_value }) => typeof aggregation_value === 'number'))
@@ -88,7 +90,7 @@ export function readRetention(
   const unit = interval[0]!.toUpperCase() + interval.slice(1)
   return {
     cohorts,
-    periods: longest.map(({ label }, index) => label || `${unit} ${index}`),
+    periods: longest.map(({ label }, index) => (label || `${unit} ${index}`).replace(/\d+/g, (number) => String(Number(number) + start))),
     groups: [...groups.values()],
     amounts,
   }

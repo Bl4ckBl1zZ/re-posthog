@@ -85,7 +85,7 @@ export function RetentionSettings(props: EditorProps) {
       </Section>
       <Section title="Counting">
         <Setting label="Look at">
-          <NumberBox label="Number of periods" min={1} max={100} value={filter.totalIntervals ?? 8} onChange={(totalIntervals) => change({ totalIntervals })} />
+          <NumberBox label="Number of periods" min={1} max={MAX_PERIODS} value={filter.totalIntervals ?? 8} onChange={(totalIntervals) => change({ totalIntervals })} />
           <Select inline aria-label="Length of a period" options={PERIODS} value={filter.period ?? 'Day'} onChange={(period) => change({ period })} />
         </Setting>
         <Brackets sizes={filter.retentionCustomBrackets ?? []} unit={filter.period ?? 'Day'} onChange={(retentionCustomBrackets) => change({ retentionCustomBrackets })} />
@@ -157,10 +157,40 @@ export function RetentionSettings(props: EditorProps) {
         <Setting label="View">
           <Select inline aria-label="View of retention" options={VIEWS} value={display} onChange={(value) => change({ display: value === 'ActionsTable' ? undefined : value })} />
         </Setting>
+        <Setting label="Count from">
+          <Select inline aria-label="Number of the first period" options={[0, 1].map((n) => ({ value: String(n), label: `${filter.period ?? 'Day'} ${n}` }))} value={String(filter.cohortLabelStartIndex ?? 0)} onChange={(value) => change({ cohortLabelStartIndex: Number(value) || undefined })} />
+        </Setting>
+        {display === 'ActionsLineGraph' && (
+          <>
+            <Setting label="Show">
+              <Select inline aria-label="Periods in the chart" options={[{ value: ALL_PERIODS, label: 'All periods' }, ...periodNames(filter).map((label, index) => ({ value: String(index), label: `Only ${label}` }))]} value={String(filter.selectedInterval ?? ALL_PERIODS)} onChange={(value) => change({ selectedInterval: value === ALL_PERIODS ? undefined : Number(value) })} />
+            </Setting>
+            {typeof filter.selectedInterval !== 'number' && Object.keys(query.breakdownFilter ?? {}).length === 0 && (
+              <Switch label="Line with the average" checked={filter.showMeanLine ?? false} onChange={(on) => change({ showMeanLine: on || undefined })} />
+            )}
+            <Switch label="Trend lines" checked={filter.showTrendLines ?? false} onChange={(on) => change({ showTrendLines: on || undefined })} />
+          </>
+        )}
         {display === 'ActionsLineGraph' && <Goals goals={filter.goalLines ?? []} onChange={(goals) => change({ goalLines: goals.length > 0 ? goals : undefined })} />}
       </Section>
     </>
   )
+}
+
+const ALL_PERIODS = 'all'
+const MAX_PERIODS = 100
+
+/** As the chart names them: "Day 0", or "Day 2-4" for periods of different lengths. */
+function periodNames({ period = 'Day', totalIntervals = 8, retentionCustomBrackets: sizes, cohortLabelStartIndex: start = 0 }: RetentionFilter): string[] {
+  // A stored query can ask for millions. The server refuses more than these.
+  if (!sizes?.length) return Array.from({ length: Math.min(totalIntervals, MAX_PERIODS) }, (_, index) => `${period} ${index + start}`)
+  let next = start + 1
+  const names = sizes.map((size) => {
+    const [first, last] = [next, next + size - 1]
+    next = last + 1
+    return `${period} ${first === last ? first : `${first}-${last}`}`
+  })
+  return [`${period} ${start}`, ...names]
 }
 
 interface BracketsProps {

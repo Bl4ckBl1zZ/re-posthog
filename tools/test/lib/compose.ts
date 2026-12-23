@@ -10,6 +10,8 @@ const dir = join(LANE_DIR, "soak");
 const name = (service: Service) => `${project}-${service}-1`;
 const quiet = (command: string, args: string[]) => run(command, args).catch(() => "");
 const net = `10.212.${Math.floor(port(0) / 100) % 256}`;
+/** This machine, as the containers see it. A firewall can be in between. */
+export const GATEWAY = `${net}.1`;
 /** Of the other side of destinations. Private, so the app has to be told that it may call it. */
 const STANDIN = `${net}.200`;
 const standin = `${project}-standin`;
@@ -41,6 +43,29 @@ export class ComposeStack implements Running {
     // The backup folder belongs to root.
     await run("sudo", ["rm", "-rf", "--one-file-system", dir]);
   }
+
+  /** Other settings of the app than those of the compose file. Starts it again. */
+  async setApp(environment: Record<string, string>) {
+    const file = join(dir, "override.json");
+    const override = JSON.parse(readFileSync(file, "utf8"));
+    override.services.app.environment = environment;
+    writeFileSync(file, JSON.stringify(override));
+    await compose("up", "-d");
+    await this.look("app");
+    await this.ready("app", 120);
+  }
+
+  /** In the network of the app, where this machine can reach it without the port that is published. */
+  async address(service: Service): Promise<string> {
+    const text = await run("docker", ["inspect", "-f", `{{with index .NetworkSettings.Networks "${project}_web"}}{{.IPAddress}}{{end}}`, name(service)]);
+    return text.trim();
+  }
+
+  /** On this machine. */
+  pid = (service: Service): number | undefined => this.pids[service];
+
+  /** What it may use. */
+  limitMb = (service: Service): number => Number(this.read(service, "memory.max")) / 2 ** 20;
 
   private async create(image: string, env: Record<string, string>) {
     mkdirSync(join(dir, "backups"), { recursive: true });
@@ -74,7 +99,7 @@ export class ComposeStack implements Running {
     const each = (more: object) => ({ labels, ...more });
     const override = {
       services: Object.fromEntries(services.map((service) => [service, each({ cpus: 2 })])),
-      networks: { web: each({ ipam: { config: [{ subnet: `${net}.0/24`, gateway: `${net}.1` }] } }), data: each({}) },
+      networks: { web: each({ ipam: { config: [{ subnet: `${net}.0/24`, gateway: GATEWAY }] } }), data: each({}) },
       volumes: Object.fromEntries(["app-data", "postgres-data", "clickhouse-data"].map((volume) => [volume, each({})])),
     };
     writeFileSync(join(dir, "override.json"), JSON.stringify(override));
@@ -178,6 +203,14 @@ export class ComposeStack implements Running {
       anonymousMb: field(this.read(service, "memory.stat"), "anon") / 2 ** 20,
       writtenMb: Math.max(0, ...written) / 2 ** 20,
     };
+  }
+
+  /** What the kernel cannot take back: of the program, and its own, such as for sockets. */
+  heldMb(service: Service): { all: number; sockets: number } {
+    const text = this.read(service, "memory.stat");
+    const field = (key: string) => Number(text.match(new RegExp(`^${key} (\\d+)`, "m"))?.[1] ?? 0) / 2 ** 20;
+    // `kernel` has the slabs and page tables, but not the data of sockets.
+    return { all: field("anon") + field("kernel") - field("slab_reclaimable") + field("sock"), sockets: field("sock") };
   }
 
   /** Of the service that waits longest. */

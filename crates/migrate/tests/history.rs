@@ -2525,5 +2525,80 @@ async fn logs_that_we_have_sent_there_are_not_copied() {
     assert_eq!(history.logs("is_copy").await, Sums { rows: 1, ids: 1 });
     let (code, _) = history.report(&["verify", "--logs"]).await;
     assert_eq!(code, 4);
+
+    // The way back says what stays here: not the two that were sent, and no copies.
+    let back = history.fixture.run(&["rollback"]).await;
+    let none = "Logs and traces that are only here:\n- none";
+    assert!(back.out.contains(none), "{}", back.out);
+    for (table, count) in [("logs", 3), ("trace_spans", 1)] {
+        history
+            .sql(&format!(
+                "INSERT INTO {table} (team_id, uuid, timestamp, expires_at) SELECT {ONE}, \
+                 generateUUIDv4(), toStartOfDay(now('UTC')) - INTERVAL 1 DAY, \
+                 now() + INTERVAL 14 DAY FROM numbers({count})"
+            ))
+            .await;
+    }
+    let back = history.fixture.run(&["rollback"]).await;
+    for text in [
+        format!("- environment {ONE}: 3 logs, from "),
+        format!("- environment {ONE}: 1 spans, from "),
+        "STAYS HERE if you go back".into(),
+        "It sends no logs and traces".into(),
+    ] {
+        assert!(back.out.contains(&text), "{text}: {}", back.out);
+    }
+    history.end().await;
+}
+
+/// The numbers and ids fit, but what is in the rows does not.
+#[tokio::test]
+async fn a_changed_log_or_span_is_found() {
+    let history = History::new("history_logs_contents").await;
+    history.source(OLD_LOGS);
+    history.source(
+        "TRUNCATE TABLE logs34; TRUNCATE TABLE logs32; \
+         INSERT INTO logs34 (uuid, team_id, trace_id, span_id, timestamp, observed_timestamp, \
+         body, severity_text, severity_number, service_name, resource_attributes, \
+         attributes_map_str) SELECT concat('00000000-0000-7000-8000-0000000000f', \
+         toString(number)), 1, 'AQIDBAUGBwgJCgsMDQ4PEA==', '', now64(6) - INTERVAL 1 DAY, \
+         now64(6), 'it''s', 'info', 9, 'shop', map('host.name', 'a1'), \
+         map('n__str', '440.0', 'list__str', '[1, 2]', 'empty__str', '') FROM numbers(3);",
+    );
+    let changed = "rows with another content than at the source";
+    let (code, report) = history.report(&["copy", "--logs"]).await;
+    assert!([0, 3, 4].contains(&code), "{:#?}", findings(&report));
+    let (_, report) = history.report(&["verify", "--logs"]).await;
+    assert!(!has(&report, changed), "{:#?}", findings(&report));
+    let text = report.to_string();
+    assert!(text.contains("Contents, by a sample of each day"), "{text}");
+
+    for (table, change) in [
+        (
+            "logs",
+            "attributes = mapUpdate(attributes, map('n', '440')) WHERE \
+             uuid = '00000000-0000-7000-8000-0000000000f1'",
+        ),
+        (
+            "trace_spans",
+            "events = replace(events, 'slow', 'fast') WHERE true",
+        ),
+    ] {
+        history
+            .sql(&format!(
+                "ALTER TABLE {table} UPDATE {change} AND team_id = {ONE} SETTINGS mutations_sync = 2"
+            ))
+            .await;
+    }
+    let (code, report) = history.report(&["verify", "--logs"]).await;
+    assert_eq!(code, 4, "{:#?}", findings(&report));
+    for what in ["logs", "spans"] {
+        let text = format!("{what} [environment 1] {changed}, in a sample of each day (1)");
+        assert!(has(&report, &text), "{text}: {:#?}", findings(&report));
+    }
+    let text = report.to_string();
+    for field in ["attributes (1)", "events (1)"] {
+        assert!(text.contains(field), "{field}: {text}");
+    }
     history.end().await;
 }

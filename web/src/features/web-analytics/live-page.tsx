@@ -1,5 +1,5 @@
 import { useCurrentProject, useTeamId } from '@/app/session'
-import { TimeSeriesChart } from '@/charts'
+import { PlacesCredit, TimeSeriesChart } from '@/charts'
 import { Panel } from '@/components/page'
 import { EmptyState, ErrorState, Skeleton } from '@/components/states'
 import { DataTable } from '@/components/table'
@@ -41,6 +41,11 @@ GROUP BY value ORDER BY visitors DESC, value LIMIT 10`
         onRetry={() => void refetch()}
         empty={<EmptyState title="Nobody in the last half hour" />}
       />
+      {breakdown === 'Country' && (
+        <p className="px-4 py-2 text-xs text-muted">
+          <PlacesCredit />
+        </p>
+      )}
     </Panel>
   )
 }

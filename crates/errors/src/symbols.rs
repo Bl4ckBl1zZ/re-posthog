@@ -741,7 +741,7 @@ impl Symbols {
                 held += map.as_ref().map_or(0, |map| map.size());
                 maps.insert(name.clone(), map);
             } else if let Some(reason) = failure {
-                let may_be_plain = known.is_fetched;
+                let may_be_plain = known.is_fetched && reason == crate::fetch::NO_MAP;
                 maps.insert(
                     name.clone(),
                     Err(Missing {

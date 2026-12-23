@@ -527,8 +527,8 @@ async fn rules_that_stay_behind_have_a_name() {
     let fixture = Fixture::new("rules_behind").await;
     let make = "CREATE TABLE posthog_approvalpolicy (id int, enabled boolean NOT NULL); \
                 INSERT INTO posthog_approvalpolicy VALUES (1, false); \
-                CREATE TABLE posthog_eventfilterconfig (id int); \
-                INSERT INTO posthog_eventfilterconfig VALUES (1); \
+                CREATE TABLE posthog_eventfilterpipelineoverride (id int); \
+                INSERT INTO posthog_eventfilterpipelineoverride VALUES (1); \
                 CREATE TABLE posthog_messagesuppression (id int); \
                 CREATE TABLE posthog_teameventsretentionconfig (team_id int, months smallint); \
                 INSERT INTO posthog_teameventsretentionconfig VALUES (1, NULL), (2, 12); \
@@ -556,7 +556,7 @@ async fn rules_that_stay_behind_have_a_name() {
         of.collect::<std::collections::BTreeSet<_>>()
     };
     let mut wanted = std::collections::BTreeSet::from([
-        "warning posthog_eventfilterconfig".to_owned(),
+        "warning posthog_eventfilterpipelineoverride".to_owned(),
         "warning posthog_teameventsretentionconfig".to_owned(),
     ]);
     assert_eq!(found().await, wanted, "one that is off changes nothing");

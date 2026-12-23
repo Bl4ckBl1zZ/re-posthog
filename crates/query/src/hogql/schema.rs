@@ -342,7 +342,7 @@ const REPLAYS: &[ColumnInfo] = &[
     column("snapshot_source", Base::String, "web or mobile"),
 ];
 
-/// Attributes are read as `attributes.name`. The text is empty if one is missing.
+/// Attributes are read as `attributes.name`. NULL if one is missing.
 const LOGS: &[ColumnInfo] = &[
     column("uuid", Base::Uuid, "Id of the log line"),
     column("timestamp", Base::UtcTime, "When it was written"),
@@ -478,6 +478,8 @@ pub(crate) struct Shared<'a> {
     pub sessions: bool,
     /// See [`super::Compiled::finds_null`].
     pub finds_null: bool,
+    /// See [`super::Options::own_columns`].
+    pub own_columns: bool,
 }
 
 impl Shared<'_> {
@@ -1082,6 +1084,14 @@ impl TableUse {
         {
             return Ok(found);
         }
+        if shared.own_columns
+            && self.view == View::Events
+            && rest.is_empty()
+            && let Some(column) = [CUSTOM, DOLLAR].into_iter().find(|column| *column == first)
+        {
+            self.more.insert(column);
+            return Ok((row(column), Type::new(Base::String)));
+        }
         let info = self
             .view
             .columns()
@@ -1139,8 +1149,11 @@ impl TableUse {
             View::Replays => replay_column(first),
             View::Logs | View::Spans => match (first, rest) {
                 ("attributes" | "resource_attributes", [Key::Name(name)]) => {
+                    // One that is missing is NULL, and not an empty text.
+                    let known = func("mapContains", [row(info.name), shared.text(name)]);
                     let value = func("arrayElement", [row(info.name), shared.text(name)]);
-                    return Ok((value, Type::new(Base::String)));
+                    let value = func("if", [known, value, Sql::Null]);
+                    return Ok((value, Type::nullable(Base::String)));
                 }
                 ("message", _) => row("body"),
                 ("level", _) => row("severity_text"),

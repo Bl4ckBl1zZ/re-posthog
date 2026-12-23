@@ -3,6 +3,7 @@ import { ChevronsUpDown, LogOut, UserRound } from 'lucide-react'
 
 import { api, unwrap } from '@/api/client'
 import { useMutation } from '@/api/mutation'
+import { PlacesCredit } from '@/charts/ui/PlacesCredit'
 import { Menu, MenuChoice, MenuItem, MenuLink, MenuSeparator } from '@/components/menu'
 import { toast } from '@/components/toast'
 import { displayName, signOut } from '@/features/auth/api'
@@ -40,6 +41,9 @@ function Version() {
     <p className="px-2 py-1 text-xs text-muted">
       Version {number}
       {commit !== 'unknown' && ` (${commit.slice(0, 8)})`}
+      {/* On every page, since any of them can show properties of an event with its place. */}
+      <br />
+      <PlacesCredit />
     </p>
   )
 }

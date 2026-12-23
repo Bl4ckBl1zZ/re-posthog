@@ -30,7 +30,7 @@ These are others:
 ### Things that look different
 
 1. **The pages and the menu** are our own design. Old links and bookmarks lead to the page that has the same content.
-2. **Sign-in** is by address and password. Who only used Google, SSO or a passkey needs a new password once.
+2. **Sign-in** is by address and password. Who only used Google, SSO or a passkey needs a new password once, and so does whoever has a passkey as the only second factor.
 3. **Slack** needs the address of an incoming webhook, once for each channel. Until then nothing is sent there.
 4. **Large dashboards** fill up tile by tile, since two queries run at a time.
 5. **Recordings** show no pictures and fonts from other servers until you press a button.
@@ -39,7 +39,7 @@ These are others:
 
 ### Things that are missing
 
-1. **Countries and cities** of new events, until you set up a file for them: [install.md](install.md#3-countries-and-cities).
+1. **Regions** of new events, such as states, until you use a file of MaxMind: [install.md](install.md#3-countries-and-cities). Countries and cities are there.
 2. **Whole products:** heatmaps and the toolbar, data warehouse, notebooks, workflows, the AI assistant in the app. [All of them](#not-built).
 3. **Recordings** have no comments. Of saved filters from PostHog some parts are left out, and the playlist names them.
 4. **Transformations** and apps that change events when they arrive.
@@ -72,7 +72,8 @@ These are others:
 | Times to convert in funnels are exact | PostHog calculates with rounded fractions | Differences below a microsecond, which no page shows | - |
 | `modifiers` and `samplingFactor` are ignored | Not needed for speed | Exact numbers where PostHog estimates | - |
 | Web analytics: the table of frustrating pages also has rows without a comparison, and languages have no `-` at the end | Mistakes of PostHog | Rage clicks where PostHog has an empty table, `ja` and not `ja-` | - |
-| Bots are known by their user agent only | PostHog also knows networks of crawlers and rules of the project | Some bots count as people | A property filter |
+| Bots are known by their user agent only | PostHog also knows networks of crawlers and rules of the project | Some bots count as people. `migrate check` names projects with such rules | A property filter |
+| Web analytics has one rule for bounces, that of PostHog without settings | Settings of a project for it (`bounceRateDurationSeconds`, `bounceRatePageViewMode`) are copied and not used | Another bounce rate, if a project had such a setting. `migrate check` names them | - |
 | `created_at` of a person has milliseconds | PostHog cuts them | Differences below a second | - |
 | A wrong date in a filter is an error | PostHog takes the current time, and nobody sees it | An error | Correct the date |
 
@@ -80,10 +81,10 @@ These are others:
 
 | What | Why | You notice | Instead |
 |---|---|---|---|
-| The place of an address needs a file (`GEOIP_DATABASE`). PostHog has one built in | Its licence | No countries, cities and world map for new events without it. Copied events keep theirs | [Set it up](install.md#3-countries-and-cities) |
-| Events are not changed when they arrive: no transformations, plugins or apps. Only the place of the address is added | Not built | Events arrive as the SDK sent them, with what a transformation would have removed | Change or drop them in `before_send` of the SDK |
+| Places of addresses come from DB-IP City Lite, not from MaxMind | The licence of MaxMind does not allow to pass its file on | Some cities differ from PostHog, there are no codes of regions, and "Regions" in web analytics is empty | [Use a file of MaxMind](install.md#3-countries-and-cities) |
+| Events are not changed when they arrive: no transformations, plugins or apps. Only the place of the address is added, and rules of PostHog that drop events by name or person go on after a move | Not built | Events arrive as the SDK sent them, with what a transformation would have removed | Change or drop them in `before_send` of the SDK |
+| New rules that drop events cannot be made in the app | No page for it. Those that were copied work | Settings, Filters shows them, and can only remove them | `before_send` of the SDK |
 | No heatmaps, and their data is not stored | Not built | There is no switch for them, and the web SDK is told not to send their data. If your code turns them on (`enable_heatmaps`), there is a warning `heatmap_not_stored` under "Ingestion warnings"; other events are fine. `migrate check` names the projects that have them on | Take the option out of your code |
-| No switch for tracking without cookies | Not built. The setting of a copied project works | A new project drops such events, with the warning "Cookieless tracking is off" | `PATCH /api/environments/<id>/` with `cookieless_enabled` |
 | Two queries run at the same time, each with up to 60 s, or 120 s for insights, and one more for somebody who has waited for 3 s and has none running. Only one of them may read all of the JSON, see the next row | Made for a small server | A large dashboard fills up tile by tile, and a second long query says that it waits | Results are kept for some minutes, so the next person waits less |
 | Filters on some `$` properties read all of the JSON: `$set`, `$insert_id`, `$device_id`, `$pageview_id`, `$groups`, stack traces, texts of AI and settings of the SDK. The full list is `LEFT_OUT` in `crates/query/src/hogql/schema.rs` | Nobody filters by most of them, and a copy would need much disk | The results are the same, but months of events take minutes, with up to 180 s | A property of your own, or a shorter time |
 | SQL has no `system.*`, `query_log`, `log_entries`, `heatmaps` and warehouse tables | They belong to parts that do not exist. `system.*` stays closed on purpose: a key that may only ask queries must not read flags, issues and accounts | An error that says so | `events`, `persons`, `sessions`, `groups`, `cohort_people`, `logs`, `trace_spans`; the [API](compat/rest-api.md) for flags, issues and accounts, with a key that may read them |
@@ -94,7 +95,8 @@ These are others:
 | Shared pages do not draw the limits of alerts | Visitors may not read alerts | The chart without the lines | A goal line at the limit |
 | "Leave them out of new insights and lists" (Settings, Filters) also counts for web analytics. In PostHog that page starts without it. The last choice of a person is not remembered, and AI observability cannot leave out test users at all | One rule for all pages | Fewer visitors than in PostHog, if the project has the setting and the filters | The switch on the page |
 | SQL insights: no heat map, scatter chart, box plot, bar of shares and number with its change | Not built | A table with a note above it. The settings are kept | Another way to draw it |
-| SQL insights: some looks are not drawn. Of charts: place of the legend, gaps, marks and lines of the axes, form of dates, look of the values and of goal lines, total in a pie or row. Of tables: columns that stay in view, rows and columns swapped | Rarely used | Our own looks in these places. The settings are kept | - |
+| SQL insights: some looks are not drawn. Of charts: place of the legend, gaps, marks and lines of the axes, form of dates, look of the values and of goal lines, total in a pie or row, settings of a pie. Of tables: columns that stay in view, rows and columns swapped | Rarely used | Our own looks in these places. The settings are kept | - |
+| Other insights: some looks are not drawn. Place of the legend, curves and colours of your own, colour themes, colours by the change of a number, names on the lines, breakdown values stacked in one bar, second axis of stickiness, summary of a funnel on a dashboard, and whether retention shows a table or a chart there | Rarely used | Our own looks in these places. The page of the insight names them, `migrate check` counts them, and the settings are kept | - |
 | Funnels show what goes with success or failure | PostHog has taken this view away and gives SQL for it. Ours follows the rules of that SQL, but for people who entered more than once it takes the attempt that the funnel reports | One view more. What you leave out there is kept in your browser: PostHog's old setting (`correlation_config`) has no use any more and is not copied | - |
 | Paths of funnels do not name recordings | Not built | No link to a recording | Open the person |
 | Text from JSON has its escapes resolved | A user wants the text | `a"b` where PostHog shows `a\"b` | - |
@@ -126,7 +128,7 @@ These are others:
 | Alerts tell by e-mail, Slack, Discord, Teams and webhook, and not when one ends | Not built | No message "back to normal" | - |
 | An experiment is copied to another project only by the API | No page | The button is missing | `POST experiments/<id>/copy_to_project` |
 | Surveys: no summaries of answers by AI | Not built | They are missing in the results | Export the answers as CSV |
-| Web analytics has no saved filters and no page of sessions | Not built | They are missing on the page | A bookmark: the address has the filters |
+| Web analytics has no saved filters | Not built | They are missing on the page | A bookmark: the address has the filters |
 | Issues are assigned to people, not to roles | There are no roles, see Accounts | - | A tag for each group, by a rule |
 | Tags of issues have no colours, and none are given by an AI question | Simple | Rules for tags look at properties only | - |
 | Rules for tags look at each exception | PostHog looks at new issues, and once a day at the others | An issue gets its tag earlier | - |
@@ -136,11 +138,12 @@ These are others:
 | Very large exceptions | At most 100 exceptions and 2,000 frames of an event are kept, and an event is stored with at most 64 KB and 20 times the size it had, or 8 MB. One that takes more than 1.5 s of a processor is stored as it came, without an issue | `$cymbal_errors` of the event | Small events could otherwise take all memory or time of the server |
 | No bundles of Java and Kotlin sources | Not built | Class, method and line are readable with the ProGuard mapping, but no lines of code are next to them | - |
 | `posthog-cli login` does not work | It needs a login page for programs, which is not built | The browser shows "not found" | Set `POSTHOG_CLI_HOST`, `POSTHOG_CLI_PROJECT_ID` and `POSTHOG_CLI_API_KEY` |
+| `TracesQuery`, `TraceQuery` and `SessionQuery`: if the prompts and answers of all traces asked for need more than 1 GB of memory, the events come without them | A small server | `$ai_texts_left_out` is true in their properties, and `inputState` and `outputState` can be missing. Costs, tokens, names and errors are all there | Fewer traces at once (`limit`), or the event itself, on the page of the trace |
 | AI observability: no evaluations, data sets, clusters or playground | Not built | Those pages do not exist | [ai.md](ai.md) |
 | `$ai_` costs come from a price list in the program | No download | New models have no cost until an update | Send `$ai_input_token_price` |
 | The MCP server has no sessions, so no `switch-project` | Simpler | Each tool takes a `project_id` | - |
 | Logs come by OTLP over HTTP only: no intakes for Datadog, Vercel and Firehose, no gRPC and no signed uploads | Not built | 404 at those addresses | A collector of OpenTelemetry between, [logs.md](logs.md) |
-| Alerts on logs are alerts on an insight that counts them, checked every 2 or 15 minutes. PostHog's are not copied | One kind of alerts | No "3 of the last 5 checks" | "Alert" on the logs page |
+| Alerts on logs are alerts on an insight that counts them, checked every 2 or 15 minutes, or every hour | One kind of alerts | No message when one ends, none for each service by itself, and new ones cannot ask for "3 of the last 5 checks". Those that are copied can | "Alert" on the logs page |
 | Logs are kept as long as the project says: no rules for single services, and no metrics from logs | Not built | `migrate check` names such rules | Leave out what is not needed with a sampling rule |
 | Columns of your own in the list of logs are attributes only, and in the API also paths in the body; no expressions | The SQL editor does the rest | An error from the API | [hogql.md](hogql.md) |
 | `trace_id` and `span_id` of logs in SQL are upper-case hex, and not Base64 | The same as on the pages | Copied queries with such an id find nothing | Write the id in hex |
@@ -155,7 +158,7 @@ These are others:
 
 | What | Why | You notice | Instead |
 |---|---|---|---|
-| Login with address, password and second factor only: no SSO, SAML, Google, GitHub or passkeys | Not built | Who only used SSO has no password here. `migrate check` counts them for each provider and lists their ids. The links to the providers are copied for later | With mail each of them uses "Forgot password?". Without mail an admin makes a link at "Members and invites", or `analytics reset-password <email>` prints one on the server |
+| Login with address, password and second factor only: no SSO, SAML, Google, GitHub or passkeys | Not built | Who only used SSO has no password here. `migrate check` counts them for each provider and lists their ids. Whoever has a passkey as the only second factor has no password here either, so that it is not enough alone. The links to the providers are copied for later | With mail each of them uses "Forgot password?". Without mail an admin makes a link at "Members and invites", or `analytics reset-password <email>` prints one on the server. With a passkey as the only second factor, they then set up an authenticator app; who does that at PostHog before the move keeps the password |
 | Nobody joins by themselves with an address of a domain, and a domain cannot be made to use SSO | It needs SSO | `migrate check` stops if a domain must use SSO, since here a password would be enough | An invite |
 | Access by organisation role and private projects only: no roles, and no rights per dashboard, flag or property | Simple, see [architecture.md](architecture.md#projects-and-environments) | `migrate check` stops if such rules are in use, since access would widen | A private project |
 | An API key cannot invite, change members, make a project public or change the rule for second factors | A stolen key should not give access to people | 403 | Do it in the app |

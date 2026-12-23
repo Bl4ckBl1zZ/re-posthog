@@ -7,8 +7,8 @@ import { Badge } from '@/components/badge'
 import type { Tone } from '@/components/banner'
 import { Button } from '@/components/button'
 import { Menu, MenuChoice } from '@/components/menu'
-import { displayName } from '@/features/auth/api'
-import { membersQuery } from '@/features/settings/api'
+import { displayName, LEVELS } from '@/features/auth/api'
+import { membersQuery, projectMembersQuery } from '@/features/settings/api'
 import { cx } from '@/lib/cx'
 import { formatDateTime, formatNumber } from '@/lib/format'
 
@@ -92,17 +92,21 @@ export function ErrorPages() {
   )
 }
 
-/** Everybody who can be assigned, and names for those who are. */
+/** Everybody who can be assigned, and names for those who are, also if they cannot see the project any more. */
 export function useAssignees() {
-  const { organization } = useCurrentProject()
+  const { organization, project } = useCurrentProject()
   const members = useQuery(membersQuery(organization.id)).data ?? []
-  const options = members.map((member) => ({ value: String(member.user_id), label: displayName(member.user) }))
+  const added = useQuery({ ...projectMembersQuery(project.id), enabled: project.is_private }).data ?? []
+  const named = (list: typeof members) => list.map((member) => ({ value: String(member.user_id), label: displayName(member.user) }))
+  const options = named(
+    members.filter(({ level, user }) => !project.is_private || level >= LEVELS.admin || added.some((one) => one.user.uuid === user.uuid)),
+  )
   return {
     options,
     nameOf: (assignee: Assignee | null) =>
       assignee === null
         ? 'Nobody'
-        : (options.find(({ value }) => value === String(assignee.id))?.label ?? 'Former member'),
+        : (named(members).find(({ value }) => value === String(assignee.id))?.label ?? 'Former member'),
   }
 }
 

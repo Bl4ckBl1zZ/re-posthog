@@ -111,7 +111,7 @@ pub async fn find(history: &History<'_>, list: &mut List<'_>) -> Result<Vec<Only
     Ok(found)
 }
 
-async fn all_environments(history: &History<'_>) -> Result<BTreeMap<i64, Option<i64>>> {
+pub async fn all_environments(history: &History<'_>) -> Result<BTreeMap<i64, Option<i64>>> {
     let all: Vec<i64> = sqlx::query_scalar("SELECT id FROM teams ORDER BY id")
         .fetch_all(&history.postgres)
         .await?;
@@ -350,8 +350,9 @@ impl Post<'_> {
         }
         let rows = self.history.clickhouse.statement(
             "SELECT uuid, event, distinct_id, toUnixTimestamp64Micro(timestamp) AS at, \
-             properties, elements_chain FROM events FINAL WHERE team_id = {team:Int64} \
-             AND toDate(timestamp) = {day:Date} AND version > 0 AND uuid IN {uuids:Array(UUID)} \
+             properties, elements_chain FROM events FINAL \
+             PREWHERE uuid IN {uuids:Array(UUID)} WHERE team_id = {team:Int64} \
+             AND toDate(timestamp) = {day:Date} AND version > 0 \
              ORDER BY created_at, uuid",
         );
         let rows = rows

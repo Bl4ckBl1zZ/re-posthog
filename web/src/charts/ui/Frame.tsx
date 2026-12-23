@@ -15,6 +15,8 @@ interface FrameProps {
   legend?: ReactNode
   /** Shown below the drawing, such as what a dotted line means. */
   notes?: (string | false | null | undefined)[]
+  /** Whose data it is, also below the table. */
+  credit?: ReactNode
   empty?: boolean
   /** The drawing already is a table, so there is nothing to switch to. */
   isTable?: boolean
@@ -24,7 +26,7 @@ interface FrameProps {
 }
 
 /** Everything around a drawing: legend, table view, export, and waiting until it is on screen. */
-export function Frame({ chart, table, legend, notes = [], empty = false, isTable = false, scrolls = false, children }: FrameProps) {
+export function Frame({ chart, table, legend, notes = [], credit, empty = false, isTable = false, scrolls = false, children }: FrameProps) {
   const { title, height = DEFAULT_HEIGHT, loading = false, toolbar = true } = chart
   const root = useRef<HTMLElement>(null)
   const body = useRef<HTMLDivElement>(null)
@@ -85,6 +87,7 @@ export function Frame({ chart, table, legend, notes = [], empty = false, isTable
         )}
       </div>
       {!empty && !asTable && texts.length > 0 && <p className="chart-notes">{texts.join(' · ')}</p>}
+      {!empty && credit && <p className="chart-notes">{credit}</p>}
       {!empty && caution !== null && <p className="chart-notes">{caution}</p>}
       {failed && (
         <p className="chart-notes" role="alert" data-no-export>

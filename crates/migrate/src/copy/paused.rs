@@ -103,8 +103,9 @@ pub async fn stop(pool: &PgPool) -> Result<Option<Started>, CopyError> {
     // instance sends the same, so they stop with the others.
     sqlx::query(
         "INSERT INTO migration_paused (what, id, started_at) \
-         SELECT c.entity, c.key::jsonb->>'id', now() FROM migration_copied c \
-         WHERE c.entity IN ('alerts', 'subscriptions', 'destinations') \
+         SELECT CASE c.entity WHEN 'logs_alerts' THEN 'alerts' ELSE c.entity END, \
+             c.key::jsonb->>'id', now() FROM migration_copied c \
+         WHERE c.entity IN ('alerts', 'logs_alerts', 'subscriptions', 'destinations') \
          ON CONFLICT (what, id) DO NOTHING",
     )
     .execute(&mut *db)

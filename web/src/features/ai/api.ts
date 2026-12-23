@@ -216,7 +216,7 @@ const promptPath = (teamId: number, name: string, rest = '') =>
 export const promptsQuery = (teamId: number) =>
   queryOptions({
     queryKey: ['ai-prompts', teamId],
-    queryFn: ({ signal }) => request<{ results: Prompt[] }>('GET', projectPath(teamId, 'llm_prompts/'), { signal }),
+    queryFn: ({ signal }) => request<{ results: Prompt[] }>('GET', projectPath(teamId, 'llm_prompts/'), { query: { content: 'none' }, signal }),
   })
 
 export const promptQuery = (teamId: number, name: string) =>

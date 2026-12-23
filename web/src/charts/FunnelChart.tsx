@@ -5,7 +5,7 @@ import { formatDuration, formatShare, formatValue } from './core/format'
 import { useHidden } from './core/hooks'
 import { textWidth, truncate } from './core/measure'
 import { PREVIOUS_ALPHA } from './core/slots'
-import { readFunnel, type FunnelBar, type FunnelGroup } from './funnel'
+import { readFunnel, sortFunnel, type FunnelBar, type FunnelGroup } from './funnel'
 import type { ChartProps, FunnelPoint, FunnelStepsResult, LegendProps } from './types'
 import { Frame } from './ui/Frame'
 import { Legend } from './ui/Legend'
@@ -20,6 +20,8 @@ export interface FunnelChartProps extends ChartProps, LegendProps {
   optional?: readonly number[]
   /** What the percentages compare with. Default the first step. */
   reference?: 'first' | 'previous'
+  /** Of the breakdown values, in PostHog's names: `-total_conversion` has the highest first. */
+  order?: string | undefined
   /** `converted` tells whether the filled bar or the drop-off was clicked. */
   onPointClick?: (point: FunnelPoint) => void
 }
@@ -28,10 +30,13 @@ const measure = (text: string) => textWidth(text)
 const NONE: readonly number[] = []
 
 /** Conversion per step. The hatched part of a bar is who dropped off. */
-export function FunnelChart({ results, optional = NONE, direction = 'right', reference = 'first', onPointClick, ...props }: FunnelChartProps) {
+export function FunnelChart({ results, optional = NONE, direction = 'right', reference = 'first', order, onPointClick, ...props }: FunnelChartProps) {
   const { locale } = props
   const id = useId()
-  const { names, groups } = useMemo(() => readFunnel(results, optional), [results, optional])
+  const { names, groups } = useMemo(() => {
+    const funnel = readFunnel(results, optional)
+    return { ...funnel, groups: sortFunnel(funnel.groups, order) }
+  }, [results, optional, order])
   const hidden = useHidden(
     [...new Set(groups.map(({ key }) => key))],
     props.hidden,

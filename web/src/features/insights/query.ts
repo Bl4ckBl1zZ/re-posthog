@@ -96,6 +96,10 @@ export interface FunnelsFilter {
   funnelAggregateByHogQL?: string | null | undefined
   binCount?: number | string | undefined
   goalLines?: GoalLine[] | undefined
+  /** A column of PostHog's table, such as `-total_conversion`. */
+  breakdownSorting?: string | null | undefined
+  showValuesOnSeries?: boolean | undefined
+  showTrendLines?: boolean | undefined
   [key: string]: unknown
 }
 
@@ -127,6 +131,12 @@ export interface RetentionFilter {
   aggregationProperty?: string | null | undefined
   aggregationPropertyType?: string | null | undefined
   goalLines?: GoalLine[] | undefined
+  /** The number of the first period. */
+  cohortLabelStartIndex?: number | undefined
+  /** The one period that the lines show. */
+  selectedInterval?: number | null | undefined
+  showMeanLine?: boolean | undefined
+  showTrendLines?: boolean | undefined
   [key: string]: unknown
 }
 
@@ -141,6 +151,8 @@ export interface PathsFilter {
   pathsHogQLExpression?: string | undefined
   /** Applies the rules of the project for addresses. */
   pathReplacements?: boolean | null | undefined
+  /** Only changes how steps are written. */
+  showFullUrls?: boolean | undefined
   /** Rules of this insight. */
   localPathCleaningFilters?: { regex?: string; alias?: string }[] | null | undefined
   stripQueryString?: boolean | null | undefined
@@ -404,10 +416,31 @@ const DRAWING: Record<string, readonly string[]> = {
     'resultCustomizationBy',
     'resultCustomizations',
   ],
-  funnelsFilter: ['layout', 'funnelStepReference', 'goalLines', 'showAnnotations', 'annotationsScope'],
-  retentionFilter: ['display', 'retentionReference', 'meanRetentionCalculation', 'goalLines'],
-  stickinessFilter: ['display'],
-  lifecycleFilter: ['toggledLifecycles'],
+  funnelsFilter: [
+    'layout',
+    'funnelStepReference',
+    'goalLines',
+    'breakdownSorting',
+    'resultCustomizations',
+    'hiddenLegendBreakdowns',
+    'showValuesOnSeries',
+    'showTrendLines',
+    'showAnnotations',
+    'annotationsScope',
+  ],
+  retentionFilter: [
+    'display',
+    'retentionReference',
+    'meanRetentionCalculation',
+    'goalLines',
+    'cohortLabelStartIndex',
+    'selectedInterval',
+    'showMeanLine',
+    'showTrendLines',
+  ],
+  pathsFilter: ['showFullUrls'],
+  stickinessFilter: ['display', 'showValuesOnSeries'],
+  lifecycleFilter: ['toggledLifecycles', 'showValuesOnSeries', 'stacked'],
 }
 
 /** What is sent to the server. `null` while something is missing. */

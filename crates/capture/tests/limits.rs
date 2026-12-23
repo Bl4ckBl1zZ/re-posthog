@@ -38,7 +38,8 @@ fn server(log: &Arc<TestLog>, in_flight_bytes: usize) -> Router {
 }
 
 const MIB: usize = 1024 * 1024;
-const DEFAULT: usize = 256 * MIB;
+/// As `arriving::shared`.
+const DEFAULT: usize = 192 * MIB;
 
 fn v1_event(uuid: u128, properties: &str) -> String {
     let uuid = Uuid::from_u128(uuid);
@@ -201,12 +202,30 @@ async fn windows_are_not_paid_for_in_advance() {
 #[tokio::test]
 async fn many_recordings_at_once() {
     let log = Arc::new(TestLog::default());
-    for in_flight_bytes in [DEFAULT, DEFAULT / 2] {
+    for in_flight_bytes in [DEFAULT, DEFAULT / 3 * 2] {
         let server = server(&log, in_flight_bytes);
         let body = recording(&format!(r#"["{}"]"#, "x".repeat(1_000_000)));
         let sent = (0..50).map(|_| start(&server, post("/s", body.clone())));
         all_succeed(sent.collect()).await;
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_small_batch_may_be_slow_although_it_is_full() {
+    let log = Arc::new(TestLog::default());
+    let server = server(&log, 4 * MIB);
+    let mut parts = vec![Bytes::from(vec![b' '; 150_000])];
+    parts.extend(chunks(&[b' '; 60_000], 1500));
+    let sent = (0..60).map(|_| post("/e", dripping(parts.clone(), Duration::from_millis(500))));
+    let unfinished: Vec<_> = sent.map(|request| start(&server, request)).collect();
+    sleep(Duration::from_secs(1)).await;
+    let text = event("phone") + &" ".repeat(3000);
+    let sent = (0..10).map(|_| {
+        let parts = chunks(text.as_bytes(), text.len() / 3 + 1);
+        start(&server, post("/e", dripping(parts, Duration::from_secs(3))))
+    });
+    all_succeed(sent.collect()).await;
+    drop(unfinished);
 }
 
 #[tokio::test(start_paused = true)]
@@ -225,7 +244,7 @@ async fn many_phones_on_slow_lines() {
     let body = gzip(recording(&format!(r#"["{text}"]"#)).as_bytes());
     assert!((260_000..600_000).contains(&body.len()), "{}", body.len());
     let log = Arc::new(TestLog::default());
-    for in_flight_bytes in [DEFAULT, DEFAULT / 2] {
+    for in_flight_bytes in [DEFAULT, DEFAULT / 3 * 2] {
         let server = server(&log, in_flight_bytes);
         let sent = (0..50).map(|_| {
             let parts = chunks(&body, body.len() / 30);
@@ -252,7 +271,7 @@ async fn the_announced_size_decides_early() {
     let log = Arc::new(TestLog::default());
     let address = listen(server(&log, DEFAULT)).await;
     let begun = vec![b' '; 300_000];
-    // Together 144 MB, of which 120 MiB can arrive.
+    // Together 144 MB, of which 90 MiB can arrive.
     let uploads = (0..6).map(|_| async {
         let mut stream = connect(address, "/s", 24_000_000, &begun).await;
         let rest = vec![b' '; 23_700_000];
@@ -266,7 +285,7 @@ async fn the_announced_size_decides_early() {
     });
     let answers = join_all(uploads).await;
     let busy = answers.iter().filter(|status| *status == "503").count();
-    assert_eq!(busy, 1, "{answers:?}");
+    assert_eq!(busy, 3, "{answers:?}");
 }
 
 #[tokio::test]

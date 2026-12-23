@@ -19,6 +19,8 @@ use sqlx::PgConnection;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
+use crate::rules::can_see;
+
 const READ: Scope = Scope::read("error_tracking");
 const WRITE: Scope = Scope::write("error_tracking");
 
@@ -83,20 +85,13 @@ fn check_text(attr: &str, text: &str, most: usize) -> Result<(), ApiError> {
 
 /// People who can see the project.
 async fn check_assignee(context: &Context, team: TeamId, user: i64) -> Result<(), ApiError> {
-    let is_member: bool = sqlx::query_scalar(
-        "SELECT EXISTS (SELECT FROM organization_members m \
-             JOIN projects p ON p.organization_id = m.organization_id \
-             JOIN teams t ON t.project_id = p.id WHERE t.id = $1 AND m.user_id = $2)",
-    )
-    .bind(team)
-    .bind(user)
-    .fetch_one(&context.postgres)
-    .await?;
-    match is_member {
+    let can_see = sqlx::query_scalar(concat!("SELECT ", can_see!("$2")));
+    let can_see = can_see.bind(team).bind(user);
+    match can_see.fetch_one(&context.postgres).await? {
         true => Ok(()),
         false => Err(ApiError::invalid(
             "assignee",
-            "This person is not a member.",
+            "This person cannot see the project.",
         )),
     }
 }

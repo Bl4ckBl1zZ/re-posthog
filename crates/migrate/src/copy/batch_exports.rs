@@ -1,6 +1,7 @@
 //! Batch exports to S3. They stay switched off: both instances would write into the same
 //! folder, and somebody has to look at the settings first.
 
+use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 
 use super::row::Old;
@@ -26,6 +27,9 @@ pub const SPECS: &[Spec] = &[Spec {
 
 const CHECK: &str =
     "Check the bucket, the folder, the format and the access key, test it, then switch it on.";
+const CHECK_TIMES: &str = "Check the bucket, the folder, the format and the access key, and test it. The time zone, the \
+     hour and the first and last day did not come along: files are for whole hours or days in UTC. \
+     Then switch it on, not before its first day, and switch it off after its last.";
 const ELSEWHERE: &str =
     "Not copied: exports here only write events to S3, or to a store that works like it.";
 
@@ -37,6 +41,41 @@ fn folder(prefix: &str) -> String {
     };
     let parts = prefix.split('/').filter(|part| !part.is_empty());
     parts.take_while(is_plain).collect::<Vec<_>>().join("/")
+}
+
+/// When it runs at the source, if that is something else than each hour or day in UTC. Exports
+/// here have no such settings.
+fn times(old: &Old, now: DateTime<Utc>) -> Option<String> {
+    const DAY: i64 = 24 * 3600;
+    const DAYS: [&str; 7] = [
+        "Sunday",
+        "Monday",
+        "Tuesday",
+        "Wednesday",
+        "Thursday",
+        "Friday",
+        "Saturday",
+    ];
+    let mut parts = Vec::new();
+    let interval = old.any_text(&["interval"]);
+    let zone = old.text("timezone").unwrap_or("UTC");
+    let offset = old.number("interval_offset").unwrap_or_default().max(0);
+    // PostHog reads both for these only.
+    if ["day", "week"].contains(&interval) && (zone != "UTC" || offset != 0) {
+        let day = usize::try_from(offset / DAY).unwrap_or_default();
+        let day = DAYS.get(day).filter(|_| interval == "week");
+        let day = day.map_or(String::new(), |day| format!("{day} "));
+        let (hour, minute) = (offset % DAY / 3600, offset % 3600 / 60);
+        parts.push(format!("{day}{hour:02}:{minute:02} {zone}"));
+    }
+    let time = |time: DateTime<Utc>| time.format("%Y-%m-%d %H:%M UTC");
+    if let Some(start) = old.moment("start_at").filter(|start| *start > now) {
+        parts.push(format!("from {}", time(start)));
+    }
+    if let Some(end) = old.moment("end_at") {
+        parts.push(format!("until {}", time(end)));
+    }
+    Some(parts.join(", ")).filter(|times| !times.is_empty())
 }
 
 fn export(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
@@ -105,6 +144,14 @@ fn export(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
             "only export some events by their properties. Here they export all of them",
         );
     }
+    let times = times(old, cx.env.now);
+    if times.is_some() {
+        note(
+            severity,
+            "run at an hour of their own, in a time zone, or only from or until a day. That is not \
+             copied: here they run for whole hours or days in UTC, until somebody switches them off",
+        );
+    }
     let has_key = !credentials.is_empty();
     let interval = match old.any_text(&["interval"]) {
         "day" => "day",
@@ -125,8 +172,14 @@ fn export(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
             .cloned()
             .collect::<Vec<Value>>()
     };
+    let times_here = times.as_ref().map_or(String::new(), |times| {
+        format!(
+            " At the old instance it ran at other times ({times}). Here it runs for whole hours or \
+             days in UTC, from when it is switched on until it is switched off."
+        )
+    });
     let note_here = format!(
-        "{} {}",
+        "{}{times_here} {}",
         if has_key {
             "The old instance may still write into this bucket."
         } else {
@@ -136,7 +189,12 @@ fn export(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
          the format, test it, then switch it on. It goes on where the move began."
     );
     if !old.is("paused") {
-        cx.todo(old, old.any_text(&["name"]), &word("bucket_name"), CHECK);
+        let bucket = word("bucket_name");
+        let (detail, todo) = match times {
+            Some(times) => (format!("{bucket}, {times}"), CHECK_TIMES),
+            None => (bucket, CHECK),
+        };
+        cx.todo(old, old.any_text(&["name"]), &detail, todo);
     }
     let region = Some(word("region")).filter(|region| !region.is_empty());
     one(json!({
@@ -164,7 +222,31 @@ fn export(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
 
 #[cfg(test)]
 mod tests {
-    use super::folder;
+    use serde_json::{Value, json};
+
+    use super::super::row::Old;
+    use super::{folder, times};
+
+    #[test]
+    fn times_that_exports_here_do_not_have() {
+        let now = "2026-06-01T00:00:00Z".parse().unwrap();
+        let of = |old: Value| times(&Old(old.as_object().unwrap().clone()), now);
+        assert_eq!(of(json!({"interval": "day"})), None);
+        let plain = json!({"interval": "day", "timezone": "UTC", "interval_offset": 0,
+            "start_at": "2025-01-01T00:00:00Z", "end_at": null});
+        assert_eq!(of(plain), None);
+        // PostHog does not read the zone of these.
+        let hour = json!({"interval": "hour", "timezone": "Europe/Berlin", "interval_offset": 60});
+        assert_eq!(of(hour), None);
+        let day = json!({"interval": "day", "timezone": "Europe/Berlin", "interval_offset": 10800});
+        assert_eq!(of(day).unwrap(), "03:00 Europe/Berlin");
+        let week = json!({"interval": "week", "timezone": "UTC", "interval_offset": 90000,
+            "start_at": "2026-07-01T00:00:00+00:00", "end_at": "2026-08-01T12:00:00+00:00"});
+        assert_eq!(
+            of(week).unwrap(),
+            "Monday 01:00 UTC, from 2026-07-01 00:00 UTC, until 2026-08-01 12:00 UTC"
+        );
+    }
 
     #[test]
     fn folders_with_dates_are_left_out() {

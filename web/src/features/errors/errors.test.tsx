@@ -144,3 +144,14 @@ test('takes broken exceptions', () => {
   expect(readExceptions({ $exception_list: [null, 1, {}] })).toEqual([{ type: 'Error', value: '' }])
   expect(stackText([{ type: 'A', value: 'b', stacktrace: { type: 'raw' } }])).toBe('A: b')
 })
+
+test('exceptions name the person, with one request for all rows', async () => {
+  const { world } = renderApp(`${LIST}/${FIRST}`)
+  const table = await screen.findByRole('table', { name: 'Exceptions' })
+  expect(await within(table).findByText('visitor-3')).toBeTruthy()
+  // Nobody is known by this id.
+  expect(within(table).getByText('user-0')).toBeTruthy()
+  const asked = sent(world, 'POST', '/api/projects/1/persons/batch_by_distinct_ids/')
+  expect(asked).toHaveLength(1)
+  expect((asked[0] as { distinct_ids: string[] }).distinct_ids).toContain('user-3')
+})

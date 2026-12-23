@@ -637,6 +637,16 @@ pub async fn flags(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckErro
     behavioural(ctx, section, &flags).await?;
     forms.table(section, "Forms of flags", ["form", "flags", "ids"]);
     operators.table(section, "Operators in flags", ["operator", "flags", "ids"]);
+    if ctx.schema.has(TABLE, "rollback_conditions") {
+        let condition = format!(
+            "active AND {live} AND coalesce(rollback_conditions::text, 'null') NOT IN ('null', '[]', '{{}}')"
+        );
+        let found = ctx.found(TABLE, &condition).await?;
+        let reason = "active flags with a condition that switches them off by itself, such as more \
+                      errors. Older versions of PostHog do that, newer ones no longer. The new instance \
+                      does not: watch these flags, or make an alert and switch them off by hand";
+        section.warn("flags", "rollback_conditions", reason, found);
+    }
     if ctx.has_table("posthog_scheduledchange") {
         let waiting = "executed_at IS NULL";
         let count = ctx.found("posthog_scheduledchange", waiting).await?;

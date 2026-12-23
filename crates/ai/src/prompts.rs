@@ -3,10 +3,11 @@
 use app_core::auth::{Scope, TeamAccess};
 use app_core::context::Context;
 use app_core::error::{ApiError, ErrorBody};
+use app_core::http::{Page, PageQuery, contains_pattern};
 use app_core::ids::TeamId;
 use axum::Json;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
-use axum::extract::{Path, Query, State};
+use axum::extract::{OriginalUri, Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::{get, post, put};
@@ -21,6 +22,9 @@ use uuid::Uuid;
 use crate::references::{self, Reference, refused};
 
 pub const MAX_BYTES: usize = 1_000_000;
+/// Of texts in one answer. What does not fit is on the next page.
+const MAX_ANSWER: usize = 16_000_000;
+const MAX_EDITS: usize = 100;
 
 pub fn routes() -> OpenApiRouter<Context> {
     let base = "/api/projects/{team_id}/llm_prompts";
@@ -88,7 +92,8 @@ struct Prompt {
 
 #[derive(Debug, Serialize, ToSchema)]
 struct PromptList {
-    count: usize,
+    count: i64,
+    /// Address of the next page. With many long texts a page has fewer than `limit`.
     next: Option<String>,
     previous: Option<String>,
     results: Vec<Prompt>,
@@ -104,7 +109,7 @@ struct Label {
 #[derive(Debug, Serialize, ToSchema)]
 struct Resolved {
     prompt: Prompt,
-    /// The newest first, at most 1000.
+    /// The newest first, at most 1000, and fewer if they are long.
     versions: Vec<Prompt>,
     has_more: bool,
     labels: Vec<Label>,
@@ -135,7 +140,7 @@ struct Edit {
 struct NewVersion {
     #[schema(value_type = Option<Object>)]
     prompt: Option<Value>,
-    /// Changes to the text, instead of `prompt`.
+    /// Changes to the text, instead of `prompt`. At most 100.
     edits: Option<Vec<Edit>>,
     /// Stays as it was if left out. `null` removes it.
     #[serde(default, deserialize_with = "given")]
@@ -186,8 +191,8 @@ struct Filters {
     /// `false` leaves references as they are.
     resolve: Option<bool>,
     /// 1000 at most, and if left out.
-    limit: Option<usize>,
-    offset: Option<usize>,
+    limit: Option<i64>,
+    offset: Option<i64>,
     /// Project token. Needed when the project in the path is `@current`.
     token: Option<String>,
 }
@@ -257,7 +262,7 @@ fn check_config(config: Option<Value>) -> Result<Option<Value>, ApiError> {
     Ok(config)
 }
 
-const COLUMNS: &str = "p.id, p.name, p.prompt, p.config, p.version, \
+const COLUMNS: &str = "p.id, p.name, p.version, \
     max(p.version) OVER (PARTITION BY p.name) AS latest_version, \
     (count(*) OVER (PARTITION BY p.name))::int AS version_count, \
     p.version = max(p.version) OVER (PARTITION BY p.name) AS is_latest, \
@@ -277,33 +282,124 @@ enum Pick<'a> {
     Label(&'a str),
 }
 
+/// One version of a prompt, with its text.
 async fn select(
+    connection: &mut sqlx::PgConnection,
+    team: TeamId,
+    name: &str,
+    pick: Pick<'_>,
+) -> Result<Option<Prompt>, ApiError> {
+    let mut rows = page(connection, team, Some(name), pick, Listed::default()).await?;
+    fill(connection, &mut rows.0).await?;
+    Ok(rows.0.into_iter().next())
+}
+
+struct Listed<'a> {
+    search: Option<&'a str>,
+    /// With the start of the texts.
+    preview: bool,
+    limit: i64,
+    offset: i64,
+}
+
+impl Default for Listed<'_> {
+    fn default() -> Self {
+        Self {
+            search: None,
+            preview: false,
+            limit: 2,
+            offset: 0,
+        }
+    }
+}
+
+/// Versions without text and settings, which [`fill`] reads, and how many there are in all.
+async fn page(
     connection: &mut sqlx::PgConnection,
     team: TeamId,
     name: Option<&str>,
     pick: Pick<'_>,
-) -> Result<Vec<Prompt>, ApiError> {
-    let sql = format!(
-        "SELECT * FROM (SELECT {COLUMNS} FROM ai_prompts p LEFT JOIN users u ON u.id = p.created_by \
-             WHERE p.team_id = $1 AND p.archived_at IS NULL AND ($2::text IS NULL OR p.name = $2)) all_versions \
+    listed: Listed<'_>,
+) -> Result<(Vec<Prompt>, i64), ApiError> {
+    let chosen = format!(
+        "FROM (SELECT {COLUMNS} FROM ai_prompts p LEFT JOIN users u ON u.id = p.created_by \
+             WHERE p.team_id = $1 AND p.archived_at IS NULL AND ($2::text IS NULL OR p.name = $2)) one \
          WHERE ($3::int IS NULL OR version = $3) AND (NOT $4 OR is_latest) \
              AND ($5::text IS NULL OR $5 = ANY(labels)) \
-         ORDER BY name, version DESC LIMIT 1000"
+             AND ($6::text IS NULL OR name ILIKE $6 \
+                 OR (SELECT t.prompt #>> '{{}}' FROM ai_prompts t WHERE t.id = one.id) ILIKE $6)"
     );
     let (version, label) = match pick {
         Pick::Version(version) => (Some(version), None),
         Pick::Label(label) => (None, Some(label)),
         Pick::All | Pick::Newest => (None, None),
     };
-    let rows = sqlx::query_as(sqlx::AssertSqlSafe(sql))
+    let newest = matches!(pick, Pick::Newest);
+    let pattern = listed.search.map(contains_pattern);
+    let rows = format!(
+        "SELECT listed.*, NULL::jsonb AS config, coalesce((SELECT to_jsonb(left(t.prompt #>> '{{}}', 160)) \
+             FROM ai_prompts t WHERE $9 AND t.id = listed.id), 'null') AS prompt \
+         FROM (SELECT * {chosen} ORDER BY name, version DESC LIMIT $7 OFFSET $8) listed \
+         ORDER BY name, version DESC"
+    );
+    let rows: Vec<Prompt> = sqlx::query_as(sqlx::AssertSqlSafe(rows))
         .bind(team)
         .bind(name)
         .bind(version)
-        .bind(matches!(pick, Pick::Newest))
+        .bind(newest)
         .bind(label)
-        .fetch_all(connection)
+        .bind(&pattern)
+        .bind(listed.limit)
+        .bind(listed.offset)
+        .bind(listed.preview)
+        .fetch_all(&mut *connection)
         .await?;
-    Ok(rows)
+    let shown = i64::try_from(rows.len()).unwrap_or(i64::MAX);
+    if shown < listed.limit && (shown > 0 || listed.offset == 0) {
+        return Ok((rows, listed.offset + shown));
+    }
+    let count = sqlx::query_scalar(sqlx::AssertSqlSafe(format!("SELECT count(*) {chosen}")))
+        .bind(team)
+        .bind(name)
+        .bind(version)
+        .bind(newest)
+        .bind(label)
+        .bind(&pattern)
+        .fetch_one(connection)
+        .await?;
+    Ok((rows, count))
+}
+
+/// Reads the texts and settings, and leaves out the rows from where they are too much for
+/// one answer.
+async fn fill(connection: &mut sqlx::PgConnection, rows: &mut Vec<Prompt>) -> Result<(), ApiError> {
+    let mut bytes = 0;
+    let mut filled = 0;
+    // A text has up to 1 MB, and so have the settings.
+    for part in rows.chunks_mut(8) {
+        if bytes >= MAX_ANSWER {
+            break;
+        }
+        let ids: Vec<_> = part.iter().map(|one| one.id).collect();
+        let texts: Vec<(Uuid, Value, Option<Value>, i32)> = sqlx::query_as(
+            "SELECT id, prompt, config, \
+                 octet_length(prompt::text) + coalesce(octet_length(config::text), 0) \
+             FROM ai_prompts WHERE id = ANY($1)",
+        )
+        .bind(&ids)
+        .fetch_all(&mut *connection)
+        .await?;
+        for (id, prompt, config, size) in texts {
+            bytes += usize::try_from(size).unwrap_or_default();
+            if let Some(one) = part.iter_mut().find(|one| one.id == id) {
+                one.prompt = prompt;
+                one.config = config;
+            }
+        }
+        filled += part.len();
+    }
+    rows.truncate(filled);
+    Ok(())
 }
 
 /// All prompts, each in its newest version.
@@ -316,6 +412,7 @@ async fn list(
     State(context): State<Context>,
     Path(team): Path<String>,
     query: Result<Query<Filters>, QueryRejection>,
+    OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
 ) -> Result<Response, ApiError> {
     let filters = query.map_err(|error| ApiError::invalid("limit", error.body_text()))?;
@@ -324,47 +421,56 @@ async fn list(
         let text = "Must be full, preview or none.";
         return Err(ApiError::invalid("content", text));
     }
+    let mut pages = PageQuery::new(filters.limit.or(Some(1_000)), filters.offset)?;
     let access = access(&context, &headers, &team, filters.token.as_deref(), false).await?;
     let mut connection = context.postgres.acquire().await?;
     let pick = filters.label.as_deref().map_or(Pick::Newest, Pick::Label);
-    let mut prompts = select(&mut connection, access.team.id, None, pick).await?;
-    if let Some(search) = filters.search.as_ref().filter(|text| !text.is_empty()) {
-        let search = search.to_lowercase();
-        prompts.retain(|one| {
-            let text = one.prompt.as_str().map(str::to_lowercase);
-            let text = text.unwrap_or_else(|| one.prompt.to_string().to_lowercase());
-            one.name.to_lowercase().contains(&search) || text.contains(&search)
-        });
+    let listed = Listed {
+        search: filters.search.as_deref().filter(|text| !text.is_empty()),
+        preview: content == "preview",
+        limit: pages.limit,
+        offset: pages.offset,
+    };
+    let team = access.team.id;
+    let (mut results, count) = page(&mut connection, team, None, pick, listed).await?;
+    if content == "full" {
+        fill(&mut connection, &mut results).await?;
     }
-    let count = prompts.len();
-    let rows = prompts.into_iter().skip(filters.offset.unwrap_or(0));
-    let mut results: Vec<_> = rows.take(filters.limit.unwrap_or(1000)).collect();
     let resolves = filters.label.is_some() && filters.resolve != Some(false);
+    let mut bytes = 0;
+    let mut kept = 0;
     for one in &mut results {
-        match content {
-            "full" if resolves => {
-                let team = access.team.id;
-                match references::assemble(&mut connection, team, &mut one.prompt).await {
-                    Ok(resolved) => one.resolved_references = Some(resolved),
-                    Err(broken) => return broken.answer(),
-                }
+        if bytes >= MAX_ANSWER {
+            break;
+        }
+        kept += 1;
+        if content == "full" && resolves {
+            match references::assemble(&mut connection, team, &mut one.prompt).await {
+                Ok(resolved) => one.resolved_references = Some(resolved),
+                Err(broken) => return broken.answer(),
             }
-            "full" => {}
-            _ => {
-                let prompt = std::mem::take(&mut one.prompt);
-                if content == "preview" {
-                    let text = prompt.as_str().map(str::to_owned);
-                    let text = text.unwrap_or_else(|| prompt.to_string());
-                    one.prompt_preview = Some(text.chars().take(160).collect());
-                }
-                one.config = None;
-            }
+            bytes += one.prompt.as_str().map_or(0, str::len);
+        }
+        if content == "preview" {
+            let start = std::mem::take(&mut one.prompt);
+            one.prompt_preview = start.as_str().map(str::to_owned);
         }
     }
+    results.truncate(kept);
+    if !results.is_empty() {
+        let shown = i64::try_from(results.len()).unwrap_or(i64::MAX);
+        pages.limit = pages.limit.min(shown);
+    }
+    let Page {
+        count,
+        next,
+        previous,
+        results,
+    } = pages.answer(&context, &uri, count, results);
     let list = PromptList {
         count,
-        next: None,
-        previous: None,
+        next,
+        previous,
         results,
     };
     Ok(Json(list).into_response())
@@ -440,9 +546,9 @@ async fn insert(
         return Ok(None);
     }
     let team = access.team.id;
-    let rows = select(&mut transaction, team, Some(name), Pick::Version(version)).await?;
+    let added = select(&mut transaction, team, name, Pick::Version(version)).await?;
     transaction.commit().await?;
-    Ok(rows.into_iter().next())
+    Ok(added)
 }
 
 /// One prompt, in its newest or in a given version, with the prompts that it contains.
@@ -470,8 +576,8 @@ async fn read(
         (None, None) => Pick::Newest,
     };
     let team = access.team.id;
-    let rows = select(&mut connection, team, Some(&name), pick).await?;
-    let mut prompt = rows.into_iter().next().ok_or(ApiError::NotFound)?;
+    let prompt = select(&mut connection, team, &name, pick).await?;
+    let mut prompt = prompt.ok_or(ApiError::NotFound)?;
     if which.resolve != Some(false) {
         match references::assemble(&mut connection, team, &mut prompt.prompt).await {
             Ok(resolved) => prompt.resolved_references = Some(resolved),
@@ -497,12 +603,17 @@ async fn resolve(
     let access = access(&context, &headers, &team, which.token.as_deref(), false).await?;
     let mut connection = context.postgres.acquire().await?;
     let team = access.team.id;
-    let versions = select(&mut connection, team, Some(&name), Pick::All).await?;
+    let listed = Listed {
+        limit: 1_000,
+        ..Listed::default()
+    };
+    let (mut versions, count) = page(&mut connection, team, Some(&name), Pick::All, listed).await?;
+    fill(&mut connection, &mut versions).await?;
     let pick = match which.version {
         Some(version) => Pick::Version(version),
         None => Pick::Newest,
     };
-    let one = select(&mut connection, team, Some(&name), pick).await?;
+    let one = select(&mut connection, team, &name, pick).await?;
     let labels = sqlx::query_as(
         "SELECT l.label AS name, p.version, l.updated_at FROM ai_prompt_labels l \
          JOIN ai_prompts p ON p.id = l.prompt_id \
@@ -515,8 +626,8 @@ async fn resolve(
     let referenced_by = references::referenced_by(&mut connection, team, &name).await?;
     Ok(Json(Resolved {
         referenced_by,
-        prompt: one.into_iter().next().ok_or(ApiError::NotFound)?,
-        has_more: versions.len() == 1000,
+        prompt: one.ok_or(ApiError::NotFound)?,
+        has_more: i64::try_from(versions.len()).is_ok_and(|shown| shown < count),
         versions,
         labels,
     }))
@@ -562,8 +673,8 @@ async fn set_label(
     let mut transaction = context.postgres.begin().await?;
     references::lock(&mut transaction, team).await?;
     let pick = Pick::Version(version);
-    let target = select(&mut transaction, team, Some(&name), pick).await?;
-    let target = target.into_iter().next().ok_or(ApiError::NotFound)?;
+    let target = select(&mut transaction, team, &name, pick).await?;
+    let target = target.ok_or(ApiError::NotFound)?;
     let parents = with_label(&mut transaction, team, &name, &label).await?;
     if !parents.is_empty()
         && (references::has_references(&target.prompt) || !target.prompt.is_string())
@@ -685,8 +796,8 @@ async fn duplicate(
 
 async fn newest(context: &Context, team: TeamId, name: &str) -> Result<Prompt, ApiError> {
     let mut connection = context.postgres.acquire().await?;
-    let rows = select(&mut connection, team, Some(name), Pick::Newest).await?;
-    rows.into_iter().next().ok_or(ApiError::NotFound)
+    let newest = select(&mut connection, team, name, Pick::Newest).await?;
+    newest.ok_or(ApiError::NotFound)
 }
 
 /// Applies changes to the text, one after the other.
@@ -699,6 +810,10 @@ fn edited(prompt: Value, edits: &[Edit]) -> Result<Value, ApiError> {
     };
     if edits.is_empty() {
         return Err(invalid("Give at least one edit.".into()));
+    }
+    // Each one goes through the whole text.
+    if edits.len() > MAX_EDITS {
+        return Err(invalid(format!("At most {MAX_EDITS} edits at once.")));
     }
     for (n, Edit { old, new }) in edits.iter().enumerate() {
         let found = if old.is_empty() {

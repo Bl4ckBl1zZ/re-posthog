@@ -110,8 +110,8 @@ A reload of nginx, Caddy or Traefik makes no pause, a restart does. If there mus
 
 Do not start from zero. The copies know what they have brought.
 
-1. `migrate copy`, `copy --events` and `copy --recordings`: they bring only what is new.
-2. `migrate verify`, `verify --events` and `verify --recordings`. The results from the first
+1. `migrate copy`, `copy --events`, `copy --recordings` and `copy --logs`: they bring only what is new.
+2. `migrate verify`, `verify --events`, `verify --recordings` and `verify --logs`. The results from the first
    time do not count any more.
 3. Switch the clients, with the mirror on, then `migrate cutover --finish`. It starts again what
    the rollback has switched off, but not what somebody has switched off by hand.
@@ -167,7 +167,8 @@ people would get everything twice. `verify` warns about it.
 | Surveys | The same, with their public pages. Nobody who has answered is asked again. Summaries by AI are not copied |
 | Web analytics: channels, path cleaning, pinned actions as goals | The same |
 | AI prompts, early access features | The same |
-| Saved views and sampling rules of logs, saved views of traces | The same. Alerts on logs are not copied |
+| Saved views and sampling rules of logs, saved views of traces | The same |
+| Alerts on logs with Discord, Teams and webhooks | An alert on an insight that counts the logs. It fires at the same numbers, also for "3 of the last 5 checks", and tells once. Nobody is told that it has ended. One for each service or level fires for all together. One with a filter that does not exist here is not copied, and is in the list of things to do |
 
 ## Logs and traces
 
@@ -175,7 +176,9 @@ people would get everything twice. `verify` warns about it.
 the old project had set. It says for each environment how many rows were too old. To bring more,
 set a longer time under Logs, Settings first. The copy can be stopped and repeated: a row keeps
 its id, and only rows that are not here are stored. `migrate verify --logs` compares the ids and
-lists the numbers by service and day. `cutover --finish` does both once more. Saved views and
+lists the numbers by service and day. It also compares the contents of about 1,000 logs and 1,000
+spans of each day, others at each run, and names the fields that differ. Not all of them, since the
+old server would have to read everything once more. `cutover --finish` does both once more. Saved views and
 the attributes that link persons and sessions come with `migrate copy`.
 
 - **The mirror.** With `MIRROR_URL`, uploads to `/i/v1/logs` and `/i/v1/traces` go to the old
@@ -186,12 +189,12 @@ the attributes that link persons and sessions come with `migrate copy`.
   warnings (`mirror_given_up`, stream `logs`). PostHog removes no doubles, so an upload whose
   answer was not clear is not sent again and may be missing there. After a crash of this
   instance, up to 4 uploads may be there twice. Here nothing is missing or double.
-  `migrate rollback --send-events` sends events only: without the mirror, logs and traces from
-  between are only here.
+  `migrate rollback` counts the logs and spans that are only here, before you decide. They stay
+  here: `--send-events` sends events only.
 - If the old instance is away for so long that the log on disk gets nearly full, the older half
   of what waits is not sent. PostHog also changes the time of logs that arrive more than 24
   hours late.
-- Not copied: alerts on logs, rules for retention, signing secrets, metrics, and
+- Not copied: rules for retention, signing secrets, metrics, and
   the message of the status of a span, which PostHog does not store.
 
 ### Gaps in error tracking
@@ -229,15 +232,21 @@ open, before you finish. What is done already is not in it.
 
 1. Slack: make an app with incoming webhooks, and enter an address for each channel at the destinations,
    subscriptions and alerts that are named.
-2. Batch exports: check the bucket, the folder, the format and the access key, then switch each one on.
+2. Batch exports: check the bucket, the folder, the format and the access key. An hour, a time zone and a first
+   or last day do not come along, and the list names them: files here are for whole hours or days in UTC. Then
+   switch each one on, not before its first day, and switch it off after its last.
 3. Destinations without a template here, such as HubSpot: make them again as a webhook or an HTTP request.
    Those with something that does not exist here are off, and their page says what to change.
 4. Experiments: make the metrics again that have the note.
 5. Error tracking: assign the issues and rules of the roles that are named, and make a rule with a filter for
    each tag that asked an AI.
 6. Alerts that look for unusual values in a way that does not exist here: choose another one.
-7. Tell people without a password here to use "Forgot password". `migrate check` counts them.
-8. Open one alert and one destination, and press "Send a test".
+7. People whose second factor was a passkey, and who have no authenticator app: passkeys do not work here, so
+   their password does not come along either. Send each a link for a new password (Members and invites, or
+   `analytics reset-password <email>`). They then have to set up an authenticator app. Whoever does that at
+   PostHog before the move keeps the password.
+8. Tell people without a password here to use "Forgot password". `migrate check` counts them.
+9. Open one alert and one destination, and press "Send a test".
 
 ## What `verify` compares
 

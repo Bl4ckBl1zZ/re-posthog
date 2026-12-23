@@ -1125,6 +1125,111 @@ async fn source_maps_from_the_web() {
     }
 }
 
+/// PostHog makes other fingerprints for them than for scripts as they were written, and an
+/// issue that was copied from there has to go on. The second time the failure is known.
+#[tokio::test]
+async fn a_script_that_cannot_be_read_is_not_plain() {
+    let s = setup().await;
+    let server = MockServer::start().await;
+    let serve = async |name: &str, text: &str| {
+        let answer = ResponseTemplate::new(200).set_body_string(text);
+        let mock = Mock::given(path(name)).respond_with(answer);
+        mock.mount(&server).await;
+    };
+    serve("/lost.js", "t()\n//# sourceMappingURL=gone.js.map").await;
+    serve("/wrong.js", "t()\n//# sourceMappingURL=wrong.js.map").await;
+    serve("/wrong.js.map", "not a map").await;
+    // Its map is only found by its name.
+    serve("/quiet.js", SCRIPT).await;
+    serve("/quiet.js.map", MAP).await;
+    for _ in 0..2 {
+        for name in ["none.js", "lost.js", "wrong.js"] {
+            let event = browser(&format!("{}/{name}", server.uri()), None);
+            let event = s.process(&event, Utc::now()).await.unwrap();
+            assert_eq!(frame(&event)["resolved"], false, "{name}: {event}");
+            assert!(frame(&event)["resolved_name"].is_null());
+            assert_eq!(event["$exception_functions"], json!([]));
+        }
+        let event = browser(&format!("{}/quiet.js", server.uri()), None);
+        let event = s.process(&event, Utc::now()).await.unwrap();
+        assert_eq!(frame(&event)["source"], "src/app.js", "{event}");
+    }
+}
+
+/// The fingerprints are what a real PostHog made of the same frames, and what the copy of a
+/// project puts here. A new exception belongs to the old issue.
+#[tokio::test]
+async fn copied_issues_of_scripts_go_on() {
+    let s = setup().await;
+    let server = MockServer::start().await;
+    let serve = async |name: &str, text: String| {
+        let answer = ResponseTemplate::new(200).set_body_string(text);
+        let mock = Mock::given(path(name)).respond_with(answer);
+        mock.mount(&server).await;
+    };
+    serve("/a.js", format!("{SCRIPT}\n//# sourceMappingURL=a.js.map")).await;
+    serve("/a.js.map", MAP.to_owned()).await;
+    let copied = async |fingerprint: &str| -> String {
+        let id = Uuid::new_v4();
+        for sql in [
+            "INSERT INTO error_issues (id, team_id, name, status, first_seen) \
+             SELECT $2, $1, $3, 'active', now() - interval '90 days'",
+            "INSERT INTO error_fingerprints (team_id, issue_id, fingerprint, first_seen) \
+             VALUES ($1, $2, $3, now() - interval '90 days')",
+        ] {
+            let query = sqlx::query(sql).bind(s.team.id).bind(id).bind(fingerprint);
+            query.execute(&s.context.postgres).await.unwrap();
+        }
+        id.to_string()
+    };
+    let shop = |file: &str| format!("https://shop.example.invalid/static/{file}");
+    let click = |file: &str, function: &str, line: u32| {
+        let mut event = browser(&shop(file), None);
+        let frame = &mut event["$exception_list"][0]["stacktrace"]["frames"][0];
+        frame["function"] = function.into();
+        frame["lineno"] = line.into();
+        frame["colno"] = 7.into();
+        event
+    };
+    let mut two = click("app.js", "click", 1);
+    let second = frame(&click("vendor.js", "render", 40)).clone();
+    let frames = &mut two["$exception_list"][0]["stacktrace"]["frames"];
+    frames.as_array_mut().unwrap().push(second);
+    // With a map it is the kind, the name of the file and the name of the function.
+    let event = browser(&format!("{}/a.js", server.uri()), None);
+    let mapped = s.process(&event, Utc::now()).await.unwrap();
+    let name = frame(&mapped)["resolved_name"].as_str().unwrap();
+    let mapped = crate::stack::hex(&<sha2::Sha512 as sha2::Digest>::digest(format!(
+        "TypeErrorapp.js{name}"
+    )));
+    for (event, fingerprint) in [
+        (
+            two,
+            "b278b1edb9ce7f5818e3473f779b92939b833a122a1e4043a2e61e25df49edc8\
+             7450d8a15825537054384e31d0ec77d7f40eb1028c0135495e0cd05ac90e475a",
+        ),
+        (
+            click("app.js", "?", 3),
+            "92987d178efcef0f2644111431ef82dfa29940c8cc5f9418fa0fa52812a2fc36\
+             1378412fa94ebc694da4cd6142e28b161dbe23a0f0d0f530a2c626e5f148f6e0",
+        ),
+    ] {
+        let issue = copied(fingerprint).await;
+        let done = s.process(&event, Utc::now()).await.unwrap();
+        assert_eq!(done["$exception_issue_id"], issue, "{done}");
+    }
+    // The first call made an issue with this fingerprint.
+    sqlx::query("DELETE FROM error_issues WHERE team_id = $1")
+        .bind(s.team.id)
+        .execute(&s.context.postgres)
+        .await
+        .unwrap();
+    let issue = copied(&mapped).await;
+    let event = browser(&format!("{}/a.js", server.uri()), None);
+    let done = s.process(&event, Utc::now()).await.unwrap();
+    assert_eq!(done["$exception_issue_id"], issue, "{done}");
+}
+
 /// The others go on while a map is loaded.
 #[tokio::test]
 async fn exceptions_wait_for_their_maps() {
@@ -1624,9 +1729,18 @@ async fn lists_with_counts() {
     let mut with_session = python("buy");
     with_session["$session_id"] = "session-1".into();
     with_session["$browser"] = "Firefox".into();
+    with_session["$exception_fingerprint"] = "buy".into();
     let buy = s.capture(with_session.clone(), 1, hours(30)).await.unwrap();
     s.capture(with_session, 1, hours(5)).await.unwrap();
-    s.capture(python("buy"), 2, hours(1)).await.unwrap();
+    // The file where it happened comes last, which is what PostHog shows.
+    let mut deep = python("buy");
+    deep["$exception_fingerprint"] = "buy".into();
+    let frames = &mut deep["$exception_list"][0]["stacktrace"]["frames"];
+    let mut last = frames[0].clone();
+    last["filename"] = "app/bank.py".into();
+    frames.as_array_mut().unwrap().push(last);
+    let deep = s.capture(deep, 2, hours(1)).await.unwrap();
+    assert_eq!(deep["$exception_issue_id"], buy["$exception_issue_id"]);
     s.capture(python("sell"), 1, hours(2)).await.unwrap();
     s.capture(python("old"), 1, hours(24 * 20)).await.unwrap();
     s.capture(json!({"$exception_list": []}), 1, hours(1))
@@ -1644,7 +1758,7 @@ async fn lists_with_counts() {
     let buckets = numbers["volume_buckets"].as_array().unwrap();
     let total: u64 = buckets.iter().map(|b| b["value"].as_u64().unwrap()).sum();
     assert_eq!((buckets.len(), total), (30, 3), "{buckets:?}");
-    assert_eq!(first["source"], "app/shop.py");
+    assert_eq!(first["source"], "app/bank.py");
     assert_eq!(first["library"], "posthog-python");
 
     let count = async |query: Value| s.issues(query).await.len();
@@ -1736,7 +1850,10 @@ async fn merging_and_splitting() {
 
 #[tokio::test]
 async fn assigning_and_changing_many() {
-    let s = setup().await;
+    let mut s = setup().await;
+    s.team.organization_id = testing::own_organization(&s.context, &s.team).await;
+    let teams = FakeTeams(vec![Arc::new(s.team.clone())]);
+    s.context.auth = Arc::new(FakeAuth(teams));
     let user = s.member().await;
     let mut ids = vec![];
     for name in ["a", "b"] {
@@ -1753,6 +1870,61 @@ async fn assigning_and_changing_many() {
         .ask(Method::PATCH, &assign, json!({"assignee": null}))
         .await;
     assert_eq!(issue["assignee"], Value::Null);
+
+    // In a private project only who was added, and admins.
+    let rule = json!({"filters": filters("$lib", "posthog-python"), "assignee": assignee});
+    s.ask(Method::POST, "rules/assignment_rules", rule).await;
+    let run = async |sql: &'static str, user: UserId| {
+        let query = sqlx::query(sql).bind(s.team.project_id).bind(user);
+        query.execute(&s.context.postgres).await.unwrap();
+    };
+    run(
+        "UPDATE projects SET is_private = true WHERE id = $1 AND $2 > 0",
+        user,
+    )
+    .await;
+    let caller = s.team.id.0.to_string();
+    let change = json!({ "assignee": assignee });
+    let answer = s.request(Method::PATCH, &assign, &caller, change).await;
+    assert_eq!(answer.status, 400, "{}", answer.body);
+    let new = s.process(&python("later"), Utc::now()).await.unwrap();
+    let new = format!("issues/{}", new["$exception_issue_id"].as_str().unwrap());
+    let new = s.ask(Method::GET, &new, Value::Null).await;
+    assert_eq!(new["assignee"], Value::Null, "the rule names nobody now");
+    let admin = s.member().await;
+    run(
+        "UPDATE organization_members SET level = 8 WHERE $1 > 0 AND user_id = $2",
+        admin,
+    )
+    .await;
+    run(
+        "INSERT INTO project_members (project_id, organization_id, user_id)
+         SELECT $1, organization_id, user_id FROM organization_members WHERE user_id = $2",
+        user,
+    )
+    .await;
+    for user in [user, admin] {
+        let assignee = json!({"type": "user", "id": user});
+        let change = json!({ "assignee": assignee });
+        assert_eq!(
+            s.ask(Method::PATCH, &assign, change).await["assignee"],
+            assignee
+        );
+    }
+    // Those whom the settings of the organisation keep out.
+    for rule in ["allowed_domains = '{nobody.example}'", "enforce_2fa = true"] {
+        let from = "FROM projects p WHERE p.id = $1 AND $2 > 0 AND o.id = p.organization_id";
+        let set = format!("UPDATE organizations o SET {rule} {from}");
+        let query = sqlx::query(sqlx::AssertSqlSafe(set)).bind(s.team.project_id);
+        query.bind(user).execute(&s.context.postgres).await.unwrap();
+        let change = json!({ "assignee": assignee });
+        let answer = s.request(Method::PATCH, &assign, &caller, change).await;
+        assert_eq!(answer.status, 400, "{rule}: {}", answer.body);
+        let back = "UPDATE organizations o SET allowed_domains = NULL, enforce_2fa = false \
+            FROM projects p WHERE p.id = $1 AND $2 > 0 AND o.id = p.organization_id";
+        run(back, user).await;
+    }
+
     let many = json!({"action": "set_status", "ids": ids, "status": "resolved"});
     s.ask(Method::POST, "issues/bulk", many).await;
     for id in &ids {

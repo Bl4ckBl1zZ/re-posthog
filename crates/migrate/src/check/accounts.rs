@@ -875,6 +875,15 @@ pub async fn sign_in(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckEr
     }];
     look(ctx, section, &list).await?;
 
+    let only_passkey = only_passkey(ctx, section).await?;
+    let mut users = users;
+    for user in users
+        .iter_mut()
+        .filter(|user| only_passkey.contains(&user.0))
+    {
+        // The copy leaves it out.
+        user.1 = "!".into();
+    }
     let mut passkeys: BTreeSet<i64> = BTreeSet::new();
     if ctx.has_table("posthog_webauthncredential") {
         let verified = column(ctx, "posthog_webauthncredential", "verified", "true");
@@ -1025,6 +1034,37 @@ async fn second_factor(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), Check
         section.warn("users", "otp_totp_totpdevice", reason, several);
     }
     Ok(())
+}
+
+/// People whose second factor is a passkey, and who have no device for codes.
+async fn only_passkey(ctx: &Ctx<'_>, section: &mut Section) -> Result<BTreeSet<i64>, CheckError> {
+    const PASSKEYS: &str = "posthog_webauthncredential";
+    if !ctx.has_table(PASSKEYS) || !ctx.schema.has("posthog_user", "passkeys_enabled_for_2fa") {
+        return Ok(BTreeSet::new());
+    }
+    let has_device = if ctx.has_table("otp_totp_totpdevice") {
+        "EXISTS (SELECT 1 FROM otp_totp_totpdevice d WHERE d.user_id = u.id AND d.confirmed)"
+    } else {
+        "false"
+    };
+    let verified = column(ctx, PASSKEYS, "verified", "true");
+    let sql = format!(
+        "SELECT u.id::bigint FROM posthog_user u WHERE u.is_active AND u.passkeys_enabled_for_2fa \
+         AND EXISTS (SELECT 1 FROM {PASSKEYS} WHERE user_id = u.id AND {verified}) \
+         AND NOT {has_device} ORDER BY 1 LIMIT {MOST}"
+    );
+    let users: Vec<(i64,)> = ctx.pg("posthog_user", sql).all().await?;
+    section.whole_list("users with only a passkey as second factor", &users, MOST);
+    let users: BTreeSet<i64> = users.into_iter().map(|row| row.0).collect();
+    if !users.is_empty() {
+        let reason = "have a passkey as their only second factor, which does not work at the new \
+                      instance. The copy leaves out their password, so that it is not enough \
+                      alone: they need a link to set a new one, and then set up an authenticator \
+                      app. Whoever sets up such an app at PostHog before the move keeps the password";
+        let item = format!("users {}", ids(users.iter()));
+        section.warn("users", &item, reason, Found::of(&users));
+    }
+    Ok(users)
 }
 
 /// The new instance knows `enforce_2fa` too. It counts only a confirmed device for codes,
