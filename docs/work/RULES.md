@@ -10,6 +10,7 @@ Speed first. No pull requests, no waiting for CI, no review rounds, no planted b
 - Edit files outside your part only if you must, and keep it small.
 - Migrations: use the number you were given. In ClickHouse only add columns, indexes and tables:
   `DROP`, `MATERIALIZE`, `UPDATE` and changed types rewrite every part, also with `IF EXISTS`.
+  Files in `migrations/released.txt` never change. It is filled at each release.
   A lane whose `events` has an index `ai_trace_id_index` has an old form of 0006: run
   `dev lane-db <lane> reset` once.
 - Write the tests that show the feature works (success, bad input, no access, other project).

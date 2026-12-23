@@ -1,0 +1,3 @@
+# Files that a release had. They must not change any more: a test in crates/core/src/schema.rs
+# compares them. At each release, in this folder:
+#   (sed -n '/^#/p' released.txt; sha256sum postgres/* clickhouse/*) > new && mv new released.txt
