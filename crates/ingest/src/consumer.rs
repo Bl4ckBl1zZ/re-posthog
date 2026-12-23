@@ -1,0 +1,591 @@
+//! From the log to ClickHouse, one batch at a time.
+//!
+//! The order of the steps makes a crash at any point harmless. `prepare` fixes which
+//! records belong to the batch, and the [`Plan`](crate::plan::Plan) what is decided
+//! about them. All later steps can be repeated: persons and ClickHouse know the batch by
+//! its token, and the rest sets values that do not depend on what was there. `commit`
+//! comes last.
+//!
+//! A project whose own steps keep failing must not stop the others. Its events are
+//! [set aside](crate::parked), and each file of them is a batch of its own later.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::ops::Range;
+use std::sync::atomic::Ordering::Relaxed;
+use std::time::Duration;
+
+use app_core::context::Context;
+use app_core::event::{CapturedEvent, LogRecord, RecordError};
+use app_core::ids::ProjectId;
+use app_core::log::{
+    Consumer as Name, DurableLog, Entry, LogError, Offset, Record, Start, Stream, batch_token,
+};
+use app_core::teams::Team;
+use chrono::{DateTime, Utc};
+use serde_json::json;
+use tokio::time::Instant;
+
+use crate::batch::{Batch, Event, Found};
+use crate::definitions::Definitions;
+use crate::metrics::COUNTERS;
+use crate::parked::{self, Parked};
+use crate::plan::{PlanFile, PlannedTeam};
+use crate::retry::{Backoff, Cause, until_done};
+use crate::rules::Rules;
+use crate::warnings::Warnings;
+use crate::window::Window;
+
+/// How the consumer trades speed for few and large inserts.
+#[derive(Debug, Clone)]
+pub struct Options {
+    /// Time from one insert to the next, if there is not more to do. Each insert makes
+    /// a part that ClickHouse has to merge.
+    pub interval: Duration,
+    /// Time for the events of one page view to come together.
+    pub gather: Duration,
+    /// Limits of a batch. It is in memory several times, in different forms.
+    pub batch_bytes: usize,
+    pub batch_events: usize,
+    /// Limit of one insert. Large persons can make rows far larger than events.
+    pub insert_bytes: usize,
+    /// Longest wait between two attempts.
+    pub retry: Duration,
+    /// Time for one insert. Grows with each attempt.
+    pub insert_timeout: Duration,
+    /// How long a step for one project may fail, while Postgres answers, before its
+    /// events are set aside so that the others go on.
+    pub patience: Duration,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self {
+            interval: Duration::from_secs(5),
+            gather: Duration::from_millis(100),
+            batch_bytes: 8 << 20,
+            batch_events: 10_000,
+            insert_bytes: 32 << 20,
+            retry: Duration::from_secs(30),
+            insert_timeout: Duration::from_secs(60),
+            patience: Duration::from_secs(30),
+        }
+    }
+}
+
+/// The team directory can miss a new team for up to a second.
+const ASK_AGAIN: Duration = Duration::from_millis(1500);
+/// If an event is older than this, its team was there long before the directory was
+/// asked. More than `ASK_AGAIN`, because clocks can be set back.
+const LONG_AGO: chrono::Duration = chrono::Duration::seconds(10);
+/// How long a token stays confirmed as unknown, and how many are kept. Without this,
+/// clients with a wrong token would make every batch wait.
+const REMEMBER_UNKNOWN: Duration = Duration::from_secs(60);
+const MOST_UNKNOWN: usize = 10_000;
+
+/// Most time between two attempts to work off the events of a project, as a multiple
+/// of `retry`.
+const MOST_POSTPONED: u32 = 16;
+
+pub struct Consumer {
+    pub context: Context,
+    pub options: Options,
+    pub window: Window,
+    pub definitions: Definitions,
+    pub plan_file: PlanFile,
+    /// Known group types. The index of a type never changes.
+    pub group_types: HashMap<ProjectId, HashMap<String, u8>>,
+    /// Start of the last batch.
+    last: Option<Instant>,
+    /// Tokens that no team has, and when that was confirmed.
+    unknown: HashMap<String, Instant>,
+    pub parked: Parked,
+    /// Parked events that were being worked off when the process ended.
+    unfinished: Option<parked::File>,
+    /// When to try the parked events of a token again, and the wait after that. All
+    /// others are due.
+    postponed: HashMap<String, (Instant, Duration)>,
+}
+
+/// A batch of the log that was just prepared.
+type Next = (Range<Offset>, String, Vec<Entry>);
+
+impl Consumer {
+    /// Waits until the log and ClickHouse answer.
+    pub async fn open(context: Context, options: Options) -> Self {
+        let retry = options.retry;
+        let register = async |stream| {
+            until_done("register", retry, async |_| {
+                let log = &context.log;
+                log.register(stream, Name::Ingest, Start::Oldest).await
+            })
+            .await
+        };
+        let position = register(Stream::Events).await;
+        // The replay consumer comes later. Until then its records must stay.
+        register(Stream::Replay).await;
+        let mut window = Window::new(context.config.cache_bytes / 4);
+        until_done("window", retry, async |_| {
+            window.load(&context.clickhouse).await
+        })
+        .await;
+        let directory = context.config.data_dir.join("ingest");
+        let plan_file = PlanFile::new(&directory);
+        let parked = until_done("parked", retry, async |_| {
+            Parked::open(directory.join("parked"))
+        });
+        let mut parked = parked.await;
+        // The log still has these: the process ended before the commit, or the position
+        // was moved back after a restore. They come again from there, in order.
+        for file in parked.since(position.committed) {
+            if until_done("parked", retry, async |_| {
+                is_in_log(&*context.log, &file).await
+            })
+            .await
+            {
+                until_done("parked", retry, async |_| parked.remove(&file)).await;
+            }
+        }
+        let plan = until_done("plan", retry, async |_| plan_file.last().await).await;
+        let unfinished = plan.and_then(|(batch, _)| parked.named(&batch).cloned());
+        tracing::info!(events = window.len(), "ingestion starts");
+        Self {
+            plan_file,
+            context,
+            options,
+            window,
+            definitions: Definitions::default(),
+            group_types: HashMap::new(),
+            last: None,
+            unknown: HashMap::new(),
+            parked,
+            unfinished,
+            postponed: HashMap::new(),
+        }
+    }
+
+    /// Goes on for ever. Can be dropped at any time, as after a crash.
+    pub async fn run(&mut self) {
+        loop {
+            self.step().await;
+        }
+    }
+
+    /// Waits for the next batch and finishes it.
+    pub async fn step(&mut self) {
+        let log = self.context.log.clone();
+        let retry = self.options.retry;
+        let position = until_done("position", retry, async |_| {
+            log.position(Stream::Events, Name::Ingest).await
+        })
+        .await;
+        let start = position.committed;
+        let (range, token, entries) = match position.prepared {
+            Some(end) => {
+                let prepare = async |_| self.prepare(start, end).await;
+                let token = until_done("prepare", retry, prepare).await;
+                let entries = self.read(start..end).await;
+                if let Some((_, offset, version)) = newer(&entries) {
+                    self.stop(offset, version);
+                    return tokio::time::sleep(retry).await;
+                }
+                (start..end, token, entries)
+            }
+            None => {
+                // One batch is finished before the next begins, since there is one plan.
+                if let Some(file) = self.unfinished.take() {
+                    return self.work_off(file, true).await;
+                }
+                let next_due = self.next_due();
+                if let Some((token, due)) = &next_due
+                    && *due <= Instant::now()
+                    && let Some(file) = self.parked.first(token).cloned()
+                {
+                    return self.work_off(file, false).await;
+                }
+                let has_due = next_due.is_some();
+                let due = next_due.map_or_else(Instant::now, |(_, due)| due);
+                // These files are not part of the log's limit, so they need one too.
+                // The log is the better place to wait.
+                if has_due && self.parked.bytes() >= self.context.config.log_max_bytes / 10 {
+                    let reason = "too many events of failing projects are set aside";
+                    COUNTERS.stopped("ingest", reason.into());
+                    return tokio::time::sleep_until(due).await;
+                }
+                let next = tokio::select! {
+                    next = self.next(start) => next,
+                    () = tokio::time::sleep_until(due), if has_due => return,
+                };
+                match next {
+                    Ok(Some(next)) => next,
+                    Ok(None) => return,
+                    Err(error) => {
+                        COUNTERS.error("read");
+                        tracing::warn!(cause = error.reason(), "cannot prepare a batch");
+                        tokio::time::sleep(retry / 30).await;
+                        return;
+                    }
+                }
+            }
+        };
+        COUNTERS.goes_on("ingest");
+        let started = Instant::now();
+        let is_repeat = position.prepared.is_some();
+        if is_repeat {
+            tracing::info!(?range, "finishing a batch from before the restart");
+        }
+        let batch = Batch {
+            log_token: token.clone(),
+            token,
+            entries,
+            is_repeat,
+            found: None,
+        };
+        let stored = self.process(batch).await.unwrap_or(0);
+        until_done("commit", retry, async |_| {
+            log.commit(Stream::Events, Name::Ingest, range.end).await
+        })
+        .await;
+        COUNTERS.last_batch_events.store(stored, Relaxed);
+        COUNTERS
+            .last_batch_ms
+            .store(started.elapsed().as_millis() as u64, Relaxed);
+        COUNTERS.batches.fetch_add(1, Relaxed);
+    }
+
+    /// The version before this one wrote nothing that it could not read itself. So this
+    /// is the older one, after a rollback, and the record is good.
+    fn stop(&self, offset: Offset, version: u8) {
+        let reason = format!(
+            "the log has a record of a newer version of this server: offset {offset}, \
+             format {version}. Start the newer version again"
+        );
+        COUNTERS.stopped("ingest", reason);
+    }
+
+    /// The token whose parked events are tried next, and when.
+    fn next_due(&self) -> Option<(String, Instant)> {
+        let now = Instant::now();
+        let tokens = self.parked.tokens().into_iter();
+        let due = tokens.map(|token| {
+            let due = self.postponed.get(&token).map_or(now, |(due, _)| *due);
+            (token, due)
+        });
+        due.min_by_key(|(_, due)| *due)
+    }
+
+    /// Tries the parked events of a token later, and then later still.
+    pub fn postpone(&mut self, token: &str) {
+        let retry = self.options.retry;
+        let delay = self.postponed.get(token).map_or(retry, |(_, delay)| *delay);
+        let next = (delay * 2).min(retry * MOST_POSTPONED);
+        self.postponed
+            .insert(token.to_owned(), (Instant::now() + delay, next));
+    }
+
+    pub fn is_postponed(&self, token: &str) -> bool {
+        self.postponed.contains_key(token)
+    }
+
+    /// Stores parked events, as a batch of their own. If their project still fails,
+    /// they stay.
+    async fn work_off(&mut self, file: parked::File, is_repeat: bool) {
+        use std::io::ErrorKind::{InvalidData, NotFound, UnexpectedEof};
+        let retry = self.options.retry;
+        let token = file.token.clone();
+        let records = match Parked::records(&file) {
+            Ok(records) => records,
+            Err(error) if matches!(error.kind(), InvalidData | NotFound | UnexpectedEof) => {
+                until_done("parked", retry, async |_| self.parked.move_aside(&file)).await;
+                let mut warnings = Warnings::default();
+                let sample = json!({ "first": file.first });
+                warnings.add(None, "parked_file_damaged", Utc::now(), file.count, sample);
+                let postgres = &self.context.postgres;
+                return until_done("warnings", retry, async |_| {
+                    warnings.save(postgres, &file.batch).await
+                })
+                .await;
+            }
+            Err(error) => {
+                COUNTERS.error("parked");
+                tracing::warn!(cause = error.reason(), "parked events cannot be read now");
+                return self.postpone(&token);
+            }
+        };
+        let entries: Vec<_> = records.into_iter().map(Entry::Record).collect();
+        if let Some((_, _, version)) = newer(&entries) {
+            tracing::error!(
+                version,
+                "parked events are of a newer version of this server"
+            );
+            return self.postpone(&token);
+        }
+        // A plan has the project already.
+        let mut found = Found::new();
+        if !is_repeat {
+            match self.context.teams.by_token(&token).await {
+                Ok(team) => {
+                    found.insert(token.clone(), team.as_deref().map(planned));
+                }
+                Err(error) => {
+                    COUNTERS.error("teams");
+                    let cause = error.reason();
+                    tracing::warn!(cause, "the project of parked events cannot be looked up");
+                    return self.postpone(&token);
+                }
+            }
+        }
+        let batch = Batch {
+            token: file.batch.clone(),
+            log_token: file.log_batch.clone(),
+            entries,
+            is_repeat,
+            found: Some(found),
+        };
+        if self.process(batch).await.is_none() {
+            return self.postpone(&token);
+        }
+        // As the commit: from here on it is done.
+        until_done("parked", retry, async |_| self.parked.remove(&file)).await;
+        until_done("plan", retry, async |_| self.plan_file.clear().await).await;
+        self.postponed.remove(&token);
+    }
+
+    /// Fixes the batch. Returns its token, which is the same after a restart.
+    async fn prepare(&self, start: Offset, end: Offset) -> Result<String, LogError> {
+        let log = &self.context.log;
+        log.prepare(Stream::Events, Name::Ingest, end).await?;
+        Ok(batch_token(&**log, Stream::Events, start..end))
+    }
+
+    /// Waits for records and prepares a batch of them. `None`: it cannot go on now.
+    async fn next(&mut self, start: Offset) -> Result<Option<Next>, LogError> {
+        let log = &self.context.log;
+        log.wait_for(Stream::Events, start).await?;
+        let waiting = log.bounds(Stream::Events).await?.end - start;
+        if waiting < self.options.batch_events as u64 {
+            let gathered = Instant::now() + self.options.gather;
+            let due = self
+                .last
+                .map_or(gathered, |last| last + self.options.interval);
+            // A large backlog of large events is seen one batch later.
+            tokio::time::sleep_until(due.max(gathered)).await;
+        }
+        let mut batch = log
+            .read(Stream::Events, start, None, self.options.batch_bytes)
+            .await?;
+        let is_full = batch.next < log.bounds(Stream::Events).await?.end;
+        self.last = (!is_full).then(Instant::now);
+        let mut count = 0;
+        let fits = batch.entries.iter().take_while(|entry| {
+            count += u64::from(matches!(entry, Entry::Record(_)));
+            count <= self.options.batch_events as u64
+        });
+        let fits = fits.count();
+        if let Some(Entry::Record(first)) = batch.entries.get(fits) {
+            batch.next = first.offset;
+            batch.entries.truncate(fits);
+            self.last = None;
+        }
+        if let Some((index, offset, version)) = newer(&batch.entries) {
+            if index == 0 {
+                self.stop(offset, version);
+                tokio::time::sleep(self.options.retry).await;
+                return Ok(None);
+            }
+            batch.next = offset;
+            batch.entries.truncate(index);
+        }
+        self.plan_file.clear().await?;
+        let token = self.prepare(start, batch.next).await?;
+        Ok(Some((start..batch.next, token, batch.entries)))
+    }
+
+    async fn read(&self, range: Range<Offset>) -> Vec<Entry> {
+        let mut entries = vec![];
+        let mut from = range.start;
+        while from < range.end {
+            let batch = until_done("read", self.options.retry, async |_| {
+                let limit = self.options.batch_bytes;
+                self.context
+                    .log
+                    .read(Stream::Events, from, Some(range.end), limit)
+                    .await
+            })
+            .await;
+            from = batch.next;
+            entries.extend(batch.entries);
+        }
+        entries
+    }
+
+    /// Asks for each token until there is an answer. Also returns the tokens whose
+    /// events have to be parked.
+    pub async fn find_teams(&mut self, events: &[Event]) -> (Found, HashSet<String>) {
+        let mut newest: BTreeMap<&str, DateTime<Utc>> = BTreeMap::new();
+        for Event { captured, .. } in events {
+            let newest = newest.entry(&captured.token).or_default();
+            *newest = captured.received_at.max(*newest);
+        }
+        let mut found = Found::new();
+        let mut failing = HashSet::new();
+        // Until all of its files are worked off, so that events stay in order.
+        let (parked, ask): (Vec<&str>, Vec<&str>) = newest
+            .keys()
+            .copied()
+            .partition(|token| self.parked.has(token));
+        failing.extend(parked.into_iter().map(str::to_owned));
+
+        self.unknown
+            .retain(|_, confirmed| confirmed.elapsed() < REMEMBER_UNKNOWN);
+        let long_ago = Utc::now() - LONG_AGO;
+        self.ask(ask, &mut found, &mut failing).await;
+        let unsure = found.iter().filter(|(token, team)| {
+            team.is_none()
+                && !self.unknown.contains_key(*token)
+                && newest
+                    .get(token.as_str())
+                    .is_some_and(|newest| *newest > long_ago)
+        });
+        let unsure: Vec<String> = unsure.map(|(token, _)| token.clone()).collect();
+        if !unsure.is_empty() {
+            tokio::time::sleep(ASK_AGAIN).await;
+            let again = unsure.iter().map(String::as_str).collect();
+            self.ask(again, &mut found, &mut failing).await;
+            for token in unsure {
+                if self.unknown.len() < MOST_UNKNOWN && found.get(&token) == Some(&None) {
+                    self.unknown.insert(token, Instant::now());
+                }
+            }
+        }
+        (found, failing)
+    }
+
+    async fn ask(&self, mut tokens: Vec<&str>, found: &mut Found, failing: &mut HashSet<String>) {
+        let started = Instant::now();
+        let most = self.options.retry.min(self.options.patience / 3);
+        let mut backoff = Backoff::new(most / 100, most);
+        loop {
+            let mut open = vec![];
+            for token in tokens {
+                match self.context.teams.by_token(token).await {
+                    Ok(team) => {
+                        found.insert(token.to_owned(), team.as_deref().map(planned));
+                    }
+                    Err(error) => {
+                        COUNTERS.error("teams");
+                        tracing::warn!(
+                            cause = error.reason(),
+                            "cannot look up a project, trying again"
+                        );
+                        open.push(token);
+                    }
+                }
+            }
+            if open.is_empty() {
+                return;
+            }
+            if started.elapsed() >= self.options.patience && self.postgres_answers().await {
+                tracing::error!(
+                    projects = open.len(),
+                    "events are set aside, because their project cannot be looked up"
+                );
+                for token in open {
+                    found.remove(token);
+                    failing.insert(token.to_owned());
+                }
+                return;
+            }
+            tokio::time::sleep(backoff.delay()).await;
+            tokens = open;
+        }
+    }
+
+    /// Does a step for one project. `None`: it keeps failing, though Postgres answers,
+    /// so its events have to wait elsewhere. If all of Postgres is away, the log is the
+    /// better place to wait. Without `patience` it is tried once.
+    pub async fn try_for<T, E: Cause>(
+        &self,
+        step: &'static str,
+        project: ProjectId,
+        patience: Option<Duration>,
+        mut attempt: impl AsyncFnMut() -> Result<T, E>,
+    ) -> Option<T> {
+        let started = Instant::now();
+        let most = self.options.retry.min(self.options.patience / 3);
+        let mut backoff = Backoff::new((most / 100).min(Duration::from_millis(500)), most);
+        loop {
+            let cause = match attempt().await {
+                Ok(value) => return Some(value),
+                Err(error) => error.reason(),
+            };
+            COUNTERS.error(step);
+            let project = project.0;
+            tracing::warn!(step, project, cause, "a step for one project fails");
+            let patience = patience?;
+            if started.elapsed() >= patience && self.postgres_answers().await {
+                tracing::error!(step, project, cause, "its events are set aside");
+                return None;
+            }
+            tokio::time::sleep(backoff.delay()).await;
+        }
+    }
+
+    async fn postgres_answers(&self) -> bool {
+        let answer = sqlx::query("SELECT 1").execute(&self.context.postgres);
+        answer.await.is_ok()
+    }
+}
+
+/// The first record that only a newer version of this server can read: its index, its
+/// offset and its version.
+pub fn newer(entries: &[Entry]) -> Option<(usize, Offset, u8)> {
+    entries.iter().enumerate().find_map(|(index, entry)| {
+        let Entry::Record(Record { offset, payload }) = entry else {
+            return None;
+        };
+        // Only the first byte, which has the version.
+        match CapturedEvent::decode(&payload[..payload.len().min(1)]) {
+            Err(RecordError::UnknownVersion(version)) => Some((index, *offset, version)),
+            _ => None,
+        }
+    })
+}
+
+/// Whether the log has all of these records, and will hand them out again.
+async fn is_in_log(log: &dyn DurableLog, file: &parked::File) -> Result<bool, LogError> {
+    for record in Parked::records(file)? {
+        let offset = record.offset;
+        // Another log can have other records there.
+        if !log.bounds(Stream::Events).await?.contains(&offset) {
+            return Ok(false);
+        }
+        let batch = log
+            .read(Stream::Events, offset, Some(offset + 1), 1)
+            .await?;
+        let same = batch.entries.first().is_some_and(|entry| {
+            let Entry::Record(found) = entry else {
+                return false;
+            };
+            let found = CapturedEvent::decode(&found.payload).and_then(|event| event.encode());
+            found.is_ok_and(|found| found == record.payload)
+        });
+        if !same {
+            return Ok(false);
+        }
+    }
+    Ok(true)
+}
+
+fn planned(team: &Team) -> PlannedTeam {
+    PlannedTeam {
+        id: team.id,
+        project_id: team.project_id,
+        rules: Rules {
+            anonymize_ips: team.anonymize_ips,
+            person_processing_opt_out: team.person_processing_opt_out,
+            cookieless_enabled: team.cookieless_enabled,
+            drop_events_older_than_seconds: team.drop_events_older_than_seconds,
+            timezone: team.timezone.clone(),
+        },
+    }
+}
