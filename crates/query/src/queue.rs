@@ -82,10 +82,14 @@ fn go_on(shared: &Arc<Mutex<State>>) {
     state.turns.retain(|(_, waiting)| !waiting.is_empty());
     loop {
         // Those that wait for the end of a long query keep their place.
-        let next = state.turns.iter().enumerate().find_map(|(turn, (_, waiting))| {
-            let place = waiting.iter().position(|one| !state.is_held(one))?;
-            Some((turn, place, waiting[place].slots))
-        });
+        let next = state
+            .turns
+            .iter()
+            .enumerate()
+            .find_map(|(turn, (_, waiting))| {
+                let place = waiting.iter().position(|one| !state.is_held(one))?;
+                Some((turn, place, waiting[place].slots))
+            });
         let Some((turn, place, slots)) = next else {
             return;
         };
@@ -259,13 +263,20 @@ mod tests {
         }
         // One that gives up is passed over.
         let soon = Duration::from_millis(5);
-        assert!(queue.slot(who(2, 1), 1, Need::default(), soon).await.is_none());
+        assert!(
+            queue
+                .slot(who(2, 1), 1, Need::default(), soon)
+                .await
+                .is_none()
+        );
         drop(first);
         for task in tasks {
             task.await.unwrap();
         }
         assert_eq!(*order.lock().unwrap(), [1, 2, 3, 1, 2, 1]);
-        let free = queue.slot(who(1, 1), 1, Need::default(), Duration::ZERO).await;
+        let free = queue
+            .slot(who(1, 1), 1, Need::default(), Duration::ZERO)
+            .await;
         assert!(free.is_some());
     }
 
@@ -279,7 +290,12 @@ mod tests {
         for one in &mut waiting {
             assert!(futures::poll!(one).is_pending());
         }
-        assert!(queue.slot(who(1, 1), 1, Need::default(), LONG).await.is_none());
+        assert!(
+            queue
+                .slot(who(1, 1), 1, Need::default(), LONG)
+                .await
+                .is_none()
+        );
         // Others still get in, and those that leave make room.
         let mut other = Box::pin(queue.slot(who(1, 2), 1, Need::default(), LONG));
         assert!(futures::poll!(&mut other).is_pending());
@@ -341,10 +357,8 @@ mod tests {
         assert_eq!(queue.waits(who(1, 2), "b"), None);
         // With both places taken, a normal one waits for its turn.
         let normal = queue.slot(who(1, 3), 1, Need::default(), LONG).await;
-        let mut later = Box::pin(TICKET.scope(
-            "c".into(),
-            queue.slot(who(1, 3), 1, Need::default(), LONG),
-        ));
+        let mut later =
+            Box::pin(TICKET.scope("c".into(), queue.slot(who(1, 3), 1, Need::default(), LONG)));
         assert!(futures::poll!(&mut later).is_pending());
         assert_eq!(queue.waits(who(1, 3), "c"), Some(Waits::ForTurn));
         drop(normal);
