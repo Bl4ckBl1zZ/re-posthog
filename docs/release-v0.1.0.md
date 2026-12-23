@@ -110,12 +110,12 @@ are fixed there. "Critical" and "high" are their own ratings:
 Fixed after `1107cf16`, so only in v0.1.0:
 
 - High: a stranger with the public token could send survey answers or recordings with very long texts, and the server could run out of memory when a member
-  opened the page. Now such texts have a limit. Lists cut an answer at 20,000 characters, an export of a survey is read in pages, and above the
-  limit there is an error that says what to do (`7b5c74ca`). On an older version one request took up to 353 MB; that the app would end is
+  opened the page. Now each request has a limit (`7b5c74ca`). Lists show the first 20,000 characters of an answer, and the export has all of it. An
+  export above 64 MB is refused and asks for a shorter time. If the events of a recording are too long for one page, there is an error and not a part. On an older version one request took up to 353 MB; that the app would end is
   calculated, not seen. **OPEN:** there is no measurement after the fix yet.
 - High if people of other owners have projects on the server, otherwise medium: a member could use up the memory of the server with rules for exceptions,
   logs or traces. The patterns of all rules of a project now share a limit (`eb456773`, `0cd70517`). Rules over it do nothing, and the
-  data is stored. The move names such rules.
+  data is stored. The move names such rules. Its author measured 714 MB for stored rules before and 1 MB after. **OPEN:** the same on v0.1.0.
 - High if not all members are trusted, otherwise medium: a member who may change exports could end the app with a storage server of their own that sends an
   endless answer. Now at most 64 KB of an answer are read (`2c71dcaa`). Fixed and tested; the attack on the final build follows.
 - Medium, found by reading: members of many projects could have the server prepare large patterns of feature flags all at the same time, up to 128 MB for
@@ -137,7 +137,8 @@ that was built anew for each request (`5119dee2`).
 
 Open:
 
-- **OPEN, running:** a reading of what changed late in error tracking, experiments, logs, capture, AI, flags, recordings and surveys.
+- What changed late in error tracking, experiments, logs, capture, AI, flags, recordings and surveys was read for who may do what, and most of the
+  rest of it. **Not read in full:** parts of experiments, of AI (prompts and the list of tools), of error tracking, and the ends of some files of surveys, flags and recordings.
 - **Not read in full by the second reviewer:** the web app, the queries, the calculation of cohorts, the deployment, and parts of the move.
 - Medium or lower: the slow connections under [Limits](#known-limits). Not rated: the large join there.
 - Low: recordings load pictures from other servers if the viewer turns that on. A stranger can use up the [mails for a new
@@ -321,10 +322,13 @@ minutes. If ClickHouse's disk dies in the moment of a write, the events of about
 
 | What can happen in v0.1.0 | Who can cause it | How sure |
 |---|---|---|
-| Several pages with very long survey answers or recordings, opened at the same time, can come near the memory limit of the app, 768 MB | A stranger sends the data, members open the pages | Calculated, not measured |
-| One recording cannot be opened, as the texts inside its events are not cut | A stranger, for a recording they send | Found by reading |
+| Several pages with very long recordings, survey answers or AI traces, opened at the same time, can come near the memory limit of the app, 768 MB | A stranger sends the data, members open the pages | Calculated, not measured |
+| The list of events beside a recording is not shown if their texts are very long. The recording itself plays | A stranger, for a recording they send | Found by reading |
 | A malformed AI call can break off the request that carries it. Other requests go on | Whoever sends it | Found by reading |
 | The export of a survey is slow after very long answers | A stranger sends the answers | Found by reading |
+| An answer to an assistant (MCP) with very many values can take much memory | Members | Found by reading |
+| Low: unusual logs can take more memory than is counted for them | Whoever sends them | Found by reading |
+| Low: a survey with an impossible start date can make the list of surveys of its project fail | Members | Found by reading, not tried |
 | Two exports of persons that stand still block those of others for 6 hours | Members | Found by reading |
 | Several saved flags with large patterns can hold connections to the database for 10 to 20 s each | Members of many projects | Found by reading |
 | Erasing the events of many persons takes long, see [Limits](#known-limits). A faster way is written, but not measured | - | Measured |
@@ -349,7 +353,6 @@ The copy takes about 3.3 minutes for each million events, measured up to 6 milli
 ## Open before the release
 
 - [ ] **OPEN** The attacks on v0.1.0, with the three high findings that were fixed last
-- [ ] **OPEN** The end of the security review that still runs
 - [ ] **OPEN** A complete run of the test of persons under load that passes
 - [ ] **OPEN** The end of the 6-hour run
 - [ ] **OPEN, a condition:** a first run on a real ARM server. The [early check](move-early-check.md) can give it, if that server is
