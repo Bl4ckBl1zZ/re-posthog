@@ -48,7 +48,7 @@ export function TracePage() {
       <PageHeader
         title={root?.name ?? 'Trace'}
         back={
-          <Link to="/project/$teamId/traces" params={{ teamId: team.id }} className="text-accent hover:underline">
+          <Link to="/project/$teamId/traces" params={{ teamId: team.id }} className="hover:underline">
             Traces
           </Link>
         }

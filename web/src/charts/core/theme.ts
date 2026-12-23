@@ -63,7 +63,9 @@ let cached: { version: number; scheme: string; theme: Theme } | undefined
 
 export function readTheme(element: HTMLElement): Theme {
   const style = getComputedStyle(element)
-  const scheme = style.colorScheme + style.fontFamily
+  // A page may give its charts colours of their own, such as red for errors.
+  const palette = Array.from({ length: 8 }, (_, i) => style.getPropertyValue(`--chart-${i + 1}`)).join()
+  const scheme = style.colorScheme + style.fontFamily + palette
   if (cached?.version === version && cached.scheme === scheme) return cached.theme
   // Only a real property resolves light-dark() to a colour.
   const probe = element.appendChild(document.createElement('span'))
