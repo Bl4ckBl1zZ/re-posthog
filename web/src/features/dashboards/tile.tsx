@@ -47,14 +47,17 @@ export function TileFrame({ title, description, color, actions, footer, movable 
     return () => observer.disconnect()
   }, [])
   const edge = edgeOf(color)
+  const hasHeader = title !== undefined || movable
   return (
     <section
       className={cx(
-        'flex h-full min-w-0 flex-col overflow-hidden rounded-lg border border-line bg-surface',
+        'relative flex h-full min-w-0 flex-col overflow-hidden rounded-lg border border-line bg-surface',
         edge !== '' && `border-l-4 ${edge}`,
       )}
     >
-      {(title !== undefined || actions !== undefined || movable) && (
+      {/* Without a title the buttons stand over the content, which often is only one line. */}
+      {!hasHeader && actions !== undefined && <div className="absolute top-1.5 right-1.5 z-1">{actions}</div>}
+      {hasHeader && (
         <div className={cx('flex min-h-10 shrink-0 items-center gap-2 pr-1.5 pl-3', movable && 'dashboard-tile-handle bg-sunken')}>
           <div className="min-w-0 flex-1 py-1">
             {title !== undefined && <h2 className="truncate font-semibold">{title}</h2>}
@@ -75,7 +78,7 @@ export function TextTile({ body, color, actions, movable = false }: { body: stri
   return (
     <TileFrame color={color} movable={movable} {...(actions !== undefined && { actions })}>
       {() => (
-        <div className="px-3 py-2">
+        <div className={cx('py-2 pl-3', actions !== undefined && !movable ? 'pr-10' : 'pr-3')}>
           <Markdown text={body} />
         </div>
       )}

@@ -25,8 +25,8 @@ export function TileGrid({ places, editing = false, onChange, children }: TileGr
       {!mounted ? null : isNarrow ? (
         <div className="flex flex-col gap-4">
           {inOrder(places).map(({ id, h }) => (
-            // Low tiles are for one line of text, which is longer here.
-            <div key={id} style={h <= 2 ? { minHeight: heightOf(h) } : { height: heightOf(h) }}>
+            // The lowest tiles are for one line of text, which can take several here.
+            <div key={id} {...(h > 1 && { style: { height: heightOf(h) } })}>
               {children(id)}
             </div>
           ))}
