@@ -678,6 +678,13 @@ async fn running(context: &Context) -> u64 {
     String::from_utf8_lossy(&count).trim().parse().unwrap()
 }
 
+/// The second in which ClickHouse started.
+async fn started_at(context: &Context) -> u64 {
+    let sql = "SELECT toUnixTimestamp(now()) - uptime()";
+    let start = context.clickhouse.statement(sql).execute().await.unwrap();
+    String::from_utf8_lossy(&start).trim().parse().unwrap()
+}
+
 /// People ask for too much while 500 events come in every second. Prints what others and
 /// the events wait. `PER_SECOND` is for other numbers of events.
 #[tokio::test(flavor = "multi_thread")]
@@ -710,6 +717,15 @@ async fn pressure() {
     let large = |n: usize| {
         format!("SELECT length(groupUniqArray(concat(toString(uuid), 'a{n}'))) FROM events")
     };
+    // About 600 MB, so each fits alone, but not two of them.
+    let half = |n: usize| {
+        format!(
+            "SELECT length(groupUniqArray(cityHash64(uuid, {n}))) FROM events WHERE cityHash64(uuid) % 3 = {}",
+            n % 3
+        )
+    };
+    let kinds: [&dyn Fn(usize) -> String; 3] = [&slow, &large, &half];
+    let started = started_at(&context).await;
     let (waits, task) = intake(context.clone(), number("PER_SECOND", 500));
     println!(
         "{:<28}{:>8}{:>8}{:>8}{:>9}{:>9}{:>14}{:>10}",
@@ -718,16 +734,21 @@ async fn pressure() {
     let mut most = 0;
     let mut waited = 0;
     let mut failed = 0;
-    for (name, count, is_large) in [
-        ("nothing else", 0, false),
-        ("one expensive query", 1, false),
-        ("20 expensive queries", 20, false),
-        ("20 that need all memory", 20, true),
+    // How many people ask, how many queries each has open, and which ones.
+    for (name, people, count, kind) in [
+        ("nothing else", 0, 0, 0),
+        ("one expensive query", 1, 1, 0),
+        ("5 expensive queries", 1, 5, 0),
+        ("20 expensive queries", 1, 20, 0),
+        ("20 over the memory", 1, 20, 1),
+        ("20 of 600 MB", 1, 20, 2),
+        ("3 people, 7 of 600 MB", 3, 7, 2),
     ] {
         *waits.lock().unwrap() = Default::default();
         let start = Instant::now();
-        let query = |n| if is_large { large(n) } else { slow(n) };
-        let asked: Vec<_> = (0..count).map(|n| ask(1, query(n))).collect();
+        let numbers = (0..people).flat_map(|who| (0..count).map(move |n| (who, who * count + n)));
+        let asked = numbers.map(|(who, n)| ask(10 + who as i64, kinds[kind](n)));
+        let asked: Vec<_> = asked.collect();
         // Someone else has small questions all the time.
         let mut others = vec![];
         for n in 0.. {
@@ -776,7 +797,13 @@ async fn pressure() {
         );
         for (answer, count) in answers {
             println!("  {count} x {answer}");
+            let is_clear = ["fine", "too much memory", "too long"];
+            let is_clear = is_clear.iter().any(|known| answer.contains(known));
+            assert!(is_clear, "{answer}");
         }
+        // The two numbers in it are not read at the same moment.
+        let moved = started_at(&context).await.abs_diff(started);
+        assert!(moved < 3, "ClickHouse ended and began again");
         most = most.max(last);
         waited = waited.max(others[others.len() / 2]);
         failed += errors;
