@@ -593,6 +593,16 @@ class CollectTest(unittest.TestCase):
         run.side.rows = lambda sql: [[0 if merged else 60]]
         self.assertEqual(run.stored_twice(limit=0), 0)
 
+    def test_finds_when_it_was_sent(self):
+        """As `post` notes it, but from the events that are there."""
+        run, asked = self.make(), []
+        stored = {"wrong clock": [[5, "r~clock-7200", "2026-12-23T15:46:26.553Z"], [6, "r~clock--259200", "2026-12-20T13:46:26.553Z"]],
+                  "far future": [[7, "r~clock-future", None]]}
+        run.side.rows = lambda sql: asked.append(sql) or stored[sql.split("'")[-2]]
+        run.find_sent_at()
+        self.assertEqual(set(run.sent_at), {5, 6, 7, "r~clock-7200", "r~clock--259200", "r~clock-future", "r~clock-past"})
+        self.assertEqual(set(run.sent_at.values()), {1798033586553})
+
     def test_only_the_reference_is_merged(self):
         credentials = {**LOCAL, "clickhouse_url": "http://127.0.0.1:9"}
         self.assertIsNone(Side(credentials).clickhouse)

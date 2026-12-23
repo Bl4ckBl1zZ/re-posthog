@@ -19,7 +19,8 @@ if [[ ${1:-} != inside ]]; then
   mkdir -p "$folder"/{full,asked,logs}
   cp "$parts4/cohorts.json.gz" "$folder/asked/"
   stage=everything
-  if [[ -e $folder/full/load.json.gz ]]; then stage=ask; fi
+  # LOADED=1: the events are there already, although `load` did not end.
+  if [[ -e $folder/full/load.json.gz || -n ${LOADED:-} ]]; then stage=ask; fi
   exec bash "$reference" run --set rehearsal --stage "$stage" -- bash "$0" inside "$folder"
 fi
 folder=$2 failed=0 last=start
@@ -42,7 +43,9 @@ collect() {
   return "$code"
 }
 begin load
-if [[ ! -e $folder/full/load.json.gz ]]; then
+if [[ ! -e $folder/full/load.json.gz && -n ${LOADED:-} ]]; then
+  collect full --loaded --stage load "${full[@]}" || exit 1
+elif [[ ! -e $folder/full/load.json.gz ]]; then
   if ! collect full --stage load "${full[@]}"; then
     for name in cymbal cymbal-resolution ingestion-error-tracking ingestion-ai ingestion-sessionreplay capture; do
       docker logs --tail 300 "$(docker ps -aq --filter label=reference --filter "label=com.docker.compose.service=$name")" >"$folder/$name.log" 2>&1 || true

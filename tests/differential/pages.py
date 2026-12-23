@@ -204,20 +204,25 @@ def bot_sql(ns):
 
 
 def replay_sql(ns):
-    whose = f"startsWith(distinct_id, '{ns}')"
+    # PostHog has one row for each recording only if a query names `session_id`: it groups by the
+    # columns that are asked for. Without it all recordings are one.
+    columns = ("session_id, distinct_id, start_time, end_time, click_count, keypress_count, mouse_activity_count, active_milliseconds, console_log_count,"
+               " console_warn_count, console_error_count, event_count, message_count, first_url, snapshot_source")
+    table = f"(SELECT {columns} FROM session_replay_events WHERE startsWith(distinct_id, '{ns}'))"
     seconds = "dateDiff('second', start_time, end_time)"
     return {
         "each": f"SELECT distinct_id, {seconds}, click_count, keypress_count, mouse_activity_count, active_milliseconds, console_log_count, console_warn_count,"
-                f" console_error_count, event_count, message_count, first_url, snapshot_source FROM session_replay_events WHERE {whose} ORDER BY distinct_id",
+                f" console_error_count, event_count, message_count, first_url, snapshot_source FROM {table} ORDER BY distinct_id",
         "all": f"SELECT count(), count(DISTINCT session_id), sum(click_count), sum(keypress_count), sum(mouse_activity_count), round(sum(active_milliseconds) / 1000, 3),"
-               f" max({seconds}) FROM session_replay_events WHERE {whose}",
-        "active share": f"SELECT distinct_id, round(active_milliseconds / dateDiff('millisecond', start_time, end_time), 6) FROM session_replay_events WHERE {whose} ORDER BY distinct_id",
-        "with errors": f"SELECT count(), avg(console_error_count) FROM session_replay_events WHERE {whose} AND console_error_count > 2",
-        "long ones": f"SELECT distinct_id FROM session_replay_events WHERE {whose} AND {seconds} > 200 ORDER BY {seconds} DESC, distinct_id LIMIT 10",
-        "by page": f"SELECT cutQueryString(first_url) AS page, count(), sum(click_count) FROM session_replay_events WHERE {whose} GROUP BY page ORDER BY page",
-        "of a plan": f"SELECT p.properties.plan AS plan, count() FROM session_replay_events AS r JOIN persons AS p ON r.person_id = p.id WHERE startsWith(r.distinct_id, '{ns}') GROUP BY plan ORDER BY plan",
-        "raw": f"SELECT distinct_id, count(DISTINCT session_id), sum(click_count), sum(keypress_count), sum(event_count) FROM raw_session_replay_events WHERE {whose}"
-               " GROUP BY distinct_id ORDER BY distinct_id",
+               f" max({seconds}) FROM {table}",
+        "active share": f"SELECT distinct_id, round(active_milliseconds / dateDiff('millisecond', start_time, end_time), 6) FROM {table} ORDER BY distinct_id",
+        "with errors": f"SELECT count(), avg(console_error_count) FROM {table} WHERE console_error_count > 2",
+        "long ones": f"SELECT distinct_id FROM {table} WHERE {seconds} > 200 ORDER BY {seconds} DESC, distinct_id LIMIT 10",
+        "by page": f"SELECT cutQueryString(first_url) AS page, count(), sum(click_count) FROM {table} GROUP BY page ORDER BY page",
+        "of a plan": "SELECT p.properties.plan AS plan, count(DISTINCT r.session_id) FROM session_replay_events AS r JOIN persons AS p ON r.person_id = p.id"
+                     f" WHERE startsWith(r.distinct_id, '{ns}') GROUP BY plan ORDER BY plan",
+        "raw": f"SELECT distinct_id, count(DISTINCT session_id), sum(click_count), sum(keypress_count), sum(event_count) FROM raw_session_replay_events"
+               f" WHERE startsWith(distinct_id, '{ns}') GROUP BY distinct_id ORDER BY distinct_id",
     }
 
 

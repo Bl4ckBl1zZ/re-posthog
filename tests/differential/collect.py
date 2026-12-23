@@ -233,8 +233,11 @@ class Run:
         if self.loaded:
             if not self.count():
                 raise RuntimeError("the project has none of these events")
-            return {"people": self.people(), "sent_at": [], "missing": self.traffic.events - self.count(), "meta": {
-                "run": str(uuid.uuid4()), "time": began, "commit": commit(), "from": self.side.base, "stored_twice": 0, **self.identity()}}
+            self.find_sent_at()
+            self.settle()
+            twice = self.stored_twice()
+            return {"people": self.people(), "sent_at": list(self.sent_at.items()), "missing": self.traffic.events - self.count(), "meta": {
+                "run": str(uuid.uuid4()), "time": began, "commit": commit(), "from": self.side.base, "stored_twice": twice, **self.identity()}}
         self.refuse_old_events()
         if "replays" in self.sections:
             # Before the events: what takes recordings looks at the settings only now and then.
@@ -274,6 +277,18 @@ class Run:
         if (stored := self.count()) < self.traffic.n - self.missing:
             raise RuntimeError(f"the project has {stored} of the {self.traffic.n} events, delete the parts to start again")
 
+    def find_sent_at(self):
+        """When it was sent, from the events that say it: with a clock that is wrong by the
+        seconds in their distinct id. Those of `far future` went right after them."""
+        sql = f"SELECT toInt(toString(properties.n)), distinct_id, properties.$sent_at FROM events WHERE properties.run = '{self.ns}' AND event = "
+        now = None
+        for number, distinct_id, sent_at in self.side.rows(sql + "'wrong clock'"):
+            device = datetime.datetime.fromisoformat(sent_at.replace("Z", "+00:00")).timestamp()
+            now = round((device - int(distinct_id.removeprefix(f"{self.ns}clock-"))) * 1000)
+            self.sent_at.update({number: now, distinct_id: now})
+        for number, distinct_id, _ in self.side.rows(sql + "'far future'") if now else ():
+            self.sent_at.update({number: now, distinct_id: now, f"{self.ns}clock-past": now})
+
     def refuse_old_events(self):
         only = f" WHERE properties.run = '{self.ns}'" if self.shared else ""
         if old := self.side.rows(f"SELECT count() FROM events{only}")[0][0]:
@@ -309,7 +324,7 @@ class Run:
             if time.monotonic() - began > limit:
                 raise RuntimeError(f"{found} of {wanted} events of recordings are there after {limit} s")
             time.sleep(1)
-            found = self.side.rows(f"SELECT sum(event_count) FROM session_replay_events WHERE startsWith(distinct_id, '{self.ns}')")[0][0] or 0
+            found = self.side.rows(f"SELECT sum(event_count) FROM raw_session_replay_events WHERE startsWith(distinct_id, '{self.ns}')")[0][0] or 0
         self.log(f"  sent recordings with {wanted} events and waited in {time.monotonic() - began:.1f} s")
 
     def post(self, batch, before):
