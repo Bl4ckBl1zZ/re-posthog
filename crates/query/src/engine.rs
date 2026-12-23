@@ -27,7 +27,9 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use crate::actions;
 use crate::dates::{Clock, DateRange};
 use crate::events_query::EventsQuery;
-use crate::execute::{Database, Limits, Rows, RunError, count_values, fetch, walk};
+use crate::execute::{
+    Database, Limits, Rows, RunError, TOO_MUCH_MEMORY, count_values, fetch, walk,
+};
 use crate::filters::{Filters, Rules, Scope, constant, properties};
 use crate::hogql::ast::{self, ExprKind};
 use crate::hogql::build::{call, field, select};
@@ -426,14 +428,14 @@ impl Engine {
             ("fold", team, &compiled.sql, &compiled.params, rules)
         ));
         let work = async {
-            let mut tries = self.tries(target, &compiled);
+            let mut tries = self.tries(target, &compiled, run.limits);
             let (all, took) = loop {
                 let slot = tries.slot().await?;
                 let mut all = S::default();
                 let add = |line: &[u8]| each(&mut all, line);
                 let start = Instant::now();
-                match walk(&self.database, &compiled, run.limits, slot, add).await {
-                    Err(RunError::Crowded) if tries.are_left() => {}
+                match walk(&self.database, &compiled, tries.limits, slot, add).await {
+                    Err(error) if tries.go_on(&error) => {}
                     done => {
                         done?;
                         break (all, start.elapsed());
@@ -476,7 +478,7 @@ impl Engine {
         Ok((self.results.try_get_with(key, work).await?, false))
     }
 
-    fn tries(&self, target: &Target, compiled: &Compiled) -> Tries<'_> {
+    fn tries(&self, target: &Target, compiled: &Compiled, limits: Limits) -> Tries<'_> {
         let params = compiled.params.0.iter().map(|param| match &param.value {
             ParamValue::Text(text) => text.len(),
             ParamValue::List(list) => list.iter().map(String::len).sum(),
@@ -486,6 +488,7 @@ impl Engine {
             who: (target.environment.team, target.user),
             bytes: compiled.sql.len() + params.sum::<usize>(),
             is_long: compiled.reads_whole_json(),
+            limits,
             done: 0,
         }
     }
@@ -504,12 +507,12 @@ impl Engine {
             (team, &compiled.sql, &compiled.params, limits.result_bytes)
         ));
         let work = async {
-            let mut tries = self.tries(target, &compiled);
+            let mut tries = self.tries(target, &compiled, limits);
             loop {
                 let slot = tries.slot().await?;
                 let start = Instant::now();
-                match fetch(&self.database, &compiled, limits, slot).await {
-                    Err(RunError::Crowded) if tries.are_left() => {}
+                match fetch(&self.database, &compiled, tries.limits, slot).await {
+                    Err(error) if tries.go_on(&error) => {}
                     done => return done.map(|body| (body, start.elapsed())),
                 }
             }
@@ -553,18 +556,30 @@ fn lasts(max_age: Duration, took: Duration) -> Duration {
 }
 
 /// The turns of one query. If there was no memory because of others, it gets another
-/// one, in which it runs alone.
+/// one, in which it runs alone. If it needs too much itself, it runs once more with one
+/// thread: each thread has groups of its own, so that needs less.
 struct Tries<'a> {
     queue: &'a Queue,
     who: Who,
     bytes: usize,
     is_long: bool,
+    limits: Limits,
     done: usize,
 }
 
 impl Tries<'_> {
-    fn are_left(&self) -> bool {
-        self.done <= AGAIN.len()
+    /// Whether it gets another turn after this error.
+    fn go_on(&mut self, error: &RunError) -> bool {
+        match error {
+            RunError::Crowded => self.done <= AGAIN.len(),
+            RunError::Limit(TOO_MUCH_MEMORY) if self.limits.threads > 1 => {
+                self.limits.threads = 1;
+                // Others may run next to it.
+                self.done -= 1;
+                true
+            }
+            _ => false,
+        }
     }
 
     async fn slot(&mut self) -> Result<Slot, RunError> {

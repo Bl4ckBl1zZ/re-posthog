@@ -666,6 +666,9 @@ fn intake(context: Arc<Context>, per_second: u64) -> (Waits, tokio::task::JoinHa
             let done = insert.insert(rows.into(), None).await;
             let mut waits = own.lock().unwrap();
             waits.0.push(start.elapsed().as_millis());
+            if let Err(error) = &done {
+                println!("  an insert failed: {error}");
+            }
             waits.1 += usize::from(done.is_err());
         }
     });
@@ -720,10 +723,11 @@ async fn pressure() {
         format!("SELECT length(groupUniqArray(concat(toString(uuid), 'a{n}'))) FROM events")
     };
     // About 600 MB, so each fits alone, but not two of them.
+    let parts = (number("EVENTS", 90_000_000) / 30_000_000).max(1) as usize;
     let half = |n: usize| {
         format!(
-            "SELECT length(groupUniqArray(cityHash64(uuid, {n}))) FROM events WHERE cityHash64(uuid) % 3 = {}",
-            n % 3
+            "SELECT length(groupUniqArray(cityHash64(uuid, {n}))) FROM events WHERE cityHash64(uuid) % {parts} = {}",
+            n % parts
         )
     };
     let kinds: [&dyn Fn(usize) -> String; 3] = [&slow, &large, &half];
