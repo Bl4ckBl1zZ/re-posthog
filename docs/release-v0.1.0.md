@@ -1,0 +1,208 @@
+# Report on v0.1.0
+
+**Draft of 2026-12-23. Version 0.1.0 is not published yet.** What the program does, what was tested, and what is not
+known. It is for somebody who wants to decide whether to use it.
+
+The commit meant for the release is `1107cf16`. Unless a line names another one, results are from it. Up to the
+evening of 23 December, only tests, tools and documents changed after it, not the program, the web app or the deployment.
+**OPEN** marks what has no result yet. All data in the tests was made up.
+
+## In short
+
+- The features of all three stages of the [plan](../PLAN.md) are built, with the gaps below.
+- In the tests that stopped programs, cut the power, filled disks or sent too much, no acknowledged event was lost or stored twice.
+- It stays within its budget of memory and CPU.
+- **7 server tests failed** and were not repeated yet. Parts of the attack suite failed on 4 CPUs.
+- **Most tests of install, backup and update ran on earlier versions only**, and it never ran on a real ARM server.
+- Large questions over 90 million events can take minutes or fail.
+
+## What works
+
+Found by reading code and tests at `7fc77b15`; [completeness.md](completeness.md) has the proof and the gaps of each line.
+
+| Stage | Works | Largest gaps |
+|---|---|---|
+| v1 | Capture with PostHog's SDKs, persons, groups, trends, funnels, retention, paths, dashboards, cohorts, feature flags, SQL editor, session replay, several organisations and projects | No transformations, heatmaps, SSO or roles. Recordings lose their style if the stylesheet is on another server |
+| v2 | Web analytics, error tracking with source maps, experiments, surveys, destinations, alerts, reports by mail | Fewer destinations, batch exports only to S3 |
+| v3 | Logs and traces, observability of AI calls, MCP server | No evaluations of AI calls, no assistant in the app |
+| Operation | Install with one command, updates with migrations, backup, restore, move from PostHog and back | No version is published |
+
+## Tests
+
+| Suite | Result on `1107cf16` |
+|---|---|
+| Server tests | **1,744 of 1,750 passed, 6 failed.** 43 more are left out of the normal run. 22 of these ran on their own: 21 passed, **1 failed**. See below |
+| Format, lints, tests in the documentation | Passed |
+| Unit tests of the web app | **OPEN:** no run on this commit is known |
+| Comparison with recorded answers of a real PostHog, 8 recordings | 0 differences, apart from those that were looked at and accepted |
+| Real SDKs | 8 of 8 passed, and 4 of 4 for AI |
+| Browser tests on the real program | 107 of 107 passed |
+| Kills, power cuts, full, dying and slow disks, databases away: 29 disturbances in 28 minutes | 498,300 of 498,300 events, none doubled. All visible 101 s after the end |
+| The same in four shorter parts, without dying disks | 499,200 of 499,200, none doubled. All visible after 24 to 205 s |
+| ClickHouse away for 45 s, ten times | 162,000 of 162,000, none doubled |
+| Bursts | 64,800 of 64,800, none doubled |
+| Overload for 3 minutes, more than 2 CPUs can take | 2,809,378 of 2,809,378, none doubled. All visible after 481 s. Slowest event request 2.1 s. 0.4 % of the requests for flags got a 503 |
+| Budget | Passed, see [Memory and CPU](#memory-and-cpu) |
+| Attacks | **Parts of it failed with 4 CPUs**, see below |
+| A month of events in 40 minutes | **OPEN:** still running. Passed on `8fe9c7d0`, an earlier version |
+| 6 hours without a break | **OPEN:** still running, on the older `96e1db1b` |
+| The images for x86 and ARM start, answer and pass their self-test | Passed, ARM under emulation. Countries and cities: passed on x86, not run on ARM |
+| Install, backup, restore, update and Dokploy with the final image | **OPEN:** only run on earlier versions, [see below](#install-backup-and-update) |
+| The whole [move runbook](move-runbook.md) beside a real PostHog, with source maps | **OPEN** |
+
+### The 7 failed server tests
+
+**OPEN: the repeat has not run, and no cause is proven.** The first five ran on one virtual machine.
+
+| Test | What happened |
+|---|---|
+| `accounts endpoints::keys_at_every_endpoint` | Ended after 3 minutes without a result |
+| `server a_disk_that_fails_stops_the_intake_until_it_works` | Ended after 3 minutes without a result |
+| `whole_move rough::a_lost_event_is_found_whatever_the_clocks_say` | Ended after 8 minutes without a result |
+| `insights stored::stored_insights_survive` | Only 9,587 of 16,101 events were there when it stopped waiting |
+| `routes bad_input::bad_input_is_no_server_error_2` | 4 server errors, which did not come again |
+| `app-errors long_names_for_many_frames` | An exception without its issue, also when run again on the same machine |
+| `app-query forty_large_results_at_once` | 160 MB of memory, the limit is 150 |
+
+### Attacks
+
+| Part | Result |
+|---|---|
+| Reading or changing data of others | 1,223 requests with the rights of another, 32 against the rules of an organisation, 3,212 with limited access: no problem. For 14 routes the test cannot prove that they refuse others |
+| Bad input to 442 routes | 44,943 requests, passed. At most 105 MB for one |
+| The same request 50 times at once, bodies that grow when unpacked, scripts | Passed |
+| 5 minutes of requests from many | Passed: at most 273 MB of 768, others waited at most 0.66 s, no event lost. A short run failed with 25,000 unknown events. By reading the test, it had mixed in the events of the part before it. That is changed, and has not run since |
+| Behind Traefik, Caddy and the [gate](operations.md#events-during-an-update-or-a-restart) | 0 of 7,741 requests of others failed |
+| Slow connections | **Failed** in 2 of the cases with 4 CPUs, see [Limits](#known-limits) |
+| SDKs of servers that catch up during an attack | **Failed** with 4 CPUs, twice. Passed with 8. See [Limits](#known-limits) |
+
+### Install, backup and update
+
+None of these ran on `1107cf16`. The scripts for backup and update changed after some of them. The last result of each:
+
+| Test | Last result on 23 December |
+|---|---|
+| The commands of the install page | Passed, on `ef7bdcca`. The page has changed since |
+| Install, backup, restore on a new server | Passed, on `ef7bdcca` |
+| Update under load, and back | Passed on `ef7bdcca`, when repeated. Before that one check had failed: 150 of 196 persons had their properties |
+| Data that does not fit together | Passed, on `ef7bdcca` |
+| Full disks | Passed, on `ef7bdcca`. The part with broken disks last passed on an older image |
+| A real Dokploy, with and without the gate | Passed, on `51783009` |
+| Backup and update scripts, with a stand-in for the app | Passed in the evening, after failures that led to corrections of the tests |
+| A whole ARM machine under emulation: install, kills, power cut, update, backup, restore | On `83b45b01`. No event lost, but the update command ended with an error and the backup was refused twice. Both were corrected. The backup then passed there, the corrected update did not run there again |
+
+### On earlier versions only
+
+- Databases away for 10 minutes, and clocks up to 3 days off: nothing lost or doubled ([testing.md](testing.md)). No run on
+  `1107cf16` is known.
+- On `72ad1aa1`, shortly before the final commit, 7 browser tests ran out of time and passed when repeated. One part of the
+  crash suite failed three times, as too few events came in one second for its limit. No event was lost, and the limit was
+  changed. Another part failed for the wait of 1.67 s, see [Limits](#known-limits).
+- On `8fe9c7d0`, the overload test first sent too little to be an overload, and passed with more.
+
+### The 6-hour run
+
+**OPEN: the result.** At 21:24, after 3½ of 6 hours: 21 planned restarts and kills, ready again after 0.5 to 12.2 s, no
+job more than a minute late. Whether events are missing or doubled is only checked at the end.
+
+It will not say everything about the release. 86 commits lie between `96e1db1b` and `1107cf16`, also in how events are
+stored and tried again. It also does not show the log on disk being trimmed, which happens after 48 hours or at 8 GiB.
+
+## Memory and CPU
+
+The whole stack, held to 2 CPUs and 4 GB, with 15 million events stored. Highest memory at one time, without page cache:
+
+| | All | App | CPU of all, 100 % is one CPU |
+|---|---|---|---|
+| Idle | 246 MB | 27 MB | 2.7 % |
+| 15 million events a month, and queries | 416 MB | 32 MB | 67 % |
+| 500 events a second for 5 minutes, and queries | 588 MB | 67 MB | 77 % |
+
+- The budget was 2 GB for all and 200 MB for the app when idle, and 500 events a second.
+- All 150,000 events were stored exactly once. The newest one in a query was 3.1 s old (median), at most 6.1 s.
+- 99 % of the answers came within 4.5 ms for flags and 371 ms for events. In an earlier version it was 66 ms for events.
+  The cause is not found.
+- With only 0.8 CPU, and with the gate, it was only measured in earlier versions. Both passed.
+
+More in [operations.md](operations.md#memory-and-cpu).
+
+## Differences from PostHog
+
+[differences.md](differences.md) has all of them. The ones that most people will notice:
+
+- The pages are our own design. Old links still lead to the right page.
+- Sign-in is by address and password. There is no SSO, no passkey and no role.
+- A few numbers change, such as those of old experiments and the average session length.
+- Slack needs the address of a webhook for each channel.
+- Missing as a whole: heatmaps and the toolbar, data warehouse, notebooks, workflows, the assistant in the app.
+
+## Known limits
+
+**Under attack**
+
+- **Servers with 4 or fewer CPUs: SDKs of your servers catch up slowly.** Each had 12,000 events waiting while about 16,000 hostile
+  connections were held. With 4 CPUs, posthog-node needed 5 minutes. posthog-python had delivered 10,100 when the test stopped it
+  after 10 minutes, so **a loss is not excluded**. With 8 CPUs both needed about half a minute. The attackers ran on the
+  same machine and took CPU too. Fewer than 4 CPUs were not measured.
+- **2,000 slow connections at once**, with 4 CPUs: during slow logins 1 of 45 pages of others failed. With clients that do not take
+  their answer, larger events of others waited up to 13.5 s. The app did not end. What helps: [Large and slow
+  requests](operations.md#large-and-slow-requests).
+- **A large join in SQL** by somebody who is signed in can end after 60 s without an answer.
+
+**Speed with much data.** Measured in earlier versions, with 2 CPUs for ClickHouse. The run over 90 million events on the
+release was moved to after it.
+
+| What | Measured |
+|---|---|
+| Web analytics, 30 million events in 60 days | The whole page takes 8 s for 7 days and 21 to 23 s for 30 days. **More than 30 days, or 90 million events, was not measured** |
+| Charts of sessions over 180 days, 90 million events | Trend by session 55 s. Retention by session 139 s and 696 MB, where 700 MB is the limit: **it can fail** |
+| Other charts over 180 days, 90 million events | The slow ones 11 to 39 s, some paths 63 s. None failed when run alone |
+| Five people who each open another dashboard of 20 tiles, 90 million events | **20 of 100 tiles failed, and 49 of 100 the second time.** Since then queries wait longer for their turn. **OPEN:** whether that helps was not measured |
+
+**After an outage** events are safe, but can become visible late: up to 205 s after the end of a crash test, and 8 minutes
+after an overload.
+
+**A wait of 1.67 s, not explained.** Once, on `72ad1aa1`, 92 requests with events or recordings took over 1 s while
+ClickHouse was away. None was lost. It did not come again in ten outages on `1107cf16`, with at most 0.45 s. The
+disk of the test machine is likely, but not proven.
+
+**Updates and restarts** stop the app for about a second. Whether SDKs lose events then depends on the proxy: with the
+settings of the [install page](install.md#2-reverse-proxy) they lost none, with others up to 50 events in a test. An event that a browser sends in the moment its page is closed
+is sent only once, and can be lost if the app is killed just then. [Numbers](operations.md#events-during-an-update-or-a-restart).
+
+**ARM** was only tried under emulation. Nothing ever ran on a real ARM server, so try it on one before you move there.
+
+**Not covered by any test:** a real broken disk or a real power cut, file systems other than ext4, and outages of more than 10
+minutes. If ClickHouse's disk dies in the moment of a write, the events of about a second can be missing until they are
+[processed again](operations.md#memory-and-cpu).
+
+## Install, back up, move
+
+**No version is published, so the first command of the install page fails.** Until then, build the image yourself; the page
+says how.
+
+| | |
+|---|---|
+| Install | [install.md](install.md#1-install), [with Dokploy](install.md#dokploy) |
+| Update, and back | [operations.md](operations.md#update) |
+| Backup | [install.md](install.md#4-backups), [operations.md](operations.md#backups) |
+| Restore, also on a new server | [operations.md](operations.md#restore) |
+| Move from PostHog | [Step by step](move-runbook.md), [what is moved](migration.md) |
+| Way back to PostHog | [move-runbook.md](move-runbook.md#going-back). It ends when the old PostHog is deleted |
+
+The copy takes about 3.3 minutes for each million events, measured up to 6 million.
+
+## Open before the release
+
+- [ ] **OPEN** Repeat the 7 failed server tests, and find the cause of those that fail again
+- [ ] **OPEN** Unit tests of the web app on `1107cf16`
+- [ ] **OPEN** The month of events on `1107cf16`
+- [ ] **OPEN** The move runbook beside a real PostHog, with source maps
+- [ ] **OPEN** The end of the 6-hour run
+- [ ] **OPEN** Install, backup, restore, update and Dokploy with the final image
+- [ ] **OPEN** Freeze the migrations. That is a new commit, so **both images must be built and tested once more**: those of `1107cf16`
+      cannot be published as v0.1.0
+- [ ] **OPEN** The tag, and publishing the images. It needs a login that may write packages. `git clone --branch v0.1.0` was
+      only tried with a local copy of the repository
+- [ ] **OPEN** Clean-up: the rented machines and the saved one, containers, volumes and folders of the tests on the development
+      machine, worktrees and branches. Volumes without a label of this project have an unknown owner and must stay
