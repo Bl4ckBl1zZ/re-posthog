@@ -1075,3 +1075,214 @@ async fn exposures_and_groups() {
     let (status, answer) = api.query(query(&draft["id"])).await;
     assert_eq!((status, &answer["timeseries"]), (200, &json!([])));
 }
+
+#[tokio::test]
+async fn parts_quantiles_and_the_time_before() {
+    let api = Api::start().await;
+    let start = Utc::now() - Duration::days(20);
+    let made = api
+        .create(json!({"start_date": start.to_rfc3339()}))
+        .await;
+    let id = &made["id"];
+    let first = start + Duration::days(1);
+    let hours = |hours: i64| first + Duration::hours(hours);
+    let mut rows = Vec::new();
+    for person in 0..120_u32 {
+        let (variant, place) = (if person < 60 { "control" } else { "test" }, person % 60);
+        let mut shown = json!({"$feature_flag": "button", "$feature_flag_response": variant});
+        if place % 2 == 0 {
+            shown["$browser"] = "Chrome".into();
+        }
+        rows.push(api.event(person, "$feature_flag_called", first, shown.clone()));
+        // Only the first time counts.
+        shown["$browser"] = "Safari".into();
+        rows.push(api.event(person, "$feature_flag_called", hours(1), shown));
+        for load in 1..=3 {
+            let shift = if variant == "test" { 5 } else { 0 };
+            let ms = json!({"ms": place * 10 + load + shift});
+            rows.push(api.event(person, "load", hours(1), ms));
+        }
+        rows.push(api.event(person, "load", hours(1), json!({"ms": "unknown"})));
+        if place < 15 {
+            rows.push(api.event(person, "buy", hours(-30), json!({"price": 1})));
+        }
+        if place < if variant == "test" { 30 } else { 20 } {
+            rows.push(api.event(person, "buy", hours(2), json!({"price": place})));
+        }
+    }
+    api.insert(&rows).await;
+
+    let browser = json!({"breakdowns": [{"property": "$browser", "type": "event"}]});
+    let mut metric =
+        json!({"metric_type": "mean", "source": event("buy"), "breakdownFilter": browser});
+    let answer = api.result(id, metric.clone()).await;
+    assert_eq!(counts(&answer), numbers([60, 20, 20, 60, 30, 30]));
+    let parts = answer["breakdown_results"].as_array().unwrap();
+    assert_eq!(parts.len(), 2, "{parts:?}");
+    let names = ["$$_posthog_breakdown_null_$$", "Chrome"];
+    for (part, name) in parts.iter().zip(names) {
+        assert_eq!(part["breakdown_value"], json!([name]));
+        assert_eq!(
+            (&part["baseline"]["number_of_samples"], &part["baseline"]["sum"]),
+            (&json!(30), &json!(10))
+        );
+        let test = &part["variants"][0];
+        assert_eq!(
+            (&test["sum"], &test["validation_failures"][0]),
+            (&json!(15), &json!("not-enough-exposures"))
+        );
+    }
+    // Limits are those of each part, and the other metrics can be divided too.
+    metric["upper_bound_percentile"] = json!(0.99);
+    let two = json!({"breakdowns": [{"property": "$browser"},
+        {"property": "name", "type": "group", "group_type_index": 0},
+        {"property": "upper(properties.$browser)", "type": "hogql"}]});
+    for mut metric in [
+        metric,
+        json!({"metric_type": "funnel", "series": [event("load"), event("buy")]}),
+        json!({"metric_type": "funnel", "series": [event("load"), event("buy")],
+            "funnel_order_type": "unordered"}),
+        json!({"metric_type": "ratio", "numerator": sum("buy", "price"),
+            "denominator": event("buy"),
+            "numerator_outlier_handling": {"upper_bound_percentile": 0.9}}),
+        json!({"metric_type": "retention", "start_event": event("load"),
+            "completion_event": event("buy"), "retention_window_start": 0,
+            "retention_window_end": 7, "retention_window_unit": "day"}),
+        json!({"metric_type": "retention", "start_event": {"kind": "ExperimentExposureNode"},
+            "completion_event": event("buy"), "retention_window_start": 0,
+            "retention_window_end": 7, "retention_window_unit": "day"}),
+    ] {
+        metric["breakdownFilter"] = two.clone();
+        let divided = api.result(id, metric.clone()).await;
+        let parts = divided["breakdown_results"].as_array().unwrap();
+        assert_eq!(parts.len(), 2, "{metric}");
+        assert_eq!(parts[1]["breakdown_value"][2], "CHROME", "{metric}");
+        metric["breakdownFilter"] = Value::Null;
+        metric["numerator_outlier_handling"] = Value::Null;
+        let whole = api.result(id, metric.clone()).await;
+        assert!(whole.get("breakdown_results").is_none());
+        for of in ["number_of_samples", "denominator_sum"] {
+            assert_eq!(divided["baseline"][of], whole["baseline"][of], "{metric}");
+        }
+    }
+
+    // Half of the pages of the control group load within 301 ms.
+    let mut half = json!({"metric_type": "quantile", "quantile": 0.5,
+        "source": {"kind": "EventsNode", "event": "load", "math_property": "ms"}});
+    let answer = api.result(id, half.clone()).await;
+    let base = &answer["baseline"];
+    assert_eq!(counts(&answer), numbers([60, 91, 271, 60, 91, 271]));
+    assert_eq!(
+        (&base["denominator_sum"], &base["denominator_sum_squares"]),
+        (&json!(180), &json!(540))
+    );
+    assert_eq!(base["numerator_denominator_sum_product"], 273);
+    assert_eq!(base["quantile_grid"][0], 301);
+    let test = &answer["variant_results"][0];
+    assert_eq!(test["quantile_grid"][0], 306);
+    assert!(test["credible_interval"][0].as_f64().unwrap() < 0.0, "{test}");
+    half["breakdownFilter"] = browser;
+    let answer = api.result(id, half).await;
+    assert_eq!(counts(&answer), numbers([60, 91, 271, 60, 91, 271]));
+    let chrome = &answer["breakdown_results"][1]["baseline"];
+    assert_eq!(
+        (&chrome["quantile_grid"][0], &chrome["denominator_sum"]),
+        (&json!(301), &json!(90))
+    );
+
+    // 15 of each variant had bought before, and all of them bought again.
+    let funnel = json!({"metric_type": "funnel", "series": [event("load"), event("buy")]});
+    let plain = api.result(id, funnel.clone()).await;
+    let config = json!({"stats_config": {"method": "bayesian", "cuped": {"enabled": true}}});
+    api.ok("PATCH", &format!("experiments/{id}"), config).await;
+    let exact = api.result(id, funnel.clone()).await;
+    assert_eq!(counts(&exact), numbers([60, 20, 20, 60, 30, 30]));
+    assert_eq!(exact["baseline"]["step_counts"], json!([60, 20]));
+    for of in ["covariate_sum", "covariate_sum_squares", "covariate_sum_product"] {
+        assert_eq!(exact["baseline"][of], 15);
+        assert!(plain["baseline"].get(of).is_none());
+    }
+    let width = |answer: &Value| {
+        let interval = &answer["variant_results"][0]["credible_interval"];
+        interval[1].as_f64().unwrap() - interval[0].as_f64().unwrap()
+    };
+    assert!(width(&exact) < width(&plain));
+    let mut unordered = funnel;
+    unordered["funnel_order_type"] = "unordered".into();
+    let unordered = api.result(id, unordered).await;
+    assert!(unordered["baseline"].get("covariate_sum").is_none());
+}
+
+#[tokio::test]
+async fn many_at_once_and_planning() {
+    let api = Api::start().await;
+    let one = api.create(json!({"tags": ["Old"]})).await;
+    let two = api
+        .create(json!({"name": "Menu", "feature_flag_key": "menu"}))
+        .await;
+    let ids = json!([one["id"], two["id"]]);
+    let found = api
+        .ok("GET", "experiments/matching_ids/", Value::Null)
+        .await;
+    assert_eq!(found, json!({"ids": ids, "total": 2}));
+    let path = "experiments/matching_ids?search=menu&status=draft";
+    let found = api.ok("GET", path, Value::Null).await;
+    assert_eq!(found["ids"], json!([two["id"]]));
+
+    let bulk = "experiments/bulk_update_tags/";
+    let add = json!({"ids": [one["id"], two["id"], 999_999_999], "action": "add",
+        "tags": ["Shop", "shop "]});
+    let changed = api.ok("POST", bulk, add).await;
+    assert_eq!(changed["updated"][0]["tags"], json!(["old", "shop"]));
+    assert_eq!(changed["skipped"][0]["reason"], "Not found or no edit access");
+    let remove = json!({"ids": ids, "action": "remove", "tags": ["old"]});
+    api.ok("POST", bulk, remove).await;
+    let path = format!("experiments/{}", one["id"]);
+    assert_eq!(
+        api.ok("GET", &path, Value::Null).await["tags"],
+        json!(["shop"])
+    );
+    let nothing = json!({"ids": ids, "action": "add", "tags": []});
+    api.refused("POST", bulk, nothing, "must not be empty").await;
+    let nobody = json!({"ids": [], "action": "set", "tags": []});
+    api.refused("POST", bulk, nobody, "ids").await;
+
+    api.ok("POST", &format!("{path}/launch"), Value::Null).await;
+    let stats = api.ok("GET", "experiments/stats/", Value::Null).await;
+    assert_eq!(
+        stats,
+        json!({"launched_last_30d": 1, "launched_previous_30d": 0, "percent_change": 100.0,
+            "active_experiments": 1, "completed_last_30d": 0})
+    );
+    let plan = json!({"metric_type": "funnel", "baseline_value": 0.1,
+        "minimum_detectable_effect": 20, "exposure_rate_per_day": 1000});
+    let estimate = api
+        .ok("POST", "experiments/calculate_running_time/", plan)
+        .await;
+    assert_eq!(
+        (
+            &estimate["recommended_sample_size"],
+            &estimate["recommended_running_time_days"]
+        ),
+        (&json!(7200), &json!(8))
+    );
+
+    let auth = Some(api.auth());
+    let other = |rest: &str| format!("/api/projects/{}/experiments/{rest}", api.second.id);
+    let found = api
+        .send(auth.as_deref(), "GET", &other("matching_ids"), Value::Null)
+        .await;
+    assert_eq!(found.1["total"], 0);
+    let steal = json!({"ids": ids, "action": "set", "tags": ["mine"]});
+    let stolen = api
+        .send(auth.as_deref(), "POST", &other("bulk_update_tags"), steal)
+        .await;
+    assert_eq!(stolen.1["updated"], json!([]));
+    let reader = format!("Test {} member readonly", api.team.id);
+    let path = format!("/api/projects/{}/{bulk}", api.team.id);
+    let change = json!({"ids": ids, "action": "set", "tags": []});
+    assert_eq!(
+        api.send(Some(&reader), "POST", &path, change).await.0,
+        403
+    );
+}

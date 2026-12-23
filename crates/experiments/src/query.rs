@@ -15,12 +15,16 @@ use chrono::{DateTime, Duration, Utc};
 use serde_json::Value;
 
 use crate::metric::{
-    Criteria, EXPOSURE, Entity, FLAG_CALLED, Kind, Math, Metric, Node, Order, Outliers,
+    Breakdown, Criteria, EXPOSURE, Entity, FLAG_CALLED, Kind, Math, Metric, Node, Order, Outliers,
     StartHandling, Unit,
 };
+use crate::statistics::Quantile;
 
 /// Stands for people who saw several variants.
 pub const MULTIPLE: &str = "$multiple";
+
+/// Stands for people without a value, as in PostHog.
+const NO_VALUE: &str = "$$_posthog_breakdown_null_$$";
 
 /// What all queries of an experiment need.
 pub struct Plan<'a> {
@@ -197,8 +201,42 @@ impl Plan<'_> {
         }
     }
 
+    /// The values that people are divided by, as a list.
+    fn breakdown(metric: &Metric) -> Result<Option<String>> {
+        let value = |breakdown: &Breakdown| {
+            let name = breakdown.name();
+            let value = match breakdown.r#type.as_deref() {
+                Some("person") => field(&["events", "person", "properties", &name]),
+                Some("session") => field(&["events", "session", &name]),
+                Some("group") => {
+                    let group = format!("group_{}", breakdown.group_type_index.unwrap_or(0));
+                    field(&["events", &group, "properties", &name])
+                }
+                Some("hogql") => {
+                    let expr = parse_expr(&name);
+                    inner(&expr.map_err(|error| invalid(error.describe(&name)))?)?
+                }
+                _ => field(&["events", "properties", &name]),
+            };
+            let nothing = text(NO_VALUE);
+            Ok(format!("coalesce(toString({value}), {nothing})"))
+        };
+        let values: Result<Vec<String>> = metric.breakdowns().iter().map(value).collect();
+        let values = values?;
+        Ok((!values.is_empty()).then(|| format!("[{}]", values.join(", "))))
+    }
+
     /// `exposures`, and what it needs. `window` is how long events of a person count.
-    fn exposures(&self, window: i64, reads_calls: bool) -> Result<String> {
+    /// With a `breakdown`, it has one more column of this name, from the first exposure.
+    fn exposures(
+        &self,
+        window: i64,
+        reads_calls: bool,
+        breakdown: Option<&str>,
+    ) -> Result<String> {
+        let by = breakdown.map_or(String::new(), |values| {
+            format!(", argMin({values}, events.timestamp) AS breakdown")
+        });
         let (entity, variant) = (self.entity(), self.variant());
         let shown = self.shown(reads_calls)?;
         let one = match self.criteria.first_seen {
@@ -219,7 +257,7 @@ impl Plan<'_> {
             return Ok(format!(
                 "exposures AS (SELECT {entity} AS entity_id, {one} AS variant, \
                  min(events.timestamp) AS first_time, \
-                 argMin(events.uuid, events.timestamp) AS first_uuid \
+                 argMin(events.uuid, events.timestamp) AS first_uuid{by} \
                  FROM events WHERE {shown} GROUP BY {entity}{matured})"
             ));
         }
@@ -227,13 +265,17 @@ impl Plan<'_> {
         let matured = matured.replace("min(events.timestamp)", "min(active.time)");
         Ok(format!(
             "calls AS (SELECT {entity} AS entity_id, {one} AS variant, \
-             min(events.timestamp) AS called FROM events WHERE {shown} GROUP BY {entity}), \
+             min(events.timestamp) AS called{by} FROM events WHERE {shown} GROUP BY {entity}), \
              active AS (SELECT {entity} AS entity_id, events.timestamp AS time, \
              events.uuid AS uuid FROM events WHERE {active}), \
              exposures AS (SELECT calls.entity_id AS entity_id, any(calls.variant) AS variant, \
-             min(active.time) AS first_time, argMin(active.uuid, active.time) AS first_uuid \
+             min(active.time) AS first_time, argMin(active.uuid, active.time) AS first_uuid{} \
              FROM active INNER JOIN calls ON active.entity_id = calls.entity_id \
-             WHERE active.time >= calls.called GROUP BY calls.entity_id{matured})"
+             WHERE active.time >= calls.called GROUP BY calls.entity_id{matured})",
+            match breakdown {
+                Some(_) => ", any(calls.breakdown) AS breakdown",
+                None => "",
+            }
         ))
     }
 
@@ -248,25 +290,32 @@ impl Plan<'_> {
 
     /// New people of each day, by variant.
     pub fn exposures_by_day(&self) -> Result<String> {
-        let exposures = self.exposures(0, false)?;
+        let exposures = self.exposures(0, false, None)?;
         Ok(format!(
             "WITH {exposures} SELECT toDate(first_time) AS day, variant, count() AS people \
              FROM exposures GROUP BY day, variant ORDER BY day, variant LIMIT 50000"
         ))
     }
 
-    /// Rows of variant, people, sum, sum of squares, and what [`columns`] says.
+    /// The people that take part, as ids of persons.
+    pub fn exposed_people(&self, limit: usize) -> Result<String> {
+        Ok(format!(
+            "WITH {} SELECT toString(entity_id) FROM exposures LIMIT {limit}",
+            self.exposures(0, false, None)?
+        ))
+    }
+
+    /// Rows of variant, with breakdowns their values, people, sum, sum of squares, and more
+    /// by the type of the metric.
     pub fn metric(&self, metric: &Metric) -> Result<String> {
-        if metric.has_breakdown() {
-            return Err(invalid("Breakdowns of metrics are not supported yet."));
-        }
         match &metric.kind {
+            Kind::Quantile { source, quantile } => self.quantile(metric, source, *quantile),
             Kind::Mean {
                 source,
                 threshold,
                 outliers,
             } => {
-                let lookback = self.lookback.filter(|_| supports_lookback(metric));
+                let lookback = self.lookback_for(metric);
                 self.values(metric, &[(source, *outliers)], *threshold, lookback)
             }
             Kind::Ratio {
@@ -300,6 +349,80 @@ impl Plan<'_> {
         }
     }
 
+    /// Days before the exposure that are used for this metric.
+    pub fn lookback_for(&self, metric: &Metric) -> Option<i64> {
+        // As in PostHog: before the activation of a funnel nothing is known.
+        let is_unknown =
+            self.criteria.activation.is_some() && matches!(metric.kind, Kind::Funnel { .. });
+        self.lookback
+            .filter(|_| supports_lookback(metric) && !is_unknown)
+    }
+
+    /// The numbers of a variant are about events here, and not about people.
+    fn quantile(&self, metric: &Metric, source: &Node, level: f64) -> Result<String> {
+        let (Node::Event(entity) | Node::Action(entity)) = source else {
+            return Err(invalid("The metric needs an event."));
+        };
+        let window = metric.conversion_seconds();
+        let breakdown = Self::breakdown(metric)?;
+        let exposures = self.exposures(window, self.reads_calls(metric), breakdown.as_deref())?;
+        let person = self.entity();
+        let property = entity.math_property.as_deref().unwrap_or_default();
+        let value = field(&["events", "properties", property]);
+        let (range, condition) = (self.between(0, window), self.node(source)?);
+        let end = match window {
+            0 => String::new(),
+            seconds => {
+                format!(" AND rows.time < exposures.first_time + toIntervalSecond({seconds})")
+            }
+        };
+        let levels = Quantile::levels(level);
+        let levels: Vec<String> = levels.iter().map(|l| Expr::from(*l).to_string()).collect();
+        let levels = levels.join(", ");
+        let by = |table: &str| match breakdown {
+            Some(_) => format!(", {table}.breakdown"),
+            None => String::new(),
+        };
+        let named = |table: &str| match breakdown {
+            Some(_) => format!(", {table}.breakdown AS breakdown"),
+            None => String::new(),
+        };
+        let same = match breakdown {
+            Some(_) => " AND shown.breakdown = grids.breakdown",
+            None => "",
+        };
+        Ok(format!(
+            "WITH {exposures}, \
+             rows AS (SELECT {person} AS entity_id, events.timestamp AS time, \
+             toFloat({value}) AS value FROM events WHERE {range} AND {condition}), \
+             shown AS (SELECT exposures.variant AS variant, exposures.entity_id AS entity_id, \
+             assumeNotNull(rows.value) AS value{} FROM rows INNER JOIN exposures \
+             ON rows.entity_id = exposures.entity_id \
+             WHERE rows.time >= exposures.first_time{end} AND rows.value IS NOT NULL), \
+             grids AS (SELECT shown.variant AS variant{}, \
+             quantilesExact({levels})(shown.value) AS grid FROM shown \
+             GROUP BY shown.variant{}), \
+             counted AS (SELECT shown.entity_id AS entity_id, \
+             countIf(shown.value <= grids.grid[1]) AS below, count() AS total, \
+             any(grids.grid) AS grid FROM shown INNER JOIN grids \
+             ON shown.variant = grids.variant{same} GROUP BY shown.entity_id), \
+             people AS (SELECT exposures.variant AS variant{}, \
+             coalesce(counted.below, 0) AS below, coalesce(counted.total, 0) AS total, \
+             counted.grid AS grid FROM exposures LEFT JOIN counted \
+             ON exposures.entity_id = counted.entity_id) \
+             SELECT variant{column}, count(), sum(below), sum(power(below, 2)), sum(total), \
+             sum(power(total, 2)), sum(below * total), anyIf(grid, notEmpty(grid)) \
+             FROM people WHERE variant != {} GROUP BY variant{column} \
+             ORDER BY variant{column} LIMIT 50000",
+            named("exposures"),
+            named("shown"),
+            by("shown"),
+            named("exposures"),
+            text(MULTIPLE),
+            column = column_of(&breakdown),
+        ))
+    }
+
     /// Mean and ratio: one or two values for each person.
     fn values(
         &self,
@@ -309,7 +432,10 @@ impl Plan<'_> {
         lookback: Option<i64>,
     ) -> Result<String> {
         let window = metric.conversion_seconds();
-        let mut parts = vec![self.exposures(window, self.reads_calls(metric))?];
+        let breakdown = Self::breakdown(metric)?;
+        let by = column_of(&breakdown);
+        let mut parts =
+            vec![self.exposures(window, self.reads_calls(metric), breakdown.as_deref())?];
         let mut joins = String::new();
         let mut names = Vec::new();
         for (index, (node, _)) in sides.iter().enumerate() {
@@ -368,8 +494,12 @@ impl Plan<'_> {
             .map(|name| format!("toFloat(coalesce({name}.value, 0)) AS {name}_value"));
         let values: Vec<String> = values.collect();
         parts.push(format!(
-            "people AS (SELECT exposures.variant AS variant, {} FROM exposures{joins})",
-            values.join(", ")
+            "people AS (SELECT exposures.variant AS variant, {}{} FROM exposures{joins})",
+            values.join(", "),
+            match breakdown {
+                Some(_) => ", exposures.breakdown AS breakdown",
+                None => "",
+            }
         ));
         let mut source = "people";
         if sides.iter().any(|(_, outliers)| outliers.is_set()) {
@@ -401,11 +531,21 @@ impl Plan<'_> {
             if lookback.is_some() {
                 columns.push("people.before_value AS before_value".into());
             }
+            // Each breakdown has limits of its own.
+            let (group, join) = match breakdown {
+                Some(_) => {
+                    bounds.push("people.breakdown AS breakdown".into());
+                    columns.push("people.breakdown AS breakdown".into());
+                    (
+                        " GROUP BY people.breakdown",
+                        "INNER JOIN bounds ON people.breakdown = bounds.breakdown",
+                    )
+                }
+                None => ("", "CROSS JOIN bounds"),
+            };
             let (bounds, columns) = (bounds.join(", "), columns.join(", "));
-            parts.push(format!("bounds AS (SELECT {bounds} FROM people)"));
-            parts.push(format!(
-                "limited AS (SELECT {columns} FROM people CROSS JOIN bounds)"
-            ));
+            parts.push(format!("bounds AS (SELECT {bounds} FROM people{group})"));
+            parts.push(format!("limited AS (SELECT {columns} FROM people {join})"));
         }
         let first = match threshold {
             Some(threshold) => format!("if(side_0_value >= {}, 1, 0)", Expr::from(threshold)),
@@ -420,8 +560,9 @@ impl Plan<'_> {
             format!(", sum({second}), sum(power({second}, 2)), sum({first} * {second})")
         });
         Ok(format!(
-            "WITH {} SELECT variant, count(), sum({first}), sum(power({first}, 2)){} \
-             FROM {source} WHERE variant != {} GROUP BY variant ORDER BY variant LIMIT 1000",
+            "WITH {} SELECT variant{by}, count(), sum({first}), sum(power({first}, 2)){} \
+             FROM {source} WHERE variant != {} GROUP BY variant{by} ORDER BY variant{by} \
+             LIMIT 50000",
             parts.join(", "),
             more.unwrap_or_default(),
             text(MULTIPLE)
@@ -431,9 +572,12 @@ impl Plan<'_> {
     fn funnel(&self, metric: &Metric, series: &[Node], order: Order) -> Result<String> {
         let window = metric.conversion_seconds();
         let reads_calls = self.reads_calls(metric);
-        let exposures = self.exposures(window, reads_calls)?;
+        let breakdown = Self::breakdown(metric)?;
+        let by = column_of(&breakdown);
+        let lookback = self.lookback_for(metric);
+        let exposures = self.exposures(window, reads_calls, breakdown.as_deref())?;
         let mut steps = vec![self.exposing(reads_calls)?];
-        let range = self.between(0, window);
+        let range = self.between(lookback.unwrap_or(0), window);
         for node in series {
             steps.push(format!("({range} AND {})", self.node(node)?));
         }
@@ -468,7 +612,12 @@ impl Plan<'_> {
                     "windowFunnel({span}{mode})(events_of.tick, {}) - 1",
                     conditions
                         .iter()
-                        .map(|condition| format!("events_of.{condition}"))
+                        .map(|condition| match lookback {
+                            None => format!("events_of.{condition}"),
+                            Some(_) => format!(
+                                "events_of.{condition} AND events_of.time >= exposures.first_time"
+                            ),
+                        })
                         .collect::<Vec<_>>()
                         .join(", ")
                 )
@@ -496,6 +645,23 @@ impl Plan<'_> {
         for step in 1..count {
             more.push_str(&format!(", countIf(reached >= {step})"));
         }
+        let (mut columns_of_people, mut group) = (String::new(), String::new());
+        if breakdown.is_some() {
+            columns_of_people.push_str(", exposures.breakdown AS breakdown");
+            group.push_str(", exposures.breakdown");
+        }
+        let mut since = "exposures.first_time".to_owned();
+        if let Some(days) = lookback {
+            // Whether they did the last step before they saw the experiment.
+            columns_of_people.push_str(&format!(
+                ", maxIf(1, events_of.step_{last} = 1 \
+                 AND events_of.time < exposures.first_time) AS before"
+            ));
+            since.push_str(&format!(" - toIntervalDay({days})"));
+            more.push_str(&format!(
+                ", sum(before), sum(before), sum({done} * before)"
+            ));
+        }
         Ok(format!(
             "WITH {exposures}, marked AS (SELECT {person} AS entity_id, \
              events.timestamp AS time, {} FROM events WHERE {some}), \
@@ -503,12 +669,12 @@ impl Plan<'_> {
              abs(toUnixTimestamp64Micro(time) * {TICKS} + {place}) AS tick, \
              arrayFilter(s -> s >= 0, [{list}]) AS steps FROM marked), \
              people AS (SELECT exposures.entity_id AS entity_id, exposures.variant AS variant, \
-             {reached} AS reached FROM events_of INNER JOIN exposures \
+             {reached} AS reached{columns_of_people} FROM events_of INNER JOIN exposures \
              ON events_of.entity_id = exposures.entity_id \
-             WHERE events_of.time >= exposures.first_time \
-             GROUP BY exposures.entity_id, exposures.variant) \
-             SELECT variant, count(), sum({done}), sum({done}){more} FROM people \
-             WHERE variant != {} GROUP BY variant ORDER BY variant LIMIT 1000",
+             WHERE events_of.time >= {since} \
+             GROUP BY exposures.entity_id, exposures.variant{group}) \
+             SELECT variant{by}, count(), sum({done}), sum({done}){more} FROM people \
+             WHERE variant != {} GROUP BY variant{by} ORDER BY variant{by} LIMIT 50000",
             columns.join(", "),
             text(MULTIPLE)
         ))
@@ -524,7 +690,16 @@ impl Plan<'_> {
     ) -> Result<String> {
         let window = metric.conversion_seconds();
         let length = to * unit.seconds();
-        let exposures = self.exposures(0, self.reads_calls(metric))?;
+        let breakdown = Self::breakdown(metric)?;
+        let by = column_of(&breakdown);
+        let exposures = self.exposures(0, self.reads_calls(metric), breakdown.as_deref())?;
+        let (named, group) = match breakdown {
+            Some(_) => (
+                ", exposures.breakdown AS breakdown",
+                ", exposures.breakdown",
+            ),
+            None => ("", ""),
+        };
         let person = self.entity();
         let matured = match self.only_matured && length > 0 {
             true => time(self.now - Duration::seconds(length)),
@@ -538,7 +713,7 @@ impl Plan<'_> {
                 };
                 format!(
                     "starts AS (SELECT entity_id, variant, first_time AS time, \
-                     first_uuid AS uuid FROM exposures{matured})"
+                     first_uuid AS uuid{by} FROM exposures{matured})"
                 )
             }
             node => {
@@ -561,11 +736,11 @@ impl Plan<'_> {
                      events.uuid AS uuid FROM events WHERE {} AND {}), \
                      starts AS (SELECT exposures.entity_id AS entity_id, \
                      exposures.variant AS variant, {limit}(first_rows.time) AS time, \
-                     {pick}(first_rows.uuid, first_rows.time) AS uuid \
+                     {pick}(first_rows.uuid, first_rows.time) AS uuid{named} \
                      FROM first_rows INNER JOIN exposures \
                      ON first_rows.entity_id = exposures.entity_id \
                      WHERE first_rows.time >= exposures.first_time{end} \
-                     GROUP BY exposures.entity_id, exposures.variant{matured})",
+                     GROUP BY exposures.entity_id, exposures.variant{group}{matured})",
                     self.between(0, window),
                     self.node(node)?
                 )
@@ -589,28 +764,43 @@ impl Plan<'_> {
              AND {function}(last_rows.time) >= {function}(starts.time) + {} \
              AND {function}(last_rows.time) <= {function}(starts.time) + {} \
              GROUP BY starts.entity_id), \
-             people AS (SELECT starts.variant AS variant, coalesce(done.value, 0) AS kept \
+             people AS (SELECT starts.variant AS variant, coalesce(done.value, 0) AS kept{} \
              FROM starts LEFT JOIN done ON starts.entity_id = done.entity_id) \
-             SELECT variant, count(), sum(kept), sum(kept), count(), count(), sum(kept) \
-             FROM people WHERE variant != {} GROUP BY variant ORDER BY variant LIMIT 1000",
+             SELECT variant{by}, count(), sum(kept), sum(kept), count(), count(), sum(kept) \
+             FROM people WHERE variant != {} GROUP BY variant{by} ORDER BY variant{by} \
+             LIMIT 50000",
             self.between(0, window + length),
             self.node(completion)?,
             length + buffer,
             interval(from),
             interval(to),
+            match breakdown {
+                Some(_) => ", starts.breakdown AS breakdown",
+                None => "",
+            },
             text(MULTIPLE)
         ))
     }
 }
 
+fn column_of(breakdown: &Option<String>) -> &'static str {
+    match breakdown {
+        Some(_) => ", breakdown",
+        None => "",
+    }
+}
+
 /// Whether what people did before can make the result more exact.
-pub fn supports_lookback(metric: &Metric) -> bool {
+fn supports_lookback(metric: &Metric) -> bool {
     match &metric.kind {
         Kind::Mean {
             source: Node::Event(entity) | Node::Action(entity),
             threshold: None,
             ..
         } => entity.session_property().is_none(),
+        Kind::Funnel {
+            funnel_order_type, ..
+        } => *funnel_order_type != Some(Order::Unordered),
         _ => false,
     }
 }

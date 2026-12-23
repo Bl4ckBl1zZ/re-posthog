@@ -9,6 +9,7 @@ mod distributions;
 mod holdouts;
 mod http;
 mod metric;
+mod planning;
 mod query;
 mod record;
 mod results;

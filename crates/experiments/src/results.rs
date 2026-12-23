@@ -1,7 +1,7 @@
 //! `ExperimentQuery` and `ExperimentExposureQuery`: the results of a metric, and how many
 //! people saw each variant. Both are asked for like any other query.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
 
 use app_core::auth::{Scope, TeamAccess};
@@ -9,6 +9,7 @@ use app_core::context::Context;
 use app_core::error::ApiError;
 use app_core::ids::ProjectId;
 use app_core::query::{Freshness, QueryRequest, QueryResponse};
+use app_core::teams::Team;
 use app_query::engine::{Target, target};
 use app_query::extra;
 use async_trait::async_trait;
@@ -18,9 +19,9 @@ use serde_json::{Value, json};
 
 use crate::distributions::chi_squared_above;
 use crate::metric::{Criteria, Kind, Metric};
-use crate::query::{MULTIPLE, Plan, supports_lookback};
+use crate::query::{MULTIPLE, Plan};
 use crate::record::{Experiment, baseline, variant_keys};
-use crate::statistics::{Before, Pair, Statistic, Sums, bayesian, frequentist};
+use crate::statistics::{Before, Pair, Quantile, Statistic, Sums, bayesian, frequentist};
 
 pub fn register() {
     extra::register("ExperimentQuery", Arc::new(Results { exposures: false }));
@@ -35,8 +36,8 @@ struct Results {
 }
 
 /// An experiment with what its queries need.
-struct Subject {
-    experiment: Experiment,
+pub struct Subject {
+    pub experiment: Experiment,
     filters: Value,
     flag_key: String,
     variants: Vec<String>,
@@ -59,6 +60,16 @@ impl extra::Node for Results {
         let id = query["experiment_id"]
             .as_i64()
             .ok_or_else(|| ApiError::invalid("experiment_id", "experiment_id is required"))?;
+        let mut subject = Subject::load(context, team, id).await?;
+        match self.exposures {
+            true => exposures(context, &mut subject).await,
+            false => metric(context, &mut subject, &query["metric"], None).await,
+        }
+    }
+}
+
+impl Subject {
+    pub async fn load(context: &Context, team: &Arc<Team>, id: i64) -> Result<Self, ApiError> {
         let mut db = context.postgres.acquire().await?;
         let experiment = Experiment::find(&mut db, team.id, id, false).await?;
         if experiment.deleted {
@@ -73,18 +84,14 @@ impl extra::Node for Results {
         drop(db);
         let mut variants = variant_keys(&filters);
         variants.retain(|key| !experiment.excluded_variants.contains(key));
-        let mut subject = Subject {
+        Ok(Self {
             experiment,
             filters,
             flag_key,
             variants,
             target: target(context, team.clone()).await?,
             actions: HashMap::new(),
-        };
-        match self.exposures {
-            true => exposures(context, &mut subject).await,
-            false => metric(context, &mut subject, &query["metric"]).await,
-        }
+        })
     }
 }
 
@@ -105,9 +112,15 @@ async fn actions(
 }
 
 impl Subject {
-    fn plan<'a>(&'a self, criteria: &'a Criteria, start: DateTime<Utc>) -> Plan<'a> {
+    /// `until`: as it was at this time.
+    fn plan<'a>(
+        &'a self,
+        criteria: &'a Criteria,
+        start: DateTime<Utc>,
+        until: Option<DateTime<Utc>>,
+    ) -> Plan<'a> {
         let group = self.filters["aggregation_group_type_index"].as_u64();
-        let now = Utc::now();
+        let now = until.unwrap_or_else(Utc::now).min(Utc::now());
         Plan {
             target: &self.target,
             actions: &self.actions,
@@ -169,10 +182,12 @@ fn show_number(value: f64) -> Value {
     }
 }
 
-async fn metric(
+/// The result of a metric, today or as it was at another time.
+pub async fn metric(
     context: &Context,
     subject: &mut Subject,
     definition: &Value,
+    until: Option<DateTime<Utc>>,
 ) -> Result<Value, ApiError> {
     let metric = Metric::parse(definition).map_err(|error| ApiError::invalid("metric", error))?;
     let criteria = criteria_of(&subject.experiment)?;
@@ -185,47 +200,30 @@ async fn metric(
     let mut ids = metric.action_ids();
     ids.extend(criteria.action_ids());
     subject.actions = actions(context, subject.target.team.project_id, &ids).await?;
-    let plan = subject.plan(&criteria, start);
+    let plan = subject.plan(&criteria, start, until);
     let hogql = plan.metric(&metric)?;
     let answer = subject.run(context, &hogql).await?;
-    let rows = answer.results.as_array().cloned().unwrap_or_default();
+    let rows = Row::read(&answer.results, !metric.breakdowns().is_empty());
+    let has_before = plan.lookback_for(&metric).is_some();
+    // Quantiles of parts do not add up to the one of all.
+    let whole = match &metric.kind {
+        Kind::Quantile { .. } if !metric.breakdowns().is_empty() => {
+            let hogql = plan.metric(&metric.without_breakdowns())?;
+            Row::read(&subject.run(context, &hogql).await?.results, false)
+        }
+        _ => rows.clone(),
+    };
 
-    let has_before = plan.lookback.is_some() && supports_lookback(&metric);
     let config = &subject.experiment.stats_config;
-    let settings = Settings::new(config, &subject.target.team.settings);
-    let control = baseline(config, &subject.variants);
-    let read = |key: &String| {
-        let row = rows.iter().find(|row| row[0] == **key);
-        let numbers = row
-            .and_then(Value::as_array)
-            .map(|row| row[1..].iter().map(number));
-        let numbers = numbers.map_or_else(|| vec![0.0; 3], Iterator::collect);
-        Counted::new(key, &metric, has_before, numbers)
+    let comparison = Comparison {
+        settings: Settings::new(config, &subject.target.team.settings),
+        control: baseline(config, &subject.variants),
+        variants: &subject.variants,
+        metric: &metric,
+        has_before,
     };
-    let counted: Vec<Counted> = subject.variants.iter().map(read).collect();
-    let Some(base) = counted.iter().find(|variant| variant.key == control) else {
-        return Err(ApiError::Invalid {
-            code: "no_data",
-            detail: format!(
-                "No exposures for the '{control}' variant yet. Results can be calculated once it has data."
-            ),
-            attr: None,
-        });
-    };
-    let base_failures = base.failures(&metric, true);
-    let mut baseline = base.show();
-    baseline["validation_failures"] = json!(base_failures);
-    let others = counted.iter().filter(|variant| variant.key != control);
-    let variants = others.map(|variant| {
-        let failures = variant.failures(&metric, false);
-        let mut shown = variant.show();
-        let usable = base_failures.is_empty() && failures.is_empty();
-        shown["validation_failures"] = json!(failures);
-        settings.compare(&mut shown, usable.then_some((variant, base)), &metric);
-        shown
-    });
-    let variants: Vec<Value> = variants.collect();
-    Ok(json!({
+    let (baseline, variants) = comparison.compare(&whole)?;
+    let mut shown = json!({
         "kind": "ExperimentQuery",
         "metric": definition,
         // PostHog's clients read the two below, and ours the results of any query.
@@ -236,7 +234,108 @@ async fn metric(
         "is_cached": answer.is_cached,
         "last_refresh": answer.calculated_at,
         "timezone": subject.target.team.timezone,
-    }))
+    });
+    if !rows.is_empty() && !metric.breakdowns().is_empty() {
+        let groups: BTreeSet<&Vec<String>> = rows.iter().map(|row| &row.breakdown).collect();
+        let parts = groups.into_iter().take(MAX_BREAKDOWNS).map(|group| {
+            let own = rows.iter().filter(|row| row.breakdown == *group);
+            let own: Vec<Row> = own.cloned().collect();
+            let (baseline, variants) = comparison.compare(&own)?;
+            Ok(json!({"breakdown_value": group, "baseline": baseline, "variants": variants}))
+        });
+        let parts: Result<Vec<Value>, ApiError> = parts.collect();
+        let parts: Value = parts?.into();
+        shown["results"]["breakdown_results"] = parts.clone();
+        shown["breakdown_results"] = parts;
+    }
+    Ok(shown)
+}
+
+/// More would not fit on a page, and cost a test each.
+const MAX_BREAKDOWNS: usize = 1000;
+
+/// A row of [`Plan::metric`].
+#[derive(Clone)]
+struct Row {
+    variant: String,
+    breakdown: Vec<String>,
+    numbers: Vec<f64>,
+    /// Values for [`Quantile::levels`].
+    grid: Vec<f64>,
+}
+
+impl Row {
+    fn read(results: &Value, has_breakdown: bool) -> Vec<Self> {
+        let rows = results.as_array().into_iter().flatten();
+        let rows = rows.filter_map(Value::as_array).map(|row| {
+            let (names, values) = row.split_at(1 + usize::from(has_breakdown));
+            let breakdown = names.get(1).and_then(Value::as_array).into_iter().flatten();
+            let breakdown = breakdown.map(|value| value.as_str().unwrap_or_default().to_owned());
+            let grid = values.last().and_then(Value::as_array);
+            Self {
+                variant: names[0].as_str().unwrap_or_default().to_owned(),
+                breakdown: breakdown.collect(),
+                numbers: values.iter().map(number).collect(),
+                grid: grid.into_iter().flatten().map(number).collect(),
+            }
+        });
+        rows.collect()
+    }
+}
+
+struct Comparison<'a> {
+    settings: Settings,
+    control: String,
+    variants: &'a [String],
+    metric: &'a Metric,
+    has_before: bool,
+}
+
+impl Comparison<'_> {
+    /// The control group, and the others with their tests. Rows of a variant are added up.
+    fn compare(&self, rows: &[Row]) -> Result<(Value, Vec<Value>), ApiError> {
+        let metric = self.metric;
+        let read = |key: &String| {
+            let mut numbers = vec![0.0; 3];
+            let mut grid = vec![];
+            for row in rows.iter().filter(|row| row.variant == *key) {
+                numbers.resize(row.numbers.len().max(numbers.len()), 0.0);
+                for (sum, number) in numbers.iter_mut().zip(&row.numbers) {
+                    *sum += number;
+                }
+                if !row.grid.is_empty() {
+                    grid.clone_from(&row.grid);
+                }
+            }
+            Counted::new(key, metric, self.has_before, numbers, grid)
+        };
+        let counted: Vec<Counted> = self.variants.iter().map(read).collect();
+        let Some(base) = counted.iter().find(|variant| variant.key == self.control) else {
+            return Err(ApiError::Invalid {
+                code: "no_data",
+                detail: format!(
+                    "No exposures for the '{}' variant yet. Results can be calculated once it has data.",
+                    self.control
+                ),
+                attr: None,
+            });
+        };
+        let relative = self.settings.relative;
+        let base_failures = base.failures(metric, true, relative);
+        let mut baseline = base.show();
+        baseline["validation_failures"] = json!(base_failures);
+        let others = counted.iter().filter(|other| other.key != self.control);
+        let variants = others.map(|variant| {
+            let failures = variant.failures(metric, false, relative);
+            let mut shown = variant.show();
+            let usable = base_failures.is_empty() && failures.is_empty();
+            shown["validation_failures"] = json!(failures);
+            let pair = usable.then_some((variant, base));
+            self.settings.compare(&mut shown, pair, metric);
+            shown
+        });
+        Ok((baseline, variants.collect()))
+    }
 }
 
 /// What a variant's people did, in sums.
@@ -247,11 +346,18 @@ struct Counted {
     /// The denominator of ratio and retention.
     bottom: Option<(Sums, f64)>,
     before: Option<Before>,
+    grid: Option<Vec<f64>>,
 }
 
 impl Counted {
     /// `numbers` are a row of [`Plan::metric`] without the variant.
-    fn new(key: &str, metric: &Metric, has_before: bool, numbers: Vec<f64>) -> Self {
+    fn new(
+        key: &str,
+        metric: &Metric,
+        has_before: bool,
+        numbers: Vec<f64>,
+        grid: Vec<f64>,
+    ) -> Self {
         let at = |index: usize| numbers.get(index).copied().unwrap_or(0.0);
         let n = at(0);
         let more = Sums {
@@ -269,10 +375,26 @@ impl Counted {
             steps: vec![],
             bottom: None,
             before: None,
+            grid: None,
         };
         match &metric.kind {
             Kind::Funnel { series, .. } => {
                 counted.steps = (0..series.len()).map(|step| at(3 + step)).collect();
+                let next = 3 + series.len();
+                if has_before {
+                    counted.before = Some(Before {
+                        values: Sums {
+                            n,
+                            sum: at(next),
+                            squares: at(next + 1),
+                        },
+                        products: at(next + 2),
+                    });
+                }
+            }
+            Kind::Quantile { .. } => {
+                counted.bottom = Some((more, at(5)));
+                counted.grid = Some(grid);
             }
             Kind::Ratio { .. } | Kind::Retention { .. } => counted.bottom = Some((more, at(5))),
             Kind::Mean { .. } if has_before => {
@@ -287,7 +409,7 @@ impl Counted {
     }
 
     /// Why nothing can be said about this variant, with PostHog's words.
-    fn failures(&self, metric: &Metric, is_baseline: bool) -> Vec<&'static str> {
+    fn failures(&self, metric: &Metric, is_baseline: bool, relative: bool) -> Vec<&'static str> {
         let mut failures = Vec::new();
         if self.values.n < 50.0 {
             failures.push("not-enough-exposures");
@@ -295,18 +417,38 @@ impl Counted {
         let too_little = match metric.kind {
             Kind::Funnel { .. } | Kind::Retention { .. } => self.values.sum < 5.0,
             Kind::Ratio { .. } => self.bottom.is_none_or(|(bottom, _)| bottom.sum == 0.0),
+            Kind::Quantile { .. } => self.quantile(metric).is_none(),
             Kind::Mean { .. } => false,
         };
         if too_little {
             failures.push("not-enough-metric-data");
         }
-        if is_baseline && self.values.sum == 0.0 {
+        let is_zero = match metric.kind {
+            Kind::Quantile { .. } => {
+                let quantile = self.quantile(metric).map(|quantile| quantile.value());
+                relative && quantile == Some(0.0)
+            }
+            _ => self.values.sum == 0.0,
+        };
+        if is_baseline && is_zero {
             failures.push("baseline-mean-is-zero");
         }
         failures
     }
 
-    fn statistic(&self, metric: &Metric) -> Statistic {
+    fn quantile(&self, metric: &Metric) -> Option<Quantile> {
+        let Kind::Quantile { quantile, .. } = metric.kind else {
+            return None;
+        };
+        let (events, products) = self.bottom?;
+        let grid = self.grid.as_deref()?;
+        Quantile::new(quantile, grid, self.values, events, products).ok()
+    }
+
+    pub fn statistic(&self, metric: &Metric) -> Statistic {
+        if let Some(quantile) = self.quantile(metric) {
+            return Statistic::Quantile(quantile);
+        }
         let share = Statistic::Proportion {
             n: self.values.n,
             sum: self.values.sum,
@@ -342,6 +484,9 @@ impl Counted {
             shown["denominator_sum"] = show_number(bottom.sum);
             shown["denominator_sum_squares"] = show_number(bottom.squares);
             shown["numerator_denominator_sum_product"] = show_number(*products);
+        }
+        if let Some(grid) = &self.grid {
+            shown["quantile_grid"] = grid.iter().copied().map(show_number).collect();
         }
         if let Some(before) = &self.before {
             shown["covariate_sum"] = show_number(before.values.sum);
@@ -435,7 +580,7 @@ async fn exposures(context: &Context, subject: &mut Subject) -> Result<Value, Ap
         &criteria.action_ids(),
     )
     .await?;
-    let plan = subject.plan(&criteria, start);
+    let plan = subject.plan(&criteria, start, None);
     let (from, to) = (plan.from, plan.to);
     let answer = subject.run(context, &plan.exposures_by_day()?).await?;
     let mut counts: BTreeMap<(String, NaiveDate), i64> = BTreeMap::new();

@@ -140,6 +140,19 @@ fn length(text: &str, most: usize, attr: &str) -> Result<()> {
     }
 }
 
+/// As they are stored: small letters, sorted, each once.
+pub fn tags(names: &[String]) -> Result<Vec<String>> {
+    let tags = names.iter().map(|tag| tag.trim().to_lowercase());
+    let mut tags: Vec<String> = tags.filter(|tag| !tag.is_empty()).collect();
+    tags.sort();
+    tags.dedup();
+    if tags.len() > 100 || tags.iter().any(|tag| tag.chars().count() > 255) {
+        let detail = "At most 100 tags with at most 255 characters each.";
+        return Err(ApiError::invalid("tags", detail));
+    }
+    Ok(tags)
+}
+
 fn object(value: Value, attr: &str) -> Result<Value> {
     match value {
         Value::Null => Ok(json!({})),
@@ -369,6 +382,13 @@ impl<'a> Work<'a> {
         self.db.commit().await?;
         store().changed(self.team.id);
         shown.pop().ok_or(ApiError::NotFound)
+    }
+
+    /// For changes of many, whose new state nobody asks for.
+    pub async fn commit(self) -> Result<()> {
+        self.db.commit().await?;
+        store().changed(self.team.id);
+        Ok(())
     }
 
     pub async fn experiment(&mut self, id: i64) -> Result<Experiment> {
@@ -647,15 +667,7 @@ impl<'a> Work<'a> {
         }
         check_conclusion(&next.conclusion, &next.conclusion_comment)?;
         if let Some(tags) = &change.tags {
-            let tags = tags.iter().map(|tag| tag.trim().to_lowercase());
-            let mut tags: Vec<String> = tags.filter(|tag| !tag.is_empty()).collect();
-            tags.sort();
-            tags.dedup();
-            if tags.len() > 100 || tags.iter().any(|tag| tag.chars().count() > 255) {
-                let detail = "At most 100 tags with at most 255 characters each.";
-                return Err(ApiError::invalid("tags", detail));
-            }
-            next.tags = tags;
+            next.tags = self::tags(tags)?;
         }
         Ok(())
     }
