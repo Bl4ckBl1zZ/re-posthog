@@ -23,6 +23,8 @@ export interface Variant {
 
 /** PostHog's stored format. SDKs read it too. */
 export interface FlagFilters {
+  /** In a list, instead of everything else. */
+  $too_large_to_show?: true
   groups?: Condition[]
   multivariate?: { variants: Variant[] } | null
   /** JSON texts by variant, or under `true` for a flag without variants. */

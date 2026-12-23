@@ -197,6 +197,7 @@ export function describeCondition({ properties, rollout_percentage: share, varia
 /** One line for lists. */
 export function describeRollout(flag: FeatureFlag): string {
   if (flag.broken) return 'Cannot be read'
+  if (flag.filters?.$too_large_to_show) return 'Too large for this list'
   const conditions = flag.filters?.groups ?? []
   const joined = isEnrolled(flag.filters) ? 'those who joined early access' : ''
   if (conditions.length === 0) return joined === '' ? 'Nobody' : `Only ${joined}`

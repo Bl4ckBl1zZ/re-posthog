@@ -9,6 +9,7 @@ use app_core::ids::UserId;
 use app_core::teams::Team;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
+use sqlx::types::Json;
 use sqlx::{PgConnection, Row};
 use utoipa::ToSchema;
 
@@ -378,8 +379,9 @@ impl<'a> Edit<'a> {
         is_new: bool,
     ) -> Result<Self, ApiError> {
         let rows = sqlx::query(
-            "SELECT id, key, active, evaluation_runtime, \
-             jsonb_build_object('groups', filters -> 'groups') AS filters \
+            "SELECT id, key, active, evaluation_runtime, jsonb_path_query_array(filters, \
+             '$.groups[*].properties[*] ? (@.type == \"flag\").key \
+             ? (@.type() == \"string\")') AS flags \
              FROM feature_flags WHERE team_id = $1 AND deleted_at IS NULL AND id <> $2",
         );
         let rows = rows
@@ -389,12 +391,13 @@ impl<'a> Edit<'a> {
             .await?;
         let mut others = BTreeMap::new();
         for row in rows {
-            let Document(filters) = row.try_get("filters")?;
+            let flags: Vec<String> = row.try_get::<Json<_>, _>("flags")?.0;
+            let id = |key: &String| key.parse::<i32>().ok().map(i64::from);
             let other = Other {
                 key: row.try_get("key")?,
                 active: row.try_get("active")?,
                 runtime: row.try_get("evaluation_runtime")?,
-                depends_on: dependencies(&filters).filter_map(|(_, id)| id).collect(),
+                depends_on: flags.iter().filter_map(id).collect(),
             };
             others.insert(row.try_get("id")?, other);
         }
@@ -750,7 +753,7 @@ impl<'a> Edit<'a> {
             return Ok(());
         }
         let rows = sqlx::query(
-            "SELECT id, name, is_static, filters, deleted_at IS NOT NULL AS deleted \
+            "SELECT id, name, is_static, deleted_at IS NOT NULL AS deleted \
              FROM cohorts WHERE project_id = $1",
         );
         let rows = rows
@@ -759,20 +762,16 @@ impl<'a> Edit<'a> {
             .await?;
         let mut cohorts = HashMap::new();
         for row in &rows {
-            let Document(filters) = row.try_get("filters")?;
             let name: String = row.try_get("name")?;
             let is_static: bool = row.try_get("is_static")?;
             let deleted: bool = row.try_get("deleted")?;
-            cohorts.insert(
-                row.try_get::<i64, _>("id")?,
-                (name, is_static, deleted, filters),
-            );
+            cohorts.insert(row.try_get::<i64, _>("id")?, (name, is_static, deleted));
         }
         let fail = |code, detail| Err(invalid(code, Some("filters"), detail));
         let mut pending = Vec::new();
         for value in used {
             let id = model::cohort_id(value);
-            let Some((id, (name, _, deleted, _))) = id.and_then(|id| Some((id, cohorts.get(&id)?)))
+            let Some((id, (name, _, deleted))) = id.and_then(|id| Some((id, cohorts.get(&id)?)))
             else {
                 let shown = value
                     .as_str()
@@ -789,17 +788,28 @@ impl<'a> Edit<'a> {
             pending.push(id);
         }
         let mut seen: HashSet<i64> = pending.iter().copied().collect();
+        let mut pending: Vec<i64> = seen.iter().copied().collect();
+        // One after the other, as all of them can take much memory.
         while let Some(id) = pending.pop() {
-            let Some((name, false, _, filters)) = cohorts.get(&id) else {
+            let Some((name, false, _)) = cohorts.get(&id) else {
                 continue;
             };
-            if model::has_behavioral_filter(filters) {
+            let filters = "SELECT filters FROM cohorts WHERE project_id = $1 AND id = $2";
+            let filters: Option<Document> = sqlx::query_scalar(filters)
+                .bind(self.team.project_id)
+                .bind(id)
+                .fetch_optional(&mut *self.connection)
+                .await?;
+            let Some(Document(filters)) = filters else {
+                continue;
+            };
+            if model::has_behavioral_filter(&filters) {
                 let detail = format!(
                     "Cohort '{name}' has an event-based condition and cannot be used in feature flags."
                 );
                 return fail("behavioral_cohort_found", detail);
             }
-            let referenced = model::referenced_cohorts(filters);
+            let referenced = model::referenced_cohorts(&filters);
             pending.extend(referenced.into_iter().filter(|id| seen.insert(*id)));
         }
         Ok(())

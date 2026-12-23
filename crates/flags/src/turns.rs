@@ -14,7 +14,7 @@ const LARGE: usize = 8 << 20;
 /// Of definitions.
 pub const BUILDS: usize = 2;
 const BUILD_WAIT: Duration = Duration::from_secs(20);
-/// For somebody who saves a flag.
+/// For somebody who saves or lists flags.
 const CHECK_WAIT: Duration = Duration::from_secs(10);
 
 /// To be moved to the thread that does the work: it ends there, also after a panic.
@@ -55,6 +55,12 @@ pub async fn build(are_large: bool) -> Result<Turn, ApiError> {
 pub async fn read(weight: usize) -> Result<Turn, ApiError> {
     static TURNS: Semaphore = Semaphore::const_new(1);
     take(&TURNS, is_much(weight), BUILD_WAIT).await
+}
+
+/// Before the filters of many flags become values for a list.
+pub async fn show(weight: usize) -> Result<Turn, ApiError> {
+    static TURNS: Semaphore = Semaphore::const_new(1);
+    take(&TURNS, is_much(weight), CHECK_WAIT).await
 }
 
 pub fn is_much(weight: usize) -> bool {

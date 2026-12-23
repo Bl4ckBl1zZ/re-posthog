@@ -4,6 +4,7 @@
 use std::collections::{BTreeSet, HashSet};
 
 use app_core::error::ApiError;
+use app_core::json::weight;
 use serde::de::IgnoredAny;
 use serde_json::{Map, Value, json};
 
@@ -12,6 +13,9 @@ use crate::{dates, model, turns};
 
 /// As in PostHog.
 const MAX_BYTES: usize = 512 * 1024;
+/// Once they are read. Lists with a hundred thousand values fit. Empty objects would take
+/// 250 times their text.
+const MAX_WEIGHT: usize = 16 << 20;
 /// `serde_json` reads no deeper documents.
 const MAX_DEPTH: usize = 100;
 /// About the memory for the compiled patterns that somebody saves in one flag: three of
@@ -230,9 +234,14 @@ pub async fn check_apart(
 }
 
 fn check_size(filters: &Map<String, Value>) -> Result<(), ApiError> {
-    let size = serde_json::to_vec(filters).map_or(usize::MAX, |text| text.len());
+    let text = serde_json::to_string(filters).map_err(ApiError::internal)?;
+    let size = text.len();
     if size <= MAX_BYTES {
-        return Ok(());
+        if weight(&text) <= MAX_WEIGHT {
+            return Ok(());
+        }
+        let message = "Feature flag filters have too many small values. Use fewer of them.";
+        return Err(problem("invalid_input", "", message));
     }
     let message = format!(
         "Feature flag filters exceed maximum size of {} KB. Current size: {} KB. \

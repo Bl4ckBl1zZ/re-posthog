@@ -7,16 +7,21 @@ use app_core::context::Context;
 use app_core::error::ApiError;
 use app_core::http::{Held, check_room};
 use app_core::ids::TeamId;
+use app_core::json::{too_large, weight};
 use app_core::teams::Team;
 use axum::Json;
 use axum::body::Bytes;
 use axum::extract::{FromRequest, FromRequestParts, OriginalUri, Path, Query, Request, State};
 use axum::http::request::Parts;
 use axum::http::{HeaderMap, StatusCode, Uri};
+use axum::response::{IntoResponse, Response};
+use futures::TryStreamExt;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use serde_json::value::RawValue;
 use serde_json::{Value, json};
-use sqlx::Row;
+use sqlx::types::Json as Stored;
+use sqlx::{FromRow, Row};
 use utoipa::{IntoParams, ToSchema};
 use utoipa_axum::router::{OpenApiRouter, UtoipaMethodRouter};
 use utoipa_axum::routes;
@@ -24,13 +29,15 @@ use utoipa_axum::routes;
 use crate::edit::{self, FlagChange};
 use crate::record::{self, ActivityPage, ActivityQuery, FeatureFlag, Record, columns};
 use crate::store::store;
-use crate::{PAYLOAD_PURPOSE, early, model, people, schedule};
+use crate::{PAYLOAD_PURPOSE, early, model, people, schedule, turns};
 
 const TAG: &str = "feature_flags";
 const SCOPE: &str = "feature_flag";
 /// As in PostHog.
 const MAX_TARGETS: usize = 50;
 const MAX_JSON_DEPTH: usize = 128;
+/// For the filters of one page of flags, once they are read.
+const MOST_SHOWN: usize = 32 << 20;
 
 pub fn routes() -> OpenApiRouter<Context> {
     let mut router = OpenApiRouter::new();
@@ -291,6 +298,8 @@ const STALE: &str = "(active AND created_at < now() - interval '30 days' AND (fi
         OR jsonb_path_exists(filters, '$.multivariate.variants[*].rollout_percentage ? (@ == 100)') \
         OR condition ->> 'variant' IS NOT NULL))))";
 
+// The `filters` of flags for which a page has no memory left are
+// `{"$too_large_to_show": true}`. A single flag always has them. Sent back, that changes nothing.
 /// Lists the feature flags of a project.
 #[utoipa::path(get, path = "/api/projects/{team_id}/feature_flags",
     operation_id = "listFeatureFlags", tag = TAG, params(("team_id" = i64, Path), ListQuery),
@@ -301,7 +310,7 @@ async fn list(
     QueryOf(query): QueryOf<ListQuery>,
     OriginalUri(uri): OriginalUri,
     headers: HeaderMap,
-) -> Result<Json<Page<FeatureFlag>>, ApiError> {
+) -> Result<Response, ApiError> {
     let access = access(&context, &headers, team, false).await?;
     let page = PageQuery::new(query.limit, query.offset)?;
     if query
@@ -410,15 +419,32 @@ async fn list(
         };
     }
     let count = bind!(sqlx::query_scalar(sqlx::AssertSqlSafe(count)));
-    let rows = bind!(sqlx::query_as(sqlx::AssertSqlSafe(rows)))
+    let count: i64 = count.fetch_one(&context.postgres).await?;
+    let rows = bind!(sqlx::query(sqlx::AssertSqlSafe(rows)))
         .bind(page.limit)
         .bind(page.offset);
-    let (count, rows): (i64, Vec<Record>) = tokio::try_join!(
-        count.fetch_one(&context.postgres),
-        rows.fetch_all(&context.postgres)
-    )?;
-    let results = rows.into_iter().map(|flag| flag.show(true)).collect();
-    Ok(Json(page.answer(&context, &uri, count, results)))
+    let mut rows = rows.fetch(&context.postgres);
+    let mut results = Vec::new();
+    let (mut shown, mut turn) = (0, None);
+    while let Some(row) = rows.try_next().await? {
+        let filters = row.try_get::<Stored<&RawValue>, _>("filters")?;
+        let weight = weight(filters.0.get());
+        if turn.is_none() {
+            turn = turns::show(shown + weight).await?;
+        }
+        let mut flag = Record::from_row(&row)?.show(true);
+        if shown + weight > MOST_SHOWN {
+            flag.filters = too_large();
+        } else {
+            shown += weight;
+        }
+        results.push(flag);
+    }
+    drop(rows);
+    // The values are gone before the turn is.
+    let answer = Json(page.answer(&context, &uri, count, results)).into_response();
+    drop(turn);
+    Ok(answer)
 }
 
 /// Creates a feature flag.

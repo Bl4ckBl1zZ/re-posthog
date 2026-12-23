@@ -401,6 +401,68 @@ async fn people_who_manage_flags_get_no_wrong_answer_either() {
     assert_eq!(answers[2]["junk"]["value"], true);
 }
 
+/// Filters that take about 840 bytes of memory for each tiny value.
+fn heavy(values: usize) -> Value {
+    json!({"groups": [{"properties": [], "sort_key": vec![json!({"": 0}); values]}]})
+}
+
+#[tokio::test]
+async fn a_list_of_flags_has_a_limit() {
+    let names = ["a", "b", "c", "d", "e", "f", "g", "h"];
+    let mut flags: Vec<_> = names.map(|name| (name, heavy(18_000))).into();
+    let small = condition(filter("person", "plan", "exact", "pro"));
+    flags.push(("small", small.clone()));
+    let server = Server::start(&flags).await;
+    let path = format!("/api/projects/{}/feature_flags", server.team.id);
+    let list = format!("{path}?order=key&limit=500");
+    let work = futures::future::join_all((0..8).map(|_| server.send("GET", &list, Value::Null)));
+    let (answers, growth) = growth(work).await;
+    println!("8 lists of {} large flags: {growth} MB more", names.len());
+    for (status, answer) in answers {
+        assert_eq!((status, &answer["count"]), (200, &json!(9)));
+        let flags = answer["results"].as_array().unwrap();
+        let keys: Vec<_> = flags.iter().map(|flag| flag["key"].clone()).collect();
+        assert_eq!(keys, ["a", "b", "c", "d", "e", "f", "g", "h", "small"]);
+        // Two fit, and the small one beside them.
+        assert!(flags[1]["filters"] == heavy(18_000));
+        for flag in &flags[2..8] {
+            assert_eq!(flag["filters"], json!({"$too_large_to_show": true}));
+            assert_eq!(flag["broken"], false);
+        }
+        assert_eq!(flags[8]["filters"], small);
+    }
+    assert!(growth < 250, "{growth} MB");
+
+    let (_, answer) = server.send("GET", &list, Value::Null).await;
+    let one = format!("{path}/{}", answer["results"][7]["id"]);
+    let (status, flag) = server.send("GET", &one, Value::Null).await;
+    assert_eq!(status, 200);
+    assert!(flag["filters"] == heavy(18_000), "alone it is whole");
+    // Who sends back what the list shows loses nothing.
+    let shown = json!({"filters": answer["results"][7]["filters"]});
+    let (status, _) = server.send("PATCH", &one, shown).await;
+    assert_eq!(status, 200);
+    let (_, flag) = server.send("GET", &one, Value::Null).await;
+    let kept = &flag["filters"]["groups"][0]["sort_key"];
+    assert_eq!(kept.as_array().unwrap().len(), 18_000);
+}
+
+#[tokio::test]
+async fn a_flag_with_too_many_tiny_values_is_not_saved() {
+    let server = Server::start(&[]).await;
+    let path = format!("/api/projects/{}/feature_flags", server.team.id);
+    let flag = |filters: Value| json!({"key": "new", "filters": filters});
+    let (status, answer) = server.send("POST", &path, flag(heavy(30_000))).await;
+    assert_eq!(status, 400, "{answer}");
+    assert_eq!(answer["attr"], "filters");
+    // A long list of ids is an ordinary flag.
+    let mut long = condition(filter("person", "id", "exact", ""));
+    let ids: Vec<String> = (10_000..60_000).map(|id| id.to_string()).collect();
+    long["groups"][0]["properties"][0]["value"] = json!(ids);
+    let (status, _) = server.send("POST", &path, flag(long)).await;
+    assert_eq!(status, 201);
+}
+
 /// Members can store them, but then every request of an SDK would read them.
 #[tokio::test]
 async fn flags_of_tiny_values_do_not_fill_the_memory() {
