@@ -326,7 +326,7 @@ impl Consumer {
         for token in tokens {
             let file = self.waiting.first(&token)?.clone();
             let is_over = file.since.is_none_or(|since| self.is_over(since));
-            let team = self.context.teams.by_token(&token).await;
+            let team = self.context.teams.by_token_to_store(&token).await;
             let is_loading = matches!(team, Ok(Some(team)) if self.errors.is_loading(team.id));
             if is_over || !is_loading {
                 return Some(file);
