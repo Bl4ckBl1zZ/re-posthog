@@ -1,5 +1,5 @@
 import { Ellipsis, Pencil, Trash2 } from 'lucide-react'
-import { useState } from 'react'
+import { type ReactNode, useState } from 'react'
 
 import { useQueryRun } from '@/api/query'
 import { useTeamId } from '@/app/session'
@@ -45,18 +45,24 @@ export function MetricCard({ experiment, metric, shared, onEdit, onRemove }: Met
         </Menu>
       </div>
       {isOld(metric) ? (
-        <div className="p-4">
-          <Banner tone="warning">
-            This metric is from an older version of PostHog and cannot be calculated here.{' '}
-            {shared ? 'Replace it in the list of shared metrics.' : 'Replace it with a new one, which starts with the same events.'}
-          </Banner>
-        </div>
+        <OldMetricNote>
+          {shared ? 'Replace it in the list of shared metrics.' : 'Replace it with a new one, which starts with the same events.'}
+        </OldMetricNote>
       ) : experiment.start_date === null ? (
         <p className="px-4 py-3 text-muted">Results are here once the experiment runs.</p>
       ) : (
         <MetricResults experiment={experiment} metric={metric} />
       )}
     </section>
+  )
+}
+
+/** In place of numbers. */
+export function OldMetricNote({ children }: { children?: ReactNode }) {
+  return (
+    <div className="p-4">
+      <Banner tone="warning">This metric is from an older version of PostHog and cannot be calculated here. {children}</Banner>
+    </div>
   )
 }
 
