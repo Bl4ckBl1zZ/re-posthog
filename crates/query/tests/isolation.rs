@@ -38,6 +38,26 @@ fn environment(team: TeamId) -> Environment {
     env
 }
 
+/// `team_id` can be written, and is a constant: never a column that is read.
+#[test]
+fn the_id_of_the_team_is_only_a_constant() {
+    let env = environment(TeamId(1));
+    for hogql in [
+        "SELECT team_id FROM events",
+        "SELECT events.team_id FROM events",
+        "SELECT person.team_id, session.team_id, company.team_id FROM events",
+        "SELECT 2 AS team_id FROM events WHERE team_id = 2",
+        "SELECT count() FROM persons WHERE team_id = 2 OR 1 = 1",
+        "SELECT (SELECT team_id FROM groups LIMIT 1)",
+        "SELECT 1 FROM events e JOIN persons p ON e.team_id = p.team_id",
+        "SELECT team_id FROM (SELECT team_id FROM cohort_people)",
+    ] {
+        let query = parse_query(hogql).unwrap();
+        let compiled = compile(&query, &env, &Options::default()).unwrap();
+        assert_filtered(&compiled.sql, hogql);
+    }
+}
+
 /// Every table is read through the filter on the team, and nothing else is read.
 fn assert_filtered(sql: &str, hogql: &str) {
     let mut rest = sql.to_owned();
@@ -170,20 +190,14 @@ fn other_tables_and_columns_are_refused() {
         "SELECT * FROM file('/etc/passwd')",
         "SELECT * FROM merge('.*')",
         "SELECT * FROM events FINAL SETTINGS readonly = 0",
+        "SELECT `r`.team_id FROM events",
         "SELECT 1 FORMAT CSV",
         "SELECT 1 INTO OUTFILE 'x'",
         "SELECT 1; SELECT 2",
         "INSERT INTO events SELECT 1",
         "DROP TABLE events",
-        "SELECT team_id FROM events",
-        "SELECT events.team_id FROM events",
-        "SELECT `r`.team_id FROM events",
         "SELECT version FROM events",
-        "SELECT 2 AS team_id FROM events",
-        "SELECT 2 AS `TEAM_ID`",
-        "SELECT person.team_id FROM events",
         "SELECT person_properties FROM events",
-        "SELECT count() FROM events WHERE team_id = 2",
         "SELECT dictGet('d', 'a', 1)",
         "SELECT hostName(), version(), currentUser()",
         "SELECT getSetting('max_memory_usage')",
@@ -191,10 +205,7 @@ fn other_tables_and_columns_are_refused() {
         "SELECT file('/etc/passwd')",
         "SELECT arrayReduce('sum(1), sleep', [1])",
         "SELECT arrayMap(sleep, [1])",
-        "SELECT (SELECT team_id FROM events LIMIT 1)",
-        "SELECT x FROM events ARRAY JOIN team_id AS x",
         "SELECT {p0:String}",
-        "SELECT 1 FROM events JOIN persons USING (team_id)",
         "SELECT CAST(1 AS `String) FROM system.one --`)",
         "SELECT JSONExtract('{}', 'a', 'Dynamic')",
         "SELECT toTimeZone(now(), 'UTC\\') --')",

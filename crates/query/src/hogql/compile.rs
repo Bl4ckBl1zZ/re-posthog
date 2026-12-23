@@ -12,6 +12,7 @@ use crate::filters::{Filters, Rules, Scope as FilterScope};
 use super::ast::{self, ArithmeticOp, CompareOp, Constant, Expr, ExprKind};
 use super::error::{Error, Result, Span};
 use super::functions::{self, Kind};
+use super::macros;
 use super::schema::*;
 use super::sql::{self, *};
 use super::stack::with_stack;
@@ -545,7 +546,7 @@ impl Compiler<'_> {
         let name = match &column.alias {
             // From here on, the alias hides a column with the same name.
             Some(alias) => {
-                let taken = ["true", "false", "null", "team_id"];
+                let taken = ["true", "false", "null"];
                 if taken.iter().any(|word| word.eq_ignore_ascii_case(alias)) {
                     let message = format!("`{alias}` cannot be the name of a column.");
                     return Err(Error::new(message, column.expr.span));
@@ -665,8 +666,13 @@ impl Compiler<'_> {
                             .suggest(format!("Write `WITH {text} AS (SELECT ...)`.")));
                     }
                     None => {
-                        let view = TABLES.iter().find(|(name, ..)| name == text);
-                        let Some((_, view, _)) = view else {
+                        let known = |name: &str| TABLES.iter().find(|(known, ..)| *known == name);
+                        // PostHog's tables before duplicates are left out.
+                        let raw = || match text.strip_prefix("raw_") {
+                            Some("cohort_people") | None => None,
+                            Some(name) => known(name),
+                        };
+                        let Some((_, view, _)) = known(text).or_else(raw) else {
                             return Err(self.unknown_table(text, table.span));
                         };
                         if *view == View::CohortPeople {
@@ -1769,6 +1775,9 @@ impl Compiler<'_> {
         let Some((function, combinators)) = functions::find(&call.name) else {
             if call.name.eq_ignore_ascii_case("matchesAction") {
                 return self.matches_action(&call.args, span);
+            }
+            if let Some(made) = macros::expand(call, span)? {
+                return self.raw(&made);
             }
             if functions::comes_later(&call.name) {
                 let message = format!("`{}` is not supported yet.", call.name);

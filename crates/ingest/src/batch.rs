@@ -750,7 +750,9 @@ impl Consumer {
                 insert += 1;
             }
             for notice in &built.notices {
-                let sample = sample(&captured);
+                let sample = json!({
+                    "uuid": captured.uuid, "event": built.event, "timestamp": built.timestamp,
+                });
                 warnings.add(Some(team), notice, captured.received_at, 1, sample);
             }
             let person = if built.has_person {
@@ -773,7 +775,9 @@ impl Consumer {
                 .too_large
                 .then_some("person_properties_size_violation");
             for kind in refused.into_iter().chain(too_large) {
-                let sample = sample(&captured);
+                let sample = json!({
+                    "uuid": captured.uuid, "event": built.event, "timestamp": built.timestamp,
+                });
                 warnings.add(Some(team), kind, captured.received_at, 1, sample);
             }
             let opted_out = built.person_opt_out && person.mode == PersonMode::ForceUpgrade;

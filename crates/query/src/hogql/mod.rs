@@ -8,6 +8,7 @@ mod display;
 pub mod error;
 pub(crate) mod functions;
 mod inputs;
+mod macros;
 pub(crate) mod lexer;
 pub mod parser;
 pub(crate) mod schema;

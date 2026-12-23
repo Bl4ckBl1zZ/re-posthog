@@ -37,6 +37,9 @@ import {
   breakdownLabel,
 } from '@/charts'
 
+import { SqlCell } from '@/features/sql/cell'
+import { SqlChart, storedChart } from '@/features/sql/sql-chart'
+
 import { type Actors, funnelActors, lifecycleActors, pathActors, retentionActors, stickinessActors, trendActors } from './actors'
 import { displayOf, type InsightQuery, isInsightQuery, periodOf, sourceOf } from './query'
 
@@ -46,6 +49,8 @@ export interface InsightResultProps {
   /** `results` of the query, or `result` of an insight. */
   results: unknown
   columns?: string[] | null | undefined
+  /** Name and ClickHouse type of each column, for SQL. */
+  types?: [name: string, type: string][] | null | undefined
   /** Name for screen readers and of exported files. */
   title: string
   /** IANA name of the time zone of the project. */
@@ -68,7 +73,11 @@ export function InsightResult({ query, results, ...props }: InsightResultProps) 
   if (results === null || results === undefined) {
     return <EmptyState title="Not calculated yet">Refresh to calculate the result.</EmptyState>
   }
-  if (!isInsightQuery(source)) return <Rows results={results} {...props} />
+  if (!isInsightQuery(source)) {
+    const { columns, types, title, timezone, computedAt, height, toolbar } = props
+    const chart = storedChart(query, { results, columns, types })
+    return chart ? <SqlChart {...chart} {...{ title, timezone, computedAt, height, toolbar }} /> : <Rows results={results} {...props} />
+  }
   return <Chart query={source} results={results} {...props} />
 }
 
@@ -308,7 +317,7 @@ function Rows({ results, columns, title }: Omit<InsightResultProps, 'query'>) {
       columns={names.map((header, column) => ({
         id: `${column}`,
         header,
-        cell: ({ cells }) => show(cells[column]),
+        cell: ({ cells }) => <SqlCell value={cells[column]} />,
         sortValue: ({ cells }) => {
           const value = cells[column]
           return typeof value === 'number' || value === null ? value : show(value)
