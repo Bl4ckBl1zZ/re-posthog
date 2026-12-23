@@ -21,7 +21,8 @@ const uuidOf = (name: string) =>
 
 export async function seedLarge(stack: Stack, accounts: Accounts, size: Size) {
   const [team] = accounts.teams;
-  const step = 100_000;
+  // More in one transaction can be too much for the memory of Postgres.
+  const step = 25_000;
   for (let from = 1; from <= size.persons; from += step) {
     const to = Math.min(size.persons, from + step - 1);
     await stack.sql(`

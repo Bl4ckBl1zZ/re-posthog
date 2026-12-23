@@ -33413,9 +33413,17 @@
         "type": "object",
         "description": "Persons by what was asked for. Unknown ones are missing.",
         "required": [
-          "results"
+          "results",
+          "left_out"
         ],
         "properties": {
+          "left_out": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "These exist, but the answer would be too large with them. Ask for them alone."
+          },
           "results": {
             "type": "object",
             "additionalProperties": {
