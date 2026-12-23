@@ -151,7 +151,7 @@ test("events of an action", async ({ page, data }) => {
   await page.goto(`/project/${data.team.id}/activity/explore`);
   await page.getByRole("combobox", { name: "Event or action" }).click();
   await page.getByRole("option", { name: "Checkout" }).click();
-  await expect(page.getByText("All 1 rows")).toBeVisible();
+  await expect(page.getByText("1 row", { exact: true })).toBeVisible();
   await expect(page.getByRole("cell", { name: "bought" })).toBeVisible();
 });
 

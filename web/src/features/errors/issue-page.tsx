@@ -251,11 +251,12 @@ function Body({ issue, scope }: { issue: IssueDetail; scope: Scope }) {
     {
       id: 'person',
       header: 'Distinct ID',
+      belowOnPhone: true,
       cell: (row) => <span className="font-mono text-xs wrap-anywhere">{row.distinct_id}</span>,
     },
-    { id: 'page', header: 'Page', cell: ({ properties }) => <Text value={properties.$current_url} /> },
-    { id: 'browser', header: 'Browser', cell: ({ properties }) => <Text value={properties.$browser} /> },
-    { id: 'release', header: 'Release', cell: ({ properties }) => <Text value={releaseOf(properties)} /> },
+    { id: 'page', header: 'Page', belowOnPhone: true, cell: ({ properties }) => <Text value={properties.$current_url} /> },
+    { id: 'browser', header: 'Browser', belowOnPhone: true, cell: ({ properties }) => <Text value={properties.$browser} /> },
+    { id: 'release', header: 'Release', belowOnPhone: true, cell: ({ properties }) => <Text value={releaseOf(properties)} /> },
     {
       id: 'recording',
       header: 'Recording',
@@ -307,9 +308,8 @@ function Body({ issue, scope }: { issue: IssueDetail; scope: Scope }) {
   )
 }
 
-const Text = ({ value }: { value: unknown }) => (
-  <span className="wrap-anywhere">{typeof value === 'string' ? value : ''}</span>
-)
+const Text = ({ value }: { value: unknown }) =>
+  typeof value === 'string' && value !== '' ? <span className="wrap-anywhere">{value}</span> : null
 
 /** Opens at the time of the error. */
 function Recording({ event }: { event: IssueEvent }) {

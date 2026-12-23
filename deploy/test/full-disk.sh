@@ -132,7 +132,7 @@ part_load() {
 }
 
 part_backup() {
-  for step in 'backup *copy-log*' 'app *copy-log*' 'backup *pg_dump*' 'backup *"BACKUP DATABASE"*' 'backup *" recordings "*' 'backup *" complete "*'; do
+  for step in 'backup *copy-log*' 'app *copy-log*' 'backup *pg_dump*' 'backup *" TO File("*' 'backup *" recordings "*' 'backup *" complete "*'; do
     start_load backup
     fill_at "${step%% *}" "${step#* }"
     if with_wrapped backup > "$WORK/out" 2>&1; then

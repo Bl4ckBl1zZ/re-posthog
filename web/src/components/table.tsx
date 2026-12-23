@@ -5,6 +5,7 @@ import { type ReactNode, useMemo, useRef, useState } from 'react'
 
 import type { MoreRows } from '@/api/pages'
 import { cx } from '@/lib/cx'
+import { plural } from '@/lib/format'
 import { useIsPhone } from '@/lib/use-phone'
 
 import { Banner } from './banner'
@@ -393,7 +394,7 @@ function MoreRowsBar({ more, count }: { more: MoreRows; count: number }) {
   return (
     <div className="flex flex-wrap items-center gap-3 border-t border-line px-4 py-2 text-xs text-muted">
       <span role="status">
-        {more.hasMore ? `The first ${count.toLocaleString('en')} rows` : `All ${count.toLocaleString('en')} rows`}
+        {more.hasMore ? `The first ${plural(count, 'row')}` : count === 1 ? '1 row' : `All ${plural(count, 'row')}`}
       </span>
       {more.error && <span className="text-danger">{more.error.message}</span>}
       {more.hasMore && (
