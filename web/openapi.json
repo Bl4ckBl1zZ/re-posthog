@@ -1458,7 +1458,7 @@
         "tags": [
           "organizations"
         ],
-        "summary": "Needs an admin, or `members_can_invite`, and a session. Works for 3 days, and replaces\nan earlier invite for the same address.",
+        "summary": "Needs an admin, or `members_can_invite`, and a session. Works for 3 days, and replaces\nan earlier invite for the same address. Members only replace their own.",
         "operationId": "createInvite",
         "parameters": [
           {
@@ -25693,7 +25693,7 @@
           },
           "send_email": {
             "type": "boolean",
-            "description": "Default true. With false the answer has the link."
+            "description": "Default true. With false the answer has the link. Not possible if the organisation\nhas `allowed_domains`, as only the mail shows that the address is theirs."
           },
           "target_email": {
             "type": "string"
@@ -30515,14 +30515,14 @@
         "properties": {
           "allow_publicly_shared_resources": {
             "type": "boolean",
-            "description": "Without it no link works for people without an account."
+            "description": "Without it no link works for people without an account. Pages of surveys do."
           },
           "allowed_domains": {
             "type": "array",
             "items": {
               "type": "string"
             },
-            "description": "Only people with an address of these domains get in. Empty: everybody can."
+            "description": "Only people with an address of these domains get in. Empty: everybody can. With a mail\nserver, invites then only go out by mail. Without one nobody proves an address."
           },
           "created_at": {
             "type": "string",

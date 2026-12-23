@@ -122,6 +122,59 @@ async fn members_invite_members_if_they_may() {
 }
 
 #[tokio::test]
+async fn members_do_not_end_invites_of_others() {
+    let server = Server::new(true).await;
+    let organization = server.organization().await;
+    let admin = server.member(organization, 8).await;
+    let member = server.member(organization, 1).await;
+    let on = json!({ "members_can_invite": true });
+    set(&server, organization, &admin, on).await;
+    let path = format!("/api/organizations/{organization}/invites/");
+    let invite = json!({ "target_email": format!("{}@example.com", random()) });
+    let first = server.post(&admin.cookie, &path, invite.clone()).await;
+    let first = first.expect(201).body["id"].clone();
+    let refused = server.post(&member.cookie, &path, invite.clone()).await;
+    refused.expect(409);
+    let all = server.get(&admin.cookie, &path).await.expect(200);
+    assert_eq!(all.body["results"][0]["id"], first);
+    // An admin replaces it, and a member one of their own.
+    server.post(&admin.cookie, &path, invite).await.expect(201);
+    let own = json!({ "target_email": format!("{}@example.com", random()) });
+    for _ in 0..2 {
+        let again = server.post(&member.cookie, &path, own.clone()).await;
+        again.expect(201);
+    }
+    let all = server.get(&admin.cookie, &path).await.expect(200);
+    assert_eq!(all.body["count"], 2);
+}
+
+#[tokio::test]
+async fn an_address_of_the_own_domains_is_proven_by_mail() {
+    for has_mail in [true, false] {
+        let server = Server::new(has_mail).await;
+        let organization = server.organization().await;
+        let admin = server.member(organization, 8).await;
+        let path = format!("/api/organizations/{organization}/invites/");
+        let invite = || {
+            let address = format!("{}@example.com", random());
+            json!({ "target_email": address, "send_email": false })
+        };
+        server
+            .post(&admin.cookie, &path, invite())
+            .await
+            .expect(201);
+        let limit = json!({ "allowed_domains": ["example.com"] });
+        set(&server, organization, &admin, limit).await;
+        let reply = server.post(&admin.cookie, &path, invite()).await;
+        if has_mail {
+            assert_eq!(reply.expect(400).body["attr"], "send_email");
+        } else {
+            reply.expect(201);
+        }
+    }
+}
+
+#[tokio::test]
 async fn keys_of_members_can_be_refused() {
     let server = Server::new(false).await;
     let organization = server.organization().await;
