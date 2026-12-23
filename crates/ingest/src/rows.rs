@@ -241,19 +241,19 @@ async fn missing(
         let list = |items: BTreeSet<String>| Vec::from_iter(items).join(",");
         let teams = list(some.iter().map(|row| row.team.to_string()).collect());
         let uuids = list(some.iter().map(|row| format!("'{}'", row.uuid)).collect());
-        let days = some.iter().map(|row| row.micros.div_euclid(DAY_MICROS));
-        let (first, last) = days.fold((i64::MAX, i64::MIN), |(first, last), day| {
-            (first.min(day), last.max(day))
-        });
-        // All of it are numbers and uuids. Whole days, since an event may have moved in its day.
+        let day = |row: &Known| {
+            let micros = row.micros.div_euclid(DAY_MICROS) * DAY_MICROS;
+            // As the table does it, since a `Date` cannot be before 1970.
+            format!("toDate(fromUnixTimestamp64Micro(toInt64({micros}), 'UTC'))")
+        };
+        // Single days, or one very old event would have the whole time since then read.
+        let days = list(some.iter().map(day).collect());
+        // All of it are numbers and uuids.
         let sql = format!(
             "SELECT toString(team_id) AS team, uuid, event, distinct_id, \
              toString(toUnixTimestamp64Micro(timestamp)) AS micros, toString(version) AS version \
-             FROM events PREWHERE team_id IN ({teams}) AND uuid IN ({uuids}) \
-             WHERE timestamp >= fromUnixTimestamp64Micro(toInt64({}), 'UTC') \
-             AND timestamp < fromUnixTimestamp64Micro(toInt64({}), 'UTC')",
-            first * DAY_MICROS,
-            (last + 1) * DAY_MICROS,
+             FROM events PREWHERE team_id IN ({teams}) AND toDate(timestamp) IN ({days}) \
+             AND uuid IN ({uuids})"
         );
         let found = clickhouse.statement(sql).setting("max_threads", 2);
         let found: Vec<Found> = found.timeout(timeout).rows().await?;
