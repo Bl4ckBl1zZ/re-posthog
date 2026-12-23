@@ -216,12 +216,13 @@ async fn a_reset_leaves_an_organisation_with_nobody_else() {
         let leave = json!({ "leave_organizations": [organization] });
         let done = complete(&server, &token, leave).await;
         assert_eq!(done.status, status, "{}", done.body);
-        let exists: bool =
-            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM organizations WHERE id = $1)")
-                .bind(organization)
-                .fetch_one(&server.pool)
-                .await
-                .unwrap();
+        let exists: bool = sqlx::query_scalar(
+            "SELECT deletion_requested_at IS NULL FROM organizations WHERE id = $1",
+        )
+        .bind(organization)
+        .fetch_one(&server.pool)
+        .await
+        .unwrap();
         assert_eq!(exists, status == 409);
         if status == 409 {
             // It works without leaving.

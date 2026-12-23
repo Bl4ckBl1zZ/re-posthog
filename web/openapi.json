@@ -1179,7 +1179,7 @@
         "tags": [
           "organizations"
         ],
-        "summary": "Deletes the organisation with its projects, settings and tokens. Needs an\nowner with a session. Captured events are not removed by this.",
+        "summary": "Deletes the organisation with its projects, settings and tokens. Needs an\nowner with a session. All of it is gone at once, and its data is deleted after a day,\nin which an instance admin can bring it back.",
         "operationId": "deleteOrganization",
         "parameters": [
           {
@@ -3366,7 +3366,7 @@
         "tags": [
           "projects"
         ],
-        "summary": "Deletes the project with its environments, settings and tokens. Needs an admin\nof the organisation. Captured events are not removed by this.",
+        "summary": "Deletes the project with its environments, settings and tokens. Needs an admin\nof the organisation. All of it is gone at once, and its data is deleted after a day, in\nwhich an instance admin can bring it back.",
         "operationId": "deleteProject",
         "parameters": [
           {

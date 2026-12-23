@@ -5,6 +5,9 @@ use serde_json::{Value, json};
 
 use crate::support::{As, PASSWORD, Person, Server, link_token, random};
 
+/// Which of the `ways` is the shared link.
+const LINK: usize = 7;
+
 struct World {
     server: Server,
     organization: uuid::Uuid,
@@ -120,7 +123,7 @@ async fn what_is_deleted_is_gone_at_once_and_can_come_back() {
     let link = link.expect(200).body["access_token"].clone();
     let link = link.as_str().unwrap();
     let ways = || world.ways(team, &token, &secret, &key, link);
-    let (all, none) = (vec![true; 9], vec![false; 9]);
+    let (all, none) = (vec![true; 9], vec![false; 8]);
     assert_eq!(ways().await, all);
     for (kind, target, path) in [
         (
@@ -140,7 +143,10 @@ async fn what_is_deleted_is_gone_at_once_and_can_come_back() {
         ),
     ] {
         world.delete(&path).await;
-        assert_eq!(ways().await, none, "{kind}");
+        let mut now = ways().await;
+        // Dashboards belong to the whole project, so their links stay with it.
+        assert_eq!(now.remove(LINK), kind == "team", "{kind}");
+        assert_eq!(now, none, "{kind}");
         // An environment goes alone.
         let other = server.get(
             &owner.cookie,

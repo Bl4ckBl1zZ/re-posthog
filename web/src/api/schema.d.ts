@@ -394,7 +394,8 @@ export interface paths {
         post?: never;
         /**
          * Deletes the organisation with its projects, settings and tokens. Needs an
-         *     owner with a session. Captured events are not removed by this.
+         *     owner with a session. All of it is gone at once, and its data is deleted after a day,
+         *     in which an instance admin can bring it back.
          */
         delete: operations["deleteOrganization"];
         options?: never;
@@ -811,7 +812,8 @@ export interface paths {
         post?: never;
         /**
          * Deletes the project with its environments, settings and tokens. Needs an admin
-         *     of the organisation. Captured events are not removed by this.
+         *     of the organisation. All of it is gone at once, and its data is deleted after a day, in
+         *     which an instance admin can bring it back.
          */
         delete: operations["deleteProject"];
         options?: never;

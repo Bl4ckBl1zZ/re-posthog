@@ -108,7 +108,9 @@ const MCP: &str = "POST /mcp";
 const OPEN: [&str; 1] = ["GET /api/openapi.json"];
 
 /// Change nothing, so a key that may only read can use them.
-const READS: [&str; 19] = [
+const READS: [&str; 21] = [
+    "POST /api/projects/{team_id}/persons/batch_by_distinct_ids",
+    "POST /api/projects/{team_id}/persons/batch_by_uuids",
     "POST /api/projects/{team_id}/logs/query",
     "POST /api/projects/{team_id}/logs/sparkline",
     "POST /api/projects/{team_id}/logs/count",
@@ -308,9 +310,11 @@ fn example(doc: &Value, schema: &Value, depth: usize) -> Value {
     }
 }
 
-/// Every path of the server but `/`, which is the web app. Axum has no list of them, but shows it for debugging.
+/// Every path of the server but `/`, which is the web app. Axum has no list of them, but
+/// shows it for debugging.
 fn paths(server: &Server) -> BTreeSet<String> {
-    let text = format!("{:?}", server.router);
+    let router = app_api::plain_router(Some(server.context.clone()));
+    let text = format!("{router:?}");
     let paths = text.split("RouteId(").filter_map(|part| {
         let (id, rest) = part.split_once("): \"")?;
         id.parse::<u32>().ok()?;
@@ -601,7 +605,17 @@ async fn nobody_gets_in_without_the_right() {
     assert!(routes.len() > 100);
     routes.extend(hidden());
     // Under their other addresses too.
-    let paths = paths(&world.server);
+    let mut paths = paths(&world.server);
+    // These two also stand for each other if there is something after the id.
+    let swapped: Vec<String> = paths
+        .iter()
+        .filter_map(|path| {
+            let rest = path.strip_prefix("/api/projects/")?;
+            let (_, own) = rest.split_once('/')?;
+            (!own.is_empty()).then(|| format!("/api/environments/{rest}"))
+        })
+        .collect();
+    paths.extend(swapped);
     let others = routes.iter().flat_map(|route| {
         let same = |path: &&String| **path != route.path && plain(path) == plain(&route.path);
         let others = paths.iter().filter(same);
