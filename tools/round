@@ -1,0 +1,120 @@
+#!/usr/bin/env bash
+# Builds once, from one commit, what all suites of a final round use. In Git Bash on the PC:
+#   tools/round build <commit> [job...]   each job on a VM of its own, all at the same time:
+#       amd64, arm64   the release images with PLACES=yes, tested, and `analytics` out of the first
+#       programs       loadgen, loadcheck, standin, and the test program whole_move
+#       speed          insight_speed, web_speed and speed, see tools/test/insight-speed
+#       web            the web app as files
+#       tests          runs all server tests where they were built. Sending them to other VMs would
+#                      take longer than building them
+#     The files are then in /home/dev/round/<commit> of the distribution, with SHA256SUMS.
+#   tools/round take <commit> <file>...   checks files and copies them to round.tmp here. boat-run
+#                                         sends them along. Never commit that folder.
+set -euo pipefail
+cd "$(dirname "$0")/.."
+jobs=(amd64 arm64 programs speed web tests)
+# A lane for each, because each has its own VM.
+port() { case $1 in amd64) echo 27100 ;; arm64) echo 27200 ;; programs) echo 27300 ;; speed) echo 27400 ;; web) echo 27500 ;; tests) echo 27600 ;; *) echo "no such job: $1" >&2; return 2 ;; esac; }
+size() { if [[ $1 == web ]]; then echo small; else echo default; fi; }
+
+# On the VM.
+on_vm() { # job commit
+  local job=$1 commit=$2 out target=${CARGO_TARGET_DIR:-target}
+  out=$(mktemp -d)
+  export DOCKER_CONFIG=$out/docker
+  mkdir -p "$DOCKER_CONFIG" "$out/files"
+  case $job in
+    amd64 | arm64)
+      [[ $job == amd64 || -e /proc/sys/fs/binfmt_misc/qemu-aarch64 ]] ||
+        docker run --privileged --rm "$(sed -n 's/^BINFMT=//p' tools/dev/provision.sh)" --install arm64 > /dev/null
+      PLACES=yes COMMIT=$commit BUILD_MEMORY=7g BUILD_JOBS=4 SMOKE_PORT=22489 tools/release "$job" > "$out/log" 2>&1 || { tail -60 "$out/log"; return 1; }
+      grep -aE '^==>|^image' "$out/log"
+      # Only with a test. tools/release does not test what cannot run.
+      [[ $(docker image inspect -f '{{index .Config.Labels "tested"}}' "analytics:$job-tested") == yes ]]
+      [[ $(docker image inspect -f '{{index .Config.Labels "places"}} {{index .Config.Labels "org.opencontainers.image.revision"}}' "analytics:$job") == "yes $commit" ]]
+      docker run --rm --network none --platform "linux/$job" "analytics:$job" selftest
+      docker save "analytics:$job" | gzip -9n > "$out/files/analytics-$job.tar.gz"
+      if [[ $job == amd64 ]]; then
+        docker cp "$(docker create --label job=rewrite "analytics:$job")":/analytics "$out/files/analytics"
+        bash deploy/test/places.sh "analytics:$job"
+      fi
+      ;;
+    programs)
+      cargo build --quiet --release --locked -p app-tests --bins
+      cp "$target"/release/{loadgen,loadcheck,standin} "$out/files/"
+      CARGO_PROFILE_DEV_DEBUG=0 CARGO_PROFILE_DEV_STRIP=symbols cargo test --quiet --locked -p app-api --test whole_move --no-run --message-format json > "$out/log"
+      cp "$(jq -rs 'map(select(.target.name? == "whole_move" and .executable)) | last.executable' "$out/log")" "$out/files/whole_move"
+      ;;
+    speed)
+      tools/test/insight-speed binaries "$out/files"
+      ls "$out"/files/{insight_speed,web_speed,speed} > /dev/null
+      ;;
+    web)
+      pnpm --dir web install --frozen-lockfile --silent
+      pnpm --dir web build > "$out/log" 2>&1 || { tail -40 "$out/log"; return 1; }
+      tar -czf "$out/files/web-dist.tar.gz" -C web dist
+      ;;
+    tests)
+      cargo nextest run --workspace --locked --no-fail-fast --cargo-quiet --status-level fail --final-status-level fail
+      return
+      ;;
+  esac
+  (cd "$out/files" && sha256sum -- *) | tee "$out/files/SHA256SUMS.$job"
+  echo 'BEGIN FILES'
+  tar -C "$out/files" -cz . | base64 -w 1000
+  echo 'END FILES'
+}
+
+# If only this fails, the files are still in the output: tools/round unpack <job> <commit> <logs>/<job>.out
+unpack() { # job commit output
+  # shellcheck disable=SC2016
+  sed -n '/^BEGIN FILES$/,/^END FILES$/p' "$3" | sed '1d;$d' |
+    MSYS_NO_PATHCONV=1 wsl -d rewrite -e bash -c 'set -euo pipefail; new=$(mkdir -p /home/dev/round; mktemp -d "/home/dev/round/.$1.XXXXXX"); to=/home/dev/round/$0; mkdir -p "$to"; cd "$new"
+      base64 -d | tar -xz; sha256sum -c --quiet "SHA256SUMS.$1"; mv -f -- * "$to/"; rmdir "$new"; cd "$to"; cat SHA256SUMS.* | sort -u -k2 > SHA256SUMS' "$2" "$1"
+}
+
+one() { # job commit source
+  local job=$1 commit=$2 source=$3 code=0
+  MSYS_NO_PATHCONV=1 wsl -d rewrite -e dev boat-run --size "$(size "$job")" "round$job:$(port "$job")" "$source" -- bash tools/round on-vm "$job" "$commit" > "$logs/$job.out" 2> "$logs/$job.err" || code=$?
+  # All of it, or nothing.
+  if ((code == 0)) && [[ $job != tests ]]; then
+    unpack "$job" "$commit" "$logs/$job.out" || code=$?
+  fi
+  grep -avE '^([A-Za-z0-9+/=]{100,}|BEGIN FILES|END FILES)$' "$logs/$job.out" > "$logs/$job.log" || true
+  cat "$logs/$job.err" >> "$logs/$job.log"
+  if ((code)); then echo "FAILED: $job, exit $code"; else echo "ok: $job"; fi
+  tail -n 25 "$logs/$job.log"
+  return "$code"
+}
+
+command=${1:-}
+shift || true
+case $command in
+  on-vm) on_vm "$@" ;;
+  unpack) unpack "$@" ;;
+  build)
+    commit=$(git rev-parse --verify "$1^{commit}")
+    shift
+    if (($#)); then jobs=("$@"); fi
+    for job in "${jobs[@]}"; do port "$job" > /dev/null; done
+    logs=$(mktemp -d) pids=() failed=0
+    git worktree add -q --detach "$logs/source" "$commit"
+    trap 'git worktree remove --force "$logs/source"' EXIT
+    # Of the commit too, so that nothing else gets into it.
+    cmp -s tools/round "$logs/source/tools/round" || { echo "tools/round is another one in $commit" >&2; exit 1; }
+    for job in "${jobs[@]}"; do one "$job" "$commit" "$(cygpath -m "$logs/source")" & pids+=($!); done
+    for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
+    echo "logs: $logs"
+    MSYS_NO_PATHCONV=1 wsl -d rewrite -e bash -c 'cd "/home/dev/round/$0" && pwd && ls -l && cat SHA256SUMS' "$commit" || true
+    exit $failed
+    ;;
+  take)
+    commit=$(git rev-parse --verify "$1^{commit}")
+    shift
+    (($#)) || { echo "which files?" >&2; exit 2; }
+    mkdir -p round.tmp
+    MSYS_NO_PATHCONV=1 wsl -d rewrite -e bash -c 'set -euo pipefail; to=$1; cd "/home/dev/round/$0"; shift
+      for file in "$@"; do grep -E " [ *]?$file\$" SHA256SUMS | sha256sum -c -; cp -- "$file" "$to/"; done' "$commit" "$(MSYS_NO_PATHCONV=1 wsl -d rewrite -e wslpath -u "$(cygpath -m "$PWD/round.tmp")")" "$@"
+    ;;
+  *) sed -n '2,15p' "$0"; exit 2 ;;
+esac
