@@ -188,9 +188,28 @@ async fn older_progress_loses_and_doubles_nothing() {
 #[tokio::test]
 async fn two_at_once_are_refused() {
     let fixture = copied("opponent_two").await;
+    // The lock of a command that goes on and on. A real one can end within the moment that
+    // the second one waits.
+    let mut other = fixture.target.acquire().await.unwrap();
+    let lock = "SELECT count(pg_advisory_lock(hashtextextended('migrate ' || source, \
+                'migration_units'::regclass::oid::bigint))) \
+                FROM (SELECT DISTINCT source FROM migration_units) s";
+    let locks: i64 = sqlx::query_scalar(lock)
+        .fetch_one(&mut *other)
+        .await
+        .unwrap();
+    assert_eq!(locks, 1);
+    let refused = fixture.run(&["copy"]).await;
+    assert_eq!(refused.code, 1, "{}", refused.said);
+    sqlx::query("SELECT pg_advisory_unlock_all()")
+        .execute(&mut *other)
+        .await
+        .unwrap();
+    drop(other);
+
+    // Two real ones: one is refused, or comes after the other. Neither does harm.
     let (one, two) = tokio::join!(fixture.run(&["copy"]), fixture.run(&["copy"]));
-    let codes = [one.code, two.code];
-    let refused = codes.iter().filter(|code| **code == 1).count();
-    assert_eq!(refused, 1, "{} {}", one.said, two.said);
+    let refused = [&one, &two].into_iter().filter(|run| run.code == 1).count();
+    assert!(refused < 2, "{} {}", one.said, two.said);
     assert_eq!(blockers(&fixture).await, [""; 0]);
 }
