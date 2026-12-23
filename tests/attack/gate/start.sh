@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Starts all attacks of a round, once, when the orchestrator says so. In Git Bash on the PC:
-#   bash tests/attack/gate/start.sh <final commit> <folder for the logs>
+#   bash tests/attack/gate/start.sh <final commit> <folder for the logs> [one | two]
 # First it waits here for the files of `tools/round build`, since a VM that waits costs hours. Then one.sh and two.sh run
 # at the same time, each on a default VM of its own. Everything is of that commit, also the attacks.
 set -euo pipefail
@@ -35,7 +35,7 @@ trap 'git worktree remove --force "$source"' EXIT
   mv round.tmp/analytics-amd64.tar.gz round.tmp/old-analytics-amd64.tar.gz
   bash tools/round take "$commit" "${files[@]}"
 ) < /dev/null
-say "the files are there and checked, asking for two VMs"
+say "the files are there and checked, asking for VMs"
 
 job() { # name lane:port
   local code=0
@@ -43,9 +43,8 @@ job() { # name lane:port
   say "$1 has ended with $code, see $logs/$1.txt"
   return "$code"
 }
-job one aix:29300 & first=$!
-job two aiy:29400 & second=$!
-code=0
-wait "$first" || code=1
-wait "$second" || code=1
+pids=() code=0
+if [[ ${3:-one} == one ]]; then job one aix:29300 & pids+=($!); fi
+if [[ ${3:-two} == two ]]; then job two aiy:29400 & pids+=($!); fi
+for pid in "${pids[@]}"; do wait "$pid" || code=1; done
 exit "$code"
