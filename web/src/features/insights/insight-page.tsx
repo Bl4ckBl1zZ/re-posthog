@@ -260,7 +260,7 @@ function InsightEditor({ insight, type, q }: InsightEditorProps) {
               {(answer) => (
                 <div className="p-4">
                   <InsightResult
-                    query={settled}
+                    query={withSource(stored, settled)}
                     results={answer.results}
                     columns={answer.columns}
                     types={answer.types}
