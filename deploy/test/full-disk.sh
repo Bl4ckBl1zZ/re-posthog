@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Each disk gets full in turn, under load, during backups and during restores. Then the
 # disk of the app breaks. Nothing that was accepted may be lost. Each part of the data
-# has a small disk of its own, a file that is mounted, so this needs sudo and 20 GB.
+# has a small disk of its own (not at the same time as dokploy-here.sh, which keeps them
+# busy), a file that is mounted, so this needs sudo and 20 GB.
 # Usage: [PARTS="load broken"] full-disk.sh <image> [load|backup|restore|broken]. Without
 # a part, all of them or those in PARTS, at the same time.
 if [[ -z ${2:-} ]]; then
