@@ -20,7 +20,7 @@ results of the candidate are in [The candidate 7b5c74ca](#the-candidate-7b5c74ca
   the app. **OPEN:** the attacks that show that the fixes hold.
 - Of the server tests, **one failed again when repeated**: large results took a little more memory than its limit, which was then raised. Six others failed first and passed when repeated.
   Parts of the attack suite failed on 4 CPUs. The test of changes to persons under load failed too.
-- Install, backup, restore and update passed on x86. **On ARM it was only tried under emulation, and mostly in an earlier version.**
+- Install, backup, restore and update passed on x86. **On ARM it was only tried under emulation,** and there the restore only in an earlier version.
 - With 90 million events and 2 CPUs for the database, a dashboard can take minutes, and single large questions can fail.
 
 ## What works
@@ -249,8 +249,8 @@ What ran on it:
 | Server tests | **OPEN.** On `409ad064`, which lacks only the last fix, 1,061 of 1,061 passed in the parts that ran |
 | Attacks | Passed: rights of others (14 routes are not proven, as before), 44,943 requests with bad input to 442 routes, 5 minutes of requests from many (at most 259 MB, others waited at most 0.7 s, 12,200 of 12,200 events), dense bodies, long survey answers, rules with many patterns, and requests to others. The endless answer of a storage server, which had ended the app at 767 MB, now takes 18 MB. **Failed: small uploads that grow in memory**, [see above](#small-uploads-that-grow-in-memory). Correlations and flags with large patterns first failed for a fault of the test, and passed when repeated on another machine. Slow connections and proxies did not run |
 | The images start, answer and pass their self-test | Passed for both, ARM under emulation. Countries and cities: passed on x86, not run on ARM |
-| Install, backup, restore, and the update from `1107cf16`, on x86 | **OPEN** |
-| The same on a whole emulated ARM machine | **OPEN:** running. With `1107cf16` only the install was done, and passed. Then it was stopped, as the computer was short of memory |
+| Install, backup, restore, and the update from `1107cf16` and back, under load, on x86 | Passed, no event lost or stored twice |
+| The same on a whole emulated ARM machine with 4 GB, without Dokploy itself | Passed: install of `1107cf16`, update to the candidate under load, backup, and a new install after everything was lost. No event was lost or stored twice. **OPEN: the restore.** The machine was stopped from outside during it, without a failure until then. On ARM a restore has passed only with the earlier `83b45b01`. The way back to the old version did not run there |
 | Install page, data that does not fit together, full disks, Dokploy | Not repeated. [Passed on `1107cf16`](#install-backup-and-update) |
 
 The part of the attack suite in which SDKs catch up is not repeated. It needs a large machine. On `1107cf16` it passed with 8 CPUs, and failed twice
