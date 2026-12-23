@@ -419,6 +419,9 @@ pub(crate) const PROPERTY_COLUMNS: [(&str, &str); 41] = [
     ("gad_source", "p_gad_source"),
 ];
 
+/// The same for persons: see `migrations/clickhouse/0014_person_columns.sql`.
+const PERSON_COLUMNS: [(&str, &str); 2] = [("email", "p_email"), ("name", "p_name")];
+
 /// The names that `p_ad_ids` can have, in the order in which they are shown.
 const AD_IDS: [&str; 15] = [
     "gclid",
@@ -450,7 +453,7 @@ pub(crate) struct TableUse {
     columns: Vec<(Sql, Name)>,
     /// The same, by what is read.
     known: HashMap<String, Name>,
-    /// Those of [`PROPERTY_COLUMNS`] and [`CUSTOM`] that are read.
+    /// Those of [`PROPERTY_COLUMNS`], [`CUSTOM`] and [`PERSON_COLUMNS`] that are read.
     more: BTreeSet<&'static str>,
     overrides: bool,
     person: Option<Box<TableUse>>,
@@ -641,6 +644,17 @@ impl TableUse {
         json_value(shared, row("properties"), path)
     }
 
+    /// A property of the persons that this table reads.
+    fn person_property(&mut self, shared: &mut Shared, path: &[Key]) -> Sql {
+        if let [Key::Name(name)] = path
+            && let Some((_, column)) = PERSON_COLUMNS.iter().find(|(known, _)| known == name)
+        {
+            self.more.insert(column);
+            return row(column);
+        }
+        json_value(shared, row("properties"), path)
+    }
+
     fn property(
         &mut self,
         shared: &mut Shared,
@@ -662,6 +676,10 @@ impl TableUse {
         }
         let value = match owner {
             Some(PropertyOwner::Event) => self.event_property(shared, path),
+            // Not those that an event has of its person at that time.
+            Some(PropertyOwner::Person) if self.view == View::Persons => {
+                self.person_property(shared, path)
+            }
             _ => json_value(shared, json, path),
         };
         let known = match path {
@@ -976,7 +994,7 @@ impl TableUse {
                     _ => None,
                 },
                 more: match table {
-                    Table::Events => more.clone(),
+                    Table::Events | Table::Persons => more.clone(),
                     _ => vec![],
                 },
                 table,
@@ -1183,26 +1201,33 @@ mod tests {
 
     /// The migration must make the columns as queries expect them.
     #[test]
-    fn property_columns_are_those_of_the_migration() {
-        let file = concat!(
+    fn property_columns_are_those_of_the_migrations() {
+        let events = concat!(
             include_str!("../../../../migrations/clickhouse/0003_property_columns.sql"),
             include_str!("../../../../migrations/clickhouse/0004_errors.sql"),
             include_str!("../../../../migrations/clickhouse/0006_ai_properties.sql"),
             include_str!("../../../../migrations/clickhouse/0008_web_columns.sql")
         );
         let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
-        let made: Vec<String> = words(file)
-            .split("ADD COLUMN IF NOT EXISTS ")
-            .filter(|part| part.starts_with("p_"))
-            .map(|part| part.split(" CODEC").next().unwrap_or_default().to_owned())
-            .filter(|column| !column.starts_with("p_ad_ids"))
-            .collect();
-        let expected = PROPERTY_COLUMNS.iter().map(|(name, column)| {
-            format!(
-                "{column} Nullable(String) MATERIALIZED \
-                 JSONExtract(properties, '{name}', 'Nullable(String)')"
-            )
-        });
-        assert_eq!(made, expected.collect::<Vec<_>>());
+        let made = |file: &str| -> Vec<String> {
+            words(file)
+                .split("ADD COLUMN IF NOT EXISTS ")
+                .filter(|part| part.starts_with("p_"))
+                .map(|part| part.split(" CODEC").next().unwrap_or_default().to_owned())
+                .filter(|column| !column.starts_with("p_ad_ids"))
+                .collect()
+        };
+        let expected = |columns: &[(&str, &str)]| -> Vec<String> {
+            let columns = columns.iter().map(|(name, column)| {
+                format!(
+                    "{column} Nullable(String) MATERIALIZED \
+                     JSONExtract(properties, '{name}', 'Nullable(String)')"
+                )
+            });
+            columns.collect()
+        };
+        assert_eq!(made(events), expected(&PROPERTY_COLUMNS));
+        let persons = include_str!("../../../../migrations/clickhouse/0014_person_columns.sql");
+        assert_eq!(made(persons), expected(&PERSON_COLUMNS));
     }
 }

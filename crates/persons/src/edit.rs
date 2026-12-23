@@ -167,10 +167,17 @@ pub(crate) async fn delete(
         remember_erased(&mut work, &context.secrets, &uuids).await?;
     }
     let count = uuids.len();
-    for uuid in uuids {
-        let detail = json!({"delete_events": delete_events});
-        record(&mut work, access, uuid, "deleted", detail).await?;
-    }
+    let entry = Entry {
+        organization: access.team.organization_id,
+        team: Some(access.team.id),
+        user: access.user_id,
+        scope: "Person",
+        item: "",
+        action: "deleted",
+        detail: json!({"delete_events": delete_events}),
+    };
+    let uuids: Vec<String> = uuids.iter().map(Uuid::to_string).collect();
+    activity::record_all(&mut work.transaction, entry, &uuids).await?;
     if delete_events {
         let request = Request { team, requested_at };
         let job = erase::job(&request).map_err(ApiError::internal)?;
