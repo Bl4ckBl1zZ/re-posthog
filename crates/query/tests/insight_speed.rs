@@ -78,6 +78,11 @@ async fn fill() {
         SETTINGS output_format_json_quote_64bit_integers = 0";
     let filled = context.clickhouse.statement(filled);
     let filled: Vec<Filled> = filled.rows().await.unwrap();
+    // Else the events of the older batches would be stored again.
+    assert!(
+        filled.iter().all(|one| one.batch.is_multiple_of(BATCH)),
+        "this volume was filled in other batches: run insight-speed clean first"
+    );
     let now = Utc::now().timestamp() as u64 - seconds;
     let start = filled.first().map_or(now, |one| one.start);
     let begin = Instant::now();
