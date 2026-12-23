@@ -116,7 +116,10 @@ async fn events_go_in_and_come_out() {
         let status = answer.status();
         let body: Value = answer.json().await.unwrap();
         assert_eq!(status, 200, "{body}");
-        (body["results"].as_array().unwrap().len() == 3).then(|| body["results"].clone())
+        // Properties of persons arrive up to two seconds after the events.
+        let rows = body["results"].as_array().unwrap();
+        (rows.len() == 3 && rows.iter().all(|row| !row[1].is_null()))
+            .then(|| body["results"].clone())
     })
     .await;
     let row = |event: &str| json!([event, "pro", "Firefox"]);

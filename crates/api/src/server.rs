@@ -266,11 +266,7 @@ async fn background(
     is_migrated: Arc<AtomicBool>,
     stop: CancellationToken,
 ) -> anyhow::Result<()> {
-    if stop
-        .run_until_cancelled(migrate(&context))
-        .await
-        .is_none()
-    {
+    if stop.run_until_cancelled(migrate(&context)).await.is_none() {
         return Ok(());
     }
     is_migrated.store(true, Ordering::Relaxed);
