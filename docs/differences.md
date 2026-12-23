@@ -84,6 +84,7 @@ when it is solved. No row for what works as in PostHog.
 | A wrong date in a filter is an error | PostHog takes the current time, and nobody sees it | An error | Correct the date |
 | Sessions are looked for up to 3 days around the range | Speed | A "session" that lasted for weeks is cut | - |
 | `actionId`, `actionSteps` and `source` do not work in an `EventsQuery` | Not used by our pages | An error from the API | `matchesAction` in `where` |
+| Funnels have no correlation analysis | Not built | No list of the events and properties that go with converting or not | Break the funnel down by a property, or open the paths of those who got lost |
 | Persons behind stickiness are those of one series; paths of funnels do not name recordings | Not built | A shorter list, no link to a recording | Open the person |
 | Column names that you did not choose are written as in your SQL | Clearer | Another title in a CSV file | Use `AS` |
 | `created_at` of a person has milliseconds | PostHog cuts them | Differences below a second | - |

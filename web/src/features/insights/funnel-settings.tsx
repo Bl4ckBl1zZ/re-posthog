@@ -2,6 +2,7 @@ import { Plus, X } from 'lucide-react'
 import { useState } from 'react'
 
 import { Button, IconButton } from '@/components/button'
+import { Checkbox } from '@/components/switch'
 import { Input } from '@/components/field'
 import { Select } from '@/components/select'
 import { EventPicker } from '@/components/series/event-picker'
@@ -9,7 +10,7 @@ import { isEditableSeries, seriesName } from '@/components/series/series'
 import { SeriesEditor } from '@/components/series/series-editor'
 
 import { AggregationSetting, type EditorProps, Goals, NumberBox, Section, Setting } from './parts'
-import { type Exclusion, type FunnelsFilter, without } from './query'
+import { canBeOptional, type Exclusion, type FunnelsFilter, isOptional, without, withOptional } from './query'
 
 const VIEWS = [
   { value: 'steps', label: 'Steps' },
@@ -53,7 +54,8 @@ export function FunnelSettings(props: EditorProps) {
     const fits = (step: number | undefined) => (step !== undefined && step > last ? undefined : step)
     onChange({
       ...query,
-      series: next,
+      // Someone has to begin somewhere.
+      series: next.map((node, index) => (index === 0 && isOptional(node) ? withOptional(node, false) : node)),
       funnelsFilter: without({
         ...filter,
         exclusions: kept?.length ? kept : undefined,
@@ -65,7 +67,21 @@ export function FunnelSettings(props: EditorProps) {
   return (
     <>
       <Section title="Steps">
-        <SeriesEditor teamId={teamId} series={series} onChange={setSeries} math="funnel" numbered addLabel="Add step" />
+        <SeriesEditor
+          teamId={teamId}
+          series={series}
+          onChange={setSeries}
+          math="funnel"
+          numbered
+          canCombine
+          addLabel="Add step"
+          extra={(node, index, change) =>
+            // One that is set can always be taken away, as the server refuses it elsewhere.
+            index > 0 && (canBeOptional(filter) || isOptional(node)) ? (
+              <Checkbox label="Optional" hint="Counts too who goes on without this step." checked={isOptional(node)} onChange={(on) => change(withOptional(node, on))} />
+            ) : null
+          }
+        />
         {steps.length > 1 && (
           <Exclusions teamId={teamId} steps={steps} exclusions={filter.exclusions ?? []} onChange={(exclusions) => change({ exclusions: exclusions.length > 0 ? exclusions : undefined })} />
         )}

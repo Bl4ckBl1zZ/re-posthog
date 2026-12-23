@@ -194,7 +194,8 @@ test('a funnel of sessions or of an expression', async () => {
   await user.type(box, 'properties.order_id')
   await waitFor(() => expect(counted()).toBe('properties.order_id'))
   await choose('Persons')
-  await waitFor(() => expect(counted()).toBeUndefined())
+  // As it was when it was opened.
+  await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Save' }).disabled).toBe(true))
   expect(screen.queryByRole('textbox', { name: 'Expression that is counted' })).toBeNull()
 })
 
@@ -249,4 +250,17 @@ test('paths around a funnel, with clean addresses', async () => {
   )
   await user.click(screen.getByRole('button', { name: 'Look at everyone' }))
   await waitFor(() => expect(lastQuery(world)).not.toHaveProperty('funnelPathsFilter'))
+})
+
+test('a step of a funnel can be optional', async () => {
+  const { world, user } = renderApp('/project/1/insights/insight2')
+  const boxes = () => screen.findAllByRole('checkbox', { name: 'Optional' })
+  const steps = () => lastQuery(world)?.series as Record<string, unknown>[]
+  const before = (await boxes()).length
+  await user.click((await boxes())[0]!)
+  await waitFor(() => expect(steps()[1]).toMatchObject({ optionalInFunnel: true }))
+  // The first step has no such choice.
+  expect(steps()).toHaveLength(before + 1)
+  await user.click((await boxes())[0]!)
+  await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Save' }).disabled).toBe(true))
 })

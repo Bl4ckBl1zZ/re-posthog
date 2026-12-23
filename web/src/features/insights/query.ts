@@ -159,10 +159,22 @@ export interface InsightQuery extends QueryNode {
   lifecycleFilter?: LifecycleFilter | undefined
 }
 
+/** The server knows optional steps only in a funnel of steps that has an order. */
+export const canBeOptional = ({ funnelVizType, funnelOrderType }: FunnelsFilter): boolean =>
+  (funnelVizType ?? 'steps') === 'steps' && funnelOrderType !== 'unordered'
+
+export const isOptional = (node: SeriesNode) => 'optionalInFunnel' in node && node.optionalInFunnel === true
+
+/** A step that people can leave out, or must do. */
+export function withOptional(node: SeriesNode, optional: boolean): SeriesNode {
+  const { optionalInFunnel: _before, ...rest } = node as SeriesNode & { optionalInFunnel?: unknown }
+  return (optional ? { ...rest, optionalInFunnel: true } : rest) as SeriesNode
+}
+
 /** Places of the steps that people can leave out. */
 export function optionalSteps({ series = [], funnelsFilter = {} }: InsightQuery): number[] {
-  if ((funnelsFilter.funnelVizType ?? 'steps') !== 'steps' || funnelsFilter.funnelOrderType === 'unordered') return []
-  return series.flatMap((node, index) => ((node as { optionalInFunnel?: unknown }).optionalInFunnel === true ? [index] : []))
+  if (!canBeOptional(funnelsFilter)) return []
+  return series.flatMap((node, index) => (isOptional(node) ? [index] : []))
 }
 
 /** Whether retention adds up a property. Without one, the server counts people. */
