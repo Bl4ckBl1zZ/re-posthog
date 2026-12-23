@@ -12,6 +12,7 @@ import { Frame } from '../ui/Frame'
 import { Legend } from '../ui/Legend'
 import { Plot, type Move, type Tip } from '../ui/Plot'
 import type { SwatchSpec } from '../ui/Swatch'
+import { lead, slopesOf } from './curve'
 import { drawSeries } from './draw'
 import { type AxisNames, layoutSeries, nearestSeries, type ChartSeries, type Display, type Overlay } from './layout'
 import { confidenceBand, movingAverage, trendLine } from './trends'
@@ -39,6 +40,8 @@ export interface SeriesExtras {
   range?: ValueRange | undefined
   /** Names of the axes. */
   names?: AxisNames | undefined
+  /** Curves instead of straight lines between the points. */
+  smooth?: boolean
   /** A straight line through each line. */
   trends?: boolean
   /** The mean of so many periods, for each line. */
@@ -190,7 +193,7 @@ interface DrawingProps {
 function Drawing(props: DrawingProps) {
   const { series, visible, axis, display, stacked, percent, log, goals, annotations } = props
   const { format, locale, highlight, width, height } = props
-  const { showValues = false, range, names, trends = false, average, confidence, axes } = props.extras
+  const { showValues = false, smooth = false, range, names, trends = false, average, confidence, axes } = props.extras
   const canvas = useRef<HTMLCanvasElement>(null)
   const themeVersion = useThemeVersion()
   const shown = useMemo(() => visible.map((s) => series[s]!), [series, visible])
@@ -258,7 +261,7 @@ function Drawing(props: DrawingProps) {
         const element = canvas.current
         if (!element?.parentElement) return
         const theme = readTheme(element.parentElement)
-        const input = { layout, series: shown, count, incompleteFrom, highlight, names, showValues, valueText }
+        const input = { layout, series: shown, count, incompleteFrom, highlight, names, showValues, smooth, valueText }
         drawSeries(element, width, height, theme, input)
         repaint.set(element, (scale) => {
           const copy = document.createElement('canvas')
@@ -266,7 +269,7 @@ function Drawing(props: DrawingProps) {
           return copy
         })
       }),
-    [layout, shown, count, incompleteFrom, highlight, names, showValues, valueText, width, height, themeVersion],
+    [layout, shown, count, incompleteFrom, highlight, names, showValues, smooth, valueText, width, height, themeVersion],
   )
 
   const hit = (x: number, y: number): Focus | null => {
@@ -369,7 +372,7 @@ function Drawing(props: DrawingProps) {
       <>
         <line x1={x} x2={x} y1={layout.top} y2={layout.bottom} stroke="var(--color-muted)" />
         {at !== null && shown.length > 1 && !layout.stacks[at] && (
-          <path d={outline(layout.high[at]!.subarray(0, shown[at]!.previous ? count : incompleteFrom), layout.x)} fill="none" stroke={colorOf(shown[at]!)} strokeWidth={3} />
+          <path d={outline(layout.high[at]!.subarray(0, shown[at]!.previous ? count : incompleteFrom), layout.x, smooth)} fill="none" stroke={colorOf(shown[at]!)} strokeWidth={3} />
         )}
         {dots.map((s) =>
           Number.isNaN(layout.high[s]![index]!) ? null : (
@@ -423,12 +426,15 @@ function Drawing(props: DrawingProps) {
   )
 }
 
-function outline(values: Float64Array, x: (index: number) => number): string {
-  let open = false
+function outline(values: Float64Array, x: (index: number) => number, smooth: boolean): string {
   let path = ''
+  const add = (letter: string) => (...numbers: number[]) => (path += letter + numbers.map((one) => one.toFixed(1)).join(' '))
+  const pen = { moveTo: add('M'), lineTo: add('L'), bezierCurveTo: add('C') }
+  const slopes = smooth ? slopesOf(values, x) : undefined
   values.forEach((y, index) => {
-    if (!Number.isNaN(y)) path += `${open ? 'L' : 'M'}${x(index).toFixed(1)} ${y.toFixed(1)}`
-    open = !Number.isNaN(y)
+    if (Number.isNaN(y)) return
+    if (index > 0 && !Number.isNaN(values[index - 1]!)) lead(pen, values, x, index - 1, index, slopes)
+    else pen.moveTo(x(index), y)
   })
   return path
 }

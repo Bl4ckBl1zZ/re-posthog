@@ -68,19 +68,6 @@ fn a_lost_look_has_words_and_stays_in_the_query() {
     assert_eq!(names, ["columns that stay in view"]);
 }
 
-/// SQL charts draw any colour, trends only those of our palette.
-#[test]
-fn a_colour_of_ones_own_is_lost_in_trends_only() {
-    let own =
-        json!({"resultCustomizations": {"a": {"assignmentBy": "value", "customColor": "#fff"}}});
-    assert_eq!(
-        keys(&trends(own.clone())),
-        ["ResultCustomizationByValue.customColor"]
-    );
-    let query = sql("ActionsLineGraph", own, json!({}));
-    assert_eq!(keys(&query), Vec::<String>::new());
-}
-
 #[test]
 fn also_in_the_old_filter_format() {
     let old = json!({"insight": "TRENDS", "events": [{"id": "order", "type": "events", "order": 0}],

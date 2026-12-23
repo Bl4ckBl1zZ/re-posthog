@@ -1,6 +1,8 @@
 /** What somebody chose for the values of a funnel's breakdown, stored as PostHog does. */
 import { type BreakdownValue, type FunnelStep, type FunnelStepsResult, type ResultLook, seriesKey } from '@/charts'
 
+import { colorLook } from '@/features/sql/looks'
+
 import { type Customization, slotOf } from './looks'
 import type { FunnelsFilter } from './query'
 
@@ -24,8 +26,10 @@ function chosen({ resultCustomizations }: FunnelsFilter, result: Named): Customi
 /** The results with the colours that were chosen for them. */
 export function withFunnelColors<Result extends Named & { look?: ResultLook }>(filter: FunnelsFilter, results: readonly Result[]): Result[] {
   return results.map((result) => {
-    const slot = slotOf(chosen(filter, result).color)
-    return slot === undefined ? result : { ...result, look: { ...result.look, slot } }
+    const { color, customColor } = chosen(filter, result)
+    const slot = slotOf(color)
+    const look: ResultLook = { ...result.look, ...(slot !== undefined && { slot }), ...colorLook(customColor) }
+    return Object.keys(look).length > 0 ? { ...result, look } : result
   })
 }
 

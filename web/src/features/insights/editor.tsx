@@ -14,12 +14,13 @@ import { SeriesEditor } from '@/components/series/series-editor'
 import { Checkbox, Switch } from '@/components/switch'
 
 import { FunnelSettings } from './funnel-settings'
-import { type EditorProps, Goals, Notes, NumberBox, Section, Setting } from './parts'
+import { Drawing, type EditorProps, Goals, Notes, NumberBox, Section, Setting } from './parts'
 import { isStacked as isStack } from './looks'
 import { PathSettings } from './path-settings'
 import {
   CONFIDENCE,
   displayOf,
+  drawnLike,
   type FormulaNode,
   formulasOf,
   type InsightQuery,
@@ -175,6 +176,9 @@ const RARE = [
   'annotationsScope',
 ] as const satisfies (keyof TrendsFilter)[]
 
+/** Charts of totals with a legend. */
+const HAS_LEGEND = ['ActionsBarValue', 'ActionsProportionBar', 'ActionsPie', 'ActionsDonut']
+
 /** On without a setting. */
 const USUAL: readonly string[] = ['yAxisStartAtZero', 'showAnnotations']
 
@@ -190,7 +194,8 @@ function TrendsLook({ query, onChange, results }: EditorProps) {
   const fromZero = filter.yAxisStartAtZero !== false
   const isShares = isStacked && filter.showPercentStackView === true
   const hasRange = hasAxes && !display.includes('Bar') && !isLog && !isShares
-  const rare = RARE.filter((key) => filter[key] !== undefined && filter[key] !== USUAL.includes(key)).length
+  const { smooth, legendPosition = 'top' } = drawnLike(filter)
+  const rare = RARE.filter((key) => filter[key] !== undefined && filter[key] !== USUAL.includes(key)).length + Number(smooth) + Number(legendPosition !== 'top')
   const [isOpen, setIsOpen] = useState(rare > 0)
   return (
     <Section title="Look">
@@ -239,6 +244,7 @@ function TrendsLook({ query, onChange, results }: EditorProps) {
       {isOpen && (
         <>
           {hasAxes && <Notes filter={filter} onChange={change} />}
+          {(hasAxes || HAS_LEGEND.includes(display)) && <Drawing filter={filter} hasLines={hasAxes && !display.includes('Bar')} onChange={change} />}
           {hasAxes && (
             <Switch label="Show the limits of its alerts" checked={filter.showAlertThresholdLines ?? false} onChange={(on) => change({ showAlertThresholdLines: on || undefined })} />
           )}

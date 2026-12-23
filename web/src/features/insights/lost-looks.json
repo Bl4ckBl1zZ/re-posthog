@@ -2,8 +2,6 @@
   "ChartSettings": {
     "barGap": { "what": "gap between bars", "same": [0.2] },
     "boxPlot": { "what": "settings of a box plot" },
-    "chartStyle": { "what": "curve and colours of the lines" },
-    "legendPosition": { "what": "place of the legend", "same": ["bottom"], "only_with": "showLegend" },
     "metric": { "what": "settings of a single number" },
     "pie": { "what": "settings of a pie chart" },
     "scatter": { "what": "settings of a scatter chart" },
@@ -29,8 +27,6 @@
     "display": { "what": "kind of chart that SQL insights do not have here, shown as a table", "same": ["Auto", "ActionsTable", "ActionsLineGraph", "ActionsAreaGraph", "ActionsBar", "ActionsStackedBar", "ActionsPie", "ActionsDonut", "ActionsBarValue", "BoldNumber"] }
   },
   "FunnelsFilter": {
-    "chartStyle": { "what": "curve and colours of the lines" },
-    "legendPosition": { "what": "place of the legend", "same": ["bottom"], "only_with": "showLegend" },
     "showSummaryOnDashboards": { "what": "summary of a funnel on a dashboard", "same": [false] }
   },
   "FunnelsQuery": {
@@ -57,7 +53,6 @@
     "yAxisLabel": { "what": "settings of a heatmap" }
   },
   "LifecycleFilter": {
-    "legendPosition": { "what": "place of the legend", "same": ["bottom"], "only_with": "showLegend" },
     "showPercentagesOnSeries": { "what": "percentages on the bars", "same": [false] }
   },
   "LifecycleQuery": {
@@ -65,9 +60,6 @@
   },
   "PathsQuery": {
     "dataColorTheme": { "what": "colour theme of the insight" }
-  },
-  "ResultCustomizationByValue": {
-    "customColor": { "what": "a colour of one's own for a result" }
   },
   "RetentionFilter": {
     "chartStyle": { "what": "curve and colours of the lines" },
@@ -77,8 +69,6 @@
     "dataColorTheme": { "what": "colour theme of the insight" }
   },
   "StickinessFilter": {
-    "chartStyle": { "what": "curve and colours of the lines" },
-    "legendPosition": { "what": "place of the legend", "same": ["bottom"], "only_with": "showLegend" },
     "resultCustomizations": { "what": "colours, names and hidden results that somebody chose" },
     "showMultipleYAxes": { "what": "second axis", "same": [false] }
   },
@@ -91,9 +81,7 @@
   },
   "TrendsFilter": {
     "annotationsStyle": { "what": "how annotations are drawn", "same": ["markers"] },
-    "chartStyle": { "what": "curve and colours of the lines" },
     "detailedResultsAggregationType": { "what": "total, average or median in the table" },
-    "legendPosition": { "what": "place of the legend", "same": ["bottom"], "only_with": "showLegend" },
     "metricChangeDecreaseColor": { "what": "colours of a single number" },
     "metricChangeIncreaseColor": { "what": "colours of a single number" },
     "metricColorByDirection": { "what": "colours of a single number", "same": [false] },

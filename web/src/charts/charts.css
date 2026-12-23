@@ -127,6 +127,38 @@
   flex: none;
 }
 
+/* The legend is after the drawing in the document, wherever it is seen. */
+.chart-middle[data-legend='left'],
+.chart-middle[data-legend='right'] {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px 16px;
+}
+
+/* Where both do not fit beside each other, the legend gets a line of its own. */
+.chart-middle[data-legend='left'] > .chart-body,
+.chart-middle[data-legend='right'] > .chart-body {
+  flex: 1 1 280px;
+}
+
+.chart-middle[data-legend='left'] > .chart-aside {
+  order: -1;
+}
+
+.chart-aside {
+  min-width: 0;
+}
+
+.chart-middle[data-legend='bottom'] > .chart-aside {
+  margin-top: 8px;
+}
+
+.chart-middle:is([data-legend='left'], [data-legend='right']) > .chart-aside {
+  flex: 0 1 auto;
+  max-width: max(30%, 140px);
+  overflow-y: auto;
+}
+
 .chart-body {
   position: relative;
   overflow: auto;

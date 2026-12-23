@@ -51,6 +51,8 @@ export interface ChartLook {
   /** By the value of the column that splits. */
   resultCustomizations?: Record<string, ValueLook | undefined> | undefined
   showLegend?: boolean | undefined
+  legendPosition?: string | undefined
+  chartStyle?: { curve?: string | undefined; [key: string]: unknown } | null | undefined
   showValuesOnSeries?: boolean | undefined
   showNullsAsZero?: boolean | undefined
   stackBars100?: boolean | undefined

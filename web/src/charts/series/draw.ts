@@ -7,6 +7,7 @@ import {
   slotTexture,
 } from '../core/slots'
 import type { Theme } from '../core/theme'
+import { lead, slopesOf } from './curve'
 import type { AxisNames, ChartSeries, Layout } from './layout'
 
 const paint = (theme: Theme, { slot, color }: ChartSeries) => color ?? theme.series[slot % theme.series.length]!
@@ -20,6 +21,8 @@ export interface DrawInput {
   names?: AxisNames | undefined
   /** Writes the values at the points, for series that do not say so themselves. */
   showValues: boolean
+  /** Curves instead of straight lines between the points. */
+  smooth: boolean
   valueText: (series: number, index: number) => string
 }
 
@@ -229,7 +232,7 @@ function drawGoals(context: CanvasRenderingContext2D, theme: Theme, layout: Layo
 }
 
 /** Adds the points from `from` to `to`, with a break at each gap. */
-function trace(context: CanvasRenderingContext2D, layout: Layout, values: Float64Array, from: number, to: number) {
+function trace(context: CanvasRenderingContext2D, layout: Layout, values: Float64Array, from: number, to: number, slopes?: Float64Array) {
   const count = to - from
   const pixels = Math.max(1, layout.right - layout.left)
   let open = false
@@ -263,7 +266,7 @@ function trace(context: CanvasRenderingContext2D, layout: Layout, values: Float6
       open = false
       continue
     }
-    if (open) context.lineTo(layout.x(index), y)
+    if (open) lead(context, values, layout.x, index - 1, index, slopes)
     else context.moveTo(layout.x(index), y)
     open = true
   }
@@ -274,6 +277,9 @@ function drawLine(context: CanvasRenderingContext2D, theme: Theme, input: DrawIn
   const { slot, previous } = series[s]!
   const stacked = layout.stacks[s]!
   const high = layout.high[s]!
+  const low = layout.low[s]!
+  const slopesFor = (values: Float64Array) => (input.smooth ? slopesOf(values, layout.x) : undefined)
+  const slopes = slopesFor(high)
   const color = paint(theme, series[s]!)
   const alpha = context.globalAlpha
   context.strokeStyle = color
@@ -284,6 +290,7 @@ function drawLine(context: CanvasRenderingContext2D, theme: Theme, input: DrawIn
 
   if (layout.kinds[s] === 'area') {
     context.globalAlpha = alpha * (stacked ? 0.35 : 0.12)
+    const lowSlopes = slopesFor(low)
     let start = 0
     while (start < count) {
       if (Number.isNaN(high[start]!)) {
@@ -293,8 +300,9 @@ function drawLine(context: CanvasRenderingContext2D, theme: Theme, input: DrawIn
       let end = start
       while (end < count && !Number.isNaN(high[end]!)) end++
       context.beginPath()
-      trace(context, layout, high, start, end)
-      for (let index = end - 1; index >= start; index--) context.lineTo(layout.x(index), layout.low[s]![index]!)
+      trace(context, layout, high, start, end, slopes)
+      context.lineTo(layout.x(end - 1), low[end - 1]!)
+      for (let index = end - 2; index >= start; index--) lead(context, low, layout.x, index + 1, index, lowSlopes)
       context.fill()
       start = end
     }
@@ -305,12 +313,12 @@ function drawLine(context: CanvasRenderingContext2D, theme: Theme, input: DrawIn
   const solid = previous ? count : input.incompleteFrom
   context.setLineDash(previous ? PREVIOUS_DASH : slotDash(slot))
   context.beginPath()
-  trace(context, layout, high, 0, solid)
+  trace(context, layout, high, 0, solid, slopes)
   context.stroke()
   if (solid < count) {
     context.setLineDash(INCOMPLETE_DASH)
     context.beginPath()
-    trace(context, layout, high, Math.max(0, solid - 1), count)
+    trace(context, layout, high, Math.max(0, solid - 1), count, slopes)
     context.stroke()
   }
   context.setLineDash([])

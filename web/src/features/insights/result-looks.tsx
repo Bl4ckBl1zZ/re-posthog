@@ -5,6 +5,7 @@ import { Button, IconButton } from '@/components/button'
 import { Input } from '@/components/field'
 import { Menu, MenuItem } from '@/components/menu'
 import { Select, type SelectOption } from '@/components/select'
+import { colorLook } from '@/features/sql/looks'
 
 import { customizationsOf, customize, customizeBy, isByPosition, isStacked, slotOf } from './looks'
 import { Setting } from './parts'
@@ -26,8 +27,8 @@ const WAYS: SelectOption<'value' | 'position'>[] = [
 /** So many are enough to find what matters, and a breakdown can have hundreds. */
 const MOST = 25
 
-function Swatch({ slot }: { slot: number }) {
-  return <span aria-hidden className="size-3.5 shrink-0 rounded-full" style={{ background: `var(--chart-${(slot % COLOURS.length) + 1})` }} />
+function Swatch({ slot, color }: { slot: number; color?: string | undefined }) {
+  return <span aria-hidden className="size-3.5 shrink-0 rounded-full" style={{ background: color ?? `var(--chart-${(slot % COLOURS.length) + 1})` }} />
 }
 
 interface ResultLooksProps {
@@ -52,17 +53,17 @@ export function ResultLooks({ query, onChange, results }: ResultLooksProps) {
     <div role="group" aria-label="Look of each result" className="flex flex-col gap-2">
       <span className="text-muted">Colours and names</span>
       {rows.slice(0, MOST).map((index, position) => {
-        const { color, label, hidden = false, yAxisPosition = 'auto' } = chosen[index]!
+        const { color, customColor, label, hidden = false, yAxisPosition = 'auto' } = chosen[index]!
         const name = label || labels[index]!
         const change = (changes: Parameters<typeof customize>[3]) => onChange(customize(query, results, index, changes))
         return (
           <div key={keys[index]} className="flex items-center gap-2">
-            <Menu trigger={<Button size="sm" variant="ghost" aria-label={`Colour of ${name}`} icon={<Swatch slot={slotOf(color) ?? position} />} />}>
-              <MenuItem icon={<Swatch slot={position} />} onSelect={() => change({ color: undefined })}>
+            <Menu trigger={<Button size="sm" variant="ghost" aria-label={`Colour of ${name}`} icon={<Swatch slot={slotOf(color) ?? position} {...colorLook(customColor)} />} />}>
+              <MenuItem icon={<Swatch slot={position} />} onSelect={() => change({ color: undefined, customColor: undefined })}>
                 Automatic
               </MenuItem>
               {COLOURS.map((colour, slot) => (
-                <MenuItem key={colour} icon={<Swatch slot={slot} />} onSelect={() => change({ color: `preset-${slot + 1}` })}>
+                <MenuItem key={colour} icon={<Swatch slot={slot} />} onSelect={() => change({ color: `preset-${slot + 1}`, customColor: undefined })}>
                   {colour}
                 </MenuItem>
               ))}

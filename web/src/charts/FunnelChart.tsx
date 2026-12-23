@@ -141,7 +141,7 @@ export function FunnelChart({ results, optional = NONE, direction = 'right', ref
       legend={
         (props.legend ?? broken) && (
           <Legend
-            items={entries.map(({ key, label, slot }) => ({ key, label, swatch: { slot, kind: 'fill' } }))}
+            items={entries.map(({ key, label, slot, color }) => ({ key, label, swatch: { slot, color, kind: 'fill' } }))}
             hidden={hidden}
           />
         )
@@ -150,7 +150,7 @@ export function FunnelChart({ results, optional = NONE, direction = 'right', ref
     >
       {(width, height) => {
         const marks: Mark[] = []
-        const bars: { key: string; track: string; drop: string; fill: string; slot: number; faded: boolean }[] = []
+        const bars: { key: string; track: string; drop: string; fill: string; slot: number; color: string | undefined; faded: boolean }[] = []
         const labels: React.ReactNode[] = []
         let size: { width: number; height: number }
         if (direction === 'right') {
@@ -174,6 +174,7 @@ export function FunnelChart({ results, optional = NONE, direction = 'right', ref
               bars.push({
                 key: `${index} ${group.previous} ${group.key}`,
                 slot: group.slot,
+                color: group.color,
                 faded: group.previous,
                 fill: height ? barPath({ x: left, y: bottom - height, width: thick, height }, 'up') : '',
                 drop: y - from > 1 ? barPath({ x: left, y: from, width: thick, height: y - from - 1 }, 'up') : '',
@@ -261,6 +262,7 @@ export function FunnelChart({ results, optional = NONE, direction = 'right', ref
               bars.push({
                 key: `${index} ${group.previous} ${group.key}`,
                 slot: group.slot,
+                color: group.color,
                 faded: group.previous,
                 fill: converted ? barPath({ x: left, y: top, width: converted, height: thick }, 'right') : '',
                 drop: drop > 1 ? barPath({ x: left + converted + 1, y: top, width: drop - 1, height: thick }, 'right') : '',
@@ -304,10 +306,10 @@ export function FunnelChart({ results, optional = NONE, direction = 'right', ref
                   <path d="M-1 1L1-1M0 6L6 0M5 7L7 5" stroke="var(--chart-axis)" />
                 </pattern>
               </defs>
-              {bars.map(({ key, track, drop, fill, slot, faded }) => (
+              {bars.map(({ key, track, drop, fill, slot, color, faded }) => (
                 <g key={key}>
                   {drop && <path d={drop} fill={`url(#${id}-drop)`} />}
-                  {fill && <path d={fill} fill={slotFill(id, slot)} opacity={faded ? PREVIOUS_ALPHA : 1} />}
+                  {fill && <path d={fill} fill={slotFill(id, slot, color)} opacity={faded ? PREVIOUS_ALPHA : 1} />}
                   <path d={track} stroke="var(--chart-axis)" />
                 </g>
               ))}
