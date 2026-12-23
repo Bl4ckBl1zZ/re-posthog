@@ -9,7 +9,7 @@ cd "$(dirname "$0")/../.."
 name=pack-dokploy-$$
 docker build -q --label job=rewrite --label lane=pack -t analytics:dokploy-machine - > /dev/null <<'END'
 FROM ubuntu:24.04
-RUN apt-get update && apt-get install -y --no-install-recommends docker.io docker-buildx docker-compose-v2 ca-certificates curl git iproute2 iptables jq openssl procps python3 sudo \
+RUN apt-get update && apt-get install -y --no-install-recommends docker.io docker-buildx docker-compose-v2 ca-certificates curl git iproute2 iptables jq openssl procps python3 sudo ufw \
     libatomic1 libasound2t64 libatk-bridge2.0-0t64 libatk1.0-0t64 libatspi2.0-0t64 libcairo2 libcups2t64 libdbus-1-3 libdrm2 libgbm1 libglib2.0-0t64 libnspr4 libnss3 \
     libpango-1.0-0 libx11-6 libxcb1 libxcomposite1 libxdamage1 libxext6 libxfixes3 libxkbcommon0 libxrandr2 \
   && rm -rf /var/lib/apt/lists/*
@@ -17,6 +17,11 @@ END
 if [[ -z ${KEEP:-} ]]; then trap 'docker rm -fv "$name" > /dev/null 2>&1 || true' EXIT; fi
 sdk=()
 if [[ -n ${SDK_DIR:-} ]]; then
+  # Now, and not after minutes.
+  if (cd "$SDK_DIR" && node -e 'require("playwright-core").chromium.launch().then((it) => it.close())') 2>&1 | grep "Executable doesn't exist"; then
+    echo "first: node $SDK_DIR/node_modules/playwright-core/cli.js install chromium" >&2
+    exit 1
+  fi
   # The Python of the machine above.
   python=$(mktemp -d)
   uv pip install -q --python-version 3.12 --python-platform linux --target "$python" posthog==8.20.1

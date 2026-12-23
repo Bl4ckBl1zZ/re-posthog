@@ -26,6 +26,7 @@ is 'an address of Google' "$(place 8.8.8.8)" 'US Mountain View'
 is 'an address in London' "$(place 81.2.69.142)" 'GB London'
 is 'IPv6' "$(place 2001:4860:4860::8888 | cut -d' ' -f1)" CA
 is 'an address at home' "$(place 192.168.1.5)" ' '
+# shellcheck disable=SC2016  # the name of a property
 is 'an event that wants none' "$(place 8.8.8.8 ',"properties":{"$geoip_disable":true}')" ' '
 check "a fresh install knows countries and cities; memory: $(memory)"
 if docker logs "$(service app)" 2>&1 | grep -E 'no country|GeoIP|GEOIP'; then fail 'it warns'; fi

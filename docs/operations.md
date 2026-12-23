@@ -70,9 +70,11 @@ second that are never tried again. An update or a restart:
 | The gate | 0 | 0 | 0 | 0 |
 
 Nothing was counted twice in any run. The same in a real Dokploy with `TRAEFIK_HOST`: a deployment, restarts, a crash, a
-restart of ClickHouse, and a deployment that replaces Postgres: 0 of 1,145 requests failed, and no SDK lost anything.
-Not settled yet: of the events that posthog-js sends in the moment a page is left, that test lost some, with and without a
-deployment has not been compared.
+restart of ClickHouse, and a deployment that replaces Postgres: 1 of 1,563 requests failed, in the moment of the crash,
+and no SDK lost anything. With the gate: 1 of 1,519, in the same moment.
+Of the events that posthog-js sends in the moment a page is left, none of 883 was lost in five restarts, with a browser that
+reaches the server over a network of its own. They are sent once and never again, so one that arrives in the moment of a
+hard kill can be lost: 4 of 1,524 in a smaller test.
 
 **How long the app may be away:** about 20 s, with `TRAEFIK_HOST` or the lines for Caddy. That lost
 nothing. After 40 s, posthog-python had lost 50 events with both, and posthog-node 5 with Caddy; with
@@ -109,6 +111,9 @@ What remains:
 - `docker compose down`, and a restart of Docker or of the server.
 - The first update after an upgrade of Docker Compose can replace all containers, because the new
   version may compare them in another way. It took 14 s in a test.
+- An update from a `compose.yml` in which Postgres has no `init: true` yet makes its container anew, once. Postgres is
+  away for some seconds. The app goes on accepting events and keeps them in its log until Postgres is back; pages do not
+  work meanwhile. Without that line, a health check that is cut off on a very busy server can make Postgres end all connections.
 
 **The gate** is an optional fourth service, a Caddy with a limit of 384 MB, usually about 20 MB. It
 holds requests in front of the app, and an update does not replace it.

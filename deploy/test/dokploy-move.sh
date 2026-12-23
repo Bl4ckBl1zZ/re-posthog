@@ -100,3 +100,34 @@ for file in "$work"/probe-*; do
 done
 [[ -z ${failed:-} ]] || fail 'requests failed while the address changed its owner'
 check "an address goes to this product and back without a failed request, in $SECONDS s"
+
+# Copies of new events go from this app to a second domain of the old product, which leads
+# back to this server. Last, because ufw also stops the test's own server for git.
+client second old second.old.test web 8000
+old_app
+traefik_ip=$(docker inspect -f '{{(index .NetworkSettings.Networks "dokploy-network").IPAddress}}' dokploy-traefik)
+gateway=$(docker network inspect bridge -f '{{(index .IPAM.Config 0).Gateway}}')
+inside() { # curl in the network of the app
+  docker run --rm --network "container:$app-app-1" mirror.gcr.io/library/nginx:1.29-alpine curl -sk -m 8 -o /dev/null -w '%{http_code} %header{x-who}' "$@" || true
+}
+second() { # address: the second domain, if the name leads there
+  inside --resolve "second.old.test:443:$1" https://second.old.test/e/
+}
+for _ in {1..30}; do if [[ $(curl -sk --resolve second.old.test:443:127.0.0.1 -o /dev/null -w '%{http_code}' https://second.old.test/) == 200 ]]; then break; fi; sleep 1; done
+look() {
+  echo "  $1: address of the server '$(second "$address")', gateway of Docker '$(second "$gateway")', Traefik in dokploy-network '$(second "$traefik_ip")'," \
+    "the container itself '$(inside "http://$(docker ps --format '{{.Names}}' | grep '^old-.*web-1$'):8000/e/")'; a port of the server that ufw closes: $(inside -m 4 "http://$address:9419/")"
+  [[ $(second "$address") == '200 old' ]] || unreachable="${unreachable:-} $1,"
+}
+look 'without ufw'
+ufw default deny incoming > /dev/null
+for port in 22 80 443; do ufw allow "$port/tcp" > /dev/null; done
+ufw --force enable > /dev/null
+ufw status | head -1
+look 'with ufw'
+curl -fsSL https://raw.githubusercontent.com/chaifeng/ufw-docker/master/ufw-docker -o "$work/ufw-docker"
+bash "$work/ufw-docker" install > "$work/out" 2>&1 || tail -5 "$work/out"
+ufw reload > /dev/null
+look 'with ufw and ufw-docker'
+[[ -z ${unreachable:-} ]] || fail "from inside the app, the second domain of the old product is out of reach:$unreachable"
+check 'this app reaches the second domain of the old product through Traefik, also with ufw'

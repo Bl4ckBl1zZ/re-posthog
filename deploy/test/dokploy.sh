@@ -4,6 +4,7 @@
 # Installs Dokploy on this machine, so only on a VM that is thrown away. As root.
 # Usage: [FORM=compose.gate] dokploy.sh <image>, with it with the optional gate.
 # PART=move: only the change of a domain from another product to this one, and back.
+# PART=pages: only what is lost of pages that people leave, and why.
 set -Eeuo pipefail
 trap 'echo "failed: line $LINENO: $BASH_COMMAND" >&2' ERR
 [[ -n ${BOAT_VM:-}${THROW_AWAY:-} ]] || { echo "only on a VM that is thrown away: THROW_AWAY=1" >&2; exit 2; }
@@ -146,7 +147,25 @@ if [[ ${FORM:-} != *gate ]]; then
   check 'Traefik has ways to port 8000 of the app only: the one that holds requests, and behind it the domain of Dokploy'
 fi
 
+# People do not browse on the server. A browser there sees the network cards of containers come and
+# go, and ends all that it has open. So it gets a network with a card of its own.
+in_browser_net() {
+  if ! ip netns list | grep -q '^browser'; then
+    ip netns add browser
+    ip link add browser0 type veth peer name eth0 netns browser
+    ip addr add 10.77.0.1/30 dev browser0
+    ip link set browser0 up
+    ip -n browser addr add 10.77.0.2/30 dev eth0
+    ip -n browser link set eth0 up
+    ip -n browser link set lo up
+    ip -n browser route add default via 10.77.0.1
+    mkdir -p /etc/netns/browser
+    printf '127.0.0.1 localhost\n10.77.0.1 analytics.test second.test\n' > /etc/netns/browser/hosts
+  fi
+  exec ip netns exec browser "$@"
+}
 if [[ ${PART:-} == move ]]; then source "$ROOT/deploy/test/dokploy-move.sh"; exit; fi
+if [[ ${PART:-} == pages ]]; then source "$ROOT/deploy/test/dokploy-pages.sh"; exit; fi
 grep -q analytics.test /etc/hosts || echo '127.0.0.1 analytics.test' >> /etc/hosts
 product() { INSECURE=1 python3 "$ROOT/deploy/test/real.py" "$URL" "$work/session" "$@"; }
 ids() { docker exec "$app-clickhouse-1" clickhouse-client -d analytics -q 'SELECT DISTINCT toString(uuid) FROM events' | sort > "$work/stored"; cut -d' ' -f2 "$1" | sort | comm -23 - "$work/stored" | wc -l; }
@@ -195,7 +214,7 @@ probe_for() { # name url session command...
 if [[ -d /sdk/node_modules ]]; then
   # What pages lose that people leave at once: while nothing happens, and in a restart without TRAEFIK_HOST.
   token=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))[2])' "$work/session-second")
-  SDK_DIR=/sdk PLAYWRIGHT_BROWSERS_PATH=/browsers CLOSING=1 node "$ROOT/deploy/test/gap/browser.mjs" "$token" "$work/js-second" 18498 only-the-domain=https://second.test & pages=$!
+  in_browser_net env SDK_DIR=/sdk PLAYWRIGHT_BROWSERS_PATH=/browsers CLOSING=1 node "$ROOT/deploy/test/gap/browser.mjs" "$token" "$work/js-second" 18498 only-the-domain=https://second.test & pages=$!
   sleep 5
   begin=$(date +%s%3N)
   sleep 12
@@ -300,7 +319,7 @@ if [[ -d /sdk/node_modules ]]; then
   token=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))[2])' "$work/session")
   SDK_DIR=/sdk NODE_EXTRA_CA_CERTS=$dynamic/test.crt node "$ROOT/deploy/test/gap/node.mjs" "$token" "$work/node" "deployment-and-restart=$URL" & sdks+=($!)
   PYTHONPATH=/python REQUESTS_CA_BUNDLE=$dynamic/test.crt SSL_CERT_FILE=$dynamic/test.crt python3 "$ROOT/deploy/test/gap/python.py" "$token" "$work/python" "deployment-and-restart=$URL" & sdks+=($!)
-  SDK_DIR=/sdk PLAYWRIGHT_BROWSERS_PATH=/browsers CLOSING=1 node "$ROOT/deploy/test/gap/browser.mjs" "$token" "$work/js" 18499 "deployment-and-restart=$URL" & sdks+=($!)
+  in_browser_net env SDK_DIR=/sdk PLAYWRIGHT_BROWSERS_PATH=/browsers CLOSING=1 node "$ROOT/deploy/test/gap/browser.mjs" "$token" "$work/js" 18499 "deployment-and-restart=$URL" & sdks+=($!)
   sleep 8
 fi
 probe_for deployment-and-restart "$URL" "$work/session" new_version

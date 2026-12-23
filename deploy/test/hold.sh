@@ -71,8 +71,15 @@ docker rm -f "$name-old" > /dev/null
 sleep 3
 [[ $(client certificate) == "$certificate" ]] || fail 'another certificate, after the other product is gone'
 docker restart "$name-traefik" > /dev/null
+# While it starts, Traefik can show its own certificate for a moment: 0.25 s, longer on a busy machine.
+begin=$(date +%s%3N)
+until [[ $(client certificate 2> /dev/null) == "$certificate" ]]; do
+  (($(date +%s%3N) - begin < 30000)) || fail 'another certificate, 30 s after Traefik was started again'
+  sleep 0.2
+done
+echo "  the certificate was back $(($(date +%s%3N) - begin)) ms after the restart of Traefik"
 sleep 5
-[[ $(client certificate) == "$certificate" ]] || fail 'another certificate, after Traefik was started again'
+[[ $(client certificate) == "$certificate" ]] || fail 'another certificate, some time after Traefik was started again'
 [[ $(orders) == 1 ]] || fail "$(orders) certificates were ordered"
 check 'the address moves with its certificate, and none is ordered, also when the other product is gone and Traefik starts again'
 

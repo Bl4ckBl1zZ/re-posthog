@@ -339,7 +339,7 @@ freeze() { # [app], without it only a migration
       kill -STOP $(< /tmp/others) || true
       if [[ -n $(< /tmp/pid) ]]; then kill -STOP "$(< /tmp/pid)"; fi' 2> /dev/null && stopped 5; then return 0; fi
   thaw || true
-  if [[ -z $pid || $(inspect "$APP" '{{.State.Pid}} {{.State.Status}}') == "$pid running" ]]; then die "the app or the migration could not be paused"; fi
+  if [[ -z $pid || $(inspect "$APP" '{{.State.Pid}} {{.State.Status}}') == "$pid running" ]]; then die "the app or the migration could not be paused, and goes on. On a very slow server, set PAUSE_LIMIT=300 (seconds) in .env"; fi
   return 1
 }
 

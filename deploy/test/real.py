@@ -64,7 +64,8 @@ def event(name, person, properties):
 
 if command == "load":
     end = time.time() + float(sys.argv[5])
-    with open(sys.argv[4], "a") as sent:
+    # Each line at once: whoever ends this wants to know all that was accepted.
+    with open(sys.argv[4], "a", buffering=1) as sent:
         while time.time() < end:
             anonymous, person, recording = str(uuid.uuid4()), f"user-{uuid.uuid4()}", str(uuid.uuid4())
             events = [event("opened", anonymous, {"$session_id": recording}) for _ in range(5)]

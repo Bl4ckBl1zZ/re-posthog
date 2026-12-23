@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """What a person does in Dokploy, over its API. State is in the file $STATE.
   signup | create <name> <git url> <tag> <env file> <host> | deploy <name> [<tag> <env file>]
-  domain <name> <host>|none [<service> <port>] | foreign | old <host> | schedule <file with the script>"""
+  domain <name> <host>|none [<service> <port>] | second <name> <host> <service> <port> | foreign | old <host> | schedule <file with the script>"""
 import http.cookiejar, json, os, sys, time, urllib.error, urllib.request
 
 BASE, STATE = "http://127.0.0.1:3000", os.environ["STATE"]
@@ -67,6 +67,8 @@ match sys.argv[1:]:
         if host != "none":
             service, port = to or ["app", 8000]
             do("domain.create", composeId=state[name], domainType="compose", serviceName=service, host=host, port=int(port), https=True, certificateType="none", path="/")
+    case ["second", name, host, service, port]: # One more, next to the others.
+        do("domain.create", composeId=state[name], domainType="compose", serviceName=service, host=host, port=int(port), https=True, certificateType="none", path="/")
     case ["old", host]:
         # What answers in place of PostHog: 200 and its own header, to everything.
         config = 'server { listen 8000; location / { add_header x-who old; return 200 "{}"; } }'
