@@ -1,5 +1,5 @@
 import { screen, waitFor, within } from '@testing-library/react'
-import { describe, expect, test } from 'vitest'
+import { beforeEach, describe, expect, test, vi } from 'vitest'
 
 import type { QueryNode } from '@/api/query'
 import { queryAnswers } from '@/testing/query'
@@ -8,6 +8,19 @@ import type { World } from '@/testing/world'
 
 import { intervalOf } from './api'
 import { showValue } from './breakdowns'
+
+beforeEach(() => {
+  // Everything is in sight. The one of the test page never says so.
+  class InSight {
+    constructor(private readonly tell: IntersectionObserverCallback) {}
+    observe(target: Element) {
+      queueMicrotask(() => this.tell([{ isIntersecting: true, target } as unknown as IntersectionObserverEntry], this as never))
+    }
+    unobserve() {}
+    disconnect() {}
+  }
+  vi.stubGlobal('IntersectionObserver', InSight)
+})
 
 const range = (date_from: string, date_to: string | null = null) => ({ date_from, date_to })
 

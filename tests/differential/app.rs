@@ -5,6 +5,8 @@
 //!         cargo test -p app-tests --test differential -- --ignored --nocapture
 //!
 //! Needs the databases of a lane and python3. KEEP=<file> also saves our answers.
+//! With SNAPSHOT= it only collects, to try new questions. SCRIPT= runs a script instead,
+//! with the credentials file in REFERENCE_CREDENTIALS, as the reference does.
 #![allow(clippy::unwrap_used, clippy::print_stdout)]
 
 use std::path::Path;
@@ -76,7 +78,7 @@ async fn sign_up(url: &str) -> Value {
 #[ignore = "compares with PostHog, by hand"]
 async fn answers_like_posthog() {
     let _ = tracing_subscriber::fmt()
-        .with_max_level(tracing_subscriber::filter::LevelFilter::ERROR)
+        .with_max_level(tracing_subscriber::filter::LevelFilter::WARN)
         .try_init();
     let folder = tempfile::tempdir().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -111,6 +113,14 @@ async fn answers_like_posthog() {
                 .args(&options);
             command.status().unwrap().success()
         };
+        if let Ok(script) = std::env::var("SCRIPT") {
+            let mut command = Command::new("bash");
+            command.arg(script).env("REFERENCE_CREDENTIALS", &to);
+            return command.status().unwrap().success();
+        }
+        if snapshot.is_empty() {
+            return diff(&["collect", "--to", to.to_str().unwrap(), "-o", &ours]);
+        }
         let snapshot = here.join(format!("snapshots/{snapshot}.json.gz"));
         let snapshot = snapshot.to_str().unwrap();
         // Only our app's side: the snapshot says what to send.

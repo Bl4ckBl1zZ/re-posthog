@@ -2941,6 +2941,179 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/projects/{team_id}/logs/attributes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Names of attributes, for filters. */
+        get: operations["listLogAttributes"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/logs/count": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["countLogs"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/logs/facet_values": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** The values of a field and how many logs have them, with all filters except its own. */
+        post: operations["getLogsFacetValues"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/logs/has_logs": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["hasLogs"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/logs/query": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Finds logs. For a live view, send `liveLogsCheckpoint` of the last answer back: then only
+         *     what has arrived since then is searched. Some logs can come twice, with the same `uuid`.
+         */
+        post: operations["queryLogs"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/logs/settings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * How long logs and traces are kept, their daily limit, and the attributes that link them
+         *     to persons and sessions.
+         */
+        get: operations["getLogsSettings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Only for admins of the project. */
+        patch: operations["changeLogsSettings"];
+        trace?: never;
+    };
+    "/api/projects/{team_id}/logs/sparkline": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** The number of logs over time, by severity or service. */
+        post: operations["getLogsSparkline"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/logs/values": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Values of one attribute, for filters. */
+        get: operations["listLogAttributeValues"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/logs/views": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listLogsViews"];
+        put?: never;
+        post: operations["createLogsView"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/logs/views/{short_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getLogsView"];
+        put?: never;
+        post?: never;
+        delete: operations["deleteLogsView"];
+        options?: never;
+        head?: never;
+        patch: operations["changeLogsView"];
+        trace?: never;
+    };
     "/api/projects/{team_id}/persons": {
         parameters: {
             query?: never;
@@ -3487,6 +3660,191 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/projects/{team_id}/tracing/spans/attributes": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Names of attributes, for filters. */
+        get: operations["listSpanAttributes"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/tracing/spans/count": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post: operations["countSpans"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/tracing/spans/duration-histogram": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** How many spans took how long. Each bucket is twice as long as the one before. */
+        post: operations["getSpanDurations"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/tracing/spans/has_spans": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["hasSpans"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/tracing/spans/query": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Finds traces, or with `flatSpans` single spans. For each trace it gives its root and up
+         *     to `prefetchSpans` more spans.
+         */
+        post: operations["querySpans"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/tracing/spans/service-names": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listSpanServices"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/tracing/spans/sparkline": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Traces, or spans with `"rootSpans": false`, over time, by service. */
+        post: operations["getSpansSparkline"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/tracing/spans/trace/{trace_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** All spans of a trace, 2,000 at a time. */
+        post: operations["getTrace"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/tracing/spans/values": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Values of one attribute, for filters. */
+        get: operations["listSpanAttributeValues"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/tracing/views": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listTracingViews"];
+        put?: never;
+        post: operations["createTracingView"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/tracing/views/{short_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getTracingView"];
+        put?: never;
+        post?: never;
+        delete: operations["deleteTracingView"];
+        options?: never;
+        head?: never;
+        patch: operations["changeTracingView"];
+        trace?: never;
+    };
     "/api/reset/": {
         parameters: {
             query?: never;
@@ -3833,6 +4191,285 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/projects/{team_id}/surveys": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Lists the surveys of a project, the newest first. */
+        get: operations["listSurveys"];
+        put?: never;
+        /** Creates a survey. It starts when it is launched. */
+        post: operations["createSurvey"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/surveys/activity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Lists the changes of all surveys, the newest first. */
+        get: operations["listSurveysActivity"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/surveys/question_labels": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Lists the texts of all questions by id, to read `$survey_response_<id>`. */
+        get: operations["listSurveyQuestionLabels"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/surveys/responses_count": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Counts the answers of each survey. Surveys without any are left out. */
+        get: operations["countSurveyResponses"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/surveys/stats": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Counts the events of all surveys that are not archived. */
+        get: operations["getSurveysStats"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/surveys/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Returns one survey. */
+        get: operations["getSurvey"];
+        /** The same as PATCH. */
+        put: operations["replaceSurvey"];
+        post?: never;
+        /** Deletes a survey and its flags. The events stay. */
+        delete: operations["deleteSurvey"];
+        options?: never;
+        head?: never;
+        /** Changes a survey. `end_date: null` continues one that was stopped. */
+        patch: operations["updateSurvey"];
+        trace?: never;
+    };
+    "/api/projects/{team_id}/surveys/{id}/activity": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Lists the changes of a survey, also of a deleted one. */
+        get: operations["listSurveyActivity"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/surveys/{id}/archived-response-uuids": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Lists the ids of the archived responses. */
+        get: operations["listArchivedSurveyResponses"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/surveys/{id}/duplicate_to_projects": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Copies a survey as a draft, to all of the projects or to none. Flags, actions and
+         *     events stay behind, except in the same project.
+         */
+        post: operations["duplicateSurvey"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/surveys/{id}/launch": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Starts a survey now. Changes nothing if it runs. */
+        post: operations["launchSurvey"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/surveys/{id}/responses": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Lists the responses, the newest first. */
+        get: operations["listSurveyResponses"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/surveys/{id}/responses/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The newest 50,000 responses as CSV, with a column for each question. */
+        get: operations["exportSurveyResponses"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/surveys/{id}/responses/{response_id}/archive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Leaves a response out of the results. */
+        post: operations["archiveSurveyResponse"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/surveys/{id}/responses/{response_id}/unarchive": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Counts an archived response again. */
+        post: operations["unarchiveSurveyResponse"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/surveys/{id}/stats": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Counts the events of a survey. */
+        get: operations["getSurveyStats"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/surveys/{id}/stop": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Stops a survey now. Changes nothing if it was stopped before. */
+        post: operations["stopSurvey"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
 }
 export type webhooks = Record<string, never>;
 export interface components {
@@ -4144,6 +4781,14 @@ export interface components {
          * @enum {string}
          */
         AnnotationScope: "dashboard_item" | "dashboard" | "project" | "organization";
+        Answer: {
+            /** @description A text, or a list of texts for `multiple_choice`. */
+            answer: Record<string, never>;
+            question_id: string;
+            question_index: number;
+            question_text: string;
+            question_type: string;
+        };
         Archiving: {
             /**
              * @description Disables and archives the flag too, even if it is enabled.
@@ -4160,6 +4805,30 @@ export interface components {
         };
         Assignment: {
             assignee?: components["schemas"]["Assignee"] | null;
+        };
+        AttributeName: {
+            matchedOn?: string;
+            name: string;
+            /**
+             * @description `log_attribute`, `log_resource_attribute`, `span_attribute` or
+             *     `span_resource_attribute`.
+             */
+            propertyFilterType?: string;
+        };
+        AttributeNames: {
+            /** Format: int64 */
+            count: number;
+            results: components["schemas"]["AttributeName"][];
+        };
+        AttributeValue: {
+            /** Format: int64 */
+            count: number;
+            id: string;
+            name: string;
+        };
+        AttributeValues: {
+            refreshing: boolean;
+            results: components["schemas"]["AttributeValue"][];
         };
         AutocompleteRequest: {
             /** @description Place of the cursor, in UTF-16 units. */
@@ -4179,6 +4848,9 @@ export interface components {
         BackupCodes: {
             /** @description Each works once in place of a code from the app. Shown only now. */
             backup_codes: string[];
+        };
+        Bars: {
+            results: Record<string, never>[];
         };
         BlastRadius: {
             /**
@@ -4260,6 +4932,37 @@ export interface components {
             events_queued_for_deletion: boolean;
             persons_deleted: number;
             persons_found: number;
+        };
+        ChangeLogsSettings: {
+            /**
+             * Format: int64
+             * @description `null` removes the limit.
+             * @default null
+             */
+            daily_limit_mb: number | null;
+            /** @default null */
+            distinct_id_attribute_keys: string[] | null;
+            /**
+             * Format: int32
+             * @default null
+             */
+            retention_days: number | null;
+            /** @default null */
+            session_id_attribute_keys: string[] | null;
+            /**
+             * Format: int32
+             * @default null
+             */
+            traces_retention_days: number | null;
+        };
+        ChangeView: {
+            /** @default null */
+            columns: Record<string, never>[] | null;
+            filters?: Record<string, never> | null;
+            /** @default null */
+            name: string | null;
+            /** @default null */
+            pinned: boolean | null;
         };
         CheckReset: {
             /** @description From the link. */
@@ -4595,6 +5298,21 @@ export interface components {
             /** @description Works for an hour. */
             url: string;
         };
+        Duplicate: {
+            name: string;
+            /** Format: uuid */
+            survey_id: string;
+            /** Format: int64 */
+            team_id: number;
+        };
+        DuplicateRequest: {
+            /** @description Ids of projects. This one is allowed too. */
+            target_team_ids: number[];
+        };
+        Duplicates: {
+            count: number;
+            created_surveys: components["schemas"]["Duplicate"][];
+        };
         /** @description In the format of PostHog's API. */
         EarlyAccessFeature: {
             /** Format: date-time */
@@ -4879,6 +5597,21 @@ export interface components {
             /** Format: uuid */
             uuid: string;
         };
+        EventStats: {
+            first_seen?: string | null;
+            last_seen?: string | null;
+            /** Format: int64 */
+            total_count: number;
+            /** Format: int64 */
+            total_count_only_seen: number;
+            /** Format: int64 */
+            unique_persons: number;
+            /**
+             * Format: int64
+             * @description Who saw it and did nothing. Only for `survey shown`.
+             */
+            unique_persons_only_seen: number;
+        };
         /** @description What to change. What is absent stays as it is. */
         ExperimentChange: {
             /**
@@ -5125,6 +5858,14 @@ export interface components {
             /** Format: date-time */
             updated_at: string;
         };
+        FacetValue: {
+            /** Format: int64 */
+            count: number;
+            value: string;
+        };
+        FacetValues: {
+            results: components["schemas"]["FacetValue"][];
+        };
         /** @description A feature flag, in the format of PostHog's API. */
         FeatureFlag: {
             active: boolean;
@@ -5279,6 +6020,10 @@ export interface components {
             /** @description `raw_id` of frames of an event. */
             raw_ids: string[];
         };
+        GlobalStats: {
+            rates: components["schemas"]["Rates"];
+            stats: components["schemas"]["Stats"];
+        };
         Group: {
             /** Format: date-time */
             created_at: string;
@@ -5315,6 +6060,12 @@ export interface components {
             name_plural?: string | null;
             /** @description Null removes the name. Left out, it stays. */
             name_singular?: string | null;
+        };
+        HasLogs: {
+            hasLogs: boolean;
+        };
+        HasSpans: {
+            hasSpans: boolean;
         };
         Health: {
             /** @description Version of the running server. */
@@ -5631,6 +6382,10 @@ export interface components {
             lag_seconds: number;
             name: string;
         };
+        LogCount: {
+            /** Format: int64 */
+            count: number;
+        };
         /** @enum {string} */
         LogLevel: "info" | "warn" | "error";
         LogStatus: {
@@ -5655,6 +6410,38 @@ export interface components {
         Login: {
             email: string;
             password: string;
+        };
+        LogsPage: {
+            columns?: string[] | null;
+            hasMore: boolean;
+            /** Format: int64 */
+            maxExportableLogs: number;
+            nextCursor?: string | null;
+            /** @description The query as it was understood. */
+            query: Record<string, never>;
+            /** @description Logs with `uuid`, `timestamp`, `body`, `severity_text`, `attributes` and others. */
+            results: Record<string, never>[];
+        };
+        LogsSettings: {
+            /**
+             * Format: int64
+             * @description Logs and spans in one day, UTC. More is refused with status 429.
+             */
+            daily_limit_mb?: number | null;
+            /** @description Attributes with the distinct id of a person, besides the usual names. */
+            distinct_id_attribute_keys: string[];
+            /**
+             * Format: int32
+             * @description For logs that arrive from now on.
+             */
+            retention_days: number;
+            /** @description Attributes with the id of a session, besides the usual names. */
+            session_id_attribute_keys: string[];
+            /**
+             * Format: int32
+             * @description The same for spans.
+             */
+            traces_retention_days: number;
         };
         Member: {
             /** Format: uuid */
@@ -5799,7 +6586,14 @@ export interface components {
             version: string;
         };
         NewScheduledChange: {
-            /** @description Repeated changes are not supported. */
+            /** @description Instead of an interval: five fields, in the time zone of the project. */
+            cron_expression?: string | null;
+            /**
+             * Format: date-time
+             * @description Not repeated after this.
+             */
+            end_date?: string | null;
+            /** @description Not for `add_release_condition`, which would add the same again and again. */
             is_recurring?: boolean;
             /** @description `FeatureFlag`. */
             model_name: string;
@@ -5811,7 +6605,12 @@ export interface components {
             payload: Record<string, never>;
             /** @description The id of the flag, as text or as a number. */
             record_id: string;
-            /** Format: date-time */
+            /** @description `daily`, `weekly`, `monthly` or `yearly`. */
+            recurrence_interval?: string | null;
+            /**
+             * Format: date-time
+             * @description The first time, if it is repeated.
+             */
             scheduled_at: string;
         };
         /** @description Needs `prompt`, `edits` or `config`. */
@@ -5835,6 +6634,28 @@ export interface components {
         };
         /** @description For actions without settings. What clients send anyway is ignored. */
         Nothing: Record<string, never>;
+        Nps: {
+            /**
+             * Format: int64
+             * @description 0 to 6.
+             */
+            detractors: number;
+            /**
+             * Format: int64
+             * @description 7 and 8.
+             */
+            passives: number;
+            /**
+             * Format: int64
+             * @description 9 and 10.
+             */
+            promoters: number;
+            /**
+             * Format: double
+             * @description From -100 to 100.
+             */
+            score: number;
+        };
         Numbers: {
             /** Format: int64 */
             occurrences: number;
@@ -6438,23 +7259,35 @@ export interface components {
             previous?: string | null;
             results: {
                 created_by?: Record<string, never> | null;
+                cron_expression?: string | null;
+                /** Format: date-time */
+                end_date?: string | null;
                 /** Format: date-time */
                 executed_at?: string | null;
                 /** @description Why it could not be applied. */
                 failure_reason?: string | null;
                 /** Format: int64 */
                 id: number;
+                /** @description False with an interval or a cron expression: paused. */
                 is_recurring: boolean;
+                /**
+                 * Format: date-time
+                 * @description Of a repeated change.
+                 */
+                last_executed_at?: string | null;
                 /** @description Always `FeatureFlag`. */
                 model_name: string;
                 /** @description `operation` and `value`. */
                 payload: Record<string, never>;
                 /** @description The id of the flag. */
                 record_id: string;
+                recurrence_interval?: string | null;
                 /** Format: date-time */
                 scheduled_at: string;
                 /** Format: int64 */
                 team_id: number;
+                /** @description In which the cron expression is meant. */
+                timezone?: string | null;
             }[];
         };
         /** @description One page of a list. */
@@ -6540,6 +7373,21 @@ export interface components {
                 /** @description `scheduled`, `manual` or `subscription_update`. */
                 trigger_type: string;
             }[];
+        };
+        /** @description One page of a list. */
+        Page_SurveyView: {
+            /** Format: int64 */
+            count: number;
+            /** @description Address of the next page. */
+            next?: string | null;
+            previous?: string | null;
+            results: (components["schemas"]["Survey"] & {
+                enable_iframe_embedding: boolean;
+                /** @description The keys of its flags, as `{key, value}`. */
+                feature_flag_keys: Record<string, never>[];
+                iteration_start_dates: string[];
+                user_access_level: string;
+            })[];
         };
         Person: {
             /** Format: date-time */
@@ -6814,12 +7662,39 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        QuestionStats: {
+            /** Format: double */
+            average?: number | null;
+            /**
+             * @description How often each answer was given. Empty for open questions. Typed answers of
+             *     choices are together in `<other>`.
+             */
+            distribution: Record<string, never>;
+            nps?: components["schemas"]["Nps"] | null;
+            question_id: string;
+            question_index: number;
+            question_text: string;
+            question_type: string;
+            /** Format: int64 */
+            response_count: number;
+        };
         /** @description Dates are in PostHog's format, such as `-7d`. */
         Range: {
             /** @default null */
             date_from: string | null;
             /** @default null */
             date_to: string | null;
+        };
+        /** @description Percentages of those who saw it. */
+        Rates: {
+            /** Format: double */
+            dismissal_rate: number;
+            /** Format: double */
+            response_rate: number;
+            /** Format: double */
+            unique_users_dismissal_rate: number;
+            /** Format: double */
+            unique_users_response_rate: number;
         };
         Reason: {
             condition_index?: number | null;
@@ -7014,6 +7889,30 @@ export interface components {
             /** @description The newest first, at most 1000. */
             versions: components["schemas"]["Prompt"][];
         };
+        Response: {
+            answers: components["schemas"]["Answer"][];
+            archived: boolean;
+            /** @description False if the person did not finish it. */
+            completed: boolean;
+            distinct_id: string;
+            /** @description About the browser and the place. */
+            extra: Record<string, never>;
+            /** Format: uuid */
+            person_id: string;
+            session_id?: string | null;
+            submitted_at: string;
+            /**
+             * Format: uuid
+             * @description The last event of the response.
+             */
+            uuid: string;
+        };
+        ResponsesPage: {
+            has_more: boolean;
+            limit: number;
+            offset: number;
+            results: components["schemas"]["Response"][];
+        };
         Retried: {
             /** Format: int64 */
             count: number;
@@ -7061,26 +7960,52 @@ export interface components {
         /** @description A change that waits for its time, in the format of PostHog's API. */
         ScheduledChange: {
             created_by?: Record<string, never> | null;
+            cron_expression?: string | null;
+            /** Format: date-time */
+            end_date?: string | null;
             /** Format: date-time */
             executed_at?: string | null;
             /** @description Why it could not be applied. */
             failure_reason?: string | null;
             /** Format: int64 */
             id: number;
+            /** @description False with an interval or a cron expression: paused. */
             is_recurring: boolean;
+            /**
+             * Format: date-time
+             * @description Of a repeated change.
+             */
+            last_executed_at?: string | null;
             /** @description Always `FeatureFlag`. */
             model_name: string;
             /** @description `operation` and `value`. */
             payload: Record<string, never>;
             /** @description The id of the flag. */
             record_id: string;
+            recurrence_interval?: string | null;
             /** Format: date-time */
             scheduled_at: string;
             /** Format: int64 */
             team_id: number;
+            /** @description In which the cron expression is meant. */
+            timezone?: string | null;
         };
         ScheduledChangeEdit: {
+            /** @default null */
+            cron_expression: string | null;
+            /**
+             * Format: date-time
+             * @default null
+             */
+            end_date: string | null;
+            /**
+             * @description False pauses it.
+             * @default null
+             */
+            is_recurring: boolean | null;
             payload?: Record<string, never> | null;
+            /** @default null */
+            recurrence_interval: string | null;
             /**
              * Format: date-time
              * @default null
@@ -7112,6 +8037,11 @@ export interface components {
             joins: components["schemas"]["SchemaJoin"][];
             name: string;
         };
+        /** @description What the endpoints for searching take. */
+        Search: {
+            /** @description Filters as in PostHog: `dateRange`, `serviceNames`, `filterGroup` and others. */
+            query?: Record<string, never>;
+        };
         SecondFactor: {
             /** @description Six digits from the app, or a backup code. */
             token: string;
@@ -7131,6 +8061,12 @@ export interface components {
             scopes: string[];
             /** @description The key itself, only in the answer that creates it. */
             value?: string | null;
+        };
+        ServiceName: {
+            name: string;
+        };
+        ServiceNames: {
+            results: components["schemas"]["ServiceName"][];
         };
         Session: {
             /** Format: date-time */
@@ -7169,6 +8105,13 @@ export interface components {
         SessionPage: {
             has_more: boolean;
             results: components["schemas"]["Session"][];
+        };
+        SettingsAnswer: components["schemas"]["LogsSettings"] & {
+            /**
+             * Format: int64
+             * @description Bytes that arrived today, UTC. Missing if it cannot be found out now.
+             */
+            used_today_bytes?: number | null;
         };
         Share: {
             /** Format: int64 */
@@ -7232,6 +8175,21 @@ export interface components {
             triggered_dates: string[];
             triggered_indices: number[];
         };
+        SpanCount: {
+            /** Format: int64 */
+            count: number;
+            /**
+             * Format: int64
+             * @description Traces whose root span matches.
+             */
+            traceCount: number;
+        };
+        SpansPage: {
+            hasMore: boolean;
+            nextCursor?: string | null;
+            /** @description Spans with `trace_id`, `span_id`, `name`, `duration_nano` and others. */
+            results: Record<string, never>[];
+        };
         Split: {
             /** @description Each becomes an issue of its own. */
             fingerprints: string[];
@@ -7252,6 +8210,11 @@ export interface components {
             id_map: {
                 [key: string]: components["schemas"]["Started"];
             };
+        };
+        Stats: {
+            "survey dismissed": components["schemas"]["EventStats"];
+            "survey sent": components["schemas"]["EventStats"];
+            "survey shown": components["schemas"]["EventStats"];
         };
         /** @enum {string} */
         Status: "active" | "resolved" | "suppressed";
@@ -7441,6 +8404,162 @@ export interface components {
         SuggestionKind: "table" | "column" | "property" | "function" | "event" | "keyword";
         Suggestions: {
             suggestions: components["schemas"]["Suggestion"][];
+        };
+        /** @description A survey, in the format of PostHog's API. */
+        Survey: {
+            appearance?: Record<string, never> | null;
+            archived: boolean;
+            base_language: string;
+            conditions?: Record<string, never> | null;
+            /** Format: date-time */
+            created_at: string;
+            created_by?: Record<string, never> | null;
+            /** Format: int32 */
+            current_iteration?: number | null;
+            /** Format: date-time */
+            current_iteration_start_date?: string | null;
+            /** @description Notes for the team. SDKs never get them. */
+            description: string;
+            enable_partial_responses?: boolean | null;
+            /** Format: date-time */
+            end_date?: string | null;
+            form_content?: Record<string, never> | null;
+            /** Format: uuid */
+            id: string;
+            /** @description Leaves out who has answered or dismissed it. */
+            internal_targeting_flag?: Record<string, never> | null;
+            /** Format: int32 */
+            iteration_count?: number | null;
+            /** Format: int32 */
+            iteration_frequency_days?: number | null;
+            linked_flag?: Record<string, never> | null;
+            /** Format: int64 */
+            linked_flag_id?: number | null;
+            /** Format: int64 */
+            linked_insight_id?: number | null;
+            name: string;
+            questions?: Record<string, never>[] | null;
+            repeat_until_stopped: boolean;
+            /**
+             * Format: int32
+             * @description It stops after so many answers.
+             */
+            responses_limit?: number | null;
+            /** @description `once`, `recurring` or `always`. */
+            schedule?: string | null;
+            /** Format: date-time */
+            start_date?: string | null;
+            /** @description Who can see it. Belongs to the survey. */
+            targeting_flag?: Record<string, never> | null;
+            translations?: Record<string, never> | null;
+            /** @description `popover`, `widget` or `api`. */
+            type: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        /** @description What to change. What is absent stays as it is. */
+        SurveyChange: {
+            appearance?: Record<string, never> | null;
+            /** @default null */
+            archived: boolean | null;
+            /** @default null */
+            base_language: string | null;
+            conditions?: Record<string, never> | null;
+            /**
+             * @description Notes for the team. SDKs never get them.
+             * @default null
+             */
+            description: string | null;
+            /** @default null */
+            enable_partial_responses: boolean | null;
+            /**
+             * @description Null continues a survey that was stopped.
+             * @default null
+             */
+            end_date: string | null;
+            form_content?: Record<string, never> | null;
+            /**
+             * Format: int32
+             * @default null
+             */
+            iteration_count: number | null;
+            /**
+             * Format: int32
+             * @default null
+             */
+            iteration_frequency_days: number | null;
+            /**
+             * Format: int64
+             * @description Only who has this flag sees the survey.
+             * @default null
+             */
+            linked_flag_id: number | null;
+            /**
+             * Format: int64
+             * @default null
+             */
+            linked_insight_id: number | null;
+            /** @default null */
+            name: string | null;
+            /** @default null */
+            questions: Record<string, never>[] | null;
+            /** @default null */
+            remove_targeting_flag: boolean | null;
+            /** @default null */
+            repeat_until_stopped: boolean | null;
+            /**
+             * Format: int64
+             * @description Not supported.
+             * @default null
+             */
+            response_sampling_limit: number | null;
+            /**
+             * Format: int32
+             * @default null
+             */
+            responses_limit: number | null;
+            /**
+             * @description `once`, `recurring` or `always`.
+             * @default null
+             */
+            schedule: string | null;
+            /** @default null */
+            start_date: string | null;
+            /** @description Who can see the survey, as the filters of a feature flag. */
+            targeting_flag_filters?: Record<string, never> | null;
+            /**
+             * Format: int64
+             * @description The flag it has already. Others cannot be taken.
+             * @default null
+             */
+            targeting_flag_id: number | null;
+            /** @description Texts of the whole survey by language. Those of questions are in the questions. */
+            translations?: Record<string, never> | null;
+            /**
+             * @description `popover`, `widget` or `api`.
+             * @default null
+             */
+            type: string | null;
+        };
+        SurveyStats: {
+            /** @description Only days with events, the oldest first. */
+            days?: components["schemas"]["Day"][] | null;
+            /** Format: date-time */
+            end_date?: string | null;
+            per_question_stats?: components["schemas"]["QuestionStats"][] | null;
+            rates: components["schemas"]["Rates"];
+            /** Format: date-time */
+            start_date?: string | null;
+            stats: components["schemas"]["Stats"];
+            /** Format: uuid */
+            survey_id: string;
+        };
+        SurveyView: components["schemas"]["Survey"] & {
+            enable_iframe_embedding: boolean;
+            /** @description The keys of its flags, as `{key, value}`. */
+            feature_flag_keys: Record<string, never>[];
+            iteration_start_dates: string[];
+            user_access_level: string;
         };
         SymbolSet: {
             /** Format: date-time */
@@ -7796,6 +8915,38 @@ export interface components {
         VerifyEmail: {
             /** @description From the link. */
             token: string;
+        };
+        View: {
+            columns?: Record<string, never>[] | null;
+            /** Format: date-time */
+            created_at: string;
+            created_by?: Record<string, never> | null;
+            /** @description What the page needs to show it again. */
+            filters: Record<string, never>;
+            /** Format: uuid */
+            id: string;
+            name: string;
+            pinned: boolean;
+            short_id: string;
+            /** Format: date-time */
+            updated_at: string;
+        };
+        ViewPage: {
+            count: number;
+            next?: string | null;
+            previous?: string | null;
+            results: components["schemas"]["View"][];
+        };
+        WhichSpans: {
+            /** @description All that is kept, if this is missing. */
+            dateRange?: Record<string, never>;
+            /** @default false */
+            excludeAttributes: boolean;
+            /**
+             * Format: int64
+             * @default 0
+             */
+            offset: number;
         };
     };
     responses: never;
@@ -17044,6 +18195,799 @@ export interface operations {
             };
         };
     };
+    listLogAttributes: {
+        parameters: {
+            query?: {
+                /** @description Part of the name. */
+                search?: string;
+                /** @description Name of the attribute, for its values. */
+                key?: string;
+                /** @description Part of the value. */
+                value?: string;
+                /** @description Only these names, with commas. */
+                keys?: string;
+                /** @description `log` or `resource`. */
+                attribute_type?: string;
+                /** @description JSON with `date_from` and `date_to`. */
+                dateRange?: string;
+                date_from?: string;
+                date_to?: string;
+                /** @description JSON list. */
+                serviceNames?: string;
+                limit?: string;
+                offset?: string;
+            };
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AttributeNames"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    countLogs: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Search"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LogCount"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getLogsFacetValues: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Search"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FacetValues"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    hasLogs: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HasLogs"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    queryLogs: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Search"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["LogsPage"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getLogsSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsAnswer"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    changeLogsSettings: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChangeLogsSettings"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SettingsAnswer"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getLogsSparkline: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Search"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>[];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listLogAttributeValues: {
+        parameters: {
+            query?: {
+                /** @description Part of the name. */
+                search?: string;
+                /** @description Name of the attribute, for its values. */
+                key?: string;
+                /** @description Part of the value. */
+                value?: string;
+                /** @description Only these names, with commas. */
+                keys?: string;
+                /** @description `log` or `resource`. */
+                attribute_type?: string;
+                /** @description JSON with `date_from` and `date_to`. */
+                dateRange?: string;
+                date_from?: string;
+                date_to?: string;
+                /** @description JSON list. */
+                serviceNames?: string;
+                limit?: string;
+                offset?: string;
+            };
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AttributeValues"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listLogsViews: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ViewPage"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    createLogsView: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChangeView"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["View"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getLogsView: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                short_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["View"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    deleteLogsView: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                short_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    changeLogsView: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                short_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChangeView"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["View"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     listPersons: {
         parameters: {
             query?: {
@@ -19222,6 +21166,828 @@ export interface operations {
             };
         };
     };
+    listSpanAttributes: {
+        parameters: {
+            query?: {
+                /** @description Part of the name. */
+                search?: string;
+                /** @description Name of the attribute, for its values. */
+                key?: string;
+                /** @description Part of the value. */
+                value?: string;
+                /** @description Only these names, with commas. */
+                keys?: string;
+                /** @description `log` or `resource`. */
+                attribute_type?: string;
+                /** @description JSON with `date_from` and `date_to`. */
+                dateRange?: string;
+                date_from?: string;
+                date_to?: string;
+                /** @description JSON list. */
+                serviceNames?: string;
+                limit?: string;
+                offset?: string;
+            };
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AttributeNames"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    countSpans: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Search"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpanCount"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getSpanDurations: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Search"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Bars"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    hasSpans: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HasSpans"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    querySpans: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Search"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SpansPage"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listSpanServices: {
+        parameters: {
+            query?: {
+                /** @description Part of the name. */
+                search?: string;
+                /** @description Name of the attribute, for its values. */
+                key?: string;
+                /** @description Part of the value. */
+                value?: string;
+                /** @description Only these names, with commas. */
+                keys?: string;
+                /** @description `log` or `resource`. */
+                attribute_type?: string;
+                /** @description JSON with `date_from` and `date_to`. */
+                dateRange?: string;
+                date_from?: string;
+                date_to?: string;
+                /** @description JSON list. */
+                serviceNames?: string;
+                limit?: string;
+                offset?: string;
+            };
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ServiceNames"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getSpansSparkline: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Search"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Bars"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getTrace: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                /** @description 32 hex digits */
+                trace_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["WhichSpans"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TracePage"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listSpanAttributeValues: {
+        parameters: {
+            query?: {
+                /** @description Part of the name. */
+                search?: string;
+                /** @description Name of the attribute, for its values. */
+                key?: string;
+                /** @description Part of the value. */
+                value?: string;
+                /** @description Only these names, with commas. */
+                keys?: string;
+                /** @description `log` or `resource`. */
+                attribute_type?: string;
+                /** @description JSON with `date_from` and `date_to`. */
+                dateRange?: string;
+                date_from?: string;
+                date_to?: string;
+                /** @description JSON list. */
+                serviceNames?: string;
+                limit?: string;
+                offset?: string;
+            };
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["AttributeValues"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listTracingViews: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ViewPage"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    createTracingView: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChangeView"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["View"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getTracingView: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                short_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["View"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    deleteTracingView: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                short_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    changeTracingView: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                short_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChangeView"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["View"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     requestPasswordReset: {
         parameters: {
             query?: never;
@@ -19926,6 +22692,531 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listSurveys: {
+        parameters: {
+            query?: {
+                limit?: number;
+                offset?: number;
+                /** @description In the name or the description. */
+                search?: string;
+                archived?: boolean;
+                type?: string;
+                /** @description `draft`, `running` or `complete`. */
+                status?: string;
+                linked_flag_id?: number;
+                created_by?: number;
+                /** @description Ids with commas. */
+                ids?: string;
+            };
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_SurveyView"];
+                };
+            };
+        };
+    };
+    createSurvey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SurveyChange"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SurveyView"];
+                };
+            };
+        };
+    };
+    listSurveysActivity: {
+        parameters: {
+            query?: {
+                /** @description Entries per page, at most 100. */
+                limit?: number;
+                /** @description Starts at 1. */
+                page?: number;
+            };
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+        };
+    };
+    listSurveyQuestionLabels: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+        };
+    };
+    countSurveyResponses: {
+        parameters: {
+            query?: {
+                exclude_archived?: boolean;
+                /** @description Ids with commas. */
+                survey_ids?: string;
+            };
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": {
+                        [key: string]: number;
+                    };
+                };
+            };
+        };
+    };
+    getSurveysStats: {
+        parameters: {
+            query?: {
+                /** @description A time, or a relative date such as `-7d`. */
+                date_from?: string;
+                date_to?: string;
+                /** @description Leaves out archived answers. */
+                exclude_archived?: boolean;
+                /** @description Also counts the answers to each question. */
+                include_per_question_stats?: boolean;
+                /** @description Also counts the events of each day. */
+                include_days?: boolean;
+            };
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["GlobalStats"];
+                };
+            };
+        };
+    };
+    getSurvey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SurveyView"];
+                };
+            };
+        };
+    };
+    replaceSurvey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SurveyChange"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SurveyView"];
+                };
+            };
+        };
+    };
+    deleteSurvey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+        };
+    };
+    updateSurvey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SurveyChange"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SurveyView"];
+                };
+            };
+        };
+    };
+    listSurveyActivity: {
+        parameters: {
+            query?: {
+                /** @description Entries per page, at most 100. */
+                limit?: number;
+                /** @description Starts at 1. */
+                page?: number;
+            };
+            header?: never;
+            path: {
+                team_id: number;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+        };
+    };
+    listArchivedSurveyResponses: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": string[];
+                };
+            };
+        };
+    };
+    duplicateSurvey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["DuplicateRequest"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Duplicates"];
+                };
+            };
+        };
+    };
+    launchSurvey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SurveyView"];
+                };
+            };
+        };
+    };
+    listSurveyResponses: {
+        parameters: {
+            query?: {
+                /** @description A time, or a relative date such as `-7d`. */
+                since?: string;
+                until?: string;
+                /** @description Only responses with an answer to this question, and only that answer. */
+                question_id?: string;
+                /** @description Needs `question_id`, as does `score_gte`. */
+                score_lte?: number;
+                score_gte?: number;
+                exclude_archived?: boolean;
+                /** @description 1 to 500, or 100. */
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path: {
+                team_id: number;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResponsesPage"];
+                };
+            };
+        };
+    };
+    exportSurveyResponses: {
+        parameters: {
+            query?: {
+                /** @description A time, or a relative date such as `-7d`. */
+                since?: string;
+                until?: string;
+                /** @description Only responses with an answer to this question, and only that answer. */
+                question_id?: string;
+                /** @description Needs `question_id`, as does `score_gte`. */
+                score_lte?: number;
+                score_gte?: number;
+                exclude_archived?: boolean;
+                /** @description 1 to 500, or 100. */
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path: {
+                team_id: number;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/csv": string;
+                };
+            };
+        };
+    };
+    archiveSurveyResponse: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: string;
+                response_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": number;
+                };
+            };
+        };
+    };
+    unarchiveSurveyResponse: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: string;
+                response_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/plain": number;
+                };
+            };
+        };
+    };
+    getSurveyStats: {
+        parameters: {
+            query?: {
+                /** @description A time, or a relative date such as `-7d`. */
+                date_from?: string;
+                date_to?: string;
+                /** @description Leaves out archived answers. */
+                exclude_archived?: boolean;
+                /** @description Also counts the answers to each question. */
+                include_per_question_stats?: boolean;
+                /** @description Also counts the events of each day. */
+                include_days?: boolean;
+            };
+            header?: never;
+            path: {
+                team_id: number;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SurveyStats"];
+                };
+            };
+        };
+    };
+    stopSurvey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SurveyView"];
                 };
             };
         };

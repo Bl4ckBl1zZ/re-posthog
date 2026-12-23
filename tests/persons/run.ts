@@ -16,8 +16,6 @@ const SIZE: Size = quick
 /** Nobody waits longer than this. */
 const MOST_MS = 2000;
 const RATE = 500;
-/** As in deploy/compose.yml. */
-const MEMORY = { app: 768, postgres: 512, clickhouse: 2048 };
 const LIMITS = { cpus: 2, memoryMb: 4096 };
 
 const directory = results("persons");
@@ -30,7 +28,7 @@ const say = (line: string) => {
 const began = Date.now();
 const clock = () => `${((Date.now() - began) / 1000).toFixed(0)} s`;
 
-const stack = await Stack.start({ ...app, diskGb: 30, memory: MEMORY });
+const stack = await Stack.start({ ...app, diskGb: 30 });
 try {
   const accounts = await seedAccounts(stack, ["Large", "Second", "Third", "Fourth"]);
   const [team] = accounts.teams;
@@ -189,11 +187,11 @@ try {
   const deleting = Date.now();
   await done("persons.delete_events", 10);
   say(`- events of ${2016} deleted persons: ${((Date.now() - deleting) / 1000).toFixed(0)} s after the last request`);
-  const left = await stack.clickhouse(`SELECT count() FROM events WHERE team_id = ${team.id} AND distinct_id = 'user-${some(500)}' AND NOT has(JSONExtractKeys(properties), 'live')`);
+  const left = await stack.analytics(`SELECT count() FROM events WHERE team_id = ${team.id} AND distinct_id = 'user-${some(500)}' AND NOT has(JSONExtractKeys(properties), 'live')`);
   if (left.trim() !== "0") problems.push(`${left.trim()} events of a deleted person are left`);
-  const overrides = () => stack.clickhouse("SELECT count() FROM person_overrides FINAL WHERE version = 1700000000000000");
+  const overrides = () => stack.analytics("SELECT count() FROM person_overrides FINAL WHERE version = 1700000000000000");
   const before = Number(await overrides());
-  const all = Number(await stack.clickhouse("SELECT count() FROM person_overrides FINAL"));
+  const all = Number(await stack.analytics("SELECT count() FROM person_overrides FINAL"));
   // Pages must not suffer from a job either.
   const during = (async () => {
     await sleep(2000);
@@ -222,7 +220,7 @@ try {
   sampling = false;
   await watch;
   // Only those of visitors without a person: some of the others were deleted above.
-  const seen = async () => stack.clickhouse(`SELECT count() = uniqExact(uuid), count() FROM events FINAL WHERE team_id = ${team.id}
+  const seen = async () => stack.analytics(`SELECT count() = uniqExact(uuid), count() FROM events FINAL WHERE team_id = ${team.id}
     AND position(properties, '"counted":true') > 0 AND timestamp > now() - INTERVAL 2 HOUR`);
   const wanted = `1\t${traffic.counted}`;
   await until(`all ${traffic.counted} events are stored`, 120, async () => (await seen()).trim() === wanted);

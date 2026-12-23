@@ -32,6 +32,10 @@ Ingestion adds the cost (`enrich.rs`, `cost.rs`), in PostHog's properties. A cos
 do prices in `$ai_input_token_price` and `$ai_output_token_price`. All others come from `crates/ai/src/prices.json`,
 in US dollars per token, one model per line. To change a price, change the file. It applies to events from then on.
 
+The results are those of PostHog, checked with its own code on what the SDKs send. That includes one that is too high:
+OpenTelemetry libraries for Claude count the cache in the input tokens, and its price is added on top. The spans of
+Anthropic's own SDK are read right.
+
 A model that is not in the table is matched by the longest name in it that is a part: `gpt-4o-2024-08-06` is a
 `gpt-4o`. A model without a match has no cost, and the page says how many calls that are.
 

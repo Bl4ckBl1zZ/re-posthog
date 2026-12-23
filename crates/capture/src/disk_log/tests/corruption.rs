@@ -371,8 +371,25 @@ async fn never_forgets_consumers() {
     }
     let fs = original.copy();
     fs.erase("events/end");
-    fs.erase("streams");
     open(&fs, &config()).unwrap();
+    // It must not look as if there was no log.
+    for others in [&[][..], &["id"], &["events"]] {
+        let fs = original.copy();
+        for gone in ["streams"].iter().chain(others) {
+            fs.erase(gone);
+        }
+        assert!(refuses(&fs, &config()).contains("is gone"));
+    }
+    for fs in [SimFs::new(), original.copy()] {
+        let mut config = config();
+        config.create = false;
+        if fs.names_at("/").is_empty() {
+            assert!(refuses(&fs, &config).contains("there is no log"));
+            assert!(fs.names_at("/").is_empty());
+        } else {
+            open(&fs, &config).unwrap();
+        }
+    }
 }
 
 #[tokio::test]

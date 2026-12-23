@@ -126,6 +126,14 @@ grep -q "running at 127.0.0.1:$PORT" "$WORK/out" || fail 'quotes in .env'
 [[ $(docker inspect -f '{{.HostConfig.Memory}}' "$(service postgres)") == 629145600 ]] || fail 'memory limit from .env'
 check 'memory limits and quotes in .env'
 
+# In a container that only has the socket of Docker, as a scheduled job of Dokploy:
+# there the published port is another machine's.
+docker run --rm --label job=rewrite --label lane=pack --memory 300m -e HELPER_OPTIONS -e COMPOSE_PROJECT_NAME -v /var/run/docker.sock:/var/run/docker.sock \
+  -v "$(command -v docker):/usr/bin/docker:ro" -v /usr/libexec/docker/cli-plugins:/usr/libexec/docker/cli-plugins:ro -v "$DIR:$DIR" \
+  --entrypoint "$DIR/analytics" "$POSTGRES_IMAGE" status > "$WORK/out" 2>&1 || { cat "$WORK/out"; fail 'status in a container'; }
+grep -q 'ready: 200' "$WORK/out" || { cat "$WORK/out"; fail 'status in a container cannot reach the app'; }
+check 'status in a container'
+
 start=$SECONDS
 docker stop "$(service app)" "$(service clickhouse)" "$(service postgres)" > /dev/null
 codes=$(docker inspect -f '{{.State.ExitCode}}' "$(service app)" "$(service postgres)" "$(service clickhouse)" | tr '\n' ' ')

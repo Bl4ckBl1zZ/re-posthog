@@ -63,16 +63,16 @@ export async function seedLarge(stack: Stack, accounts: Accounts, size: Size) {
   // Autovacuum does this on a server that has run for a while.
   await stack.sql("VACUUM ANALYZE persons, person_distinct_ids, groups;");
 
-  await stack.clickhouse(`INSERT INTO persons (team_id, id, properties, is_identified, created_at, version, is_deleted)
-    SELECT team_id, uuid, properties, is_identified, created_at, version, 0 FROM postgresql('{postgres}', 'analytics', 'persons', 'dev', 'dev')`);
-  await stack.clickhouse(`INSERT INTO groups (team_id, type_index, group_key, properties, created_at, version, is_deleted)
-    SELECT team_id, type_index, group_key, properties, created_at, version, 0 FROM postgresql('{postgres}', 'analytics', 'groups', 'dev', 'dev')`);
-  await stack.clickhouse(`INSERT INTO person_overrides (team_id, distinct_id, person_id, version, is_deleted)
+  await stack.analytics(`INSERT INTO persons (team_id, id, properties, is_identified, created_at, version, is_deleted)
+    SELECT team_id, uuid, properties, is_identified, created_at, version, 0 FROM postgresql('{postgres}', 'analytics', 'persons', 'analytics', 'dev')`);
+  await stack.analytics(`INSERT INTO groups (team_id, type_index, group_key, properties, created_at, version, is_deleted)
+    SELECT team_id, type_index, group_key, properties, created_at, version, 0 FROM postgresql('{postgres}', 'analytics', 'groups', 'analytics', 'dev')`);
+  await stack.analytics(`INSERT INTO person_overrides (team_id, distinct_id, person_id, version, is_deleted)
     SELECT ${team.id}, toString(${uuidOf("anonymous")}), ${uuidOf("person")}, 1700000000000000, 0
     FROM (SELECT 2 * (number + 1) AS n FROM numbers(${size.overrides}))`);
   const part = 1_000_000;
   for (let from = 0; from < size.events; from += part) {
-    await stack.clickhouse(`INSERT INTO events (team_id, uuid, event, distinct_id, timestamp, created_at, properties, elements_chain,
+    await stack.analytics(`INSERT INTO events (team_id, uuid, event, distinct_id, timestamp, created_at, properties, elements_chain,
         person_id, person_created_at, person_properties, person_mode, group_0, session_id, historical_migration, version)
       SELECT ${team.id}, generateUUIDv7(number), ['$pageview', '$pageview', '$autocapture', '$pageleave', 'order placed', 'item added'][1 + number % 6],
         is_anonymous ? toString(${uuidOf("anonymous")}) : concat('user-', toString(n)),

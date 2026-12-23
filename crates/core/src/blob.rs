@@ -51,7 +51,9 @@ pub trait BlobStore: Send + Sync {
         None
     }
 
-    /// Checks the store, and accepts files again if it works.
+    /// Checks the store, and accepts files again if it works. Directories can be away for
+    /// a moment meanwhile, so nothing may use the files, least of all what takes "not
+    /// found" for "nothing left to delete".
     async fn reopen(&self) -> Result<(), BlobError> {
         Ok(())
     }

@@ -6,7 +6,7 @@ use serde::Deserialize;
 use serde_json::Value;
 
 use super::schema::Shared;
-use super::sql::{Sql, func, infix};
+use super::sql::{Name, Sql, func, infix};
 
 /// A line is `source` or `medium`, the channel if someone paid for it, the channel if
 /// not, and all names that have these. From PostHog's `channel_definitions.json` (MIT),
@@ -50,11 +50,12 @@ impl Names {
         all
     }
 
-    fn line(&self, name: Sql, other: Sql) -> Sql {
+    /// 0 for other names.
+    fn line(&self, name: Sql) -> Sql {
         let (names, lines) = (self.names.clone(), self.lines.clone());
         func(
             "transform",
-            [name, Sql::Array(names), Sql::Array(lines), other],
+            [name, Sql::Array(names), Sql::Array(lines), Sql::Int(0)],
         )
     }
 
@@ -130,6 +131,28 @@ fn any(list: Vec<Sql>) -> Sql {
     Sql::Infix("OR", list)
 }
 
+/// Calculates `values` once and hands them to `body`, however often that uses them. The
+/// `name` is a fixed one, since the same column must be the same SQL each time.
+fn bind<const N: usize>(
+    shared: &mut Shared,
+    name: &'static str,
+    values: [Sql; N],
+    body: impl FnOnce(&mut Shared, [Sql; N]) -> Sql,
+) -> Sql {
+    let one = Name::Fixed(name);
+    let mut index = 0;
+    let parts = [(); N].map(|()| {
+        index += 1;
+        func("tupleElement", [Sql::Name(one), Sql::Int(index)])
+    });
+    let body = Sql::Lambda(vec![one], Box::new(body(shared, parts)));
+    let values = Sql::Array(vec![Sql::Tuple(values.into())]);
+    func(
+        "arrayElement",
+        [func("arrayMap", [body, values]), Sql::Int(1)],
+    )
+}
+
 fn condition(shared: &mut Shared, entry: &Entry, condition: &Condition) -> Option<Sql> {
     let value = match condition.key.as_str() {
         "utm_source" => text(entry.source.clone()),
@@ -178,7 +201,112 @@ fn condition(shared: &mut Shared, entry: &Entry, condition: &Condition) -> Optio
 }
 
 /// The channel as text. Never NULL.
-pub(crate) fn channel_type(shared: &mut Shared, entry: &Entry) -> Sql {
+pub(crate) fn channel_type(shared: &mut Shared, entry: Entry) -> Sql {
+    let Entry {
+        source,
+        medium,
+        campaign,
+        domain,
+        url,
+        gclid,
+        fbclid,
+        gad_source,
+    } = entry;
+    let values = [
+        source, medium, campaign, domain, url, gclid, fbclid, gad_source,
+    ];
+    bind(shared, "entry", values.map(text), |shared, values| {
+        let [
+            source,
+            medium,
+            campaign,
+            domain,
+            url,
+            gclid,
+            fbclid,
+            gad_source,
+        ] = values;
+        let entry = Entry {
+            source,
+            medium,
+            campaign,
+            domain,
+            url,
+            gclid,
+            fbclid,
+            gad_source,
+        };
+        let word = |value: &Sql| {
+            let known = [is_known(value.clone()), value.clone(), Sql::Text("")];
+            func("lower", [func("if", known)])
+        };
+        let words = [
+            &entry.source,
+            &entry.medium,
+            &entry.campaign,
+            &entry.gad_source,
+        ];
+        let words = words.map(word);
+        bind(
+            shared,
+            "words",
+            words,
+            |shared, [source, medium, campaign, gad]| {
+                let short = |name: &Sql| func("cutToFirstSignificantSubdomain", [name.clone()]);
+                let names = Sql::Array(vec![
+                    source.clone(),
+                    short(&source),
+                    entry.domain.clone(),
+                    short(&entry.domain),
+                ]);
+                let name = Name::Fixed("site");
+                let line = Sql::Lambda(vec![name], Box::new(SOURCES.line(Sql::Name(name))));
+                // The long list is in the statement only once.
+                let lines = func("arrayMap", [line, names]);
+                let is_paid = any(vec![
+                    one_of(&medium, &["cpc", "cpm", "cpv", "cpa", "ppc", "retargeting"]),
+                    func("startsWith", [medium.clone(), Sql::Text("paid")]),
+                    is_known(entry.gclid.clone()),
+                    func("notEmpty", [gad.clone()]),
+                ]);
+                let known = Known {
+                    source,
+                    medium,
+                    campaign,
+                    gad_source: gad,
+                };
+                bind(
+                    shared,
+                    "found",
+                    [lines, is_paid],
+                    |shared, [lines, is_paid]| named(shared, &entry, &known, &lines, &is_paid),
+                )
+            },
+        )
+    })
+}
+
+/// Texts in small letters, empty if they are not known.
+struct Known {
+    source: Sql,
+    medium: Sql,
+    campaign: Sql,
+    gad_source: Sql,
+}
+
+fn one_of(value: &Sql, list: &[&'static str]) -> Sql {
+    let list = list.iter().map(|text| Sql::Text(text)).collect();
+    infix("IN", value.clone(), Sql::Tuple(list))
+}
+
+/// `lines` has those of the source, its short form, the domain and its short form.
+fn named(shared: &mut Shared, entry: &Entry, known: &Known, lines: &Sql, is_paid: &Sql) -> Sql {
+    let Known {
+        source,
+        medium,
+        campaign,
+        gad_source,
+    } = known;
     let mut cases = vec![];
     for rule in &shared.env.channel_rules {
         let items = rule.items.iter();
@@ -193,36 +321,17 @@ pub(crate) fn channel_type(shared: &mut Shared, entry: &Entry) -> Sql {
         cases.extend([is_met, shared.text(&rule.channel_type)]);
     }
 
-    let word = |value: &Sql| {
-        let value = value.clone();
-        let known = func("if", [is_known(value.clone()), text(value), Sql::Text("")]);
-        func("lower", [known])
-    };
-    let source = word(&entry.source);
-    let medium = word(&entry.medium);
-    let campaign = word(&entry.campaign);
-    let gad_source = word(&entry.gad_source);
-    let domain = text(entry.domain.clone());
+    let domain = &entry.domain;
     let from_facebook = is_known(entry.fbclid.clone());
     let campaign_is = |pattern| func("match", [campaign.clone(), Sql::Text(pattern)]);
     let filled = |value: &Sql| func("notEmpty", [value.clone()]);
     let equals = |value: &Sql, other| infix("=", value.clone(), Sql::Text(other));
-    let one_of = |value: &Sql, list: &[&'static str]| {
-        let list = list.iter().map(|text| Sql::Text(text)).collect();
-        infix("IN", value.clone(), Sql::Tuple(list))
-    };
-    let is_paid = any(vec![
-        one_of(&medium, &["cpc", "cpm", "cpv", "cpa", "ppc", "retargeting"]),
-        func("startsWith", [medium.clone(), Sql::Text("paid")]),
-        is_known(entry.gclid.clone()),
-        filled(&gad_source),
-    ]);
     let is_direct = Sql::Infix(
         "AND",
         vec![
-            equals(&domain, "$direct"),
-            equals(&medium, ""),
-            one_of(&source, &["", "(direct)", "direct", "$direct"]),
+            equals(domain, "$direct"),
+            equals(medium, ""),
+            one_of(source, &["", "(direct)", "direct", "$direct"]),
             func("not", [from_facebook.clone()]),
             func("not", [is_paid.clone()]),
         ],
@@ -230,11 +339,11 @@ pub(crate) fn channel_type(shared: &mut Shared, entry: &Entry) -> Sql {
     let either = |paid: &'static str, organic: &'static str| {
         func("if", [is_paid.clone(), Sql::Text(paid), Sql::Text(organic)])
     };
-    // The long lists are in the statement only twice for each of the two.
-    let site = |name: &Sql| {
-        let short = func("cutToFirstSignificantSubdomain", [name.clone()]);
-        let short = SOURCES.line(short, Sql::Int(0));
-        SOURCES.channel(SOURCES.line(name.clone(), short), is_paid.clone())
+    let site = |index: i64| {
+        let line = |index| func("arrayElement", [lines.clone(), Sql::Int(index)]);
+        let found = infix("!=", line(index), Sql::Int(0));
+        let line = func("if", [found, line(index), line(index + 1)]);
+        SOURCES.channel(line, is_paid.clone())
     };
     let shopping = campaign_is("(([^a-df-z]|^)shop|shopping)");
     let shopping = func(
@@ -245,11 +354,11 @@ pub(crate) fn channel_type(shared: &mut Shared, entry: &Entry) -> Sql {
             Sql::Null,
         ],
     );
-    let medium_line = MEDIUMS.line(medium.clone(), Sql::Int(0));
+    let medium_line = MEDIUMS.line(medium.clone());
     let rest = func(
         "multiIf",
         [
-            Sql::Infix("AND", vec![is_paid.clone(), equals(&gad_source, "1")]),
+            Sql::Infix("AND", vec![is_paid.clone(), equals(gad_source, "1")]),
             Sql::Text("Paid Search"),
             campaign_is("video"),
             either("Paid Video", "Organic Video"),
@@ -265,9 +374,9 @@ pub(crate) fn channel_type(shared: &mut Shared, entry: &Entry) -> Sql {
             either("Paid Social", "Organic Social"),
             is_paid.clone(),
             Sql::Text("Paid Unknown"),
-            equals(&domain, "$direct"),
+            equals(domain, "$direct"),
             Sql::Text("Direct"),
-            filled(&domain),
+            filled(domain),
             Sql::Text("Referral"),
             Sql::Text("Unknown"),
         ],
@@ -275,10 +384,10 @@ pub(crate) fn channel_type(shared: &mut Shared, entry: &Entry) -> Sql {
     let named = func(
         "coalesce",
         [
-            site(&source),
+            site(1),
             shopping,
             MEDIUMS.channel(medium_line, is_paid.clone()),
-            site(&domain),
+            site(3),
             rest,
         ],
     );

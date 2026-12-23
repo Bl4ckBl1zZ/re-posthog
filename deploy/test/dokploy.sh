@@ -19,7 +19,14 @@ address=$(hostname -I | cut -d' ' -f1)
 
 if ! docker service inspect dokploy > /dev/null 2>&1; then
   curl -fsSL https://dokploy.com/install.sh > "$work/install.sh"
-  quietly env ADVERTISE_ADDR="$address" bash "$work/install.sh"
+  # It refuses if port 443 is in use, also for a moment.
+  for _ in {1..6}; do
+    if env ADVERTISE_ADDR="$address" bash "$work/install.sh" > "$work/out" 2>&1; then break; fi
+    grep -q 'already running on port' "$work/out" || break
+    ss -tulnp | grep -E ':(80|443|3000) ' || true
+    sleep 10
+  done
+  docker service inspect dokploy > /dev/null 2>&1 || { tail -50 "$work/out"; fail 'Dokploy was not installed'; }
 fi
 for _ in {1..150}; do if curl -fs http://127.0.0.1:3000/api/trpc/settings.health > /dev/null; then break; fi; sleep 2; done
 docker service inspect dokploy --format '{{.Spec.TaskTemplate.ContainerSpec.Image}}' | cut -d@ -f1
@@ -164,4 +171,15 @@ ready
 for file in before later update; do complete "$work/$file"; done
 quietly "$code/analytics" restore --finish
 check 'back to the version before, with all events'
+# The data volume is gone, for example because Dokploy deleted unused volumes.
+docker rm -f "$app-app-1" > /dev/null
+docker volume rm "${app}_app-data" > /dev/null
+client deploy analytics > /dev/null
+for _ in {1..60}; do if docker logs "$app-app-1" 2>&1 | grep -q 'THE LOG IS MISSING'; then break; fi; sleep 1; done
+docker logs "$app-app-1" 2>&1 | grep 'THE LOG IS MISSING' | tail -1 | cut -c1-300 || fail 'it does not say that the log is missing'
+[[ $(site -o /dev/null -w '%{http_code}' "$URL/_ready") == 503 ]] || fail 'it started empty'
+quietly "$code/analytics" restore "$last" --yes
+ready
+complete "$work/before"
+check 'without its data volume it refuses, and a restore brings it back'
 echo "dokploy: all passed in $SECONDS s"

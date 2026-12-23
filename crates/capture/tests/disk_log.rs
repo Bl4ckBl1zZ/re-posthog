@@ -12,7 +12,7 @@ use Consumer::{Ingest, Mirror};
 use Stream::{Events, Replay};
 use app_capture::disk_log::{Config, DiskLog, Level, Limits, read_id, reset_to_copy};
 use app_core::log::{Consumer, DurableLog, Entry, LogError, Offset, Position, Start, Stream};
-use app_core::testing::check_log_contract;
+use app_core::testing::{assert_token, check_log_contract};
 use bytes::Bytes;
 
 const CHILD_DIR: &str = "DISK_LOG_CHILD_DIR";
@@ -363,7 +363,7 @@ async fn a_batch_keeps_its_token_when_the_log_gets_a_new_id() {
     log.register(Events, Ingest, Start::Oldest).await.unwrap();
     log.register(Events, Mirror, Start::Oldest).await.unwrap();
     let old = log.prepare(Events, Ingest, 3).await.unwrap();
-    assert_eq!(old, format!("{old_id}:events:ingest:0-3"));
+    assert_token(&old, &old_id, "events:ingest:0-3");
     drop(log);
     // As in a copy.
     std::fs::rename(dir.path().join("id"), dir.path().join("copy-of")).unwrap();
@@ -375,11 +375,11 @@ async fn a_batch_keeps_its_token_when_the_log_gets_a_new_id() {
     let log = DiskLog::open(small(dir.path())).await.unwrap();
     // Changes to another consumer do not touch it.
     let mirror = log.prepare(Events, Mirror, 5).await.unwrap();
-    assert_eq!(mirror, format!("{}:events:mirror:0-5", log.log_id()));
+    assert_token(&mirror, log.log_id(), "events:mirror:0-5");
     assert_eq!(log.prepare(Events, Ingest, 3).await.unwrap(), old);
     log.commit(Events, Ingest, 3).await.unwrap();
     let new = log.prepare(Events, Ingest, 5).await.unwrap();
-    assert_eq!(new, format!("{}:events:ingest:3-5", log.log_id()));
+    assert_token(&new, log.log_id(), "events:ingest:3-5");
 }
 
 #[tokio::test]
@@ -511,4 +511,25 @@ async fn a_full_file_system_stops_only_appends() {
             .unwrap();
         println!("round {round}: {count} records until it was full");
     }
+}
+
+/// Somebody goes on with an older copy, with the same id. ClickHouse knows the tokens that
+/// the log gave out since then.
+#[tokio::test]
+async fn an_older_copy_gives_no_token_twice() {
+    let dir = tempfile::tempdir().unwrap();
+    let (now, older) = (dir.path().join("now"), dir.path().join("older"));
+    let open = async |path: &std::path::Path| DiskLog::open(small(path)).await.unwrap();
+    let log = open(&now).await;
+    log.append(Events, vec![Bytes::new(); 2]).await.unwrap();
+    log.register(Events, Ingest, Start::Oldest).await.unwrap();
+    drop(log);
+    copy(&now, &older);
+    let mut tokens = vec![];
+    for path in [&now, &older] {
+        let log = open(path).await;
+        log.append(Events, vec![Bytes::new()]).await.unwrap();
+        tokens.push(log.prepare(Events, Ingest, 3).await.unwrap());
+    }
+    assert_ne!(tokens[0], tokens[1]);
 }

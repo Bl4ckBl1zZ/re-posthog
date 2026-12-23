@@ -10,6 +10,8 @@ pub(super) trait Fs: Send + Sync + 'static {
     /// Names in a directory, or `None` if it does not exist.
     fn list(&self, dir: &Path) -> io::Result<Option<Vec<String>>>;
     fn create_dir(&self, path: &Path) -> io::Result<()>;
+    /// Fails if something is in it.
+    fn remove_dir(&self, path: &Path) -> io::Result<()>;
     fn open_dir(&self, path: &Path) -> io::Result<Box<dyn Dir>>;
     /// Takes an exclusive lock that ends when the result is dropped.
     fn lock(&self, path: &Path) -> io::Result<Box<dyn Send + Sync>>;
@@ -156,6 +158,10 @@ impl Fs for Disk {
 
     fn create_dir(&self, path: &Path) -> io::Result<()> {
         std::fs::create_dir(path)
+    }
+
+    fn remove_dir(&self, path: &Path) -> io::Result<()> {
+        std::fs::remove_dir(path)
     }
 
     fn open_dir(&self, path: &Path) -> io::Result<Box<dyn Dir>> {

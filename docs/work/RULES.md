@@ -10,6 +10,7 @@ Speed first. No pull requests, no waiting for CI, no review rounds, no planted b
 - Edit files outside your part only if you must, and keep it small.
 - Migrations: use the number you were given. In ClickHouse only add columns, indexes and tables:
   `DROP`, `MATERIALIZE`, `UPDATE` and changed types rewrite every part, also with `IF EXISTS`.
+  Files in `migrations/released.txt` never change. It is filled at each release.
   A lane whose `events` has an index `ai_trace_id_index` has an old form of 0006: run
   `dev lane-db <lane> reset` once.
 - Write the tests that show the feature works (success, bad input, no access, other project).
@@ -31,9 +32,10 @@ Postgres: 0010 copy of app data; 0011 definitions; 0012 insights;
 actions; 0023 dashboards; 0024 alerts; 0025 early access;
 0026 destinations; 0027 cohort_fingerprints; 0028 cohort_history; 0029 event_retention;
 0030 error_spikes; 0031 recording_unknown_parts; 0032 repeated_flag_changes; 0033 person_search;
-0034 migration_paused; 0035 destination_pause; the next free one is 0036: push the line here before you use it.
+0034 migration_paused; 0035 destination_pause; 0036 disk_log; the next free one is 0037: push the line here before you use it.
 ClickHouse: 0004 error tracking; 0005 logs; 0006 AI; 0007 insights speed; 0008 web analytics;
-0009 person and group index; 0010 other `$` properties (N1); the next free one is 0011.
+0009 person and group index; 0010 other `$` properties (N1); 0011 exchange rates after 2024 (N7); 0012 copied logs and spans (N8);
+0013 sessions (web analytics); the next free one is 0014.
 Files have the number and a name; add ClickHouse ones to `crates/core/src/schema.rs`.
 
 ## Where things go
@@ -53,6 +55,10 @@ Two places, both good. Take the one with the shorter queue:
   waiting too, kills the job before it starts, and the place in the queue is lost. Same for the
   limit of the tool you start it with: run it in the background. A new lane needs
   `dev lane-db <lane:port> create` first.
+- Servers on one Postgres database but with different data directories refuse each other's log
+  (migration 0036). Give each its own LOG_NAME, as the tests of app-api do.
+- Before each push: `git pull --rebase origin master`, then `git diff origin/master --stat` shows
+  only your files. A hook refuses commits that remove more than 4,000 lines.
 - VM (closed since 23 December, 04:00: the hours are used up, everything runs in local slots): `wsl -d rewrite -e dev boat-run <lane:port> '<path>' -- <cmd>`, 8 cores each
   (`dev boat-run --status`). For whole suites, large data and browsers. The hours are limited, so
   no trial runs there: check first that it compiles. Never --start or --stop. The VM gets the

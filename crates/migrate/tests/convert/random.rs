@@ -2,7 +2,7 @@
 //! gives a note, and what is `Ready` fits PostHog's schema.
 
 use app_migrate::convert::{
-    CohortRow, Conversion, FlagRow, NoteKind, Outcome, convert_action, convert_cohort,
+    CohortRow, Conversion, FlagRow, NoteKind, OldForms, Outcome, convert_action, convert_cohort,
     convert_dashboard_filters, convert_flag, convert_insight, convert_tile_overrides,
 };
 use proptest::prelude::*;
@@ -431,7 +431,7 @@ proptest! {
             filters["groups"] = json!([group]);
         }
         let convert = |filters: &Value, rollout_percentage| {
-            convert_flag(FlagRow { filters, rollout_percentage, has_encrypted_payloads: encrypted })
+            convert_flag(FlagRow { filters, rollout_percentage, has_encrypted_payloads: encrypted, old: OldForms::default() })
         };
         let result = convert(&filters, column);
         crate::flags::same_for_the_server(&filters, &result);
@@ -458,7 +458,7 @@ proptest! {
             convert_action(Some(&step), &[]),
             convert_cohort(CohortRow { filters: Some(&cohort), ..Default::default() }),
             convert_cohort(CohortRow { groups: Some(&json!([with(json!({"event_id": "a"}))])), ..Default::default() }),
-            convert_flag(FlagRow { filters: &flag, rollout_percentage: None, has_encrypted_payloads: false }),
+            convert_flag(FlagRow { filters: &flag, rollout_percentage: None, has_encrypted_payloads: false, old: OldForms::default() }),
         ] {
             prop_assert!(result.notes.iter().any(|n| n.path.contains("[key")), "{:?}", result);
         }
@@ -484,6 +484,7 @@ fn deep_input_does_not_overflow() {
             filters: &deep,
             rollout_percentage: None,
             has_encrypted_payloads: false,
+            old: OldForms::default(),
         }),
     ] {
         assert_eq!(
@@ -714,6 +715,7 @@ fn nothing_disappears_silently() {
                     filters: &filters,
                     rollout_percentage: None,
                     has_encrypted_payloads: false,
+                    old: OldForms::default(),
                 };
                 check(
                     format!("flag, groups {with_groups}"),

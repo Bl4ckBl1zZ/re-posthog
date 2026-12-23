@@ -8,7 +8,7 @@ use utoipa_axum::{router::OpenApiRouter, routes};
 
 pub mod accounts;
 mod addresses;
-mod disk;
+pub mod disk;
 mod instance;
 pub mod server;
 mod web;
@@ -54,10 +54,12 @@ fn modules() -> OpenApiRouter<Context> {
         .merge(app_flags::routes())
         .merge(app_ingest::routes())
         .merge(app_jobs::routes())
+        .merge(app_logs::routes())
         .merge(app_persons::routes())
         .merge(app_product::routes())
         .merge(app_query::routes())
         .merge(app_replay::routes())
+        .merge(app_surveys::routes())
 }
 
 /// The API description the web client is generated from.

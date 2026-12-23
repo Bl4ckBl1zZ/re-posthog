@@ -369,7 +369,9 @@ async fn list(
          AND ($8::text IS NULL OR lower(key) = lower($8)) \
          AND ($9::text IS NULL OR evaluation_runtime = $9) \
          AND ($10::text[] IS NULL OR tags && $10) \
-         AND {of_type} AND (NOT $11 OR {STALE})"
+         AND {of_type} AND (NOT $11 OR {STALE}) \
+         AND NOT EXISTS (SELECT FROM surveys WHERE feature_flags.id \
+           IN (targeting_flag_id, internal_targeting_flag_id))"
     );
     let count = format!("SELECT count(*) FROM feature_flags WHERE {chosen}");
     let rows = format!(
@@ -729,8 +731,11 @@ async fn copy_to(
     // means the same everywhere is copied.
     if request.copy_schedule {
         sqlx::query(
-            "INSERT INTO scheduled_flag_changes (flag_id, change, run_at, created_by) \
-             SELECT $2, change, run_at, $3 FROM scheduled_flag_changes \
+            "INSERT INTO scheduled_flag_changes (flag_id, change, run_at, created_by, \
+             is_recurring, recurrence_interval, cron_expression, timezone, end_date) \
+             SELECT $2, change, run_at, $3, \
+             is_recurring, recurrence_interval, cron_expression, timezone, end_date \
+             FROM scheduled_flag_changes \
              WHERE flag_id = $1 AND executed_at IS NULL \
              AND change ->> 'operation' IN ('update_status', 'update_variants')",
         )

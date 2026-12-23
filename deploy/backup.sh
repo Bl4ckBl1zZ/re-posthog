@@ -341,6 +341,10 @@ out=/backups/.partial-$1/recordings.tsv
 work=/backups/.recordings
 : > "$out"
 if [[ ! -d /data/blobs ]]; then exit 0; fi
+# While the app starts it can rename directories, and files would be missing here. It
+# does not if somebody else has this lock.
+exec 9< /data/blobs
+flock -s 9
 mkdir "$work"
 cd /backups/recordings
 find . -type f -printf '%f\n' | sort > /tmp/stored

@@ -103,6 +103,23 @@ test('schedules a change and removes it', async () => {
   expect(await screen.findByText('Nothing scheduled')).toBeTruthy()
 })
 
+test('repeats a change, pauses it and goes on', async () => {
+  const { user, world } = renderApp(`${LIST}/22?tab=schedule`)
+  await user.click(await screen.findByRole('button', { name: 'Schedule a change' }))
+  await user.click(await screen.findByRole('combobox', { name: 'Repeat' }))
+  await user.click(await screen.findByRole('option', { name: /Cron/ }))
+  await user.click(screen.getByRole('button', { name: 'Schedule' }))
+  expect(await screen.findByText(/five fields/i)).toBeTruthy()
+  await user.type(screen.getByLabelText(/Cron expression/), '0 9 * * 1-5')
+  await user.click(screen.getByRole('button', { name: 'Schedule' }))
+  await user.click(await screen.findByRole('button', { name: 'Pause: Turn off' }))
+  expect(await screen.findByText('Paused')).toBeTruthy()
+  expect(flags(world).schedule.at(-1)).toMatchObject({ is_recurring: false, cron_expression: '0 9 * * 1-5' })
+  await user.click(await screen.findByRole('button', { name: 'Resume: Turn off' }))
+  expect(await screen.findByRole('button', { name: 'Pause: Turn off' })).toBeTruthy()
+  expect(flags(world).schedule.at(-1)).toMatchObject({ is_recurring: true })
+})
+
 test('makes an early access feature and moves it to another stage', async () => {
   const { user, world } = renderApp('/project/1/early_access_features')
   await user.click(await screen.findByRole('button', { name: 'New feature' }))
@@ -130,7 +147,7 @@ test('says when somebody may not see flags', async () => {
 const stored = (change: Partial<FeatureFlag>) =>
   ({ filters: {}, tags: [], version: 2, broken: false, features: [], experiment_set_metadata: [], ...change }) as unknown as FeatureFlag
 
-test('keeps what the form does not know, and turns old super groups into enrollment', () => {
+test('keeps what the form does not know, such as old super groups, which have no effect', () => {
   const condition = { properties: [], rollout_percentage: 10, variant: null, sort_key: 'a' }
   const flag = stored({
     key: 'a',
@@ -138,7 +155,7 @@ test('keeps what the form does not know, and turns old super groups into enrollm
     is_remote_configuration: false,
   })
   const form = toForm(flag)
-  expect(form.enrollment).toBe(true)
+  expect(form.enrollment).toBe(false)
   const change = toChange({ ...form, conditions: [{ ...condition, rollout_percentage: 20 }] }, flag)
   expect(change.filters).toEqual({ groups: [{ ...condition, rollout_percentage: 20 }] })
 })

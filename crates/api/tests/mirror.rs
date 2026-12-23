@@ -66,9 +66,9 @@ impl Old {
 fn config(data: &std::path::Path, url: &str, old: &str) -> Config {
     Config::read(|name| match name {
         "PUBLIC_URL" => Some(url.into()),
-        "DATA_DIR" => Some(data.to_str().unwrap().into()),
+        "DATA_DIR" | "LOG_NAME" => Some(data.to_str().unwrap().into()),
         "SECRET_KEY" => Some("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".into()),
-        "SIGNUP_ENABLED" => Some("true".into()),
+        "SIGNUP_ENABLED" | "ALLOW_PRIVATE_NETWORK" => Some("true".into()),
         "MIRROR_URL" => Some(old.into()),
         "MIRROR_MARKER" => Some("test-1".into()),
         _ => std::env::var(name).ok(),

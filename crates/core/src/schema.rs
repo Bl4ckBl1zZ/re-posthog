@@ -13,7 +13,7 @@ use crate::clickhouse::{self, ClickHouse, Statement};
 static POSTGRES: Migrator = sqlx::migrate!("../../migrations/postgres");
 
 /// In order. Never change a released file: add another one.
-const CLICKHOUSE: [(&str, &str); 9] = [
+const CLICKHOUSE: &[(&str, &str)] = &[
     (
         "0001_events",
         include_str!("../../../migrations/clickhouse/0001_events.sql"),
@@ -35,6 +35,10 @@ const CLICKHOUSE: [(&str, &str); 9] = [
         include_str!("../../../migrations/clickhouse/0004_errors.sql"),
     ),
     (
+        "0005_logs",
+        include_str!("../../../migrations/clickhouse/0005_logs.sql"),
+    ),
+    (
         "0006_ai",
         include_str!("../../../migrations/clickhouse/0006_ai.sql"),
     ),
@@ -45,6 +49,10 @@ const CLICKHOUSE: [(&str, &str); 9] = [
     (
         "0007_custom_properties",
         include_str!("../../../migrations/clickhouse/0007_custom_properties.sql"),
+    ),
+    (
+        "0008_web_columns",
+        include_str!("../../../migrations/clickhouse/0008_web_columns.sql"),
     ),
     (
         "0009_person_and_group_index",
@@ -232,14 +240,14 @@ async fn apply_clickhouse(
     .await?;
     let applied = String::from_utf8_lossy(&applied);
     let applied: Vec<_> = applied.lines().collect();
-    let last = CLICKHOUSE.map(|(name, _)| name).into_iter().max();
+    let last = CLICKHOUSE.iter().map(|(name, _)| *name).max();
     let last = last.unwrap_or_default();
     let is_known = |name: &str| CLICKHOUSE.iter().any(|(known, _)| *known == name);
     if let Some(name) = applied.iter().rev().find(|name| !is_known(name)) {
         let found = format!("migration {name}");
         return Err(unknown(CLICKHOUSE_NAME, &found, last, *name > last));
     }
-    for (name, file) in CLICKHOUSE {
+    for &(name, file) in CLICKHOUSE {
         if applied.contains(&name) {
             continue;
         }
@@ -406,6 +414,28 @@ mod tests {
             let count = clickhouse.statement(count).execute().await.unwrap();
             assert_eq!(count, format!("{}\n", CLICKHOUSE.len()), "each file once");
             drop(&home, &clickhouse).await;
+        }
+    }
+
+    /// Databases out there have run these files, so a change would never reach them.
+    #[test]
+    fn released_files_stay_as_they_are() {
+        use sha2::Digest as _;
+
+        let folder = std::path::Path::new(concat!(env!("CARGO_MANIFEST_DIR"), "/../../migrations"));
+        let list = std::fs::read_to_string(folder.join("released.txt")).unwrap();
+        let lines = list.lines().filter(|line| !line.starts_with('#'));
+        for line in lines.filter(|line| !line.is_empty()) {
+            let (expected, name) = line.split_once("  ").unwrap();
+            let name = name.trim();
+            let file = std::fs::read(folder.join(name));
+            let file = file.unwrap_or_else(|error| panic!("{name}: {error}"));
+            let bytes = sha2::Sha256::digest(&file);
+            let found: String = bytes.iter().map(|byte| format!("{byte:02x}")).collect();
+            assert_eq!(
+                found, expected,
+                "{name} is released. Add a new file instead"
+            );
         }
     }
 

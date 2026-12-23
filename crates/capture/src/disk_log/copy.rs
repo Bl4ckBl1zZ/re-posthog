@@ -15,7 +15,7 @@ use super::stream::Failure;
 use super::{COPY_OF, Config, ID, Limits, STREAMS, blocking, parse_line, read_streams};
 
 /// All streams that this version knows.
-const KNOWN: [Stream; 2] = [Stream::Events, Stream::Replay];
+pub(super) const KNOWN: [Stream; 3] = [Stream::Events, Stream::Replay, Stream::Logs];
 
 /// The id of a log, also while it is in use, or for a copy the id of the log that it
 /// was made from. `None` if there is neither `id` nor `copy-of`.
@@ -24,6 +24,26 @@ pub fn read_id(log: &Path) -> io::Result<Option<String>> {
         None => read_only(&log.join(COPY_OF)),
         id => Ok(id),
     }
+}
+
+/// Whose log it is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Found {
+    /// `None` if it was not opened since it was made, or since it was copied.
+    pub id: Option<String>,
+    /// The log that it is a copy of.
+    pub copy_of: Option<String>,
+}
+
+/// `None` if there is no log. It can be in use.
+pub fn find(log: &Path) -> io::Result<Option<Found>> {
+    if read_only(&log.join(STREAMS))?.is_none() {
+        return Ok(None);
+    }
+    Ok(Some(Found {
+        id: read_only(&log.join(ID))?,
+        copy_of: read_only(&log.join(COPY_OF))?,
+    }))
 }
 
 /// Does not need write access.
@@ -98,7 +118,7 @@ fn reset(log: &Path, copy: &Path) -> Result<Vec<(Stream, Position)>, LogError> {
             continue;
         }
         let failure = Arc::new(Failure::default());
-        let opened = open_stream(&Disk, log, stream, &config, limits, failure)?;
+        let opened = open_stream(&Disk, log, stream, &config, limits, failure, true)?;
         let before = if exists(&copied) {
             let path = copy.join(stream.name()).join(POSITIONS);
             let stored = PositionsFile::read(&std::fs::File::open(path)?)?;

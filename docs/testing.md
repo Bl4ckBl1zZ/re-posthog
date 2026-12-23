@@ -10,6 +10,7 @@ The command builds what it needs and exits with 0 if all is well. It works in Gi
 | Suite | Checks | When | Time | Needs |
 |---|---|---|---|---|
 | `sdk` | posthog-js 1.467.3 and 1.150.0 (npm and script tag), posthog-node 6 and 4, posthog-python 8 and 3 | Before merging capture, ingestion, persons, flags or replay | 0.5 min | 1 slot |
+| `sdk-ai` | The AI wrappers of @posthog/ai and posthog-python (OpenAI, Anthropic, LangChain, Vercel AI), and OpenTelemetry of both, against a stand-in for the models | Before merging capture, costs or `crates/ai` | 0.5 min | 1 slot |
 | `load quick` | 45 s at 200 to 500 events a second | Before each merge | 1 min | 1 slot |
 | `crash --quick` | Each kind of disturbance once, databases away for 8 s | Before each merge | 6 min | 1 slot |
 | `e2e --quick` | Browser tests without those marked `@slow` | Before each merge | 0.5 min and more | 1 slot |

@@ -39,7 +39,7 @@ use tower_http::compression::CompressionLayer;
 use tower_http::set_header::SetResponseHeaderLayer;
 
 use crate::accounts::{self, Accounts};
-use crate::disk::{self, Disk, ServerLog};
+use crate::disk::{self, Disk, Opened, Owner, ServerLog};
 
 /// Time for open requests to finish at shutdown. Compose gives 40 seconds in all.
 const DRAIN: Duration = Duration::from_secs(5);
@@ -129,18 +129,28 @@ pub async fn run_with(
         log_max_bytes: context.config.log_max_bytes,
         log: log.clone(),
         blobs: context.blobs.clone(),
+        owner: Owner {
+            postgres: context.postgres.clone(),
+            name: context.config.log_name.clone(),
+        },
     };
-    let (opened, is_open) = watch::channel(disk.start().await);
+    let mut last = disk.start().await;
+    let (opened, is_open) = watch::channel(last == Opened::Yes);
     tokio::spawn({
         let (disk, stop) = (disk.clone(), stop.clone());
         async move {
             while !*opened.borrow() {
-                let wait = stop.run_until_cancelled(tokio::time::sleep(retry));
+                let pause = match last {
+                    Opened::Waits => retry.min(Duration::from_secs(1)),
+                    _ => retry,
+                };
+                let wait = stop.run_until_cancelled(tokio::time::sleep(pause));
                 if wait.await.is_none() {
                     return;
                 }
-                if disk.open().await {
-                    tracing::info!("the disk works again, so events are accepted");
+                last = disk.open().await;
+                if last == Opened::Yes {
+                    tracing::info!("the log is open, so events are accepted");
                     opened.send_replace(true);
                 }
             }
@@ -148,7 +158,13 @@ pub async fn run_with(
     });
     let (tell, waiting) = watch::channel(Some("the databases are not ready yet".to_owned()));
     let router = router(context.clone(), accounts, waiting, log.clone()).layer(Extension(log));
-    let mut work = tokio::spawn(background(context, tell, is_open, stop.clone()));
+    let mut work = tokio::spawn(background(
+        context,
+        disk.clone(),
+        tell,
+        is_open,
+        stop.clone(),
+    ));
     let mut early = None;
     let mut broken = false;
     {
@@ -162,8 +178,8 @@ pub async fn run_with(
             }
             why = disk.fails() => {
                 tracing::error!(
-                    "STOPPING BECAUSE OF THE DISK: {why}. Nothing that was acknowledged \
-                     depends on it. The next start checks what is stored. Look at the disk"
+                    "STOPPING BECAUSE OF THE DISK: {why}. What was acknowledged before is \
+                     stored. The next start checks it. Look at the disk"
                 );
                 disk.note_end();
                 broken = true;
@@ -202,7 +218,8 @@ fn router(
             let refuses = log.refusal().is_some();
             async move {
                 if refuses {
-                    let what = "no events are accepted because of the disk, see the log\n";
+                    let what = "no events are accepted: the disk failed, or the log is not the \
+                         right one. The output of the server says more\n";
                     return (StatusCode::SERVICE_UNAVAILABLE, what.to_owned());
                 }
                 match is_ready(&context, &waiting).await {
@@ -324,6 +341,7 @@ where
 /// Waits for both databases, updates them, then runs the work of all modules.
 async fn background(
     context: Context,
+    disk: Disk,
     tell: watch::Sender<Option<String>>,
     mut is_open: watch::Receiver<bool>,
     stop: CancellationToken,
@@ -336,6 +354,20 @@ async fn background(
     // The pages work without the log, but what reads it does not.
     let opened = stop.run_until_cancelled(is_open.wait_for(|is_open| *is_open));
     if !matches!(opened.await, Some(Ok(_))) {
+        return Ok(());
+    }
+    let belongs = async {
+        loop {
+            match disk.belongs().await {
+                Ok(belongs) => return belongs,
+                Err(error) => tracing::warn!(%error, "cannot ask Postgres which log is its own"),
+            }
+            tokio::time::sleep(RETRY).await;
+        }
+    };
+    if stop.run_until_cancelled(belongs).await != Some(true) {
+        // If it does not, the server ends, and the next start does not open it.
+        stop.cancelled().await;
         return Ok(());
     }
     tracing::info!("ready");
@@ -351,10 +383,12 @@ async fn background(
     handlers.extend(app_flags::jobs());
     handlers.extend(app_ingest::jobs());
     handlers.extend(app_jobs::jobs());
+    handlers.extend(app_logs::jobs());
     handlers.extend(app_persons::jobs());
     handlers.extend(app_product::jobs());
     handlers.extend(app_query::jobs());
     handlers.extend(app_replay::jobs());
+    handlers.extend(app_surveys::jobs());
 
     let mut parts = JoinSet::new();
     macro_rules! start {
@@ -371,11 +405,16 @@ async fn background(
     start!("experiments", app_experiments::run);
     start!("flags", app_flags::run);
     start!("ingestion", app_ingest::run);
+    start!("logs", app_logs::run);
     start!("persons", app_persons::run);
     start!("insights", app_product::run);
     start!("queries", app_query::run);
     start!("recordings", app_replay::run);
     start!("jobs", app_jobs::run, handlers);
+    {
+        let stop = stop.clone();
+        parts.spawn(async move { ("the log", disk.remember(stop).await) });
+    }
     while let Some(ended) = parts.join_next().await {
         let (name, result): (&str, _) = ended.context("a part panicked")?;
         result.with_context(|| name)?;

@@ -54,8 +54,7 @@ const payloadText = (value: unknown): string =>
   value === undefined || value === null ? '' : typeof value === 'string' ? value : JSON.stringify(value)
 
 export const variantsOf = (filters: FlagFilters | null): Variant[] => filters?.multivariate?.variants ?? []
-export const isEnrolled = (filters: FlagFilters | null) =>
-  filters?.feature_enrollment === true || (filters?.super_groups?.length ?? 0) > 0
+export const isEnrolled = (filters: FlagFilters | null) => filters?.feature_enrollment === true
 
 export function kindOf(flag: Pick<FeatureFlag, 'filters' | 'is_remote_configuration'>): Kind {
   if (flag.is_remote_configuration) return 'config'

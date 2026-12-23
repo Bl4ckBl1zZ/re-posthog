@@ -33,10 +33,15 @@ pub(super) struct Opened {
     pub kept: Offset,
 }
 
+/// What the directory of a stream is called until it is complete.
+pub(super) fn unfinished(name: &str) -> String {
+    format!("{name}{TEMPORARY}")
+}
+
 /// Creates the directory of a new stream. It appears at once and complete, so one
 /// without positions is always a damaged one.
 pub(super) fn create_stream(fs: &dyn Fs, root: &Path, name: &str) -> io::Result<()> {
-    let temporary = format!("{name}.new");
+    let temporary = unfinished(name);
     let path = root.join(&temporary);
     let old = fs.list(&path)?;
     if old.is_none() {
@@ -58,56 +63,17 @@ pub(super) fn create_stream(fs: &dyn Fs, root: &Path, name: &str) -> io::Result<
     root.sync()
 }
 
-/// Ending of a name while [`renew_names`] works on it.
-const AGAIN: &str = ".again";
-
-/// After a failed sync of a directory, the kernel goes on showing names that are not on
-/// the disk, and does not try to write them again: the next sync works, but proves
-/// nothing. A process that starts then cannot tell. So this changes the names that
-/// `matters` and puts them back. After the next sync, which the caller does, they are
-/// on the disk.
-///
-/// A crash can leave the other name. The next call puts it back first.
-pub(super) fn renew_names(
-    dir: &dyn Dir,
-    names: Vec<String>,
-    matters: impl Fn(&str) -> bool,
-) -> io::Result<()> {
-    let (left, mut names): (Vec<_>, Vec<_>) =
-        names.into_iter().partition(|name| name.ends_with(AGAIN));
-    for other in left {
-        let name = other.trim_end_matches(AGAIN).to_owned();
-        if names.contains(&name) {
-            let message = format!("both {name} and {other} exist in the log directory");
-            return Err(io::Error::new(ErrorKind::AlreadyExists, message));
-        }
-        dir.rename(&other, &name)?;
-        names.push(name);
-    }
-    for name in names.iter().filter(|name| matters(name)) {
-        let other = format!("{name}{AGAIN}");
-        match dir.rename(name, &other) {
-            // A full disk must not keep the log closed, and is no sign of a failed sync.
-            Err(error) if is_out_of_space(&error) => {
-                tracing::warn!(%error, "cannot renew the names of the log files");
-                return Ok(());
-            }
-            result => result?,
-        }
-        dir.rename(&other, name)?;
-    }
-    Ok(())
-}
-
 /// Opens a file that will be written. If a copy of the log shares it through a hard
-/// link, it first gets its own, so that one log never writes into another.
-fn open_own(dir: &dyn Dir, name: &str) -> io::Result<Box<dyn File>> {
+/// link, it first gets its own, so that one log never writes into another. With `again`
+/// it always does, see [`note_opening`](super::note_opening).
+fn open_own(dir: &dyn Dir, name: &str, again: bool) -> io::Result<Box<dyn File>> {
     let shared = dir.open(name)?;
-    if shared.links()? <= 1 {
+    let is_own = shared.links()? <= 1;
+    if is_own && !again {
         return Ok(shared);
     }
+    let temporary = unfinished(name);
     let copy = || -> io::Result<()> {
-        let temporary = format!("{name}{TEMPORARY}");
         let own = dir.create(&temporary)?;
         let len = shared.len()?;
         let mut buffer = vec![0; COPY_CHUNK];
@@ -120,13 +86,23 @@ fn open_own(dir: &dyn Dir, name: &str) -> io::Result<Box<dyn File>> {
             pos += chunk.len() as u64;
         }
         own.sync()?;
-        dir.rename(&temporary, name)?;
-        dir.sync()
+        dir.rename(&temporary, name)
     };
-    copy().map_err(|error| {
+    let copied = copy();
+    if let Err(error) = &copied
+        && is_own
+        && is_out_of_space(error)
+    {
+        tracing::warn!(name, %error, "cannot store the name of a log file again");
+        // It takes room that others need.
+        let _ = dir.remove(&temporary);
+        return Ok(shared);
+    }
+    copied.and_then(|()| dir.sync()).map_err(|error| {
         let message = format!(
-            "the log file {name} has another hard link, so it must be copied before \
-             this log can write to it, but that failed: {error}"
+            "the log file {name} has another hard link, or was left by an opening that \
+             failed, so it must be copied before this log can write to it, but that \
+             failed: {error}"
         );
         io::Error::new(error.kind(), message)
     })?;
@@ -156,13 +132,10 @@ pub(super) fn open_stream(
     config: &Config,
     limits: Limits,
     failure: Arc<Failure>,
+    again: bool,
 ) -> io::Result<Opened> {
     let path = root.join(stream.name());
     let dir = fs.open_dir(&path)?;
-    let is_ours =
-        |name: &str| name == POSITIONS || name == END || parse_segment_name(name).is_some();
-    renew_names(&*dir, fs.list(&path)?.unwrap_or_default(), is_ours)?;
-    dir.sync()?;
     let mut files = Vec::new();
     for name in fs.list(&path)?.unwrap_or_default() {
         if let Some((base, marker)) = parse_segment_name(&name) {
@@ -176,12 +149,12 @@ pub(super) fn open_stream(
     }
     files.sort_by_key(|file| (file.base, file.len));
 
-    let positions = open_own(&*dir, POSITIONS).map_err(|error| {
+    let positions = open_own(&*dir, POSITIONS, again).map_err(|error| {
         let message = format!("cannot open the consumer positions of {path:?}: {error}");
         io::Error::new(error.kind(), message)
     })?;
     let (mut positions, mut stored) = PositionsFile::open(positions)?;
-    let (end_file, slots) = match open_own(&*dir, END) {
+    let (end_file, slots) = match open_own(&*dir, END, again) {
         Ok(file) => {
             let (file, slots) = EndFile::open(file)?;
             (Some(file), slots)
@@ -196,7 +169,7 @@ pub(super) fn open_stream(
         ..Tail::default()
     };
     if let Some(last) = files.last_mut() {
-        let file = open_own(&*dir, &last.name())?;
+        let file = open_own(&*dir, &last.name(), again)?;
         tail = recover_tail(&*file, last, &known)?;
     }
     let next = tail.next;

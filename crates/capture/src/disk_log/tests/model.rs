@@ -407,6 +407,7 @@ async fn run(steps: Vec<Step>, seed: u64) {
         steps.remove(0);
     }
     let mut open_log = Some(open(&fs, &config).unwrap());
+    config.create = false;
     let mut faults = false;
     let mut crash_recovery = None;
     let mut failed_open = None;
@@ -591,6 +592,25 @@ fn a_failed_opening_leaves_nothing_that_only_looks_durable() {
                 Step::Crash(None),
             ];
             repeat(&steps, 0..4);
+        }
+    }
+}
+
+/// The next opening finds what a failed one left, and the power goes off during it.
+#[test]
+fn the_power_goes_off_after_a_failed_opening() {
+    for (op, calls) in [(None, 30), (Some(Op::Sync), 8), (Some(Op::SyncDir), 8)] {
+        for failed in 0..calls {
+            for crashed in 0..60 {
+                let steps = [
+                    Step::Append(0, vec![vec![5]]),
+                    Step::FailedOpen(failed, op),
+                    Step::CrashRecovery(crashed),
+                    Step::Append(1, vec![vec![5]]),
+                    Step::Reopen,
+                ];
+                repeat(&steps, failed..=failed);
+            }
         }
     }
 }

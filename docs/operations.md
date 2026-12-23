@@ -36,9 +36,35 @@ is wrong, and so does the log:
 | `no events are accepted because of the disk` | The disk failed to store something. The app stops, Docker starts it again, and it checks the log. If the disk still does not work, or this happened 3 times in 10 minutes, the app stays up: the pages work, intake answers 503 so that SDKs send again, nothing is processed, and it tries again every 30 s. Look at the disk (`dmesg`). Metric: `log_refuses_writes` |
 | `refuses migration …, see the log` | The log has the error of the database. The app tries again every 15 s |
 
+`./analytics status` shows the message. The container stays healthy, so nothing starts
+it again and again. `install`, `update` and `restore` wait 45 seconds for the disk and
+then end with an error, never with success. A full disk is not a broken one.
+
 If the log on disk gets full too, intake answers 503 until there is room. Keep the clock
 of the server right (NTP): when it jumps by days, events that SDKs send again just
 then are stored twice.
+
+Only the very first start waits for Postgres before it accepts events.
+
+## When the log is missing or another one
+
+The database knows which event log belongs to it. If the app finds no log in `/data/log`
+although there was one, or another one, it does not make a new, empty log, since that would
+hide lost events. It stays up, answers SDKs with 503, so they keep their events and try
+again, and says in its output and on the page about the instance what is missing. It looks
+again every 30 seconds.
+
+- Usually the data volume is not mounted, or it is the wrong one. Mount the right one.
+- If the log is really gone, or you want to use what is there:
+  `docker compose exec app /analytics log accept`. Without a log it makes a new one. Events
+  that were in the old log and not processed yet are then lost.
+
+It also refuses a log that lacks records which the database has seen in it: that is an older
+copy, for example one that was copied by hand to a new machine while the app still ran. Stop
+the app, copy `/data` again and start it there. If only Postgres is from a backup and the log
+stayed, the app goes on.
+
+A restore needs nothing of this: a restored log says which log it is a copy of.
 
 ## Backups
 

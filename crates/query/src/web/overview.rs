@@ -42,25 +42,14 @@ fn item(key: &str, unit: Unit, value: &Value, previous: &Value, more_is_bad: boo
 
 /// One row: each number now and before.
 fn visits(web: &Web) -> Built<(Query, ())> {
-    let inner = query_template(
-        "SELECT any(person_id) AS w_person, min(session.$start_timestamp) AS w_start,
-            any(session.$session_duration) AS w_duration, count() AS w_views,
-            any(session.$is_bounce) AS w_bounce
-         FROM events WHERE {time} AND {in_session} AND {page} AND {filters}
-         GROUP BY $session_id",
-        &[
-            ("time", web.during(&timestamp())),
-            ("in_session", in_session()),
-            ("page", is_page()),
-            ("filters", web.event_filters(Pick::All)?),
-        ],
-    )?;
+    let wanted = ["$session_duration", "$is_bounce"];
+    let inner = web.sessions(is_page(), Pick::All, &wanted, vec![])?;
     let numbers = [
         "uniqIf(w_person, {when})",
         "sumIf(w_views, {when})",
         "countIf({when})",
-        "avgIf(w_duration, {when})",
-        "avgIf(w_bounce, {when})",
+        "avgIf($session_duration, {when})",
+        "avgIf($is_bounce, {when})",
     ];
     Ok((both_periods(web, &numbers, inner)?, ()))
 }

@@ -25,6 +25,7 @@ import { Change } from './change'
 import { FilterBar } from './filter-bar'
 import { rangeOf } from './search'
 import { useWebState } from './use-search'
+import { WhenSeen } from './when-seen'
 
 const IS_PAGE = "event IN ('$pageview', '$screen')"
 
@@ -134,7 +135,7 @@ function Summary() {
 type GoalRow = [name: string, people: Pair, total: Pair, rate: Pair]
 const GOAL_ORDER: Record<string, string> = { people: 'ConvertingUsers', total: 'TotalConversions', rate: 'ConversionRate' }
 
-function Goals() {
+function GoalsContent() {
   const teamId = useTeamId()
   const { search } = useWebState()
   const [sort, setSort] = useState<Sort>({ column: 'people', descending: true })
@@ -158,30 +159,38 @@ function Goals() {
     },
   })
   return (
+    <QueryView run={run} minHeight="12rem">
+      {({ results }) => (
+        <DataTable
+          label="Goals"
+          columns={[
+            { id: 'name', header: 'Action', cell: ([name]) => name },
+            number('people', 'Converting visitors', 1, formatNumber),
+            number('total', 'Total', 2, formatNumber),
+            number('rate', 'Rate', 3, (value) => formatShare(value)),
+          ]}
+          rows={results}
+          rowKey={([name]) => name}
+          sort={sort}
+          onSortChange={setSort}
+          empty={<EmptyState title="No actions yet">Actions of this project show up here as goals.</EmptyState>}
+        />
+      )}
+    </QueryView>
+  )
+}
+
+function Goals() {
+  return (
     <Panel title="Goals" description="How many visitors did each action. Pinned actions come first, and five are shown." flush>
-      <QueryView run={run} minHeight="12rem">
-        {({ results }) => (
-          <DataTable
-            label="Goals"
-            columns={[
-              { id: 'name', header: 'Action', cell: ([name]) => name },
-              number('people', 'Converting visitors', 1, formatNumber),
-              number('total', 'Total', 2, formatNumber),
-              number('rate', 'Rate', 3, (value) => formatShare(value)),
-            ]}
-            rows={results}
-            rowKey={([name]) => name}
-            sort={sort}
-            onSortChange={setSort}
-            empty={<EmptyState title="No actions yet">Actions of this project show up here as goals.</EmptyState>}
-          />
-        )}
-      </QueryView>
+      <WhenSeen>
+        <GoalsContent />
+      </WhenSeen>
     </Panel>
   )
 }
 
-function Retention() {
+function RetentionContent() {
   const teamId = useTeamId()
   const { team } = useCurrentProject()
   const { search } = useWebState()
@@ -195,28 +204,36 @@ function Retention() {
   const query = { kind: 'RetentionQuery', dateRange, properties, filterTestAccounts, retentionFilter, tags: { productKey: 'web_analytics' } }
   const run = useQueryRun<RetentionResult[]>(teamId, { query })
   return (
+    <QueryView run={run}>
+      {({ results, last_refresh }) =>
+        results.every(({ values }) => !values[0]?.count) ? (
+          <EmptyState title="Nobody new in these weeks" />
+        ) : (
+          <div className="p-4">
+            <RetentionTable
+              title="Retention by week"
+              results={results}
+              interval="week"
+              timezone={team.timezone}
+              computedAt={last_refresh}
+            />
+          </div>
+        )
+      }
+    </QueryView>
+  )
+}
+
+function Retention() {
+  return (
     <Panel
       title="Retention"
       description="Of the people who saw a page for the first time in a week, how many came back in the weeks after."
       flush
     >
-      <QueryView run={run}>
-        {({ results, last_refresh }) =>
-          results.every(({ values }) => !values[0]?.count) ? (
-            <EmptyState title="Nobody new in these weeks" />
-          ) : (
-            <div className="p-4">
-              <RetentionTable
-                title="Retention by week"
-                results={results}
-                interval="week"
-                timezone={team.timezone}
-                computedAt={last_refresh}
-              />
-            </div>
-          )
-        }
-      </QueryView>
+      <WhenSeen>
+        <RetentionContent />
+      </WhenSeen>
     </Panel>
   )
 }
@@ -224,7 +241,7 @@ function Retention() {
 const DAYS = ['Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday', 'Sunday']
 const HOURS = Array.from({ length: 24 }, (_, hour) => hour)
 
-function ActiveHours() {
+function ActiveHoursContent() {
   const teamId = useTeamId()
   const { search } = useWebState()
   const sql = `SELECT toDayOfWeek(timestamp) AS day, toHour(timestamp) AS hour, uniq(person_id) AS people
@@ -233,27 +250,35 @@ WHERE ${IS_PAGE} AND {filters}
 GROUP BY day, hour`
   const run = useQueryRun<[number, number, number][]>(teamId, { query: hogql('hours', sql, search) })
   return (
+    <QueryView run={run}>
+      {({ results }) => {
+        if (results.length === 0) return <EmptyState title="No visits in this time" />
+        const people = new Map(results.map(([day, hour, count]) => [day * 24 + hour, count]))
+        return (
+          <div className="p-4">
+            <HeatTable
+              title="Visitors by day and hour"
+              name="Day"
+              columns={HOURS.map((hour) => ({ label: String(hour).padStart(2, '0') }))}
+              rows={DAYS.map((label, index) => ({
+                label,
+                values: HOURS.map((hour) => people.get((index + 1) * 24 + hour) ?? 0),
+              }))}
+              sortable={false}
+            />
+          </div>
+        )
+      }}
+    </QueryView>
+  )
+}
+
+function ActiveHours() {
+  return (
     <Panel title="Active hours" description="Visitors by day and hour, in the time zone of the project." flush>
-      <QueryView run={run}>
-        {({ results }) => {
-          if (results.length === 0) return <EmptyState title="No visits in this time" />
-          const people = new Map(results.map(([day, hour, count]) => [day * 24 + hour, count]))
-          return (
-            <div className="p-4">
-              <HeatTable
-                title="Visitors by day and hour"
-                name="Day"
-                columns={HOURS.map((hour) => ({ label: String(hour).padStart(2, '0') }))}
-                rows={DAYS.map((label, index) => ({
-                  label,
-                  values: HOURS.map((hour) => people.get((index + 1) * 24 + hour) ?? 0),
-                }))}
-                sortable={false}
-              />
-            </div>
-          )
-        }}
-      </QueryView>
+      <WhenSeen>
+        <ActiveHoursContent />
+      </WhenSeen>
     </Panel>
   )
 }

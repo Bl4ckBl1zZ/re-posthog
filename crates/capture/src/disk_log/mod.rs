@@ -7,6 +7,7 @@
 //! copy-of                 only in a copy: the id of the log it was made from
 //! streams                 format version, and the streams that exist, so that
 //!                         a missing one is noticed
+//! opening                 only during an opening, and after one that did not end
 //! events/positions        consumer positions, twice
 //! events/end              end of the stream
 //! events/<offset>-<marker>.seg
@@ -81,7 +82,7 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use tokio::sync::oneshot;
 
-pub use copy::{read_id, reset_to_copy};
+pub use copy::{Found, find, read_id, reset_to_copy};
 use fs::{Dir, Disk, File, Fs, read_full, write_all};
 use keeper::{Job, Keeper};
 pub use metrics::{ConsumerMetrics, LATENCY_BOUNDS_US, Latency, Level, Metrics, StreamMetrics};
@@ -93,8 +94,11 @@ const GB: u64 = 1024 * 1024 * 1024;
 
 #[derive(Debug, Clone)]
 pub struct Config {
-    /// Created if it does not exist. Must be on a local disk.
+    /// Must be on a local disk.
     pub dir: PathBuf,
+    /// Whether a log that does not exist is created. If there was one, a new one in its
+    /// place hides that its records are gone.
+    pub create: bool,
     /// Streams to open, each with its own limits, so that one cannot fill the
     /// space of another.
     pub streams: Vec<(Stream, Limits)>,
@@ -125,10 +129,11 @@ pub struct Limits {
 }
 
 impl Config {
-    /// Events and replay each get half of `max_bytes`.
+    /// Events and replay each get two fifths of `max_bytes`, logs and traces one.
     pub fn new(dir: impl Into<PathBuf>, max_bytes: u64) -> Self {
         let retention = Duration::from_secs(48 * 60 * 60);
-        let max_bytes = max_bytes / 2;
+        let share = max_bytes / 5;
+        let max_bytes = share * 2;
         let events = Limits {
             max_bytes,
             min_free_bytes: GB,
@@ -139,11 +144,21 @@ impl Config {
             min_free_bytes: 3 * GB,
             retention,
         };
+        let logs = Limits {
+            max_bytes: share,
+            min_free_bytes: 5 * GB,
+            retention,
+        };
         Self {
             dir: dir.into(),
-            streams: vec![(Stream::Events, events), (Stream::Replay, replay)],
+            create: true,
+            streams: vec![
+                (Stream::Events, events),
+                (Stream::Replay, replay),
+                (Stream::Logs, logs),
+            ],
             // Small enough that a full log can free space step by step.
-            segment_bytes: (max_bytes / 8).min(64 * 1024 * 1024),
+            segment_bytes: (share / 8).min(64 * 1024 * 1024),
             segment_age: Duration::from_secs(60 * 60),
             queue_bytes: 64 * 1024 * 1024,
             read_patience: Duration::from_secs(5 * 60),
@@ -188,6 +203,7 @@ impl DiskLog {
 
     fn open_on(fs: &dyn Fs, config: &Config) -> Result<Self, LogError> {
         let root = &std::path::absolute(&config.dir)?;
+        may_create(fs, root, config)?;
         create_root(fs, root)?;
         let lock = fs.lock(&root.join("lock")).map_err(|error| {
             let message = match error.kind() {
@@ -196,13 +212,10 @@ impl DiskLog {
             };
             io::Error::new(error.kind(), message)
         })?;
-        let names = fs.list(root)?.unwrap_or_default();
-        let is_ours = |name: &str| {
-            let mut streams = config.streams.iter().map(|(stream, _)| stream.name());
-            [ID, COPY_OF, STREAMS].contains(&name) || streams.any(|stream| stream == name)
-        };
-        recovery::renew_names(&*fs.open_dir(root)?, names, is_ours)?;
-        fs.open_dir(root)?.sync()?;
+        let again = note_opening(fs, root)?;
+        if again {
+            store_names_again(fs, root)?;
+        }
         open_streams_file(fs, root, config)?;
         let id = open_id(fs, root)?;
         // The last process may have stopped just before it synced these names.
@@ -211,8 +224,12 @@ impl DiskLog {
         let mut streams = Vec::new();
         for &(stream, limits) in &config.streams {
             let failure = Arc::clone(&failure);
-            let opened = recovery::open_stream(fs, root, stream, config, limits, failure)?;
+            let opened = recovery::open_stream(fs, root, stream, config, limits, failure, again)?;
             streams.push(StreamLog::start(opened, config, &id)?);
+        }
+        if let Err(error) = fs.open_dir(root)?.remove(OPENING) {
+            // Then the next opening does more than it has to.
+            tracing::warn!(%error, "cannot delete a note in the log directory");
         }
         Ok(Self {
             id,
@@ -278,7 +295,10 @@ impl StreamLog {
         };
         let keeper = Keeper {
             shared,
-            id: id.to_owned(),
+            // Not only the id. If somebody goes on with an older copy of the whole
+            // directory, offsets are used again, and ClickHouse would take new records
+            // under a token that it knows for a repetition, and drop them.
+            id: format!("{id}-{:016x}", rand::random::<u64>()),
             file: positions,
             consumers: stored.consumers,
             uncertain: false,
@@ -430,8 +450,43 @@ async fn blocking<T: Send + 'static>(
     result.map_err(io::Error::other)?
 }
 
-/// Creates the directory durably, with its parents.
+/// Refuses to create a log where there was one, or if the caller does not want it.
+fn may_create(fs: &dyn Fs, root: &Path, config: &Config) -> io::Result<()> {
+    let names = fs.list(root)?.unwrap_or_default();
+    let has = |name: &str| names.iter().any(|other| other == name);
+    if has(STREAMS) {
+        return Ok(());
+    }
+    // They are made after the streams file.
+    let mut was_there = has(ID) || has(COPY_OF);
+    for stream in copy::KNOWN {
+        was_there |= has(stream.name()) && has_segments(fs, &root.join(stream.name()))?;
+    }
+    if was_there {
+        let message = format!("{root:?} has parts of a log, but its file {STREAMS} is gone");
+        return Err(io::Error::new(ErrorKind::InvalidData, message));
+    }
+    if !config.create {
+        let message = format!("there is no log in {root:?}");
+        return Err(io::Error::new(ErrorKind::NotFound, message));
+    }
+    Ok(())
+}
+
+fn has_segments(fs: &dyn Fs, dir: &Path) -> io::Result<bool> {
+    let names = fs.list(dir)?.unwrap_or_default();
+    let mut names = names.iter();
+    Ok(names.any(|name| stream::parse_segment_name(name).is_some()))
+}
+
+/// Creates the directory durably, with its parents. A directory with something in it is
+/// durable, since nothing is put into it before.
 fn create_root(fs: &dyn Fs, dir: &Path) -> io::Result<()> {
+    if fs.list(dir)?.is_some_and(|names| names.is_empty()) {
+        // An attempt before this may have failed to store its name, and a sync does not
+        // try that again. Fails if another disk begins here, and then it is durable.
+        let _ = fs.remove_dir(dir);
+    }
     let mut missing = Vec::new();
     for dir in dir.ancestors() {
         if fs.list(dir)?.is_some() {
@@ -444,32 +499,59 @@ fn create_root(fs: &dyn Fs, dir: &Path) -> io::Result<()> {
             Err(error) if error.kind() == ErrorKind::AlreadyExists => {}
             result => result?,
         }
-        if let Some(parent) = dir.parent() {
-            fs.open_dir(parent)?.sync()?;
+        if let Some(parent) = dir.parent()
+            && let Err(error) = fs.open_dir(parent)?.sync()
+        {
+            let _ = fs.remove_dir(dir);
+            return Err(error);
         }
     }
-    let was_open = fs
-        .list(dir)?
-        .is_some_and(|names| names.iter().any(|name| name == STREAMS));
-    if let Some((parent, name)) = dir.parent().zip(dir.file_name()).filter(|_| !was_open) {
-        // An attempt before this may have made it and failed to sync its name.
-        let name = name.to_string_lossy();
-        let names = fs.list(parent)?.unwrap_or_default();
-        let names = names.into_iter().filter(|other| *other == name).collect();
-        let parent = fs.open_dir(parent)?;
-        match recovery::renew_names(&*parent, names, |_| true) {
-            // Then it was made by somebody else, or is where another disk begins.
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    ErrorKind::PermissionDenied
-                        | ErrorKind::ResourceBusy
-                        | ErrorKind::ReadOnlyFilesystem
-                        | ErrorKind::CrossesDevices
-                ) => {}
+    Ok(())
+}
+
+/// Exists while the log is being opened.
+const OPENING: &str = "opening";
+
+/// Returns whether an opening before this did not end.
+///
+/// After a failed sync of a directory, the kernel goes on showing names that are not on
+/// the disk, and does not try to write them again: the next sync works, but proves
+/// nothing. A process that starts then cannot tell. While a log is open, only an empty
+/// segment can have such a name, and the next opening deletes that. But files that an
+/// opening has replaced can have one too. So after an opening that did not end, all
+/// files that will be written, or are needed, get their names once more, each by
+/// putting a copy in its place.
+///
+/// Nothing else is renamed, and nothing is away for a moment: a crash in between must
+/// not make it look as if there was no log. The note itself need not be durable. If the
+/// machine stops, what is shown afterwards is what is on the disk.
+fn note_opening(fs: &dyn Fs, root: &Path) -> io::Result<bool> {
+    match fs.open_dir(root)?.create(OPENING) {
+        Ok(_) => Ok(false),
+        Err(error) if error.kind() == ErrorKind::AlreadyExists => Ok(true),
+        // Without room for the note, nobody knows. A full disk must not keep it closed.
+        Err(error) if fs::is_out_of_space(&error) => Ok(true),
+        Err(error) => Err(error),
+    }
+}
+
+/// The streams file comes first, since the others are never there without it.
+fn store_names_again(fs: &dyn Fs, root: &Path) -> io::Result<()> {
+    for name in [STREAMS, ID, COPY_OF] {
+        let line = match read_line(&*fs.open_dir(root)?, name) {
+            // It is only looked at to compare it.
+            Err(error) if error.kind() == ErrorKind::InvalidData && name == COPY_OF => continue,
+            line => line?,
+        };
+        let Some(line) = line else { continue };
+        match replace_line(fs, root, name, &line) {
+            Err(error) if fs::is_out_of_space(&error) => {
+                tracing::warn!(%error, "cannot store the names of the log files again");
+            }
             result => {
                 result?;
-                parent.sync()?;
+                // Before the next one, which must not be there without this one.
+                fs.open_dir(root)?.sync()?;
             }
         }
     }
@@ -477,6 +559,7 @@ fn create_root(fs: &dyn Fs, dir: &Path) -> io::Result<()> {
 }
 
 const STREAMS: &str = "streams";
+
 const ID: &str = "id";
 const COPY_OF: &str = "copy-of";
 /// First line of the streams file.
@@ -490,14 +573,22 @@ fn open_streams_file(fs: &dyn Fs, root: &Path, config: &Config) -> io::Result<()
     for (stream, _) in &config.streams {
         let name = stream.name();
         let listed = known.iter().any(|known| known == name);
-        if fs.list(&root.join(name))?.is_none() {
-            if listed {
-                let message = format!("the directory of log stream {name} in {root:?} is gone");
-                return Err(io::Error::new(ErrorKind::NotFound, message));
-            }
-            recovery::create_stream(fs, root, name)?;
+        let exists = fs.list(&root.join(name))?.is_some();
+        if listed && !exists {
+            let message = format!("the directory of log stream {name} in {root:?} is gone");
+            return Err(io::Error::new(ErrorKind::NotFound, message));
         }
         if !listed {
+            if exists {
+                // The attempt before this failed. It may not have stored the name.
+                if has_segments(fs, &root.join(name))? {
+                    let message = format!("the log in {root:?} does not know its stream {name}");
+                    return Err(io::Error::new(ErrorKind::InvalidData, message));
+                }
+                let dir = fs.open_dir(root)?;
+                dir.rename(name, &recovery::unfinished(name))?;
+            }
+            recovery::create_stream(fs, root, name)?;
             known.push(name.to_owned());
         }
     }
@@ -552,6 +643,12 @@ fn parse_line(file: &dyn File, path: &Path) -> io::Result<String> {
 
 /// Replaces a file durably, at once.
 fn write_line(fs: &dyn Fs, root: &Path, name: &str, line: &str) -> io::Result<()> {
+    replace_line(fs, root, name, line)?;
+    fs.open_dir(root)?.sync()
+}
+
+/// The caller syncs the directory.
+fn replace_line(fs: &dyn Fs, root: &Path, name: &str, line: &str) -> io::Result<()> {
     let dir = fs.open_dir(root)?;
     let temporary = format!("{name}.new");
     match dir.remove(&temporary) {
@@ -561,8 +658,7 @@ fn write_line(fs: &dyn Fs, root: &Path, name: &str, line: &str) -> io::Result<()
     let file = dir.create(&temporary)?;
     write_all(&*file, format!("{} {line}\n", checksum(line)).as_bytes(), 0)?;
     file.sync()?;
-    dir.rename(&temporary, name)?;
-    dir.sync()
+    dir.rename(&temporary, name)
 }
 
 fn checksum(line: &str) -> String {

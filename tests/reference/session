@@ -74,7 +74,7 @@ if [[ -z ${MOVE:-} ]]; then moving=0; fi
 ((!moving)) || step move-mirror ingest move mirror || moving=0
 [[ -z ${MIRROR:-} ]] || step mirror ingest mirror || true
 ((!moving)) || step move-history databases move history || moving=0
-((!moving)) || step move-ask verify move ask || moving=0
+((!moving)) || step move-ask verify move ask || true   # finish does not need it
 ((!moving)) || step move-finish ingest move finish || moving=0
 begin "the end"
 exit "$failed"
