@@ -155,6 +155,10 @@ CREATE TABLE posthog_survey_actions (id serial PRIMARY KEY, survey_id uuid, acti
 INSERT INTO posthog_survey_actions (survey_id, action_id) VALUES ('00000000-0000-4000-8000-000000000b01', 1);
 CREATE TABLE posthog_surveyresponsearchive (id uuid PRIMARY KEY, team_id int, survey_id uuid, response_uuid uuid, archived_at timestamptz);
 INSERT INTO posthog_surveyresponsearchive VALUES ('00000000-0000-4000-8000-000000000b11', 1, '00000000-0000-4000-8000-000000000b01', '00000000-0000-4000-8000-000000000b99', '2025-01-01Z');
+ALTER TABLE posthog_action ADD COLUMN IF NOT EXISTS pinned_at timestamptz;
+UPDATE posthog_action SET pinned_at = '2025-03-01Z' WHERE id = 1;
+UPDATE posthog_team SET path_cleaning_filters = '[{"regex": "/\\d+", "alias": "/:id"}]',
+  modifiers = coalesce(modifiers, '{}') || '{"customChannelTypeRules": [{"id": "r", "items": [], "channel_type": "Partners", "combiner": "AND"}]}' WHERE id = 1;
 "#;
 
 const SENDS: &str = "SELECT 'alerts' AS what, id::text, enabled FROM alerts UNION ALL \
@@ -356,6 +360,13 @@ async fn experiments_and_surveys(fixture: &Fixture, found: &[String]) {
         ])
     );
     has(found, "warning surveys [sampling]", "(1)");
+
+    // Web analytics: goals, path cleaning and channels.
+    let web = "SELECT t.path_cleaning_filters #>> '{0,alias}' AS alias, \
+               t.settings #>> '{modifiers,customChannelTypeRules,0,channel_type}' AS channel, \
+               (SELECT pinned_at::date FROM actions WHERE id = 1) AS pinned FROM teams t WHERE t.id = 1";
+    let expected = json!([{"alias": "/:id", "channel": "Partners", "pinned": "2025-03-01"}]);
+    assert_eq!(rows(fixture, web).await, expected);
 }
 
 async fn a_second_copy(fixture: &Fixture, key: &str) {
