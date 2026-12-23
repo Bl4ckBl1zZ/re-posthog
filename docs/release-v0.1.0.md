@@ -55,7 +55,7 @@ Found by reading code and tests at `7fc77b15`; [completeness.md](completeness.md
 | The load of 15 million events a month, for 40 minutes on an empty stack | Passed: 18,833 of 18,833, none doubled. At most 267 MB for the whole stack, and no growth of the app's memory |
 | Idle for 10 minutes, empty stack | Passed: at most 161 MB for the whole stack, 3.7 % of one CPU, no growth of the app's memory |
 | A move of surveys, shown by the real posthog-js before and after | Passed |
-| Changes of persons under load, with 1 million persons and 15 million events | **Failed:** the events of about 2,000 deleted persons were not deleted within 10 minutes. The test stopped there, so later jobs and whether all events were stored were not checked. All pages of persons and groups came within 1.1 s. See [Limits](#known-limits) |
+| Changes of persons under load, with 1 million persons and 15 million events | **Failed twice.** First, the events of about 2,000 deleted persons were not erased within 10 minutes. The second run waited longer and they were gone after 10 minutes, but the people of a group once took 2.07 s, where 2 s is the limit. All 354,100 events sent after the last deletion were stored. A smaller run with 20,000 persons passed. See [Limits](#known-limits) |
 | The test tools find planted faults, with a stand-in for the server | As wanted in all 18 cases, over several runs and in part with earlier versions of the tools |
 | 6 hours without a break | **OPEN:** still running, on the older `96e1db1b` |
 | The images for x86 and ARM start, answer and pass their self-test | Passed, ARM under emulation. Countries and cities: passed on x86, not run on ARM |
@@ -289,13 +289,16 @@ is sent only once, and can be lost if the app is killed just then. [Numbers](ope
 on both days. The cause is not confirmed.
 
 **Erasing the events of deleted persons can take long in a large project.** With 1 million persons and 15 million events on 2 CPUs, while 500 events a
-second arrived, the events of about 2,000 persons (ten requests) were not all erased after 10 minutes. How long it takes in all is not known. An
-earlier version of the same day took 81 s. **OPEN:** the test is running again. No complete run of it without a failure is known, in any version.
+second arrived, it took 10 minutes for about 2,000 persons: eight requests for one person each and two for 1,000 each. One person took 15 to 50 seconds,
+and 1,000 at once about two and a half minutes. The more days a person has events on, the longer it takes. An earlier version of the same day took 81 s
+for all. Of the 33,000 events sent before the last deletion, 42 were not there at the
+end. They belong to persons, and the test expects that a deletion takes some of these. It did not check each one.
+No complete run of this test with this size has passed, in any version.
 
-From reading the code, not measured:
+How it works, mostly from reading the code:
 
-- Requests are worked off one after the other. The events go first, and then the stored sessions of those days are made again, which
-  probably takes most of the time. So the events of a later request stay until the earlier ones are done.
+- Requests are worked off one after the other. The events go first, and then the stored sessions of those days are made again, which takes
+  most of the time. So the events of a later request stay until the earlier ones are done.
 - A request is never given up. It goes on after a restart, and is tried again after an error.
 - Until all is done, web analytics and other questions about sessions read the events. The numbers stay right, but pages load more slowly.
 - If a session of an erased person keeps getting new events, this can fail and is tried again later, and other erasing on the server
@@ -347,7 +350,7 @@ The copy takes about 3.3 minutes for each million events, measured up to 6 milli
 
 - [ ] **OPEN** The attacks on v0.1.0, with the three high findings that were fixed last
 - [ ] **OPEN** The end of the security review that still runs
-- [ ] **OPEN** How long it takes to erase the events of 2,000 deleted persons, and a run of that test to its end
+- [ ] **OPEN** A complete run of the test of persons under load that passes
 - [ ] **OPEN** Why a dashboard over 90 million events took 325 s for one person
 - [ ] **OPEN** The end of the 6-hour run
 - [ ] **OPEN, a condition:** a first run on a real ARM server. The [early check](move-early-check.md) can give it, if that server is
