@@ -1,3 +1,5 @@
+experimental = ["setup-scripts"]
+
 # A test that hangs must not hold a build slot or a VM.
 [profile.default]
 slow-timeout = { period = "60s", terminate-after = 5 }
@@ -16,3 +18,18 @@ slow-timeout = { period = "60s", terminate-after = 3 }
 [[profile.long.overrides]]
 filter = "all()"
 slow-timeout = { period = "60s", terminate-after = 45 }
+
+# The S3 stores of the tests. They start before the first test that needs one, and stay.
+[scripts.setup.replay-s3]
+command = "bash crates/replay/tools/s3.sh"
+
+[scripts.setup.destinations-s3]
+command = "bash crates/destinations/tools/s3.sh"
+
+[[profile.default.scripts]]
+filter = "(package(app-replay) & test(blob::s3::)) | (package(app-deletion) & test(_in_s3))"
+setup = "replay-s3"
+
+[[profile.default.scripts]]
+filter = "package(app-destinations) & test(s3::)"
+setup = "destinations-s3"
