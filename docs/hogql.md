@@ -247,11 +247,11 @@ endpoint, with the fields and results of PostHog. The code is in `crates/query/s
 | | |
 |---|---|
 | Rows | 100 without `LIMIT`, and at most 50,000. `hasMore` says if there are more |
-| Time | 60 seconds; 120 seconds for insights; 180 seconds if the query reads the whole JSON of the properties, as for `$set`, `$insert_id` and other names that `LEFT_OUT` in `hogql/schema.rs` lists |
+| Time | 60 seconds; 300 seconds for insights; 180 seconds if a typed query reads the whole JSON of the properties, as for `$set`, `$insert_id` and other names that `LEFT_OUT` in `hogql/schema.rs` lists |
 | Memory | 700 MB |
 | Rows read | 2 billion |
 | Size of the result | 10 MB, and 400,000 values (rows x columns) |
-| At the same time | 2 in all. People take turns, and wait up to 5 minutes |
+| At the same time | 2 in all. People take turns, and wait up to 15 minutes; what nobody waits for, up to 5 |
 | Kept results | 60 seconds, or a minute for each second that the query took, at most an hour, if not larger than 4 MB. `"refresh": "force_blocking"` runs the query again |
 
 If the client closes the connection, ClickHouse stops the query, unless another

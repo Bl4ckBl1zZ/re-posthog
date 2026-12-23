@@ -605,6 +605,24 @@ mod tests {
 
     use crate::hogql::{Environment, Options, compile, parse_query};
 
+    /// The whole JSON gives more time to usual queries, and never less to insights.
+    #[test]
+    fn whole_json_never_shortens_the_time() {
+        let query = parse_query("SELECT properties.$set FROM events").unwrap();
+        let query = compile(&query, &Environment::new(TeamId(1)), &Options::default()).unwrap();
+        assert!(query.reads_whole_json());
+        let time = |timeout| {
+            let limits = Limits {
+                timeout,
+                ..Limits::default()
+            };
+            limits.for_query(&query).timeout
+        };
+        assert_eq!(time(Limits::default().timeout), JSON_TIMEOUT);
+        let longer = JSON_TIMEOUT + Duration::from_secs(1);
+        assert_eq!(time(longer), longer);
+    }
+
     fn message(hogql: &str, answer: &str) -> Option<String> {
         let query = parse_query(hogql).ok()?;
         let compiled = compile(&query, &Environment::new(TeamId(1)), &Options::default()).ok()?;

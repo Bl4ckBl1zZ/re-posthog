@@ -42,9 +42,10 @@ pub(crate) use trends::CompareInput;
 
 /// More rows are an error, since a chart without some of its data is wrong.
 const MAX_ROWS: u64 = 200_000;
-/// Longer than for SQL that people write: six months of 90 million events take up to 46 s
-/// with 2 CPUs, and twice that when another query runs at the same time.
-const TIMEOUT: Duration = Duration::from_secs(120);
+/// Longer than for SQL that people write. Over 90 million events with 2 CPUs, a tile that takes
+/// 10 s alone needed more than 120 s when five people opened their dashboards and the server had
+/// little CPU left. Not more than `deploy/compose.yml` allows, or ClickHouse refuses all of them.
+const TIMEOUT: Duration = Duration::from_secs(300);
 
 /// Runs the queries of one insight.
 pub(crate) struct Insight<'a> {
@@ -344,5 +345,19 @@ fn json_number(number: f64) -> Value {
     match number.fract() == 0.0 && number.abs() < 9e15 {
         true => (number as i64).into(),
         false => number.into(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clickhouse_allows_the_time_of_insights() {
+        let compose = include_str!("../../../../deploy/compose.yml");
+        let start = "<max_execution_time><min>1</min><max>";
+        let (_, rest) = compose.split_once(start).unwrap();
+        let (most, _) = rest.split_once('<').unwrap();
+        assert!(TIMEOUT.as_secs() <= most.parse::<u64>().unwrap());
     }
 }
