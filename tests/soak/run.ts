@@ -59,6 +59,8 @@ interface Watched {
   /** Jobs and deliveries that should have run a minute ago. */
   lateJobs?: number;
   lateDeliveries?: number;
+  gateMb?: number;
+  diskMb: Record<Service, number>;
 }
 const watched: Watched[] = [];
 const times = new Map<string, number[]>();
@@ -75,7 +77,10 @@ async function watch(): Promise<Watched> {
   const late = await stack.sql(LATE).catch(() => "");
   const [lateJobs, lateDeliveries] = late.trim() ? late.trim().split("|").map(Number) : [];
   const [appFiles, clickhouseFiles] = [await stack.openFiles("app"), await stack.openFiles("clickhouse")];
-  return { at: now(), appFiles, clickhouseFiles, lateJobs, lateDeliveries };
+  const gateMb = (await stack.gate()).memoryMb;
+  const diskMb = {} as Watched["diskMb"];
+  for (const service of SERVICES) diskMb[service] = await stack.diskMb(service);
+  return { at: now(), appFiles, clickhouseFiles, lateJobs, lateDeliveries, gateMb, diskMb };
 }
 
 try {
@@ -236,6 +241,8 @@ try {
     const budget = base + (perMillion * load.acknowledged_events) / 1e6;
     if (disk[service].end > budget) problems.push(`${service} has ${disk[service].end} MB on disk, the budget is ${budget.toFixed(0)}`);
   }
+  const gate = await stack.gate();
+  if (!gate.isRunning || gate.restarts) problems.push(`the gate ended by itself ${gate.restarts} times`);
   const log = await stack.diskMb("app", "log");
   if (log > 200) problems.push(`the log on disk still has ${log} MB, although all is stored`);
   facts.push(["log on disk at the end", `${log} MB`]);
@@ -285,6 +292,12 @@ const lines = [
   ...facts.map(([what, value]) => `| ${what} | ${value} |`),
   `| open files, most: app / ClickHouse | ${most((it) => it.appFiles)} / ${most((it) => it.clickhouseFiles)} |`,
   `| more than a minute late, most: jobs / deliveries | ${most((it) => it.lateJobs)} / ${most((it) => it.lateDeliveries)} |`,
+  "",
+  "| At s | files app | files ClickHouse | gate MB | disk Postgres MB | disk ClickHouse MB | disk app MB |",
+  "|---|---|---|---|---|---|---|",
+  // Ten of them are enough to see how it goes on.
+  ...watched.filter((_, n) => n % Math.ceil(watched.length / 10) === 0 || n === watched.length - 1).map((it) =>
+    `| ${[it.at, it.appFiles, it.clickhouseFiles, it.gateMb, it.diskMb.postgres, it.diskMb.clickhouse, it.diskMb.app].map((value) => round(value)).join(" | ")} |`),
   "",
   "| Query | times | p50 ms | max ms |",
   "|---|---|---|---|",

@@ -117,6 +117,15 @@ export class ComposeStack implements Running {
     return Number(await run("docker", ["inspect", "-f", "{{.RestartCount}}", name(service)]));
   }
 
+  /** The container in front of the app. Nobody restarts it here, so it must never stop. */
+  async gate(): Promise<{ isRunning: boolean; restarts: number; memoryMb: number }> {
+    const format = "{{.Id}} {{.State.Running}} {{.RestartCount}}";
+    const [id, isRunning, restarts] = (await run("docker", ["inspect", "-f", format, `${project}-gate-1`])).trim().split(" ");
+    const path = `/sys/fs/cgroup/system.slice/docker-${id}.scope/memory.stat`;
+    const memory = existsSync(path) ? Number(readFileSync(path, "utf8").match(/^anon (\d+)/m)?.[1] ?? 0) : 0;
+    return { isRunning: isRunning === "true", restarts: Number(restarts), memoryMb: memory / 2 ** 20 };
+  }
+
   sql = (text: string) =>
     run("docker", ["exec", "-i", name("postgres"), "psql", "-qAt", "-v", "ON_ERROR_STOP=1", "-U", "analytics", "-d", "analytics"], text);
 

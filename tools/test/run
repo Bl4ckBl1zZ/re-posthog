@@ -64,7 +64,9 @@ case $suite in
     cargo build --quiet --release -p app-tests --bin loadgen --bin loadcheck
     # `--image NAME` takes one that is there, such as a published version.
     if [[ " $* " != *" --image "* ]]; then
-      docker build --quiet --label job=rewrite --label "lane=$LANE" --build-arg CARGO_BUILD_JOBS=4 -t "$LANE-soak" . >/dev/null
+      docker build --quiet --label job=rewrite --label "lane=$LANE" \
+        --build-arg CARGO_BUILD_JOBS="${BUILD_JOBS:-4}" --build-arg COMMIT="$(cat .commit 2>/dev/null || echo unknown)" \
+        -t "$LANE-soak" . >/dev/null
       set -- "$@" --image "$LANE-soak"
     fi
     trap clean EXIT
