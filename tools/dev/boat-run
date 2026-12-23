@@ -647,12 +647,11 @@ if [[ ${1:-} != in-scope ]]; then
   systemd-run --quiet --scope --collect --unit=boat-job bash "$0" in-scope </dev/null || code=$?
   kill "$watcher" 2>/dev/null || true
   killed=$(($(oom) - killed))
-  if read -r n busy all idle mem most _ 2>/dev/null </run/boat-job.used && ((all > 0)); then
+  if read -r n busy all idle mem most _ _ stolen 2>/dev/null </run/boat-job.used && ((all > 0)); then
     cores=$(nproc)
     tenths=$(((all - idle) * cores * 10 / all))
     echo "boat-run: used $((tenths / 10)).$((tenths % 10)) of $cores cores on average, all of them $((busy * 100 / n)) % of the time; at most $mem of $(free -m | awk "/^Mem/{print \$2}") MB of memory, $((most / 1024)) GB of disk" >&2
     # Time that other machines of the same host had. Without it, build times say little.
-    stolen=$((($(stolen) - stolen0) * 100 / all))
     if ((stolen >= 10)); then echo "boat-run: this VM lost $stolen % of its CPU time to others on its host (steal): do not compare the times of this job" >&2; fi
   fi
   if ((killed > 0)); then echo "boat-run: $killed processes were KILLED FOR LACK OF MEMORY" >&2; fi
