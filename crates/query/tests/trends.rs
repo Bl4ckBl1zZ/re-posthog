@@ -229,9 +229,7 @@ async fn numbers() {
         ),
         (
             with(formula("A - B"), browser.clone()),
-            format!(
-                "Formula (A - B) [2,0,1,0,0] 3; Formula (A - B) [1,0,0,0,0] 1; Formula (A - B) [-1,0,-3,0,0] -4; Formula (A - B) [0,0,0,0,1] 1"
-            ),
+            "Formula (A - B) [2,0,1,0,0] 3; Formula (A - B) [1,0,0,0,0] 1; Formula (A - B) [-1,0,-3,0,0] -4; Formula (A - B) [0,0,0,0,1] 1".into(),
         ),
         (
             json!({"series": two}),

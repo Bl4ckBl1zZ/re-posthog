@@ -28,8 +28,8 @@ use crate::filters::{Filters, Rules, Scope, constant, properties};
 use crate::hogql::ast;
 use crate::hogql::schema::View;
 use crate::hogql::{
-    self, Action, Cohort, Compiled, Environment, Input, Inputs, Options, PropertyOwner, PropertyType,
-    compile, parse_query,
+    self, Action, Cohort, Compiled, Environment, Input, Inputs, Options, PropertyOwner,
+    PropertyType, compile, parse_query,
 };
 use crate::insights::{Insight, laid_over};
 use crate::queue::Queue;

@@ -5,7 +5,6 @@ use std::collections::{BTreeSet, HashMap};
 use app_core::ids::TeamId;
 use chrono_tz::Tz;
 
-
 use super::error::{Error, Result, Span};
 use super::sql::*;
 use super::types::{Base, Type};
