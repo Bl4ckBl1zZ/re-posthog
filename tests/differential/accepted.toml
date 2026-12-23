@@ -287,6 +287,42 @@ a = "(missing)"
 reason = "We also tell the period of web analytics, as both do for insights. PostHog leaves it out there."
 
 [[accept]]
+path = "random/new york retention 10/rows"
+only_zeros = true
+reason = """24-hour windows with a breakdown, in which nobody begins. PostHog takes 1970 as the
+beginning of people who never began (minIf over no events in retention_base_query_rolling.py is
+not NULL), so each of their browsers gets a table of zeros. Ours has none. Only zeros are
+accepted, and never for "Other": there PostHog may count these people. Agreed with H1, who
+counted the events again."""
+
+[[accept]]
+path = "random/new york retention 11/rows"
+lost_hour = true
+reason = """Hours over the end of summer time: the period has 50 hours. PostHog counts them by the
+local clock (_estimated_intervals_between in query_date_range.py), so it shows 49, and the dates
+from the hour that comes twice on are one hour ahead. The numbers agree by place. That someone
+who begins in the last hour is missing there follows from PostHog's code only, not from data.
+Agreed with H1."""
+
+[[accept]]
+path = "wide/retention limit 24 hours/rows"
+ranked_by_all = "retention limit 24 hours all"
+reason = """24-hour windows with a breakdown. PostHog chooses and orders the browsers by all
+people, also those who never began, since it takes 1970 as their beginning (see "new york retention
+10"). We take those who began. Only which browsers get a table and which are in "Other" may differ: each browser that both
+show has the same numbers, and each cell the same sum. Ours must be the ones with the most people
+who began by PostHog's own answer with all browsers, with exactly its numbers. Proven by H1 with this
+question and the same one by calendar days, where these people do not count in PostHog either."""
+
+[[accept]]
+path = "wide/retention limit 24 hours all/rows"
+ranked_by_all = "retention limit 24 hours all"
+reason = """24-hour windows with a breakdown. PostHog chooses and orders the browsers by all
+people, also those who never began, since it takes 1970 as their beginning (see "new york retention
+10"). We take those who began. Only the order may differ, and ours must be by the people who began. Proven by H1 with this
+question and the same one by calendar days, where these people do not count in PostHog either."""
+
+[[accept]]
 path = "people/*stickiness*/people"
 more = true
 reason = "With several series or a comparison, PostHog lists the people of all series and periods together (to_actors_query in stickiness_query_runner.py). We list those of the point that was clicked, as many as the chart says."

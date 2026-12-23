@@ -541,6 +541,104 @@ class WideTest(unittest.TestCase):
         self.assertTrue(self.differences([{"label": "a", "data": None}], [{"label": "a", "data": []}]))
         self.assertTrue(self.differences([{"label": "a", "count": None}], [{"label": "a", "count": 0}]))
 
+    def test_lost_hour(self):
+        """1 November in New York: 01:00 comes twice."""
+        dates = [f"2026-11-0{day}T{hour}:00:00-0{offset}:00" for day, hour, offset in
+                 [(1, "00", 4), (1, "01", 4), (1, "01", 5), (1, "02", 5), (1, "03", 5)]]
+        def table(dates, numbers, value="Chrome"):
+            return [{"breakdown_value": value, "date": date, "label": f"Hour {place}", "values": [{"count": number, "label": "Hour 0"}]}
+                    for place, (date, number) in enumerate(zip(dates, numbers))]
+        ours = table(dates, [1, 2, 3, 4, 5])
+        theirs = table([*dates[:2], *dates[3:]], [1, 2, 3, 4])
+        self.assertTrue(compare.is_lost_hour(theirs, ours))
+        self.assertTrue(compare.is_lost_hour(theirs + table([*dates[:2], *dates[3:]], [0] * 4, "Edge"), ours + table(dates, [0] * 5, "Edge")))
+        wrong = {
+            "a number": (table([*dates[:2], *dates[3:]], [1, 2, 3, 9]), ours),
+            "a date before that hour": (table([dates[1], *dates[1:2], *dates[3:]], [1, 2, 3, 4]), ours),
+            "a date after it": (table([*dates[:2], dates[3], dates[3]], [1, 2, 3, 4]), ours),
+            "two rows more": (theirs[:3], ours),
+            "as many rows": (table(dates, [1, 2, 3, 4, 9]), ours),
+            "one row less": (ours, theirs),
+            "another browser": (table([*dates[:2], *dates[3:]], [1, 2, 3, 4], "Edge"), ours),
+            "a night like any other": (table(["2026-11-05T00:00:00-05:00"], [1]), table(["2026-11-05T00:00:00-05:00", "2026-11-05T01:00:00-05:00"], [1, 2])),
+            "days": ([{**row, "label": "Day 0"} for row in theirs], [{**row, "label": "Day 0"} for row in ours]),
+            "no rows": ([], ours),
+        }
+        for name, sides in wrong.items():
+            with self.subTest(name):
+                self.assertFalse(compare.is_lost_hour(*sides))
+
+    def test_only_zeros(self):
+        def table(value, *numbers, **more):
+            return [{"breakdown_value": value, "date": "2026-10-20", "label": f"Day {place}", "values": [{"count": number, "label": "Day 0", **more}]}
+                    for place, number in enumerate(numbers)]
+        some = table("Chrome", 1.0, 2.0)
+        self.assertTrue(compare.has_only_more_zeros(table("Edge", 0.0, 0.0), []))
+        self.assertTrue(compare.has_only_more_zeros(some + table("Edge", 0.0, 0.0), some))
+        wrong = {
+            "one number": (table("Edge", 0.0, 1.0), []),
+            "a sum": (table("Edge", 0.0, aggregation_value=0.5), []),
+            "the others": (table(compare.OTHER, 0.0, 0.0), []),
+            "no breakdown": ([{key: one for key, one in row.items() if key != "breakdown_value"} for row in table("", 0.0)], []),
+            "what both have": (table("Chrome", 1.0, 3.0) + table("Edge", 0.0), some),
+            "nothing more": (some, some),
+            "more in ours": ([], table("Edge", 0.0)),
+            "a table without cells": ([{"breakdown_value": "Edge", "values": []}], []),
+        }
+        for name, sides in wrong.items():
+            with self.subTest(name):
+                self.assertFalse(compare.has_only_more_zeros(*sides))
+
+    def test_ranked_by_all(self):
+        def table(value, *numbers):
+            return [{"breakdown_value": value, "date": f"2026-10-2{place}", "label": f"Day {place}", "values": [{"count": number, "label": "Day 0"}]}
+                    for place, number in enumerate(numbers)]
+        def tables(**numbers):
+            return [row for value, some in numbers.items() for row in table(compare.OTHER if value == "other" else value, *some)]
+        # Edge began as often as Safari, and Firefox most often.
+        full = tables(Safari=[2, 1], Chrome=[4, 0], Edge=[1, 2], Firefox=[4, 1])
+        theirs = tables(Safari=[2, 1], Chrome=[4, 0], other=[5, 3])
+        ours = tables(Firefox=[4, 1], Chrome=[4, 0], other=[3, 3])
+        in_order = tables(Firefox=[4, 1], Chrome=[4, 0], Edge=[1, 2], Safari=[2, 1])
+        self.assertTrue(compare.is_ranked_by_all(theirs, ours, full))
+        self.assertTrue(compare.is_ranked_by_all(full, in_order, full))
+        limited = {
+            "Edge instead of Firefox with a right sum": tables(Edge=[1, 2], Chrome=[4, 0], other=[6, 2]),
+            "the right ones in another order": tables(Chrome=[4, 0], Firefox=[4, 1], other=[3, 3]),
+            "Firefox with other numbers and a right sum": tables(Firefox=[4, 2], Chrome=[4, 0], other=[3, 2]),
+            "a browser of both": tables(Firefox=[4, 1], Chrome=[3, 0], other=[4, 3]),
+            "a sum": tables(Firefox=[4, 1], Chrome=[4, 0], other=[3, 4]),
+            "a table more": tables(Firefox=[4, 1], Chrome=[4, 0], Edge=[1, 2], other=[2, 1]),
+            "a table less": tables(Firefox=[4, 1], other=[7, 3]),
+            "without the others": tables(Firefox=[4, 1], Chrome=[4, 0], Safari=[2, 1]),
+            "the others first": tables(other=[3, 3], Firefox=[4, 1], Chrome=[4, 0]),
+            "a date": [{**row, "date": "2026-10-25"} for row in ours],
+            "no rows": [],
+        }
+        ordered = {
+            "a wrong order": tables(Firefox=[4, 1], Chrome=[4, 0], Safari=[2, 1], Edge=[1, 2]),
+            "a number": tables(Firefox=[4, 1], Chrome=[4, 0], Edge=[1, 2], Safari=[2, 0]),
+            "numbers of each other": tables(Firefox=[4, 1], Chrome=[4, 0], Edge=[2, 1], Safari=[1, 2]),
+        }
+        for a, cases in ((theirs, limited), (full, ordered)):
+            for name, b in cases.items():
+                with self.subTest(name):
+                    self.assertFalse(compare.is_ranked_by_all(a, b, full))
+        self.assertFalse(compare.is_ranked_by_all(theirs, ours, None))
+
+        # The same in the whole comparison, where the answer with all has its own name.
+        rule = '[[accept]]\npath = "random/{}/rows"\nranked_by_all = "all"\nreason = "only for this test, long enough"\n'
+        rules = compare.Accepted(rule.format("limit") + rule.format("all"))
+        meta = {"seed": 1, "events": 1, "namespace": "r~", "sections": ["random"]}
+        def failures(b, name="limit"):
+            sides = [{"limit": {"rows": theirs}, "all": {"rows": full}, "days": {"rows": theirs}}, {"limit": {"rows": ours}, "all": {"rows": in_order}, "days": {"rows": theirs}}]
+            sides[1][name] = {"rows": b}
+            return compare.compare(*({"meta": meta, "random": side} for side in json.loads(json.dumps(sides))), rules)[0]
+        self.assertEqual(failures(ours), [])
+        self.assertTrue(failures(limited["Edge instead of Firefox with a right sum"]))
+        self.assertTrue(failures(ordered["a wrong order"], "all"))
+        self.assertTrue(failures(ours, "days"), "a question without a rule")
+
     def test_within_and_more(self):
         rule = '[[accept]]\npath = "random/*/rows/*/{}"\nreason = "only for this test, long enough"\n{}'
         near = rule.format("count", "within = 1e-6")
