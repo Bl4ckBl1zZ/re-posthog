@@ -144,6 +144,12 @@ async fn answer(api: Router, request: Request) -> Response {
         key,
         extensions: head.extensions,
     };
+    // With every message, since there are no sessions, and before anything is read.
+    let key = match caller.key().await {
+        Ok(Some(key)) => key,
+        Ok(None) => return unauthorized(),
+        Err(status) => return status.into_response(),
+    };
     let Ok(body) = axum::body::to_bytes(body, MAX_REQUEST).await else {
         return StatusCode::PAYLOAD_TOO_LARGE.into_response();
     };
@@ -161,12 +167,6 @@ async fn answer(api: Router, request: Request) -> Response {
         return StatusCode::ACCEPTED.into_response();
     };
     let parameters = &message["params"];
-    // With every message, since there are no sessions.
-    let key = match caller.key().await {
-        Ok(Some(key)) => key,
-        Ok(None) => return unauthorized(),
-        Err(status) => return status.into_response(),
-    };
     let result = match message["method"].as_str().unwrap_or_default() {
         "initialize" => {
             let wanted = parameters["protocolVersion"].as_str().unwrap_or_default();
@@ -598,6 +598,9 @@ fn encoded(text: &str) -> String {
 #[cfg(test)]
 #[allow(clippy::unwrap_used)]
 mod tests {
+    use std::convert::Infallible;
+
+    use axum::body::Bytes;
     use axum::http::Uri;
     use axum::routing::any;
 
@@ -664,7 +667,16 @@ mod tests {
         assert_eq!(send(None, hello.clone()).await.0, 401);
         assert_eq!(send(Some("wrong"), hello).await.0, 401);
         let done = json!({"jsonrpc": "2.0", "method": "notifications/initialized"});
-        assert_eq!(send(Some("one"), done).await.0, 202);
+        assert_eq!(send(Some("one"), done.clone()).await.0, 202);
+        assert_eq!(send(Some("wrong"), done).await.0, 401);
+        // Nothing of a stranger is read, and small values take much more than their text.
+        let endless = Body::from_stream(futures::stream::pending::<Result<Bytes, Infallible>>());
+        let request = Request::post("/mcp").header("authorization", "Bearer wrong");
+        let answer = api().oneshot(request.body(endless).unwrap()).await.unwrap();
+        assert_eq!(answer.status(), 401);
+        let small =
+            json!({"jsonrpc": "2.0", "id": 1, "method": "ping", "params": vec![0; MAX_VALUES]});
+        assert_eq!(send(Some("one"), small).await.1["error"]["code"], -32600);
         let unknown = json!({"jsonrpc": "2.0", "id": 1, "method": "resources/list"});
         assert_eq!(send(Some("one"), unknown).await.1["error"]["code"], -32601);
         let get = Request::get("/mcp").body(Body::empty()).unwrap();

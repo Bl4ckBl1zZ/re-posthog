@@ -36,3 +36,4 @@ uuid.workspace = true
 
 [dev-dependencies]
 app-core = { workspace = true, features = ["testing"] }
+futures.workspace = true

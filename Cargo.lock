@@ -162,6 +162,7 @@ dependencies = [
  "chrono",
  "chrono-tz",
  "flate2",
+ "futures",
  "http-body-util",
  "prost",
  "regex",
