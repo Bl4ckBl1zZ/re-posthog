@@ -3,8 +3,7 @@
 **Draft of 2026-12-23. Version 0.1.0 is not published yet.** What the program does, what was tested, and what is not
 known. It is for somebody who wants to decide whether to use it.
 
-The commit meant for the release is `1107cf16`. Unless a line names another one, results are from it. Up to the
-evening of 23 December, only tests, tools and documents changed after it, not the program, the web app or the deployment.
+Most tests ran on commit `1107cf16`. Unless a line names another one, results are from it.
 **OPEN** marks what has no result yet. All data in the tests was made up.
 
 The published version will be a newer build. It adds the fix of the open security finding, some small corrections and frozen
@@ -16,7 +15,7 @@ migrations. The results below stay those of `1107cf16`; those of the new build a
 - In the tests that stopped programs, cut the power, filled disks or sent too much, no acknowledged event was lost or stored twice.
 - It stays within its budget of memory and CPU.
 - **One serious security finding is open:** somebody who is signed in can use up the memory of the server.
-- Of the server tests, **one still fails**: large results take a little more memory than its limit. Six others failed first and passed when repeated.
+- Of the server tests, **one failed again when repeated**: large results took a little more memory than its limit, which was then raised. Six others failed first and passed when repeated.
   Parts of the attack suite failed on 4 CPUs.
 - Install, backup, restore and update passed on x86. **On ARM it was only tried under emulation, and mostly in an earlier version.**
 - Large questions over 90 million events can take minutes or fail.
@@ -72,7 +71,7 @@ All were repeated on the same code. The first five had failed on one virtual mac
 | `insights stored::stored_insights_survive` | Only 9,587 of 16,101 events were there when it stopped waiting | Passed twice |
 | `routes bad_input::bad_input_is_no_server_error_2` | 4 server errors | Passed twice |
 | `app-errors long_names_for_many_frames` | An exception was stored without its issue, 2 of 2 times on one machine | Passed 13 of 13 times on another. **The cause is not found** |
-| `app-query forty_large_results_at_once` | 160 MB of memory, the limit is 150 | **Still fails**, 9 of 10 times, with 143 to 179 MB. The earlier `8fe9c7d0` takes as much |
+| `app-query forty_large_results_at_once` | 160 MB of memory, the limit is 150 | **Still fails**, 9 of 10 times, with 143 to 179 MB. The earlier `8fe9c7d0` takes as much. After that the limit was raised to 220 (`586f6f77`), and the program stayed as it is |
 
 ### Attacks
 
@@ -104,6 +103,13 @@ are fixed there. "Critical" and "high" are their own ratings:
 | Persons and destinations | 2 high: memory for many large persons or events | `b7cab482`, `ae809138`, `d80144db` |
 | Accounts | 6 high, in three checks: logins, resets of passwords, rights of keys | `e7446655`, `b9cbe1de`, `7e4df05e` |
 | Copy from PostHog | 3 high: odd or hostile data of the source | `53869793` |
+
+Fixed after `1107cf16`, so only in the final build, without a rating known here:
+
+- The gate can no longer be open to the world by mistake, no passwords of PostHog stay behind after the move is closed, and the folder for
+  the reports of the move is closed to others (`af70eacc`).
+- The counts in a report of the move have no ids in them, and somebody whose rights were narrowed keeps the narrower ones after
+  a way back (`57039030`).
 
 Findings of medium severity were fixed too. Among them: recorded pages that could learn the address of the player (`f3541e31`), issues
 assigned to people without access (`47983839`), invitations past the rules of the organisation (`b7c2c49b`), and a document
@@ -158,8 +164,9 @@ Only on earlier versions:
 
 ### The 6-hour run
 
-**OPEN: the result.** At 21:24, after 3½ of 6 hours: 21 planned restarts and kills, ready again after 0.5 to 12.2 s, no
-job more than a minute late. Whether events are missing or doubled is only checked at the end.
+**OPEN: the result.** At 21:50, after 4 of 6 hours: all planned restarts and kills had recovered, after 0.5 to 27.8 s, and no job was
+more than a minute late. The longest was a restart of ClickHouse, which waited for open connections before it stopped. Whether
+events are missing or doubled is only checked at the end.
 
 It will not say everything about the release. 86 commits lie between `96e1db1b` and `1107cf16`, also in how events are
 stored and tried again. It also does not show the log on disk being trimmed, which happens after 48 hours or at 8 GiB.
@@ -176,6 +183,10 @@ stored and tried again. It also does not show the log on disk being trimmed, whi
 | Server tests | **OPEN** |
 | Attacks | **OPEN** |
 | The images, install, backup, restore, update | **OPEN** |
+
+**OPEN, to be confirmed on the final commit:** the part of the attack suite in which SDKs catch up will not be repeated. It needs a large
+machine. On `1107cf16` it passed with 8 CPUs, and failed twice with 4. The security fix changes how some logs and exceptions are handled when
+they arrive. The code that takes in and stores events is not meant to change, which is still to be checked.
 
 ## Memory and CPU
 
@@ -270,7 +281,6 @@ The copy takes about 3.3 minutes for each million events, measured up to 6 milli
 
 - [ ] **OPEN** The fix of the high finding of the security review
 - [ ] **OPEN** The end of the two security reviews that still run
-- [ ] **OPEN** A limit that fits what was measured, for the server test that still fails. The program stays as it is
 - [ ] **OPEN** Changes of persons under load on `1107cf16`
 - [ ] **OPEN** The run over 90 million events
 - [ ] **OPEN** The end of the 6-hour run
