@@ -15,3 +15,21 @@ Speed first. No pull requests, no waiting for CI, no review rounds, no planted b
 - Never touch production, never put real data or secrets into the repo, never read or copy `ee/`.
   Delete only what you made. Never run the dev server.
 - Report in a few lines: what works, what does not.
+
+## Start
+`git fetch origin && git checkout -b <name> origin/integrate`. Once `origin/master` contains it (it
+has `crates/api/src/server.rs`), use master. `crates/api/tests/server.rs` runs the whole server.
+
+## Numbers for migrations
+Postgres: 0010 copy of app data; 0011 cohorts, actions, definitions; 0012 insights, dashboards;
+0013 destinations, alerts; 0014 error tracking; 0015 surveys; 0016 experiments; 0017 web analytics;
+0018 recordings; 0019 accounts; 0020 logs; 0021 AI. ClickHouse: 0004 error tracking; 0005 logs; 0006 AI.
+Files have the number and a name; add ClickHouse ones to `crates/core/src/schema.rs`.
+
+## Where things go
+- Server: endpoints as `/api/projects/{team_id}/...` like PostHog's, in the crate of the feature.
+  New products get a crate: `crates/<name>` with `routes()`, `jobs()`, `run()`, added in
+  `crates/api/src/lib.rs` and `server.rs`.
+- Web: `web/src/features/<name>/`, see `web/README.md`. Charts are in `web/src/charts`.
+- PostHog for comparison, read only: `C:\Users\user\rewrite\ref\posthog`. Copy behaviour and
+  stored formats, not code. `docs/compat` has notes.
