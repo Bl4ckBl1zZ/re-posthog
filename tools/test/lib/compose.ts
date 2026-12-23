@@ -9,7 +9,9 @@ const project = `${LANE}-soak`;
 const dir = join(LANE_DIR, "soak");
 const name = (service: Service) => `${project}-${service}-1`;
 const quiet = (command: string, args: string[]) => run(command, args).catch(() => "");
-const net = `10.212.${Math.floor(port(0) / 100) % 256}`;
+// The firewall of the distro lets containers reach each other only in 10.210.0.0/15, see
+// tools/dev/rewrite-net. Docker gives out 10.210, and 10.211.0 is its bridge. From 100 to 199.
+const net = `10.211.${Math.floor(port(0) / 100) - 100}`;
 /** This machine, as the containers see it. A firewall can be in between. */
 export const GATEWAY = `${net}.1`;
 /** Of the other side of destinations. Private, so the app has to be told that it may call it. */
