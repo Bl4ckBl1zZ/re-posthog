@@ -3,12 +3,16 @@ import { Link } from '@tanstack/react-router'
 import { useState } from 'react'
 
 import { type QueryNode, type QuerySpec, useQueryRun } from '@/api/query'
+import { Download } from 'lucide-react'
+
 import { Button } from '@/components/button'
 import { QueryView } from '@/components/query-view'
 import { SidePanel } from '@/components/side-panel'
 import { EmptyState } from '@/components/states'
 import { environmentQuery } from '@/features/settings/api'
 import { SaveAsCohort } from '@/features/cohorts/save-as-cohort'
+import { personsExportUrl } from '@/features/persons/api'
+import { download } from '@/lib/download'
 import { plural } from '@/lib/format'
 
 import { type Actors, pathsAround } from './actors'
@@ -82,7 +86,16 @@ function Persons({ teamId, source, title, overrides }: PersonsProps) {
                 {hasMore ? `The first ${results.length}` : plural(results.length, isGroups(results) ? 'group' : 'person')}
               </p>
               {!isGroups(results) && (
-                <SaveAsCohort teamId={teamId} name={title} filters={overrides?.filtersOverride} query={{ kind: 'ActorsQuery', source, select: ['actor'] }} />
+                <div className="flex flex-wrap justify-end gap-2">
+                  <Button
+                    size="sm"
+                    icon={<Download size={14} aria-hidden />}
+                    onClick={() => download(personsExportUrl(teamId, { source, overrides: overrides?.filtersOverride }))}
+                  >
+                    Export CSV
+                  </Button>
+                  <SaveAsCohort teamId={teamId} name={title} filters={overrides?.filtersOverride} query={{ kind: 'ActorsQuery', source, select: ['actor'] }} />
+                </div>
               )}
             </div>
             {/* A dashboard can change the funnel, and paths would not know. */}

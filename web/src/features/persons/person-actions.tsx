@@ -11,9 +11,10 @@ import { ConfirmDialog, Dialog, DialogActions } from '@/components/dialog'
 import { Field } from '@/components/field'
 import { Checkbox } from '@/components/switch'
 import { toast } from '@/components/toast'
+import { plural } from '@/lib/format'
 import { useSettled } from '@/lib/use-settled'
 
-import { deletePerson, mergePersons, peopleKey, type Person, personChoicesQuery, personQuery } from './api'
+import { deletePerson, deletePersons, mergePersons, peopleKey, type Person, personChoicesQuery, personQuery } from './api'
 
 interface ActionProps {
   person: Person
@@ -111,6 +112,54 @@ export function DeletePerson({ person, open, onClose }: ActionProps) {
         <p>The person and all its properties are deleted for good. It comes back empty if it sends events again.</p>
         <Checkbox
           label="Delete all events too"
+          hint="Otherwise they still count in insights."
+          checked={withEvents}
+          onChange={setWithEvents}
+        />
+      </div>
+    </ConfirmDialog>
+  )
+}
+
+/** For several persons from the list. */
+export function DeletePersons({
+  ids,
+  open,
+  onClose,
+  onDeleted,
+}: {
+  ids: readonly string[]
+  open: boolean
+  onClose: () => void
+  onDeleted: () => void
+}) {
+  const teamId = useTeamId()
+  const client = useQueryClient()
+  const [withEvents, setWithEvents] = useState(false)
+  const remove = useMutation({
+    mutationFn: () => deletePersons(teamId, ids, withEvents),
+    onSuccess: (count) => {
+      toast.success(`${plural(count, 'person')} deleted`, withEvents ? 'The events are deleted in the background.' : undefined)
+      onDeleted()
+      onClose()
+    },
+    // Some may be gone, even if the rest was refused.
+    onSettled: () => client.invalidateQueries({ queryKey: peopleKey(teamId) }),
+  })
+  return (
+    <ConfirmDialog
+      open={open}
+      onOpenChange={(next) => !next && onClose()}
+      title={`Delete ${plural(ids.length, 'person')}?`}
+      confirmLabel={`Delete ${plural(ids.length, 'person')}`}
+      onConfirm={() => remove.mutate()}
+      pending={remove.isPending}
+      error={remove.error}
+    >
+      <div className="flex flex-col gap-3">
+        <p>They are deleted for good with all their properties. They come back empty if they send events again.</p>
+        <Checkbox
+          label="Delete all their events too"
           hint="Otherwise they still count in insights."
           checked={withEvents}
           onChange={setWithEvents}

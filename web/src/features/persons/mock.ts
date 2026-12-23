@@ -86,6 +86,15 @@ export const mock: MockFeature = (world) => {
       )
       return cursorPage(request, found, 25)
     },
+    'POST /api/projects/:team/persons/bulk_delete/': ({ body }) => {
+      const before = state.persons.length
+      state.persons = state.persons.filter((item) => !(body.ids as string[]).includes(item.uuid))
+      return Response.json({ persons_deleted: before - state.persons.length }, { status: 202 })
+    },
+    'GET /api/projects/:team/persons/:id/groups/': (request) =>
+      person(request) && {
+        results: [{ group_type_index: 0, group_key: 'globex/eu', name: 'Globex', last_seen: '2026-12-20T10:01:00Z' }],
+      },
     'GET /api/projects/:team/persons/:id/': person,
     'DELETE /api/projects/:team/persons/:id/': (request) => {
       const gone = person(request)

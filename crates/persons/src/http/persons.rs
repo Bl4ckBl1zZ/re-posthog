@@ -25,11 +25,11 @@ use super::{
 use crate::edit::{self, Key, Selection, Split};
 use crate::text::clean;
 
-const READ: Scope = Scope::read("person");
+pub(super) const READ: Scope = Scope::read("person");
 const WRITE: Scope = Scope::write("person");
 
 /// Distinct ids that one person shows, in a list and alone.
-const FEW_IDS: i64 = 10;
+pub(super) const FEW_IDS: i64 = 10;
 const MANY_IDS: i64 = 2_500;
 /// Persons per bulk deletion, and properties per change, as in PostHog.
 const MAX_ITEMS: usize = 1_000;
@@ -60,18 +60,18 @@ pub(crate) struct PersonPage {
 }
 
 #[derive(Debug, sqlx::FromRow)]
-struct Row {
-    id: i64,
+pub(super) struct Row {
+    pub(super) id: i64,
     uuid: Uuid,
     created_at: DateTime<Utc>,
     is_identified: bool,
     properties: sqlx::types::Json<Properties>,
     /// Rows for this page, also those that make it too large.
     #[sqlx(default)]
-    found: i64,
+    pub(super) found: i64,
     /// In what was asked for, counted from 1.
     #[sqlx(default)]
-    position: i64,
+    pub(super) position: i64,
 }
 
 /// Made by an SDK, like a uuid: five parts of lower case letters and digits.
@@ -91,7 +91,7 @@ fn display_name(names: &[String], row: &Row, distinct_ids: &[String]) -> String 
     known.unwrap_or_else(|| row.uuid.to_string())
 }
 
-async fn with_ids(
+pub(super) async fn with_ids(
     context: &Context,
     team: TeamId,
     rows: Vec<Row>,
@@ -168,16 +168,17 @@ pub(crate) struct Filters {
     cursor: Option<i64>,
 }
 
-/// Persons that ClickHouse finds with property filters, newest first, and where the next
-/// page begins if there are more.
-async fn filtered(
+/// Persons with these filters, and with the term if there is one.
+const MATCHES: &str = "{filters} AND ({all} OR toString(id) = {named} \
+    OR properties.email ILIKE {pattern} OR properties.name ILIKE {pattern})";
+
+/// What a query with [`MATCHES`] needs, still without its text.
+async fn filter_query(
     context: &Context,
     team: TeamId,
     properties: &str,
     term: &Option<String>,
-    limit: i64,
-    from: i64,
-) -> Result<(Vec<Row>, Option<i64>), ApiError> {
+) -> Result<Value, ApiError> {
     let properties: Value = serde_json::from_str(properties)
         .map_err(|_| ApiError::invalid("properties", "Must be JSON."))?;
     // ClickHouse persons have no distinct ids.
@@ -191,18 +192,30 @@ async fn filtered(
     .fetch_optional(&context.postgres)
     .await?;
     let named = named.map(|uuid| uuid.to_string()).or_else(|| term.clone());
-    let query = format!(
-        "SELECT toString(id) FROM persons WHERE {{filters}} AND ({{all}}
-             OR toString(id) = {{named}} OR properties.email ILIKE {{pattern}}
-             OR properties.name ILIKE {{pattern}})
-         ORDER BY created_at DESC, id DESC LIMIT {} OFFSET {from}",
-        limit + 1
-    );
-    let query = json!({
-        "kind": "HogQLQuery", "query": query, "filters": {"properties": properties},
+    Ok(json!({
+        "kind": "HogQLQuery", "filters": {"properties": properties},
         "values": {"all": term.is_none(), "named": named.unwrap_or_default(),
             "pattern": pattern(term.as_deref().unwrap_or_default())},
-    });
+    }))
+}
+
+/// Persons that ClickHouse finds with property filters, newest first, and where the next
+/// page begins if there are more.
+async fn filtered(
+    context: &Context,
+    team: TeamId,
+    properties: &str,
+    term: &Option<String>,
+    limit: i64,
+    from: i64,
+) -> Result<(Vec<Row>, Option<i64>), ApiError> {
+    let mut query = filter_query(context, team, properties, term).await?;
+    query["query"] = format!(
+        "SELECT toString(id) FROM persons WHERE {MATCHES}
+         ORDER BY created_at DESC, id DESC LIMIT {} OFFSET {from}",
+        limit + 1
+    )
+    .into();
     let request = QueryRequest {
         query,
         filters_override: None,
@@ -227,7 +240,11 @@ async fn filtered(
 }
 
 /// These persons, as many of the first ones as fit into an answer.
-async fn in_order(context: &Context, team: TeamId, uuids: &[Uuid]) -> Result<Vec<Row>, ApiError> {
+pub(super) async fn in_order(
+    context: &Context,
+    team: TeamId,
+    uuids: &[Uuid],
+) -> Result<Vec<Row>, ApiError> {
     let rows = sqlx::query_as(
         "SELECT * FROM (
              SELECT *, count(*) OVER () AS found,
@@ -1027,4 +1044,133 @@ pub(crate) async fn cohorts(
     .fetch_all(&context.postgres)
     .await?;
     Ok(Json(PersonCohorts { results }))
+}
+
+/// All persons, newest first, from the one before `cursor`. A page is as large as memory
+/// allows, and `found` tells whether there are more.
+pub(super) async fn page_of_all(
+    context: &Context,
+    team: TeamId,
+    cursor: Option<i64>,
+    limit: i64,
+) -> Result<Vec<Row>, ApiError> {
+    let filters = Filters {
+        search: None,
+        distinct_id: None,
+        email: None,
+        properties: None,
+        limit: None,
+        cursor,
+    };
+    let nothing = (&filters, &None, &None, &None);
+    let mut rows = search(context, PATIENT, team, limit, nothing)
+        .await
+        .map_err(too_slow)?;
+    rows.truncate(limit as usize);
+    Ok(rows)
+}
+
+/// The query of [`filtered`] for all persons at once.
+pub(super) async fn query_for_all(
+    context: &Context,
+    team: TeamId,
+    properties: Option<&str>,
+    term: Option<String>,
+) -> Result<Value, ApiError> {
+    let properties = properties.unwrap_or("[]");
+    let mut query = filter_query(context, team, properties, &term).await?;
+    query["query"] = format!("SELECT id FROM persons WHERE {MATCHES}").into();
+    Ok(query)
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub(crate) struct PersonGroup {
+    pub group_type_index: i16,
+    pub group_key: String,
+    /// The property `name`, or else the key.
+    pub name: String,
+    /// The last event of the person with this group.
+    pub last_seen: String,
+}
+
+#[derive(Debug, Serialize, Deserialize, ToSchema)]
+pub(crate) struct PersonGroups {
+    pub results: Vec<PersonGroup>,
+}
+
+/// Combinations of groups in the events of one person.
+const MAX_COMBINATIONS: usize = 1_000;
+
+/// The groups in the events of a person in the last 90 days, the latest first.
+#[utoipa::path(get, path = "/api/projects/{team_id}/persons/{id}/groups",
+    operation_id = "listPersonGroups",
+    params(("team_id" = i64, Path), ("id" = String, Path, description = "Uuid or id")),
+    responses((status = 200, body = PersonGroups), (status = 401, body = ErrorBody),
+        (status = 403, body = ErrorBody), (status = 404, body = ErrorBody)))]
+pub(crate) async fn groups(
+    State(context): State<Context>,
+    headers: HeaderMap,
+    Path((team_id, id)): Path<(String, String)>,
+) -> Result<Json<PersonGroups>, ApiError> {
+    let team = team(&team_id)?;
+    context.auth.team(&headers, team, READ).await?;
+    context
+        .auth
+        .team(&headers, team, Scope::read("group"))
+        .await?;
+    let person = one(&context, team, Key::parse(&id)?).await?;
+    let columns = "$group_0, $group_1, $group_2, $group_3, $group_4";
+    let query = format!(
+        "SELECT {columns}, max(timestamp) AS seen FROM events
+         WHERE person_id = {{person}} AND timestamp > now() - INTERVAL 90 DAY
+             AND concat($group_0, $group_1, $group_2, $group_3, $group_4) != ''
+         GROUP BY {columns} ORDER BY seen DESC LIMIT {MAX_COMBINATIONS}"
+    );
+    let request = QueryRequest {
+        query: json!({"kind": "HogQLQuery", "query": query, "values": {"person": person.uuid}}),
+        filters_override: None,
+        variables_override: None,
+        freshness: Freshness::Recalculate,
+    };
+    let answer = context.query.run(team, request).await?;
+    let mut results: Vec<PersonGroup> = Vec::new();
+    for row in answer.results.as_array().into_iter().flatten() {
+        for index in 0..5_i16 {
+            let key = row[index as usize].as_str().unwrap_or_default();
+            let is_known =
+                |group: &PersonGroup| group.group_type_index == index && group.group_key == key;
+            if !key.is_empty() && !results.iter().any(is_known) {
+                results.push(PersonGroup {
+                    group_type_index: index,
+                    group_key: key.to_owned(),
+                    name: key.to_owned(),
+                    last_seen: row[5].as_str().unwrap_or_default().to_owned(),
+                });
+            }
+        }
+    }
+    let (types, keys): (Vec<i16>, Vec<String>) = { results.iter() }
+        .map(|group| (group.group_type_index, group.group_key.clone()))
+        .unzip();
+    let names: Vec<(i16, String, String)> = sqlx::query_as(
+        "SELECT type_index, group_key, properties->>'name'
+         FROM unnest($2::smallint[], $3::text[]) AS wanted (type_index, group_key)
+         JOIN groups USING (type_index, group_key)
+         WHERE team_id = $1 AND properties->>'name' <> ''",
+    )
+    .bind(team)
+    .bind(types)
+    .bind(keys)
+    .fetch_all(&context.postgres)
+    .await?;
+    let mut names: HashMap<(i16, String), String> = { names.into_iter() }
+        .map(|(index, key, name)| ((index, key), name))
+        .collect();
+    for group in &mut results {
+        let key = (group.group_type_index, group.group_key.clone());
+        if let Some(name) = names.remove(&key) {
+            group.name = name;
+        }
+    }
+    Ok(Json(PersonGroups { results }))
 }

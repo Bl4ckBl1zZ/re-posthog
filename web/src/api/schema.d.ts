@@ -3600,6 +3600,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/projects/{team_id}/persons/export": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * A file with a line for each person. At most 1,000,000 persons of a search, a cohort or an
+         *     insight; of all persons there is no limit.
+         */
+        get: operations["exportPersons"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/projects/{team_id}/persons/values": {
         parameters: {
             query?: never;
@@ -3664,6 +3684,23 @@ export interface paths {
         put?: never;
         /** Removes properties. Keys that the person does not have are ignored. */
         post: operations["deletePersonProperty"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/persons/{id}/groups": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The groups in the events of a person in the last 90 days, the latest first. */
+        get: operations["listPersonGroups"];
+        put?: never;
+        post?: never;
         delete?: never;
         options?: never;
         head?: never;
@@ -8165,6 +8202,18 @@ export interface components {
             person_uuid: string;
             /** @description `pending` or `completed`. */
             status: string;
+        };
+        PersonGroup: {
+            group_key: string;
+            /** Format: int32 */
+            group_type_index: number;
+            /** @description The last event of the person with this group. */
+            last_seen: string;
+            /** @description The property `name`, or else the key. */
+            name: string;
+        };
+        PersonGroups: {
+            results: components["schemas"]["PersonGroup"][];
         };
         PersonMerge: {
             /** @description Uuids of the persons that go into this one. At most 100. */
@@ -21433,6 +21482,83 @@ export interface operations {
             };
         };
     };
+    exportPersons: {
+        parameters: {
+            query?: {
+                /** @description As in the list of persons. */
+                search?: string;
+                /**
+                 * @description Property filters as JSON, as in the list of persons. A cohort is a filter too:
+                 *     `[{"type": "cohort", "key": "id", "value": 5}]`.
+                 */
+                properties?: string;
+                /**
+                 * @description The `source` of an `ActorsQuery` as JSON, for the persons behind a number of an
+                 *     insight. Not with the others.
+                 */
+                source?: string;
+                /** @description Filters of a dashboard as JSON, laid over `source`. */
+                filters_override?: string;
+            };
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/csv": string;
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            /** @description Too many exports at once */
+            503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     listPersonPropertyValues: {
         parameters: {
             query: {
@@ -21758,6 +21884,53 @@ export interface operations {
             };
             /** @description Try again */
             503: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listPersonGroups: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                /** @description Uuid or id */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PersonGroups"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };
