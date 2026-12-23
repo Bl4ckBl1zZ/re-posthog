@@ -7,6 +7,9 @@ The commit meant for the release is `1107cf16`. Unless a line names another one,
 evening of 23 December, only tests, tools and documents changed after it, not the program, the web app or the deployment.
 **OPEN** marks what has no result yet. All data in the tests was made up.
 
+The published version will be one more build, after the migrations are frozen. The results below stay those of `1107cf16`.
+**OPEN:** what differs between the two.
+
 ## In short
 
 - The features of all three stages of the [plan](../PLAN.md) are built, with the gaps below.
@@ -39,12 +42,15 @@ Found by reading code and tests at `7fc77b15`; [completeness.md](completeness.md
 | Browser tests on the real program | 107 of 107 passed |
 | Kills, power cuts, full, dying and slow disks, databases away: 29 disturbances in 28 minutes | 498,300 of 498,300 events, none doubled. All visible 101 s after the end |
 | The same in four shorter parts, without dying disks | 499,200 of 499,200, none doubled. All visible after 24 to 205 s |
+| 24 power cuts in 5 minutes | 90,000 of 90,000, none doubled. All visible after 14 s |
+| The disks die and then everything is killed, 26 times in 5 minutes | 90,000 of 90,000, none doubled. All visible after 27 s |
 | ClickHouse away for 45 s, ten times | 162,000 of 162,000, none doubled |
 | Bursts | 64,800 of 64,800, none doubled |
 | Overload for 3 minutes, more than 2 CPUs can take | 2,809,378 of 2,809,378, none doubled. All visible after 481 s. Slowest event request 2.1 s. 0.4 % of the requests for flags got a 503 |
 | Budget | Passed, see [Memory and CPU](#memory-and-cpu) |
 | Attacks | **Parts of it failed with 4 CPUs**, see below |
-| A month of events in 40 minutes | **OPEN:** still running. Passed on `8fe9c7d0`, an earlier version |
+| The load of 15 million events a month, for 40 minutes on an empty stack | Passed: 18,833 of 18,833, none doubled. At most 267 MB for the whole stack, and no growth of the app's memory |
+| Idle, changes of persons under load, a move of surveys | **OPEN:** running |
 | 6 hours without a break | **OPEN:** still running, on the older `96e1db1b` |
 | The images for x86 and ARM start, answer and pass their self-test | Passed, ARM under emulation. Countries and cities: passed on x86, not run on ARM |
 | Install, backup, restore, update and Dokploy with the final image | **OPEN:** only run on earlier versions, [see below](#install-backup-and-update) |
@@ -75,6 +81,22 @@ Found by reading code and tests at `7fc77b15`; [completeness.md](completeness.md
 | Behind Traefik, Caddy and the [gate](operations.md#events-during-an-update-or-a-restart) | 0 of 7,741 requests of others failed |
 | Slow connections | **Failed** in 2 of the cases with 4 CPUs, see [Limits](#known-limits) |
 | SDKs of servers that catch up during an attack | **Failed** with 4 CPUs, twice. Passed with 8. See [Limits](#known-limits) |
+
+### Security review
+
+From the plan and the history of changes. The review was done by the agents that built the program, not by somebody from outside.
+
+| Found and fixed | Where |
+|---|---|
+| Logins, resets of passwords, rights of keys and invitations: two reviews and a later check | `e7446655`, `b9cbe1de`, `7e4df05e` |
+| Small requests, packed or nested, that took so much memory that they could end the app. The last ones, for logs, traces, AI events and flags, are fixed in `1107cf16` | `30a6defe`, `f4fd9db0`, `cb5c1362`, `5119dee2`, `a85cd8fe`, `ba32185e` |
+| Uploaded source maps and symbols that could end the server or hold up those of others | `d18b65bd`, `7da046d1`, `3f95032a` |
+| Many slow connections that used up the memory of the app or the gate | `96e1db1b`, `3477098b` |
+| Recordings that could fill the browser of whoever plays them | `7ce65d8d` |
+| After a move, whoever has only a passkey as second factor needs a new password, and does not get in with the old one alone | `825add6a` |
+
+Open: the slow connections and the large join under [Limits](#known-limits), and the 14 routes above. Bodies that grow when
+unpacked were not measured for source maps and for one old way of packing (lz-string).
 
 ### Install, backup and update
 
@@ -149,8 +171,7 @@ More in [operations.md](operations.md#memory-and-cpu).
   requests](operations.md#large-and-slow-requests).
 - **A large join in SQL** by somebody who is signed in can end after 60 s without an answer.
 
-**Speed with much data.** Measured in earlier versions, with 2 CPUs for ClickHouse. The run over 90 million events on the
-release was moved to after it.
+**Speed with much data.** Measured in earlier versions, with 2 CPUs for ClickHouse. **OPEN:** the same on `1107cf16`, which is running.
 
 | What | Measured |
 |---|---|
@@ -196,10 +217,13 @@ The copy takes about 3.3 minutes for each million events, measured up to 6 milli
 
 - [ ] **OPEN** Repeat the 7 failed server tests, and find the cause of those that fail again
 - [ ] **OPEN** Unit tests of the web app on `1107cf16`
-- [ ] **OPEN** The month of events on `1107cf16`
+- [ ] **OPEN** Idle, changes of persons under load, and a move of surveys on `1107cf16`
+- [ ] **OPEN** The run over 90 million events
 - [ ] **OPEN** The move runbook beside a real PostHog, with source maps
 - [ ] **OPEN** The end of the 6-hour run
 - [ ] **OPEN** Install, backup, restore, update and Dokploy with the final image
+- [ ] **OPEN, a condition:** a first run on a real ARM server. The [early check](move-early-check.md) can give it, if that server is
+      ARM. It shows that the program runs there, not yet the whole stack with its databases and proxy
 - [ ] **OPEN** Freeze the migrations. That is a new commit, so **both images must be built and tested once more**: those of `1107cf16`
       cannot be published as v0.1.0
 - [ ] **OPEN** The tag, and publishing the images. It needs a login that may write packages. `git clone --branch v0.1.0` was
