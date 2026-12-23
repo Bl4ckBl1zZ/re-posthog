@@ -66,7 +66,15 @@ async fn events_go_in_and_come_out() {
         .headers()
         .get_all("set-cookie")
         .iter()
-        .map(|cookie| cookie.to_str().unwrap().split(';').next().unwrap().to_owned())
+        .map(|cookie| {
+            cookie
+                .to_str()
+                .unwrap()
+                .split(';')
+                .next()
+                .unwrap()
+                .to_owned()
+        })
         .collect();
     let cookie = cookies.join("; ");
     assert_eq!(status, 201, "{}", answer.text().await.unwrap());
@@ -103,7 +111,8 @@ async fn events_go_in_and_come_out() {
     assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
 
     // They can be queried, with the properties of the person.
-    let sql = "SELECT event, person.properties.plan, properties.$browser FROM events ORDER BY event";
+    let sql =
+        "SELECT event, person.properties.plan, properties.$browser FROM events ORDER BY event";
     let results = until("events", async || {
         let answer = http
             .post(format!("{url}/api/environments/{team}/query/"))
@@ -123,13 +132,20 @@ async fn events_go_in_and_come_out() {
     })
     .await;
     let row = |event: &str| json!([event, "pro", "Firefox"]);
-    assert_eq!(results, json!([row("clicked"), row("closed"), row("opened")]));
+    assert_eq!(
+        results,
+        json!([row("clicked"), row("closed"), row("opened")])
+    );
 
     // The person is there, and the page is served with its policy.
     let persons = get(&format!("/api/projects/{team}/persons/")).await;
     assert_eq!(persons["results"][0]["properties"]["plan"], "pro");
     let page = http.get(&url).header("accept", "text/html").send().await;
-    assert!(page.unwrap().headers().contains_key("content-security-policy"));
+    assert!(
+        page.unwrap()
+            .headers()
+            .contains_key("content-security-policy")
+    );
 
     // Without a session nobody gets in.
     let foreign = http.get(format!("{url}/api/projects/{team}/persons/"));

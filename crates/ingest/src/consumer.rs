@@ -17,9 +17,7 @@ use std::time::Duration;
 use app_core::context::Context;
 use app_core::event::{CapturedEvent, LogRecord, RecordError};
 use app_core::ids::ProjectId;
-use app_core::log::{
-    Consumer as Name, DurableLog, Entry, LogError, Offset, Record, Start, Stream,
-};
+use app_core::log::{Consumer as Name, DurableLog, Entry, LogError, Offset, Record, Start, Stream};
 use app_core::teams::Team;
 use chrono::{DateTime, Utc};
 use serde_json::json;

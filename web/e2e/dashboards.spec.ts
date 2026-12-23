@@ -9,6 +9,8 @@ const isNarrow = (page: Page) => (page.viewportSize()?.width ?? 0) < 768
 test('a dashboard with its tiles', async ({ page, checkPage }) => {
   await page.goto('/project/1/dashboard/1')
   await expect(heading(page, 'Shop overview')).toBeVisible()
+  // On phones it is far below, and is only calculated once it comes into sight.
+  await page.getByRole('heading', { level: 2, name: 'Plans' }).scrollIntoViewIfNeeded()
   await expect(page.getByRole('table', { name: 'Plans' })).toBeVisible()
   await checkPage('dashboard')
   await page.getByRole('button', { name: 'Full screen' }).click()
