@@ -28,7 +28,7 @@ restore() {
     --continue)
       restore_pending || die "no restore was interrupted. If the app is stopped: $HERE/analytics install"
       # They may be stopped, or gone after `docker compose down`.
-      if [[ -f $HERE/.env ]]; then
+      if [[ -f $HERE/.env && ( -z $DOKPLOY || -z $(container postgres 2> /dev/null) || -z $(container clickhouse 2> /dev/null) || -z $(container app 2> /dev/null) ) ]]; then
         compose up -d --wait postgres clickhouse
         if [[ -z $(docker ps -aq --filter "label=com.docker.compose.project=$PROJECT" --filter label=com.docker.compose.service=app) ]]; then compose create app; fi
       else
@@ -287,7 +287,11 @@ start_restored() {
   helper clean <<< 'rm -rf /data/.new-*'
   say "starting the app"
   # All services, since another version can have other settings for the databases.
-  if [[ -f $HERE/.env ]]; then compose up -d; else docker start "$APP" > /dev/null; fi
+  # Dokploy has a Compose of its own, and each version takes the containers of another
+  # one for changed. So there only the app, or the next deployment replaces all of them.
+  if [[ -n $DOKPLOY ]]; then compose up -d --no-deps app
+  elif [[ -f $HERE/.env ]]; then compose up -d
+  else docker start "$APP" > /dev/null; fi
   rm "$STATE"
   if ! wait_ready; then
     die "the data is restored, but the app is not ready. Nothing of the old data is deleted. Find the cause, then: $HERE/analytics install"

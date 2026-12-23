@@ -50,6 +50,9 @@ that are never tried again:
 | Without the gate, behind Traefik (Dokploy) | 44 / 42, over 3 s | 5 / 11 | 0 |
 | With the gate, also behind Caddy, nginx or Traefik | 0 | 0 | 0 |
 
+In a real Dokploy (`deploy/test/dokploy.sh`), none of 252 requests failed during a deployment
+and a restart, and the slowest took 0.8 s.
+
 With Traefik it is worse, since it answers 404 until it has seen the new container. Its
 `retry` middleware does not help: the route itself is gone.
 
@@ -61,6 +64,8 @@ moment in which the app is killed after it stored the event and before it answer
 What remains:
 - A version of this stack with another image or other settings for `gate` replaces the gate too.
   Then it is as without it, once. So is `docker compose down`, and a restart of Docker or the server.
+- The first update after an upgrade of Docker Compose can replace all containers, because the new
+  version may compare them in another way. A test in Dokploy found that; it took 14 s.
 - If the app is away for longer than 30 s, or longer than the client waits (posthog-node:
   10 s), requests fail. posthog-js then tries again for longer, server SDKs drop the events.
 - A client that goes past the gate, such as a domain for the service `app` in a panel.
