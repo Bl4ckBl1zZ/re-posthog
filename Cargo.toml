@@ -73,6 +73,7 @@ flate2 = "1.1.11"
 form_urlencoded = "1.2.3"
 futures = "0.3.34"
 hmac = "0.13.0"
+http-body = "1.1.0"
 http-body-util = "0.1.5"
 hyper = "1.13.1"
 hyper-util = { version = "0.1.22", features = ["http1", "http2", "server-auto", "server-graceful", "service", "tokio"] }

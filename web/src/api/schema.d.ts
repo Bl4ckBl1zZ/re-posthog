@@ -6111,6 +6111,7 @@ export interface components {
             holdout_id?: number | null;
             /** Format: int64 */
             id: number;
+            /** @description Has metrics of a kind that PostHog had first. They give no results. */
             is_legacy: boolean;
             metrics: Record<string, never>[];
             metrics_secondary: Record<string, never>[];
@@ -7448,6 +7449,7 @@ export interface components {
                 holdout_id?: number | null;
                 /** Format: int64 */
                 id: number;
+                /** @description Has metrics of a kind that PostHog had first. They give no results. */
                 is_legacy: boolean;
                 metrics: Record<string, never>[];
                 metrics_secondary: Record<string, never>[];

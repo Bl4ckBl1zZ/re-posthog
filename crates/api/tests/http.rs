@@ -42,6 +42,21 @@ async fn served_openapi_matches_the_generated_document() {
     assert!(served["paths"]["/_health"]["get"].is_object());
 }
 
+/// The server closes the connection then, and a proxy must not use it again.
+#[tokio::test]
+async fn answers_say_whether_the_connection_ends() {
+    for (body, closes) in [("", false), ("some text", true)] {
+        let request = Request::post("/api/nope").body(Body::from(body)).unwrap();
+        let server = app_api::router(Some(context()));
+        let response = server.oneshot(request).await.unwrap();
+        assert_eq!(response.status(), StatusCode::NOT_FOUND);
+        let header = response.headers().get("connection");
+        assert_eq!(header.is_some_and(|value| value == "close"), closes);
+    }
+    let path = "/api/projects/1/tracing/views/a%00b";
+    assert_eq!(send("GET", path).await.0, StatusCode::NOT_FOUND);
+}
+
 #[tokio::test]
 async fn api_and_sdk_paths_never_get_a_page() {
     for path in [

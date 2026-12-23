@@ -1369,6 +1369,29 @@ async fn results_day_by_day() {
         ["metric_event_not_ingested", "metric_calculation_failed"]
     );
 
+    // What a metric was before the move from PostHog stays with it, and changes no result.
+    let before = json!({"kind": "ExperimentTrendsQuery", "count_query": {"series": []}});
+    let mut metrics = made["metrics"].clone();
+    metrics[0]["converted_from"] = before.clone();
+    api.ok("PATCH", &path, json!({"metrics": metrics})).await;
+    metrics[0]["name"] = "Sales".into();
+    metrics.as_array_mut().unwrap().reverse();
+    let renamed = api.ok("PATCH", &path, json!({"metrics": metrics})).await;
+    assert_eq!(renamed["metrics"][1]["converted_from"], before);
+    assert_eq!(renamed["is_legacy"], false);
+    let named = json!({"name": "Renamed", "description": "x"});
+    let path_of_shared = format!("experiment_saved_metrics/{}", shared["id"]);
+    let mut query = shared["query"].clone();
+    query["converted_from"] = before.clone();
+    api.ok("PATCH", &path_of_shared, json!({"query": query}))
+        .await;
+    let renamed = api.ok("PATCH", &path_of_shared, named).await;
+    assert_eq!(renamed["query"]["converted_from"], before);
+    let same = api.ok("GET", &series(metric), Value::Null).await;
+    assert_eq!(same["timeseries"], one["timeseries"]);
+    api.ok("PATCH", &path, json!({"metrics": made["metrics"]}))
+        .await;
+
     // All days, when somebody asks for them. The first purchases are for 10 each.
     let ask = json!({"metric": {"uuid": metric}});
     let recalculate = format!("{path}/recalculate_timeseries/");
@@ -1678,4 +1701,76 @@ async fn an_event_counts_for_one_step() {
             "{case}"
         );
     }
+}
+
+/// They came from PostHog, which made them before it had others.
+#[tokio::test]
+async fn metrics_of_older_versions() {
+    let api = Api::start().await;
+    let made = api.create(json!({"metrics": [mean(event("buy"))]})).await;
+    assert_eq!(made["is_legacy"], false);
+    let path = format!("experiments/{}", made["id"]);
+    let trends = json!({"kind": "ExperimentTrendsQuery", "uuid": "old-1", "name": "Views",
+        "count_query": {"kind": "TrendsQuery", "series": [{"kind": "EventsNode", "event": "x"}]}});
+    let funnel = json!({"kind": "ExperimentFunnelsQuery", "uuid": "old-2",
+        "funnels_query": {"kind": "FunnelsQuery", "series": [{"kind": "EventsNode", "event": "x"}]}});
+    let old = json!([trends, funnel]);
+    sqlx::query("UPDATE experiments SET metrics = $2 WHERE id = $1")
+        .bind(made["id"].as_i64())
+        .bind(&old)
+        .execute(&api.context.postgres)
+        .await
+        .unwrap();
+    let shown = api.ok("GET", &path, Value::Null).await;
+    assert_eq!(
+        (&shown["is_legacy"], &shown["metrics"]),
+        (&json!(true), &old)
+    );
+
+    // Beside them others can change, and each can be removed. But there are no new ones.
+    let new = mean(event("buy"));
+    let more = api
+        .ok(
+            "PATCH",
+            &path,
+            json!({"metrics": [trends, funnel, new], "allow_unknown_events": true}),
+        )
+        .await;
+    assert_eq!(more["metrics"].as_array().unwrap().len(), 3);
+    let less = api.ok("PATCH", &path, json!({"metrics": [funnel]})).await;
+    assert_eq!(less["metrics"], json!([funnel]));
+    let refused = json!({"metrics": [funnel, trends]});
+    api.refused("PATCH", &path, refused, "legacy metric kind")
+        .await;
+    api.refused(
+        "POST",
+        &format!("{path}/duplicate/"),
+        json!({}),
+        "older version",
+    )
+    .await;
+
+    api.ok("POST", &format!("{path}/launch"), Value::Null).await;
+    let query = json!({"kind": "ExperimentQuery", "experiment_id": made["id"], "metric": funnel});
+    let (status, answer) = api.query(query).await;
+    assert_eq!(status, 400, "{answer}");
+
+    let none = api.ok("PATCH", &path, json!({"metrics": []})).await;
+    assert_eq!(none["is_legacy"], false);
+    let shared = json!({"name": "Shared", "query": mean(event("buy"))});
+    let shared = api.ok("POST", "experiment_saved_metrics/", shared).await;
+    sqlx::query("UPDATE experiment_saved_metrics SET query = $2 WHERE id = $1")
+        .bind(shared["id"].as_i64())
+        .bind(&trends)
+        .execute(&api.context.postgres)
+        .await
+        .unwrap();
+    let links =
+        json!({"saved_metrics_ids": [{"id": shared["id"], "metadata": {"type": "primary"}}]});
+    assert_eq!(api.ok("PATCH", &path, links).await["is_legacy"], true);
+    let replaced = format!("experiment_saved_metrics/{}", shared["id"]);
+    api.ok("PATCH", &replaced, json!({"query": mean(event("buy"))}))
+        .await;
+    let shown = api.ok("GET", &path, Value::Null).await;
+    assert_eq!(shown["is_legacy"], false);
 }

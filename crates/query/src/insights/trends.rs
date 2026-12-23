@@ -975,12 +975,49 @@ impl Insight<'_> {
             (unit, Some(at), Some(first)) => (at.key - first.key) / seconds(unit),
             _ => 0,
         };
+        let smoothing = match query.display() {
+            "SlopeGraph" => 1,
+            _ => query.filter().smoothing_intervals.unwrap_or(1),
+        };
+        // The lines with the largest sum are shown, and smoothing changes the sums.
+        let shares = shares(buckets.len(), smoothing);
         let plan = || -> Result<Query, Error> {
             let events = self.trends_events(query, job, breakdown, total)?;
             let Some(breakdown) = breakdown else {
                 return Ok(events);
             };
             let weight = match is_active {
+                true if smoothing > 1 => {
+                    // It counts from its tick on until the end.
+                    let mut rest = vec![0.0];
+                    for share in shares.iter().rev() {
+                        rest.push(rest[rest.len() - 1] + share);
+                    }
+                    rest.reverse();
+                    expr_template(
+                        "value * arrayElement({rest}, least(greatest(bucket, 0), {end}) + 1)",
+                        &[
+                            ("rest", array(rest.into_iter().map(Expr::from))),
+                            ("end", (buckets.len() as i64).into()),
+                        ],
+                    )?
+                }
+                false if smoothing > 1 && !total => {
+                    let others = buckets.iter().zip(&shares);
+                    let others: Vec<_> = others.filter(|(_, share)| **share != 1.0).collect();
+                    let days = others.iter().map(|(bucket, _)| {
+                        let start = range.moment(bucket.start);
+                        range.interval.start_of(start.into())
+                    });
+                    let own = others.iter().map(|(_, share)| (**share).into());
+                    match others.is_empty() {
+                        true => field(["value"]),
+                        false => expr_template(
+                            "value * if(has({days}, bucket), arrayElement({own}, indexOf({days}, bucket)), 1.0)",
+                            &[("days", array(days)), ("own", array(own))],
+                        )?,
+                    }
+                }
                 // For how many ticks of the chart an actor counts.
                 true => expr_template(
                     "value * ({end} - least(greatest(bucket, 0), {end}))",
@@ -1013,11 +1050,6 @@ impl Insight<'_> {
             };
             *found.entry(values).or_default().entry(key).or_default() += number(row.next());
         }
-        let filter = query.filter();
-        let smoothing = match query.display() {
-            "SlopeGraph" => 1,
-            _ => filter.smoothing_intervals.unwrap_or(1),
-        };
         let is_cumulative = query.display() == "ActionsLineGraphCumulative";
         let lines = found.into_iter().map(|(values, points)| {
             if total {
@@ -1076,6 +1108,20 @@ impl Insight<'_> {
         let made = Made::all(made);
         Ok(Lines { made, lines })
     }
+}
+
+/// How much the number of each interval adds to the sum of a smoothed line: it is a
+/// part of the average of its own interval and of the next ones. Rounding is left out.
+fn shares(count: usize, smoothing: usize) -> Vec<f64> {
+    let share = |at: usize| {
+        let ends = at..count.min(at.saturating_add(smoothing.max(1)));
+        let parts: f64 = ends
+            .map(|end| 1.0 / (end + 1).min(smoothing.max(1)) as f64)
+            .sum();
+        // Without the errors of adding thirds.
+        (parts * 1e9).round() / 1e9
+    };
+    (0..count).map(share).collect()
 }
 
 /// Seconds of an interval that is at most an hour.
@@ -1354,6 +1400,16 @@ fn quoted(value: &Value) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn shares_of_a_smoothed_line() {
+        assert_eq!(shares(3, 1), [1.0, 1.0, 1.0]);
+        assert_eq!(shares(2, 2), [1.5, 0.5]);
+        assert_eq!(shares(5, 2), [1.5, 1.0, 1.0, 1.0, 0.5]);
+        assert_eq!(shares(1, 7), [1.0]);
+        // The sum of the averages of 6, 0, 0 is 6 + 3 + 2.
+        assert!((shares(3, 3)[0] * 6.0 - 11.0).abs() < 1e-6);
+    }
 
     #[test]
     fn natural_order() {

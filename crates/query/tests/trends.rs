@@ -361,6 +361,69 @@ async fn whole_answer() {
     );
 }
 
+/// The shown value has the largest sum of what is shown, not of the events.
+#[tokio::test]
+async fn smoothing_decides_which_values_are_shown() {
+    let context = common::context().await;
+    let (engine, target) = setup(&context).await;
+    let open = |who: u128, day: u32, version: &str| {
+        let time = format!("2024-03-0{day} 10:00:00");
+        let properties = json!({"version": version});
+        let row = event(target.team.id, "open", &who.to_string(), &time, properties);
+        with(row, json!({"person_id": person(who)}))
+    };
+    let rows = [
+        open(1, 1, "early"),
+        open(2, 1, "early"),
+        open(3, 5, "late"),
+        open(4, 5, "late"),
+        open(5, 5, "late"),
+    ];
+    insert(&context.clickhouse, "events", &rows).await;
+    let other = "$$_posthog_breakdown_other_$$";
+    for (math, smoothing, expected) in [
+        (
+            "total",
+            1,
+            format!("late [0,0,0,0,3] 3; {other} [2,0,0,0,0] 2"),
+        ),
+        (
+            "total",
+            2,
+            format!("early [2,1,0,0,0] 3; {other} [0,0,0,0,1] 1"),
+        ),
+        (
+            "weekly_active",
+            2,
+            format!("early [2,2,2,2,2] 10; {other} [0,0,0,0,1] 1"),
+        ),
+    ] {
+        let changes = json!({"series": [{"kind": "EventsNode", "event": "open", "math": math}],
+            "trendsFilter": {"smoothingIntervals": smoothing},
+            "breakdownFilter": {"breakdown": "version", "breakdown_type": "event", "breakdown_limit": 1}});
+        let found = lines(&engine, &target, changes).await;
+        assert_eq!(found, expected, "{math} {smoothing}");
+    }
+
+    // The averages are not rounded for this choice, see docs/differences.md: `even` is
+    // 1.9 each day and is shown, although `odd` has 1, 2 and 2 after rounding.
+    let paid = |day: u32, version: &str, amount: f64| {
+        let time = format!("2024-03-0{day} 10:00:00");
+        let properties = json!({"version": version, "amount": amount});
+        event(target.team.id, "paid", "p", &time, properties)
+    };
+    let mut rows: Vec<Value> = (1..=3).map(|day| paid(day, "even", 1.9)).collect();
+    rows.extend([(1, 1.0), (2, 3.0), (3, 1.0)].map(|(day, amount)| paid(day, "odd", amount)));
+    insert(&context.clickhouse, "events", &rows).await;
+    let changes = json!({
+        "dateRange": {"date_from": "2024-03-01", "date_to": "2024-03-03"},
+        "series": [{"kind": "EventsNode", "event": "paid", "math": "sum", "math_property": "amount"}],
+        "trendsFilter": {"smoothingIntervals": 2},
+        "breakdownFilter": {"breakdown": "version", "breakdown_type": "event", "breakdown_limit": 1}});
+    let found = lines(&engine, &target, changes).await;
+    assert_eq!(found, format!("even [1,1,1] 3; {other} [1,2,2] 5"));
+}
+
 /// As in PostHog, where it is a number.
 #[tokio::test]
 async fn bounces_are_0_and_1() {

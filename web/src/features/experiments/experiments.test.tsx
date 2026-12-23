@@ -4,7 +4,7 @@ import { expect, test, vi } from 'vitest'
 import { renderApp } from '@/testing/render'
 import { sent } from '@/testing/world'
 
-import type { ComparedVariant, Metric } from './api'
+import type { ComparedVariant, Metric, OldMetric } from './api'
 import { experiments } from './mock'
 import { sizingOf } from './planning'
 import { valueOf, verdict } from './results'
@@ -134,7 +134,7 @@ test('settings send only what changed, and a conflict is shown', async () => {
 test('divides the result, and shows it day by day', async () => {
   const { user } = renderApp(`${LIST}/1`, (world) => {
     const metric = experiments(world).items[0]?.metrics[0]
-    if (metric) metric.breakdownFilter = { breakdowns: [{ type: 'event', property: '$browser' }] }
+    if (metric?.kind === 'ExperimentMetric') metric.breakdownFilter = { breakdowns: [{ type: 'event', property: '$browser' }] }
   })
   const metric = await screen.findByRole('region', { name: 'Order placed' })
   expect(await within(metric).findByRole('table', { name: 'Results of Order placed for Chrome' })).toBeTruthy()
@@ -196,4 +196,61 @@ test('reads results as people mean them', () => {
   const three = split([1, 2, 3].map((key) => ({ key: `v${key}`, rollout_percentage: 0 })))
   expect(three.map((variant) => variant.rollout_percentage)).toEqual([34, 33, 33])
   expect(variantsProblem([...three, ...three])).toMatch(/same key/)
+})
+
+test('says that a metric of an older version cannot be calculated, and replaces it', async () => {
+  const old: OldMetric = {
+    kind: 'ExperimentTrendsQuery',
+    uuid: 'old-1',
+    count_query: { series: [{ kind: 'EventsNode', event: 'signed up' }] },
+  }
+  const { user, world } = renderApp(`${LIST}/1`, (state) => {
+    const [item] = experiments(state).items
+    if (!item) return
+    item.metrics = [...item.metrics, old]
+    item.saved_metrics = [{ id: 9, saved_metric: 5, name: 'Old revenue', metadata: { type: 'secondary' }, query: old }]
+  })
+  const metric = await screen.findByRole('region', { name: 'signed up' })
+  expect(within(metric).getByRole('status').textContent).toMatch(/older version of PostHog and cannot be calculated here/)
+  expect(within(screen.getByRole('region', { name: 'Old revenue' })).getByText(/list of shared metrics/)).toBeTruthy()
+  await user.click(within(metric).getByRole('button', { name: 'More for signed up' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'Replace' }))
+  const dialog = await screen.findByRole('dialog', { name: 'Replace metric' })
+  await user.click(within(dialog).getByRole('button', { name: 'Save metric' }))
+  await vi.waitFor(() => {
+    expect(sent(world, 'PATCH', `${API}1/`)).toMatchObject([
+      { metrics: [{ uuid: 'm-1' }, { kind: 'ExperimentMetric', metric_type: 'mean', uuid: 'old-1', source: { kind: 'EventsNode', event: 'signed up' } }] },
+    ])
+  })
+})
+
+test('says that a metric was converted, until it counts something else', async () => {
+  const { user, world } = renderApp(`${LIST}/1`, (state) => {
+    const metric = experiments(state).items[0]?.metrics[0]
+    if (metric?.kind === 'ExperimentMetric') metric.converted_from = { kind: 'ExperimentFunnelsQuery' }
+  })
+  const save = async (change: (dialog: HTMLElement) => Promise<void>) => {
+    await user.click(await screen.findByRole('button', { name: /^More for (Order placed|Sales)$/ }))
+    await user.click(await screen.findByRole('menuitem', { name: 'Edit' }))
+    const dialog = await screen.findByRole('dialog', { name: 'Edit metric' })
+    await change(dialog)
+    await user.click(within(dialog).getByRole('button', { name: 'Save metric' }))
+    await vi.waitFor(() => {
+      expect(screen.queryByRole('dialog')).toBeNull()
+    })
+  }
+  expect(await screen.findByText(/before of those who did the first step/)).toBeTruthy()
+  await save(async (dialog) => {
+    const name = within(dialog).getByLabelText('Name')
+    await user.clear(name)
+    await user.type(name, 'Sales')
+  })
+  expect(await screen.findByText(/Converted from an older kind/)).toBeTruthy()
+  await save(async (dialog) => {
+    await user.click(within(dialog).getByRole('combobox', { name: 'Order of the steps' }))
+    await user.click(await screen.findByRole('option', { name: /any order/i }))
+  })
+  expect(screen.queryByText(/Converted from an older kind/)).toBeNull()
+  const saved = sent(world, 'PATCH', `${API}1/`) as { metrics: Metric[] }[]
+  expect(saved.map(({ metrics }) => 'converted_from' in (metrics[0] ?? {}))).toEqual([true, false])
 })

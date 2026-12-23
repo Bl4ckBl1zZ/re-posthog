@@ -2,7 +2,7 @@
 //! apps for phones have in their place.
 
 use std::collections::{HashMap, HashSet, hash_map::Entry};
-use std::io::Read as _;
+use std::io::{Read as _, Write as _};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -20,7 +20,7 @@ use symbolic::sourcemapcache::{ScopeLookupResult, SourceMapCache, SourcePosition
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 
-use crate::fetch::Fetcher;
+use crate::fetch::{Fetcher, Room};
 use crate::reader;
 use crate::stack::{self, Line, Place, ScriptRef, clean, hex};
 
@@ -35,6 +35,14 @@ const FETCHES: usize = 8;
 const REST: Duration = Duration::from_secs(10 * 60);
 /// For the scripts of one project in that time, in milliseconds. All projects wait for them.
 const MAX_WAIT: u64 = 60_000;
+/// When the maps of a batch take more memory than this, the rest is left out.
+const MAX_HELD: usize = 96 << 20;
+/// Places of one frame. Usually there are one to five.
+const MAX_PLACES: usize = 100;
+/// More or less, of a place in a map that was read.
+const TOKEN: usize = 32;
+/// After the key of a file: what the reader made of it, so that it is read once.
+pub(crate) const QUICK: &str = ".quick";
 /// Of `posthog-cli`: name, version, kind, compression.
 const MAGIC: &[u8] = b"posthog_error_tracking";
 const SOURCE_AND_MAP: u32 = 2;
@@ -145,10 +153,11 @@ pub struct JavaPlace {
 
 #[derive(Deserialize)]
 struct Ignored {
+    /// Sets, as anybody can write the same number millions of times.
     #[serde(default, rename = "ignoreList")]
-    new: Vec<usize>,
+    new: HashSet<usize>,
     #[serde(default, rename = "x_google_ignoreList")]
-    old: Vec<usize>,
+    old: HashSet<usize>,
     #[serde(default)]
     sources: Vec<Option<String>>,
 }
@@ -170,7 +179,43 @@ impl Map {
             Err(map) => return Ok(map),
         };
         Ok(Self::Script {
-            data: reader::read(&plain).await?,
+            data: reader::read(plain).await?,
+            ignored,
+            starts: Starts::default(),
+        })
+    }
+
+    /// What the reader made of a script, to be stored.
+    fn pack_quick(&self) -> Option<std::io::Result<Vec<u8>>> {
+        let Self::Script { data, ignored, .. } = self else {
+            return None;
+        };
+        let pack = || {
+            let ignored = serde_json::to_vec(ignored)?;
+            let mut packed = zstd::Encoder::new(vec![], 1)?;
+            packed.write_all(&(ignored.len() as u64).to_le_bytes())?;
+            packed.write_all(&ignored)?;
+            packed.write_all(data)?;
+            packed.finish()
+        };
+        Some(pack())
+    }
+
+    /// None if another version of the reader made it.
+    fn read_quick(packed: &[u8]) -> Option<Self> {
+        let plain = zstd::Decoder::with_buffer(packed).ok()?;
+        let mut plain = plain.take((MAX_UNPACKED as u64 + reader::MAX_ANSWER) * 2);
+        let mut length = [0; 8];
+        plain.read_exact(&mut length).ok()?;
+        let mut ignored = vec![];
+        let mut names = plain.by_ref().take(u64::from_le_bytes(length));
+        names.read_to_end(&mut ignored).ok()?;
+        let ignored = serde_json::from_slice(&ignored).ok()?;
+        let mut data = vec![];
+        plain.read_to_end(&mut data).ok()?;
+        SourceMapCache::parse(&data).ok()?;
+        Some(Self::Script {
+            data,
             ignored,
             starts: Starts::default(),
         })
@@ -200,9 +245,13 @@ impl Map {
             }
             _ => return Err("The source map is not from Hermes"),
         };
+        let tokens = match &map {
+            HermesMap::WithNames(map) => map.get_token_count(),
+            HermesMap::Places(map) => map.get_token_count(),
+        };
         Ok(Self::Hermes {
             map,
-            size: text.len(),
+            size: text.len() + tokens as usize * TOKEN,
             starts: Starts::default(),
         })
     }
@@ -269,7 +318,7 @@ impl Map {
             file: place.file().map(clean),
             line: u32::try_from(place.line()).unwrap_or(0),
         });
-        places.collect()
+        places.take(MAX_PLACES).collect()
     }
 
     pub fn java_class(&self, class: &str) -> Option<String> {
@@ -318,7 +367,7 @@ fn ignored(map: &str) -> HashSet<String> {
     if (map.contains("\"ignoreList\"") || map.contains("\"x_google_ignoreList\""))
         && let Ok(list) = serde_json::from_str::<Ignored>(map)
     {
-        let all = list.new.iter().chain(&list.old);
+        let all = list.new.union(&list.old);
         let names = all.filter_map(|index| list.sources.get(*index)?.clone());
         ignored.extend(names);
     }
@@ -424,6 +473,7 @@ struct Known {
     is_ready: bool,
     failure: Option<String>,
     is_due: bool,
+    is_fetched: bool,
 }
 
 pub struct Symbols {
@@ -435,8 +485,9 @@ pub struct Symbols {
     fetcher: Fetcher,
     /// Addresses that did not answer in time.
     late: moka::sync::Cache<(TeamId, String), ()>,
-    /// How long events waited for scripts from the web.
-    waited: moka::sync::Cache<TeamId, Arc<AtomicU64>>,
+    /// How long events waited for scripts, by whether these come from the web. Strangers
+    /// can use up only that part.
+    waited: moka::sync::Cache<(TeamId, bool), Arc<AtomicU64>>,
 }
 
 impl Symbols {
@@ -478,9 +529,18 @@ impl Symbols {
         }
         let known = self.known(team, &names).await?;
         let mut maps = Maps::new();
+        let mut held = 0;
+        let mut known: Vec<_> = known.into_iter().collect();
+        // Uploads first, as anybody can name scripts.
+        known.sort_by(|(a, x), (b, y)| (x.is_fetched, x.size, a).cmp(&(y.is_fetched, y.size, b)));
         for (name, known) in &known {
             if let (Some(key), true) = (&known.file_key, known.is_ready) {
-                maps.insert(name.clone(), self.map(key, known.size).await?);
+                let map = match held > MAX_HELD {
+                    true => Err(missing("Too many large source maps at once")),
+                    false => self.map(team, key, known).await?,
+                };
+                held += map.as_ref().map_or(0, |map| map.size());
+                maps.insert(name.clone(), map);
             } else if let Some(reason) = known.failure.clone().filter(|_| !known.is_due) {
                 let may_be_plain = true;
                 maps.insert(
@@ -507,19 +567,20 @@ impl Symbols {
                 wanted.push(url.clone());
             }
         }
-        let waited = self.waited.get_with(team, Arc::default);
+        let waited = self.waited.get_with((team, true), Arc::default);
         wanted.retain(|url| !self.late.contains_key(&(team, url.clone())));
         if wanted.is_empty() || waited.load(Ordering::Relaxed) > MAX_WAIT {
             return Ok(maps);
         }
         let start = tokio::time::Instant::now();
         let end = start + FETCH_TIME;
-        let fetched = futures::stream::iter(wanted).map(|url| async move {
+        let room = Room::default();
+        let fetched = futures::stream::iter(wanted).map(|url| async {
             // Its turn came too late, which says nothing about its server.
             if tokio::time::Instant::now() >= end {
                 return None;
             }
-            let fetched = tokio::time::timeout_at(end, self.fetcher.script(&url)).await;
+            let fetched = tokio::time::timeout_at(end, self.fetcher.script(&url, &room)).await;
             Some((url, fetched))
         });
         let mut fetched = std::pin::pin!(fetched.buffer_unordered(FETCHES));
@@ -529,11 +590,19 @@ impl Symbols {
                 self.late.insert((team, url), ());
                 continue;
             };
+            let size = match &fetched {
+                Ok(script) => script.text.len() + script.map.len(),
+                // It says nothing about this script.
+                Err(_) if room.was_full() => continue,
+                Err(_) => 0,
+            };
             // Reading takes time too. The next event tries again.
-            if fetched.is_err() || tokio::time::Instant::now() < end {
+            if fetched.is_err() || (tokio::time::Instant::now() < end && held <= MAX_HELD) {
                 let map = self.keep(team, &url, fetched).await?;
+                held += map.as_ref().map_or(0, |map| map.size());
                 maps.insert(url, map);
             }
+            room.leave(size);
         }
         let taken = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
         waited.fetch_add(taken, Ordering::Relaxed);
@@ -548,6 +617,7 @@ impl Symbols {
         let names: Vec<&String> = names.iter().collect();
         let rows = sqlx::query(
             "SELECT ref, file_key, size, content_hash IS NOT NULL AS is_ready, failure_reason, \
+                 is_fetched, \
                  is_fetched AND updated_at < now() - interval '1 day' AS is_due, \
                  last_used < now() - interval '1 day' AS is_old \
              FROM error_symbol_sets WHERE team_id = $1 AND ref = ANY($2)",
@@ -569,6 +639,7 @@ impl Symbols {
                 is_ready: row.try_get("is_ready")?,
                 failure: row.try_get("failure_reason")?,
                 is_due: row.try_get("is_due")?,
+                is_fetched: row.try_get("is_fetched")?,
             };
             known.insert(name, set);
         }
@@ -585,11 +656,22 @@ impl Symbols {
         Ok(known)
     }
 
-    async fn map(&self, key: &str, size: i64) -> Result<Loaded, ApiError> {
+    async fn map(&self, team: TeamId, key: &str, known: &Known) -> Result<Loaded, ApiError> {
         if let Some(map) = self.maps.get(key).await {
             return Ok(map);
         }
-        let data = self.context.blobs.get(key, 0..size.max(0) as u64).await;
+        if let Some(map) = self.quick(key).await? {
+            let map = Ok(Arc::new(map));
+            self.maps.insert(key.to_owned(), map.clone()).await;
+            return Ok(map);
+        }
+        let waited = self.waited.get_with((team, known.is_fetched), Arc::default);
+        if waited.load(Ordering::Relaxed) > MAX_WAIT {
+            return Ok(Err(missing("Reading the source maps took too long")));
+        }
+        let start = tokio::time::Instant::now();
+        let size = known.size.max(0) as u64;
+        let data = self.context.blobs.get(key, 0..size).await;
         let data = match data {
             Ok(data) => data,
             Err(BlobError::NotFound | BlobError::InvalidKey) => {
@@ -598,8 +680,47 @@ impl Symbols {
             Err(error) => return Err(ApiError::Unavailable(error.to_string())),
         };
         let map = self.read(data).await;
+        if let Ok(map) = &map {
+            self.keep_quick(key, map).await;
+        }
+        let taken = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
+        waited.fetch_add(taken, Ordering::Relaxed);
         self.maps.insert(key.to_owned(), map.clone()).await;
         Ok(map)
+    }
+
+    async fn quick(&self, key: &str) -> Result<Option<Map>, ApiError> {
+        let key = format!("{key}{QUICK}");
+        let data = async {
+            let size = self.context.blobs.size(&key).await?;
+            self.context.blobs.get(&key, 0..size).await
+        };
+        let data = match data.await {
+            Ok(data) => data,
+            Err(BlobError::NotFound | BlobError::InvalidKey) => return Ok(None),
+            Err(error) => return Err(ApiError::Unavailable(error.to_string())),
+        };
+        let map = tokio::task::spawn_blocking(move || Map::read_quick(&data)).await;
+        map.map_err(ApiError::internal)
+    }
+
+    /// Without it everything works, but slower.
+    async fn keep_quick(&self, key: &str, map: &Arc<Map>) {
+        let map = map.clone();
+        let packed = tokio::task::spawn_blocking(move || map.pack_quick()).await;
+        let stored = match packed {
+            Ok(Some(Ok(packed))) => {
+                let key = format!("{key}{QUICK}");
+                let put = self.context.blobs.put(&key, packed.into()).await;
+                put.map_err(|error| error.to_string())
+            }
+            Ok(None) => Ok(()),
+            Ok(Some(Err(error))) => Err(error.to_string()),
+            Err(error) => Err(error.to_string()),
+        };
+        if let Err(error) = stored {
+            tracing::warn!(error, "a source map has to be read again each time");
+        }
     }
 
     async fn read(&self, data: Bytes) -> Loaded {
@@ -635,10 +756,11 @@ impl Symbols {
             Err(missing) => Err(missing),
         };
         let mut file = None;
-        if let Ok((_, data, hash)) = &result {
+        if let Ok((map, data, hash)) = &result {
             let key = new_key();
             let put = self.context.blobs.put(&key, data.clone()).await;
             put.map_err(|error| ApiError::Unavailable(error.to_string()))?;
+            self.keep_quick(&key, map).await;
             file = Some((key, data.len() as i64, hash));
         }
         let failure = result.as_ref().err().map(|missing| &missing.reason);
@@ -693,6 +815,7 @@ pub fn choose<'a>(maps: &'a Maps, script: &ScriptRef) -> Result<&'a Map, Missing
 #[cfg(test)]
 mod tests {
     use super::*;
+    use serde_json::json;
 
     const SCRIPT: &str = "function vendor(){} function app(){}";
     const MAP: &str = r#"{"version":3,"file":"bundle.js","sources":["vendor.js","app.js"],
@@ -733,6 +856,30 @@ mod tests {
         let bomb = pack("", &"0".repeat(100 << 20)).unwrap();
         assert!(bomb.len() < 100_000);
         assert_eq!(unpack(&bomb).unwrap_err(), "The source map is too large");
+    }
+
+    #[tokio::test]
+    async fn what_was_read_is_kept() {
+        let map = Map::read(pack(SCRIPT, MAP).unwrap().into()).await.unwrap();
+        let packed = map.pack_quick().unwrap().unwrap();
+        let again = Map::read_quick(&packed).unwrap();
+        assert!(again.find(1, 10).unwrap().is_ignored);
+        let app = again.find(1, 11).unwrap();
+        assert_eq!(app.source.as_deref(), Some("app.js"));
+        for end in 0..packed.len() {
+            assert!(Map::read_quick(&packed[..end]).is_none(), "{end}");
+        }
+        let other = zstd::encode_all(&b"\x02\0\0\0\0\0\0\0[]another version"[..], 1).unwrap();
+        assert!(Map::read_quick(&other).is_none());
+    }
+
+    /// Each of these numbers once took a copy of the name.
+    #[test]
+    fn a_name_that_is_ignored_millions_of_times() {
+        let map = json!({"sources": ["x".repeat(10 << 20)], "ignoreList": vec![0; 2_000_000]});
+        let start = std::time::Instant::now();
+        assert_eq!(ignored(&map.to_string()).len(), 1);
+        assert!(start.elapsed() < Duration::from_secs(20));
     }
 
     #[test]

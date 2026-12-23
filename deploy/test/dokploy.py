@@ -53,8 +53,8 @@ match sys.argv[1:]:
         stack = do("compose.create", name=name, description="", appName=name, environmentId=state["environment"], composeType="docker-compose")
         state[name] = stack["composeId"]
         do("compose.update", composeId=stack["composeId"], sourceType="git", customGitUrl=url, customGitBranch=tag,
-           composePath="deploy/compose.yml", env=open(env).read())
-        do("domain.create", composeId=stack["composeId"], domainType="compose", serviceName="gate", host=host, port=8000,
+           composePath=f"deploy/{os.environ.get('FORM', 'compose')}.yml", env=open(env).read())
+        do("domain.create", composeId=stack["composeId"], domainType="compose", serviceName="gate" if "gate" in os.environ.get("FORM", "") else "app", host=host, port=8000,
            https=True, certificateType="none", path="/")
         print(stack["appName"])
     case ["deploy", name, *change]:

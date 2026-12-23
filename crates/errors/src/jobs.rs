@@ -11,6 +11,8 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
+use crate::symbols::QUICK;
+
 /// Files of source maps that nothing refers to, maps from the web that were not used for a
 /// month, and code of frames that did not come for three. What was copied from PostHog stays.
 pub struct Clean;
@@ -51,23 +53,29 @@ impl JobHandler for Clean {
             let keys = keys.map_err(failed)?;
             let Some(last) = keys.last() else { break };
             after.clone_from(last);
-            let old: Vec<&String> = keys.iter().filter(|key| is_old(key)).collect();
+            let old: Vec<&String> = keys.iter().filter(|key| is_old(file(key))).collect();
+            let files: Vec<&str> = old.iter().map(|key| file(key)).collect();
             let used: Vec<String> = sqlx::query_scalar(
                 "SELECT file_key FROM error_symbol_sets WHERE file_key = ANY($1)",
             )
-            .bind(&old)
+            .bind(files)
             .fetch_all(&context.postgres)
             .await
             .map_err(retry)?;
-            let used: HashSet<&String> = used.iter().collect();
+            let used: HashSet<&str> = used.iter().map(String::as_str).collect();
             for key in old {
-                if !used.contains(key) {
+                if !used.contains(file(key)) {
                     context.blobs.delete(key).await.map_err(failed)?;
                 }
             }
         }
         Ok(())
     }
+}
+
+/// The one that this belongs to.
+fn file(key: &str) -> &str {
+    key.strip_suffix(QUICK).unwrap_or(key)
 }
 
 /// Its name has the time when the upload was started.

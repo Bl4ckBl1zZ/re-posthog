@@ -3,9 +3,9 @@ import { Link } from '@tanstack/react-router'
 import { useCurrentProject } from '@/app/session'
 import { EmptyState } from '@/components/states'
 import { type Column, DataTable } from '@/components/table'
-import { experimentQuery, type Metric } from '@/features/experiments/api'
-import { metricName } from '@/features/experiments/metric'
-import { MetricResults } from '@/features/experiments/metric-results'
+import { type AnyMetric, experimentQuery } from '@/features/experiments/api'
+import { isOld, metricName } from '@/features/experiments/metric'
+import { MetricResults, OldMetricNote } from '@/features/experiments/metric-results'
 import { StatusBadge } from '@/features/experiments/status'
 import { responsesQuery, statsQuery, surveyQuery, type SurveyResponse } from '@/features/surveys/api'
 import { Tile } from '@/features/surveys/results'
@@ -36,7 +36,7 @@ export function ExperimentResultsWidget(props: WidgetProps) {
       )}
     >
       {(experiment) => {
-        const of = (role: 'primary' | 'secondary', own: Metric[]) => [
+        const of = (role: 'primary' | 'secondary', own: AnyMetric[]) => [
           ...own,
           ...experiment.saved_metrics.filter(({ metadata }) => metadata.type === role).map(({ query, name }) => ({ ...query, name: query.name || name })),
         ]
@@ -62,7 +62,7 @@ export function ExperimentResultsWidget(props: WidgetProps) {
                     <h3 className="px-4 text-xs text-muted">
                       {title === 'Primary metrics' ? 'Primary' : 'Secondary'} · <span className="font-medium text-text">{metricName(metric)}</span>
                     </h3>
-                    <MetricResults experiment={experiment} metric={metric} />
+                    {isOld(metric) ? <OldMetricNote /> : <MetricResults experiment={experiment} metric={metric} />}
                   </section>
                 )),
               )
