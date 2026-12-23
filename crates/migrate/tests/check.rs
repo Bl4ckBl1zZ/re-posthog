@@ -307,7 +307,7 @@ fn fixture_secrets() -> Vec<String> {
     );
     out.extend([
         common::PASSWORD.into(),
-        "target-secret-key-that-is-not-the-old-one".into(),
+        "dGFyZ2V0LWtleS10aGF0LWlzLW5vdC10aGUtb2xkLTE=".into(),
     ]);
     // Short ones such as "x" or "abc" are in every text.
     out.retain(|secret| secret.len() > 6);

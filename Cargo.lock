@@ -422,6 +422,7 @@ dependencies = [
  "base64 0.23.1",
  "bytes",
  "chrono",
+ "chrono-tz",
  "clap",
  "fernet",
  "flate2",

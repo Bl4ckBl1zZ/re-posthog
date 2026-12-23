@@ -1,0 +1,731 @@
+//! Writes rows into a table of the target, and keeps what somebody changed there.
+//!
+//! For each column that was written, `migration_copied` has a hash. If the column no
+//! longer matches it, somebody changed it here, and it stays. Everything of one page is in
+//! one transaction, together with the place where the next page starts.
+
+use std::collections::{BTreeMap, BTreeSet, HashSet};
+
+use serde_json::{Map, Value, json};
+use sha2::{Digest as _, Sha256};
+use sqlx::{AssertSqlSafe, Connection as _, PgConnection, Row as _};
+
+use super::CopyError;
+use crate::progress::{Finding, Severity, TargetProgress};
+use crate::report::Found;
+
+pub type Row = Map<String, Value>;
+
+/// What happens to a row that is no longer at the source.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Gone {
+    /// Removed here too, unless somebody has changed it.
+    Remove,
+    /// Too much hangs on it: only told.
+    Tell,
+    /// The entity is only a few columns of rows that another one copies.
+    Ignore,
+}
+
+/// What to do without the row that a column names.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Need {
+    /// The row is left out.
+    Always,
+    /// The row is left out, but the column can be null.
+    IfGiven,
+    /// The column gets null.
+    Never,
+}
+
+/// A column that names a row of another table.
+pub struct Ref {
+    pub column: &'static str,
+    pub table: &'static str,
+    /// Column and type there.
+    pub to: (&'static str, &'static str),
+    pub need: Need,
+}
+
+pub struct Target {
+    /// Names the rows in reports and in `migration_units`.
+    pub entity: &'static str,
+    pub table: &'static str,
+    /// Columns that say which row it is. With a `?` in front it can be null.
+    pub key: &'static [&'static str],
+    pub refs: &'static [Ref],
+    pub gone: Gone,
+    /// A row that was made here with the same key is the same thing, such as a
+    /// definition of an event: it gets what it lacks.
+    pub adopt: bool,
+    /// Columns that must be the same for that.
+    pub same: &'static [&'static str],
+    /// Columns that change by mere use. Nobody has to know that they stay.
+    pub quiet: &'static [&'static str],
+    /// False for rows that are only added, and never changed or removed.
+    pub track: bool,
+}
+
+impl Target {
+    /// How many rows were copied and are not there any more.
+    pub async fn missing(&self, target: &TargetProgress) -> Result<i64, CopyError> {
+        let sql = format!(
+            "SELECT count(*) FROM migration_copied c WHERE c.source = $1 AND c.entity = $2 \
+             AND NOT EXISTS (SELECT 1 FROM {0} t, jsonb_populate_record(null::{0}, c.key::jsonb) k \
+             WHERE {1})",
+            quoted(self.table),
+            same_key(self)
+        );
+        let count = sqlx::query_scalar(AssertSqlSafe(sql))
+            .bind(target.source())
+            .bind(self.entity)
+            .fetch_one(target.pool())
+            .await?;
+        Ok(count)
+    }
+}
+
+/// For the many fields that most tables do not need.
+pub const PLAIN: Target = Target {
+    entity: "",
+    table: "",
+    key: &["id"],
+    refs: &[],
+    gone: Gone::Remove,
+    adopt: false,
+    same: &[],
+    quiet: &[],
+    track: true,
+};
+
+/// Why something was not copied, or not as it was. One text for each kind.
+#[derive(Default)]
+pub struct Notes {
+    of: BTreeMap<(Severity, String, &'static str), Vec<String>>,
+    /// Those of which only the number is known.
+    counts: BTreeMap<(Severity, String, &'static str), i64>,
+}
+
+impl Notes {
+    pub fn add(&mut self, severity: Severity, item: &str, reason: &'static str, id: impl ToString) {
+        let key = (severity, item.to_owned(), reason);
+        self.of.entry(key).or_default().push(id.to_string());
+    }
+
+    pub fn count(&mut self, severity: Severity, item: &str, reason: &'static str, count: i64) {
+        let key = (severity, item.to_owned(), reason);
+        *self.counts.entry(key).or_default() += count;
+    }
+
+    pub fn findings(self, entity: &str) -> Vec<Finding> {
+        let known = self.of.into_iter().map(|(key, ids)| (key, Found::of(ids)));
+        let counted = self
+            .counts
+            .into_iter()
+            .map(|(key, n)| (key, Found::from(n)));
+        let list = known
+            .chain(counted)
+            .map(|((severity, item, reason), found)| Finding {
+                severity,
+                entity: entity.to_owned(),
+                item,
+                reason: reason.to_owned(),
+                count: found.count,
+                ids: found.ids,
+            });
+        list.collect()
+    }
+}
+
+/// Rows of the source, and what became of them.
+#[derive(Debug, Default, Clone, Copy)]
+pub struct Sums {
+    /// Rows that the target did not allow, maybe because of one that is gone at the source.
+    pub refused: i64,
+    pub read: i64,
+    pub written: i64,
+    pub skipped: i64,
+}
+
+/// One row of the source as rows of the target. None: it is left out on purpose.
+pub struct Made {
+    pub id: String,
+    pub rows: Vec<Row>,
+}
+
+pub fn quoted(name: &str) -> String {
+    crate::source::ident(name)
+}
+
+fn hash(value: &Value) -> String {
+    let digest = Sha256::digest(value.to_string().as_bytes());
+    digest.iter().take(6).map(|b| format!("{b:02x}")).collect()
+}
+
+/// Same key in the table `t` and in the rows `k`.
+fn same_key(target: &Target) -> String {
+    let parts = target.key.iter().map(|name| match name.strip_prefix('?') {
+        Some(name) => format!("t.{0} IS NOT DISTINCT FROM k.{0}", quoted(name)),
+        None => format!("t.{0} = k.{0}", quoted(name)),
+    });
+    parts.collect::<Vec<_>>().join(" AND ")
+}
+
+fn key_of(target: &Target, row: &Row) -> String {
+    let columns = target.key.iter().map(|name| name.trim_start_matches('?'));
+    let key: Row = columns
+        .map(|name| (name.to_owned(), row.get(name).cloned().unwrap_or_default()))
+        .collect();
+    Value::Object(key).to_string()
+}
+
+fn parse(text: &str) -> Result<Row, CopyError> {
+    serde_json::from_str(text)
+        .map_err(|_| CopyError::Stop("the target sent a row that is no JSON".into()))
+}
+
+/// Only its content is empty, so nobody has written something there.
+fn is_blank(value: Option<&Value>) -> bool {
+    match value {
+        None | Some(Value::Null | Value::Bool(false)) => true,
+        Some(Value::String(text)) => text.is_empty(),
+        Some(Value::Array(list)) => list.is_empty(),
+        Some(Value::Object(map)) => map.is_empty(),
+        Some(Value::Number(_) | Value::Bool(true)) => false,
+    }
+}
+
+/// Something at the target does not allow the row: another one with the same name, or a
+/// rule of the table.
+fn refused(error: &sqlx::Error) -> bool {
+    let code = error.as_database_error().and_then(|error| error.code());
+    code.is_some_and(|code| code.starts_with("23") || code.starts_with("22"))
+}
+
+const TAKEN: &str = "were not copied: the new instance does not allow them, since something else \
+                     there has the same unique value, or a value is out of range";
+const EDITED: &str = "were changed on both sides after the last copy. The change at the new \
+                      instance stays, and that of the source was not copied";
+const KEPT: &str = "were changed at the new instance after the last copy. That stays";
+const REMOVED: &str = "were deleted at the new instance after the last copy, and stay deleted";
+const FOREIGN: &str = "were not copied: the new instance has something else with the same number, \
+                       which was made there";
+const ORPHAN: &str = "were not copied: what they belong to was not copied";
+const TWICE: &str = "are there more than once under the same name. One was copied";
+
+pub struct Writer<'a> {
+    pub source: &'a str,
+    /// Names this run.
+    pub run: &'a str,
+}
+
+/// What `migration_copied` knows about a row.
+struct Known {
+    columns: Row,
+    run: String,
+}
+
+impl Writer<'_> {
+    /// Writes one page.
+    pub async fn write(
+        &self,
+        db: &mut PgConnection,
+        target: &Target,
+        made: Vec<Made>,
+        notes: &mut Notes,
+    ) -> Result<Sums, CopyError> {
+        let mut sums = Sums {
+            read: made.len() as i64,
+            ..Sums::default()
+        };
+        // Which row of the source each one is from, and which of those got lost.
+        let mut from = Vec::new();
+        let mut all = Vec::new();
+        for (n, one) in made.iter().enumerate() {
+            for row in &one.rows {
+                from.push(n);
+                all.push(Value::Object(row.clone()));
+            }
+        }
+        let mut good: Vec<bool> = made.iter().map(|one| !one.rows.is_empty()).collect();
+        let table = quoted(target.table);
+        // As the target would show them: the same numbers, times and order of keys.
+        let sql = format!(
+            "SELECT e.n - 1, to_jsonb(r)::text FROM jsonb_array_elements($1) WITH ORDINALITY e (v, n), \
+             LATERAL jsonb_populate_record(null::{table}, e.v) r ORDER BY e.n"
+        );
+        let normal: Vec<(i64, String)> = sqlx::query_as(AssertSqlSafe(sql))
+            .bind(Value::Array(all.clone()))
+            .fetch_all(&mut *db)
+            .await?;
+        let mut rows: Vec<(usize, String, Row)> = Vec::new();
+        for (n, text) in normal {
+            let n = usize::try_from(n).unwrap_or_default();
+            // Only the columns that we write.
+            let wanted = all[n].as_object();
+            let mut row = parse(&text)?;
+            row.retain(|name, _| wanted.is_some_and(|wanted| wanted.contains_key(name)));
+            rows.push((from[n], String::new(), row));
+        }
+        self.check_refs(db, target, &mut rows, &mut good, &made, notes)
+            .await?;
+        for (_, key, row) in &mut rows {
+            *key = key_of(target, row);
+        }
+        if !target.track {
+            let mut seen = HashSet::new();
+            rows.retain(|(_, key, _)| seen.insert(key.clone()));
+            // What is there already is as good.
+            insert(db, target, &rows).await?;
+            sums.written = good.iter().filter(|good| **good).count() as i64;
+            sums.skipped = sums.read - sums.written;
+            return Ok(sums);
+        }
+        let keys: Vec<String> = rows.iter().map(|(_, key, _)| key.clone()).collect();
+        let known = self.known(db, target, &keys).await?;
+        let mut seen: HashSet<String> = HashSet::new();
+        rows.retain(|(n, key, _)| {
+            let again = known.get(key).is_some_and(|known| known.run == self.run);
+            if again || !seen.insert(key.clone()) {
+                notes.add(Severity::Info, "", TWICE, &made[*n].id);
+                good[*n] = false;
+                return false;
+            }
+            true
+        });
+        let current = current(db, target, rows.iter().map(|(.., row)| row)).await?;
+
+        let mut fresh = Vec::new();
+        let mut copied = Vec::new();
+        for (n, key, row) in rows {
+            let id = &made[n].id;
+            match (known.get(&key), current.get(&key)) {
+                (None, None) => fresh.push((n, key, row)),
+                (Some(known), None) => {
+                    notes.add(Severity::Info, "", REMOVED, id);
+                    copied.push((key, known.columns.clone()));
+                }
+                (None, Some(_)) if !target.adopt => {
+                    notes.add(Severity::Blocker, "", FOREIGN, id);
+                    good[n] = false;
+                }
+                (None, Some(old))
+                    if target
+                        .same
+                        .iter()
+                        .any(|name| old.get(*name) != row.get(*name)) =>
+                {
+                    notes.add(Severity::Blocker, "", FOREIGN, id);
+                    good[n] = false;
+                }
+                (known, Some(old)) => {
+                    let (change, hashes, edited) = merge(known, old, &row, target.quiet);
+                    match edited {
+                        Edited::No => {}
+                        Edited::Here => notes.add(Severity::Info, "", KEPT, id),
+                        Edited::Both => notes.add(Severity::Warning, "", EDITED, id),
+                    }
+                    if change.is_empty() || update(db, target, &row, &change).await? {
+                        copied.push((key, hashes));
+                    } else {
+                        notes.add(Severity::Blocker, "", TAKEN, id);
+                        sums.refused += 1;
+                        good[n] = false;
+                        // Still there at the source, so it is not removed here.
+                        if let Some(known) = known {
+                            copied.push((key, known.columns.clone()));
+                        }
+                    }
+                }
+            }
+        }
+        let inserted = insert(db, target, &fresh).await?;
+        for (n, key, row) in fresh {
+            if inserted.contains(&key) {
+                let hashes = row
+                    .iter()
+                    .map(|(name, value)| (name.clone(), json!(hash(value))));
+                copied.push((key, hashes.collect()));
+            } else {
+                notes.add(Severity::Blocker, "", TAKEN, &made[n].id);
+                sums.refused += 1;
+                good[n] = false;
+            }
+        }
+        self.remember(db, target, copied).await?;
+        sums.written = good.iter().filter(|good| **good).count() as i64;
+        sums.skipped = sums.read - sums.written;
+        Ok(sums)
+    }
+
+    async fn check_refs(
+        &self,
+        db: &mut PgConnection,
+        target: &Target,
+        rows: &mut Vec<(usize, String, Row)>,
+        good: &mut [bool],
+        made: &[Made],
+        notes: &mut Notes,
+    ) -> Result<(), CopyError> {
+        for link in target.refs {
+            let text = |row: &Row| match row.get(link.column) {
+                None | Some(Value::Null) => None,
+                Some(Value::String(text)) => Some(text.clone()),
+                Some(other) => Some(other.to_string()),
+            };
+            let wanted: BTreeSet<String> = rows.iter().filter_map(|(.., row)| text(row)).collect();
+            let (column, kind) = link.to;
+            let sql = format!(
+                "SELECT {0}::text FROM {1} WHERE {0} = ANY($1::text[]::{kind}[])",
+                quoted(column),
+                quoted(link.table)
+            );
+            let there: HashSet<String> = sqlx::query_scalar(AssertSqlSafe(sql))
+                .bind(wanted.into_iter().collect::<Vec<_>>())
+                .fetch_all(&mut *db)
+                .await?
+                .into_iter()
+                .collect();
+            rows.retain_mut(|(n, _, row)| {
+                let value = text(row);
+                if value.as_ref().is_some_and(|value| there.contains(value)) {
+                    return true;
+                }
+                if link.need == Need::Always || link.need == Need::IfGiven && value.is_some() {
+                    notes.add(Severity::Info, link.column, ORPHAN, &made[*n].id);
+                    good[*n] = false;
+                    return false;
+                }
+                row.insert(link.column.to_owned(), Value::Null);
+                true
+            });
+        }
+        Ok(())
+    }
+
+    async fn known(
+        &self,
+        db: &mut PgConnection,
+        target: &Target,
+        keys: &[String],
+    ) -> Result<BTreeMap<String, Known>, CopyError> {
+        let rows: Vec<(String, Value, String)> = sqlx::query_as(
+            "SELECT key, columns, run FROM migration_copied \
+             WHERE source = $1 AND entity = $2 AND key = ANY($3)",
+        )
+        .bind(self.source)
+        .bind(target.entity)
+        .bind(keys)
+        .fetch_all(&mut *db)
+        .await?;
+        let rows = rows.into_iter().map(|(key, columns, run)| {
+            let columns = columns.as_object().cloned().unwrap_or_default();
+            (key, Known { columns, run })
+        });
+        Ok(rows.collect())
+    }
+
+    async fn remember(
+        &self,
+        db: &mut PgConnection,
+        target: &Target,
+        copied: Vec<(String, Row)>,
+    ) -> Result<(), CopyError> {
+        let (keys, columns): (Vec<String>, Vec<Value>) = copied
+            .into_iter()
+            .map(|(key, columns)| (key, Value::Object(columns)))
+            .unzip();
+        sqlx::query(
+            "INSERT INTO migration_copied (source, entity, key, columns, run) \
+             SELECT $1, $2, key, columns, $5 FROM unnest($3::text[], $4::jsonb[]) n (key, columns) \
+             ON CONFLICT (source, entity, key) \
+             DO UPDATE SET columns = excluded.columns, run = excluded.run",
+        )
+        .bind(self.source)
+        .bind(target.entity)
+        .bind(keys)
+        .bind(columns)
+        .bind(self.run)
+        .execute(&mut *db)
+        .await?;
+        Ok(())
+    }
+
+    /// Rows that an earlier run has copied and this one has not seen: they are gone at the
+    /// source. Up to 1,000 of them. Returns how many are left, or 0.
+    pub async fn sweep(
+        &self,
+        db: &mut PgConnection,
+        target: &Target,
+        notes: &mut Notes,
+    ) -> Result<usize, CopyError> {
+        let gone: Vec<(String, Value)> = sqlx::query_as(
+            "SELECT key, columns FROM migration_copied \
+             WHERE source = $1 AND entity = $2 AND run <> $3 ORDER BY key LIMIT 1000",
+        )
+        .bind(self.source)
+        .bind(target.entity)
+        .bind(self.run)
+        .fetch_all(&mut *db)
+        .await?;
+        let keys = gone.iter().map(|(key, _)| parse(key));
+        let keys: Vec<Row> = keys.collect::<Result<_, _>>()?;
+        let current = current(db, target, keys.iter()).await?;
+        for ((key, columns), row) in gone.iter().zip(&keys) {
+            let Some(now) = current.get(key) else {
+                continue;
+            };
+            let empty = Row::new();
+            let hashes = columns.as_object().unwrap_or(&empty);
+            let is_same = |(name, old): (&String, &Value)| {
+                now.get(name)
+                    .is_some_and(|value| old == &json!(hash(value)))
+            };
+            if target.gone == Gone::Ignore {
+                continue;
+            }
+            if target.gone == Gone::Tell {
+                let reason = "are gone at the source since the last copy. They stay here, since \
+                              much depends on them. Remove them by hand if you want";
+                notes.add(Severity::Warning, "", reason, key);
+            } else if hashes.iter().all(is_same) {
+                let sql = format!(
+                    "DELETE FROM {0} t USING jsonb_populate_record(null::{0}, $1) k WHERE {1}",
+                    quoted(target.table),
+                    same_key(target)
+                );
+                sqlx::query(AssertSqlSafe(sql))
+                    .bind(Value::Object(row.clone()))
+                    .execute(&mut *db)
+                    .await?;
+                let reason = "were deleted, since they are gone at the source";
+                notes.add(Severity::Info, "", reason, key);
+            } else {
+                let reason = "are gone at the source since the last copy. They were changed here, \
+                              so they stay";
+                notes.add(Severity::Warning, "", reason, key);
+            }
+        }
+        let keys: Vec<&String> = gone.iter().map(|(key, _)| key).collect();
+        sqlx::query(
+            "DELETE FROM migration_copied WHERE source = $1 AND entity = $2 AND key = ANY($3)",
+        )
+        .bind(self.source)
+        .bind(target.entity)
+        .bind(keys)
+        .execute(&mut *db)
+        .await?;
+        Ok(gone.len())
+    }
+}
+
+/// The rows with these keys as they are at the target, locked.
+async fn current(
+    db: &mut PgConnection,
+    target: &Target,
+    rows: impl Iterator<Item = &Row>,
+) -> Result<BTreeMap<String, Row>, CopyError> {
+    let sql = format!(
+        "SELECT to_jsonb(t)::text FROM {0} t JOIN jsonb_populate_recordset(null::{0}, $1) k \
+         ON {1} FOR UPDATE OF t",
+        quoted(target.table),
+        same_key(target)
+    );
+    let found: Vec<String> = sqlx::query_scalar(AssertSqlSafe(sql))
+        .bind(Value::Array(rows.cloned().map(Value::Object).collect()))
+        .fetch_all(&mut *db)
+        .await?;
+    let mut out = BTreeMap::new();
+    for text in found {
+        let row = parse(&text)?;
+        out.insert(key_of(target, &row), row);
+    }
+    Ok(out)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Edited {
+    No,
+    Here,
+    Both,
+}
+
+/// Which columns to change, the hashes from then on, and whether something stays that
+/// differs from the source.
+fn merge(known: Option<&Known>, old: &Row, new: &Row, quiet: &[&str]) -> (Row, Row, Edited) {
+    let (mut change, mut hashes, mut edited) = (Row::new(), Row::new(), Edited::No);
+    for (name, value) in new {
+        let now = old.get(name).unwrap_or(&Value::Null);
+        let written = known.map(|known| known.columns.get(name));
+        let is_ours = match written {
+            // Not copied before: only what is missing.
+            None => is_blank(Some(now)),
+            // A column that an older version of this program did not copy.
+            Some(None) => is_blank(Some(now)),
+            Some(Some(written)) => *written == json!(hash(now)),
+        };
+        if now == value {
+            hashes.insert(name.clone(), json!(hash(value)));
+        } else if is_ours {
+            change.insert(name.clone(), value.clone());
+            hashes.insert(name.clone(), json!(hash(value)));
+        } else {
+            // A row that was made here has its own values, and nobody has to know.
+            let written = written.flatten().cloned().unwrap_or(json!(""));
+            if known.is_some() && !quiet.contains(&name.as_str()) {
+                let same_there = written == json!(hash(value));
+                edited = edited.max(if same_there {
+                    Edited::Here
+                } else {
+                    Edited::Both
+                });
+            }
+            hashes.insert(name.clone(), written);
+        }
+    }
+    (change, hashes, edited)
+}
+
+/// False if the target does not allow it.
+async fn update(
+    db: &mut PgConnection,
+    target: &Target,
+    row: &Row,
+    change: &Row,
+) -> Result<bool, CopyError> {
+    let columns: Vec<String> = change
+        .keys()
+        .map(|name| format!("{0} = k.{0}", quoted(name)))
+        .collect();
+    let sql = format!(
+        "UPDATE {0} t SET {1} FROM jsonb_populate_record(null::{0}, $1) k WHERE {2}",
+        quoted(target.table),
+        columns.join(", "),
+        same_key(target)
+    );
+    let mut inner = db.begin().await?;
+    let done = sqlx::query(AssertSqlSafe(sql))
+        .bind(Value::Object(row.clone()))
+        .execute(&mut *inner)
+        .await;
+    match done {
+        Ok(_) => inner.commit().await?,
+        Err(error) if refused(&error) => {
+            inner.rollback().await?;
+            return Ok(false);
+        }
+        Err(error) => return Err(error.into()),
+    }
+    Ok(true)
+}
+
+/// Returns the keys of the rows that are there now.
+async fn insert(
+    db: &mut PgConnection,
+    target: &Target,
+    rows: &[(usize, String, Row)],
+) -> Result<HashSet<String>, CopyError> {
+    let mut done = HashSet::new();
+    if rows.is_empty() {
+        return Ok(done);
+    }
+    let mut inner = db.begin().await?;
+    match insert_all(&mut inner, target, rows).await {
+        Ok(keys) => {
+            inner.commit().await?;
+            return Ok(keys);
+        }
+        Err(CopyError::Database(error)) if refused(&error) => inner.rollback().await?,
+        Err(error) => return Err(error),
+    }
+    // One of them is not allowed. Each on its own, to keep the others.
+    for row in rows {
+        let mut inner = db.begin().await?;
+        match insert_all(&mut inner, target, std::slice::from_ref(row)).await {
+            Ok(keys) => {
+                inner.commit().await?;
+                done.extend(keys);
+            }
+            Err(CopyError::Database(error)) if refused(&error) => inner.rollback().await?,
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(done)
+}
+
+async fn insert_all(
+    db: &mut PgConnection,
+    target: &Target,
+    rows: &[(usize, String, Row)],
+) -> Result<HashSet<String>, CopyError> {
+    let Some((_, _, first)) = rows.first() else {
+        return Ok(HashSet::new());
+    };
+    let columns: Vec<String> = first.keys().map(|name| quoted(name)).collect();
+    let columns = columns.join(", ");
+    let sql = format!(
+        "INSERT INTO {0} AS t ({columns}) SELECT {columns} \
+         FROM jsonb_populate_recordset(null::{0}, $1) ON CONFLICT DO NOTHING \
+         RETURNING to_jsonb(t)::text AS row",
+        quoted(target.table)
+    );
+    let values = rows.iter().map(|(.., row)| Value::Object(row.clone()));
+    let made = sqlx::query(AssertSqlSafe(sql))
+        .bind(Value::Array(values.collect()))
+        .fetch_all(&mut *db)
+        .await?;
+    let mut keys = HashSet::new();
+    for row in made {
+        keys.insert(key_of(target, &parse(row.try_get("row")?)?));
+    }
+    Ok(keys)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn row(value: Value) -> Row {
+        value.as_object().unwrap().clone()
+    }
+
+    fn hashed(value: Value) -> Known {
+        let value = row(value);
+        let columns = value
+            .iter()
+            .map(|(name, value)| (name.clone(), json!(hash(value))));
+        Known {
+            columns: columns.collect(),
+            run: "1".into(),
+        }
+    }
+
+    #[test]
+    fn what_was_changed_here_stays() {
+        let known = hashed(json!({"a": 1, "b": 1, "c": 1}));
+        let old = row(json!({"a": 1, "b": 2, "c": 2, "own": 5}));
+        let new = row(json!({"a": 3, "b": 3, "c": 2}));
+        let (change, hashes, edited) = merge(Some(&known), &old, &new, &[]);
+        assert_eq!(change, row(json!({"a": 3})));
+        assert_eq!(edited, Edited::Both);
+        // `b` is still not ours at the next run, `c` is the same on both sides.
+        let known = Known {
+            columns: hashes,
+            run: "2".into(),
+        };
+        let old = row(json!({"a": 3, "b": 2, "c": 2}));
+        let new = row(json!({"a": 4, "b": 4, "c": 4}));
+        let (change, _, edited) = merge(Some(&known), &old, &new, &[]);
+        assert_eq!(change, row(json!({"a": 4, "c": 4})));
+        assert_eq!(edited, Edited::Both);
+    }
+
+    #[test]
+    fn a_row_that_was_made_here_gets_what_it_lacks() {
+        let old = row(json!({"name": "x", "text": "", "tags": ["own"]}));
+        let new = row(json!({"name": "x", "text": "new", "tags": ["a"]}));
+        let (change, _, edited) = merge(None, &old, &new, &[]);
+        assert_eq!(change, row(json!({"text": "new"})));
+        assert_eq!(edited, Edited::No);
+    }
+}

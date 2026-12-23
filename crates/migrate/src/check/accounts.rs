@@ -133,12 +133,8 @@ pub async fn tenancy(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckEr
     Ok(())
 }
 
-/// Whether person properties in filters are those of today or of the event. 3.5.
-async fn modes(
-    ctx: &Ctx<'_>,
-    section: &mut Section,
-    teams: &[(i64, Option<String>)],
-) -> Result<(), CheckError> {
+/// The mode of environments that have none of their own.
+pub async fn default_mode(ctx: &Ctx<'_>) -> Result<&'static str, CheckError> {
     let mut settings: BTreeMap<String, String> = BTreeMap::new();
     if ctx.has_table("posthog_instancesetting") {
         let sql = "SELECT key::text, raw_value::text FROM posthog_instancesetting \
@@ -161,13 +157,24 @@ async fn modes(
         value.is_some_and(|value| matches!(value.as_str(), "true" | "1" | "t"))
     };
     // Order of posthog/models/team/team.py.
-    let default = if on("PERSON_ON_EVENTS_V2_OVERRIDE") || on("PERSON_ON_EVENTS_V2_ENABLED") {
-        "person_id_override_properties_on_events"
-    } else if on("PERSON_ON_EVENTS_OVERRIDE") || on("PERSON_ON_EVENTS_ENABLED") {
-        "person_id_no_override_properties_on_events"
-    } else {
-        "person_id_override_properties_joined"
-    };
+    Ok(
+        if on("PERSON_ON_EVENTS_V2_OVERRIDE") || on("PERSON_ON_EVENTS_V2_ENABLED") {
+            "person_id_override_properties_on_events"
+        } else if on("PERSON_ON_EVENTS_OVERRIDE") || on("PERSON_ON_EVENTS_ENABLED") {
+            "person_id_no_override_properties_on_events"
+        } else {
+            "person_id_override_properties_joined"
+        },
+    )
+}
+
+/// Whether person properties in filters are those of today or of the event. 3.5.
+async fn modes(
+    ctx: &Ctx<'_>,
+    section: &mut Section,
+    teams: &[(i64, Option<String>)],
+) -> Result<(), CheckError> {
+    let default = default_mode(ctx).await?;
     section.fact("default mode for person properties", default);
     let mut rows = Vec::new();
     for (team, mode) in teams {
@@ -209,39 +216,39 @@ async fn modes(
 
 /// A row of `ee_accesscontrol`.
 #[derive(Debug, Clone)]
-struct Rule {
-    id: String,
+pub struct Rule {
+    pub id: String,
     /// The environment that the rule is about.
-    team: i64,
+    pub team: i64,
     /// The one that it is stored under. For access to a project they can differ.
-    stored: i64,
-    resource: String,
-    resource_id: Option<String>,
-    level: String,
-    member: Option<String>,
-    role: Option<String>,
+    pub stored: i64,
+    pub resource: String,
+    pub resource_id: Option<String>,
+    pub level: String,
+    pub member: Option<String>,
+    pub role: Option<String>,
 }
 
 /// A member of an organisation, without name or address.
 #[derive(Debug, Clone)]
-struct Member {
-    id: String,
-    organisation: String,
-    user: i64,
-    level: i64,
+pub struct Member {
+    pub id: String,
+    pub organisation: String,
+    pub user: i64,
+    pub level: i64,
 }
 
 #[derive(Debug, Clone)]
-struct Team {
-    id: i64,
-    project: i64,
-    organisation: String,
+pub struct Team {
+    pub id: i64,
+    pub project: i64,
+    pub organisation: String,
     /// The most specific rule wins, not the highest level.
-    most_specific: bool,
+    pub most_specific: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum ProjectAccess {
+pub enum ProjectAccess {
     None,
     Member,
     Admin,
@@ -257,7 +264,7 @@ fn project_level(text: &str) -> Option<ProjectAccess> {
 }
 
 /// What a member may do in an environment at the source.
-fn source_access(
+pub fn source_access(
     team: &Team,
     member: &Member,
     roles: &BTreeSet<(String, String)>,
@@ -330,14 +337,16 @@ fn widened(
     out
 }
 
-/// Access rules that the new instance cannot express. It has the levels of an
-/// organisation and private projects. Leaving out a rule would widen access without
-/// anybody noticing, so each kind stops the migration.
-pub async fn access(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckError> {
-    let unknown = "level NOT IN (1, 8, 15)";
-    let unknown = ctx.found("posthog_organizationmembership", unknown).await?;
-    section.block("access", "", "memberships with an unknown level", unknown);
+/// Who may do what at the source.
+pub struct Rights {
+    pub teams: Vec<Team>,
+    pub members: Vec<Member>,
+    /// Role and membership.
+    pub roles: BTreeSet<(String, String)>,
+    pub rules: Vec<Rule>,
+}
 
+pub async fn rights(ctx: &Ctx<'_>, section: &mut Section) -> Result<Rights, CheckError> {
     let mut rules = Vec::new();
     if ctx.has_table("ee_accesscontrol") {
         type Row = (
@@ -452,6 +461,28 @@ pub async fn access(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckErr
         );
         section.info("access", "", "members with a role", found);
     }
+    Ok(Rights {
+        teams,
+        members,
+        roles,
+        rules,
+    })
+}
+
+/// Access rules that the new instance cannot express. It has the levels of an
+/// organisation and private projects. Leaving out a rule would widen access without
+/// anybody noticing, so each kind stops the migration.
+pub async fn access(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckError> {
+    let unknown = "level NOT IN (1, 8, 15)";
+    let unknown = ctx.found("posthog_organizationmembership", unknown).await?;
+    section.block("access", "", "memberships with an unknown level", unknown);
+
+    let Rights {
+        teams,
+        members,
+        roles,
+        rules,
+    } = rights(ctx, section).await?;
     judge_rules(section, &rules);
     let wider = widened(&teams, &members, &roles, &rules);
     let mut by_team: BTreeMap<i64, Vec<i64>> = BTreeMap::new();

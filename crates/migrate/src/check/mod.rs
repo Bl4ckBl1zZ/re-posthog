@@ -24,7 +24,7 @@
 
 use std::time::Instant;
 
-mod accounts;
+pub(crate) mod accounts;
 mod assigned;
 mod deletes;
 pub mod events;
@@ -196,15 +196,7 @@ pub async fn run(
         started
     };
 
-    let person_table = config.posthog_setting("PERSON_TABLE_NAME");
-    let ctx = Ctx {
-        config,
-        source,
-        schema: SourceSchema::read(source, person_table).await?,
-        progress,
-        redactor: config.redactor(),
-        say,
-    };
+    let ctx = Ctx::new(config, source, progress, say).await?;
     let mut sections = Vec::new();
     for (n, check) in ALL.iter().enumerate() {
         let id = UnitId::new(CHECKS, check.id);
@@ -274,6 +266,23 @@ impl From<Count> for Value {
 }
 
 impl<'a> Ctx<'a> {
+    pub async fn new(
+        config: &'a Config,
+        source: &'a Source,
+        progress: &'a dyn Progress,
+        say: &'a Say,
+    ) -> Result<Self, SourceError> {
+        let person_table = config.posthog_setting("PERSON_TABLE_NAME");
+        Ok(Self {
+            config,
+            source,
+            schema: SourceSchema::read(source, person_table).await?,
+            progress,
+            redactor: config.redactor(),
+            say,
+        })
+    }
+
     pub fn has_table(&self, table: &str) -> bool {
         self.schema.postgres(table).is_some()
     }

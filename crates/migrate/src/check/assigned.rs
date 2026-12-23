@@ -56,15 +56,6 @@ const LEFT: &[(&str, &str)] = &[
         "old mapping of merged persons",
     ),
     (
-        "posthog_evaluationcontext",
-        "evaluation contexts. Flags with one are evaluated everywhere at the new instance",
-    ),
-    (
-        "posthog_featureflagevaluationcontext",
-        "which flag belongs to which evaluation context. These flags are evaluated everywhere \
-         at the new instance",
-    ),
-    (
         "posthog_teamdefaultevaluationcontext",
         "default evaluation contexts of environments",
     ),
@@ -77,14 +68,6 @@ const LEFT: &[(&str, &str)] = &[
     ("posthog_dashboardtemplate", "own templates for dashboards"),
     ("posthog_datacolortheme", "own colours for charts"),
     ("posthog_filesystem", "folders of the sidebar"),
-    (
-        "event_definitions_eventdefinitionmetadata",
-        "descriptions, owners and marks of events",
-    ),
-    (
-        "event_definitions_propertydefinitionmetadata",
-        "descriptions and marks of properties",
-    ),
     ("posthog_schemapropertygroup", "groups of properties"),
     (
         "posthog_schemapropertygroupproperty",
@@ -400,10 +383,7 @@ mod tests {
     fn every_mapped_table_has_its_place() {
         let lost: Vec<&String> = KNOWN.keys().filter(|name| fate(name).is_none()).collect();
         assert!(lost.is_empty(), "{lost:?}");
-        assert!(matches!(
-            fate("posthog_evaluationcontext"),
-            Some(Fate::Left(_))
-        ));
+        assert!(matches!(fate("posthog_buttontile"), Some(Fate::Left(_))));
         assert_eq!(fate("fork_project_access"), None);
         // No table is on two lists.
         for (table, _) in LEFT {
