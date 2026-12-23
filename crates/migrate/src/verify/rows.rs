@@ -81,7 +81,14 @@ const VITAL: &[(&str, &[&str])] = &[
     // These say who is counted where.
     ("experiments", &["team_id", "feature_flag_id"]),
     ("error_fingerprints", &["issue_id", "is_moved"]),
-    ("error_rules", &["team_id", "kind", "filters"]),
+    ("error_grouping_rules", &["team_id", "kind", "filters"]),
+    ("error_suppression_rules", &["team_id", "kind", "filters"]),
+    ("error_assignment_rules", &["team_id", "kind", "filters"]),
+    (
+        "error_severity_rules",
+        &["team_id", "kind", "filters", "severity"],
+    ),
+    ("error_tag_rules", &["team_id", "kind", "filters", "tag"]),
     (
         "surveys",
         &[
@@ -329,4 +336,16 @@ async fn files(
     }
     section.fact("files looked for", count);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn vital_names_are_of_copied_things() {
+        for (name, _) in VITAL {
+            assert!(copy::written(name).is_some(), "{name}");
+        }
+    }
 }
