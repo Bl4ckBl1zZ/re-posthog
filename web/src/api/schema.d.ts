@@ -656,6 +656,58 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/projects/{team_id}/actions": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Pinned ones first, then by name. */
+        get: operations["listActions"];
+        put?: never;
+        post: operations["createAction"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/actions/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getAction"];
+        put?: never;
+        post?: never;
+        /** The same as setting `deleted`. */
+        delete: operations["deleteAction"];
+        options?: never;
+        head?: never;
+        /** Changes an action. `deleted` deletes it and brings it back. */
+        patch: operations["updateAction"];
+        trace?: never;
+    };
+    "/api/projects/{team_id}/actions/{id}/duplicate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Makes a copy with another name. */
+        post: operations["duplicateAction"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/projects/{team_id}/ai/events/": {
         parameters: {
             query?: never;
@@ -792,6 +844,146 @@ export interface paths {
         options?: never;
         head?: never;
         patch: operations["updateAnnotation"];
+        trace?: never;
+    };
+    "/api/projects/{team_id}/cohorts": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The newest first. */
+        get: operations["listCohorts"];
+        put?: never;
+        post: operations["createCohort"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/cohorts/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getCohort"];
+        put?: never;
+        post?: never;
+        /** The same as setting `deleted`. */
+        delete: operations["deleteCohort"];
+        options?: never;
+        head?: never;
+        /** Changes a cohort. `deleted` deletes it and brings it back. */
+        patch: operations["updateCohort"];
+        trace?: never;
+    };
+    "/api/projects/{team_id}/cohorts/{id}/add_persons_to_static_cohort": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Adds persons to a static cohort. */
+        patch: operations["addPersonsToCohort"];
+        trace?: never;
+    };
+    "/api/projects/{team_id}/cohorts/{id}/duplicate_as_static_cohort": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Makes a static cohort with the members that this one has now. */
+        post: operations["duplicateCohortAsStatic"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/cohorts/{id}/persons": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The members. Those who were merged or deleted since the calculation are left out, so a
+         *     page can be shorter than `limit`; `next` says whether there are more.
+         */
+        get: operations["listCohortPersons"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/cohorts/{id}/recalculate": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Calculates the cohort again, soon. */
+        post: operations["recalculateCohort"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/cohorts/{id}/remove_person_from_static_cohort": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Removes a person from a static cohort. */
+        patch: operations["removePersonFromCohort"];
+        trace?: never;
+    };
+    "/api/projects/{team_id}/cohorts/{id}/used_in": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Where the cohort is used. */
+        get: operations["getCohortUsage"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/projects/{team_id}/dashboard_templates/": {
@@ -2325,6 +2517,78 @@ export interface components {
             /** @description Needed for a new account. Someone who is signed in leaves it out. */
             password?: string | null;
         };
+        Action: {
+            /** Format: date-time */
+            created_at: string;
+            created_by?: Record<string, never> | null;
+            deleted: boolean;
+            description: string;
+            /** Format: int64 */
+            id: number;
+            name: string;
+            /** Format: date-time */
+            pinned_at?: string | null;
+            /** @description Any of them has to match. */
+            steps: components["schemas"]["ActionStep"][];
+            tags: string[];
+            /** Format: date-time */
+            updated_at: string;
+        };
+        /** @description What can be set. Whatever is left out stays. */
+        ActionChange: {
+            /** @description True deletes the action, false brings it back. */
+            deleted?: boolean | null;
+            description?: string | null;
+            name?: string | null;
+            /**
+             * Format: date-time
+             * @description Pinned actions come first. Null: not pinned.
+             */
+            pinned_at?: string | null;
+            steps?: components["schemas"]["ActionStep"][] | null;
+            tags?: string[] | null;
+        };
+        /**
+         * @description One way to match. All that is given must fit the event. `selector`, `tag_name`,
+         *     `text` and `href` only count for `$autocapture`.
+         */
+        ActionStep: {
+            /** @default null */
+            event: string | null;
+            /** @default null */
+            href: string | null;
+            /**
+             * @description `exact`, `contains` or `regex`; `exact` if not given.
+             * @default null
+             */
+            href_matching: string | null;
+            /**
+             * @description Property filters.
+             * @default null
+             */
+            properties: Record<string, never>[] | null;
+            /**
+             * @description CSS selector.
+             * @default null
+             */
+            selector: string | null;
+            /** @default null */
+            tag_name: string | null;
+            /** @default null */
+            text: string | null;
+            /**
+             * @description `exact`, `contains` or `regex`; `exact` if not given.
+             * @default null
+             */
+            text_matching: string | null;
+            /** @default null */
+            url: string | null;
+            /**
+             * @description `exact`, `contains` or `regex`; `contains` if not given.
+             * @default null
+             */
+            url_matching: string | null;
+        };
         Activity: {
             activity: string;
             /** Format: date-time */
@@ -2354,6 +2618,10 @@ export interface components {
             results: components["schemas"]["Activity"][];
             /** Format: int64 */
             total_count: number;
+        };
+        AddPersons: {
+            /** @description Uuids of persons, at most 1,000. */
+            person_ids: string[];
         };
         Annotation: {
             content: string;
@@ -2483,6 +2751,75 @@ export interface components {
         CheckReset: {
             /** @description From the link. */
             token: string;
+        };
+        Cohort: {
+            /**
+             * Format: int64
+             * @description Members at the last calculation.
+             */
+            count?: number | null;
+            /** Format: date-time */
+            created_at: string;
+            created_by?: Record<string, never> | null;
+            deleted: boolean;
+            description: string;
+            /**
+             * Format: int32
+             * @description Failed calculations since the last good one.
+             */
+            errors_calculating: number;
+            filters: Record<string, never>;
+            /** Format: int64 */
+            id: number;
+            is_calculating: boolean;
+            /** @description Members were chosen once. Otherwise they are found by the criteria in `filters`. */
+            is_static: boolean;
+            /** Format: date-time */
+            last_calculation?: string | null;
+            last_error_message?: string | null;
+            /**
+             * Format: int64
+             * @description Ids in the last list that was added, and those of them that no person has.
+             */
+            last_import_total_count?: number | null;
+            /** Format: int64 */
+            last_import_unmatched_count?: number | null;
+            name: string;
+            /** Format: int64 */
+            pending_version?: number | null;
+            /** @description Where the members of a static cohort came from. */
+            query?: Record<string, never> | null;
+            /**
+             * Format: int64
+             * @description Number of the calculation that queries use. It and what follows are about the
+             *     environment in the address.
+             */
+            version?: number | null;
+        };
+        /**
+         * @description What can be set. Whatever is left out stays. PostHog's web app sends a form
+         *     (`multipart/form-data`) with the file `csv`, which works too.
+         */
+        CohortChange: {
+            /** @description Uuids of persons for the new static cohort. */
+            _create_static_person_ids?: string[];
+            /**
+             * @description The text of a CSV file, whose persons are added to a static cohort. It has distinct
+             *     ids, or a header with a column person_id, distinct_id or email.
+             */
+            csv?: string | null;
+            /** @description True deletes the cohort, false brings it back. */
+            deleted?: boolean | null;
+            description?: string | null;
+            filters?: Record<string, never> | null;
+            /** @description Only when the cohort is made. */
+            is_static?: boolean | null;
+            name?: string | null;
+            /**
+             * @description A `HogQLQuery` with a column `person_id` or `distinct_id`, or an `ActorsQuery`. Its
+             *     persons are added to the new static cohort.
+             */
+            query?: Record<string, never> | null;
         };
         CompleteReset: {
             /** @description Of the second factor, or a backup code. See `needs_code` of the check. */
@@ -3159,6 +3496,31 @@ export interface components {
             users: components["schemas"]["UserUse"][];
         };
         /** @description One page of a list. */
+        Page_Action: {
+            /** Format: int64 */
+            count: number;
+            /** @description Address of the next page. */
+            next?: string | null;
+            previous?: string | null;
+            results: {
+                /** Format: date-time */
+                created_at: string;
+                created_by?: Record<string, never> | null;
+                deleted: boolean;
+                description: string;
+                /** Format: int64 */
+                id: number;
+                name: string;
+                /** Format: date-time */
+                pinned_at?: string | null;
+                /** @description Any of them has to match. */
+                steps: components["schemas"]["ActionStep"][];
+                tags: string[];
+                /** Format: date-time */
+                updated_at: string;
+            }[];
+        };
+        /** @description One page of a list. */
         Page_Annotation: {
             /** Format: int64 */
             count: number;
@@ -3193,6 +3555,58 @@ export interface components {
                 scope: components["schemas"]["AnnotationScope"];
                 /** Format: date-time */
                 updated_at: string;
+            }[];
+        };
+        /** @description One page of a list. */
+        Page_Cohort: {
+            /** Format: int64 */
+            count: number;
+            /** @description Address of the next page. */
+            next?: string | null;
+            previous?: string | null;
+            results: {
+                /**
+                 * Format: int64
+                 * @description Members at the last calculation.
+                 */
+                count?: number | null;
+                /** Format: date-time */
+                created_at: string;
+                created_by?: Record<string, never> | null;
+                deleted: boolean;
+                description: string;
+                /**
+                 * Format: int32
+                 * @description Failed calculations since the last good one.
+                 */
+                errors_calculating: number;
+                filters: Record<string, never>;
+                /** Format: int64 */
+                id: number;
+                is_calculating: boolean;
+                /** @description Members were chosen once. Otherwise they are found by the criteria in `filters`. */
+                is_static: boolean;
+                /** Format: date-time */
+                last_calculation?: string | null;
+                last_error_message?: string | null;
+                /**
+                 * Format: int64
+                 * @description Ids in the last list that was added, and those of them that no person has.
+                 */
+                last_import_total_count?: number | null;
+                /** Format: int64 */
+                last_import_unmatched_count?: number | null;
+                name: string;
+                /** Format: int64 */
+                pending_version?: number | null;
+                /** @description Where the members of a static cohort came from. */
+                query?: Record<string, never> | null;
+                /**
+                 * Format: int64
+                 * @description Number of the calculation that queries use. It and what follows are about the
+                 *     environment in the address.
+                 */
+                version?: number | null;
             }[];
         };
         /** @description One page of a list. */
@@ -3791,6 +4205,13 @@ export interface components {
             next?: string | null;
             results: components["schemas"]["Recording"][];
         };
+        RemovePerson: {
+            /**
+             * Format: uuid
+             * @description The uuid of the person.
+             */
+            person_id: string;
+        };
         RequestReset: {
             email: string;
         };
@@ -4184,6 +4605,21 @@ export interface components {
             /** @description Merged into the settings. A null removes a setting. */
             settings?: Record<string, never> | null;
         };
+        Usage: {
+            cohorts: components["schemas"]["Uses"];
+            feature_flags: components["schemas"]["Uses"];
+            insights: components["schemas"]["Uses"];
+            /** @description Environments that use it to leave out their own people. */
+            test_account_filters: components["schemas"]["Uses"];
+        };
+        UsedIn: {
+            /** Format: int64 */
+            id: number;
+            /** @description Name, or the key of a flag. */
+            name: string;
+            /** @description Of an insight, for its address. */
+            short_id?: string | null;
+        };
         User: {
             /** Format: date-time */
             date_joined: string;
@@ -4228,6 +4664,11 @@ export interface components {
             last_seen: string;
             /** Format: int64 */
             traces: number;
+        };
+        Uses: {
+            /** @description The first 100. */
+            results: components["schemas"]["UsedIn"][];
+            total: number;
         };
         ValidateRequest: {
             /** @description The text is one expression about events, not a whole query. */
@@ -5985,6 +6426,204 @@ export interface operations {
             };
         };
     };
+    listActions: {
+        parameters: {
+            query?: {
+                /** @description In the name or description. */
+                search?: string;
+                /** @description At most 1,000; 100 if not given. */
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_Action"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    createAction: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ActionChange"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Action"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getAction: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Action"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    deleteAction: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    updateAction: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ActionChange"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Action"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    duplicateAction: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Action"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     listAiEvents: {
         parameters: {
             query?: {
@@ -6449,6 +7088,392 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listCohorts: {
+        parameters: {
+            query?: {
+                /** @description In the name or description. */
+                search?: string;
+                /** @description `static` or `dynamic`. */
+                type?: string;
+                /** @description At most 1,000; 100 if not given. */
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_Cohort"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    createCohort: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CohortChange"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Cohort"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getCohort: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Cohort"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    deleteCohort: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    updateCohort: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CohortChange"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Cohort"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    addPersonsToCohort: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AddPersons"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Cohort"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    duplicateCohortAsStatic: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Cohort"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listCohortPersons: {
+        parameters: {
+            query?: {
+                /** @description At most 1,000; 100 if not given. */
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path: {
+                team_id: number;
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_Member"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    recalculateCohort: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Cohort"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    removePersonFromCohort: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RemovePerson"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Cohort"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getCohortUsage: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Usage"];
                 };
             };
             404: {
