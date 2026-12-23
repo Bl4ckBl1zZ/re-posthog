@@ -2,7 +2,7 @@
 
 use app_core::error::{ApiError, ErrorBody};
 use axum::Json;
-use axum::http::StatusCode;
+use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
@@ -70,6 +70,9 @@ impl SdkError {
     }
 }
 
+/// Seconds. PostHog sends none, but proxies and SDKs that know it should not hurry.
+const RETRY_AFTER: HeaderValue = HeaderValue::from_static("5");
+
 impl IntoResponse for SdkError {
     fn into_response(self) -> Response {
         let status = self.status();
@@ -79,6 +82,10 @@ impl IntoResponse for SdkError {
                 _ => "authentication_failed",
             },
             StatusCode::FORBIDDEN => "permission_denied",
+            StatusCode::SERVICE_UNAVAILABLE => {
+                let wait = [(header::RETRY_AFTER, RETRY_AFTER)];
+                return (status, wait, self.to_string()).into_response();
+            }
             _ => return (status, self.to_string()).into_response(),
         };
         let body = ErrorBody {

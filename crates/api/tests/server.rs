@@ -33,6 +33,8 @@ async fn until<T>(what: &str, mut check: impl AsyncFnMut() -> Option<T>) -> T {
 
 #[tokio::test(flavor = "multi_thread")]
 async fn events_go_in_and_come_out() {
+    // Or the person below gets the id of the one that other tests expect.
+    app_core::testing::seed(&app_core::testing::context()).await;
     let data = tempfile::tempdir().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let address = listener.local_addr().unwrap();

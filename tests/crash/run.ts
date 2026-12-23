@@ -215,7 +215,7 @@ async function firstStart() {
   const found = await stack.schema();
   // The sequence of the tests went with the database.
   await stack.sql("CREATE SEQUENCE test_ids START 1000000;");
-  const lines = (text: string) => text.split("\n").filter((line) => line.trim() && !line.includes("test_ids"));
+  const lines = (text: string) => text.split("\n").filter((line) => line.trim());
   const different = [...lines(wanted).filter((line) => !found.includes(line)), ...lines(found).filter((line) => !wanted.includes(line))];
   if (different.length) problems.push(`the schemas differ after a first start that was cut off: ${different.slice(0, 3).join(" | ")}`);
   else console.log("first start: the schemas are the same");
@@ -237,6 +237,7 @@ function* plan(): Generator<string> {
 }
 
 console.log(`crash: ${(duration / 60).toFixed(1)} min, seed ${seed}, results in ${directory}`);
+let isUp = true;
 let load: LoadReport;
 let checked: Awaited<ReturnType<typeof check>>;
 const done: string[] = [];
@@ -263,10 +264,11 @@ try {
       await sleep(between(500, quick ? 2500 : 15_000));
     }
   } catch (error) {
+    isUp = false;
     problems.push(`after ${notes.at(-1)?.what}: ${error instanceof Error ? error.message : error}`);
   }
   load = await loading;
-  if (problems.length === 0) checked = await check(stack, accounts, team, directory, seed, quick ? 90 : 600, chosen.includes(CLOCK) ? 3 * DAY : 0);
+  if (isUp) checked = await check(stack, accounts, team, directory, seed, quick ? 90 : 600, chosen.includes(CLOCK) ? 3 * DAY : 0);
   for (const service of SERVICES) writeFileSync(join(directory, `${service}.log`), await stack.logs(service, 5000));
 } finally {
   await Stack.clean();

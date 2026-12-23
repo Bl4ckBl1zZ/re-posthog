@@ -160,9 +160,11 @@ pub struct Person {
 }
 
 impl Server {
-    /// With the schema, but without people.
+    /// On the database that all tests share.
     pub async fn new(mail: bool) -> Self {
         let context = app_core::testing::context();
+        // Or the first person here gets the id of the one that other tests expect.
+        app_core::testing::seed(&context).await;
         Self::with(context, mail).await
     }
 

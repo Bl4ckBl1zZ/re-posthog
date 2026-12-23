@@ -302,6 +302,8 @@ export class Stack {
     const sql = "DROP DATABASE analytics WITH (FORCE);\nCREATE DATABASE analytics;";
     await run("docker", ["exec", "-i", name("postgres"), "psql", "-q", "-v", "ON_ERROR_STOP=1", "-U", "dev", "-d", "postgres"], sql);
     await this.clickhouse("DROP DATABASE analytics SYNC; CREATE DATABASE analytics;");
+    // Its files belong to the databases that are gone.
+    await run("sudo", ["find", join(diskOf("app"), "data"), "-mindepth", "1", "-delete"]);
   }
 
   clickhouse = (text: string) =>
@@ -309,13 +311,13 @@ export class Stack {
 
   /** Both schemas as text, to compare them. */
   async schema(): Promise<string> {
-    const postgres = await run("docker", ["exec", name("postgres"), "pg_dump", "-s", "-U", "dev", "analytics"]);
+    const postgres = await run("docker", ["exec", name("postgres"), "pg_dump", "-s", "-T", "public.test_ids", "-U", "dev", "analytics"]);
     const applied = await this.sql("SELECT version, success FROM _sqlx_migrations ORDER BY version;");
     const clickhouse = await this.clickhouse(
       "SELECT create_table_query FROM system.tables WHERE database = 'analytics' ORDER BY name FORMAT TSVRaw; " +
       "SELECT DISTINCT name FROM analytics.schema_migrations ORDER BY name FORMAT TSVRaw;",
     );
-    // pg_dump writes a random word into each dump, and tests add a sequence.
+    // pg_dump writes a random word into each dump.
     const lines = postgres.split("\n").filter((line) => !/^\\(un)?restrict /.test(line));
     return [...lines, applied, clickhouse].join("\n");
   }
