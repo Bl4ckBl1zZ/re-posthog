@@ -411,7 +411,14 @@ if (gate) {
   }
 }
 problems.push(...judge(load, checked));
+// Which kind of request waited, over the whole run.
+for (const [path, times] of Object.entries(load.latency_of_200)) console.log(`answers of ${path}: ${JSON.stringify(times)}`);
 for (const note of notes.filter((note) => note.mustAccept)) {
+  // The slowest request by the second in which it was sent, against the ten seconds before.
+  const slowest = (from: number, to: number) => load.sent.slice(Math.max(0, Math.floor(from)), Math.ceil(to)).map(([, ms]) => Math.round(ms));
+  const during = slowest(note.from, note.to + 3);
+  console.log(`${note.from.toFixed(1).padStart(7)} s  ${note.what}: slowest request ${Math.max(0, ...during)} ms, before ${Math.max(0, ...slowest(note.from - 10, note.from))} ms` +
+    (during.length <= 8 ? `; each second ${during.join(", ")} ms; accepted ${load.timeline.slice(Math.floor(note.from), Math.ceil(note.to + 3)).map(([events]) => events).join(", ")}` : ""));
   // Whole seconds inside the outage, without its edges.
   const inside = load.timeline.slice(Math.ceil(note.from) + 1, Math.floor(note.to));
   const sum = (index: number) => inside.reduce((all, second) => all + second[index], 0);
