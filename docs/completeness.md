@@ -22,7 +22,7 @@ reading code and tests at 7fc77b15 on 2026-12-23. No test was run for this page;
 | Funnels | As trends; `crates/query/tests/funnels.rs`, `funnels_random.rs` | No correlation analysis ([differences.md](differences.md)) | Annoying |
 | Retention | As trends; `crates/query/tests/people_over_time.rs` | None found | Minor |
 | Paths | As retention | None found | Minor |
-| Dashboards | `dashboards` (template, filters, text, layout, people, link, groups, widgets, deleting), `features`; `crates/product/tests/api.rs` | Widgets cannot be added. [new] No breakdown for the whole dashboard | Minor |
+| Dashboards | `dashboards` (template, filters, breakdown, text, layout, people, link, groups, widgets, deleting), `features`; `crates/product/tests/api.rs` | Widgets of products that do not exist here show only their name | Minor |
 | Cohorts | `cohorts` (criteria, CSV list, action, people behind a number, a query), `features` (decides a flag), `dashboards` (saved from a chart); `crates/cohorts/tests/cohorts.rs` | None but the export of members, see persons | - |
 | Feature flags | `features` (made, off, planned, reaches the SDK), `persons`; `crates/flags/tests`; `web/e2e/flags.spec.ts` (editor, repeated change, early access) | One environment for each flag. [new] Early access has no browser test on the real stack | Minor |
 | HogQL editor | `sql` (suggestions, mistakes, stop, chart, variable, `{filters}`); `crates/query/tests/parser.rs`, `isolation.rs`; `tests/differential/sql_questions.py` | No `system.*`, no warehouse, some functions | Minor |

@@ -116,6 +116,25 @@ test('filters of the address go to every tile and are saved only when asked', as
   await waitFor(() => expect(router.state.location.search).toEqual({}))
 })
 
+test('a breakdown for all insights is chosen, saved in the format of PostHog and taken away', async () => {
+  const { user, world } = renderApp('/project/1/dashboard/1')
+  await user.click(await screen.findByRole('button', { name: 'Breakdown' }))
+  await user.click(await screen.findByRole('button', { name: 'Add breakdown' }))
+  await user.keyboard('$browser')
+  await user.click(await screen.findByRole('option', { name: '$browser' }))
+  const breakdown_filter = { breakdown: '$browser', breakdown_type: 'event' }
+  await waitFor(() => expect(sent(world, 'POST', '/api/environments/1/query/').at(-1)?.filters_override).toEqual({ breakdown_filter }))
+  await user.keyboard('{Escape}')
+  await user.click(await screen.findByRole('button', { name: 'Save for everybody' }))
+  await waitFor(() => expect(sent(world, 'PATCH', PATCHED)).toEqual([{ filters: { breakdown_filter }, variables: {} }]))
+  await user.click(await screen.findByRole('button', { name: 'Breakdown by $browser' }))
+  await user.click(await screen.findByRole('button', { name: 'Remove breakdown by $browser' }))
+  await user.keyboard('{Escape}')
+  await screen.findByRole('button', { name: 'Breakdown' })
+  await user.click(await screen.findByRole('button', { name: 'Save for everybody' }))
+  await waitFor(() => expect(sent(world, 'PATCH', PATCHED).at(-1)).toEqual({ filters: {}, variables: {} }))
+})
+
 test('a variable changes the queries of all tiles', async () => {
   const { user, world } = renderApp('/project/1/dashboard/1')
   await user.click(await screen.findByRole('combobox', { name: 'Country' }))

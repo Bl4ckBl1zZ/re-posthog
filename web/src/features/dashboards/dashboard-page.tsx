@@ -60,7 +60,7 @@ import {
   type VariableValues,
 } from './api'
 import { AddInsightDialog, ButtonDialog, DeleteDialog, DetailsDialog, DuplicateDialog, GroupDialog, PickDashboardDialog, TextDialog, useRestore } from './dialogs'
-import { completeFilters, DatesPicker, FiltersPicker, VariablesBar } from './filter-bar'
+import { completeFilters, DashboardBreakdown, DatesPicker, FiltersPicker, VariablesBar } from './filter-bar'
 import { type GroupAction, GroupedGrid } from './grouped-grid'
 import { type Band, bandsOf, groupOf, showsTabs, stack } from './groups'
 import { InsightTile, useRefreshAll } from './insight-tile'
@@ -361,6 +361,7 @@ export function DashboardView({ dashboard }: { dashboard: Dashboard }) {
         <div className="flex flex-wrap items-center gap-2">
           <DatesPicker filters={overrides.filters} onChange={overrides.setFilters} />
           <FiltersPicker filters={overrides.filters} onChange={overrides.setFilters} />
+          <DashboardBreakdown filters={overrides.filters} onChange={overrides.setFilters} />
           {dashboard.is_shared && <Badge tone="info">Shared with a link</Badge>}
           {dashboard.tags.map((tag) => (
             <Badge key={tag}>{tag}</Badge>

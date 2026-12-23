@@ -233,9 +233,12 @@ function Trends({ query, results, title, height, toolbar = true, timezone, compu
       const shown = (result: TrendResult) => (summary === 'average' ? mean(result.data) : total(result))
       const [value, compared] =
         summary === 'latest' ? [now.data.at(-1) ?? null, { previous: now.data[0] ?? null, previousLabel: 'start of the period' }] : [shown(now), before && { previous: shown(before) }]
-      return (
+      // There is room for one value of a breakdown. PostHog shows the same one, and does not say so.
+      const values = now.breakdown_value === undefined ? 1 : list.filter(({ compare_label }) => compare_label !== 'previous').length
+      const number = (
         <SingleNumber
           {...chart}
+          {...(values > 1 && height !== undefined && { height: height - 24 })}
           value={value}
           {...(!(isMetric && filter.metricShowChange === false) && compared)}
           {...(isMetric && { trend: now.data })}
@@ -243,6 +246,15 @@ function Trends({ query, results, title, height, toolbar = true, timezone, compu
             onClick: () => choose({ result: now, resultIndex: index, index: null, day: null, value: total(now) }),
           })}
         />
+      )
+      if (values === 1) return number
+      return (
+        <>
+          {number}
+          <p className="truncate text-muted" title={now.label}>
+            Only {now.label}, the first of {values} values
+          </p>
+        </>
       )
     }
     case 'ActionsBarValue':
