@@ -33,6 +33,7 @@ app-persons.workspace = true
 app-product.workspace = true
 app-query.workspace = true
 app-replay.workspace = true
+app-surveys.workspace = true
 anyhow.workspace = true
 argon2.workspace = true
 async-trait.workspace = true

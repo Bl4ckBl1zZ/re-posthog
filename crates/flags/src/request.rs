@@ -218,7 +218,7 @@ impl FlagsRequest {
                     .contexts
                     .iter()
                     .any(|context| contexts.contains(context));
-            let no_survey = only_surveys && !flag.key.starts_with("survey-targeting-");
+            let no_survey = only_surveys && !flag.key.starts_with(crate::surveys::FLAG_PREFIX);
             !flag.active || other_runtime || other_context || no_survey
         });
         let keys = self.flag_keys.as_ref();

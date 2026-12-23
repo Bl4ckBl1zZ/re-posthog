@@ -369,7 +369,9 @@ async fn list(
          AND ($8::text IS NULL OR lower(key) = lower($8)) \
          AND ($9::text IS NULL OR evaluation_runtime = $9) \
          AND ($10::text[] IS NULL OR tags && $10) \
-         AND {of_type} AND (NOT $11 OR {STALE})"
+         AND {of_type} AND (NOT $11 OR {STALE}) \
+         AND NOT EXISTS (SELECT FROM surveys WHERE feature_flags.id \
+           IN (targeting_flag_id, internal_targeting_flag_id))"
     );
     let count = format!("SELECT count(*) FROM feature_flags WHERE {chosen}");
     let rows = format!(

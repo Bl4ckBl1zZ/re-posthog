@@ -43,8 +43,10 @@ app-persons = { path = "crates/persons" }
 app-product = { path = "crates/product" }
 app-query = { path = "crates/query" }
 app-replay = { path = "crates/replay" }
+app-surveys = { path = "crates/surveys" }
 zxcvbn = "3.1.0"
 
+ammonia = "4.1"
 anyhow = "1.0.105"
 argon2 = "0.6.0"
 async-trait = "0.1.92"

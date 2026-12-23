@@ -356,6 +356,7 @@ async fn background(
     handlers.extend(app_product::jobs());
     handlers.extend(app_query::jobs());
     handlers.extend(app_replay::jobs());
+    handlers.extend(app_surveys::jobs());
 
     let mut parts = JoinSet::new();
     macro_rules! start {
