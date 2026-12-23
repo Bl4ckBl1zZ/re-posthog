@@ -253,7 +253,8 @@ test("a person with everything that is linked", async ({ page, data, shot }) => 
   await expect(tabs.first()).toBeVisible();
   for (const tab of await tabs.all()) {
     await tab.click();
-    await expect(page.getByRole("tabpanel")).toBeVisible();
+    // The one before is still there for a moment, but inert.
+    await expect(page.locator("[role=tabpanel]:not([inert])")).toBeVisible();
     await expect(page.getByText(/went wrong|not found/i)).toHaveCount(0);
     await page.waitForLoadState("networkidle");
   }

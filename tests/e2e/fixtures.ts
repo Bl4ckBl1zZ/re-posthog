@@ -27,6 +27,12 @@ export interface NewEvent {
   timestamp?: Date;
 }
 
+/** As SDKs make it: a session counts for the time in its id. `n` tells those of one time apart. */
+export function sessionId(start: Date | number, n = 0): string {
+  const time = Number(start).toString(16).padStart(12, "0");
+  return `${time.slice(0, 8)}-${time.slice(8)}-7000-8000-${String(n).padStart(12, "0")}`;
+}
+
 export class Data {
   readonly accounts: Accounts;
   readonly team: Team;
@@ -75,7 +81,7 @@ export class Data {
       for (let visit = 0; visit < 1 + (user % 5); visit++) {
         const start = today.getTime() - ((user * 5 + visit * 3) % 14 + 1) * day + (user % 24) * 3_600_000;
         const at = (minutes: number) => new Date(start + minutes * 60_000);
-        const common = { $browser: browser, $session_id: `0197c5a0-${String(user).padStart(4, "0")}-7000-8000-${String(visit).padStart(12, "0")}` };
+        const common = { $browser: browser, $session_id: sessionId(at(0), user * 10 + visit) };
         events.push({ event: "$pageview", distinct_id, timestamp: at(0), properties: { ...common, $current_url: "https://shop.example.test/", $pathname: "/", $set: set } });
         if (user % 2 === 0) events.push({ event: "item added", distinct_id, timestamp: at(2), properties: { ...common, price: 5 + (user % 10) } });
         if (user % 4 === 0) events.push({ event: "order completed", distinct_id, timestamp: at(5), properties: { ...common, total: 5 + (user % 10) } });
