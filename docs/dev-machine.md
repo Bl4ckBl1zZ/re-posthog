@@ -90,14 +90,15 @@ browsers and no arm64 emulation.
 
 Each VM runs one job at a time. The script picks a free VM where the lane was
 built before, else any free one. If all are busy, the job waits in line for the
-first that is free. A VM that does not answer or is not set up is passed over.
+first that is free. A VM that does not answer, is not set up or
+has under 12 GB free is passed over.
 
 | Command | What it does |
 |---|---|
 | `boat-run <lane> <worktree> -- <cmd>` | run on a VM; fails with exit 3 if there is none |
 | `boat-run --start <lane> <worktree> -- <cmd>` | the same, but if no VM is free and there are fewer than 3, create one |
 | `boat-run --start [--vms N]` | make sure there are N VMs (1 to 3, default 1), all set up |
-| `boat-run --status` | each VM with minutes left and job, who waits, VM hours used by all |
+| `boat-run --status` | each VM with minutes left, free disk space and job, who waits, VM hours used by all |
 | `boat-run --stop` | delete the idle VMs; none while a job waits, except broken ones |
 | `boat-run --stop --all` | delete all; refused with exit 3 while a job runs or waits |
 
@@ -118,6 +119,13 @@ load tests or timings.
 - A VM is made for 60 minutes. A job that finds under 20 minutes left sets them
   back to 60. A job that outlasts its VM fails with exit 3. When its time is over,
   everything on it is gone.
+- Every lane leaves its build folder on a VM, 2 to 9 GB of the 80 GB, and nothing
+  deletes them. A VM with under 12 GB free gets no job and no more time, but counts
+  as one of the 3 until its time is over. If every VM is too full, the script says
+  so and exits with 3; `--stop` deletes the idle ones with all build folders there.
+- If a VM's disk has under 1 GB free at any time during a job, the script says so,
+  and a job that failed exits with 3 instead of its own code. Run it again.
+- A job runs only on the source that was just sent; the VM checks its sha256.
 - Run `--stop` as soon as nobody needs them.
   plan. The script refuses to start or extend a VM beyond these. The time that
   running VMs have left counts as used. If it cannot create one, the job waits for

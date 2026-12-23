@@ -406,6 +406,10 @@ END
 # replaced by some of this test: $B/vm-<id>. It never reaches boat.dev.
 #   up/<id>        the VM is listed      dead-<id>    it does not answer
 #   seconds        use of every VM       plan         hours left in the plan
+#   room-<id>      free MB on its disk   no-write     KB of a script that fit there
+#   mute-<id>      seconds until the question for free space fails
+#   slow-<id>      seconds until it is answered, with the value from before
+#   old-source     the source on the VM is another one      no-send   sending fails
 #   bad-list       so many times `boat list` fails
 fake_boat() {
   export BOAT_RUN_TEST=$tmp/$1
@@ -443,10 +447,20 @@ case $1 in
   exec)
     if [[ -e $B/dead-$2 ]]; then exit 1; fi
     V=$B/vm-$2
+    if [[ $* == *" -- df "* ]]; then
+      if [[ -e $B/mute-$2 ]]; then sleep "$(cat "$B/mute-$2")"; exit 1; fi
+      mb=$(cat "$B/room-$2")
+      if [[ -e $B/slow-$2 ]]; then sleep "$(cat "$B/slow-$2")"; fi
+      jq -Rsc '{exitCode: 0, stdout: .}' <<<"$mb"
+      exit
+    fi
     script=${!#}
+    if [[ -e $B/no-send && $script == mkdir* ]]; then echo 40 >"$B/room-$2"; exit 1; fi
+    wrapper=$script payload=
     if [[ $script == "echo "*" | base64 -d >/tmp/boat-run."* ]]; then
       script=${script#echo }
-      script=$(base64 -d <<<"${script%% *}")
+      payload=${script%% *}
+      script=$(base64 -d <<<"$payload")
     fi
     if [[ $script == *exec\ ./boat-setup* ]]; then
       if [[ -e $B/bad-setup ]]; then script='exit 1'; else script="touch $V/ready"; fi
@@ -454,11 +468,20 @@ case $1 in
     if [[ $script == num=* && -e $B/slow-start ]]; then touch "$B/starting"; sleep 2; fi
     file=$(mktemp "$B/script.XXXXXX")
     unit=$(basename "$B")$(cat "$B/unit")-${2#bx_}
-    sed "s#/tmp/#$V/#g; s#/run/boat-job#$V/job#g; s#/opt/rewrite/ready#$V/ready#g
+    sed "s#df -m --output=avail /#cat $B/room-$2#g; s#/tmp/#$V/#g; s#/run/boat-job#$V/job#g; s#/opt/rewrite/ready#$V/ready#g
       s#boat-job\.scope#$unit.scope#g; s#--unit=boat-job#--unit=$unit#g
       s#PATH=/usr/local/bin#PATH=$V/bin:/usr/local/bin#g" <<<"$script" >"$file"
+    if [[ $script == num=* && -e $B/old-source ]]; then echo old | sudo -n tee "$V/src.tar.xz" >/dev/null; fi
     code=0
-    sudo -n bash "$file" >"$file.out" 2>&1 || code=$?
+    if [[ -e $B/no-write && -n $payload ]]; then
+      # The real command that writes and starts the script, on a disk that fills.
+      wrapper=${wrapper/"$payload"/$(base64 -w0 "$file")}
+      sudo -n bash -c 'trap "" XFSZ; ulimit -f "$2"; exec bash -c "$1"' _ "${wrapper//\/tmp\//$V/}" "$(cat "$B/no-write")" 2>&1 |
+        cat >"$file.out"
+      code=${PIPESTATUS[0]}
+    else
+      sudo -n bash "$file" >"$file.out" 2>&1 || code=$?
+    fi
     if [[ -e $B/dead-$2 ]]; then exit 1; fi
     jq -Rsc '{type: "stdout", data: .}' "$file.out"
     echo "{\"type\":\"exit\",\"exitCode\":$code}" ;;
@@ -477,6 +500,7 @@ case \\\$1 in
 esac
 DEV
   chmod 755 "$B/vm-\$1/bin/dev"
+  echo 50000 >"$B/room-\$1"
 fi
 echo "{\"id\":\"\$1\",\"name\":\"\${4:-other}\",\"state\":\"\${3:-idle}\",\"labels\":{\"job\":\"rewrite\"},\"archiveAfter\":\"\$(date -u -d "+\$2 seconds" +%FT%TZ)\"}" >"$B/new-\$1"
 mv "$B/new-\$1" "$B/up/\$1"
@@ -522,7 +546,7 @@ t_boat_limits() {
   equal "boat-run: no extension at 300 plan hours" "$(boat_code zz-t:21900 "$tree" -- true) $(grep -c 'plan has 300' "$B/out")" "3 1"
   echo 1000 >"$B/plan"; echo 142200 >"$B/seconds"
   equal "boat-run: no extension over the hour limit" "$(boat_code zz-t:21900 "$tree" -- true) $(grep -c 'VM hours used' "$B/out")" "3 1"
-  refused "boat-run: neither extended nor ran" boat_did 'exec|extend'
+  refused "boat-run: neither extended nor ran" boat_did 'exec .* -- (sudo|bash)|extend'
   echo 60 >"$B/seconds"
   equal "boat-run: extends within both limits" "$(boat_code zz-t:21900 "$tree" -- true) $(grep -c '^extend' "$B/log")" "0 1"
   equal "boat-run: --stop records the hours" "$(boat_code --stop) $(cat "$B/vms-v2")" "0 bx_new 60"
@@ -853,8 +877,151 @@ t_boat_flaky() {
   boat_clean
 }
 
+# VMs whose disk is full.
+t_boat_disk() {
+  local B tree id
+  boat_repo boat8
+  fake_boat boatdisk
+  job() { boat_code zz-t:21900 "$tree" -- "$@"; }
+  boat_vm bx_a; boat_vm bx_b
+  equal "boat-run: setup: the lane is built on bx_a" "$(job true) $(cat "$B/bx_a/lanes")" "0 zz-t"
+  "$B/up.sh" bx_a 600
+  : >"$B/log"
+  echo 12287 >"$B/room-bx_a"; echo 12288 >"$B/room-bx_b"
+  equal "boat-run: passes over a VM under 12 GB, also its own, and says so once" \
+    "$(job true) $(grep -c 'on bx_b$' "$B/out") $(grep -c 'bx_a.*disk' "$B/out")" "0 1 1"
+  refused "boat-run: and does not extend it" boat_did 'extend'
+  equal "boat-run: --status shows the free space" \
+    "$(boat_run --status | sed -n 's/.*\(bx_[ab]\) .*\(free: [^ ]* GB\).*/\1 \2/p' | xargs)" "bx_a free: 11 GB bx_b free: 12 GB"
+
+  echo 100 >"$B/room-bx_b"
+  equal "boat-run: all too full is exit 3" "$(job true) $(grep -c 'every VM is too full' "$B/out")" "3 1"
+  # Also when they are busy: waiting would not help.
+  flock "$B/bx_a/lock" sleep 8 & flock "$B/bx_b/lock" sleep 8 &
+  sleep 0.5
+  equal "boat-run: also while they are busy, without waiting" "$(timeout 6 "$here/boat-run" zz-t:21900 "$tree" -- true >/dev/null 2>&1; echo $?)" 3
+  : >"$B/log"
+  equal "boat-run: --start then creates one" "$(boat_code --start zz-t:21900 "$tree" -- true) $(grep -c 'on bx_new$' "$B/out")" "0 1"
+  echo 100 >"$B/room-bx_new"
+  equal "boat-run: full VMs count toward the 3" "$(boat_code --start zz-t:21900 "$tree" -- true) $(grep -c '^new' "$B/log")" "3 1"
+  equal "boat-run: also for --start alone" "$(boat_code --start) $(grep -c '^new' "$B/log")" "3 1"
+  wait
+  for id in bx_a bx_b bx_new; do echo 50000 >"$B/room-$id"; done
+  rm -- "${B:?}/up/bx_b" "${B:?}/up/bx_new"
+
+  # The disk fills during a job, and the failed build frees some of it.
+  fill() { job bash -c "echo 40 >$B/room-bx_a; sleep 2.5; echo 30000 >$B/room-bx_a; exit $1"; }
+  equal "boat-run: a job that fails on a full disk is exit 3, with the reason" "$(fill 101) $(grep -c "disk of the VM was full" "$B/out")" "3 1"
+  equal "boat-run: one that passes keeps its code, with a warning" "$(fill 0) $(grep -c "disk of the VM was full" "$B/out")" "0 1"
+  equal "boat-run: a failing test with room keeps its code" "$(job bash -c 'sleep 1.5; exit 101') $(grep -c "was full" "$B/out")" "101 0"
+  # The space is not known at the end: what was seen before counts.
+  equal "boat-run: also if the space cannot be read at the end" \
+    "$(job bash -c "echo 40 >$B/room-bx_a; sleep 2.5; echo >$B/room-bx_a; exit 101")" 3
+  echo 50000 >"$B/room-bx_a"
+  touch "$B/no-send"
+  equal "boat-run: a disk that fills while the source is sent is named" "$(job true) $(grep -c 'disk of VM bx_a is full' "$B/out")" "3 1"
+  rm -- "${B:?}/no-send"
+  echo 50000 >"$B/room-bx_a"
+  # 0: nothing of the script fits, else a part of it.
+  for id in 0 1 2; do
+    echo "$id" >"$B/no-write"
+    equal "boat-run: a script of which $id KB can be written does not run" "$(job true) $(grep -c 'cannot write on the VM' "$B/out")" "3 1"
+  done
+  boat_clean
+}
+
+# When the free space is asked, and VMs that do not say it.
+t_boat_room() {
+  local B tree pid
+  boat_repo boat9
+  fake_boat boatroom
+  job() { boat_code zz-t:21900 "$tree" -- "$@"; }
+  # Busy for 2 s, and the first answer comes after 3.
+  busy() { flock "$B/bx_a/lock" sleep 2 & sleep 0.3; }
+  boat_vm bx_a
+  echo 3 >"$B/slow-bx_a"
+  busy
+  (sleep 1; echo 100 >"$B/room-bx_a") &
+  equal "boat-run: a VM that filled up while it was busy gets no job" "$(job true) $(grep -c 'every VM is too full' "$B/out")" "3 1"
+  wait
+  equal "boat-run: and the way out is named" "$(grep -c 'boat-run --stop' "$B/out")" 1
+  rm -- "${B:?}/slow-bx_a"; echo 50000 >"$B/room-bx_a"
+  echo 3 >"$B/mute-bx_a"   # still asking when the VM gets free
+  busy
+  (sleep 1.8; rm -- "${B:?}/mute-bx_a") &
+  equal "boat-run: a busy VM that does not say its space is waited for" "$(job true)" 0
+  wait
+  echo 0 >"$B/mute-bx_a"; : >"$B/log"
+  equal "boat-run: a free one that does not is not used" "$(job true) $(grep -c 'does not answer' "$B/out")" "3 1"
+  refused "boat-run: nothing was sent or run there" boat_did 'exec .* -- (sudo|bash)'
+
+  # One that hangs holds nobody up for long.
+  boat_vm bx_b
+  echo 40 >"$B/mute-bx_a"
+  equal "boat-run: a hanging VM costs a job a few seconds" "$(timeout 14 "$here/boat-run" zz-t:21900 "$tree" -- true >/dev/null 2>&1; echo $?)" 0
+  boat_run --status >"$B/status" 2>&1 & pid=$!
+  sleep 2.5
+  check "boat-run: --status asks without holding up others" flock -n "$B/admin.lock" true
+  wait "$pid"
+  check "boat-run: and shows an unknown space" grep -q 'bx_a .*free: ? GB' "$B/status"
+  boat_clean
+}
+
+# Failures that must not end as a success of an earlier job.
+t_boat_hidden() {
+  local B tree pid code
+  boat_repo boat10
+  fake_boat boathidden
+  boat_vm bx_a
+  job() { boat_code zz-t:21900 "$tree" -- "$@"; }
+  equal "boat-run: setup: an earlier job" "$(job true)" 0
+  echo two >"$tree/keep"
+  # shellcheck disable=SC2317
+  base64() { # fails for the script that puts the source together
+    local in
+    if [[ $# != 1 || $1 != -w0 ]]; then command base64 "$@"; return; fi
+    in=$(cat)
+    if [[ $in == *"sha256sum -c"*src.tar* || $in == *src.tar*"sha256sum -c"* && $in != num=* ]]; then return 1; fi
+    command base64 -w0 <<<"$in"
+  }
+  export -f base64
+  equal "boat-run: a failed base64 is no success of sending" \
+    "$(job bash -c "touch $B/ran") $(grep -c 'cannot send the source' "$B/out")" "3 1"
+  unset -f base64
+  refused "boat-run: and the job did not run on older source" test -e "$B/ran"
+  touch "$B/old-source"
+  equal "boat-run: a job checks the source it unpacks" "$(job bash -c "touch $B/ran") $(grep -c 'not the source that was sent' "$B/out")" "3 1"
+  refused "boat-run: and does not run on another one" test -e "$B/ran"
+  rm -- "${B:?}/old-source"
+
+  sudo -n truncate -s 0 "$B/vm-bx_a/job.now"
+  equal "boat-run: an empty job number does not stop all later jobs" "$(job true)" 0
+  sudo -n mkdir "$B/vm-bx_a/job.new"
+  equal "boat-run: a number that cannot be written is the VM's fault" "$(job true) $(grep -c 'cannot write to /run' "$B/out")" "3 1"
+  sudo -n rmdir "$B/vm-bx_a/job.new"
+
+  # Cancel on a full disk.
+  "$here/boat-run" zz-t:21900 "$tree" -- bash -c "touch $B/on; sleep 5" >"$B/out" 2>&1 & pid=$!
+  until_true 15 test -e "$B/on" || fail "boat-run: setup"
+  echo 0 >"$B/no-write"
+  kill -TERM "$pid"
+  code=0; wait "$pid" || code=$?
+  equal "boat-run: a cancel that did not reach the VM says so" "$code $(grep -c 'may go on until bx_a' "$B/out")" "130 1"
+  rm -- "${B:?}/no-write"
+
+  # Local files that cannot be read or written.
+  mv "$B/admin.lock" "$B/admin.off"; mkdir "$B/admin.lock"
+  equal "boat-run: nothing without the admin lock" "$(job true)" 3
+  rmdir "$B/admin.lock"
+  rm -- "${B:?}/up/bx_a"; : >"$B/log"
+  chmod 444 "$B/vms-v2"
+  equal "boat-run: no creation that cannot be recorded" "$(boat_code --start) $(grep -c '^new' "$B/log")" "3 0"
+  chmod 644 "$B/vms-v2"
+  boat_clean
+}
+
 # Each can be run alone too: dev test boat_choice
-t_boat() { t_boat_limits & t_boat_jobs & t_boat_cancel & t_boat_choice & t_boat_parallel & t_boat_dead & t_boat_pending & t_boat_flaky & wait; }
+t_boat() { t_boat_limits & t_boat_jobs & t_boat_cancel & t_boat_choice & t_boat_parallel & t_boat_dead & t_boat_pending & t_boat_flaky & t_boat_disk & t_boat_room & t_boat_hidden & wait; }
 
 t_static() {
   local out
