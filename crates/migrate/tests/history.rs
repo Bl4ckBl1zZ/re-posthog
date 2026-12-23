@@ -443,6 +443,34 @@ async fn live_events_stay_and_forwarded_ones_are_not_copied() {
     let (code, later) = history.report(&["copy", "--events"]).await;
     assert_eq!(code, 3, "{:#?}", findings(&later));
     assert!(!has(&later, "but they are not here"));
+
+    // Its person was deleted here, and the event arrived there after that. A new event of the
+    // day lets the copy look at it again.
+    history
+        .sql("DELETE FROM events WHERE endsWith(toString(uuid), 'f05')")
+        .await;
+    sqlx::query(
+        "INSERT INTO person_deletions (team_id, person_uuid, distinct_ids, delete_events, \
+         requested_at) VALUES ($1, gen_random_uuid(), '{bob}', true, '2026-04-02 09:04:00.5+00')",
+    )
+    .bind(TWO)
+    .execute(&history.fixture.target)
+    .await
+    .unwrap();
+    history.source(
+        "INSERT INTO sharded_events (uuid, event, properties, timestamp, team_id, distinct_id, \
+         created_at, person_id, person_mode, _timestamp, inserted_at) VALUES \
+         ('00000000-0000-7000-8000-000000000b77', 'new', '{}', '2026-04-02 09:30:00', 2, 'carol', \
+         now(), '00000000-0000-4000-8000-000000000421', 'full', now(), now());",
+    );
+    let (code, later) = history.report(&["copy", "--events"]).await;
+    assert_eq!(code, 3, "{:#?}", findings(&later));
+    assert!(!has(&later, "but they are not here"));
+    assert!(
+        has(&later, "[environment 2] left out: their person was deleted"),
+        "{:#?}",
+        findings(&later)
+    );
     history.end().await;
 }
 

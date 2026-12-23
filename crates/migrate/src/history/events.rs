@@ -347,7 +347,12 @@ impl Filter<'_> {
                 // It is safe in our log, or no client would have an answer and no event be there.
                 Some(NEW)
             } else {
-                Some(LOST_HERE)
+                // It was here when the person was deleted, and can have arrived there later.
+                let ours = Facts {
+                    arrived: None,
+                    ..event.facts(team.0)
+                };
+                Some(self.deletes.reason(&ours).unwrap_or(LOST_HERE))
             }
         });
         Ok(reasons.collect())

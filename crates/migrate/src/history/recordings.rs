@@ -114,7 +114,8 @@ const OVERLAP: (Severity, &str) = (
 /// be there twice later.
 pub const RECENT: (Severity, &str) = (
     WARNING,
-    "are too recent: their part that came here may not be stored yet. A later run copies them",
+    "are too recent: their part that came here may not be stored yet. Run `migrate copy \
+     --recordings` again after MIGRATE_RECENT_MINUTES, which are 15 if not set",
 );
 /// Only while a migration is being finished, when all clients send here.
 const NEW: (Severity, &str) = (
