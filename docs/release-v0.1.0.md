@@ -14,8 +14,8 @@ results of the candidate are in [The candidate 7b5c74ca](#the-candidate-7b5c74ca
 - The features of all three stages of the [plan](../PLAN.md) are built, with the gaps below.
 - In the tests that stopped programs, cut the power, filled disks or sent too much, no acknowledged event was lost or stored twice.
 - It stays within its budget of memory and CPU.
-- **Do not install it yet. A stranger can probably end the app** with small uploads that take many times their size in memory. One such way is fixed, and
-  [four are open](#small-uploads-that-grow-in-memory). That the running app really ends has not been shown yet.
+- **Do not install it yet. A stranger can end the app** with a small upload that takes many times its size in memory, and it ends again after each restart.
+  One such way is fixed, and [four are open](#small-uploads-that-grow-in-memory).
 - Three other serious findings in `1107cf16` were fixed after it: a stranger or a member could use up the memory of the server, and a member could end
   the app. **OPEN:** the attacks that show that the fixes hold.
 - Of the server tests, **one failed again when repeated**: large results took a little more memory than its limit, which was then raised. Six others failed first and passed when repeated.
@@ -98,18 +98,22 @@ single changes. On `1107cf16` only the attack suite ran.
 #### Small uploads that grow in memory
 
 **The review described here did not find these.** They came up only on the evening of 23 December, after the candidate was built. In all of them a stranger with the
-public token sends little, and the server needs many times as much memory to work on it. The app has 768 MB. As the events are already stored, the
-work can start again after a restart.
+public token sends little, and the server needs many times as much memory to work on it. The app has 768 MB. As the events are already on its disk, the
+work starts again after a restart.
+
+**It was shown on the running app**, with the candidate: one upload of 10 KB ended the app 3 times in 45 seconds, and in another run 6 times in 90. Until the
+tests stopped, events of others were accepted and not stored. With 2 GB of memory the app got past it in 3 seconds. What an operator can do:
+[operations.md](operations.md#the-app-restarts-again-and-again-killed-for-lack-of-memory).
 
 | Where | Memory | State |
 |---|---|---|
 | Suggested values of logs | Not known here | Fixed after the candidate, on `master` (`debc1b5f`) |
-| Properties of persons and groups | 1,122 MB for two copies of eight events, measured | **OPEN**, being fixed |
+| Properties of persons and groups | 1,122 MB for two copies of eight events, measured. This one ended the running app | **OPEN**, being fixed |
 | Names of new properties | 438 MB for one batch, measured | **OPEN**, being fixed |
 | Destinations, only if one is switched on | About 1,420 MB for one round of 500 events | **OPEN**, being fixed |
 | Lists of persons and groups | Only calculated | **OPEN**, being measured |
 
-These numbers were reported by those who work on it, and are not checked for this page. **OPEN:** an attack on the running app, and the list of all
+The numbers of this table were reported by those who work on it, and are not checked for this page. **OPEN:** the same attack after the fixes, and the list of all
 places that were searched for the same fault.
 
 #### All other findings
@@ -235,7 +239,7 @@ What ran on it:
 | Browser tests | **106 of 107 passed, 1 failed: the export of persons as a CSV file breaks off.** This is a fault of the server, new since `1107cf16` (`09362f73`): the end of the file does not work together with the compression of answers. From reading the code it happens in every normal browser. No data is lost. **OPEN:** a fix is being tested |
 | Real SDKs | **OPEN** |
 | Server tests | **OPEN.** On `409ad064`, which lacks only the last fix, 1,061 of 1,061 passed in the parts that ran |
-| Attacks | **OPEN** |
+| Attacks | Rights of others, dense bodies, long survey answers and rules with many patterns: 0 problems. **Failed: a small upload ended the app**, [see above](#small-uploads-that-grow-in-memory). Two parts, for correlations and for 12 flags with large patterns, proved nothing because of faults of the test. **OPEN:** these again, and all other parts |
 | The images start, answer and pass their self-test | Passed for both, ARM under emulation. Countries and cities: passed on x86, not run on ARM |
 | Install, backup, restore, and the update from `1107cf16`, on x86 | **OPEN** |
 | The same on a whole emulated ARM machine | **OPEN:** running. With `1107cf16` only the install was done, and passed. Then it was stopped, as the computer was short of memory |

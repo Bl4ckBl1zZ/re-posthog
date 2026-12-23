@@ -198,6 +198,51 @@ Do not keep the data of Docker on an image file that is mounted as a loop device
 memory for writing that file as memory of the container, and then ends Postgres for using too much:
 in 6 of 10 tests that wrote a lot. `losetup -l` lists such devices. With `DIO` 1 it did not happen.
 
+## The app restarts again and again, killed for lack of memory
+
+Events are on the disk before the app works on them. If something in there needs more memory than the app may have, the
+kernel ends the app, Docker starts it again, and it begins with the same events. New events are still accepted while it
+runs, but none are stored, and pages work only now and then.
+
+Run the commands in the folder `deploy`. To see if it is this:
+
+    app=$(docker compose ps -aq app)
+    docker inspect -f '{{.RestartCount}} restarts' $app      # goes up
+    docker events --since 30m --until "$(date +%s)" --filter event=oom --filter container=$app
+
+The last one shows a line for each time that the memory was not enough. If it shows none, the cause is another one: look at
+`docker compose logs app`.
+
+**1. Give it more memory for the moment.** Nothing is lost. If the server has it free, take 3 or 4 GB:
+
+    docker update --memory 3g --memory-swap 3g $app
+
+In a test with one stuck upload, 1 GB and 1.5 GB were not enough. With 2 GB the app got past it in 3 seconds, and used 1.7 GB.
+Several in a row can need more. When new events show up again, set it back:
+
+    docker update --memory 768m --memory-swap 768m $app
+
+This lasts until the container is made anew, as by `install` or `update`. The other way is `APP_MEMORY=3g` in `.env` and then
+`./analytics install`, or in Dokploy in the *Environment*, and *Deploy*. That way was not tried yet in this state.
+
+**2. The last resort: put the log aside.** **This loses all events, recordings, logs and traces that were accepted and not stored yet**, and
+the 48 hours that a restored backup could catch up with. The app then starts with an empty log:
+
+    docker compose stop app
+    docker run --rm --user 65532:65532 --volumes-from $app --entrypoint mv \
+      "$(docker inspect -f '{{.Image}}' "$(docker compose ps -q postgres)")" /data/log /data/log-stuck
+    docker compose start app
+    docker compose exec app /analytics log accept
+    docker compose restart app
+
+Between the last commands the app says `THE LOG IS MISSING`, see [below](#when-the-log-is-missing-or-another-one). Keep the folder `log-stuck`: what was
+lost is only in there. No command brings it back, and it takes room on the disk.
+
+**If somebody does this on purpose, neither lasts,** since the next upload does it again. Then
+- update, if there is a version that fixes it, or
+- block the addresses for events at the proxy: `/e`, `/i/`, `/batch`, `/capture`, `/track`, `/engage` and `/s`. The pages and the flags go on. **No events
+  arrive meanwhile**, and SDKs keep theirs only for a limited time. If you know where it comes from, block only that.
+
 ## When the log is missing or another one
 
 The database knows which event log belongs to it. If the app finds no log in `/data/log`
