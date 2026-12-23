@@ -2,6 +2,7 @@
 // the average load of 15 million events a month, and bursts, while somebody uses the
 // queries. `--minutes N` sets the length of the long parts, 10 by default. `--events 15`
 // makes a project with 15 million events first, and the queries are about that one.
+// `--only idle,average` and `--only "burst,idle after the load"` are two halves for two VMs.
 // `--cpus 0.8` gives the stack less time on the 2 CPUs, as if they were slower.
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { cpus } from "node:os";
@@ -9,7 +10,7 @@ import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Api } from "../../tools/test/lib/api.ts";
 import { check, generate, judge, type CheckReport, type LoadReport } from "../../tools/test/lib/load.ts";
-import { app, cpuLimit, finish, gate, millions, minutes as given, seed } from "../../tools/test/lib/options.ts";
+import { app, cpuLimit, finish, gate, millions, minutes as given, only, seed } from "../../tools/test/lib/options.ts";
 import { Sampler } from "../../tools/test/lib/sampler.ts";
 import { LOAD_FLAGS, seedAccounts, seedFlags, type Accounts, type Team } from "../../tools/test/lib/seed.ts";
 import { results, SERVICES, Stack } from "../../tools/test/lib/stack.ts";
@@ -51,11 +52,15 @@ interface Part {
 
 const directory = results("budget");
 const problems: string[] = [];
+const NAMES = ["idle", "average", "burst", "idle after the load"];
+const unknown = only?.split(",").find((name) => !NAMES.includes(name));
+if (unknown !== undefined) throw new Error(`there is no part "${unknown}", only ${NAMES.join(", ")}`);
 const parts: Part[] = [];
 console.log(`budget: ${minutes} min for each part, seed ${seed}, results in ${directory}`);
 const stack = await Stack.start({ ...app, gate, limits: millions ? undefined : LIMITS, diskGb: 30 });
 
 async function part(name: string, length: number, rate?: number, accounts?: Accounts, team?: Team, asked = team) {
+  if (only && !only.split(",").includes(name)) return;
   const own = join(directory, name.replaceAll(" ", "-"));
   mkdirSync(own);
   const sampler = new Sampler(stack, own);
