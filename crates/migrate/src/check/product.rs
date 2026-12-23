@@ -10,8 +10,8 @@ use super::accounts::ids;
 use super::formats::Formats;
 use super::{CheckError, Ctx};
 use crate::convert::{
-    CohortRow, FlagRow, convert_action, convert_cohort, convert_dashboard_filters, convert_flag,
-    convert_insight, convert_tile_overrides,
+    CohortRow, FlagRow, OldForms, convert_action, convert_cohort, convert_dashboard_filters,
+    convert_flag, convert_insight, convert_tile_overrides,
 };
 use crate::report::{Found, Section};
 use crate::source::paging::Keyset;
@@ -503,6 +503,7 @@ pub async fn flags(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckErro
     );
     let stored: Vec<StoredFlag> = ctx.pg(TABLE, sql).all().await?;
     section.whole_list("flags", &stored, MOST);
+    let old = OldForms::read(ctx).await?;
     let mut formats = Formats::default();
     let (mut flags, mut unreadable) = (Vec::<Flag>::new(), Vec::new());
     for (id, filters, column, active, runtime, bucket, keeps, encrypted) in stored {
@@ -515,6 +516,7 @@ pub async fn flags(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckErro
             filters: &filters,
             rollout_percentage: column.map(|percentage| percentage as f64),
             has_encrypted_payloads: encrypted,
+            old,
         };
         formats.add("flags", id, &convert_flag(row));
         flags.push((id, filters, column, active, runtime, bucket, keeps));

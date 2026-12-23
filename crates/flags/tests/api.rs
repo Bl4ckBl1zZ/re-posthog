@@ -1667,3 +1667,115 @@ async fn early_access_features() {
         true
     );
 }
+
+#[tokio::test]
+async fn repeated_changes() {
+    let api = Api::start().await;
+    let flag = api
+        .create(json!({"key": "nightly", "active": false, "filters": everybody()}))
+        .await;
+    let plan = |more: Value| {
+        let mut plan = json!({"record_id": flag["id"].to_string(), "model_name": "FeatureFlag",
+            "scheduled_at": "2020-01-01T08:00:00Z", "is_recurring": true,
+            "payload": {"operation": "update_status", "value": true}});
+        for (name, value) in more.as_object().unwrap() {
+            plan[name] = value.clone();
+        }
+        plan
+    };
+    let state = async |id: &Value| api.schedule("GET", &format!("/{id}"), Value::Null).await.1;
+    let new = plan(json!({"recurrence_interval": "monthly"}));
+    let (status, monthly) = api.schedule("POST", "", new).await;
+    assert_eq!(status, 201, "{monthly}");
+    let id = &monthly["id"];
+    api.apply_due().await;
+    let time = |change: &Value, field: &str| {
+        let time = change[field].as_str().unwrap();
+        time.parse::<chrono::DateTime<chrono::Utc>>().unwrap()
+    };
+    let after = state(id).await;
+    let now = chrono::Utc::now();
+    assert!(time(&after, "scheduled_at") > now, "{after}");
+    assert!(time(&after, "scheduled_at") < now + chrono::TimeDelta::days(32));
+    assert!(after["executed_at"].is_null() && after["last_executed_at"].is_string());
+    let path = format!("/{}", flag["id"]);
+    assert_eq!(api.get(&path).await["active"], true);
+    assert_eq!(
+        api.get(&path).await["version"],
+        2,
+        "missed times are left out"
+    );
+
+    // Paused, it stays, and does not hold up a later change of the flag.
+    let edit = json!({"is_recurring": false, "scheduled_at": "2020-01-01T08:00:00Z"});
+    let (status, paused) = api.schedule("PATCH", &format!("/{id}"), edit).await;
+    assert_eq!(
+        (status, &paused["recurrence_interval"]),
+        (200, &json!("monthly"))
+    );
+    let once = plan(
+        json!({"is_recurring": false, "scheduled_at": "2020-01-02T08:00:00Z",
+        "payload": {"operation": "update_status", "value": false}}),
+    );
+    let (_, once) = api.schedule("POST", "", once).await;
+    for _ in 0..50 {
+        let jobs = app_flags::jobs();
+        let stop = CancellationToken::new();
+        jobs[0].run(&api.context, Value::Null, stop).await.unwrap();
+        if state(&once["id"]).await["executed_at"].is_string() {
+            break;
+        }
+    }
+    assert!(state(&once["id"]).await["executed_at"].is_string());
+    assert_eq!(api.get(&path).await["active"], false);
+    assert_eq!(state(id).await["scheduled_at"], paused["scheduled_at"]);
+    assert_eq!(
+        api.schedule("DELETE", &format!("/{id}"), Value::Null)
+            .await
+            .0,
+        204
+    );
+
+    // The end: before the first time, and before the next one.
+    let soon = (now + chrono::TimeDelta::hours(1)).to_rfc3339();
+    for (end, active) in [("2020-01-03T00:00:00Z", false), (soon.as_str(), true)] {
+        let new = plan(json!({"cron_expression": "0 9 1 1 *", "end_date": end}));
+        let (status, change) = api.schedule("POST", "", new).await;
+        assert_eq!(
+            (status, &change["timezone"]),
+            (201, &json!(api.team.timezone))
+        );
+        api.apply_due().await;
+        assert!(state(&change["id"]).await["executed_at"].is_string());
+        assert_eq!(api.get(&path).await["active"], active);
+    }
+
+    for (field, bad) in [
+        ("recurrence_interval", json!({})),
+        (
+            "recurrence_interval",
+            json!({"recurrence_interval": "hourly"}),
+        ),
+        ("cron_expression", json!({"cron_expression": "0 0 0 * * *"})),
+        (
+            "cron_expression",
+            json!({"cron_expression": "0 0 * * *", "recurrence_interval": "daily"}),
+        ),
+        (
+            "is_recurring",
+            json!({"is_recurring": false, "recurrence_interval": "daily"}),
+        ),
+        (
+            "end_date",
+            json!({"recurrence_interval": "daily", "end_date": "2019-01-01T00:00:00Z"}),
+        ),
+        (
+            "payload",
+            json!({"recurrence_interval": "daily", "payload": {
+            "operation": "add_release_condition", "value": everybody()}}),
+        ),
+    ] {
+        let (status, answer) = api.schedule("POST", "", plan(bad)).await;
+        assert_eq!((status, &answer["attr"]), (400, &json!(field)), "{answer}");
+    }
+}

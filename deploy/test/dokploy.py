@@ -20,11 +20,11 @@ def call(path, body=None):
     return json.loads(answer.read() or b"null")
 
 
-def do(name, **values):
+def do(name, /, **values):
     return call(f"/api/trpc/{name}", {"json": values})["result"]["data"]["json"]
 
 
-def ask(name, **values):
+def ask(name, /, **values):
     query = urllib.parse.quote(json.dumps({"json": values}))
     return call(f"/api/trpc/{name}?input={query}")["result"]["data"]["json"]
 
@@ -46,7 +46,7 @@ def deploy(stack):
 
 match sys.argv[1:]:
     case ["signup"]:
-        call("/api/auth/sign-up/email", {"email": "someone@example.com", "password": "correct horse battery 42", "name": "Some", "lastName": "One"})
+        call("/api/auth/sign-up/email", {"email": "someone@example.com", "password": "Correct horse battery 42!", "name": "Some", "lastName": "One"})
         project = do("project.create", name="test", description="")
         state["environment"] = project["environment"]["environmentId"]
     case ["create", name, url, tag, env, host]:
@@ -72,9 +72,7 @@ match sys.argv[1:]:
     case ["schedule", script]:
         schedule = do("schedule.create", name="backup", cronExpression="15 3 * * *", command="", shellType="bash",
                       scheduleType="dokploy-server", script=open(script).read())
-        do("schedule.runManually", scheduleId=schedule["scheduleId"])
-        done = ask("schedule.one", scheduleId=schedule["scheduleId"])["deployments"]
-        last = max(done, key=lambda deployment: deployment["createdAt"])
+        last = do("schedule.runManually", scheduleId=schedule["scheduleId"])
         print(open(last["logPath"]).read()[-3000:])
         if last["status"] != "done":
             sys.exit(f"the job is {last['status']}")

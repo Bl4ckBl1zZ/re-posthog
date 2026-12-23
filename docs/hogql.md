@@ -212,7 +212,7 @@ endpoint, with the fields and results of PostHog. The code is in `crates/query/s
 | Rows read | 2 billion |
 | Size of the result | 10 MB, and 400,000 values (rows x columns) |
 | At the same time | 2 in all. People take turns, and wait up to 5 minutes |
-| Kept results | 60 seconds, if not larger than 4 MB. `"refresh": "force_blocking"` runs the query again |
+| Kept results | 60 seconds, or a minute for each second that the query took, at most an hour, if not larger than 4 MB. `"refresh": "force_blocking"` runs the query again |
 
 If the client closes the connection, ClickHouse stops the query, unless another
 client waits for the same one.

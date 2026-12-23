@@ -8,6 +8,7 @@ use serde_json::{Map, Value, json};
 
 use crate::model::{self, CohortRow, FlagRow, MAX_JSON_DEPTH};
 use crate::store::{Rows, weak_etag};
+use crate::surveys::FLAG_PREFIX;
 
 /// The body of `/flags/definitions`.
 #[derive(Debug)]
@@ -40,7 +41,7 @@ pub fn build(team: &Team, rows: Rows) -> LocalDefinitions {
     for mut row in rows
         .flags
         .into_iter()
-        .filter(|row| !row.has_encrypted_payloads)
+        .filter(|row| !row.has_encrypted_payloads && !row.key.starts_with(FLAG_PREFIX))
     {
         let used = is_supported(&row.filters).then(|| cohorts_of(&row.filters, &cohorts));
         match used {

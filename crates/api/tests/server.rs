@@ -270,6 +270,27 @@ async fn events_go_in_and_come_out() {
     .await;
     assert_eq!(issue["name"], "TypeError");
     assert_eq!(issue["aggregations"]["occurrences"], 1);
+    // Logs go in with the same token.
+    let logs = json!({"resourceLogs": [{"scopeLogs": [{"logRecords": [
+        {"severityText": "error", "body": {"stringValue": "it broke"}}]}]}]});
+    let request = http.post(format!("{url}/i/v1/logs")).bearer_auth(token);
+    assert_eq!(
+        request.json(&logs).send().await.unwrap().status(),
+        StatusCode::OK
+    );
+    until("logs", async || {
+        let answer = http
+            .post(format!("{url}/api/projects/{team}/logs/query/"))
+            .header("cookie", &cookie)
+            .header("origin", &url)
+            .json(&json!({"query": {"severityLevels": ["error"]}}))
+            .send()
+            .await
+            .unwrap();
+        let body: Value = answer.json().await.unwrap();
+        (body["results"][0]["body"] == "it broke").then_some(())
+    })
+    .await;
 
     // Without a session nobody gets in.
     let foreign = http.get(format!("{url}/api/projects/{team}/persons/"));

@@ -452,7 +452,7 @@ pub const PRODUCT: &[Spec] = &[
                 },
                 AUTHOR,
             ],
-            quiet: &["executed_at", "last_error"],
+            quiet: &["executed_at", "last_error", "last_executed_at"],
             ..PLAIN
         },
     },
@@ -1195,6 +1195,7 @@ fn flag(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
         filters: old.get("filters"),
         rollout_percentage: old.number("rollout_percentage").map(|n| n as f64),
         has_encrypted_payloads: encrypted,
+        old: cx.env.old_flags,
     });
     let mut filters = or_empty(cx.converted(&id, conversion));
     let payloads = filters.get_mut("payloads").and_then(Value::as_object_mut);
@@ -1288,16 +1289,10 @@ fn scheduled_change(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
         return Vec::new();
     }
     let id = old.id("id");
-    let mut lost = None;
-    if old.is("is_recurring") || old.text("cron_expression").is_some() {
-        lost = Some("are repeated, which the new instance does not know. They were not copied");
-    }
     let flag = cx.side("posthog_featureflag", "id", old).first();
     let has_payloads = !is_blank(&old.get("payload")["value"]["payloads"]);
     if has_payloads && flag.is_none_or(|flag| flag.is("has_encrypted_payloads")) {
-        lost = Some("change encrypted payloads. They were not copied: plan them again");
-    }
-    if let Some(reason) = lost {
+        let reason = "change encrypted payloads. They were not copied: plan them again";
         cx.notes.add(Warning, "", reason, id);
         return Vec::new();
     }
@@ -1307,6 +1302,12 @@ fn scheduled_change(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
         "change": old.get("payload"),
         "run_at": old.get("scheduled_at"),
         "created_by": old.get("created_by_id"),
+        "is_recurring": old.is("is_recurring"),
+        "recurrence_interval": old.text("recurrence_interval").filter(|text| !text.is_empty()),
+        "cron_expression": old.text("cron_expression").filter(|text| !text.is_empty()),
+        "timezone": old.get("timezone"),
+        "end_date": old.get("end_date"),
+        "last_executed_at": old.get("last_executed_at"),
     }))
 }
 

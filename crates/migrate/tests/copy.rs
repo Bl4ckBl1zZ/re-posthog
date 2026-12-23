@@ -387,6 +387,14 @@ async fn verify_and_cutover() {
 
 /// Tables that the fixtures do not have.
 const MORE: &str = r#"
+ALTER TABLE posthog_scheduledchange ADD is_recurring boolean NOT NULL DEFAULT false, ADD recurrence_interval varchar(20), ADD cron_expression varchar(100), ADD timezone varchar(100), ADD end_date timestamptz, ADD last_executed_at timestamptz;
+INSERT INTO posthog_scheduledchange VALUES
+  (2, 1, 'FeatureFlag', '1', '{"operation": "update_status", "value": true}', '2027-01-01Z', NULL, true, NULL, '0 9 * * 1-5', 'Europe/Berlin', '2027-06-01Z', '2026-12-01Z'),
+  (3, 1, 'FeatureFlag', '1', '{"operation": "update_status", "value": true}', '2027-01-01Z', NULL, false, 'weekly', NULL, 'UTC', NULL, NULL);
+CREATE TABLE posthog_earlyaccessfeature (id uuid PRIMARY KEY, team_id int, feature_flag_id int, name varchar(200), description text, stage varchar(40), documentation_url varchar(800), image_url varchar(800), payload jsonb, created_by_id int, created_at timestamptz);
+INSERT INTO posthog_earlyaccessfeature VALUES
+  ('00000000-0000-4000-8000-000000000851', 1, 1, 'New menu', 'Try it', 'beta', 'https://docs.example.test', '', '{"a": 1}', 1, '2025-01-01Z'),
+  ('00000000-0000-4000-8000-000000000852', 1, 1, 'Its twin', '', 'concept', '', '', NULL, NULL, '2025-01-01Z');
 CREATE TABLE django_content_type (id int PRIMARY KEY, app_label text, model text);
 INSERT INTO django_content_type VALUES (7, 'posthog', 'featureflag'), (8, 'posthog', 'insight');
 CREATE TABLE posthog_tag (id uuid PRIMARY KEY, name varchar(255), team_id int);
@@ -448,6 +456,27 @@ async fn links_tags_files_and_other_ways_in() {
     let flag = "SELECT tags, evaluation_contexts AS places FROM feature_flags WHERE id = 1";
     let expected = json!([{"tags": ["app", "web"], "places": ["docs"]}]);
     assert_eq!(rows(&fixture, flag).await, expected);
+    let plans = "SELECT id, is_recurring AS on, recurrence_interval AS every, cron_expression AS cron, \
+                 timezone, end_date IS NOT NULL AS ends, last_executed_at IS NOT NULL AS ran \
+                 FROM scheduled_flag_changes WHERE id > 1 ORDER BY id";
+    assert_eq!(
+        rows(&fixture, plans).await,
+        json!([
+            {"id": 2, "on": true, "every": null, "cron": "0 9 * * 1-5", "timezone": "Europe/Berlin",
+             "ends": true, "ran": true},
+            {"id": 3, "on": false, "every": "weekly", "cron": null, "timezone": "UTC",
+             "ends": false, "ran": false},
+        ])
+    );
+    let early =
+        "SELECT name, flag_id, stage, payload, created_by FROM early_access_features ORDER BY id";
+    assert_eq!(
+        rows(&fixture, early).await,
+        json!([
+            {"name": "New menu", "flag_id": 1, "stage": "beta", "payload": {"a": 1}, "created_by": 1},
+            {"name": "Its twin", "flag_id": null, "stage": "concept", "payload": {}, "created_by": null},
+        ])
+    );
     let links = "SELECT token, enabled, (SELECT count(*) FROM shared_link_passwords p \
                  WHERE p.token = l.token) AS passwords FROM shared_links l ORDER BY token";
     assert_eq!(

@@ -43,13 +43,19 @@ uv_tool() {
 
 case $suite in
   load | crash)
-    build
+    # BUILT: the programs are in place already, as on a runner of GitHub.
+    [[ -n ${BUILT:-} ]] || build
     # Only for the runs that move the clock.
     if [[ " $* " == *clock* && -z $(ls /usr/lib/*/faketime/libfaketime.so.1 2>/dev/null) ]]; then
       sudo apt-get install -y -qq faketime >/dev/null
     fi
     trap clean EXIT
     node "tests/$suite/run.ts" "$@"
+    ;;
+  budget)
+    [[ -n ${BUILT:-} ]] || build
+    trap clean EXIT
+    node tests/load/budget.ts "$@"
     ;;
   sdk)
     build
@@ -89,7 +95,7 @@ case $suite in
   clean) clean ;;
   *)
     sed -n '2,3p' "$0"
-    echo "suites: sdk, sdk-ai, load [idle|month|bursts|overload|soak], crash, e2e, faults, clean"
+    echo "suites: sdk, sdk-ai, load [idle|month|bursts|overload|soak], budget, crash, e2e, faults, clean"
     echo "options: --quick --standin --faults a,b=1 --seed N --minutes N --outage SECONDS --only NAME"
     exit 2
     ;;

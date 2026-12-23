@@ -24,6 +24,7 @@ use crate::api::{Input, Page, PageQuery, Params, QueryOf};
 use crate::edit::{self, FlagChange};
 use crate::filters;
 use crate::record::{Record, SCOPE, user_json};
+use crate::repeat::{self, Repeat};
 use crate::sdk::REDACTED;
 use crate::store::store;
 
@@ -47,7 +48,15 @@ pub struct ScheduledChange {
     failure_reason: Option<String>,
     #[schema(value_type = Option<Object>)]
     created_by: Option<Value>,
+    /// False with an interval or a cron expression: paused.
     is_recurring: bool,
+    recurrence_interval: Option<String>,
+    cron_expression: Option<String>,
+    /// In which the cron expression is meant.
+    timezone: Option<String>,
+    end_date: Option<DateTime<Utc>>,
+    /// Of a repeated change.
+    last_executed_at: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Deserialize, ToSchema)]
@@ -62,10 +71,17 @@ pub struct NewScheduledChange {
     /// (`value.variants` and `value.payloads`).
     #[schema(value_type = Object)]
     payload: Value,
+    /// The first time, if it is repeated.
     scheduled_at: DateTime<Utc>,
-    /// Repeated changes are not supported.
+    /// Not for `add_release_condition`, which would add the same again and again.
     #[serde(default)]
     is_recurring: bool,
+    /// `daily`, `weekly`, `monthly` or `yearly`.
+    recurrence_interval: Option<String>,
+    /// Instead of an interval: five fields, in the time zone of the project.
+    cron_expression: Option<String>,
+    /// Not repeated after this.
+    end_date: Option<DateTime<Utc>>,
 }
 
 #[derive(Debug, Default, Deserialize, ToSchema)]
@@ -74,6 +90,90 @@ pub struct ScheduledChangeEdit {
     #[schema(value_type = Option<Object>)]
     payload: Option<Value>,
     scheduled_at: Option<DateTime<Utc>>,
+    /// False pauses it.
+    is_recurring: Option<bool>,
+    #[serde(deserialize_with = "given")]
+    #[schema(value_type = Option<String>)]
+    recurrence_interval: Option<Option<String>>,
+    #[serde(deserialize_with = "given")]
+    #[schema(value_type = Option<String>)]
+    cron_expression: Option<Option<String>>,
+    #[serde(deserialize_with = "given")]
+    #[schema(value_type = Option<String>, format = DateTime)]
+    end_date: Option<Option<DateTime<Utc>>>,
+}
+
+/// Tells null, which clears a field, from a field that is absent.
+fn given<'de, D, T>(from: D) -> Result<Option<T>, D::Error>
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
+    T::deserialize(from).map(Some)
+}
+
+/// When a change comes, and comes again.
+struct Times {
+    run_at: DateTime<Utc>,
+    is_recurring: bool,
+    interval: Option<String>,
+    cron: Option<String>,
+    end: Option<DateTime<Utc>>,
+}
+
+impl Times {
+    fn check(&self, payload: &Value, is_new: bool) -> Result<(), ApiError> {
+        let fail = |attr: &str, detail: &str| Err(ApiError::invalid(attr, detail));
+        let is_interval = |interval: &String| repeat::INTERVALS.contains(&interval.as_str());
+        if self.cron.is_some() && self.interval.is_some() {
+            return fail(
+                "cron_expression",
+                "Cannot set both cron_expression and recurrence_interval. Use one or the other.",
+            );
+        }
+        if self
+            .cron
+            .as_ref()
+            .is_some_and(|cron| cron.len() > 100 || repeat::parse(cron).is_none())
+        {
+            return fail(
+                "cron_expression",
+                "Invalid cron expression. Use standard 5-field cron syntax (e.g., '0 9 * * 1-5').",
+            );
+        }
+        if self.interval.as_ref().is_some_and(|i| !is_interval(i)) {
+            return fail(
+                "recurrence_interval",
+                "Must be one of: daily, weekly, monthly, yearly",
+            );
+        }
+        if self.is_recurring && self.cron.is_none() && self.interval.is_none() {
+            return fail(
+                "recurrence_interval",
+                "Either recurrence_interval or cron_expression is required when is_recurring is true.",
+            );
+        }
+        if self.is_recurring && payload["operation"] == "add_release_condition" {
+            return fail(
+                "payload",
+                "Recurring schedules are not supported for add_release_condition because it \
+                 appends conditions on each run, creating duplicates.",
+            );
+        }
+        if is_new && !self.is_recurring && (self.cron.is_some() || self.interval.is_some()) {
+            return fail(
+                "is_recurring",
+                "A new schedule with recurrence_interval or cron_expression needs is_recurring.",
+            );
+        }
+        if self.end.is_some_and(|end| end <= self.run_at) {
+            return fail(
+                "end_date",
+                "End date must be after the scheduled start date.",
+            );
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Deserialize, IntoParams)]
@@ -88,6 +188,8 @@ pub struct ScheduleQuery {
 
 const COLUMNS: &str = concat!(
     "s.id, f.team_id, s.flag_id, s.change, s.run_at, s.executed_at, s.last_error, ",
+    "s.is_recurring, s.recurrence_interval, s.cron_expression, s.timezone, s.end_date, ",
+    "s.last_executed_at, ",
     "f.has_encrypted_payloads, ",
     user_json!("s.created_by"),
     " AS created_by"
@@ -119,7 +221,12 @@ fn show(context: &Context, row: &sqlx::postgres::PgRow) -> Result<ScheduledChang
         executed_at: row.try_get("executed_at")?,
         failure_reason: row.try_get("last_error")?,
         created_by: row.try_get("created_by")?,
-        is_recurring: false,
+        is_recurring: row.try_get("is_recurring")?,
+        recurrence_interval: row.try_get("recurrence_interval")?,
+        cron_expression: row.try_get("cron_expression")?,
+        timezone: row.try_get("timezone")?,
+        end_date: row.try_get("end_date")?,
+        last_executed_at: row.try_get("last_executed_at")?,
     })
 }
 
@@ -316,13 +423,15 @@ pub async fn create(
         let detail = format!("\"{}\" is not a valid choice.", new.model_name);
         return Err(ApiError::invalid("model_name", detail));
     }
-    if new.is_recurring {
-        return Err(ApiError::invalid(
-            "is_recurring",
-            "Repeated changes are not supported.",
-        ));
-    }
     check_payload(&new.payload).await?;
+    let times = Times {
+        run_at: new.scheduled_at,
+        is_recurring: new.is_recurring,
+        interval: new.recurrence_interval.filter(|text| !text.is_empty()),
+        cron: new.cron_expression.filter(|text| !text.is_empty()),
+        end: new.end_date,
+    };
+    times.check(&new.payload, true)?;
     let flag = match &new.record_id {
         Value::String(text) => text.trim().parse().ok(),
         other => other.as_i64(),
@@ -339,15 +448,22 @@ pub async fn create(
     check_variants(&new.payload, &flag)?;
     let change = seal(&context, new.payload, flag.has_encrypted_payloads);
     let added = sqlx::query(sqlx::AssertSqlSafe(format!(
-        "WITH s AS (INSERT INTO scheduled_flag_changes (flag_id, change, run_at, created_by) \
-         VALUES ($1, $2, $3, $4) RETURNING *) \
+        "WITH s AS (INSERT INTO scheduled_flag_changes (flag_id, change, run_at, created_by, \
+         is_recurring, recurrence_interval, cron_expression, end_date, timezone) \
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING *) \
          SELECT {COLUMNS} FROM s JOIN feature_flags f ON f.id = s.flag_id"
     )));
     let added = added
         .bind(flag.id)
         .bind(change)
-        .bind(new.scheduled_at)
-        .bind(access.user_id);
+        .bind(times.run_at)
+        .bind(access.user_id)
+        .bind(times.is_recurring)
+        .bind(times.interval)
+        .bind(times.cron)
+        .bind(times.end)
+        // Kept, so that a later change of the project does not move it.
+        .bind(&access.team.timezone);
     let added = added.fetch_one(&context.postgres).await?;
     Ok((StatusCode::CREATED, Json(show(&context, &added)?)))
 }
@@ -417,10 +533,32 @@ pub async fn update(
     if row
         .try_get::<Option<DateTime<Utc>>, _>("executed_at")?
         .is_some()
+        && !row.try_get::<bool, _>("is_recurring")?
     {
         let detail = "Cannot modify a scheduled change that has already executed.";
         return Err(ApiError::invalid("executed_at", detail));
     }
+    let times = Times {
+        run_at: edit
+            .scheduled_at
+            .map_or_else(|| row.try_get("run_at"), Ok)?,
+        is_recurring: edit
+            .is_recurring
+            .map_or_else(|| row.try_get("is_recurring"), Ok)?,
+        interval: edit
+            .recurrence_interval
+            .map_or_else(|| row.try_get("recurrence_interval"), Ok)?
+            .filter(|text| !text.is_empty()),
+        cron: edit
+            .cron_expression
+            .map_or_else(|| row.try_get("cron_expression"), Ok)?
+            .filter(|text| !text.is_empty()),
+        end: edit.end_date.map_or_else(|| row.try_get("end_date"), Ok)?,
+    };
+    times.check(
+        edit.payload.as_ref().unwrap_or(&row.try_get("change")?),
+        false,
+    )?;
     let change = match edit.payload {
         None => None,
         Some(mut payload) => {
@@ -442,11 +580,16 @@ pub async fn update(
         }
     };
     let changed = "UPDATE scheduled_flag_changes \
-                   SET change = coalesce($2, change), run_at = coalesce($3, run_at) WHERE id = $1";
+                   SET change = coalesce($2, change), run_at = $3, is_recurring = $4, \
+                   recurrence_interval = $5, cron_expression = $6, end_date = $7 WHERE id = $1";
     let changed = sqlx::query(changed)
         .bind(id)
         .bind(change)
-        .bind(edit.scheduled_at);
+        .bind(times.run_at)
+        .bind(times.is_recurring)
+        .bind(times.interval)
+        .bind(times.cron)
+        .bind(times.end);
     changed.execute(&mut *transaction).await?;
     let row = waiting(&mut transaction, access.team.id, id).await?;
     transaction.commit().await?;
@@ -523,12 +666,16 @@ impl JobHandler for ApplyScheduledChanges {
 /// flags whose changes wait.
 async fn apply_next(context: &Context, failed: &mut Vec<i64>) -> Result<bool, ApiError> {
     let mut transaction = context.postgres.begin().await?;
+    // Those that are paused neither run nor hold up others.
     let due = sqlx::query(
-        "SELECT s.id, s.flag_id, s.change, s.created_by, f.team_id FROM scheduled_flag_changes s \
-         JOIN feature_flags f ON f.id = s.flag_id \
+        "SELECT s.id, s.flag_id, s.change, s.created_by, s.run_at, s.is_recurring, \
+         s.recurrence_interval, s.cron_expression, s.timezone, s.end_date, f.team_id \
+         FROM scheduled_flag_changes s JOIN feature_flags f ON f.id = s.flag_id \
          WHERE s.executed_at IS NULL AND s.run_at <= now() AND s.flag_id <> ALL($1) \
+         AND (s.is_recurring OR coalesce(s.recurrence_interval, s.cron_expression) IS NULL) \
          AND NOT EXISTS (SELECT FROM scheduled_flag_changes earlier \
-           WHERE earlier.flag_id = s.flag_id AND earlier.executed_at IS NULL \
+           WHERE earlier.flag_id = s.flag_id AND earlier.executed_at IS NULL AND (earlier.is_recurring \
+             OR coalesce(earlier.recurrence_interval, earlier.cron_expression) IS NULL) \
            AND (earlier.run_at, earlier.id) < (s.run_at, s.id)) \
          ORDER BY s.run_at, s.id LIMIT 1 FOR UPDATE OF s SKIP LOCKED",
     );
@@ -537,6 +684,27 @@ async fn apply_next(context: &Context, failed: &mut Vec<i64>) -> Result<bool, Ap
         return Ok(false);
     };
     let team = TeamId(row.try_get("team_id")?);
+    let id: i64 = row.try_get("id")?;
+    let now = Utc::now();
+    let end: Option<DateTime<Utc>> = row.try_get("end_date")?;
+    let repeat = match row.try_get("is_recurring")? {
+        true => Repeat::new(
+            row.try_get("recurrence_interval")?,
+            row.try_get("cron_expression")?,
+            row.try_get("timezone")?,
+        ),
+        false => None,
+    };
+    // Its time was over before it could run once more.
+    if repeat.is_some() && end.is_some_and(|end| end <= now) {
+        let over = "UPDATE scheduled_flag_changes SET executed_at = now() WHERE id = $1";
+        sqlx::query(over)
+            .bind(id)
+            .execute(&mut *transaction)
+            .await?;
+        transaction.commit().await?;
+        return Ok(true);
+    }
     let result = apply(context, &mut transaction, team, &row).await;
     let failure = match &result {
         Ok(()) => None,
@@ -544,17 +712,27 @@ async fn apply_next(context: &Context, failed: &mut Vec<i64>) -> Result<bool, Ap
         Err(error @ (ApiError::Invalid { .. } | ApiError::Conflict(_))) => Some(error.to_string()),
         // Our fault or a temporary one: it stays due.
         Err(error) => {
-            let change: i64 = row.try_get("id")?;
-            tracing::warn!(change, %error, "a scheduled change of a flag is tried again");
+            tracing::warn!(change = id, %error, "a scheduled change of a flag is tried again");
             failed.push(row.try_get("flag_id")?);
             return Ok(true);
         }
     };
+    // A change that cannot be made ends the schedule, as in PostHog.
+    let next = repeat.as_ref().filter(|_| failure.is_none());
+    let next = match next {
+        Some(repeat) => repeat.next(row.try_get("run_at")?, now),
+        None => None,
+    };
+    let next = next.filter(|next| end.is_none_or(|end| *next <= end));
     sqlx::query(
-        "UPDATE scheduled_flag_changes SET executed_at = now(), last_error = $2 WHERE id = $1",
+        "UPDATE scheduled_flag_changes SET last_error = $2, run_at = coalesce($3, run_at), \
+         executed_at = CASE WHEN $3 IS NULL THEN now() END, \
+         last_executed_at = CASE WHEN $4 THEN now() ELSE last_executed_at END WHERE id = $1",
     )
-    .bind(row.try_get::<i64, _>("id")?)
-    .bind(failure)
+    .bind(id)
+    .bind(&failure)
+    .bind(next)
+    .bind(repeat.is_some() && failure.is_none())
     .execute(&mut *transaction)
     .await?;
     transaction.commit().await?;
