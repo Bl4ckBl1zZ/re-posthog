@@ -26,10 +26,273 @@
           }
         }
       }
+    },
+    "/api/instance/jobs": {
+      "get": {
+        "summary": "Newest first.",
+        "operationId": "listJobs",
+        "parameters": [
+          {
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/JobState"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "description": "Only jobs with a lower id.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "1 to 500; 100 if not given.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/JobPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/instance/jobs/counts": {
+      "get": {
+        "summary": "Jobs per kind and state, to see what waits and what fails. Of the finished ones,\nonly the last 50,000 are counted.",
+        "operationId": "countJobs",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/JobCount"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/instance/jobs/{id}/cancel": {
+      "post": {
+        "summary": "Fails a job that is not finished. A running one is told to stop, and stays in\nthe state `running` until it has.",
+        "operationId": "cancelJob",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "It is already finished",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/instance/jobs/{id}/retry": {
+      "post": {
+        "summary": "Runs a failed or cancelled job again, or a waiting one now.",
+        "operationId": "retryJob",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "It is running or done, or a newer one with its key waits",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "components": {
     "schemas": {
+      "ErrorBody": {
+        "type": "object",
+        "required": [
+          "type",
+          "code",
+          "detail"
+        ],
+        "properties": {
+          "attr": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The input field that caused the error."
+          },
+          "code": {
+            "type": "string",
+            "description": "Stable code for programs."
+          },
+          "detail": {
+            "type": "string",
+            "description": "Text for people."
+          },
+          "type": {
+            "type": "string",
+            "description": "Kind of error, such as `validation_error`."
+          }
+        }
+      },
       "Health": {
         "type": "object",
         "required": [
@@ -46,6 +309,127 @@
             "description": "Changes when the embedded web app changes."
           }
         }
+      },
+      "Job": {
+        "type": "object",
+        "description": "The payload is left out, since it can contain customer data.",
+        "required": [
+          "id",
+          "kind",
+          "state",
+          "run_at",
+          "attempt",
+          "max_attempts",
+          "created_at"
+        ],
+        "properties": {
+          "attempt": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "finished_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "last_error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Of the last attempt that failed, also if a later one worked. Written by the\njob, which must not put customer data in it."
+          },
+          "max_attempts": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "run_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When it can start, or could."
+          },
+          "state": {
+            "$ref": "#/components/schemas/JobState"
+          },
+          "unique_key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "JobCount": {
+        "type": "object",
+        "required": [
+          "kind",
+          "state",
+          "jobs"
+        ],
+        "properties": {
+          "jobs": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "late_seconds": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "For waiting jobs: how long the first one has been due."
+          },
+          "state": {
+            "$ref": "#/components/schemas/JobState"
+          }
+        }
+      },
+      "JobPage": {
+        "type": "object",
+        "required": [
+          "results"
+        ],
+        "properties": {
+          "next": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Pass as `before` for the next page. Null on the last one. With filters a page\ncan be short or empty and still have a next one."
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Job"
+            }
+          }
+        }
+      },
+      "JobState": {
+        "type": "string",
+        "enum": [
+          "ready",
+          "running",
+          "done",
+          "failed"
+        ]
       }
     }
   }
