@@ -325,11 +325,15 @@ async fn finish(
     let distinct_ids: Vec<&str> = rows.iter().map(|row| row.distinct_id.as_str()).collect();
     let settings = context.teams.by_id(team).await?;
     let names = settings.map_or(vec![], |team| team.person_names());
-    // Only what a person can be called by: all properties of all persons can be large.
+    // Only what a person can be called by, see `name_of`: other properties can be large, and
+    // lists and objects many times as large as values.
     let persons: Vec<Known> = sqlx::query_as(
         "SELECT known.distinct_id, person.uuid, \
-             (SELECT coalesce(jsonb_object_agg(name, person.properties -> name), '{}') \
-              FROM unnest($3::text[]) AS name WHERE person.properties ? name) \
+             (SELECT coalesce(jsonb_object_agg(name, CASE jsonb_typeof(person.properties -> name) \
+                  WHEN 'string' THEN to_jsonb(left(person.properties ->> name, 1000)) \
+                  ELSE person.properties -> name END), '{}') \
+              FROM unnest($3::text[]) AS name \
+              WHERE jsonb_typeof(person.properties -> name) IN ('string', 'number')) \
          FROM person_distinct_ids known \
          JOIN persons person ON person.team_id = known.team_id AND person.id = known.person_id \
          WHERE known.team_id = $1 AND known.distinct_id = ANY($2)",
