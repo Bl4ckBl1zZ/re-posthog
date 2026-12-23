@@ -983,8 +983,10 @@ fn other_spellings_lose_nothing() {
     };
     let pages = json!([{"kind": "EventsNode", "event": "$pageview"}]);
     ready(json!({"kind": "TrendsQuery", "series": pages, "output_format": "json"}));
-    ready(json!({"kind": "HogQLQuery", "query": "select {variables.v}",
-        "variables": {"v": {"code_name": "v"}}}));
+    ready(
+        json!({"kind": "HogQLQuery", "query": "select {variables.v}",
+        "variables": {"v": {"code_name": "v"}}}),
+    );
     let did = json!({"type": "behavioral", "key": "a", "value": "performed_event",
         "event_type": "events", "time_value": 7, "time_interval": "day"});
     ready(json!({"kind": "TrendsQuery", "series": pages, "properties": [did]}));

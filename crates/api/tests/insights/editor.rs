@@ -120,9 +120,10 @@ async fn queries_of_the_editor_work() {
         "{}",
         shown("funnel_of_values")
     );
+    // The last step is any event: the second page, before the order, already completes it.
     assert_eq!(
         counts("funnel_optional"),
-        [Some(1); 3],
+        [Some(1), Some(0), Some(1)],
         "{}",
         shown("funnel_optional")
     );
