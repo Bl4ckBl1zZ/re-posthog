@@ -53,6 +53,14 @@ export async function refreshQuery(client: QueryClient, teamId: number, spec: Qu
   await client.fetchQuery({ ...options(teamId, spec, true), staleTime: 0 }).catch(() => undefined)
 }
 
+type Settings = Record<string, unknown> | undefined
+/** Queries of one kind can have results of different shapes, by how they are shown. */
+function shapeOf({ kind, source, trendsFilter, funnelsFilter }: QueryNode): string {
+  const inner = source as QueryNode | undefined
+  const views = [(trendsFilter as Settings)?.display, (funnelsFilter as Settings)?.funnelVizType]
+  return JSON.stringify([kind, ...views, inner?.kind ? shapeOf(inner) : null])
+}
+
 export interface QueryRun<Results = unknown> {
   data: QueryAnswer<Results> | undefined
   error: Error | null
@@ -83,8 +91,8 @@ export function useQueryRun<Results = unknown>(teamId: number, spec: QuerySpec |
     refetchOnReconnect: false,
     placeholderData: (previous, before) => {
       const [, team, last] = (before?.queryKey ?? []) as unknown as Partial<ReturnType<typeof queryKey>>
-      // Other kinds have other results, and nothing may be shown in the wrong project.
-      const fits = spec !== null && team === teamId && last?.query.kind === spec.query.kind
+      // Other views need other results, and nothing may be shown in the wrong project.
+      const fits = spec !== null && team === teamId && last !== undefined && last !== null && shapeOf(last.query) === shapeOf(spec.query)
       return fits ? keepPreviousData(previous) : undefined
     },
   })

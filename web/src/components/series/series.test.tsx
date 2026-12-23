@@ -1,6 +1,6 @@
 import { act, screen, within } from '@testing-library/react'
 import { useState } from 'react'
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 
 import { renderWithData } from '@/testing/render'
 
@@ -227,4 +227,48 @@ test('older lists of filters become one group', () => {
   expect(toGroups([chrome])).toEqual({ type: 'AND', values: [{ type: 'AND', values: [chrome] }] })
   expect(toGroups([]).values).toEqual([])
   expect(toGroups(undefined).values).toEqual([])
+})
+
+test('changing a breakdown keeps settings that this app does not show', async () => {
+  const { user, last } = editBreakdown({ breakdowns: [{ property: 'a', type: 'event' }], breakdown_path_cleaning: true })
+  await user.click(screen.getByRole('button', { name: 'Add breakdown' }))
+  await user.click(await screen.findByRole('option', { name: 'plan' }))
+  expect(last.value.breakdowns).toHaveLength(2)
+  expect(last.value.breakdown_path_cleaning).toBe(true)
+})
+
+test.each<[BreakdownFilter, BreakdownFilter]>([
+  [{ breakdown: ['a', 'b', 'c'], breakdown_type: 'event' }, { breakdown: ['a', 'c'], breakdown_type: 'event' }],
+  [
+    { breakdowns: [{ property: 'a', type: 'event' }, { property: 'b', type: 'event' }, { property: 'c', type: 'person' }] },
+    { breakdowns: [{ property: 'a', type: 'event' }, { property: 'c', type: 'person' }] },
+  ],
+])('a stored funnel keeps its other breakdowns: %j', async (stored, expected) => {
+  const { user, last } = editBreakdown(stored, 1)
+  await user.click(screen.getByRole('button', { name: 'Remove breakdown by b' }))
+  expect(last.value).toEqual(expected)
+})
+
+test('a row that comes back from outside gets a key of its own', async () => {
+  const errors = vi.spyOn(console, 'error')
+  const start: SeriesNode[] = ['a', 'b', 'c'].map((event) => ({ kind: 'EventsNode', event }))
+  const { user, rerender } = renderWithData(<SeriesEditor teamId={1} series={start} onChange={() => undefined} />)
+  await user.click(screen.getByRole('button', { name: 'More for A' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'Remove' }))
+  rerender(<SeriesEditor teamId={1} series={[...start]} onChange={() => undefined} />)
+  expect(screen.getAllByRole('listitem')).toHaveLength(3)
+  expect(errors.mock.calls.filter(([text]) => String(text).includes('same key'))).toEqual([])
+})
+
+test('a name of null is no name', () => {
+  editSeries([{ ...view, custom_name: null }])
+  expect(screen.queryByRole('textbox', { name: 'Name of A' })).toBeNull()
+})
+
+test('other stored forms of filter groups work too', () => {
+  expect(toGroups({})).toEqual({ type: 'AND', values: [] })
+  const group: FilterGroups['values'][number] = { type: 'AND', values: [chrome] }
+  const groups = toGroups({ type: 'OR', values: [chrome, group] })
+  expect(groups).toEqual({ type: 'OR', values: [{ type: 'OR', values: [chrome] }, group] })
+  expect(completeGroups(groups)).toEqual(groups)
 })

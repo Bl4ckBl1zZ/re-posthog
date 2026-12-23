@@ -9,6 +9,7 @@ import {
   describeFilter,
   type FilterType,
   isEditable,
+  operatorOf,
   type OtherFilter,
   type PropertyFilter,
   withOperator,
@@ -114,7 +115,8 @@ function useKind(teamId: number, filter: FilterRowProps['filter']): PropertyKind
   return found.data?.find((definition) => definition.name === filter.key)?.property_type ?? null
 }
 
-function FilterRow({ teamId, types, filter, onChange }: FilterRowProps) {
+function FilterRow({ teamId, types, filter: stored, onChange }: FilterRowProps) {
+  const filter = { ...stored, operator: operatorOf(stored) } as typeof stored
   const kind = useKind(teamId, filter)
   let operators: readonly PropertyOperator[]
   if (filter.type === 'cohort') operators = ['in', 'not_in']

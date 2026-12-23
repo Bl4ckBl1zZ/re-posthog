@@ -27,7 +27,9 @@ const asText = (value: FilterValue | undefined) =>
   value === undefined || value === null || Array.isArray(value) ? '' : String(value)
 
 export function ValueEditor({ teamId, filter, kind, onChange }: ValueEditorProps) {
-  const { input } = OPERATORS[filter.operator]
+  const operator = OPERATORS[filter.operator]
+  // "Contains" can be stored with several texts, of which one has to be there.
+  const input = operator.input === 'text' && Array.isArray(filter.value) ? 'many' : operator.input
   switch (input) {
     case 'none':
     case 'cohort':
@@ -107,15 +109,17 @@ function ManyValues({ teamId, filter, onChange }: Omit<ValueEditorProps, 'kind'>
   const deferred = useSettled(search)
   const groupTypeIndex = filter.type === 'group' ? filter.group_type_index : null
   const values = usePropertyValues(teamId, { type: filter.type, key: filter.key, groupTypeIndex }, deferred, true)
-  const current = Array.isArray(filter.value) ? filter.value.map(String) : asText(filter.value)
+  const { value } = filter
+  const stored = Array.isArray(value) ? value : value === undefined || value === null ? [] : [value]
   return (
     <MultiCombobox
       aria-label="Values"
       placeholder="Value"
       allowCustom
       options={(values.data ?? []).map((value) => ({ value, label: value === '' ? '(empty)' : value }))}
-      values={Array.isArray(current) ? current : current === '' ? [] : [current]}
-      onChange={onChange}
+      values={stored.map(String)}
+      // Numbers and booleans that were there stay what they are.
+      onChange={(next) => onChange(next.map((text) => stored.find((item) => String(item) === text) ?? text))}
       onSearch={setSearch}
       loading={values.isPending}
     />
@@ -124,10 +128,14 @@ function ManyValues({ teamId, filter, onChange }: Omit<ValueEditorProps, 'kind'>
 
 /** A date, or a time before now such as `-7d`. */
 function DateValue({ value, onChange }: { value: string; onChange: (value: string) => void }) {
-  const [mode, setMode] = useState<'date' | 'relative'>(value.startsWith('-') ? 'relative' : 'date')
   const match = /^-(\d+)([hdwmy])$/.exec(value)
-  const [count, setCount] = useState(match?.[1] ?? '')
-  const [unit, setUnit] = useState(match?.[2] ?? 'd')
+  const [lastMode, setMode] = useState<'date' | 'relative'>('date')
+  const [lastCount, setCount] = useState('')
+  const [lastUnit, setUnit] = useState('d')
+  // What was typed counts only as long as it makes no date: this box can get another filter.
+  const mode = value === '' ? lastMode : value.startsWith('-') ? 'relative' : 'date'
+  const count = match?.[1] ?? (value === '' ? lastCount : '')
+  const unit = match?.[2] ?? lastUnit
   const relative = (nextCount: string, nextUnit: string) => {
     setCount(nextCount)
     setUnit(nextUnit)

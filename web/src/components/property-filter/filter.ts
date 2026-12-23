@@ -38,25 +38,34 @@ export interface OtherFilter {
 
 export type FilterType = 'event' | 'person' | 'group' | 'cohort' | 'flag'
 
+/** Also false for an operator that this app does not know. */
 export function isEditable(filter: PropertyFilter): filter is Exclude<PropertyFilter, OtherFilter> {
-  return ['event', 'person', 'group', 'cohort', 'flag'].includes(filter.type)
+  const isKnown = !filter.operator || Object.hasOwn(OPERATORS, filter.operator)
+  return isKnown && ['event', 'person', 'group', 'cohort', 'flag'].includes(filter.type)
+}
+
+/** Filters that were saved through the API can lack the operator. */
+export function operatorOf({ type, operator }: { type: string; operator?: PropertyOperator }): PropertyOperator {
+  return operator || (type === 'cohort' ? 'in' : type === 'flag' ? 'flag_evaluates_to' : 'exact')
 }
 
 /** False while something is missing. Leave those out of queries. */
 export function isComplete(filter: PropertyFilter): boolean {
   if (!isEditable(filter)) return true
   if (filter.key === '') return false
-  const { input } = OPERATORS[filter.operator]
+  const { input } = OPERATORS[operatorOf(filter)]
   if (input === 'none') return true
   const { value } = filter
-  if (value === undefined || value === null || value === '') return false
+  if (value === undefined || value === null) return false
+  // "Is empty" is a condition too. In the other boxes it only means that nothing was typed.
+  if (value === '') return input === 'many'
   if (!Array.isArray(value)) return true
   return input === 'range' ? value.length === 2 && value.every((part) => part !== '') : value.length > 0
 }
 
 /** Keeps the value when the new operator takes the same kind, and starts fresh otherwise. */
-export function withOperator<F extends BaseFilter>(filter: F, operator: PropertyOperator): F {
-  const before = OPERATORS[filter.operator].input
+export function withOperator<F extends BaseFilter & { type: string }>(filter: F, operator: PropertyOperator): F {
+  const before = OPERATORS[operatorOf(filter)].input
   const after = OPERATORS[operator].input
   if (before === after) return { ...filter, operator }
   const { value, ...rest } = filter
@@ -71,6 +80,7 @@ export function withOperator<F extends BaseFilter>(filter: F, operator: Property
 
 function showValue(value: unknown): string {
   if (Array.isArray(value)) return value.map(showValue).join(' or ')
+  if (value === '') return '(empty)'
   return typeof value === 'string' ? value : JSON.stringify(value)
 }
 
@@ -83,7 +93,7 @@ export function describeFilter(filter: PropertyFilter): string {
   if (!isEditable(filter)) {
     return [filter.key, filter.operator, filter.value].filter((part) => part !== undefined).map(showValue).join(' ')
   }
-  const { label, input } = OPERATORS[filter.operator]
+  const { label, input } = OPERATORS[operatorOf(filter)]
   if (input === 'none') return `${filter.key} ${label}`
   if (input === 'range' && Array.isArray(filter.value)) return `${filter.key} ${label} ${filter.value.join(' and ')}`
   return `${filter.key} ${label} ${showValue(filter.value ?? '?')}`

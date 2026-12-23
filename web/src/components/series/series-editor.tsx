@@ -52,7 +52,8 @@ export function SeriesEditor({
   // Rows have no id of their own. Without these, what is open would stay at its place when rows move.
   const nextKey = useRef(0)
   const [keys, setKeys] = useState<number[]>([])
-  const shown = series.map((_, index) => keys[index] ?? -1 - index)
+  const shown = keys.slice(0, series.length)
+  for (let key = -1; shown.length < series.length; key--) if (!shown.includes(key)) shown.push(key)
   const change = (next: SeriesNode[], nextKeys: number[]) => {
     setKeys(nextKeys)
     onChange(next)
@@ -210,7 +211,7 @@ function SeriesRow({ teamId, node, mark, math, onChange, onDuplicate, onRemove, 
           )}
         </Menu>
       </div>
-      {(naming || node.custom_name !== undefined) && (
+      {(naming || node.custom_name) && (
         <div className="ml-8 max-w-64">
           <Input
             aria-label={`Name of ${mark}`}

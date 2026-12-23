@@ -15,11 +15,17 @@ export interface FilterGroups {
 
 export const isGroup = (value: PropertyFilter | FilterGroup): value is FilterGroup => 'values' in value
 
-/** Any stored form as groups. An empty list has no group. */
-export function toGroups(properties: readonly PropertyFilter[] | FilterGroups | null | undefined): FilterGroups {
+/** What can be in `properties` of a stored query, also when it was not written by this app. */
+type StoredGroups = { type?: Join; values?: readonly (PropertyFilter | FilterGroup)[] }
+
+/** Any stored form as groups. Nothing gives no group. */
+export function toGroups(properties: readonly PropertyFilter[] | StoredGroups | null | undefined): FilterGroups {
   if (!properties) return { type: 'AND', values: [] }
-  if ('type' in properties) return properties
-  return { type: 'AND', values: properties.length === 0 ? [] : [{ type: 'AND', values: [...properties] }] }
+  const { type = 'AND', values = [] } = 'length' in properties ? { values: properties } : properties
+  // Conditions beside the groups become a group of their own, joined in the same way.
+  const loose = values.filter((value): value is PropertyFilter => !isGroup(value))
+  const groups = values.filter(isGroup)
+  return { type, values: loose.length === 0 ? groups : [{ type, values: loose }, ...groups] }
 }
 
 function cleanGroup(group: FilterGroup): FilterGroup | null {

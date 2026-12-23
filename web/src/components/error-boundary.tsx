@@ -10,12 +10,17 @@ export const isOldBuild = (error: Error) => /dynamically imported module|module 
 interface CatchProps {
   children: ReactNode
   onReset: () => void
+  retryOnChange: boolean
 }
 
 class Catch extends Component<CatchProps, { error: unknown }> {
   override state = { error: undefined as unknown }
   static getDerivedStateFromError(error: unknown) {
     return { error }
+  }
+  override componentDidUpdate(before: CatchProps) {
+    const isNew = before.children !== this.props.children
+    if (isNew && this.props.retryOnChange && this.state.error !== undefined) this.setState({ error: undefined })
   }
   override render() {
     const { error } = this.state
@@ -39,9 +44,10 @@ class Catch extends Component<CatchProps, { error: unknown }> {
 
 /**
  * Keeps a fault in one part of a page from taking the others with it. Every `Panel` has one.
- * Give it a `key` that changes with its content, or an old fault stays.
+ * Give it a `key` that changes with its content, or an old fault stays. With `retryOnChange` every new
+ * content is tried, for places that are not drawn often.
  */
-export function ErrorBoundary({ children }: { children: ReactNode }) {
+export function ErrorBoundary({ children, retryOnChange = false }: { children: ReactNode; retryOnChange?: boolean }) {
   const { reset } = useQueryErrorResetBoundary()
-  return <Catch onReset={reset}>{children}</Catch>
+  return <Catch onReset={reset} retryOnChange={retryOnChange}>{children}</Catch>
 }

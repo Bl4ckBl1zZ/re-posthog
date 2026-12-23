@@ -3,7 +3,7 @@ import { expect, test, vi } from 'vitest'
 
 import { QueryView } from '@/components/query-view'
 import { fail } from '@/testing/mock'
-import { queryAnswers } from '@/testing/query'
+import { answerQueries, queryAnswers } from '@/testing/query'
 import { renderWithData } from '@/testing/render'
 import { sent, type World } from '@/testing/world'
 
@@ -123,4 +123,53 @@ test('a failed refresh leaves the old numbers and says that they are old', async
   // Trying again by itself would make a busy server busier.
   expect(bodies(world)).toHaveLength(1)
   expect(screen.getByText('a of 1')).toBeTruthy()
+})
+
+test('stopping the next query says so and offers to run it', async () => {
+  const { go, rerender, user } = setUp(sql('a'))
+  await screen.findByText('a of 1')
+  rerender(<Probe spec={sql('slow')} />)
+  act(() => run.cancel())
+  expect(await screen.findByText('Stopped. This is the result from before.')).toBeTruthy()
+  await user.click(screen.getByRole('button', { name: 'Run again' }))
+  await go()
+  expect(await screen.findByText('slow of 1')).toBeTruthy()
+})
+
+test('another view of the same kind does not get the result of the last one', async () => {
+  const funnel = (funnelVizType: string, query: string) => ({
+    query: { kind: 'EventsQuery', query, funnelsFilter: { funnelVizType } },
+  })
+  const { rerender } = setUp(funnel('steps', 'a'))
+  await screen.findByText('a of 1')
+  rerender(<Probe spec={funnel('steps', 'slow')} />)
+  expect(run.data).toBeDefined()
+  rerender(<Probe spec={funnel('time_to_convert', 'slow')} />)
+  expect(run.data).toBeUndefined()
+})
+
+test('a chart that failed is tried again when it is shown in another way', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => undefined)
+  function Chart({ broken }: { broken: boolean }) {
+    if (broken) throw new Error('fault')
+    return <p>Chart</p>
+  }
+  function View({ broken }: { broken: boolean }) {
+    return <QueryView run={useQueryRun(1, sql('a'))}>{() => <Chart broken={broken} />}</QueryView>
+  }
+  const { rerender } = setUp(null)
+  rerender(<View broken />)
+  await screen.findByText('This part does not work')
+  rerender(<View broken={false} />)
+  expect(await screen.findByText('Chart')).toBeTruthy()
+})
+
+test('features answer their own queries, and a clash is not silent', async () => {
+  const { world, rerender } = setUp(null)
+  answerQueries(world, 'insights', { PathsQuery: ({ of }) => (of === 'x' ? { results: ['insights'] } : undefined) })
+  answerQueries(world, 'dashboards', { PathsQuery: ({ of }) => (of === 'z' ? undefined : { results: ['dashboards'] }) })
+  rerender(<Probe spec={{ query: { kind: 'PathsQuery', of: 'y' } }} />)
+  expect(await screen.findByText('dashboards')).toBeTruthy()
+  rerender(<Probe spec={{ query: { kind: 'PathsQuery', of: 'x' } }} />)
+  expect(await screen.findByText('The mocks of insights and dashboards both answer this PathsQuery.')).toBeTruthy()
 })

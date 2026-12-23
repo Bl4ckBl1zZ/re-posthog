@@ -24,6 +24,7 @@ export interface BreakdownFilter {
   /** How many values are shown. The rest is "Other". */
   breakdown_limit?: number | null
   breakdown_hide_other_aggregation?: boolean | null
+  breakdown_path_cleaning?: boolean | null
 }
 
 export const DEFAULT_LIMIT = 25
@@ -49,22 +50,34 @@ export function cohortsOf({ breakdown, breakdown_type }: BreakdownFilter): (stri
   return Array.isArray(breakdown) ? breakdown : [breakdown]
 }
 
-/** The settings that belong to all breakdowns, such as the limit. */
-function rest({ breakdown_limit, breakdown_hide_other_aggregation }: BreakdownFilter): BreakdownFilter {
-  return {
-    ...(breakdown_limit !== undefined && { breakdown_limit }),
-    ...(breakdown_hide_other_aggregation !== undefined && { breakdown_hide_other_aggregation }),
-  }
+/** What belongs to all breakdowns, such as the limit, with settings that this app does not know. */
+function rest(filter: BreakdownFilter): BreakdownFilter {
+  const {
+    breakdown: _breakdown,
+    breakdown_type: _type,
+    breakdown_group_type_index: _index,
+    breakdown_histogram_bin_count: _bins,
+    breakdown_normalize_url: _normalize,
+    breakdowns: _breakdowns,
+    ...others
+  } = filter
+  return others
 }
 
-/** `single` writes the first form, the only one that funnels know. */
+/**
+ * `single` writes the first form, the only one that funnels know. A stored funnel can have several
+ * there, as long as they are of the same kind.
+ */
 export function withBreakdowns(filter: BreakdownFilter, breakdowns: Breakdown[], single: boolean): BreakdownFilter {
   const [first] = breakdowns
-  if (!first) return {}
-  if (!single) return { ...rest(filter), breakdowns }
+  if (!first) return rest(filter)
+  const isAlike = breakdowns.every(
+    ({ type, group_type_index }) => type === first.type && group_type_index === first.group_type_index,
+  )
+  if (!single || !isAlike || (breakdowns.length > 1 && filter.breakdowns?.length)) return { ...rest(filter), breakdowns }
   return {
     ...rest(filter),
-    breakdown: first.property,
+    breakdown: breakdowns.length > 1 ? breakdowns.map(({ property }) => property) : first.property,
     breakdown_type: first.type,
     ...(first.group_type_index !== undefined && { breakdown_group_type_index: first.group_type_index }),
     ...(first.histogram_bin_count !== undefined && { breakdown_histogram_bin_count: first.histogram_bin_count }),
@@ -73,5 +86,5 @@ export function withBreakdowns(filter: BreakdownFilter, breakdowns: Breakdown[],
 }
 
 export function withCohorts(filter: BreakdownFilter, cohorts: (string | number)[]): BreakdownFilter {
-  return cohorts.length === 0 ? {} : { ...rest(filter), breakdown: cohorts, breakdown_type: 'cohort' }
+  return cohorts.length === 0 ? rest(filter) : { ...rest(filter), breakdown: cohorts, breakdown_type: 'cohort' }
 }

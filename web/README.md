@@ -153,8 +153,9 @@ test('adds a note', async () => {
 `renderApp(path, (world) => ...)` opens the whole app on the fake server. The second argument changes
 who is signed in, their role and their projects. `renderWithData` renders one component.
 
-A list that comes in pages: `cursorPage(request, items, 50)` in the mock. Queries: the mock of a feature adds an
-answer for its kind, `queryAnswers(world).kinds.TrendsQuery = (query) => ({ results })`, from `testing/query.ts`.
+A list that comes in pages: `cursorPage(request, items, 50)` in the mock. Queries: the mock of a feature adds
+`answerQueries(world, 'insights', { TrendsQuery: (query) => ({ results }) })` from `testing/query.ts`, and returns
+`undefined` for queries of other features. A test can set `queryAnswers(world).kinds.TrendsQuery`.
 
 A `<name>.gallery.tsx` with a default export is the page `/gallery/<name>` for Playwright, which also takes a
 picture of it by itself.
@@ -220,6 +221,7 @@ sends the Content-Security-Policy of the real one, so what it forbids fails the 
 - `FilterGroupsEditor` works on `toGroups(query.properties)`. Send `completeGroups(groups)`.
 - `SeriesEditor` works on `series` of a query. `math` is what can be counted: `trends`, `stickiness`, `funnel` or
   `none`. Run the query when `series.every(isSeriesComplete)`, with `completeSeries(series)`.
+- Save what the editors give, and run only `complete...` of it.
 - `BreakdownPicker` works on `breakdownFilter`. With `max={1}` it writes the form that funnels need.
 
 Installed for features, not used yet: `react-grid-layout` (dashboards), `@rrweb/replay` (replay).
