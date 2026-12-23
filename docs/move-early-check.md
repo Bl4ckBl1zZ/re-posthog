@@ -6,7 +6,9 @@ anything. The move itself is in [move-runbook.md](move-runbook.md), and starts f
 this page is needed for it.
 
 **What it does to PostHog.** It reads. The only things that are written there are two logins, which the
-last step removes. The report stays on the server, in `/root/precheck`. The program sends nothing anywhere.
+last step removes. As for any question, the databases also write their own logs: ClickHouse notes each query in
+`system.query_log` and deletes that by its own rules. The report stays on the server, in `/root/precheck`. The
+program sends nothing anywhere.
 
 | | |
 |---|---|
@@ -20,6 +22,9 @@ last step removes. The report stays on the server, in `/root/precheck`. The prog
 Work in **one terminal of the server, as root**. Replace `posthog-abc123` by the *App Name* of PostHog in
 Dokploy.
 
+**Stop at the first error, and ask with what it says.** Nothing is broken by stopping: PostHog runs on as before,
+and step 6 removes what is there already. Do not change files or settings of PostHog to get past an error.
+
 ## 1. Bring the program
 
 Copy the file of the image to the server (`analytics-arm64.tar.gz`, or `amd64`; `uname -m` says `aarch64` for
@@ -29,17 +34,44 @@ arm64), and load it. It has no shell, and nothing starts:
 docker load < analytics-arm64.tar.gz
 ```
 
+First see that it runs on this processor. It opens no connection and writes nothing:
+
+```bash
+docker run --rm --network none --read-only --cap-drop ALL analytics:arm64 --version
+docker run --rm --network none --read-only --cap-drop ALL analytics:arm64 selftest
+```
+
+Go on only if the last line begins with `self test: ok`. Then prepare the rest:
+
 ```bash
 umask 077
 mkdir -p /root/precheck
 cd /root/precheck
 OLD=posthog-abc123
 IMAGE=analytics:arm64
-NETWORK=$(docker inspect -f '{{range $name, $_ := .NetworkSettings.Networks}}{{println $name}}{{end}}' "$OLD-db-1" | head -1)
+networks() { docker inspect -f '{{range $name, $_ := .NetworkSettings.Networks}}{{println $name}}{{end}}' "$1" | grep . | sort; }
+BOTH=$(comm -12 <(networks "$OLD-db-1") <(networks "$OLD-clickhouse-1") | grep -vx bridge)
+NETWORK=$(head -1 <<< "$BOTH")
 PG_PASSWORD=$(openssl rand -hex 24)
 CH_PASSWORD=$(openssl rand -hex 24)
-echo "network: $NETWORK"
+echo "networks with both databases:" $BOTH
 ```
+
+The last line must name at least one network. The first one is used; in each of them both databases answer by
+their names. If there is none, stop.
+
+**Other names.** This page takes it that the user and the database in Postgres and the database in ClickHouse are
+all called `posthog`, as in every PostHog that nobody has changed. See them with these commands. An empty answer
+means that the usual name is in use:
+
+```bash
+docker exec "$OLD-db-1" sh -c 'echo "Postgres user: $POSTGRES_USER, database: $POSTGRES_DB"'
+docker exec "$OLD-web-1" sh -c 'echo "ClickHouse database: $CLICKHOUSE_DATABASE"'
+```
+
+If one has another name, use it in steps 2, 3 and 6: behind `-U` (user) and `-d` (database), at the end of
+`MIGRATE_SOURCE_POSTGRES_URL`, and for ClickHouse in `GRANT SELECT ON posthog.*` and in one more line of the
+settings, `MIGRATE_SOURCE_CLICKHOUSE_DATABASE=<name>`.
 
 ## 2. Two logins that can only read
 
@@ -62,6 +94,14 @@ GRANT SELECT ON system.* TO precheck;
 GRANT SHOW TABLES, SHOW COLUMNS, SHOW ROW POLICIES ON *.* TO precheck;
 SQL
 ```
+
+Postgres answers with `CREATE ROLE`, two times `ALTER ROLE` and two times `GRANT`. ClickHouse says nothing if all is
+well. If it says
+
+- `Not enough privileges` (`ACCESS_DENIED`): its user may not create users. In a PostHog that nobody has changed it may.
+- `Authentication failed`: its user has got a password.
+
+then **stop and ask**. Do not edit PostHog's `users.xml` for this, and do not go on with a login that can write.
 
 ## 3. Settings
 

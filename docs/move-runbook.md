@@ -291,7 +291,13 @@ docker exec "$OLD-clickhouse-1" clickhouse-client -d posthog -q "SELECT count() 
 ```
 
 It must print an answer with `1` or `"Ok"`, and then `1`: the event has reached the old instance. If it
-says `0`, wait a minute more and ask again. **Do not switch before it says 1.**
+says `0`, wait a minute more and ask again. **Do not switch before it says 1.** This shows why nothing arrives, such as `no connection to the old PostHog`:
+
+```bash
+docker logs --since 10m "$NEW-app-1" 2>&1 | grep -i mirror
+```
+
+Then `MIRROR_URL` is wrong, or a firewall keeps the containers of this server from its own address.
 
 **6b. Switch the address.** Both instances run all the time, and PostHog is not touched. *This order is being
 tested with a request every 50 ms. It is not proven yet.*
