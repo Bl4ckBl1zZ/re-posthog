@@ -117,14 +117,14 @@ BACKUP_KEEP=2 analytics backup > "$WORK/out" 2>&1 || { cat "$WORK/out"; fail 'th
 mv "$WORK/env" "$DIR/.env"
 [[ $(analytics backups | wc -l) == 2 ]] || fail 'retention'
 if inside "ls -A /b | grep -v -e '^2.*Z$' -e '^recordings$' -e '^.clickhouse$' -e '^owner$' -e '^.lock$'"; then fail 'left-over files'; fi
-inside "cd /b/recordings && find . -type f -printf '%P\n' | sort > /tmp/a; cat /b/2*Z/recordings.sha256 | cut -c 67- | sort -u | cmp - /tmp/a" ||
+inside "cd /b/recordings && find . -type f -printf '%P\n' | sort > /tmp/a; cat /b/2*Z/recordings.tsv | awk '{ print substr(\$1, 1, 2) \"/\" \$1 }' | sort -u | cmp - /tmp/a" ||
   fail 'recordings that no backup needs'
 third=$(analytics backups | tail -1 | cut -d' ' -f1)
 key=$(sed -n 's/^SECRET_KEY=//p' "$DIR/.env")
 sed -i "s|^SECRET_KEY=.*|SECRET_KEY=${key/[a-z]/0}|" "$DIR/.env"
 analytics install > "$WORK/out" 2>&1 || { cat "$WORK/out"; fail 'another key'; }
 refuses 'SECRET_KEY is not the one' "$DIR/analytics" restore "$third" --yes
-inside "f=\$(head -1 /b/$third/recordings.sha256 | cut -c 67-); printf x | dd of=/b/recordings/\$f conv=notrunc status=none"
+inside "f=\$(head -1 /b/$third/recordings.tsv | cut -f1); printf x | dd of=/b/recordings/\${f:0:2}/\$f conv=notrunc status=none"
 refuses FAILED "$DIR/analytics" verify "$third"
 inside "echo x >> /b/$third/postgres.dump"
 refuses 'postgres.dump: FAILED' "$DIR/analytics" restore "$third" --yes --new-key

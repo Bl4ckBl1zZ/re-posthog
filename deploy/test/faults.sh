@@ -9,18 +9,35 @@ quietly analytics install --image standin:1 --bind "127.0.0.1:$PORT"
 killed_backup_loses_no_recordings() {
   load_for 2 "$WORK/acked"
   drained
-  # The same names and sizes, but half of them were not written yet.
-  in_data "tar -C /data/blobs -cf - ." > "$WORK/blobs.tar"
-  docker run --rm -i --label job=rewrite --label lane=pack --memory 300m -v "$DIR/backups:/b" --entrypoint bash "$POSTGRES_IMAGE" -c \
-    'mkdir -p /b/recordings; tar -C /b/recordings -xf -; find /b/recordings -type f | sed -n "1~2p" | xargs -n 50 truncate -s 0
-     find /b/recordings -type f | sed -n "1~2p" | xargs -n 50 truncate -s 1800' < "$WORK/blobs.tar"
+  # The right names and sizes, but the content was not written yet.
+  in_data 'cd /data/blobs && find . -type f | xargs sha256sum | cut -c 1-64' | docker run --rm -i --label job=rewrite \
+    --label lane=pack --memory 300m -v "$DIR/backups:/b" --entrypoint bash "$POSTGRES_IMAGE" -c \
+    'mkdir -p /b/recordings; cd /b/recordings; while read -r sum; do mkdir -p "${sum:0:2}"; echo "${sum:0:2}/$sum"; done | xargs truncate -s 1800'
   quietly analytics backup
   local id there listed
   id=$(last_backup)
-  there=$(in_data 'find /data/blobs -type f | wc -l') listed=$(inside "wc -l < /b/$id/recordings.sha256")
+  there=$(in_data 'find /data/blobs -type f | wc -l') listed=$(inside "wc -l < /b/$id/recordings.tsv")
   [[ $there -gt 50 && $listed == "$there" ]] || fail "$listed of $there recordings are in the backup"
   quietly analytics verify "$id"
   inside "cd /b/recordings && ! find . -type f | xargs grep -LE '[0-9a-f]' | grep ." || fail 'half a recording is in the backup'
+}
+
+# The app erases deleted data by writing a file again under its old name.
+erased_data_leaves_the_backups() {
+  local before file old new
+  before=$(last_backup)
+  IFS=$'\t' read -r old file _ < <(inside "head -1 /b/$before/recordings.tsv")
+  in_data "cd /data/blobs && head -c 1800 /dev/zero > .tmp-x && mv .tmp-x '$file'"
+  sleep 1
+  BACKUP_KEEP=2 quietly analytics backup
+  quietly analytics verify "$before"
+  quietly analytics verify "$(last_backup)"
+  new=$(inside "awk -F '\t' '\$2 == \"$file\" { print \$1 }' /b/$(last_backup)/recordings.tsv")
+  [[ $new == "$(head -c 1800 /dev/zero | sha256sum | cut -c 1-64)" ]] || fail 'the backup has the old content'
+  inside "test -e /b/recordings/${old:0:2}/$old" || fail 'the older backup lost its content'
+  sleep 1
+  BACKUP_KEEP=1 quietly analytics backup
+  inside "test ! -e /b/recordings/${old:0:2}/$old" || fail 'erased data is still there'
 }
 
 wrong_clock_deletes_nothing() {
@@ -118,5 +135,5 @@ crash_loop_does_not_stop_an_update() {
   stored "$WORK/acked"
 }
 
-run_cases killed_backup_loses_no_recordings wrong_clock_deletes_nothing retention_keeps_the_newest_complete \
+run_cases killed_backup_loses_no_recordings erased_data_leaves_the_backups wrong_clock_deletes_nothing retention_keeps_the_newest_complete \
   a_much_smaller_backup_deletes_nothing growing_segment_is_copied another_installation_is_refused crash_loop_does_not_stop_an_update
