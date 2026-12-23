@@ -107,7 +107,11 @@ case ${1:-} in
         ;;
       back) also after_finish ;;
       copy-again) echo "SESSIONS while the migration is open again: $(is_ready)" ;;
-      close) echo "SESSIONS at the end: $(is_ready)" ;;
+      close)
+        echo "SESSIONS at the end: $(is_ready)"
+        # The mirror is off now, so these are only here.
+        also python3 -I "$repo/tests/differential/moved_issues.py" after "$FOLDER/new.json" "$FOLDER/issues.json"
+        ;;
     esac
     ;;
   inside)
@@ -121,6 +125,11 @@ case ${1:-} in
 import json, sys
 print(json.dumps({**json.load(open(sys.argv[1])), "base_url": sys.argv[3], "product": "analytics"}), file=open(sys.argv[2], "w"))
 PYTHON
+    # New exceptions of these kinds must land in the moved issues, see moved_issues.py. Only the
+    # real program reads source maps: it starts itself for that, which a test program cannot.
+    issues() { python3 -I "$repo/tests/differential/moved_issues.py" "$@"; }
+    issues before "$REFERENCE_CREDENTIALS" "$FOLDER/issues.json" || echo "exceptions at the old PostHog" >>"$FOLDER/failed"
+    bash "$reference" stage verify
     code=0
     bash "$repo/deploy/test/move.sh" "$3" || code=$?
     if [[ -s $FOLDER/failed ]]; then echo "NOT OK beside the page:"; cat "$FOLDER/failed"; exit 1; fi
@@ -132,6 +141,6 @@ PYTHON
     [[ -x $program ]] || { echo "runbook: no program $program" >&2; exit 2; }
     folder=$folder/runbook-$(date +%m%d-%H%M%S)
     mkdir -p "$folder"
-    exec bash "$reference" run --set rehearsal --stage verify -- bash "$here/runbook" inside "$folder" "$(readlink -f "$program")"
+    exec bash "$reference" run --set rehearsal --stage everything -- bash "$here/runbook" inside "$folder" "$(readlink -f "$program")"
     ;;
 esac

@@ -52,10 +52,11 @@ def upload(side):
 
 def kinds():
     """Those of full.py, one with an uploaded source map, and one whose map is not there."""
-    def mapped(chunk):
-        place = frame("web:javascript", "https://shop.example.invalid/static/bundle-1a2b3c4d.js", "t", 1, colno=11, chunk_id=chunk)
+    # In files of their own: PostHog remembers a frame by its file and place, whatever its chunk is.
+    def mapped(chunk, file):
+        place = frame("web:javascript", f"https://shop.example.invalid/static/{file}.js", "t", 1, colno=11, chunk_id=chunk)
         return lambda rng: ({}, [thrown("MapError", f"value {rng.randrange(99)}", place)])
-    return {**errors(), "with its map": mapped(CHUNK), "without its map": mapped("00000000-0000-4000-8000-000000000000")}
+    return {**errors(), "with its map": mapped(CHUNK, "bundle-1a2b3c4d"), "without its map": mapped("00000000-0000-4000-8000-000000000000", "other-5e6f7a8b")}
 
 
 def batch(when):

@@ -72,7 +72,7 @@ mkdir -p "$T/repo/docs"
 cp "$repo/docs/move-runbook.md" "$T/repo/docs/"
 PYTHON3=$(PATH=${PATH#"$T/bin:"} command -v python3)
 export PYTHON3
-stub "$T/bin/python3" 'if [[ $* == *move-runbook* ]]; then exec "$PYTHON3" "$@"; elif [[ $* == *web_analytics* ]]; then echo "web ${*: -3:1} ${*: -1}" | sed "s# /.*/# #" >>"$LOG"; [[ ! -e $T/no-web ]]; else echo "${*: -1}"; fi'
+stub "$T/bin/python3" 'if [[ $* == *move-runbook* ]]; then exec "$PYTHON3" "$@"; elif [[ $* == *moved_issues* ]]; then echo "issues ${*: -3:1}" >>"$LOG"; elif [[ $* == *web_analytics* ]]; then echo "web ${*: -3:1} ${*: -1}" | sed "s# /.*/# #" >>"$LOG"; [[ ! -e $T/no-web ]]; else echo "${*: -1}"; fi'
 # It is ready at the third look after the end.
 stub "$T/bin/docker" 'asked=$*; if [[ $* == *" -i "* ]]; then asked+=$(cat); fi
 case "$asked" in *"count() FROM sessions_ready"*) echo 1 ;; *sessions_ready*) echo x >>"$T/looks"; if (($(wc -l <"$T/looks") > 3)); then echo ready; else echo "not yet"; fi ;; *system.parts*) echo "logs34 5" ;; esac'
@@ -80,7 +80,7 @@ mkdir -p "$T/deploy"
 stub "$T/deploy/analytics" 'cat "$T/cutover"'
 echo "Not copied yet:" >"$T/cutover"
 export READY_PAUSE=0
-book="reference run --set rehearsal --stage verify;reference stage databases;reference stage verify;reference stage ingest;reference stage verify;reference stage databases;reference stage verify;reference stage databases;web ask web-before.json;web ask web-after.json;web same web-after.json;reference stage verify;reference stage databases;posthog-ref-rehearsal base_url 20750;"
+book="reference run --set rehearsal --stage everything;issues before;reference stage verify;reference stage databases;reference stage verify;reference stage ingest;reference stage verify;reference stage databases;reference stage verify;reference stage databases;web ask web-before.json;web ask web-after.json;web same web-after.json;reference stage verify;reference stage databases;issues after;posthog-ref-rehearsal base_url 20750;"
 follow() { rm -rf "$T/looks" "$T/book"; : >"$LOG"; bash "$T/repo/tests/reference/runbook" "$T/book" "$T/program" >"$T/out" 2>&1; }
 follow; check "the runbook" 0 $? "$book"
 if grep -q "SESSIONS before cutover --finish: not yet" "$T/out" && grep -q "SESSIONS the table is made" "$T/out" && grep -q "SESSIONS ready" "$T/out"; then echo "ok     says when web analytics is ready"; else echo "FAIL ready"; cat "$T/out"; failed=1; fi
