@@ -24,12 +24,13 @@ check() { # name, wanted code, found code, wanted log
   if [[ $2 == "$3" && $(tr '\n' ';' <"$LOG") == "$4" ]]; then echo "ok   $1"; else echo "FAIL $1: $3, $(tr '\n' ';' <"$LOG")"; cat "$T/out"; failed=1; fi
 }
 start="reference run --set rehearsal --fresh --stage load;record;--only-definitions;reference stage ask;refused;reference stage rehearsal;--only-recordings 12;reference stage databases;schema;move copy 1 g;reference stage ingest;move mirror  g;mirror ingest:22600;"
-rest="reference stage databases;move history  g;reference stage verify;move ask  g;flags;reference stage ingest;move finish  g;"
+rest="reference stage databases;move history  g;reference stage verify;move ask  g;flags;reference stage ingest;move finish  g;move back  g;"
 go --fresh; check "everything, in order" 0 $? "$start$rest"
 go; check "nothing twice" 0 $? "reference run --set rehearsal --stage databases;"
 rm "$T/folder/move-finish.done"
 go; check "starts with what the next step needs" 0 $? "reference run --set rehearsal --stage ingest;reference stage ingest;move finish  g;"
 QUESTIONS="a|b" go; check "some questions again" 0 $? "reference run --set rehearsal --stage ask;reference stage ask;refused;"
+NUMBERS=1 go; check "the numbers at the end" 0 $? "reference run --set rehearsal --stage ingest;reference stage ingest;$T/repo/tests/reference/ask_numbers.py send;reference stage prepare;ask $T/folder/numbers.json;"
 go --fresh; check "not fresh over an old session" 2 $? ""
 
 rm -r "$T/folder"; echo history >"$T/break"
