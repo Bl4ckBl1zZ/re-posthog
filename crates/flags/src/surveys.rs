@@ -1,6 +1,7 @@
 //! Running surveys as SDKs read them: the answer of `/api/surveys`, and the entry in the
 //! remote config.
 
+use std::sync::atomic::{AtomicI64, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
@@ -42,6 +43,7 @@ static RUNNING: LazyLock<Cache<i64, Arc<Vec<Value>>>> = LazyLock::new(|| {
 pub async fn changed(team: TeamId) {
     RUNNING.invalidate(&team.0).await;
     PAGES.invalidate_all();
+    OPEN_PAGES.invalidate_all();
 }
 
 pub async fn running(context: &Context, team: &Team) -> Result<Arc<Vec<Value>>, ApiError> {
@@ -173,7 +175,7 @@ fn show(row: Row) -> Value {
 /// A survey on a page of its own.
 #[derive(Debug, Clone)]
 pub struct Page {
-    /// As SDKs get it.
+    /// As SDKs get it, but only [`ON_PAGES`].
     pub survey: Value,
     /// Of the project, for the answers.
     pub token: String,
@@ -190,6 +192,29 @@ static PAGES: LazyLock<Cache<Uuid, Option<Arc<Page>>>> = LazyLock::new(|| {
         .time_to_live(Duration::from_secs(10))
         .build()
 });
+/// The last answer for surveys that are open, for when there is no turn to read: whoever
+/// asks for many made-up ids does not keep others from a real survey.
+static OPEN_PAGES: LazyLock<Cache<Uuid, Arc<Page>>> = LazyLock::new(|| {
+    Cache::builder()
+        .max_capacity(1000)
+        .time_to_live(Duration::from_secs(600))
+        .build()
+});
+
+/// What the page needs of a survey. The name is its title, and goes with the answers.
+/// Everything else, such as the conditions, is nothing for people with only the link.
+const ON_PAGES: [&str; 9] = [
+    "id",
+    "name",
+    "type",
+    "questions",
+    "appearance",
+    "translations",
+    "enable_partial_responses",
+    "current_iteration",
+    "current_iteration_start_date",
+];
+
 /// Anybody can ask for any id. That must not take the connections of the others.
 static READS: Semaphore = Semaphore::const_new(4);
 
@@ -210,9 +235,8 @@ pub async fn page(context: &Context, id: Uuid) -> Result<Option<Arc<Page>>, ApiE
         let (language, is_open) = (row.base_language.clone(), row.is_open);
         let can_embed = row.enable_iframe_embedding;
         let mut survey = show(row);
-        // The page asks for no flags.
         if let Some(survey) = survey.as_object_mut() {
-            survey.retain(|name, _| !name.ends_with("_flag_key"));
+            survey.retain(|name, _| ON_PAGES.contains(&name.as_str()));
         }
         Ok(Some(Arc::new(Page {
             token: team.api_token.clone(),
@@ -222,11 +246,32 @@ pub async fn page(context: &Context, id: Uuid) -> Result<Option<Arc<Page>>, ApiE
             survey,
         })))
     };
-    let found = PAGES.try_get_with(id, read).await;
-    found.map_err(|error: Arc<ApiError>| {
+    let error: Arc<ApiError> = match PAGES.try_get_with(id, read).await {
+        Ok(found) => {
+            match &found {
+                Some(page) if page.is_open => OPEN_PAGES.insert(id, page.clone()).await,
+                _ => OPEN_PAGES.invalidate(&id).await,
+            }
+            return Ok(found);
+        }
+        Err(error) => error,
+    };
+    report(&error);
+    match OPEN_PAGES.get(&id).await {
+        Some(page) => Ok(Some(page)),
+        None => Err(ApiError::Unavailable("The database is busy.".into())),
+    }
+}
+
+/// At most one line every 10 seconds, or many requests would push others out of the log.
+fn report(error: &ApiError) {
+    static NEXT: AtomicI64 = AtomicI64::new(0);
+    let now = Utc::now().timestamp();
+    let next = NEXT.load(Ordering::Relaxed);
+    let swap = |next| NEXT.compare_exchange(next, now + 10, Ordering::Relaxed, Ordering::Relaxed);
+    if now >= next && swap(next).is_ok() {
         tracing::warn!(%error, "the page of a survey cannot be read");
-        ApiError::Unavailable("The database is busy.".into())
-    })
+    }
 }
 
 /// `bottom-right` is an old name, which SDKs show as `right`.
@@ -317,6 +362,26 @@ mod tests {
         let usable = translations(all, "en").unwrap();
         assert_eq!(Value::Object(usable), json!({"es-mx": {"name": "a"}}));
         assert_eq!(translations(json!({"en": {}}), "EN"), None);
+    }
+
+    #[tokio::test]
+    async fn an_open_page_without_a_turn() {
+        let context = app_core::testing::context();
+        let id = Uuid::now_v7();
+        let page = Page {
+            survey: json!({}),
+            token: "phc_test".into(),
+            language: "en".into(),
+            is_open: true,
+            can_embed: false,
+        };
+        OPEN_PAGES.insert(id, Arc::new(page)).await;
+        let _all = READS.acquire_many(4).await.unwrap();
+        assert!(super::page(&context, id).await.unwrap().is_some());
+        let unknown = super::page(&context, Uuid::now_v7()).await;
+        assert!(matches!(unknown, Err(ApiError::Unavailable(_))));
+        changed(TeamId(1)).await;
+        assert!(super::page(&context, id).await.is_err(), "after a change");
     }
 
     #[test]
