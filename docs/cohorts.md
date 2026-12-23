@@ -24,7 +24,8 @@ The job `cohort_calculate` writes the members under a new version, then sets
 - each hour, the oldest first. If all of them together take more than 15 minutes in an hour, each waits longer
 - after a failure 1, 2, 4 ... hours later
 
-It uses one processor and gives way to the queries of people. Members are only written again if somebody
+It uses one processor and pauses while people query, for 30 seconds at most; then it starts again without
+pauses, so that it is always done. Members are only written again if somebody
 came or went. `cohort_history` keeps the last 200 calculations of each cohort.
 
 A dynamic cohort inside another one is put in with its criteria, so its own last calculation does not matter.

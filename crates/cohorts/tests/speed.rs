@@ -416,10 +416,11 @@ async fn measure() {
 
     let mut ids = vec![half];
     println!(
-        "{:<44}{:>9}{:>9}{:>8}{:>12}{:>9}",
+        "{:<44}{:>9}{:>9}{:>8}{:>14}{:>10}",
         "cohort", "all ms", "query ms", "MB", "rows", "members"
     );
     let mut total = Duration::ZERO;
+    let mut slowest = vec![];
     let started = Instant::now();
     for (index, (name, values)) in cohorts().into_iter().enumerate() {
         if index >= 14 && started.elapsed() > Duration::from_secs(100) {
@@ -429,13 +430,14 @@ async fn measure() {
         ids.push(id);
         let since = now();
         let time = world.calculate(id).await;
+        slowest.push((time, id));
         total += time;
         let path = format!("/api/projects/{TEAM}/cohorts/{id}/");
         let cohort = world.send("GET", &path, Value::Null).await;
         let cost = cost(&world.context, &since).await;
         if index < 14 || cohort["count"].is_null() || time > Duration::from_secs(20) {
             println!(
-                "{name:<44}{:>9}{:>9}{:>8}{:>12}{:>9}  {}",
+                "{name:<44}{:>9}{:>9}{:>8}{:>14}{:>10}  {}",
                 time.as_millis(),
                 cost.ms,
                 cost.memory / 1_000_000,
@@ -462,13 +464,18 @@ async fn measure() {
         let (world, busy) = (world.clone(), busy.clone());
         async move {
             let start = Instant::now();
-            let mut done = 0;
-            for id in ids {
-                if start.elapsed() > Duration::from_secs(120) {
+            let mut done = vec![];
+            slowest.sort_unstable_by(|a, b| b.cmp(a));
+            for (_, id) in slowest {
+                if start.elapsed() > Duration::from_secs(150) {
                     break;
                 }
-                world.calculate(id).await;
-                done += 1;
+                done.push(world.calculate(id).await.as_millis());
+                // A failure is shown at the cohort, and no error of the job.
+                let path = format!("/api/projects/{TEAM}/cohorts/{id}/");
+                let cohort = world.send("GET", &path, Value::Null).await;
+                let error = &cohort["last_error_message"];
+                assert!(error.is_null(), "{error}");
             }
             busy.store(false, Ordering::Relaxed);
             (done, start.elapsed())
@@ -476,7 +483,7 @@ async fn measure() {
     });
     let name = "cohorts are calculated without a pause";
     phase(&world, name, half, Duration::from_secs(200), &busy).await;
-    println!("  calculated in that time: {:?}", all.await.unwrap());
+    println!("  each calculated in ms, and all: {:?}", all.await.unwrap());
 }
 
 /// Leaves the tables as they were: the rows of the other tests have version 1.

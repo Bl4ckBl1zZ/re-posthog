@@ -37,6 +37,10 @@ const MAX_MEMBERS: usize = 5_000_000;
 /// Of the time of the database, for all cohorts that are only calculated again because
 /// time has passed: a quarter.
 const BUDGET: Duration = Duration::from_secs(900);
+/// How long a calculation pauses for the queries of people, and how long it may take when it
+/// no longer does. Without an end, it would never be done while somebody always asks.
+const POLITE: Duration = Duration::from_secs(30);
+const FIRM: Duration = Duration::from_secs(295);
 /// How often the oldest ones are looked for. They wait in short lines, so that a cohort
 /// that somebody just changed has its turn soon.
 const TICK: Duration = Duration::from_secs(60);
@@ -372,7 +376,7 @@ fn fingerprint(members: &[Uuid]) -> i64 {
 }
 
 /// Finds the members of a dynamic cohort. People come first: the query uses one of the
-/// two processors and a third of the memory, and pauses while others run.
+/// two processors and a third of the memory, and pauses while others run, for a while.
 async fn search(
     context: &Context,
     team: Arc<Team>,
@@ -381,7 +385,7 @@ async fn search(
     let known = Known::load(&context.postgres, team.project_id).await?;
     let target = load_target(&context.postgres, &*context.persons, team).await?;
     let limits = Limits {
-        timeout: Duration::from_secs(295),
+        timeout: POLITE,
         memory_bytes: 500_000_000,
         spill_bytes: 200_000_000,
         read_rows: 20_000_000_000,
@@ -403,14 +407,26 @@ async fn search(
         ..Options::default()
     };
     let compiled = compile(&query, &target.environment, &options).map_err(QueryError::from)?;
-    let mut members = vec![];
-    let read = |line: &[u8]| {
-        let (id,): (Uuid,) =
-            serde_json::from_slice(line).map_err(|error| RunError::Other(error.into()))?;
-        members.push(id);
-        Ok(())
+    let firm = Limits {
+        timeout: FIRM,
+        priority: 1,
+        ..limits
     };
-    let done = each_row(&Database::of(context), &compiled, limits, read).await;
+    let mut members = vec![];
+    let mut done = Ok(());
+    for limits in [limits, firm] {
+        members.clear();
+        let read = |line: &[u8]| {
+            let (id,): (Uuid,) =
+                serde_json::from_slice(line).map_err(|error| RunError::Other(error.into()))?;
+            members.push(id);
+            Ok(())
+        };
+        done = each_row(&Database::of(context), &compiled, limits, read).await;
+        if !matches!(done, Err(RunError::Limit(_))) {
+            break;
+        }
+    }
     done.map_err(|error| QueryError::from(Arc::new(error)))?;
     match members.len() < MAX_MEMBERS {
         true => Ok((members, warning)),
