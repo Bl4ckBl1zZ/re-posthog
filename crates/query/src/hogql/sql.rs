@@ -154,6 +154,8 @@ pub(crate) enum Only {
     Person(Sql),
     /// The ids that have an event of this group. First the column with its key.
     Group(&'static str, Sql),
+    /// The events with these ids. All versions of an event have the same id.
+    Events(Sql),
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -573,12 +575,16 @@ impl<'a> Writer<'a> {
                 more.iter()
                     .for_each(|column| self.put(format_args!(", {column}")));
                 self.put(format_args!(" FROM {table}{last}"));
-                if let Some(only) = only {
+                if let Some(Only::Events(ids)) = only {
+                    // Also before the versions are compared, for the same reason.
+                    self.put(" PREWHERE uuid IN ");
+                    self.sql(ids);
+                } else if let Some(only) = only {
                     // Before the versions of an event are compared, which is right
                     // because they all have the same distinct id.
                     let (column, value) = match only {
-                        Only::Person(id) => ("person_id", id),
                         Only::Group(column, key) => (*column, key),
+                        Only::Person(id) | Only::Events(id) => ("person_id", id),
                     };
                     self.put(format_args!(
                         " PREWHERE distinct_id IN (SELECT distinct_id FROM events \

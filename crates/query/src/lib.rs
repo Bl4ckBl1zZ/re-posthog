@@ -19,6 +19,7 @@ pub mod hogql;
 mod http;
 mod insights;
 mod live;
+mod newest;
 mod queue;
 mod selector;
 mod traces;

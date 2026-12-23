@@ -153,6 +153,7 @@ fn insights() -> Vec<(&'static str, Value)> {
     let kind = |kind: &str, node: Value| json!({"kind": kind, "series": [node]});
     let paths = |filter: Value| json!({"kind": "PathsQuery", "pathsFilter": filter});
     let price = json!({"math": "sum", "math_property": "price"});
+    let sql = |query: &str| json!({"kind": "HogQLQuery", "query": query});
     vec![
         ("trends count", trends(json!([view()]), json!({}))),
         ("trends any event", trends(json!([any()]), json!({}))),
@@ -380,6 +381,66 @@ fn insights() -> Vec<(&'static str, Value)> {
             "source": {"kind": "InsightActorsQuery", "source": paths(json!({"includeEventTypes": ["$pageview"],
                 "pathStartKey": "1_https://example.com/pricing"}))}}),
         ),
+        (
+            "typed newest",
+            sql(
+                "SELECT event, distinct_id, properties FROM events ORDER BY timestamp DESC LIMIT 100",
+            ),
+        ),
+        (
+            "typed newest star",
+            sql("SELECT * FROM events ORDER BY timestamp DESC LIMIT 100"),
+        ),
+        (
+            "typed newest person",
+            sql(
+                "SELECT event, person.properties.email FROM events ORDER BY timestamp DESC LIMIT 100",
+            ),
+        ),
+        (
+            "typed newest of event",
+            sql("SELECT * FROM events WHERE event = 'signed up' ORDER BY timestamp DESC LIMIT 100"),
+        ),
+        (
+            "typed newest of property",
+            sql(
+                "SELECT * FROM events WHERE properties.$browser = 'Edge' ORDER BY timestamp DESC LIMIT 100",
+            ),
+        ),
+        (
+            "typed newest of plan",
+            sql(
+                "SELECT * FROM events WHERE properties.plan = 'pro' ORDER BY timestamp DESC LIMIT 100",
+            ),
+        ),
+        (
+            "typed newest, page 11",
+            sql("SELECT * FROM events ORDER BY timestamp DESC LIMIT 100 OFFSET 1000"),
+        ),
+        (
+            "typed newest 5000",
+            sql("SELECT event, timestamp FROM events ORDER BY timestamp DESC LIMIT 5000"),
+        ),
+        (
+            "typed newest, too few",
+            sql("SELECT * FROM events WHERE event = 'never' ORDER BY timestamp DESC LIMIT 100"),
+        ),
+        (
+            "typed people by event",
+            sql(
+                "SELECT event, count(), uniq(person_id) FROM events GROUP BY event ORDER BY count() DESC",
+            ),
+        ),
+        (
+            "typed exact people by event",
+            sql(
+                "SELECT event, count(DISTINCT person_id) FROM events GROUP BY event ORDER BY event",
+            ),
+        ),
+        (
+            "typed count by event",
+            sql("SELECT event, count() FROM events GROUP BY event ORDER BY event"),
+        ),
     ]
 }
 
@@ -387,6 +448,10 @@ fn insights() -> Vec<(&'static str, Value)> {
 fn dated(mut query: Value, days: i64) -> Value {
     if query["source"].is_object() {
         query["source"] = dated(query["source"].take(), days);
+        return query;
+    }
+    if query["kind"] == "HogQLQuery" {
+        // It says itself what it reads.
         return query;
     }
     query["dateRange"] = json!({"date_from": format!("-{days}d")});

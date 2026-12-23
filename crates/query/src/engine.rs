@@ -39,6 +39,7 @@ use crate::hogql::{
     PropertyOwner, PropertyType, channel_rules, compile, parse_query,
 };
 use crate::insights::{CompareInput, Insight, laid_over};
+use crate::newest::{Found, Newest};
 use crate::queue::{Need, Queue, Slot, Who};
 use crate::traces;
 use crate::web;
@@ -310,6 +311,73 @@ impl Engine {
         self.answer(target, compiled, run.limits, run.max_age).await
     }
 
+    /// Like [`answer`](Self::answer), for a query that may want the newest events.
+    async fn answer_newest(
+        &self,
+        target: &Target,
+        compiled: Compiled,
+        newest: Option<Newest>,
+        max_age: Duration,
+    ) -> Result<Answer, QueryError> {
+        let limits = Limits::default();
+        let Some(newest) = newest else {
+            return self.answer(target, compiled, limits, max_age).await;
+        };
+        let work = async {
+            match self.find_newest(target, newest, limits).await {
+                Some(found) => found,
+                // It tells what is wrong with the query, in the words of its author.
+                None => self.once(target, &compiled, limits).await,
+            }
+        };
+        self.answer_of(target, &compiled, limits, max_age, work)
+            .await
+    }
+
+    /// Looks for the ids of the newest events, and then reads these. `None` if that is not
+    /// possible.
+    async fn find_newest(
+        &self,
+        target: &Target,
+        newest: Newest,
+        limits: Limits,
+    ) -> Option<Result<(Bytes, Duration), RunError>> {
+        let start = Instant::now();
+        let (of_search, of_query) = newest.options();
+        let environment = &target.environment;
+        let compiled = |query: ast::Query, options: Options| {
+            let own = environment.clone();
+            aside(move || compile(&query, &own, &options))
+        };
+        let mut found = Vec::new();
+        for search in newest.searches() {
+            let search = compiled(search, of_search.clone()).await.ok()?;
+            let body = match self.once(target, &search, limits).await {
+                Ok((body, _)) => body,
+                Err(error @ (RunError::Limit(_) | RunError::Busy | RunError::Crowded)) => {
+                    return Some(Err(error));
+                }
+                Err(_) => return None,
+            };
+            let rows = Rows::read(&body, &search, chrono_tz::UTC).ok()?.rows;
+            found = rows
+                .iter()
+                .map(|row| {
+                    Some(Found {
+                        id: row.first()?.as_str()?.parse().ok()?,
+                        time: row.get(1)?.as_i64()?,
+                    })
+                })
+                .collect::<Option<Vec<_>>>()?;
+            if found.len() >= newest.rows() {
+                break;
+            }
+        }
+        let last = compiled(newest.of_found(&found), of_query).await.ok()?;
+        let read = self.once(target, &last, limits).await;
+        Some(read.map(|(body, _)| (body, start.elapsed())))
+    }
+
     /// The time of the last event of these persons, from `recent` on or before it.
     ///
     /// Not in HogQL, which reads the column of every event to find the person after merges.
@@ -501,23 +569,44 @@ impl Engine {
         limits: Limits,
         max_age: Duration,
     ) -> Result<Answer, QueryError> {
+        let work = self.once(target, &compiled, limits);
+        self.answer_of(target, &compiled, limits, max_age, work)
+            .await
+    }
+
+    /// Runs it, again if there was no memory. Also gives the time that it took.
+    async fn once(
+        &self,
+        target: &Target,
+        compiled: &Compiled,
+        limits: Limits,
+    ) -> Result<(Bytes, Duration), RunError> {
+        let mut tries = self.tries(target, compiled, limits);
+        loop {
+            let slot = tries.slot().await?;
+            let start = Instant::now();
+            match fetch(&self.database, compiled, tries.limits, slot).await {
+                Err(error) if tries.go_on(&error) => {}
+                done => return done.map(|body| (body, start.elapsed())),
+            }
+        }
+    }
+
+    /// A recent result of the query, or else what `work` gives.
+    async fn answer_of(
+        &self,
+        target: &Target,
+        compiled: &Compiled,
+        limits: Limits,
+        max_age: Duration,
+        work: impl Future<Output = Result<(Bytes, Duration), RunError>>,
+    ) -> Result<Answer, QueryError> {
         let team = target.environment.team;
         // Without the limit and the time zone the same rows, but another answer.
         let key = Sha256::digest(format!(
             "{:?}",
             (team, &compiled.sql, &compiled.params, limits.result_bytes)
         ));
-        let work = async {
-            let mut tries = self.tries(target, &compiled, limits);
-            loop {
-                let slot = tries.slot().await?;
-                let start = Instant::now();
-                match fetch(&self.database, &compiled, tries.limits, slot).await {
-                    Err(error) if tries.go_on(&error) => {}
-                    done => return done.map(|body| (body, start.elapsed())),
-                }
-            }
-        };
         let (kept, is_cached) = self.kept(key.into(), max_age, work).await?;
         // Measured: a value needs 32 bytes, and its text a place of its own.
         let kilobytes = (kept.values * 64 + kept.body.len()) / 1000 + 1;
@@ -530,6 +619,7 @@ impl Engine {
             .ok();
         let timezone = target.environment.timezone;
         let calculated_at = kept.calculated_at;
+        let compiled = compiled.clone();
         let read = move || {
             let rows = Rows::read(&kept.body, &compiled, timezone).map_err(Arc::new)?;
             Ok::<_, QueryError>(rows)
@@ -1112,14 +1202,15 @@ impl Engine {
                 now: own.clock.now,
                 ..Options::default()
             };
-            Ok::<_, QueryError>(compile(&query, &own.environment, &options)?)
+            let newest = Newest::of(&query, &options, own.clock.now, own.environment.timezone);
+            Ok::<_, QueryError>((compile(&query, &own.environment, &options)?, newest))
         });
-        let compiled = compiled.await.map_err(author)?;
+        let (compiled, newest) = compiled.await.map_err(author)?;
         let max_age = match request.freshness {
             Freshness::CacheAllowed => HOGQL_AGE,
             Freshness::Recalculate => Duration::ZERO,
         };
-        let answer = self.answer(target, compiled, Limits::default(), max_age);
+        let answer = self.answer_newest(target, compiled, newest, max_age);
         let answer = answer.await.map_err(author)?;
         let rows = answer.rows;
         Ok(QueryResponse {

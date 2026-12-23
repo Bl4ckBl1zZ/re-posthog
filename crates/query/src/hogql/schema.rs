@@ -808,6 +808,13 @@ impl TableUse {
         Some(Sql::Column(self.name, *name))
     }
 
+    /// The generated name of the id of the event, if the query uses it.
+    pub(crate) fn event_column_name(&self) -> Option<Sql> {
+        let is_id = |(sql, _): &&(Sql, Name)| self.view == View::Events && *sql == row("uuid");
+        let (_, name) = self.columns.iter().find(is_id)?;
+        Some(Sql::Column(self.name, *name))
+    }
+
     /// The generated names of the keys of groups that the query uses.
     pub(crate) fn group_column_names(&self) -> Vec<(&'static str, Sql)> {
         let groups = GROUP_KEYS.into_iter().filter_map(|key| {

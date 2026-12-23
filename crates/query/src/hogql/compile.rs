@@ -816,6 +816,13 @@ impl Compiler<'_> {
                     time_bounds(filter, &column, &mut bounds);
                 }
                 table.limit_time(&bounds);
+                if let Some(ids) = table
+                    .event_column_name()
+                    .and_then(|column| only_list(filter, &column))
+                {
+                    table.limit_to(Only::Events(ids), &[]);
+                    continue;
+                }
                 let person = table.person_column_name();
                 if let Some(person) = person.and_then(|column| only_value(filter, &column)) {
                     table.limit_to(Only::Person(person), &bounds);
@@ -2838,6 +2845,24 @@ fn only_value(filter: &Sql, column: &Sql) -> Option<Sql> {
         ("AND", parts) => parts.iter().find_map(|part| only_value(part, column)),
         ("=", [left, right]) if left == column => right.is_constant().then(|| right.clone()),
         ("=", [left, right]) if right == column => left.is_constant().then(|| left.clone()),
+        _ => None,
+    }
+}
+
+/// The constant list that `column` must be in, from conditions that all rows must meet.
+fn only_list(filter: &Sql, column: &Sql) -> Option<Sql> {
+    match filter {
+        Sql::Infix("AND", parts) => parts.iter().find_map(|part| only_list(part, column)),
+        Sql::Infix("IN", args) => match args.as_slice() {
+            [left, list @ (Sql::Param(_) | Sql::Tuple(_))] if left == column => {
+                let is_fixed = match list {
+                    Sql::Tuple(all) => all.iter().all(Sql::is_constant),
+                    _ => true,
+                };
+                is_fixed.then(|| list.clone())
+            }
+            _ => None,
+        },
         _ => None,
     }
 }

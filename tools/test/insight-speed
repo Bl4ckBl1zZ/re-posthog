@@ -8,6 +8,7 @@
 #   insight-speed retention  #   MINUTES=5: nothing new begins after that
 #   insight-speed paths      # with lifecycle, stickiness and persons
 #   insight-speed sessions   # insights by session, and by the time in it
+#   insight-speed typed      # SQL that people type: the newest events, people by event
 #   insight-speed web        # web analytics, and all queries of its overview at once
 #   insight-speed long       # 20 insights with and without a query over the whole JSON
 #   insight-speed load       # five people with dashboards of 20 tiles while events come in
@@ -138,6 +139,7 @@ funnels) part "$1"; insights funnel "" ;;
 retention) part "$1"; insights retention session,persons ;;
 paths) part "$1"; insights lifecycle,stickiness,paths,persons session ;;
 sessions) part "$1"; insights session "" ;;
+typed) part "$1"; RANGES=180 insights typed "" ;;
 web)
   part "$1"
   RANGES=${RANGES:-7,30} MINUTES=${MINUTES:-6} timed measure web_speed
@@ -156,12 +158,12 @@ cohorts)
 dashboards) tools/test/insight-speed fill && tools/test/insight-speed load ;;
 all)
   tools/test/insight-speed fill
-  for one in trends funnels retention paths sessions web long load pressure cohorts; do
+  for one in trends funnels retention paths sessions typed web long load pressure cohorts; do
     tools/test/insight-speed "$one" || echo "== $one ended with $?"
   done
   ;;
 sql) if is_running; then sql "$2"; else start 2 2g; sql "$2"; fi ;;
 stop) docker stop "$name"; docker rm "$name" ;;
 clean) docker rm -f "$name" >/dev/null 2>&1 || true; docker volume rm "$name"; rm -rf "$state" ;;
-*) sed -n 2,24p "$0"; exit 2 ;;
+*) sed -n 2,25p "$0"; exit 2 ;;
 esac
