@@ -27,15 +27,22 @@ async function pick(page: Page, event: string, box?: string) {
   await page.getByRole("option", { name: event, exact: true }).click();
 }
 
-const showTable = (page: Page) => page.getByRole("figure").getByRole("button", { name: "Table", exact: true }).click();
-
-/** The table of the numbers in the chart, with its column names first. */
-const numbers = (page: Page) =>
-  page.getByRole("figure").getByRole("table").getByRole("row").evaluateAll((rows) => rows.map((row) => [...row.children].map((cell) => cell.textContent?.trim() ?? "")));
+/**
+ * The table of the numbers in the chart, with its column names first. A new chart shows no table, also
+ * after a query that was not finished, so this opens it again. Use it only in `expect.poll`.
+ */
+async function numbers(page: Page) {
+  const figure = page.getByRole("figure");
+  const closed = figure.getByRole("button", { name: "Table", exact: true, pressed: false });
+  // It may go away at the same moment.
+  if (await closed.isVisible()) await closed.click({ timeout: 1000 }).catch(() => undefined);
+  const rows = figure.getByRole("table").getByRole("row");
+  return rows.evaluateAll((rows) => rows.map((row) => [...row.children].map((cell) => cell.textContent?.trim() ?? "")));
+}
 
 /** Each column that has one of the names, by row. */
 async function columns(page: Page, ...names: string[]) {
-  const [head, ...rows] = await numbers(page);
+  const [head = [], ...rows] = await numbers(page);
   const places = names.map((name) => head.indexOf(name));
   return rows.map((row) => places.map((place) => row[place]));
 }
@@ -56,7 +63,6 @@ test("a trend with several events as one series, and how it looks", async ({ pag
   ]);
   await build(page, data.team.id, "Trends");
   await pick(page, "search", "Event or action of A");
-  await showTable(page);
   // The last eight days, and today is the last one.
   await expect.poll(() => columns(page, "search")).toEqual([0, 0, 0, 0, 3, 1, 0, 0].map((value) => [String(value)]));
 
@@ -89,7 +95,6 @@ test("a trend with several events as one series, and how it looks", async ({ pag
   await page.reload();
   await expect(page.getByRole("switch", { name: "Show values on the chart" })).toBeChecked();
   await shot("insight-trend");
-  await showTable(page);
   await expect.poll(async () => (await columns(page, "Visitors", "Income")).slice(4)).toEqual([["2", "0"], ["2", "700"], ["1", "100"], ["0", "0"]]);
 
   // As PostHog stores it.
@@ -124,7 +129,6 @@ test("a funnel", async ({ page, data, shot }) => {
   await pick(page, "pay");
   await expect(page.getByRole("figure")).toBeVisible();
   const counts = async () => (await numbers(page)).slice(1).map((row) => row.slice(0, 4));
-  await showTable(page);
   await expect.poll(counts).toEqual([
     ["1. search", "4", "100%", "100%"],
     ["2. browse", "2", "50%", "50%"],
@@ -134,7 +138,6 @@ test("a funnel", async ({ page, data, shot }) => {
   await page.reload();
   await expect(page.getByRole("figure")).toBeVisible();
   await shot("insight-funnel");
-  await showTable(page);
   await expect.poll(async () => (await counts()).map((row) => row[1])).toEqual(["4", "2", "1"]);
 });
 
@@ -168,8 +171,6 @@ test("paths", async ({ page, data, shot }) => {
     view("cid", "/home", 0),
   ]);
   await build(page, data.team.id, "Paths");
-  await expect(page.getByRole("figure", { name: "Paths" })).toBeVisible();
-  await showTable(page);
   const steps = async () => (await numbers(page)).slice(1).map((row) => row.slice(0, 3).map((cell) => cell.replace("https://shop.example.test", ""))).sort();
   await expect.poll(steps).toEqual([["1. /home", "2. /pricing", "2"], ["2. /pricing", "3. /signup", "1"]]);
   await page.getByRole("textbox", { name: "End at" }).fill("https://shop.example.test/signup");
@@ -179,6 +180,5 @@ test("paths", async ({ page, data, shot }) => {
   await expect(page.getByRole("textbox", { name: "End at" })).toHaveValue("https://shop.example.test/signup");
   await expect(page.getByRole("figure")).toBeVisible();
   await shot("insight-paths");
-  await showTable(page);
   await expect.poll(steps).toEqual([["1. /home", "2. /pricing", "1"], ["2. /pricing", "3. /signup", "1"]]);
 });
