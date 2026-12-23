@@ -78,11 +78,14 @@ function toRoute(key: string, handle: Route['handle']): Route {
 
 export type MockServer = (request: Request) => Promise<Response>
 
-/** The first handler that fits wins. An unknown path answers 404 and says so in the log. */
+/**
+ * The first handler that fits wins, and `persons/values/` comes before `persons/:id/`. An unknown path
+ * answers 404 and says so in the log.
+ */
 export function createMockServer(world: World, features: MockFeature[]): MockServer {
   const routes = features.flatMap((feature) =>
     Object.entries(feature(world)).map(([key, handle]) => toRoute(key, handle)),
-  )
+  ).sort((a, b) => a.names.length - b.names.length)
   return async (request) => {
     const url = new URL(request.url)
     const text = await request.text()
