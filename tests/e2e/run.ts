@@ -7,19 +7,20 @@ import { results, SERVICES, Stack } from "../../tools/test/lib/stack.ts";
 
 const directory = results("e2e");
 console.log(`e2e: results in ${directory}`);
-// The tests receive webhooks themselves, which is a private address for the app.
+// The receiver of the webhooks has a private address.
 const stack = await Stack.start({ ...app, env: { ...app.env, ALLOW_PRIVATE_NETWORK: "true" } });
 let code: number;
 const problems: string[] = [];
 try {
   // The set-up runs in any case: the others depend on it. E2E_NO_SETUP=1 leaves it out.
   const filter = [...(only ? ["--grep", `${only}|sets the server up`] : []), ...(quick ? ["--grep-invert", "@slow"] : []), ...(process.env.E2E_NO_SETUP ? ["--no-deps"] : [])];
+  const receiver = await stack.neighbour(join(import.meta.dirname, "receiver.mjs"));
   code = await new Promise((resolve, reject) => {
     const child = spawn("node_modules/.bin/playwright", ["test", ...filter], {
       cwd: import.meta.dirname,
       stdio: "inherit",
       // The stand-in has two pages of its own and none of the product.
-      env: { ...process.env, ...(standin && { E2E_STANDIN: "1" }), E2E_URL: stack.url, E2E_OUTSIDE: stack.outside, E2E_RESULTS: directory },
+      env: { ...process.env, ...(standin && { E2E_STANDIN: "1" }), E2E_URL: stack.url, E2E_RECEIVER: receiver, E2E_RESULTS: directory },
     });
     child.on("error", reject);
     child.on("close", (code) => resolve(code ?? 1));

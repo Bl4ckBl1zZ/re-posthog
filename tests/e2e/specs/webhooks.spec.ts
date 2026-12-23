@@ -1,6 +1,5 @@
 // What leaves the server: destinations and alerts, received here like by a customer.
-import { createServer } from "node:http";
-import type { AddressInfo } from "node:net";
+import { randomUUID } from "node:crypto";
 import { expect, test as base } from "../fixtures.ts";
 
 interface Received {
@@ -9,21 +8,25 @@ interface Received {
   body: string;
 }
 
-const test = base.extend<{ hook: { url: string; received: Received[] } }>({
+const test = base.extend<{ hook: { url: string; received(): Promise<Received[]> } }>({
   hook: async ({}, use) => {
-    const received: Received[] = [];
-    const server = createServer(async (request, response) => {
-      const parts: Buffer[] = [];
-      for await (const part of request) parts.push(part);
-      received.push({ path: request.url ?? "", headers: request.headers, body: Buffer.concat(parts).toString() });
-      response.end("ok");
-    });
-    const host = process.env.E2E_OUTSIDE ?? "127.0.0.1";
-    await new Promise<void>((resolve) => server.listen(0, host, resolve));
-    await use({ url: `http://${host}:${(server.address() as AddressInfo).port}`, received });
-    server.closeAllConnections();
-    server.close();
+    const url = `${process.env.E2E_RECEIVER}/${randomUUID()}`;
+    await use({ url, received: async () => (await fetch(url)).json() });
   },
+});
+
+// What the server says about its attempts.
+test.afterEach(async ({ page, data }, { status, expectedStatus }) => {
+  if (status === expectedStatus) return;
+  const get = async (path: string) => {
+    const answer = await page.request.get(`/api/projects/${data.team.id}/${path}`, { headers: { authorization: `Bearer ${data.accounts.apiKey}` } });
+    return answer.json().catch(() => ({ status: answer.status() }));
+  };
+  const print = (what: string, value: unknown) => console.log(`${what}: ${JSON.stringify(value).slice(0, 2000)}`);
+  const destination = page.url().match(/destinations\/([\w-]{36})/)?.[1];
+  if (destination) print("deliveries", await get(`destinations/${destination}/deliveries`));
+  const alert = new URL(page.url()).searchParams.get("alert");
+  if (alert) print("alert", (await get(`alerts/${alert}/`)).checks);
 });
 
 test("a destination sends each new event", async ({ page, data, hook, shot }) => {
@@ -38,9 +41,9 @@ test("a destination sends each new event", async ({ page, data, hook, shot }) =>
   // It may take a moment until the ingestion knows it.
   await expect(async () => {
     await data.capture([{ event: "order completed", distinct_id: "ann", properties: { total: 12 } }]);
-    await expect.poll(() => hook.received.length, { timeout: 5000 }).toBeGreaterThan(0);
+    await expect.poll(async () => (await hook.received()).length, { timeout: 5000 }).toBeGreaterThan(0);
   }).toPass({ timeout: 40_000 });
-  const { path, headers, body } = hook.received[0];
+  const { path, headers, body } = (await hook.received())[0];
   expect(path).toBe("/events");
   expect(headers.authorization).toBe("Bearer synthetic");
   expect(JSON.parse(body).event).toMatchObject({ event: "order completed", distinct_id: "ann", properties: { total: 12 } });
@@ -74,15 +77,16 @@ test("an alert fires and tells a webhook", async ({ page, data, hook, shot }) =>
   await panel.getByLabel("Webhook address").fill(`${hook.url}/alert`);
   await panel.getByRole("button", { name: "Add", exact: true }).click();
   await expect(panel.getByRole("list", { name: "Chats and webhooks" }).getByRole("listitem")).toHaveCount(1);
-  expect(hook.received).toEqual([]);
+  expect(await hook.received()).toEqual([]);
 
   const id = new URL(page.url()).searchParams.get("alert");
   const threshold = { configuration: { type: "absolute", bounds: { lower: null, upper: 2 } } };
   const changed = await page.request.patch(`${api}/alerts/${id}/`, { headers, data: { threshold } });
   expect(changed.status()).toBe(200);
-  await expect.poll(() => hook.received.length, { timeout: 30_000 }).toBeGreaterThan(0);
-  expect(hook.received[0].path).toBe("/alert");
-  expect(hook.received[0].body).toContain("Many refunds");
+  await expect.poll(async () => (await hook.received()).length, { timeout: 30_000 }).toBeGreaterThan(0);
+  const [{ path, body }] = await hook.received();
+  expect(path).toBe("/alert");
+  expect(body).toContain("Many refunds");
   await page.reload();
   await expect(panel.getByText("Firing").first()).toBeVisible();
   await shot("alert");
