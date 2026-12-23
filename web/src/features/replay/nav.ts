@@ -3,8 +3,8 @@ import { CirclePlay, ListVideo, Settings } from 'lucide-react'
 import type { FeatureNav } from '@/app/nav'
 
 export const nav: FeatureNav = {
-  section: 'Data',
-  order: 40,
+  section: 'Observe',
+  order: 10,
   items: [{ label: 'Session replay', to: '/project/$teamId/replay', icon: CirclePlay, keywords: 'recordings video' }],
   commands: [
     { label: 'Replay playlists', to: '/project/$teamId/replay/playlists', icon: ListVideo, keywords: 'recordings collections' },

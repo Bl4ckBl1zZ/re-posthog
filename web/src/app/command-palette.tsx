@@ -5,7 +5,7 @@ import { FolderOpen, type LucideIcon, Moon, Sun, SunMoon } from 'lucide-react'
 import { useFoundObjects } from '@/features/dashboards/search'
 import { SearchList, type SearchGroup, type SearchItem } from '@/components/search-list'
 
-import { NAV_FOOTER, NAV_GROUPS } from './nav'
+import { NAV_FOOTER, NAV_GROUPS, NAV_TOP } from './nav'
 import { useCurrentProject } from './session'
 import { setTheme } from './theme'
 
@@ -15,7 +15,7 @@ export default function CommandPalette({ onClose }: { onClose: () => void }) {
   const { organization, team } = useCurrentProject()
   const { found, onSearch } = useFoundObjects()
 
-  const features = [...NAV_GROUPS.flatMap((group) => group.features), ...NAV_FOOTER]
+  const features = [...NAV_TOP, ...NAV_GROUPS.flatMap((group) => group.features), ...NAV_FOOTER]
   const toCommand = ({ label, to, icon, keywords = '' }: (typeof features)[number]['items'][number]): SearchItem => ({
     value: `${to} ${label}`,
     label,

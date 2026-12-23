@@ -10,7 +10,7 @@ import { Tooltip } from '@/components/tooltip'
 import { ConfirmEmailNotice, useMustConfirmEmail } from '@/features/auth/confirm-email'
 
 import { AccountMenu } from './account-menu'
-import { type FeatureNav, NAV_FOOTER, NAV_GROUPS } from './nav'
+import { type FeatureNav, NAV_FOOTER, NAV_GROUPS, NAV_TOP } from './nav'
 import { InFrame } from './root'
 import { useTeamId } from './session'
 import { ProjectSwitcher } from './switcher'
@@ -126,6 +126,7 @@ function Sidebar({ onSearch }: { onSearch: () => void }) {
         </Button>
       </Tooltip>
       <nav aria-label="Main" className="flex flex-1 flex-col gap-4">
+        {NAV_TOP.length > 0 && <NavList features={NAV_TOP} />}
         {NAV_GROUPS.map((group) => (
           <div key={group.label}>
             <h2 className="px-2 pb-1 text-xs text-muted">{group.label}</h2>

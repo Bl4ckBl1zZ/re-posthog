@@ -43,7 +43,9 @@ All of these are found by their names, so a new folder needs no line in any shar
 have to edit `router.tsx`, `app/`, `testing/`, `styles.css` or `e2e/gallery/` to add a feature, something is
 missing there: say so. Styles that Tailwind cannot do go into a `.css` file that the page imports.
 
-`nav.ts` says where the entry stands: `section` and `order`, in steps of 10.
+`nav.ts` says where the entry stands: `section` and `order`, in steps of 10. The sections are `Analyse` (charts),
+`Observe` (replay, errors, logs, AI), `Release` (flags, experiments, surveys) and `Data` (events, people, destinations).
+Give a feature one entry, two at most; the rest goes into `commands` and into tabs of its page.
 
 ### Example
 `api.ts`
