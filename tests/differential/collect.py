@@ -246,8 +246,6 @@ class Run:
         """Persons and groups are written behind the events."""
         queries = [
             f"SELECT count(), max(created_at), sum(cityHash64(toString(properties))) FROM persons WHERE properties.run = '{self.ns}'",
-            "SELECT count(), sum(cityHash64(concat(toString(person_id), distinct_id))) FROM person_distinct_ids"
-            f" WHERE startsWith(distinct_id, '{self.ns}')",
             f"SELECT count(), sum(cityHash64(toString(person_id))) FROM events WHERE properties.run = '{self.ns}'"]
         if set(self.sections) - {"events", "persons"}:
             queries.append(f"SELECT count(), sum(cityHash64(toString(properties))) FROM groups WHERE startsWith(key, '{self.ns}')")
@@ -255,7 +253,7 @@ class Run:
         while same < 4:
             if time.monotonic() - began > limit:
                 raise RuntimeError(f"persons, groups or events still change after {limit} s")
-            state = [self.side.rows(sql) for sql in queries]
+            state = [self.people(), *(self.side.rows(sql) for sql in queries)]
             same = same + 1 if state == last else 0
             last = state
             time.sleep(2)
@@ -287,10 +285,26 @@ class Run:
 
     def people(self):
         """distinct id -> person id"""
+        if not self.side.clickhouse:
+            return self.people_of_ours()
         only = f"startsWith(distinct_id, '{self.ns}') AND " if self.shared else ""
         sql = (f"SELECT distinct_id, toString(person_id) FROM person_distinct_ids WHERE {only}"
                "distinct_id > '{after}' ORDER BY distinct_id")
         return dict(self.pages(sql))
+
+    def people_of_ours(self):
+        """Our HogQL has no table of distinct ids, but our API has them."""
+        found, address = {}, f"{self.side.project}/persons/?limit=1000"
+        headers = {"Authorization": f"Bearer {self.side.key}"}
+        while address:
+            page = self.side.call("GET", address, None, headers)
+            for person in page["results"]:
+                names = person["distinct_ids"]
+                if len(names) >= 10:   # a list has only the first ones
+                    names = self.side.api("GET", f"/persons/{person['uuid']}/")["distinct_ids"]
+                found.update({name: person["uuid"] for name in names if name.startswith(self.ns) or not self.shared})
+            address = page["next"]
+        return found
 
     def moment(self, value, sender=None):
         """A time made by the server's clock becomes seconds after sending."""
@@ -439,7 +453,10 @@ class Run:
 
     def flags(self):
         prefix = f"{self.ns[0]}_"
-        wanted = definitions.flags(self.ns, self.flag_cohort)
+        cohort = attempt(lambda: {"id": self.flag_cohort})
+        wanted = definitions.flags(self.ns, cohort.get("id"))
+        if "error" in cohort:   # the other flags can still be compared
+            del wanted["cohort"]
         for name, filters in wanted.items():
             self.side.api("POST", "/feature_flags/", {"key": prefix + name, "name": name, "active": True, "filters": filters})
 

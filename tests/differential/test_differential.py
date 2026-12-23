@@ -432,6 +432,7 @@ class CollectTest(unittest.TestCase):
 
     def test_settling_ends(self):
         run, numbers = self.make(), itertools.count()
+        run.people = dict
         run.side.rows = lambda sql: [[next(numbers)]]
         with mock.patch("collect.time.sleep"), self.assertRaisesRegex(RuntimeError, "still change"):
             run.settle(limit=0.01)
