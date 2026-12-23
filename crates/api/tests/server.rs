@@ -56,7 +56,7 @@ async fn events_go_in_and_come_out() {
         .json(&json!({
             "email": format!("{person}@example.com"),
             "password": "correct horse battery staple 42",
-            "organization_name": "Test",
+            "organization_name": person,
         }))
         .send()
         .await

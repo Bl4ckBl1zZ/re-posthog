@@ -10,11 +10,12 @@ repo=$(readlink -f "$here/../../..")
 lane=${1:?a lane and its first port, such as mine:22000}
 events=${2:-2000}
 recordings=${3:-12}
-dev run --mem 3 "$lane" "$repo" -- cargo test -p app-api --test rehearsal --no-run
+log=$(mktemp)
+trap 'rm -f "$log"' EXIT
+dev run --mem 3 "$lane" "$repo" -- cargo test -p app-api --test rehearsal --no-run 2>&1 | tee "$log"
+program=$(sed -n 's/^ *Executable .*(\(\/.*\))$/\1/p' "$log")
+[[ -x $program ]] || { echo "cargo did not say where the test is" >&2; exit 1; }
 eval "$(dev lane-env "$lane")"
-# The newest one is what was just built.
-# shellcheck disable=SC2012
-program=$(ls -t "$CARGO_TARGET_DIR"/debug/deps/rehearsal-* | grep -v '\.d$' | head -1)
 fill="python3 -I '$here/source.py' --events $events --recordings $recordings"
 bash "$here/reference" run --set rehearsal --fresh -- \
   bash -c "$fill && cd '$repo' && '$program' --ignored --nocapture"
