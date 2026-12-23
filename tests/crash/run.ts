@@ -331,7 +331,8 @@ async function play(load: LoadReport, key: string, team: number | string) {
     uploads += ids.size;
   }
   others.played = `${rows.length} recordings with ${uploads} of ${load.acknowledged_replays} uploads, ${wrong} not whole, ${twice} with a block twice, ${pages.size} different page`;
-  if (uploads !== load.acknowledged_replays || wrong || pages.size !== 1) problems.push(`played ${others.played}`);
+  // One that got no answer may be there too.
+  if (uploads < load.acknowledged_replays || wrong || pages.size !== 1) problems.push(`played ${others.played}`);
 }
 
 async function checkOthers(load: LoadReport, settle: number) {
