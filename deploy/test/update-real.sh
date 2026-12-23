@@ -27,7 +27,8 @@ back() { grep -- '--with-version --keep-log' "$WORK/out" | tail -1; }
 
 quietly analytics install --image "$old" --bind "127.0.0.1:$PORT" --url "$URL"
 client signup
-tables > "$WORK/tables" before=$(migrations)
+tables > "$WORK/tables"
+before=$(migrations)
 start_load update
 SECONDS=0
 quietly analytics update "$new"
