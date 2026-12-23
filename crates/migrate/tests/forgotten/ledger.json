@@ -259,16 +259,17 @@
     },
     "posthog_eventdefinition": {
       "lost": {
-        "enforcement_mode": "refuses events that do not fit their schema",
-        "ingestion_stopped_at": "event that is dropped when it arrives",
-        "promoted_property": "property shown next to the event",
-        "scheduled_deletion_at": "event that is about to be deleted"
+        "promoted_property": "property shown next to the event"
       },
       "own": [
         "volume_30_day",
         "query_usage_30_day",
         "team_id"
-      ]
+      ],
+      "elsewhere": {
+        "ingestion_stopped_at": "the event filter of the environment drops these events, and it is copied",
+        "scheduled_deletion_at": "the event filter of the environment drops these events, and it is copied"
+      }
     },
     "posthog_experiment": {
       "elsewhere": {

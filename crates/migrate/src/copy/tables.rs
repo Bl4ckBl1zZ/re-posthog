@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use app_core::event_filter::{self, EventFilter};
 use chrono::Duration;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
@@ -248,7 +249,7 @@ pub const ACCOUNTS: &[Spec] = &[
 pub const THINGS: &[Spec] = &[
     Spec {
         source: "posthog_team",
-        sides: &[],
+        sides: &[side(FILTERS, "team_id", "id")],
         make: team,
         target: Target {
             entity: "teams",
@@ -802,6 +803,8 @@ pub const NUMBERED: &[(&str, &[&str])] = &[
 const DOMAINS: &str = "posthog_organizationdomain";
 const DEVICES: &str = "otp_totp_totpdevice";
 const PASSKEYS: &str = "posthog_webauthncredential";
+/// Rules for events that are dropped when they arrive.
+const FILTERS: &str = "posthog_eventfilterconfig";
 
 fn organisation(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
     let id = old.id("id");
@@ -992,7 +995,7 @@ fn team(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
         return Vec::new();
     }
     let known = KNOWN.get("posthog_team").map(|table| &table.columns);
-    let settings: Map<String, Value> = old
+    let mut settings: Map<String, Value> = old
         .0
         .iter()
         .filter(|(name, value)| {
@@ -1002,6 +1005,17 @@ fn team(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
         })
         .map(|(name, value)| (name.clone(), value.clone()))
         .collect();
+    let filter = cx.side(FILTERS, "team_id", old).first();
+    let filter = filter.filter(|filter| filter.text("mode") == Some("live"));
+    if let Some(tree) = filter.and_then(|filter| given(filter.get("filter_tree"))) {
+        if EventFilter::parse(tree).is_some() {
+            settings.insert(event_filter::SETTING.into(), tree.clone());
+        } else {
+            let reason = "have a filter that drops events, and it cannot be read. All events are \
+                          stored here";
+            cx.notes.add(Warning, "", reason, id);
+        }
+    }
     let mode = old.get("modifiers")["personsOnEventsMode"].as_str();
     let is_current = !mode
         .unwrap_or(cx.env.person_mode)

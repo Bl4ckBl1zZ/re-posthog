@@ -14,6 +14,7 @@ pub mod csv;
 mod deletes;
 pub mod error;
 pub mod event;
+pub mod event_filter;
 pub mod geoip;
 pub mod http;
 pub mod ids;

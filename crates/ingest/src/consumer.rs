@@ -16,6 +16,7 @@ use std::time::Duration;
 
 use app_core::context::Context;
 use app_core::event::{CapturedEvent, LogRecord, RecordError};
+use app_core::event_filter::{self, EventFilter};
 use app_core::ids::{ProjectId, TeamId};
 use app_core::log::{Consumer as Name, DurableLog, Entry, LogError, Offset, Record, Start, Stream};
 use app_core::teams::Team;
@@ -742,6 +743,7 @@ fn planned(team: &Team) -> PlannedTeam {
             person_processing_opt_out: team.person_processing_opt_out,
             cookieless_enabled: team.cookieless_enabled,
             drop_events_older_than_seconds: team.drop_events_older_than_seconds,
+            filter: EventFilter::parse(&team.settings[event_filter::SETTING]),
             timezone: team.timezone.clone(),
         },
     }

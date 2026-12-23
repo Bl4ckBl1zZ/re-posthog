@@ -7,6 +7,7 @@
 use std::collections::HashMap;
 
 use app_core::event::CapturedEvent;
+use app_core::event_filter::EventFilter;
 use app_core::geoip::GeoIp;
 use app_core::persons::{GroupChange, MAX_ID_CHARS, Merge, MergeKind, PersonChange, Properties};
 use chrono::{DateTime, SecondsFormat, Utc};
@@ -27,6 +28,7 @@ pub enum Skip {
     /// The same event arrived shortly before.
     Duplicate,
     TooOld,
+    Filtered,
     PersonProcessingDisabled,
     NotAllowedWithoutPerson,
     InvalidGroupSet,
@@ -54,6 +56,7 @@ impl Skip {
             Self::UnknownToken => "unknown_token",
             Self::Duplicate => "duplicate",
             Self::TooOld => "event_dropped_too_old",
+            Self::Filtered => "event_filter",
             Self::PersonProcessingDisabled => "event_dropped_person_processing_disabled",
             Self::NotAllowedWithoutPerson => "invalid_event_when_process_person_profile_is_false",
             Self::InvalidGroupSet => "invalid_group_set",
@@ -82,6 +85,9 @@ pub struct Rules {
     pub person_processing_opt_out: bool,
     pub cookieless_enabled: bool,
     pub drop_events_older_than_seconds: Option<i64>,
+    /// Batches from before there was one do not have it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub filter: Option<EventFilter>,
     pub timezone: String,
 }
 
@@ -206,6 +212,11 @@ pub fn skip(event: &CapturedEvent, properties: &Object<'_>, rules: &Rules) -> Op
         }
         "$$heatmap" => return Some(Skip::Heatmap),
         _ => {}
+    }
+    if let Some(filter) = &rules.filter
+        && filter.matches(&event.event, &event.distinct_id)
+    {
+        return Some(Skip::Filtered);
     }
     if too_long(&event.distinct_id) {
         return Some(Skip::DistinctIdTooLong);
@@ -714,6 +725,7 @@ mod tests {
             person_processing_opt_out: false,
             cookieless_enabled: true,
             drop_events_older_than_seconds: None,
+            filter: None,
             timezone: "UTC".into(),
         }
     }
@@ -1112,6 +1124,27 @@ mod tests {
         assert!(dropped(60, 60_001) && dropped(60, 86_400_000));
         assert!(!dropped(60, 60_000) && !dropped(60, -5000));
         assert!(!dropped(0, 86_400_000), "zero is no limit");
+    }
+
+    #[test]
+    fn events_that_the_project_does_not_want() {
+        let filter = json!({"type": "condition", "field": "event_name", "operator": "exact",
+            "value": "$pageleave"});
+        let rules = Rules {
+            filter: EventFilter::parse(&filter),
+            ..rules()
+        };
+        let skipped = |name: &str| skipped(&event(name, &json!({})), &rules);
+        assert_eq!(skipped("$pageleave"), Some(Skip::Filtered));
+        assert_eq!(skipped("$pageview"), None);
+        // A batch keeps it, and one from before has none.
+        let mut kept = serde_json::to_value(&rules).unwrap();
+        assert_eq!(
+            serde_json::from_value::<Rules>(kept.clone()).unwrap(),
+            rules
+        );
+        kept.as_object_mut().unwrap().remove("filter");
+        assert_eq!(serde_json::from_value::<Rules>(kept).unwrap().filter, None);
     }
 
     #[test]

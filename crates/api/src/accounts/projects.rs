@@ -3,6 +3,7 @@
 use app_core::activity::{Entry, record};
 use app_core::auth::{Level, Scope};
 use app_core::error::{ApiError, ErrorBody};
+use app_core::event_filter::{self, EventFilter};
 use app_core::ids::{TeamId, UserId};
 use app_deletion::What;
 use axum::Json;
@@ -974,6 +975,7 @@ fn check_known(settings: &Map<String, Value>) -> Result<(), ApiError> {
                 && (variant.is_null() || variant.is_string())
         }
         "session_recording_trigger_groups" => value["groups"].is_array(),
+        event_filter::SETTING => EventFilter::parse(value).is_some(),
         _ => true,
     };
     let wrong = |(name, value): &(&String, &Value)| !value.is_null() && !is_known(name, value);

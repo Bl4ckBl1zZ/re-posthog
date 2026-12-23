@@ -7,7 +7,8 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::instance::COPIED;
-use super::{CheckError, Ctx, answer};
+use super::{CheckError, Ctx, Look, answer, look};
+use crate::progress::Severity;
 use crate::report::{Found, Section, bytes};
 use crate::schema::ChTable;
 use crate::source::{SourceError, ident};
@@ -513,6 +514,17 @@ pub async fn transformations(ctx: &Ctx<'_>, section: &mut Section) -> Result<(),
         let reason = "active plugins, which may change events when they arrive";
         section.warn("transformations", PLUGINS, reason, count);
     }
+    let rejects = [Look {
+        table: "posthog_eventdefinition",
+        column: "enforcement_mode",
+        condition: "enforcement_mode = 'reject'",
+        severity: Severity::Warning,
+        entity: "events",
+        reason: "are refused by PostHog if a required property is missing or has another type. The \
+                 new instance stores all of them. Correct what sends such events, or filter them \
+                 out in insights",
+    }];
+    look(ctx, section, &rejects).await?;
     // 2.5, point 12.
     let setting = |name: &str| ctx.config.posthog_setting(name);
     let days = setting("HISTORICAL_REROUTING_THRESHOLD_DAYS")

@@ -1,4 +1,4 @@
-import { screen, within } from '@testing-library/react'
+import { screen, waitFor, within } from '@testing-library/react'
 import { expect, test } from 'vitest'
 
 import { renderApp } from '@/testing/render'
@@ -78,6 +78,25 @@ test('path rules are tried and saved in their order', async () => {
     { path_cleaning_filters: [{ regex: '/user/\\d+', alias: '/user/:id', order: 0 }] },
   ])
   expect(cleanPath('/a', [{ regex: '(?i)a' }, { regex: '(' }])).toBeNull()
+})
+
+test('events that are dropped are shown, and each rule can be taken away', async () => {
+  const drop = (value: string) => ({ type: 'condition', field: 'event_name', operator: 'exact', value })
+  const { user, world, router } = renderApp(settings('account'))
+  await screen.findByLabelText('Name')
+  const body = JSON.stringify({ settings: { event_filter: { type: 'or', children: [drop('noise'), drop('ping')] } } })
+  const headers = { 'Content-Type': 'application/json' }
+  await fetch(new Request(new URL(PROJECT, window.location.origin), { method: 'PATCH', headers, body }))
+  await router.navigate({ to: '/project/$teamId/settings/filters', params: { teamId: 1 } })
+  await user.click(await screen.findByRole('button', { name: 'Store events again where the event is “noise”' }))
+  await screen.findByText('Rule removed')
+  expect(screen.queryByText('the event is “noise”')).toBeNull()
+  await user.click(screen.getByRole('button', { name: 'Store events again where the event is “ping”' }))
+  await waitFor(() => expect(screen.queryByText('Events that are not stored')).toBeNull())
+  expect(sent(world, 'PATCH', PROJECT).slice(1)).toEqual([
+    { settings: { event_filter: { type: 'or', children: [drop('ping')] } } },
+    { settings: { event_filter: null } },
+  ])
 })
 
 test('members see the settings but cannot change them', async () => {

@@ -1425,6 +1425,11 @@ async fn personal_settings_and_a_passkey_as_second_factor() {
              INSERT INTO posthog_webauthncredential SELECT gen_random_uuid(), n, decode('0' || n, 'hex'), 'Key', '\\xa501', 0, \
                '[]', n < 3, now() FROM generate_series(1, 3) n; \
              ALTER TABLE posthog_organization ADD default_anonymize_ips boolean NOT NULL DEFAULT true; \
+             CREATE TABLE posthog_eventfilterconfig (id uuid, team_id int, mode varchar(20), filter_tree jsonb); \
+             INSERT INTO posthog_eventfilterconfig SELECT gen_random_uuid(), n, CASE n WHEN 1 THEN 'live' ELSE 'dry_run' END, \
+               '{\"type\": \"condition\", \"field\": \"event_name\", \"operator\": \"exact\", \"value\": \"noise\"}' \
+               FROM generate_series(1, 2) n; \
+             ALTER TABLE posthog_eventdefinition ADD enforcement_mode varchar(10) DEFAULT 'reject'; \
              ALTER TABLE posthog_annotation ADD hidden_in_user_interface boolean; \
              UPDATE posthog_annotation SET hidden_in_user_interface = true WHERE id = 1; \
              ALTER TABLE posthog_dashboarditem ADD last_modified_by_id int; \
@@ -1436,6 +1441,8 @@ async fn personal_settings_and_a_passkey_as_second_factor() {
     let passkey = "warning users [users 2]";
     let named = |line: &&String| line.starts_with(passkey) && line.contains("only second factor");
     assert_eq!(found.iter().filter(named).count(), 1, "{found:#?}");
+    let refused = |line: &String| line.contains("refused by PostHog if a required property");
+    assert!(found.iter().any(refused), "{found:#?}");
     checked(&fixture).await;
     let found = common::findings(&copied(&fixture).await.report());
     let named = |line: &&String| line.contains("only second factor") && line.contains("(1)");
@@ -1458,6 +1465,11 @@ async fn personal_settings_and_a_passkey_as_second_factor() {
         rows(&fixture, organisations).await,
         json!([{"drops": true}])
     );
+    // One that PostHog only tries out drops nothing here either.
+    let filters = "SELECT id, settings->'event_filter'->>'value' AS drops FROM teams \
+                   WHERE id < 3 ORDER BY id";
+    let expected = json!([{"id": 1, "drops": "noise"}, {"id": 2, "drops": null}]);
+    assert_eq!(rows(&fixture, filters).await, expected);
     let hidden = "SELECT hidden FROM annotations WHERE id = 1";
     assert_eq!(rows(&fixture, hidden).await, json!([{"hidden": true}]));
     let author = "SELECT last_modified_by AS person, last_modified_at = '2025-05-05Z' AS same \

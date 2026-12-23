@@ -239,8 +239,12 @@ open, before you finish. What is done already is not in it.
 5. Error tracking: assign the issues and rules of the roles that are named, and make a rule with a filter for
    each tag that asked an AI.
 6. Alerts that look for unusual values in a way that does not exist here: choose another one.
-7. Tell people without a password here to use "Forgot password". `migrate check` counts them.
-8. Open one alert and one destination, and press "Send a test".
+7. People whose second factor was a passkey, and who have no authenticator app: passkeys do not work here, so
+   their password does not come along either. Send each a link for a new password (Members and invites, or
+   `analytics reset-password <email>`). They then have to set up an authenticator app. Whoever does that at
+   PostHog before the move keeps the password.
+8. Tell people without a password here to use "Forgot password". `migrate check` counts them.
+9. Open one alert and one destination, and press "Send a test".
 
 ## What `verify` compares
 
