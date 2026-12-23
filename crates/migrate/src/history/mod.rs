@@ -311,6 +311,72 @@ impl History<'_> {
     }
 }
 
+/// Room for the values of one list in the address of a request, which can have 64,000 bytes.
+const ROOM: usize = 40_000;
+
+/// At most so many bytes of a value once it is written into an address.
+fn cost(text: &str) -> usize {
+    let bytes = text.bytes().map(|byte| match byte {
+        byte if byte.is_ascii_alphanumeric() => 1,
+        b'-' | b'_' | b'.' => 1,
+        b'\\' | b'\'' => 9,
+        byte if byte.is_ascii_control() => 9,
+        _ => 3,
+    });
+    // Quotes, a comma, and a time that can go with it.
+    bytes.sum::<usize>() + 30
+}
+
+/// Cuts a list so that each part fits into one request. A value that does not fit alone is
+/// left out: it is longer than any id that is stored.
+fn fitting<T>(items: &[T], most: usize, text: impl Fn(&T) -> &str) -> Vec<&[T]> {
+    let mut parts = Vec::new();
+    let (mut start, mut size) = (0, 0);
+    for (n, item) in items.iter().enumerate() {
+        let cost = cost(text(item));
+        if n > start && (size + cost > ROOM || n - start >= most) {
+            parts.push(&items[start..n]);
+            (start, size) = (n, 0);
+        }
+        if cost > ROOM {
+            start = n + 1;
+        } else {
+            size += cost;
+        }
+    }
+    if start < items.len() {
+        parts.push(&items[start..]);
+    }
+    parts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lists_are_cut_so_that_they_fit() {
+        let long = "ü".repeat(200);
+        let ids: Vec<String> = (0..500).map(|n| format!("{n}{long}")).collect();
+        let parts = fitting(&ids, 500, String::as_str);
+        assert!(parts.len() > 10);
+        assert_eq!(parts.concat(), ids);
+        let fits = |part: &&[String]| part.iter().map(|id| cost(id)).sum::<usize>() <= ROOM;
+        assert!(parts.iter().all(fits));
+        assert_eq!(
+            fitting(&ids[..7], 3, |_| "x")
+                .iter()
+                .map(|part| part.len())
+                .sum::<usize>(),
+            7
+        );
+        // One that fits nowhere does not take its neighbours with it.
+        let ids = ["a".to_owned(), "%".repeat(ROOM), "b".to_owned()];
+        assert_eq!(fitting(&ids, 500, String::as_str), [&ids[..1], &ids[2..]]);
+        assert!(fitting(&[] as &[String], 5, String::as_str).is_empty());
+    }
+}
+
 /// Findings that belong to a whole run.
 #[derive(Default)]
 struct Notes {

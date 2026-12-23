@@ -10,7 +10,7 @@ use std::time::Duration;
 use app_core::ids::TeamId;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use futures::{StreamExt as _, TryStreamExt as _, stream};
+use futures::{StreamExt as _, stream};
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use serde_json::value::RawValue;
@@ -21,6 +21,7 @@ use super::events::SourceEvent;
 use super::{History, Result, Tally};
 use crate::progress::Severity;
 use crate::schema::ChTable;
+use crate::source::SourceError;
 
 /// Property and column.
 const TEXTS: [(&str, &str); 6] = [
@@ -44,6 +45,10 @@ const OURS_AT_ONCE: usize = 50;
 /// Files in memory: a conversation has the same picture in each of its events.
 const FILE_BYTES: usize = 64 << 20;
 const FILES_AT_ONCE: usize = 8;
+/// Of one event with its files, and of one file. The source takes far less in one event.
+const LONGEST: usize = 128 << 20;
+/// Room for the ids of traces in one query, see [`super::cost`].
+const TRACES: usize = 20_000;
 const TIMEOUT: Duration = Duration::from_secs(600);
 /// Of one day.
 const MOST_EVENTS: u64 = 20_000_000;
@@ -64,6 +69,11 @@ pub const UNREAD: Reason = (
     Severity::Blocker,
     "AI events with pictures or other files that could not be read, since a store did not \
      answer. Run the same command again",
+);
+const TOO_LONG: Reason = (
+    Severity::Warning,
+    "AI events that would have more than 128 MB with their pictures or other files. Their texts \
+     were copied with the address of the file in its place",
 );
 const DIFFER: Reason = (
     Severity::Blocker,
@@ -378,19 +388,39 @@ impl<'a> Source<'a> {
         else {
             return Ok(HashMap::new());
         };
-        let traces = if by_trace {
+        let only = if by_trace {
             "AND trace_id IN {traces:Array(String)}"
         } else {
             ""
         };
         let sql = format!(
             "SELECT uuid AS id, toInt64(toUnixTimestamp(_timestamp)) AS version, {} AS texts \
-             FROM {} WHERE team_id = {{team:Int64}} {traces} AND uuid IN {{uuids:Array(UUID)}} \
+             FROM {} WHERE team_id = {{team:Int64}} {only} AND uuid IN {{uuids:Array(UUID)}} \
              AND timestamp >= fromUnixTimestamp64Micro({{from:Int64}}, 'UTC') \
              AND timestamp <= fromUnixTimestamp64Micro({{until:Int64}}, 'UTC')",
             columns(table),
             table.path()
         );
+        let mut events = events.to_vec();
+        let mut traces = BTreeSet::new();
+        if by_trace {
+            // Anybody can send long ids. Those without room are looked for without them.
+            let mut room = TRACES;
+            events.retain(|event| {
+                let trace = serde_json::from_str::<Trace<'_>>(&event.properties).ok();
+                let trace = trace.and_then(|trace| trace.id);
+                let trace = trace.and_then(|raw| serde_json::from_str::<String>(raw.get()).ok());
+                let trace = trace.unwrap_or_default();
+                if !traces.contains(&trace) {
+                    let Some(rest) = room.checked_sub(super::cost(&trace)) else {
+                        return false;
+                    };
+                    room = rest;
+                    traces.insert(trace);
+                }
+                true
+            });
+        }
         let mut query = self.history.source.clickhouse.query(sql);
         query = query
             .param("team", team)
@@ -401,15 +431,6 @@ impl<'a> Source<'a> {
             .setting("max_block_size", 256)
             .max_bytes(limit);
         if by_trace {
-            let traces: BTreeSet<String> = events
-                .iter()
-                .map(|event| {
-                    let trace = serde_json::from_str::<Trace<'_>>(&event.properties).ok();
-                    let trace = trace.and_then(|trace| trace.id);
-                    let trace = trace.and_then(|raw| serde_json::from_str(raw.get()).ok());
-                    trace.unwrap_or_default()
-                })
-                .collect();
             query = query.param_array("traces", traces);
         }
         let mut newest: HashMap<Uuid, (i64, Texts)> = HashMap::new();
@@ -441,6 +462,8 @@ impl<'a> Source<'a> {
     /// Puts the files back into the texts, as the event had them.
     async fn put_files(&self, team: i64, texts: &mut Texts) -> Result<Option<Reason>> {
         let mut problem = None;
+        // The same file can stand in a text any number of times.
+        let mut size: usize = texts.iter().flatten().map(String::len).sum();
         for text in texts.iter_mut().flatten() {
             let parts = split(text);
             let hashes: BTreeSet<&str> = parts
@@ -450,13 +473,23 @@ impl<'a> Source<'a> {
             if hashes.is_empty() {
                 continue;
             }
-            let files: Vec<(&str, Result<_, Reason>)> = stream::iter(hashes)
-                .map(|hash| async move { Ok((hash, self.file(team, hash).await?)) })
-                .buffered(FILES_AT_ONCE)
-                .try_collect::<Vec<_>>()
-                .await
-                .map_err(|error: super::HistoryError| error)?;
-            let files: HashMap<&str, Result<_, Reason>> = files.into_iter().collect();
+            let mut files: HashMap<&str, Result<std::sync::Arc<str>, Reason>> = HashMap::new();
+            let mut reads = stream::iter(&hashes)
+                .map(|hash| async move { (*hash, self.file(team, hash).await) })
+                .buffered(FILES_AT_ONCE);
+            let mut held = 0;
+            while let Some((hash, file)) = reads.next().await {
+                let file = file?;
+                held += file.as_ref().map_or(0, |file| file.len());
+                files.insert(hash, file);
+                if held > LONGEST {
+                    break;
+                }
+            }
+            drop(reads);
+            for hash in &hashes {
+                files.entry(hash).or_insert(Err(TOO_LONG));
+            }
             let mut bare_ones = BTreeSet::new();
             if let Ok(value) = serde_json::from_str(text) {
                 bare(&value, "", &mut bare_ones);
@@ -466,7 +499,12 @@ impl<'a> Source<'a> {
                 match part {
                     Ok(text) => whole.push_str(text),
                     Err((address, pointer)) => match files.get(pointer.hash.as_str()) {
+                        Some(Ok(file)) if size + file.len() > LONGEST => {
+                            problem = problem.max(Some(TOO_LONG));
+                            whole.push_str(address);
+                        }
                         Some(Ok(file)) => {
+                            size += file.len();
                             // The source has no type for text that is only base64.
                             let is_bare = pointer.mime == "application/octet-stream"
                                 || bare_ones.contains(&pointer.hash);
@@ -505,6 +543,9 @@ impl<'a> Source<'a> {
         for store in &self.history.source.stores {
             let read = async {
                 match store.size(&self.bucket, &key).await? {
+                    Some(size) if size > LONGEST as u64 => Err(SourceError::TooLarge {
+                        server: store.name().to_owned(),
+                    }),
                     Some(size) => store.read(&self.bucket, &key, 0..size).await.map(Some),
                     None => Ok(None),
                 }
@@ -522,6 +563,7 @@ impl<'a> Source<'a> {
                 }
                 Ok(_) => {}
                 Err(error) if error.is_fatal() => return Err(error.into()),
+                Err(SourceError::TooLarge { .. }) => return Ok(Err(TOO_LONG)),
                 Err(_) => is_silent = true,
             }
         }

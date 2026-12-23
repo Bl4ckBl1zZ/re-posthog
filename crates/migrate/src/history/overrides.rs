@@ -151,7 +151,7 @@ async fn differences(
         gone: u8,
     }
     let mut wrong = Vec::new();
-    for part in expected.chunks(200) {
+    for part in super::fitting(expected, 200, |row| row.distinct_id) {
         let rows = history.clickhouse.statement(
             "SELECT distinct_id AS id, person_id AS person, toInt64(version) AS newest, \
              toUInt8(is_deleted) AS gone FROM person_overrides FINAL \

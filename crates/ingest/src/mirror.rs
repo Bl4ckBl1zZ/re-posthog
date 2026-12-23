@@ -12,7 +12,6 @@ use std::sync::atomic::Ordering::Relaxed;
 use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
-use uuid::Uuid;
 use app_core::context::Context;
 use app_core::event::{CapturedEvent, CapturedReplay, LogRecord};
 use app_core::log::{Consumer as Name, Entry, LogError, Offset, RECORD_OVERHEAD, Start, Stream};
@@ -25,6 +24,7 @@ use reqwest::header::{CONTENT_ENCODING, CONTENT_TYPE, HeaderValue, RETRY_AFTER};
 use serde_json::json;
 use serde_json::value::RawValue;
 use tokio::time::Instant;
+use uuid::Uuid;
 
 use crate::consumer::newer;
 use crate::json::{Object, clean, is_truthy, quoted};
