@@ -12,7 +12,8 @@ the tool needs. What is read from where: [compat/migration](compat/migration).
    cohorts, insights and dashboards, and the products below. The instance must be empty: nobody
    has signed up.
 3. **Mirror.** Set `MIRROR_URL` to the old instance and send clients here. The tokens are the
-   same. Every event goes to both, so either can be left. Logs and traces too, see below.
+   same. Every event goes to both, so either can be left. Logs and traces too, see below. Add the
+   [file for countries](install.md#3-countries-and-cities) first, or new events have none here.
 4. **`migrate copy --events`** and **`migrate copy --recordings`** bring the history,
    and **`migrate copy --logs`** logs and traces.
 5. **`migrate copy`** again, as often as you like, then **`migrate verify`**.
@@ -182,7 +183,7 @@ the attributes that link persons and sessions come with `migrate copy`.
 | An archived issue, or one that waits for a release | Resolved. A new event opens it again |
 | A rule for a tag that asks an AI | Not copied, and named |
 | Colours of tags, bypass rules, tickets elsewhere, limits, settings for sudden increases, history and summaries by AI | Not copied. The report counts them |
-| Symbols of Android and Hermes | Copied, but not used |
+| Symbols of Android, Hermes, iOS and native code | The same, and used as source maps are |
 
 ### Metrics of old experiments
 

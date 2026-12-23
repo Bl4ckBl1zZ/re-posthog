@@ -6,8 +6,9 @@ reading code and tests at 7fc77b15 on 2026-12-23. No test was run for this page;
 
 - **Proof:** names like `persons` are browser tests on the real program and databases, `tests/e2e/specs/<name>.spec.ts`.
   `web/e2e` are browser tests on a fake server: they prove the page, not the numbers.
-- **[new]**: no document named this gap before. All others are in [differences.md](differences.md), if no other
-  place is given.
+- **[new]**: no document named this gap before this page. Those that a user can notice are in
+  [differences.md](differences.md) since 13:50 of that day, which was checked again and leaves out what was built since.
+  All others were there already, if no other place is given.
 - **Severity**, of the worst gap in the row. *Blocks*: something promised cannot be done, and there is no way around it
   in the app. *Annoying*: a daily user notices, and there is another way. *Minor*: few notice.
 
@@ -47,8 +48,3 @@ reading code and tests at 7fc77b15 on 2026-12-23. No test was run for this page;
 | `migrate mirror` | `crates/ingest/tests/mirror.rs`, `crates/api/tests/mirror.rs`, `rehearsal.rs` with a real PostHog | None | - |
 | `migrate copy`, `verify` | `crates/migrate/tests/{copy,copy_products,history}.rs`, `crates/api/tests/whole_move.rs` with a real PostHog | None | - |
 | `migrate cutover`, `rollback`, `close` | `crates/migrate/tests/{copy,lost}.rs`, `crates/api/tests/whole_move.rs`, `whole_move/back.rs` | None. The tests with a real PostHog need one, so they do not run with the others | - |
-
-## Rows of differences.md that no longer hold
-
-- "Experiments: no breakdown of metrics and no quantile metrics": the editor has both
-  (`web/src/features/experiments/metric-dialog.tsx`).
