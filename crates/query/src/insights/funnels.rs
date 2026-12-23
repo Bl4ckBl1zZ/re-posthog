@@ -995,9 +995,7 @@ impl Insight<'_> {
             None if lines.is_empty() => lines.push((vec![], BTreeMap::new())),
             None => {}
             Some(by) => {
-                let size = |line: &Line| -> u64 {
-                    line.values().map(|(from, _)| from).sum()
-                };
+                let size = |line: &Line| -> u64 { line.values().map(|(from, _)| from).sum() };
                 lines.sort_by_cached_key(|(value, line)| {
                     (
                         std::cmp::Reverse(size(line)),

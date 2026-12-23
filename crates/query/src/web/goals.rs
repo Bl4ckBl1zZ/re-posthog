@@ -4,9 +4,7 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
-use super::{
-    Built, Found, Pick, Results, Web, ask, columns, in_session, is_page, timestamp,
-};
+use super::{Built, Found, Pick, Results, Web, ask, columns, in_session, is_page, timestamp};
 use crate::hogql::Action;
 use crate::hogql::ast::{CompareOp, Query};
 use crate::hogql::build::*;

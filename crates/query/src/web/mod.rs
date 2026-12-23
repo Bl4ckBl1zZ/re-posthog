@@ -216,7 +216,10 @@ impl Web {
         };
         let mut all = vec![is_met];
         if !is_empty(&goal.properties) {
-            all.push(self.target.filter("events", Scope::Event, &goal.properties)?);
+            all.push(
+                self.target
+                    .filter("events", Scope::Event, &goal.properties)?,
+            );
         }
         Ok(Some(and(all)))
     }

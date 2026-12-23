@@ -634,7 +634,12 @@ fn unwrap(mut query: &Value) -> &Value {
             query.get("kind").and_then(Value::as_str),
             query.get("source"),
         ) {
-            (Some("DataVisualizationNode" | "DataTableNode" | "InsightVizNode" | "WebVitalsQuery"), Some(source)) => {
+            (
+                Some(
+                    "DataVisualizationNode" | "DataTableNode" | "InsightVizNode" | "WebVitalsQuery",
+                ),
+                Some(source),
+            ) => {
                 query = source;
             }
             _ => break,

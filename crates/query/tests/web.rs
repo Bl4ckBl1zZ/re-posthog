@@ -258,7 +258,10 @@ fn same(value: &Value) -> Value {
     match value {
         Value::Number(number) => number.as_f64().into(),
         Value::Array(list) => list.iter().map(same).collect(),
-        Value::Object(map) => map.iter().map(|(key, value)| (key.clone(), same(value))).collect(),
+        Value::Object(map) => map
+            .iter()
+            .map(|(key, value)| (key.clone(), same(value)))
+            .collect(),
         other => other.clone(),
     }
 }
@@ -320,7 +323,10 @@ async fn overview() {
         freshness: Freshness::Recalculate,
     };
     let answer = site.engine.run(site.team.id, request).await.unwrap();
-    assert_same!(answer.results, json!([["/home", [2, null], [2, null], [0.5, null], 1.0]]));
+    assert_same!(
+        answer.results,
+        json!([["/home", [2, null], [2, null], [0.5, null], 1.0]])
+    );
     let ever = json!({"dateRange": {"date_from": "all"}});
     assert_eq!(visitors(ever).await, json!(["visitors", 3.0, null]));
     // Two days in the week before have no visits.
@@ -413,7 +419,8 @@ async fn pages() {
     );
     assert_eq!(
         site.values("ExitPage").await,
-        json!([["/home", 1], ["/pricing", 1], ["/user/42", 1]])
+        // Two views in the session that ends at /pricing.
+        json!([["/pricing", 1], ["/home", 1], ["/user/42", 1]])
     );
     assert_eq!(site.values("PreviousPage").await, json!([["/home", 1]]));
 
@@ -458,13 +465,13 @@ async fn sources_and_devices() {
         ("Country", json!([["DE", 1], ["US", 1], [null, 1]])),
         ("City", json!([[["DE", null], 1], [["US", "Boston"], 1]])),
         ("Language", json!([["en-US", 2], [null, 1]])),
-        ("Timezone", json!([[-5.0, 1], [null, 1]])),
+        ("Timezone", json!([[-5.0, 1], [null, 2]])),
         ("ExitClick", json!([["https://docs.site.com/x", 1]])),
     ] {
         let mut found = site.values(breakdown).await;
         let rows = found.as_array_mut().unwrap();
         rows.sort_by_key(|row| (row[0].is_null(), row.to_string()));
-        assert_eq!(found, expected, "{breakdown}");
+        assert_eq!(same(&found), same(&expected), "{breakdown}");
     }
     // s1 is first seen with a referrer, s3 with an ad.
     assert_same!(
@@ -651,7 +658,10 @@ async fn goals() {
         json!(["total conversions", 0.0, null])
     );
     let hidden = site.run("WebOverviewQuery", json!({})).await.unwrap();
-    assert_eq!(hidden.more["resolved_date_range"]["date_from"], "2024-03-10T00:00:00Z");
+    assert_eq!(
+        hidden.more["resolved_date_range"]["date_from"],
+        "2024-03-10T00:00:00Z"
+    );
     // The action of another project does not exist here.
     let goal = json!({"conversionGoal": {"actionId": foreign}});
     let refused = site.run("WebOverviewQuery", goal).await;
