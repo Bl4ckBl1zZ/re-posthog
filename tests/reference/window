@@ -11,7 +11,7 @@ here=$(dirname "$(readlink -f "$0")")
 repo=$(readlink -f "$here/../..")
 reference=$repo/tools/test/reference/reference
 diff=(python3 -I "$repo/tests/differential/diff.py" collect)
-full=(--kind full --seed 5 --events 6000 --ns v~ --shared-project --sections events,persons,groups,ai,errors,bots,replays)
+full=(--kind full --seed 5 --events 6000 --ns v~ --shared-project --sections "events,persons,groups,ai,errors,bots,replays")
 if [[ ${1:-} != inside ]]; then
   folder=${1:?a folder} parts4=${2:?the parts of the fourth snapshot}
   case $folder in /mnt/* | [!/]*) echo "window: the folder must be in the distro, with its whole path" >&2; exit 2 ;; esac
@@ -24,8 +24,10 @@ if [[ ${1:-} != inside ]]; then
 fi
 folder=$2 failed=0 last=start
 memory() {
+  local ids
   while sleep 10; do
-    printf '%s %s\n' "$(date +%T)" "$(docker stats --no-stream --format '{{.MemUsage}}' $(docker ps -q --filter label=reference) 2>/dev/null |
+    mapfile -t ids < <(docker ps -q --filter label=reference)
+    printf '%s %s\n' "$(date +%T)" "$(docker stats --no-stream --format '{{.MemUsage}}' "${ids[@]}" 2>/dev/null |
       awk '{ v = $1 + 0; if ($1 ~ /GiB/) v *= 1024; if ($1 ~ /KiB/) v /= 1024; s += v } END { printf "%d MB in %d containers", s, NR }')"
   done
 }

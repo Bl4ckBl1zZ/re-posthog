@@ -110,6 +110,15 @@ services:
   ingestion-ai: { <<: *common, image: *node, mem_limit: 448m }
   # Exceptions: this takes them, cymbal finds their issue and the other one resolves their frames.
   ingestion-error-tracking: { <<: *common, image: *node, mem_limit: 448m }
+  # Logs and spans.
+  capture-logs:
+    <<: *common
+    image: ghcr.io/posthog/posthog/capture-logs:master@sha256:c21bdb3d9e0834aee4443dfbc930197671241bd411b29cd6cc031eddb4b85b39
+    mem_limit: 96m
+    networks: !override [default]
+    depends_on: *capture-needs
+  ingestion-logs: { <<: *common, image: *node, mem_limit: 448m }
+  ingestion-traces: { <<: *common, image: *node, mem_limit: 448m }
   cymbal: { <<: *common, image: *cymbal, mem_limit: 192m }
   cymbal-resolution: { <<: *common, image: *cymbal, mem_limit: 192m }
   recording-api: { <<: *common, image: *node, mem_limit: 320m }
