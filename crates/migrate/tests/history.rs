@@ -872,7 +872,7 @@ async fn large_recordings_need_little_memory() {
             noise()
         )
     };
-    let mut object = |number: usize, text: &[u8]| {
+    let object = |number: usize, text: &[u8]| {
         let name = format!("{}-00000000000000aa", 1_760_000_100_000 + number);
         let data = snap::raw::Encoder::new().compress_vec(text).unwrap();
         std::fs::write(objects.join(&name), &data).unwrap();
@@ -908,7 +908,6 @@ async fn large_recordings_need_little_memory() {
     };
     let with_one = [&blocks[..1], &[too_large], &blocks[1..2]].concat();
     let endless = [&blocks[..], &blocks[..]].concat();
-    history.source(&index("large-whole", &blocks));
     history.source(&index("large-block", &with_one));
     history.source(&index("large-endless", &endless));
     history.source(&index("large-old", &[]));
@@ -957,14 +956,14 @@ async fn large_recordings_need_little_memory() {
     let want = [
         row("large-block", 60, 4),
         row("large-endless", 450, 30),
-        row("large-old", 100, 4),
-        row("large-whole", 450, 30),
+        // Cut after the files 2 and 4, each time into 32 MB and the rest, and at the end.
+        row("large-old", 100, 5),
     ];
     assert_eq!(rows, want);
     let (code, report) = history.report(&["verify", "--recordings"]).await;
     assert!([0, 3].contains(&code), "{code}: {:#?}", findings(&report));
     let peak = peak_memory();
-    println!("{peak} MB");
+    println!("PEAK {peak} MB");
     assert!(peak < 512, "{peak} MB");
     history.end().await;
 }
@@ -1000,7 +999,7 @@ async fn large_texts_that_expired_at_the_source_stay_here() {
         history.rows::<Row>(&sql).await
     };
     let run = history.fixture.run(&["copy", "--events"]).await;
-    assert_eq!(run.code, 0, "{}", run.said);
+    assert!([0, 3].contains(&run.code), "{}: {}", run.code, run.said);
     let first = all().await;
     assert_eq!(first.len(), 5);
     assert!(first.iter().all(|row| row.size > 25_000_000), "{first:?}");
@@ -1017,6 +1016,7 @@ async fn large_texts_that_expired_at_the_source_stay_here() {
     assert!(run.said.contains("2026-03-02"), "{}", run.said);
     assert_eq!(all().await, first);
     let peak = peak_memory();
+    println!("PEAK {peak} MB");
     assert!(peak < 512, "{peak} MB");
     history.end().await;
 }

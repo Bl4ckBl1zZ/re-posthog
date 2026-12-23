@@ -533,7 +533,7 @@ async fn measure() {
         );
     }
     if parts.get("texts").is_none() {
-        if !parts.has(10) {
+        if !parts.has(events / 10_000_000 + 2) {
             return;
         }
         let limits = if is_small {
