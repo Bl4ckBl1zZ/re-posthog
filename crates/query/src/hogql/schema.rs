@@ -419,6 +419,9 @@ pub(crate) const PROPERTY_COLUMNS: [(&str, &str); 41] = [
     ("gad_source", "p_gad_source"),
 ];
 
+/// The same for persons: see `migrations/clickhouse/0014_person_columns.sql`.
+const PERSON_COLUMNS: [(&str, &str); 2] = [("email", "p_email"), ("name", "p_name")];
+
 /// The names that `p_ad_ids` can have, in the order in which they are shown.
 const AD_IDS: [&str; 15] = [
     "gclid",
@@ -450,7 +453,7 @@ pub(crate) struct TableUse {
     columns: Vec<(Sql, Name)>,
     /// The same, by what is read.
     known: HashMap<String, Name>,
-    /// Those of [`PROPERTY_COLUMNS`] and [`CUSTOM`] that are read.
+    /// Those of [`PROPERTY_COLUMNS`], [`CUSTOM`] and [`PERSON_COLUMNS`] that are read.
     more: BTreeSet<&'static str>,
     overrides: bool,
     person: Option<Box<TableUse>>,
@@ -458,8 +461,8 @@ pub(crate) struct TableUse {
     session: Option<Box<TableUse>>,
     /// Limits on the time of events, as operator and constant.
     bounds: Vec<(&'static str, Sql)>,
-    /// The only person whose events are wanted.
-    only_person: Option<Sql>,
+    /// The only person or group whose events are wanted.
+    only: Option<Only>,
 }
 
 /// Names inside the subquery of a table.
@@ -474,6 +477,9 @@ const GROUP: [Name; 5] = [
     Name::Fixed("g3"),
     Name::Fixed("g4"),
 ];
+
+/// The columns of events with the keys of their groups.
+const GROUP_KEYS: [&str; 5] = ["group_0", "group_1", "group_2", "group_3", "group_4"];
 
 /// Longer sessions than this are not found by a filter on time.
 const SESSION_DAYS: i64 = 3;
@@ -499,7 +505,7 @@ impl TableUse {
             groups: Default::default(),
             session: None,
             bounds: vec![],
-            only_person: None,
+            only: None,
         }
     }
 
@@ -568,9 +574,19 @@ impl TableUse {
         Some(Sql::Column(self.name, *name))
     }
 
-    /// Limits what is read, when the query wants only this person.
-    pub(crate) fn limit_person(&mut self, person: Sql) {
-        self.only_person = Some(person);
+    /// The generated names of the keys of groups that the query uses.
+    pub(crate) fn group_column_names(&self) -> Vec<(&'static str, Sql)> {
+        let groups = GROUP_KEYS.into_iter().filter_map(|key| {
+            let is_key = |(sql, _): &&(Sql, Name)| self.view == View::Events && *sql == row(key);
+            let (_, name) = self.columns.iter().find(is_key)?;
+            Some((key, Sql::Column(self.name, *name)))
+        });
+        groups.collect()
+    }
+
+    /// Limits what is read, when the query wants only this person or group.
+    pub(crate) fn limit_to(&mut self, only: Only) {
+        self.only = Some(only);
     }
 
     /// Limits what is read, when the query filters on a time column.
@@ -641,6 +657,17 @@ impl TableUse {
         json_value(shared, row("properties"), path)
     }
 
+    /// A property of the persons that this table reads.
+    fn person_property(&mut self, shared: &mut Shared, path: &[Key]) -> Sql {
+        if let [Key::Name(name)] = path
+            && let Some((_, column)) = PERSON_COLUMNS.iter().find(|(known, _)| known == name)
+        {
+            self.more.insert(column);
+            return row(column);
+        }
+        json_value(shared, row("properties"), path)
+    }
+
     fn property(
         &mut self,
         shared: &mut Shared,
@@ -662,6 +689,10 @@ impl TableUse {
         }
         let value = match owner {
             Some(PropertyOwner::Event) => self.event_property(shared, path),
+            // Not those that an event has of its person at that time.
+            Some(PropertyOwner::Person) if self.view == View::Persons => {
+                self.person_property(shared, path)
+            }
             _ => json_value(shared, json, path),
         };
         let known = match path {
@@ -968,15 +999,15 @@ impl TableUse {
     pub(crate) fn finish(mut self, env: &Environment) -> Source {
         let team = env.team;
         let more: Vec<&str> = std::mem::take(&mut self.more).into_iter().collect();
-        let only_person = self.only_person.take();
+        let only = self.only.take();
         let scan = |table| {
             Source::Table(Scan {
-                person: match table {
-                    Table::Events => only_person.clone(),
+                only: match table {
+                    Table::Events => only.clone(),
                     _ => None,
                 },
                 more: match table {
-                    Table::Events => more.clone(),
+                    Table::Events | Table::Persons => more.clone(),
                     _ => vec![],
                 },
                 table,
@@ -1021,8 +1052,7 @@ impl TableUse {
                     }
                 };
                 join(self.person, person_id);
-                let keys = ["group_0", "group_1", "group_2", "group_3", "group_4"];
-                for (group, key) in self.groups.into_iter().zip(keys) {
+                for (group, key) in self.groups.into_iter().zip(GROUP_KEYS) {
                     join(group, Some(row(key)));
                 }
                 join(self.session, Some(session_key()));
@@ -1103,7 +1133,7 @@ pub(crate) fn cohort_members(env: &Environment, cohort: &Cohort) -> Query {
         from: Some(Source::Table(Scan {
             table: Table::CohortMembers,
             more: vec![],
-            person: None,
+            only: None,
             team: env.team,
             name: ROW,
         })),
@@ -1183,26 +1213,33 @@ mod tests {
 
     /// The migration must make the columns as queries expect them.
     #[test]
-    fn property_columns_are_those_of_the_migration() {
-        let file = concat!(
+    fn property_columns_are_those_of_the_migrations() {
+        let events = concat!(
             include_str!("../../../../migrations/clickhouse/0003_property_columns.sql"),
             include_str!("../../../../migrations/clickhouse/0004_errors.sql"),
             include_str!("../../../../migrations/clickhouse/0006_ai_properties.sql"),
             include_str!("../../../../migrations/clickhouse/0008_web_columns.sql")
         );
         let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
-        let made: Vec<String> = words(file)
-            .split("ADD COLUMN IF NOT EXISTS ")
-            .filter(|part| part.starts_with("p_"))
-            .map(|part| part.split(" CODEC").next().unwrap_or_default().to_owned())
-            .filter(|column| !column.starts_with("p_ad_ids"))
-            .collect();
-        let expected = PROPERTY_COLUMNS.iter().map(|(name, column)| {
-            format!(
-                "{column} Nullable(String) MATERIALIZED \
-                 JSONExtract(properties, '{name}', 'Nullable(String)')"
-            )
-        });
-        assert_eq!(made, expected.collect::<Vec<_>>());
+        let made = |file: &str| -> Vec<String> {
+            words(file)
+                .split("ADD COLUMN IF NOT EXISTS ")
+                .filter(|part| part.starts_with("p_"))
+                .map(|part| part.split(" CODEC").next().unwrap_or_default().to_owned())
+                .filter(|column| !column.starts_with("p_ad_ids"))
+                .collect()
+        };
+        let expected = |columns: &[(&str, &str)]| -> Vec<String> {
+            let columns = columns.iter().map(|(name, column)| {
+                format!(
+                    "{column} Nullable(String) MATERIALIZED \
+                     JSONExtract(properties, '{name}', 'Nullable(String)')"
+                )
+            });
+            columns.collect()
+        };
+        assert_eq!(made(events), expected(&PROPERTY_COLUMNS));
+        let persons = include_str!("../../../../migrations/clickhouse/0014_person_columns.sql");
+        assert_eq!(made(persons), expected(&PERSON_COLUMNS));
     }
 }

@@ -1,6 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { getRouteApi, Link, linkOptions } from '@tanstack/react-router'
-import { FlaskRound, Plus, Trash2 } from 'lucide-react'
+import { Plus, Rocket, Trash2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 
 import { useMutation } from '@/api/mutation'
@@ -102,7 +102,7 @@ export function EarlyAccessPage() {
               })
             }
             empty={
-              <EmptyState icon={<FlaskRound size={20} aria-hidden />} title={search.search ? 'No feature fits' : 'No early access features yet'}>
+              <EmptyState icon={<Rocket size={20} aria-hidden />} title={search.search ? 'No feature fits' : 'No early access features yet'}>
                 {!search.search && 'Make one, and show people in your app what they can join.'}
               </EmptyState>
             }

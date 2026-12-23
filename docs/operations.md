@@ -21,6 +21,11 @@ when it merges. Measured with 4 million events in 384 parts: 0.2 s for the files
 no file rewrites stored events. If one ever has to, the app starts working while the last
 rewrite goes on. Dropping an index took 17 ms for each part of the table (`system.parts`).
 
+One change of Postgres takes longer, once: 0033 adds an index for the search of persons and
+rewrites that table. That took 30 s for a million persons, in which nothing can be read from
+or written to it. Events are accepted meanwhile and processed afterwards. The table needs
+its own size again as free space on the disk for that time.
+
 ## When the databases do not work
 
 Events are accepted and kept on disk while Postgres or ClickHouse is away, slow or
@@ -54,6 +59,14 @@ hide lost events. It stays up, answers SDKs with 503, so they keep their events 
 again, and says in its output and on the page about the instance what is missing. It looks
 again every 30 seconds.
 
+| It says `NO EVENTS ARE ACCEPTED:` and | |
+|---|---|
+| `THE LOG IS MISSING` | No log in `/data/log`, but there was one. With `and /data has blobs, ingest`, only the log is gone; without it, the whole volume is another one |
+| `the log in /data/log is another one` | The data volume of another installation |
+| `THE LOG IS TOO OLD: at least … records that it had are not in it` | An older copy of the right log |
+
+`install` and `update` then end with an error and show this text.
+
 - Usually the data volume is not mounted, or it is the wrong one. Mount the right one.
 - If the log is really gone, or you want to use what is there:
   `docker compose exec app /analytics log accept`. Without a log it makes a new one. Events
@@ -63,6 +76,9 @@ It also refuses a log that lacks records which the database has seen in it: that
 copy, for example one that was copied by hand to a new machine while the app still ran. Stop
 the app, copy `/data` again and start it there. If only Postgres is from a backup and the log
 stayed, the app goes on.
+
+If the data volume is lost, also in Dokploy, for example because it deleted unused
+volumes: start the stack, and restore the newest backup, without what came after it, with `./analytics restore <backup>`.
 
 A restore needs nothing of this: a restored log says which log it is a copy of.
 

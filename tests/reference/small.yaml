@@ -4,7 +4,7 @@ services:
   db: { mem_limit: 320m }
   clickhouse: { mem_limit: 1536m }
   web:
-    mem_limit: 2304m
+    mem_limit: 3g   # 2.2 GB before the first question
     # One process with PostHog in it, not two: there is only one worker to share with.
     environment: { POSTHOG_GRANIAN_PRELOAD: "false", MALLOC_ARENA_MAX: "2" }
     depends_on: !override

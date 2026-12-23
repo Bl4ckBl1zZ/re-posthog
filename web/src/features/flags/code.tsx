@@ -42,7 +42,15 @@ export function FlagCode({ flag }: { flag: FeatureFlag }) {
           />
         }
       >
-        <CodeBlock code={snippet.code} label={`${snippet.label} code`} />
+        <div className="flex flex-col gap-3">
+          <CodeBlock code={snippet.code} label={`${snippet.label} code`} />
+          {snippet.older && (
+            <>
+              <p className="text-muted">With a version before {snippet.older.before}:</p>
+              <CodeBlock code={snippet.older.code} label={`${snippet.label} code for older versions`} />
+            </>
+          )}
+        </div>
       </Panel>
       {snippet.local && (
         <Panel

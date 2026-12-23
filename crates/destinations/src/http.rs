@@ -6,6 +6,7 @@ use app_core::activity;
 use app_core::auth::{Scope, TeamAccess};
 use app_core::context::Context;
 use app_core::error::{ApiError, ErrorBody};
+use app_core::http::with_slash;
 use app_core::ids::TeamId;
 use app_core::outgoing::Outcome;
 use axum::Json;
@@ -33,13 +34,15 @@ const MOST: i64 = 200;
 const MAX_INPUTS: usize = 256 << 10;
 
 pub fn routes() -> OpenApiRouter<Context> {
-    OpenApiRouter::new()
-        .routes(routes!(list_templates))
-        .routes(routes!(list, create))
-        .routes(routes!(test))
-        .routes(routes!(get, update, delete))
-        .routes(routes!(deliveries))
-        .routes(routes!(retry))
+    let endpoints = [
+        routes!(list_templates),
+        routes!(list, create),
+        routes!(test),
+        routes!(get, update, delete),
+        routes!(deliveries),
+        routes!(retry),
+    ];
+    endpoints.into_iter().fold(OpenApiRouter::new(), with_slash)
 }
 
 type Inputs = Map<String, Value>;

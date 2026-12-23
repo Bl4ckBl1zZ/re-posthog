@@ -99,7 +99,7 @@ export function DashboardsPage() {
             },
             {
               id: 'created_by',
-              header: 'Made by',
+              header: 'Created by',
               belowOnPhone: true,
               sortValue: ({ created_by }) => created_by?.first_name || created_by?.email,
               cell: ({ created_by }) => created_by?.first_name || created_by?.email || '',

@@ -446,6 +446,98 @@ async fn events_query() {
     assert_eq!(answer.await.unwrap().results, json!([]));
 }
 
+/// What the page of a group asks. Fewer events are read, with the same result.
+#[tokio::test]
+async fn events_and_people_of_a_group() {
+    let (context, engine, team) = setup(|_| {}).await;
+    let time = "2024-04-01 09:00:00";
+    let of = |name: &str, id: &str, group: &str, who: u128, version: u32| {
+        let mut row = event(team.id, name, id, time, json!({}));
+        row["group_0"] = json!(group);
+        row["person_id"] = json!(person(who));
+        row["version"] = json!(version);
+        row
+    };
+    let sent_first = of("moved", "g1", "acme", 1, 1);
+    let mut sent_again = of("moved", "g1", "other", 1, 2);
+    sent_again["uuid"] = sent_first["uuid"].clone();
+    let events = [
+        of("here", "g1", "acme", 1, 1),
+        of("elsewhere", "g1", "other", 1, 1),
+        of("without", "g1", "", 1, 1),
+        of("here", "g2", "acme", 2, 1),
+        sent_first,
+        sent_again,
+    ];
+    insert(&context.clickhouse, "events", &events).await;
+    let ask = async |query: &str, values: Value| {
+        let query = request(json!({"kind": "HogQLQuery", "query": query, "values": values}));
+        engine.run(team.id, query).await.unwrap().results
+    };
+    let events = "SELECT event, distinct_id FROM events WHERE $group_0 = {key}
+        AND event != 'purchase' ORDER BY event, distinct_id";
+    assert_eq!(
+        ask(events, json!({"key": "acme"})).await,
+        json!([["here", "g1"], ["here", "g2"]])
+    );
+    assert_eq!(
+        ask(events, json!({"key": "other"})).await,
+        json!([["elsewhere", "g1"], ["moved", "g1"]])
+    );
+    assert_eq!(ask(events, json!({"key": "nobody"})).await, json!([]));
+    let names = "SELECT toString(id), properties.email, properties.name FROM persons
+        WHERE id IN {ids} ORDER BY id LIMIT 500";
+    assert_eq!(
+        ask(names, json!({"ids": [person(1), person(77)]})).await,
+        json!([[person(1), "one@example.com", null]])
+    );
+}
+
+/// The newest days are read first, which must not change what a page has.
+#[tokio::test]
+async fn pages_of_events_are_the_same_wherever_the_events_are() {
+    let (context, engine, team) = setup(|_| {}).await;
+    let now = chrono::Utc::now();
+    let hours = [1, 2, 23, 25, 49, 24 * 6, 24 * 8, 24 * 9, 24 * 29, 24 * 31];
+    let events: Vec<Value> = hours
+        .iter()
+        .map(|hours| {
+            let time = now - chrono::Duration::hours(*hours);
+            let time = time.format("%F %T").to_string();
+            event(team.id, &format!("h{hours}"), "u3", &time, json!({}))
+        })
+        .collect();
+    insert(&context.clickhouse, "events", &events).await;
+    let expected: Vec<String> = hours[..9].iter().map(|hours| format!("h{hours}")).collect();
+    for limit in 1..=10 {
+        for by_offset in [false, true] {
+            let mut found: Vec<String> = vec![];
+            let mut before = None;
+            loop {
+                let mut node = json!({"kind": "EventsQuery", "limit": limit, "after": "-30d",
+                    "select": ["event", "timestamp", "uuid"]});
+                match &before {
+                    _ if by_offset => node["offset"] = json!(found.len()),
+                    Some(before) => node["before"] = json!(before),
+                    None => {}
+                }
+                let answer = engine.run(team.id, request(node)).await.unwrap();
+                let rows = answer.results.as_array().unwrap().clone();
+                found.extend(rows.iter().map(|row| row[0].as_str().unwrap().to_owned()));
+                assert_eq!(answer.has_more, found.len() < expected.len(), "{limit}");
+                if !answer.has_more {
+                    break;
+                }
+                assert_eq!(rows.len(), limit);
+                let last = rows.last().unwrap();
+                let text = |index: usize| last[index].as_str().unwrap();
+                before = Some(format!("{}|{}", text(1), text(2)));
+            }
+            assert_eq!(found, expected, "{limit} {by_offset}");
+        }
+    }
+}
+
 /// Counts pairs of numbers, which takes minutes. `mark` makes it unlike others.
 fn slow(mark: u32) -> String {
     format!(

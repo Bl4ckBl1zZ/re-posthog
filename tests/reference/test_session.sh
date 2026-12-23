@@ -11,9 +11,9 @@ cp "$repo/tests/reference/session" "$T/repo/tests/reference/"
 export LOG=$T/log T PATH=$T/bin:$PATH
 stub() { printf '#!/bin/bash\n%s\n' "$2" >"$1"; chmod +x "$1"; }
 stub "$T/repo/tools/test/reference/reference" 'echo "reference $*" | sed "s/ -- .*//" >>"$LOG"; if [[ $1 == run ]]; then while [[ $1 != -- ]]; do shift; done; shift; "$@"; fi'
-stub "$T/repo/tests/differential/record" 'echo record >>"$LOG"; [[ ! -e $T/no-events ]] || exit 3; touch "$1"/{load,prepare}.done; echo x >"$2"; exit 1'
+stub "$T/repo/tests/differential/record" 'echo record >>"$LOG"; [[ ! -e $T/no-events ]] || exit 3; bash -c "$WITH_PREPARE"; touch "$1"/{load,prepare}.done; echo x >"$2"; exit 1'
 stub "$T/bin/dev" 'echo "export LANE=$2"'
-stub "$T/bin/python3" 'echo "${*: -2}" >>"$LOG"'
+stub "$T/bin/python3" 'if [[ $* == *definitions ]]; then echo "${*: -1}"; [[ ! -e $T/no-flags ]]; else echo "${*: -2}"; fi >>"$LOG"'
 stub "$T/move" 'echo "move $WHOLE_MOVE ${WHOLE_MOVE_FRESH:-} $LANE" >>"$LOG"; [[ $(cat "$T/break" 2>/dev/null) != "$WHOLE_MOVE" ]]'
 stub "$T/mirror" 'echo "mirror $LANE" >>"$LOG"; [[ $(cat "$T/break" 2>/dev/null) != the-test ]]'
 failed=0
@@ -21,7 +21,7 @@ go() { : >"$LOG"; MOVE=$T/move MIRROR=$T/mirror bash "$T/repo/tests/reference/se
 check() { # name, wanted code, found code, wanted log
   if [[ $2 == "$3" && $(tr '\n' ';' <"$LOG") == "$4" ]]; then echo "ok   $1"; else echo "FAIL $1: $3, $(tr '\n' ';' <"$LOG")"; cat "$T/out"; failed=1; fi
 }
-start="reference run --set rehearsal --fresh --stage load;record;reference stage rehearsal;--only-recordings 12;reference stage databases;move copy 1 g;reference stage ingest;move mirror  g;mirror ingest:22600;"
+start="reference run --set rehearsal --fresh --stage load;record;--only-definitions;reference stage rehearsal;--only-recordings 12;reference stage databases;move copy 1 g;reference stage ingest;move mirror  g;mirror ingest:22600;"
 rest="reference stage databases;move history  g;reference stage verify;move ask  g;reference stage ingest;move finish  g;"
 go --fresh; check "everything, in order" 0 $? "$start$rest"
 go; check "nothing twice" 0 $? "reference run --set rehearsal --stage databases;"
@@ -39,6 +39,11 @@ rm "$T/break"
 rm -r "$T/folder"; echo the-test >"$T/break"
 go --fresh; check "the move does not need the mirror test" 1 $? "$start$rest"
 rm "$T/break"
+
+rm -r "$T/folder"; touch "$T/no-flags"
+ONLY=recording go --fresh; check "only the recording" 0 $? "reference run --set rehearsal --fresh --stage load;record;--only-definitions;"
+rm "$T/no-flags"
+go; check "  the rest later, with what failed" 0 $? "reference run --set rehearsal --stage databases;reference stage prepare;--only-definitions;${start#*--only-definitions;}$rest"
 
 rm -r "$T/folder"; touch "$T/no-events"
 go --fresh; check "nothing without events" 1 $? "reference run --set rehearsal --fresh --stage load;record;"

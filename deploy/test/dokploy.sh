@@ -177,7 +177,13 @@ docker volume rm "${app}_app-data" > /dev/null
 client deploy analytics > /dev/null
 for _ in {1..60}; do if docker logs "$app-app-1" 2>&1 | grep -q 'THE LOG IS MISSING'; then break; fi; sleep 1; done
 docker logs "$app-app-1" 2>&1 | grep 'THE LOG IS MISSING' | tail -1 | cut -c1-300 || fail 'it does not say that the log is missing'
-[[ $(site -o /dev/null -w '%{http_code}' "$URL/_ready") == 503 ]] || fail 'it started empty'
+# Traefik finds the new container a little later.
+for _ in {1..30}; do
+  answer=$(site -w '\n%{http_code}' "$URL/_ready")
+  if [[ $answer == *'no events are accepted'*503 ]]; then break; fi
+  sleep 1
+done
+[[ $answer == *'no events are accepted'*503 ]] || fail "it started empty: $answer"
 quietly "$code/analytics" restore "$last" --yes
 ready
 complete "$work/before"
