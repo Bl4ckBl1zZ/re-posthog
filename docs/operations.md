@@ -346,6 +346,27 @@ Settings that must stay, because events could get lost or doubled without them:
 
 The rest of the configuration is only about size.
 
+## When people ask for too much
+Queries never hold up events. Two queries run at a time, a third one for somebody who has nothing
+running and has waited 3 seconds, and the others wait their turn. A query over the whole JSON of
+the events runs one at a time. One query gets 700 MB and 60 seconds, and all of them together
+1.1 GB, so that ClickHouse keeps room for events. A query that needs more runs again with one
+thread, which needs less, or alone if others had the memory, and then ends with a message that
+says so. When somebody closes the page, their queries stop within a second.
+
+Measured with `tools/test/run queries`: the whole stack with 2 CPUs and 4 GB, 15 million events, 500
+new events per second for a minute, and queries over all properties of all events. p99 in ms:
+
+| Open queries | `/e/` | `/flags/` | Until all events are visible | ClickHouse, without page cache |
+|---|---|---|---|---|
+| none | 93 | 3 | 0.3 s | 319 MB |
+| 1 | 66 | 7 | 1.6 s | 328 MB |
+| 5 | 51 | 8 | 0.7 s | 604 MB |
+| 20 | 93 | 6 | 2.1 s | 466 MB |
+| 20 that each need more memory than there is | 60 | 8 | 1.0 s | 1119 MB |
+
+No event was refused, lost or doubled.
+
 ## Deletes that ClickHouse loses
 Found with ClickHouse 26.8.72.6: if several `DELETE FROM` or `ALTER TABLE ... UPDATE` for one
 table are sent at the same time, one can be lost. It returns without an error and
