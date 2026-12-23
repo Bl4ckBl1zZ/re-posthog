@@ -22,7 +22,7 @@ Phase 1 is running. Started 2026-12-22. The limit of 8 agents was lifted by the 
 | F2 Charts | merged (PR 7) | charts:22100 | web/src/charts |
 | G1 Migration base and check | PR 11, fixing re-check findings (6 before copy); migration 0009 | g | crates/migrate except convert |
 | G2 Format converters | merged (PR 14) | convert:22200 | crates/migrate/src/convert |
-| H1 Reference PostHog, differential tests | running | h | tests/reference, tests/differential, tools/test/reference |
+| H1 Reference PostHog, differential tests | PR 28 (f6d2e94), review running; later extend the traffic for each product; the filled migration source is in `/home/dev/reference` (stopped) | h | tests/reference, tests/differential, tools/test/reference |
 | H2 SDK, load, crash and browser tests | PR 25, review running | sdke2e:22300 | tests/{sdk,load,crash,e2e}, tools/test |
 | P1 Images, install, backup | PR 12, fixed (1892bcb), re-check running | pack:22400 | deploy, Dockerfile, docs/install.md, docs/operations.md |
 | A2 Capture endpoints | PR 18, fixing re-check findings (2 high: small requests starved, windows charged in full), then short re-check of those | cap:22500 | crates/capture except disk_log |
@@ -108,6 +108,9 @@ trend 22 ms, with `FINAL` 263 ms.
 - Flags: patterns above the size limit match nothing without an error, as in PostHog.
 - Wiring: an endpoint for metrics; jobs and flags already offer theirs as Prometheus text.
 - CI starts SeaweedFS (pinned) for the S3 test of the recordings (PR 27).
+- PostHog answers by chance for several `$groupidentify` of one group in a batch, and for two
+  ids of one person changing it at the same time: accepted differences, ours is fixed.
+  A change of only `$current_url`, `$browser` and the like is not stored on the person.
 - Rule: bytes of a deleted recording are wiped from shared files within 7 days.
 - The ClickHouse client sets `wait_end_of_query=1`, so ClickHouse writes every result to
   its own disk. Give the read client a `buffer_size` (lane E, after its review).
