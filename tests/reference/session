@@ -3,7 +3,7 @@
 # (crates/api/tests/whole_move.rs) and the mirror (crates/api/tests/rehearsal.rs).
 #   MOVE=<binary> MIRROR=<binary> bash tests/reference/session FOLDER [--fresh]
 # FOLDER, in the distro, keeps what is done. After a stop the same command goes on,
-# without --fresh. QUESTIONS=<names of wide.py, with | between> asks these again. NUMBERS=1 asks about cohorts with 1e400 at the end. ONLY=recording ends after it, the others can follow another day. The binaries must be built before; without one, its steps are left out.
+# without --fresh. QUESTIONS=<names of wide.py, with | between> asks these again. A script `before-move` in FOLDER runs once before the copy. ONLY=recording ends after it, the others can follow another day. The binaries must be built before; without one, its steps are left out.
 # shellcheck disable=SC2317  # called through step
 set -euo pipefail
 here=$(dirname "$(readlink -f "$0")")
@@ -83,8 +83,7 @@ if [[ ${1:-} != inside ]]; then
     # The stage of the first step that is left.
     first=databases
     for next in definitions:prepare refused:ask ${QUESTIONS:+questions:ask} recordings:rehearsal schema:databases move-copy:databases move-mirror:ingest mirror:ingest \
-      move-history:ingest move-ask:verify flags:verify move-finish:ingest move-back:ingest \
-      ${NUMBERS:+numbers-send:ingest numbers:prepare}; do
+      move-history:ingest move-ask:verify flags:verify move-finish:ingest move-back:ingest; do
       if [[ ! -e $folder/${next%:*}.done ]]; then first=${next#*:}; break; fi
     done
   fi
@@ -110,6 +109,10 @@ step recordings rehearsal python3 -I "$repo/tools/test/reference/source.py" --on
 step schema databases bash "$here/schema" "$folder/schema" || true
 moving=1
 if [[ -z ${MOVE:-} ]]; then moving=0; fi
+# Work on the source that is wanted once, such as taking out what a test left there.
+if [[ -e $folder/before-move ]]; then
+  if step before-move databases bash "$folder/before-move"; then rm "$folder/before-move" "$folder/before-move.done"; fi
+fi
 ((!moving)) || step move-copy databases move copy || moving=0
 ((!moving)) || step move-mirror ingest move mirror || moving=0
 [[ -z ${MIRROR:-} ]] || step mirror ingest mirror || true
@@ -120,10 +123,5 @@ if [[ -z ${MOVE:-} ]]; then moving=0; fi
 step flags verify python3 -I "$here/ask_flags.py" "$folder/flags.json" || true
 ((!moving)) || step move-finish ingest move finish || moving=0
 ((!moving)) || step move-back ingest move back || moving=0
-if [[ -n ${NUMBERS:-} ]]; then
-  if step numbers-send ingest python3 -I "$here/ask_numbers.py" send; then
-    step numbers prepare python3 -I "$here/ask_numbers.py" ask "$folder/numbers.json" || true
-  fi
-fi
 begin "the end"
 exit "$failed"
