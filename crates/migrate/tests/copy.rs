@@ -1011,6 +1011,7 @@ async fn verify_asks_both_servers() {
     let mut fixture = Fixture::new("copy_servers").await;
     checked(&fixture).await;
     copied(&fixture).await;
+
     let (old, new) = (MockServer::start().await, MockServer::start().await);
     let json = |body: Value| ResponseTemplate::new(200).set_body_json(body);
     for (server, preflight) in [
@@ -1125,7 +1126,15 @@ async fn flags_on_a_copied_cohort_work() {
                    '{"kind": "HogQLQuery", "query": "SELECT person_id FROM events"}');
                INSERT INTO posthog_featureflag (id, team_id, key, name, filters, active, deleted, created_at) VALUES
                  (30, 1, 'gold', '', '{"groups": [{"properties": [{"key": "id", "type": "cohort", "value": 30}],
-                   "rollout_percentage": 100}]}', true, false, '2025-01-01Z')"#,
+                   "rollout_percentage": 100}]}', true, false, '2025-01-01Z');
+               INSERT INTO posthog_cohort (id, team_id, name, filters, groups, is_static, created_at) VALUES
+                 (32, 1, 'Huge', '{"properties": {"type": "OR", "values": [{"type": "AND", "values": [
+                   {"type": "person", "key": "n", "value": 1e400, "operator": "lt"}]}]}}', '[]', false, '2025-01-01Z');
+               INSERT INTO posthog_featureflag (id, team_id, key, name, filters, active, deleted, created_at) VALUES
+                 (32, 1, 'huge', '', '{"groups": [{"properties": []}, {"properties": [
+                   {"key": "id", "type": "cohort", "value": 32}]}]}', true, false, '2025-01-01Z'),
+                 (33, 1, 'itself', '', '{"groups": [{"properties": [
+                   {"key": "n", "type": "person", "value": 1e400, "operator": "lt"}]}]}', true, false, '2025-01-01Z')"#,
         )
         .await;
     checked(&fixture).await;
@@ -1138,6 +1147,12 @@ async fn flags_on_a_copied_cohort_work() {
         json!([{"key": "tier", "nested": false, "query": null},
                {"key": null, "nested": false, "query": "HogQLQuery"}])
     );
+
+    // A number that nobody can calculate stays one, so that nothing starts to work here.
+    let sql = "SELECT count(*) FROM (SELECT filters FROM cohorts WHERE id = 32 \
+               UNION ALL SELECT filters FROM feature_flags WHERE id = 33) AS found \
+               WHERE jsonb_path_exists(filters, '$.** ? (@.type() == \"number\" && @ > 1e399)')";
+    assert_eq!(rows(&fixture, sql).await, json!([{"count": 2}]));
 
     let (old, new) = (MockServer::start().await, MockServer::start().await);
     for (server, preflight) in [
@@ -1178,6 +1193,14 @@ async fn flags_on_a_copied_cohort_work() {
     let run = fixture.run(&args).await;
     compared(&run);
     assert_eq!(about(&run), Vec::<String>::new());
+    let all = common::findings(&run.report());
+    let huge = |f: &&String| f.contains("1e308") || f.contains("[flag 32]");
+    let huge: Vec<_> = all.iter().filter(huge).collect();
+    assert_eq!(huge.len(), 2, "{huge:#?}");
+    assert!(huge.iter().all(|f| f.starts_with("warning")), "{huge:#?}");
+    let blocked = all.iter().filter(|f| f.starts_with("blocker"));
+    let blocked: Vec<_> = blocked.filter(|f| f.contains("cohorts")).collect();
+    assert!(blocked.is_empty(), "{blocked:#?}");
 
     // The old mistake: one level too deep.
     let deep = "UPDATE cohorts SET filters = jsonb_build_object('filters', filters) WHERE id = 30";
@@ -1187,6 +1210,10 @@ async fn flags_on_a_copied_cohort_work() {
     for text in ["cannot be evaluated here", "than the old server"] {
         assert!(found.iter().any(|f| f.contains(text)), "{text}: {found:#?}");
     }
+    let all = common::findings(&run.report());
+    let cohort = |f: &String| f.starts_with("blocker cohorts [environment 1]");
+    let cohort = all.iter().find(|f| cohort(f)).unwrap();
+    assert!(cohort.contains("flags use them"), "{cohort}");
     // Who, and what both say.
     let report = run.report();
     let sections = report["sections"].as_array().unwrap().iter();

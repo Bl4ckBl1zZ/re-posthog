@@ -201,6 +201,7 @@ open, before you finish. What is done already is not in it.
   `--old-flags` also those of the old server, for 50 persons. It gets no events from that.
 - Code around old errors: a sample of 500 frames.
 - Metrics of experiments that were converted are listed as not comparable.
+- Cohorts: which ones cannot be calculated here. Those that flags use stop the cutover.
 - Insights: the numbers of each saved one for the same 30 days, which are over. Other days:
   `--from 2026-01-01 --to 2026-01-31`. This needs `MIGRATE_SOURCE_API_URL` and a personal API
   key in `MIGRATE_SOURCE_API_KEY`. Without them it says that they were not compared.

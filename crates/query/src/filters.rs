@@ -727,6 +727,12 @@ fn one(target: &Expr, operator: &str, value: &Value, rules: &Rules) -> Result<Ex
 fn number(value: &Value) -> Option<f64> {
     let number = match value {
         Value::Number(number) => number.as_f64(),
+        // Stored numbers above 1e308 come as text. No property is as large, so the largest
+        // number that there is gives the same answers.
+        Value::String(text) if text.trim().ends_with(|c: char| c.is_ascii_digit()) => {
+            let number = text.trim().parse::<f64>().ok();
+            number.map(|number| number.clamp(f64::MIN, f64::MAX))
+        }
         Value::String(text) => text.trim().parse().ok(),
         _ => None,
     };

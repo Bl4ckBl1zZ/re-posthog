@@ -213,6 +213,9 @@ pub struct Flag {
     pub in_cycle: bool,
     /// Its patterns need too much memory.
     pub too_large: bool,
+    /// It uses a cohort that serde cannot hold, directly or through another one. PostHog
+    /// reads all cohorts at once, so the flag fails whatever its other conditions say.
+    pub unreadable_cohort: bool,
 }
 
 impl Flag {
@@ -232,6 +235,7 @@ impl Flag {
             missing_dependency: false,
             in_cycle: false,
             too_large: false,
+            unreadable_cohort: false,
         }
     }
 
@@ -643,6 +647,7 @@ impl Definitions {
                 missing_dependency: false,
                 in_cycle: false,
                 too_large: false,
+                unreadable_cohort: false,
             };
             flag.too_large = prepare(flag.properties(), &mut patterns).is_none();
             if flag.too_large {
@@ -700,7 +705,15 @@ impl Definitions {
             .collect();
         let needed = sorted.iter().flat_map(Flag::properties);
         let needed: Vec<i64> = needed.filter_map(PropertyFilter::cohort_id).collect();
-        let cohorts = read_cohorts(cohorts, needed, &mut patterns);
+        let (cohorts, unreadable_cohorts) = read_cohorts(cohorts, needed, &mut patterns);
+        for flag in &mut sorted {
+            let is_unreadable = |filter: &PropertyFilter| {
+                let id = filter.cohort_id();
+                id.is_some_and(|id| unreadable_cohorts.contains(&id))
+            };
+            let uses_one = flag.properties().any(is_unreadable);
+            flag.unreadable_cohort = uses_one;
+        }
         let is_static = cohorts.iter().filter(|(_, cohort)| cohort.is_static);
         Self {
             by_id,
@@ -824,14 +837,17 @@ pub fn read_filters(filters: &Value) -> Option<Filters> {
     readable.then(|| Filters::deserialize(filters).ok())?
 }
 
-/// The needed cohorts and those they refer to.
+/// The needed cohorts and those they refer to. Also those that refer to one that serde
+/// cannot hold, and that one itself.
 fn read_cohorts(
     rows: Vec<CohortRow>,
     needed: Vec<i64>,
     patterns: &mut Patterns,
-) -> HashMap<i64, Cohort> {
+) -> (HashMap<i64, Cohort>, HashSet<i64>) {
     let mut rows: HashMap<i64, CohortRow> = rows.into_iter().map(|row| (row.id, row)).collect();
     let mut references = HashMap::new();
+    let mut unreadable = Vec::new();
+    let mut users = Dependents::new();
     let mut cohorts = HashMap::new();
     let mut pending = needed;
     while let Some(id) = pending.pop() {
@@ -858,6 +874,12 @@ fn read_cohorts(
             None if row.is_static || (empty && !row.undecodable) => Ok(()),
             None => Err(CohortFailure::Malformed),
         };
+        if row.undecodable {
+            unreadable.push(id);
+        }
+        for other in &found {
+            users.entry(*other).or_default().push(id);
+        }
         pending.extend(&found);
         references.insert(id, result.map(|()| found));
         let cohort = Cohort {
@@ -874,7 +896,8 @@ fn read_cohorts(
             cohort.order = order;
         }
     }
-    cohorts
+    let unreadable = transitive(unreadable, &users);
+    (cohorts, unreadable)
 }
 
 type References = HashMap<i64, Result<Vec<i64>, CohortFailure>>;

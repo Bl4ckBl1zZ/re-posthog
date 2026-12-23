@@ -8,6 +8,7 @@ use app_core::context::Context;
 use app_core::error::{ApiError, ErrorBody};
 use app_core::http::{Input, Page, PageQuery, Params, QueryOf, contains_pattern};
 use app_core::ids::{ProjectId, TeamId};
+use app_core::json::Document;
 use app_core::query::{Freshness, QueryRequest};
 use app_core::user_json;
 use app_query::engine::load_target;
@@ -43,9 +44,11 @@ pub struct Cohort {
     /// Members were chosen once. Otherwise they are found by the criteria in `filters`.
     pub is_static: bool,
     #[schema(value_type = Object)]
+    #[sqlx(try_from = "Document")]
     pub filters: Value,
     /// Where the members of a static cohort came from.
     #[schema(value_type = Option<Object>)]
+    #[sqlx(try_from = "Document")]
     pub query: Option<Value>,
     pub deleted: bool,
     #[schema(value_type = Option<Object>)]
@@ -72,7 +75,8 @@ pub struct Cohort {
 macro_rules! columns {
     () => {
         concat!(
-            "c.id, c.name, c.description, c.is_static, c.filters, c.query, ",
+            "c.id, c.name, c.description, c.is_static, c.filters, ",
+            "coalesce(c.query, 'null') AS query, ",
             "c.deleted_at IS NOT NULL AS deleted, c.created_at, ",
             "nullif(k.version, 0) AS version, k.pending_version, ",
             // A process that died does not say so.
@@ -290,6 +294,10 @@ async fn check_filters(
     already_missing: &BTreeSet<Missing>,
 ) -> Result<(), ApiError> {
     let wrong = |detail: String| ApiError::invalid("filters", detail);
+    // One that was copied is shown as text. Saved like that it would start to work.
+    if has_huge_text(filters) {
+        return Err(wrong(plan::TOO_LARGE.into()));
+    }
     criteria::read(filters).map_err(wrong)?;
     known.replace(id, name, filters.clone());
     let target = load_target(&context.postgres, &*context.persons, access.team.clone()).await?;
@@ -305,6 +313,19 @@ async fn check_filters(
 }
 
 /// Only the database knows which regular expressions it can read.
+/// Whether a text is a number above 1e308.
+fn has_huge_text(value: &Value) -> bool {
+    match value {
+        Value::String(text) => {
+            text.ends_with(|c: char| c.is_ascii_digit())
+                && text.parse::<f64>().is_ok_and(f64::is_infinite)
+        }
+        Value::Array(list) => list.iter().any(has_huge_text),
+        Value::Object(map) => map.values().any(has_huge_text),
+        _ => false,
+    }
+}
+
 async fn check_patterns(context: &Context, filters: &Value) -> Result<(), ApiError> {
     let mut patterns = vec![];
     let mut pending = vec![filters];
@@ -679,6 +700,10 @@ pub struct Usage {
 }
 
 impl Usage {
+    pub(crate) fn flag_keys(self) -> impl Iterator<Item = String> {
+        self.feature_flags.results.into_iter().map(|used| used.name)
+    }
+
     fn why_kept(&self) -> Option<String> {
         let kinds = [
             ("feature flags", &self.feature_flags),
@@ -698,7 +723,11 @@ impl Usage {
     }
 }
 
-async fn usage(db: &mut PgConnection, project: ProjectId, id: i64) -> Result<Usage, ApiError> {
+pub(crate) async fn usage(
+    db: &mut PgConnection,
+    project: ProjectId,
+    id: i64,
+) -> Result<Usage, ApiError> {
     // Old filters have the id as text.
     macro_rules! names_it {
         ($column:literal) => {
@@ -954,6 +983,7 @@ pub struct Member {
 #[derive(sqlx::FromRow)]
 struct PersonRow {
     uuid: Uuid,
+    #[sqlx(try_from = "Document")]
     properties: Value,
     is_identified: bool,
     created_at: DateTime<Utc>,

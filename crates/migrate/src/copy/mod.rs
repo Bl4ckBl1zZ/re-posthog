@@ -47,7 +47,7 @@ use self::row::plain;
 pub use self::row::{Old, Sent};
 use self::tables::{ACCOUNTS, Cx, NUMBERED, PROJECT_MEMBERS, Side, Spec, THINGS};
 use self::write::{Made, Notes, Sums, Target, Writer};
-use crate::check::{self, CheckError, Ctx};
+use crate::check::{self, CheckError, Ctx, HUGE_COHORT, HUGE_FLAG, named_with_flags};
 use crate::cli::Say;
 use crate::config::Config;
 use crate::progress::{
@@ -565,10 +565,21 @@ impl Copy<'_> {
         let mut notes = Notes::default();
         let mut rows = Vec::new();
         let mut unreadable = 0;
+        // Such a number makes them fail there, and must do the same here.
+        let is_exact = ["cohorts", "feature_flags"].contains(&spec.target.entity);
+        let read = match is_exact {
+            true => Old::read_exact,
+            false => Old::read,
+        };
+        let mut huge_cohorts = Vec::new();
         for (id, text) in Self::texts(&page)? {
-            match Old::read(&text) {
+            match read(&text) {
                 Some((row, huge)) => {
-                    if huge {
+                    if huge && spec.target.entity == "cohorts" {
+                        huge_cohorts.push(id);
+                    } else if huge && is_exact {
+                        notes.add(Severity::Warning, "", HUGE_FLAG, id);
+                    } else if huge {
                         let reason = "hold a number above 1e308, which is text at the new instance";
                         notes.add(Severity::Warning, "", reason, id);
                     }
@@ -581,6 +592,9 @@ impl Copy<'_> {
                     notes.add(Severity::Blocker, "", reason, id);
                 }
             }
+        }
+        for (id, item) in named_with_flags(self.ctx, &huge_cohorts).await? {
+            notes.add(Severity::Warning, &item, HUGE_COHORT, id);
         }
         let sides = self.sides(spec.sides, &rows).await?;
         let mut cx = Cx {

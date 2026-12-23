@@ -896,10 +896,15 @@ async fn documents_that_serde_cannot_hold() {
         .await
         .unwrap();
         let member = json!({"key": "id", "type": "cohort", "value": cohort, "operator": "in"});
-        let filters = json!({"groups": [{"properties": [member]}]});
+        // PostHog reads all cohorts at once, so an earlier condition does not help.
+        let filters = json!({"groups": [{"properties": []}, {"properties": [member]}]});
         flag(&project.context, &project.team, key, filters).await;
         store::store().changed(project.team.id);
         let answer = project.ask("user", None).await;
+        let reason = &answer["flags"][key]["reason"]["code"];
+        assert_eq!(reason, "internal_error", "{answer}");
+        assert_eq!(answer["flags"][key]["enabled"], false);
+        assert_ne!(answer["flags"]["one"]["failed"], true);
         assert_eq!(answer["flags"][key]["failed"], true, "{answer}");
         assert_eq!(answer["errorsWhileComputingFlags"], true);
         // SDKs that evaluate themselves are not given a cohort without conditions.
@@ -911,6 +916,12 @@ async fn documents_that_serde_cannot_hold() {
         project
             .execute("DELETE FROM feature_flags WHERE team_id = $1 AND key IN ('number', 'deep')")
             .await;
+        // Others who use this database could not read it either.
+        sqlx::query("DELETE FROM cohorts WHERE id = $1")
+            .bind(cohort)
+            .execute(&project.context.postgres)
+            .await
+            .unwrap();
     }
 }
 

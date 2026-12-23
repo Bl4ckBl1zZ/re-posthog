@@ -89,7 +89,7 @@ when it is solved. No row for what works as in PostHog.
 | Column names that you did not choose are written as in your SQL | Clearer | Another title in a CSV file | Use `AS` |
 | `created_at` of a person has milliseconds | PostHog cuts them | Differences below a second | - |
 | A batch with an event that is too large keeps all others | PostHog loses those after it | 413, but the rest is stored | Send smaller events |
-| Only negative criteria are allowed in a cohort; persons without a profile are never members; a deleted cohort or action in a criterion is an error | Clearer | Other members than PostHog in such cohorts | [cohorts.md](cohorts.md) |
+| Only negative criteria are allowed in a cohort; persons without a profile are never members; a new criterion cannot name a deleted cohort or action, or have a number above 1e308 | Clearer | Other members than PostHog in such cohorts, or an error when saving. PostHog saves the number and then never calculates the cohort | [cohorts.md](cohorts.md) |
 | Flags whose conditions are in version 2 have no answer | PostHog still tries that format out | The flag is missing for SDKs, which keep the last value | Save it in the usual form |
 | A flag belongs to one environment | As for SDKs of PostHog, but its list shows them together | After a move the flag is only there | Make it in the other one too |
 | `$ai_` costs come from a price list in the program | No download | New models have no cost until an update | Send `$ai_input_token_price` |

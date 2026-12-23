@@ -14,6 +14,7 @@ workspace = true
 app-core.workspace = true
 app-alerts.workspace = true
 app-capture.workspace = true
+app-cohorts.workspace = true
 app-destinations.workspace = true
 app-errors.workspace = true
 app-experiments.workspace = true
