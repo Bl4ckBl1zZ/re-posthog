@@ -14,7 +14,7 @@ python3 -I "$here/dashboards.py" "$old" "$new" --report "$folder/dashboards.json
 for name in ${RECORDED:+full asked}; do
   [[ -e $RECORDED/$name.json.gz ]] || { echo "== no recording $name"; failed=1; continue; }
   echo "== pages at $(date +%T)"
-  rm -rf "$folder/$name" && mkdir "$folder/$name"
+  rm -rf "${folder:?}/$name" && mkdir "$folder/$name"
   for part in cohorts actions; do [[ ! -e $RECORDED/$name/$part.json.gz ]] || cp "$RECORDED/$name/$part.json.gz" "$folder/$name/"; done
   python3 -I "$here/diff.py" collect --to "$new" -o "$folder/$name.json.gz" --parts "$folder/$name" --loaded --shared-project --like "$RECORDED/$name.json.gz" || failed=1
   python3 -I "$here/diff.py" compare "$RECORDED/$name.json.gz" "$folder/$name.json.gz" || failed=1
