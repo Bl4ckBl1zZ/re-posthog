@@ -242,7 +242,6 @@ environment. Lists are `{ count, next, previous, results }`.
 | `GET /api/projects/:id/live_events/?event=&distinct_id=` | server-sent events, each `{ uuid, event, distinct_id, timestamp, properties }`; session cookie; at least a comment every 20 s, as the app reconnects after 60 s of silence |
 | `GET /api/projects/:id/property_definitions/?type=&search=&group_type_index=&limit=` | list of `{ id, name, property_type }` |
 | `GET /api/projects/:id/events/values/`, `.../persons/values/`, `.../groups/property_values/` with `?key=&value=` | `{ results: [{ name }] }` |
-| `GET /api/projects/:id/groups_types/` | array of `{ group_type, group_type_index, name_singular, name_plural }` |
 | `GET /api/projects/:id/event_definitions/?search=&limit=` and `.../actions/?search=&limit=` | lists with at least `{ id, name }`, the most used events first |
 | `GET /api/projects/:id/cohorts/?search=` and `.../feature_flags/?search=` | lists with at least `{ id, name }` and `{ id, key }` |
 

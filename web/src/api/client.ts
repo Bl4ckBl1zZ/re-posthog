@@ -8,7 +8,8 @@ import type { paths } from './schema'
  * `ApiError` for every answer that is not 2xx, as `request` does. Take the data out with `unwrap`.
  */
 export const api = createClient<paths>({
-  baseUrl: window.location.origin,
+  // The browser tests load the fakes, and with them this file, outside a browser.
+  baseUrl: typeof window === 'undefined' ? '' : window.location.origin,
   fetch: sendRequest,
   // `@me` needs no escaping, and is easier to find in logs like this.
   pathSerializer: (path, params) => defaultPathSerializer(path, params).replaceAll('%40', '@'),
