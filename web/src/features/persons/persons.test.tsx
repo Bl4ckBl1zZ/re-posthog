@@ -1,6 +1,7 @@
 import { screen, waitFor, within } from '@testing-library/react'
 import { expect, test } from 'vitest'
 
+import { replay } from '@/features/replay/mock'
 import { fail } from '@/testing/mock'
 import { renderApp } from '@/testing/render'
 import { sent } from '@/testing/world'
@@ -76,7 +77,10 @@ test('shows why a change was refused', async () => {
 })
 
 test('shows events, recordings, cohorts and flags of a person', async () => {
-  const { user, router } = renderApp(`/project/1/persons/${ADA}`)
+  const { user, router } = renderApp(`/project/1/persons/${ADA}`, (world) => {
+    const [recording] = replay(world).recordings
+    if (recording) Object.assign(recording, { id: 'recording-1', person_id: ADA, recording_duration: 83 })
+  })
   await user.click(await screen.findByRole('tab', { name: 'Events' }))
   await user.click(await screen.findByRole('button', { name: 'order placed' }))
   expect(await screen.findByText(/"amount": 30/)).toBeTruthy()

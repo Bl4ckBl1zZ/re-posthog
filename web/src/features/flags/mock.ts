@@ -139,7 +139,8 @@ export const mock: MockFeature = (world) => {
 
   queryAnswers(world).kinds.HogQLQuery ??= (query) => {
     const { key, days } = (query.values ?? {}) as { key?: string; days?: number }
-    if (key !== 'new-checkout' || days === undefined) return { results: [] }
+    if (days === undefined) return undefined
+    if (key !== 'new-checkout') return { results: [] }
     const start = Date.now() - days * 86_400_000
     const responses = ['control', 'short', 'false']
     return {
@@ -159,6 +160,17 @@ export const mock: MockFeature = (world) => {
   }
 
   return {
+    // Before those with `:id`, which would take it.
+    'GET /api/projects/:team/feature_flags/evaluation_reasons/': () => ({
+      'new-checkout': {
+        value: 'test',
+        evaluation: { reason: 'condition_match', condition_index: 0, description: 'Matched condition set 1' },
+      },
+      'old-menu': {
+        value: false,
+        evaluation: { reason: 'no_condition_match', condition_index: null, description: null },
+      },
+    }),
     'GET /api/projects/:team/feature_flags/': (request) => {
       const { query } = request
       const search = (query.get('search') ?? '').toLowerCase()

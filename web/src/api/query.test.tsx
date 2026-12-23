@@ -171,5 +171,5 @@ test('features answer their own queries, and a clash is not silent', async () =>
   rerender(<Probe spec={{ query: { kind: 'PathsQuery', of: 'y' } }} />)
   expect(await screen.findByText('dashboards')).toBeTruthy()
   rerender(<Probe spec={{ query: { kind: 'PathsQuery', of: 'x' } }} />)
-  expect(await screen.findByText('The mocks of insights and dashboards both answer this PathsQuery.')).toBeTruthy()
+  expect(await screen.findByText('The mocks of dashboards and insights both answer this PathsQuery.')).toBeTruthy()
 })

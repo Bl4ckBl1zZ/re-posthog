@@ -2,7 +2,7 @@ import { cursorPage, fail, type MockFeature, type MockRequest } from '@/testing/
 import { answerQueries } from '@/testing/query'
 import { mockState } from '@/testing/state'
 
-import type { Group, Person, PersonCohort, Recording } from './api'
+import type { Group, Person, PersonCohort } from './api'
 
 const uuid = (id: number) => `0195dddd-0000-7000-8000-${String(id).padStart(12, '0')}`
 
@@ -35,27 +35,6 @@ export const people = mockState(() => ({
     { group_type_index: 0, group_key: 'globex/eu', group_properties: {}, created_at: '2026-11-02T10:00:00Z' },
   ] as Group[],
   cohorts: [{ id: 8, name: 'Paying customers', is_static: false }] as PersonCohort[],
-  recordings: [
-    {
-      id: 'recording-1',
-      start_time: '2026-12-20T10:00:00Z',
-      recording_duration: 83,
-      active_seconds: 60,
-      start_url: 'https://shop.example.com/cart',
-      click_count: 12,
-      console_error_count: 1,
-    },
-  ] as Recording[],
-  flags: {
-    'new-checkout': {
-      value: 'test',
-      evaluation: { reason: 'condition_match', condition_index: 0, description: 'Matched condition set 1' },
-    },
-    'old-menu': {
-      value: false,
-      evaluation: { reason: 'no_condition_match', condition_index: null, description: null },
-    },
-  },
 }))
 
 export const mock: MockFeature = (world) => {
@@ -137,11 +116,6 @@ export const mock: MockFeature = (world) => {
       return found
     },
     'GET /api/projects/:team/persons/:id/cohorts/': (request) => person(request) && { results: state.cohorts },
-    'GET /api/projects/:team/session_recordings/': ({ query }) => ({
-      results: query.get('person_id') === uuid(1) ? state.recordings : [],
-      next: null,
-    }),
-    'GET /api/projects/:team/feature_flags/evaluation_reasons/': () => state.flags,
     'GET /api/projects/:team/groups/': (request) => {
       const search = (request.query.get('search') ?? '').toLowerCase()
       const index = Number(request.query.get('group_type_index'))

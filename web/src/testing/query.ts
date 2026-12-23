@@ -48,7 +48,7 @@ async function findAnswer(world: World, query: QueryNode, teamId: number): Promi
   const [first] = found
   if (!first) throw fail(400, 'invalid_input', `${query.kind} is not supported.`, 'query')
   if (found.length > 1) {
-    const names = found.map(([feature]) => feature).join(' and ')
+    const names = found.map(([feature]) => feature).sort().join(' and ')
     throw fail(500, 'two_mocks', `The mocks of ${names} both answer this ${query.kind}.`)
   }
   return first[1]
