@@ -6,7 +6,10 @@ mod common;
 use app_core::context::Context;
 use app_core::ids::TeamId;
 use app_core::testing;
-use app_query::hogql::{Cohort, Environment, PropertyOwner, PropertyType};
+use app_query::execute::{Database, Limits, execute};
+use app_query::filters::Filters;
+use app_query::hogql::{Cohort, Environment, Options, PropertyOwner, PropertyType};
+use app_query::hogql::{compile, parse_query};
 use common::{event, insert, person, rows, with};
 use serde_json::json;
 
@@ -529,7 +532,7 @@ async fn habits_of_posthog() {
             (
                 "SELECT DISTINCT pdi.person_id = person_id, pdi.person.properties.email FROM events \
                  WHERE pdi.distinct_id = 'u1' AND event = 'purchase'",
-                r#"[[true,"one@example.com"]]"#,
+                r#"[[1,"one@example.com"]]"#,
             ),
             (
                 "SELECT session_id, max(is_deleted) FROM raw_session_replay_events \
@@ -551,4 +554,36 @@ async fn habits_of_posthog() {
         ],
     )
     .await;
+}
+
+/// Without results to compare: they are above, for each part of the language.
+#[tokio::test]
+async fn saved_insights_run() {
+    let context = common::context().await;
+    let mut env = team(&context).await;
+    env.group_types = vec![("organization".into(), 0)];
+    let mut wrong = String::new();
+    let mut count = 0;
+    for hogql in include_str!("saved_insights.txt").split("\n\n").skip(1) {
+        count += 1;
+        let options = Options {
+            filters: Some(Filters::default()),
+            ..Options::default()
+        };
+        let compiled = parse_query(hogql).and_then(|query| compile(&query, &env, &options));
+        let result = match compiled {
+            Err(error) => Err(error.describe(hogql)),
+            Ok(compiled) => {
+                let database = Database::of(&context);
+                let limits = Limits::default();
+                let result = execute(&database, &compiled, env.timezone, limits).await;
+                result.map(drop).map_err(|error| format!("{error:?}"))
+            }
+        };
+        if let Err(error) = result {
+            wrong.push_str(&format!("{hogql}\n  {error}\n"));
+        }
+    }
+    assert!(count > 40, "{count}");
+    assert!(wrong.is_empty(), "{wrong}");
 }

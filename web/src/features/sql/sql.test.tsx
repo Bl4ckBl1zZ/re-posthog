@@ -1,4 +1,3 @@
-import { RouterContextProvider } from '@tanstack/react-router'
 import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
 
@@ -192,13 +191,11 @@ test('another project has other tabs', async () => {
 
 test('draws links, and opens only pages of the web', () => {
   const link = (href: string) => ['__hx_tag', 'a', 'href', href, 'children', ['Open', 'it']]
-  const app = renderApp('/project/1/sql')
-  cleanup()
   render(
-    <RouterContextProvider router={app.router}>
+    <>
       <SqlCell value={link('https://example.com/a')} />
       <SqlCell value={link('javascript:alert(1)')} />
-    </RouterContextProvider>,
+    </>,
   )
   expect(screen.getAllByRole('link').map((item) => item.getAttribute('href'))).toEqual(['https://example.com/a'])
   expect(screen.getAllByText('Open')).toHaveLength(2)

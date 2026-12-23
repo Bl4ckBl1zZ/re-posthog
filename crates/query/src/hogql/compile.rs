@@ -691,6 +691,11 @@ impl Compiler<'_> {
 
     fn unknown_table(&self, name: &str, span: Span) -> Error {
         let error = Error::new(format!("There is no table `{name}`."), span);
+        if name.ends_with("person_distinct_ids") {
+            return error.suggest(
+                "Write `(SELECT DISTINCT distinct_id, person_id FROM events)` in its place.",
+            );
+        }
         let withs = self.withs.iter().map(|with| with.label.as_str());
         let bindings = self
             .scopes

@@ -1,0 +1,141 @@
+-- Shapes of SQL that people save as insights in PostHog, in our own words. Each must run.
+-- A blank line ends a query.
+
+SELECT toDate(timestamp) AS day, count() AS views, uniq(person_id) AS visitors
+FROM events WHERE event = '$pageview' AND timestamp >= now() - INTERVAL 30 DAY
+GROUP BY day ORDER BY day
+
+SELECT toStartOfWeek(timestamp) AS week, properties.$browser, count(DISTINCT distinct_id)
+FROM events WHERE {filters} GROUP BY 1, 2 HAVING count() > 0 ORDER BY 1 DESC, 3 DESC
+
+SELECT person.properties.email, max(timestamp) AS last_seen, countIf(event = '$pageview') AS views
+FROM events WHERE person.properties.email IS NOT NULL AND person.properties.email NOT LIKE '%@example.com'
+GROUP BY person.properties.email ORDER BY last_seen DESC LIMIT 50
+
+WITH signups AS (SELECT person_id, min(timestamp) AS at FROM events WHERE event = 'signed up' GROUP BY person_id),
+     orders AS (SELECT person_id, min(timestamp) AS at FROM events WHERE event = 'purchase' GROUP BY person_id)
+SELECT dateTrunc('month', s.at) AS month, count() AS signups, countIf(o.at > s.at) AS buyers,
+       round(100 * countIf(o.at > s.at) / nullIf(count(), 0), 1) AS rate
+FROM signups s LEFT JOIN orders o ON o.person_id = s.person_id GROUP BY month ORDER BY month
+
+SELECT windowFunnel(86400)(toDateTime(timestamp), event = '$pageview', event = 'item added', event = 'purchase') AS level,
+       person_id FROM events WHERE timestamp > now() - INTERVAL 14 DAY GROUP BY person_id
+
+SELECT level, count() FROM (
+  SELECT person_id, windowFunnel(604800)(toDateTime(timestamp), event = 'a', event = 'b') AS level FROM events GROUP BY person_id
+) GROUP BY level ORDER BY level
+
+SELECT domain(properties.$referrer) AS source, uniq(properties.$session_id) AS visits
+FROM events WHERE event = '$pageview' AND notEmpty(properties.$referrer) GROUP BY source ORDER BY visits DESC LIMIT 20
+
+SELECT cutQueryString(properties.$current_url) AS url, count() AS n, n / sum(count()) OVER () AS share
+FROM events GROUP BY url ORDER BY n DESC LIMIT 10
+
+SELECT day, visitors, avg(visitors) OVER (ORDER BY day ROWS BETWEEN 6 PRECEDING AND CURRENT ROW) AS week_average
+FROM (SELECT toStartOfDay(timestamp) AS day, uniq(person_id) AS visitors FROM events GROUP BY day) ORDER BY day
+
+SELECT day, n, n - lagInFrame(n, 1) OVER (ORDER BY day ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS change
+FROM (SELECT toDate(timestamp) AS day, count() AS n FROM events GROUP BY day)
+
+SELECT quantile(0.5)(toFloat(properties.duration)), quantile(0.95)(toFloat(properties.duration)),
+       quantiles(0.5, 0.9, 0.99)(toFloat(properties.duration)) FROM events WHERE event = 'request'
+
+SELECT coalesce(properties.utm_source, properties.$referring_domain, 'direct') AS channel, sum(toFloat(properties.amount)) AS revenue
+FROM events WHERE event = 'purchase' AND timestamp BETWEEN toDateTime('2024-01-01') AND now() GROUP BY channel ORDER BY revenue DESC
+
+SELECT CASE WHEN toInt(properties.seats) >= 100 THEN 'large' WHEN toInt(properties.seats) >= 10 THEN 'medium' ELSE 'small' END AS size,
+       count() FROM persons GROUP BY size
+
+SELECT if(properties.plan = 'pro', 'paid', 'free') AS kind, multiIf(count() > 100, 'many', count() > 10, 'some', 'few') FROM persons GROUP BY kind
+
+SELECT arrayJoin(JSONExtractArrayRaw(properties, 'items')) AS item, JSONExtractString(item, 'sku') AS sku, count()
+FROM events WHERE JSONHas(properties, 'items') GROUP BY item, sku
+
+SELECT JSONExtractFloat(properties, 'cart', 'total') AS total, JSONExtractInt(properties, 'n'), JSONExtractBool(properties, 'ok')
+FROM events WHERE total > 10 LIMIT 5
+
+SELECT tupleElement(pair, 1) AS name, tupleElement(pair, 2) AS value FROM (
+  SELECT arrayJoin(JSONExtractKeysAndValuesRaw(properties)) AS pair FROM events LIMIT 1000) LIMIT 100
+
+SELECT $session_id, min(timestamp) AS start, dateDiff('second', min(timestamp), max(timestamp)) AS seconds,
+       argMin(properties.$pathname, timestamp) AS entry, argMax(properties.$pathname, timestamp) AS exit
+FROM events WHERE $session_id != '' GROUP BY $session_id ORDER BY seconds DESC LIMIT 25
+
+SELECT session.$entry_pathname, avg(session.$session_duration), countIf(session.$is_bounce) / count()
+FROM events WHERE timestamp > now() - INTERVAL 7 DAY AND event = '$pageview' GROUP BY session.$entry_pathname
+
+SELECT $channel_type, count(), avg($session_duration) FROM sessions
+WHERE $start_timestamp >= now() - toIntervalDay(7) GROUP BY $channel_type
+
+SELECT formatReadableQuantity(count()), formatDateTime(max(timestamp), '%Y-%m-%d %H:%i') FROM events
+
+SELECT toHour(timestamp) AS hour, toDayOfWeek(timestamp) AS weekday, count() FROM events GROUP BY hour, weekday ORDER BY weekday, hour
+
+SELECT a.person_id FROM events a INNER JOIN events b ON a.person_id = b.person_id
+WHERE a.event = 'signed up' AND b.event = 'purchase' AND b.timestamp > a.timestamp LIMIT 10
+
+SELECT distinct_id FROM events WHERE event = 'a' AND distinct_id NOT IN (SELECT distinct_id FROM events WHERE event = 'b')
+
+SELECT 'this week' AS period, count() FROM events WHERE timestamp > now() - INTERVAL 1 WEEK
+UNION ALL SELECT 'last week', count() FROM events WHERE timestamp BETWEEN now() - INTERVAL 2 WEEK AND now() - INTERVAL 1 WEEK
+
+SELECT properties.$feature_flag AS flag, properties.$feature_flag_response AS variant, uniq(person_id)
+FROM events WHERE event = '$feature_flag_called' GROUP BY flag, variant
+
+SELECT properties['$feature/new-checkout'] AS variant, countIf(event = 'purchase') / uniq(person_id) FROM events GROUP BY variant
+
+SELECT retention(event = 'signed up', event = '$pageview' AND timestamp > now() - INTERVAL 7 DAY) AS r, person_id FROM events GROUP BY person_id
+
+SELECT groupArray(10)(event), groupUniqArray(properties.$os), topK(3)(properties.$browser), any(distinct_id), anyLast(event) FROM events
+
+SELECT arrayStringConcat(arrayMap(x -> x.2, arraySort(x -> x.1, groupArray((timestamp, event)))), ' > ') AS path, person_id
+FROM events GROUP BY person_id LIMIT 10
+
+SELECT e.event, p.properties.name FROM events e LEFT JOIN persons p ON e.person_id = p.id LIMIT 10
+
+SELECT properties.name, created_at FROM persons WHERE created_at > now() - INTERVAL 1 MONTH AND is_identified ORDER BY created_at DESC
+
+SELECT organization.properties.name AS company, uniq(person_id) FROM events WHERE $group_0 != '' GROUP BY company ORDER BY 2 DESC
+
+SELECT key, properties.name FROM groups WHERE index = 0 LIMIT 10
+
+SELECT toTimeZone(timestamp, 'Europe/Berlin') AS local, timestamp::Date, CAST(properties.n AS Float) FROM events LIMIT 1
+
+SELECT count() FROM events WHERE event ILIKE '%order%' OR match(properties.$pathname, '^/docs/') OR properties.$pathname =~ '/blog'
+
+SELECT splitByChar('/', properties.$pathname)[2] AS section, replaceRegexpAll(properties.$pathname, '[0-9]+', 'N'), lower(trim(properties.name))
+FROM events GROUP BY 1, 2, 3
+
+SELECT extract(properties.$current_url, 'ref=([a-z]+)') AS ref, extractURLParameter(properties.$current_url, 'q'), decodeURLComponent('a%20b') FROM events
+
+SELECT sum(1) AS n, sumIf(toFloat(properties.amount), properties.currency = 'EUR'), avgIf(toFloat(properties.amount), event = 'purchase'),
+       uniqIf(person_id, event = 'purchase'), max2(1, 2), greatest(1, 2, 3) FROM events
+
+SELECT * FROM (SELECT event, count() AS n, row_number() OVER (ORDER BY count() DESC) AS place FROM events GROUP BY event) WHERE place <= 5
+
+SELECT event, timestamp, rank() OVER (PARTITION BY person_id ORDER BY timestamp ASC) AS nth FROM events ORDER BY timestamp LIMIT 5
+
+SELECT session_id, start_time, dateDiff('second', start_time, end_time) AS length, click_count, first_url
+FROM session_replay_events WHERE start_time > now() - INTERVAL 7 DAY ORDER BY start_time DESC LIMIT 10
+
+SELECT session_id, sum(console_error_count) AS errors FROM raw_session_replay_events
+WHERE min_first_timestamp >= now() - INTERVAL 7 DAY GROUP BY session_id HAVING errors > 0
+
+SELECT properties.$survey_id, getSurveyResponse(0) AS answer, getSurveyResponse(1, 'abc', true) FROM events
+WHERE event = 'survey sent' AND uniqueSurveySubmissionsFilter('abc', '2024-01-01', '2030-01-01')
+
+SELECT <a href={concat('https://example.com/u/', distinct_id)}>{distinct_id}</a> AS customer, recordingButton($session_id), team_id
+FROM events ORDER BY timestamp DESC LIMIT 5
+
+SELECT url, sparkline(groupArray(n)) FROM (
+  SELECT properties.$pathname AS url, toDate(timestamp) AS day, count() AS n FROM events GROUP BY url, day ORDER BY day) GROUP BY url
+
+SELECT date_trunc('hour', timestamp) AS hour, toStartOfInterval(timestamp, INTERVAL 15 MINUTE), toYYYYMM(timestamp), toUnixTimestamp(timestamp)
+FROM events WHERE timestamp > today() - 7 AND timestamp < addDays(today(), 1) LIMIT 10
+
+SELECT date_diff('day', min(timestamp), max(timestamp)), now64(), yesterday(), toLastDayOfMonth(now()), addDays(now(), 3) FROM events
+
+SELECT day, sum(n) AS events FROM (
+  SELECT toDate(timestamp) AS day, count() AS n FROM events GROUP BY day
+  UNION ALL SELECT toDate(now()) - number AS day, 0 AS n FROM (SELECT arrayJoin(range(30)) AS number)
+) GROUP BY day ORDER BY day;
