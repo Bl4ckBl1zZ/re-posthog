@@ -29,7 +29,7 @@ actions; 0023 dashboards; 0024 alerts; 0025 early access;
 0026 destinations; 0027 cohort_fingerprints; 0028 cohort_history; 0029 event_retention;
 0030 error_spikes; 0031 recording_unknown_parts; 0032 repeated_flag_changes; 0033 person_search;
 0034 migration_paused; the next free one is 0035: push the line here before you use it.
-ClickHouse: 0004 error tracking; 0005 logs; 0006 AI; 0007 insights speed; 0008 web analytics;
+ClickHouse: 0004 error tracking; 0005 logs; 0006 AI; 0007 insights speed; 0008 web analytics;; 0010 other `$` properties (N1).
 0009 person and group index; the next free one is 0010.
 Files have the number and a name; add ClickHouse ones to `crates/core/src/schema.rs`.
 
