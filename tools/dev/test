@@ -61,15 +61,17 @@ t_first() {
   fake first 900000
   local pids=() w
   mkdir -p "$REWRITE_STATE/slot"; echo "urgent" >"$REWRITE_STATE/slot/first"
-  for _ in 1 2 3 4; do slot sleep 4 & pids+=($!); done
+  for w in 1 2 3; do slot sleep 25 & pids+=($!); done
+  slot sleep 6 & pids+=($!)
   until_true 10 held_is 4
   for w in one two three urgent; do
     slot --lane "$w" bash -c "echo $w >>$REWRITE_STATE/order; sleep 1" & pids+=($!)
     until_true 10 status_has "lane $w "
+    sleep 1.1
   done
   wait "${pids[@]}"
   equal "slot: a lane that goes first overtakes all" "$(head -1 "$REWRITE_STATE/order")" urgent
-  equal "slot: the others follow" "$(wc -l <"$REWRITE_STATE/order")" 4
+  equal "slot: the others follow in the order they came" "$(tr '\n' ' ' <"$REWRITE_STATE/order")" "urgent one two three "
 }
 
 t_kill9() {
