@@ -468,7 +468,8 @@ The numbers and pages that differ are in [differences.md](differences.md), in th
 | Old links and bookmarks | Lead to the page with the same content. Public links and invitations work |
 | Pages and menu | Look different |
 | Slack | Silent until each channel has the address of an incoming webhook: step 9 |
-| Batch exports | Off until somebody has checked them and switched them on: step 9 |
+| Batch exports | Off until somebody has checked them and switched them on: step 9. Here they run for whole hours or days in UTC: an hour or a time zone of their own, a first and a last day do not come along. The list of step 9 names them |
+| Flags that switch themselves off, such as after many errors | They stay on. Only older versions of PostHog do that. `check` counts them |
 | Destinations without a template here, such as CRMs and ads | Off or missing: step 9 |
 | Alerts, reports, webhooks | Come from the new instance after the cutover. Reports have tables and no pictures |
 | Countries and cities of new events | Missing without a file, or without regions: step 2 |
