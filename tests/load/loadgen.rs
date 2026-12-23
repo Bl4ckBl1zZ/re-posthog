@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
-use app_tests::events::{Sender, event_json, iso, replay_json, snapshot_text};
+use app_tests::events::{Sender, event_json, iso, replay_json, snapshot_text, time_of};
 use app_tests::ledger::{Entry, Kind, State, Writer};
 use app_tests::{Rng, event_uuid, expected_flag};
 use bytes::Bytes;
@@ -527,7 +527,7 @@ impl Shared {
 async fn v0(
     shared: &Shared,
     path: &'static str,
-    body: Bytes,
+    body: impl Fn() -> Bytes,
     events: u32,
     resend: bool,
 ) -> (bool, u16) {
@@ -540,7 +540,7 @@ async fn v0(
                 shared.options.url
             );
             let request = shared.http.post(url).header("content-type", "text/plain");
-            shared.call(path, events, request.body(body.clone()))
+            shared.call(path, events, request.body(body()))
         };
         let reply = send(attempt).await;
         if reply.status == 200 {
@@ -563,7 +563,7 @@ async fn v0(
 async fn browser_batch(shared: &Shared, items: Vec<Item>, resend: bool) {
     let list: Vec<_> = items.iter().map(|item| item.json.as_str()).collect();
     let body = gzip(&format!("[{}]", list.join(",")));
-    let work = v0(shared, "/e/", body, items.len() as u32, resend);
+    let work = v0(shared, "/e/", || body.clone(), items.len() as u32, resend);
     let done = tokio::time::timeout_at(shared.deadline, work).await;
     let (stored, http) = done.unwrap_or((false, 0));
     let state = if stored {
@@ -577,7 +577,18 @@ async fn browser_batch(shared: &Shared, items: Vec<Item>, resend: bool) {
 }
 
 async fn replay_upload(shared: &Shared, session: u64, uuid: Uuid, body: String) {
-    let work = v0(shared, "/s/", gzip(&body), 0, false);
+    // posthog-js writes the time of sending anew each time. With an old one the server would
+    // take the wait for a wrong clock.
+    let made = time_of(uuid);
+    let body = || {
+        let (first, now) = (iso(made), iso(Utc::now()));
+        gzip(&body.replacen(
+            &format!(r#""sent_at":"{first}""#),
+            &format!(r#""sent_at":"{now}""#),
+            1,
+        ))
+    };
+    let work = v0(shared, "/s/", body, 0, false);
     let done = tokio::time::timeout_at(shared.deadline, work).await;
     let (stored, http) = done.unwrap_or((false, 0));
     let state = if stored {
@@ -701,12 +712,12 @@ async fn merge_pair(shared: &Shared, pair: u64) {
                 "properties": properties,
             }]});
             let body = gzip(&body.to_string());
-            if !v0(shared, "/batch/", body.clone(), 0, false).await.0 {
+            if !v0(shared, "/batch/", || body.clone(), 0, false).await.0 {
                 return false;
             }
             if step == 4 {
                 tokio::time::sleep(Duration::from_millis(1100)).await;
-                v0(shared, "/batch/", body, 0, false).await;
+                v0(shared, "/batch/", || body.clone(), 0, false).await;
             }
         }
         true
@@ -736,7 +747,7 @@ async fn send_error(shared: &Shared, number: u64) {
                 "stacktrace": {"type": "raw", "frames": [frame]}}],
         },
     }]});
-    let work = v0(shared, "/batch/", gzip(&body.to_string()), 0, false);
+    let work = v0(shared, "/batch/", || gzip(&body.to_string()), 0, false);
     if tokio::time::timeout_at(shared.deadline, work)
         .await
         .is_ok_and(|(stored, _)| stored)
