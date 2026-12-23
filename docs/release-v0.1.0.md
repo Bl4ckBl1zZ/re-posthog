@@ -111,7 +111,9 @@ reached its limit of 768 MB** without being seen to end it. With 2 GB of memory 
 | Suggested values of logs and spans | Ended the running app | Fixed after the candidate, on `master` (`debc1b5f`). That it also covers spans is known from reading only. **OPEN:** the test |
 | Texts of logs, and spans with very many small parts | Reached the limit of 768 MB for logs, only calculated for spans | **OPEN**, being fixed |
 | AI calls sent as spans | About 350 MB for one very small upload, part of which may be left from the tests before it | **OPEN**, being measured |
-| Events with a long name, or with a long property | 359 and 484 MB for one upload. Others waited for up to 28 s | **OPEN**. For names a fix is planned. For properties none is known here |
+| Events with a long name | 359 MB for one upload | **OPEN**, a fix is planned |
+| Many events that each set a long property | 484 MB for one upload, and others waited for up to 28 s. It did not end the app | **OPEN**, to be tested with two and four such uploads at once on the commit that becomes v0.1.0. If that ends the app, it is fixed before the release. If not, v0.1.0 has it as a known delay, and v0.1.1 fixes it |
+| Large AI events | About 1.1 GB for one event, only calculated | **OPEN**, being fixed |
 | Properties of persons and groups | 1,122 MB for a few events, measured. This one ended the running app | **OPEN**, being fixed |
 | Names of new properties | 438 MB for one batch, measured | **OPEN**, being fixed |
 | Destinations, only if one is switched on | About 1,420 MB for one round of 500 events | **OPEN**, being fixed |
