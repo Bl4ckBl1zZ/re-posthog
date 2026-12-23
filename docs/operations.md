@@ -498,7 +498,7 @@ second took 19 % and 335 MB, in an earlier version.
   `/e/` 21 / 85 / 143 ms, `/flags/` 4.5 / 60 / 66 ms.
 - Longest queries during the burst: a trend by hour 0.7 s, a funnel 1.6 s, counting events and
   people by event over all 15 million events 3.8 s, the newest 100 events by SQL 0.25 s.
-- With the gate (`compose.gate.yml`, off by default): 10 MB more when idle and 24 MB at
+- With the gate (`compose.gate.yml`, off by default), in an earlier version: 10 MB more when idle and 24 MB at
   500 events a second, where it takes 5.5 % of a CPU.
 
 To repeat it, on a machine with nothing else to do and Docker:
