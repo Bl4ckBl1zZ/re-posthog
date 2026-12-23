@@ -7,7 +7,8 @@
 #             Stopping here changes nothing.
 #   switch    The app is stopped and names are exchanged. Each step can be repeated,
 #             so after a failure `restore --continue` does the rest. Until then
-#             .restore exists, and other commands refuse to work.
+#             .restore exists, and other commands refuse to work. It is deleted only
+#             after a check that all parts were switched.
 #   finish    The replaced data stays, as analytics_before_<time> and
 #             <name>.before-<time>, until `restore --finish`.
 
@@ -25,12 +26,18 @@ restore() {
   local id=${1:-} keep_log='' with_version='' new_key='' yes='' image answer stamp
   case $id in
     --continue)
-      restore_pending || die "no restore was interrupted"
-      helper_start
+      restore_pending || die "no restore was interrupted. If the app is stopped: $HERE/analytics install"
+      # They may be stopped, or gone after `docker compose down`.
+      if [[ -f $HERE/.env ]]; then
+        compose up -d --wait postgres clickhouse
+        if [[ -z $(docker ps -aq --filter "label=com.docker.compose.project=$PROJECT" --filter label=com.docker.compose.service=app) ]]; then compose create app; fi
+      else
+        docker start "$(container postgres)" "$(container clickhouse)" > /dev/null
+      fi
+      helper_start lock
       switch_over
       return ;;
     --finish)
-      refuse_if_pending
       finish_restore
       return ;;
   esac
@@ -49,12 +56,14 @@ restore() {
   done
   if [[ -n $with_version && ! -f $HERE/.env ]]; then die "--with-version needs .env. A panel changes the version itself."; fi
 
-  helper_start
+  helper_start lock
   say "checking the backup"
-  if [[ -n $(setting BACKUP_S3_BUCKET) ]] && ! docker exec "$HELPER" test -s "/backups/$id/SHA256SUMS"; then
-    s3_download "$id"
-  else
+  # The installation whose backups these are. This server becomes it.
+  OWNER=$(helper owner <<< 'cat /backups/owner 2>/dev/null || true')
+  if [[ -z $(setting BACKUP_S3_BUCKET) ]]; then
     verify "$id"
+  elif ! (verify_folder "$id"); then
+    s3_download "$id"
   fi
   manifest() { docker exec "$HELPER" sed -n "s/^$1=//p" "/backups/$id/manifest"; }
   [[ $(manifest format) == 1 ]] || die "this backup was made by a newer version"
@@ -81,7 +90,7 @@ restore() {
 
   prepare "$id"
   stamp=$(date -u +%Y%m%dt%H%M%Sz)
-  printf '%s\n' "id=$id" "stamp=$stamp" "keep_log=$keep_log" "image=$image" "with_version=$with_version" > "$STATE.new"
+  printf '%s\n' "id=$id" "stamp=$stamp" "keep_log=$keep_log" "image=$image" "with_version=$with_version" "owner=$OWNER" > "$STATE.new"
   sync "$STATE.new"
   mv "$STATE.new" "$STATE"
   switch_over
@@ -90,6 +99,8 @@ restore() {
 # --- prepare -----------------------------------------------------------------
 
 prepare() {
+  # Of a restore or backup that was killed.
+  helper clean <<< 'rm -rf /data/.new /data/.new-* /data/.backup-*'
   check_space "$1"
   say "loading the databases next to the current ones"
   sql "DROP DATABASE IF EXISTS analytics_new WITH (FORCE)"
@@ -109,7 +120,6 @@ END
   helper prepare-files "$1" <<'END'
 rm /backups/.clickhouse/restore.tar
 chmod o-r "/backups/$1/clickhouse.tar"
-rm -rf /data/.new-*
 mkdir /data/.new /data/.new/blobs
 cd /data/.new
 zstd -dcq "/backups/$1/log.tar.zst" | tar -xf -
@@ -118,7 +128,10 @@ rm -f log/id
 # Recordings that are already here are linked, not copied.
 cut -c 67- "/backups/$1/recordings.sha256" | sort > /tmp/wanted
 sizes() { (cd "$1" 2>/dev/null && find . -ignore_readdir_race -type f -printf '%P\t%s\n' | sort) || true; }
-comm -12 <(sizes /data/blobs) <(sizes /backups/recordings) | cut -f1 | comm -12 - /tmp/wanted > /tmp/here
+comm -12 <(sizes /data/blobs) <(sizes /backups/recordings) | cut -f1 | comm -12 - /tmp/wanted > /tmp/same
+# But only if they are undamaged.
+awk 'NR == FNR { same[$0]; next } substr($0, 67) in same' /tmp/same "/backups/$1/recordings.sha256" > /tmp/sums
+(cd /data/blobs 2>/dev/null && sha256sum -c /tmp/sums 2>/dev/null | sed -n 's/: OK$//p') > /tmp/here || true
 (cd /data/blobs 2>/dev/null && xargs -rd '\n' cp -l --parents -t /data/.new/blobs -- < /tmp/here) || true
 (cd blobs && find . -type f -printf '%P\n') | sort > /tmp/here
 comm -13 /tmp/here /tmp/wanted | (cd /backups/recordings && xargs -rd '\n' cp --parents -t /data/.new/blobs --)
@@ -154,19 +167,30 @@ END
 
 # --- switch ------------------------------------------------------------------
 
-database_exists() { [[ -n $(sql "SELECT 1 FROM pg_database WHERE datname = '$1'") ]]; }
+# `if` and `[[` take a failed query for "no", so these end the script themselves.
+database_exists() {
+  local found
+  found=$(sql "SELECT count(*) FROM pg_database WHERE datname = '$1'") || die "Postgres does not answer"
+  [[ $found == 1 ]]
+}
+clickhouse_exists() {
+  local found
+  found=$(ch "EXISTS DATABASE $1") || die "ClickHouse does not answer"
+  [[ $found == 1 ]]
+}
 
 switch_over() {
   local id stamp keep_log image with_version old
   id=$(pending id) stamp=$(pending stamp) keep_log=$(pending keep_log) image=$(pending image) with_version=$(pending with_version)
   old=analytics_before_$stamp
+  if [[ $(pending switched) == 1 ]]; then start_restored; return; fi
   say "stopping the app"
   docker stop "$APP" > /dev/null
 
   if [[ -n $keep_log ]]; then
     say "moving ingestion back in the log"
     # With the version that will use it, which must be able to read this log.
-    if ! docker run --rm --read-only --network none "${HELPER_OPTIONS[@]}" --volumes-from "$APP" \
+    if ! docker run --rm --read-only --network none --memory 512m "${HELPER_OPTIONS[@]}" --volumes-from "$APP" \
       "$image" log reset --to-copy /data/.new-log; then
       # It changes nothing when it fails. The first exchange of names comes later.
       if ! database_exists analytics_new; then die "cannot move ingestion back in the log"; fi
@@ -187,11 +211,11 @@ switch_over() {
     fi
   fi
   if database_exists "$old"; then sql "ALTER DATABASE $old ALLOW_CONNECTIONS true"; fi
-  if [[ $(ch "EXISTS DATABASE analytics_new") == 1 ]]; then
-    if [[ $(ch "EXISTS DATABASE analytics") == 1 ]]; then ch "RENAME DATABASE analytics TO $old"; fi
+  if clickhouse_exists analytics_new; then
+    if clickhouse_exists analytics; then ch "RENAME DATABASE analytics TO $old"; fi
     ch "RENAME DATABASE analytics_new TO analytics"
   fi
-  helper switch-files "$stamp" "$keep_log" <<'END'
+  helper switch-files "$stamp" "$keep_log" "$(pending owner)" <<'END'
 cd /data
 exchange() {
   if [[ ! -e .new-$1 ]]; then return; fi
@@ -217,15 +241,35 @@ else
     find .new-ingest/parked -type f -exec cp -ln -t ingest/parked -- {} +
   fi
 fi
+# This server goes on as the installation that made the backup, and may add to its
+# backups and delete old ones.
+if [[ -n $3 ]]; then
+  if [[ ! -e /backups/owner || $(cat /backups/owner) == "$(cat installation 2>/dev/null)" ]]; then echo "$3" > /backups/owner; fi
+  echo "$3" > .installation.new
+  mv .installation.new installation
+fi
 sync -f /data
+[[ -d blobs && ! -e .new-blobs ]]
+if [[ -z $2 ]]; then [[ -d log && ! -e .new-log && ! -e .new-ingest ]]; fi
 END
+  if database_exists analytics_new || ! database_exists analytics; then die "Postgres was not switched"; fi
+  if clickhouse_exists analytics_new || ! clickhouse_exists analytics; then die "ClickHouse was not switched"; fi
   if [[ -n $with_version ]]; then set_setting ANALYTICS_IMAGE "$image"; fi
-  # From here on all parts fit together.
-  rm "$STATE"
-  helper clean <<< 'rm -rf /data/.new-*'
+  # From here on all parts fit together, and the app may change them: a repeated
+  # restore must not move the log back again.
+  echo "switched=1" >> "$STATE"
+  sync "$STATE"
+  start_restored
+}
 
+start_restored() {
+  local id
+  id=$(pending id)
+  helper clean <<< 'rm -rf /data/.new-*'
   say "starting the app"
-  if [[ -f $HERE/.env ]]; then compose up -d --no-deps app; else docker start "$APP" > /dev/null; fi
+  # All services, since another version can have other settings for the databases.
+  if [[ -f $HERE/.env ]]; then compose up -d; else docker start "$APP" > /dev/null; fi
+  rm "$STATE"
   if ! wait_ready; then
     die "the data is restored, but the app is not ready. Nothing of the old data is deleted. Find the cause, then: $HERE/analytics install"
   fi
@@ -237,13 +281,16 @@ END
 # --- finish ------------------------------------------------------------------
 
 finish_restore() {
-  local name
-  helper_start
+  local name names
+  refuse_if_pending
+  helper_start lock
   [[ $(http_status /_ready) == 200 ]] || die "the app is not ready, so the old data stays"
-  for name in $(sql "SELECT datname FROM pg_database WHERE datname LIKE 'analytics\_before\_%'"); do
+  names=$(sql "SELECT datname FROM pg_database WHERE datname LIKE 'analytics\_before\_%'")
+  for name in $names; do
     sql "DROP DATABASE $name WITH (FORCE)"
   done
-  for name in $(ch "SELECT name FROM system.databases WHERE name LIKE 'analytics\\\\_before\\\\_%'"); do
+  names=$(ch "SELECT name FROM system.databases WHERE name LIKE 'analytics\\\\_before\\\\_%'")
+  for name in $names; do
     ch "DROP DATABASE $name SYNC"
   done
   helper finish <<< 'rm -rf /data/*.before-*'

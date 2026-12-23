@@ -17,7 +17,7 @@ log received since. Do it within the time the log keeps events.
 ## Backups
 
     ./analytics backup               # while everything runs
-    ./analytics backups              # list
+    ./analytics backups              # list, also those on S3
     ./analytics verify 20261222T031500Z
 
 A backup has the disk log and `ingest/` (events that wait for a retry), Postgres,
@@ -36,7 +36,7 @@ Settings in `.env`:
 | `BACKUP_DIR` | `./backups` | Another disk is better. Run `install` after a change |
 | `BACKUP_KEEP` | 7 | Backups to keep here |
 | `BACKUP_S3_BUCKET`, `_ENDPOINT`, `_REGION`, `_ACCESS_KEY`, `_SECRET_KEY` | none | Copy each backup to S3 or a compatible service |
-| `BACKUP_S3_PREFIX` | `analytics` | Folder in the bucket. Every installation needs its own; a second one is refused |
+| `BACKUP_S3_PREFIX` | `analytics` | Folder in the bucket |
 | `BACKUP_S3_KEEP` | as `BACKUP_KEEP` | Backups to keep there |
 
 Each backup holds a full copy of the databases: with ClickHouse at 26 GB, seven of
@@ -48,6 +48,15 @@ than twice as large as the new one: then data may have been lost, and you decide
 backup refuses to start if an existing one is not older, since then the clock is
 wrong. To move backups elsewhere, move the whole folder, with `recordings`.
 
+Every installation needs its own `BACKUP_DIR` and `BACKUP_S3_PREFIX`; the backups of
+another one are refused. A new server counts as another one, also with the old
+`.env`, until you restore one of those backups. Then it continues them, so the old
+server must not go on.
+
+Each backup also reads all stored recordings again, and repairs damaged ones if the app
+still has them. If a backup is killed, `/data/.backup-*` in the data volume can stay
+until the next one. It shares files with the running log: never open it as a log.
+
 Backups are not encrypted. They hold personal data.
 
 ## Restore
@@ -57,7 +66,7 @@ Backups are not encrypted. They hold personal data.
 It checks all files, loads both databases next to the current ones, stops the app,
 switches, and starts it. If something fails before the switch, the current data is
 untouched. The disk needs room for a second copy of the databases until it is done.
-If the backup is not here, it comes from S3.
+If the backup is not here, or damaged, it comes from S3.
 
 | Option | |
 |---|---|
@@ -89,7 +98,8 @@ after a restore. Delete them again.
 1. Clone the same version as in [install.md](install.md), and put your saved `.env`
    into `deploy/`.
 2. If the backups are not in S3, copy the backup folder to `BACKUP_DIR`.
-3. `./analytics install`, then `./analytics restore <backup>`.
+3. `./analytics install`, `./analytics backups` to see the list, then
+   `./analytics restore <backup>`.
 
 If a database is too damaged to start, `docker compose down` and remove only its
 volume (`docker volume rm re-posthog_clickhouse-data`), then the same: `install` and

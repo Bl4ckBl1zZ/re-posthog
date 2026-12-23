@@ -26,6 +26,7 @@ RUN for crate in crates/* tests; do mkdir "$crate/src" && touch "$crate/src/lib.
     && cargo build --release --locked -p app-api --bin analytics \
     && rm -r crates
 COPY migrations migrations
+COPY docs/compat/migration docs/compat/migration
 COPY crates crates
 COPY --from=web /src/web/dist web/dist
 # Cargo compares times, and the empty crates are newer than the real ones.
