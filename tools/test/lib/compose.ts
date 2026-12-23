@@ -47,7 +47,8 @@ export class ComposeStack implements Running {
       ANALYTICS_IMAGE: image,
       PUBLIC_URL: this.directUrl,
       HTTP_BIND: `127.0.0.1:${port(0)}`,
-      TRUSTED_PROXIES: "0",
+      // The gate alone.
+      TRUSTED_PROXIES: "1",
       SECRET_KEY: randomBytes(32).toString("base64"),
       POSTGRES_PASSWORD: secret(),
       CLICKHOUSE_PASSWORD: secret(),
@@ -62,7 +63,7 @@ export class ComposeStack implements Running {
     const labels = { job: "rewrite", lane: LANE };
     const each = (more: object) => ({ labels, ...more });
     const override = {
-      services: Object.fromEntries(SERVICES.map((service) => [service, each({ cpus: 2 })])),
+      services: Object.fromEntries([...SERVICES, "gate"].map((service) => [service, each({ cpus: 2 })])),
       networks: { web: each({ ipam: { config: [{ subnet: `${net}.0/24`, gateway: HERE }] } }), data: each({}) },
       volumes: Object.fromEntries(["app-data", "postgres-data", "clickhouse-data"].map((volume) => [volume, each({})])),
     };

@@ -25,6 +25,7 @@ Before `--push`, test the image that will be published:
 | `deploy/test/real.sh <image>`: install, backup, restore, a new server | 2 min |
 | `deploy/test/update-real.sh <old image> <image>`: update under load, back, a migration that fails | 3 min |
 | `deploy/test/log-real.sh <old image> <image>`: parts of the data that do not fit together | 3 min |
+| `deploy/test/gap.sh <image>`: what real SDKs lose during a restart and an update, with and without the gate. Needs Node, Chromium and Python with `posthog` | 90 s |
 | `deploy/test/full-disk.sh <image>`: full and broken disks. Needs `sudo` | 6 min |
 | `deploy/test/dokploy-here.sh <image>`: a real Dokploy in a container. Not together with `full-disk.sh` | 6 min |
 

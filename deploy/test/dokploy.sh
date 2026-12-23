@@ -154,8 +154,19 @@ quietly "$code/analytics" backup
 last=$("$code/analytics" backups | tail -1 | cut -d' ' -f1)
 env_file "$newer"
 product load "$work/update" 60 & loader=$!
+token=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))[2])' "$work/session")
+python3 "$ROOT/deploy/test/gap/probe.py" "$token" "$work/probe" "domain=$URL" & probe=$!
+sleep 2
 client deploy analytics v2 "$work/env" > /dev/null
 ready
+sleep 3
+docker restart "$app-app-1" > /dev/null
+sleep 5
+kill "$probe"
+wait "$probe" || true
+awk '{ if ($4 != 200) bad[$4]++; if ($5 > slowest) slowest = $5 } END { printf "%d requests during a deployment and a restart, the slowest took %.1f s", NR, slowest / 1000
+  for (kind in bad) printf ", %d x %s", bad[kind], kind; print "" }' "$work/probe"
+! awk '$4 != 200' "$work/probe" | grep -q . || fail 'requests failed during a deployment or a restart'
 [[ $(docker inspect -f '{{.Config.Image}}' "$app-app-1") == "$newer" ]] || fail 'not the new image'
 wait "$loader"
 complete "$work/update"

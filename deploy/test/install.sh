@@ -47,14 +47,15 @@ cp -r "$DIR" "$WORK/other"
 refuses 'belongs to' "$WORK/other/analytics" install
 check 'repeated install'
 
-[[ $(compose config --services | wc -l) == 3 ]] || fail 'not three services'
-for name in postgres clickhouse; do
+[[ $(compose config --services | wc -l) == 4 ]] || fail 'not four services'
+for name in app postgres clickhouse; do
   [[ -z $(docker port "$(service $name)") ]] || fail "$name has a published port"
-  [[ $(docker inspect -f '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}} {{end}}' "$(service $name)") == "${COMPOSE_PROJECT_NAME}_data " ]] ||
+  networks=$(docker inspect -f '{{range $name, $_ := .NetworkSettings.Networks}}{{$name}} {{end}}' "$(service $name)")
+  [[ $networks == "${COMPOSE_PROJECT_NAME}_data " || $name == app ]] ||
     fail "$name is in another network"
 done
 [[ $(docker network inspect -f '{{.Internal}}' "${COMPOSE_PROJECT_NAME}_data") == true ]] || fail 'the data network is not internal'
-for name in app postgres clickhouse; do
+for name in gate app postgres clickhouse; do
   docker inspect -f '{{.HostConfig.Memory}} {{.HostConfig.RestartPolicy.Name}} {{index .HostConfig.LogConfig.Config "max-size"}} {{.State.Health.Status}}' "$(service $name)" |
     grep -qE '^[1-9][0-9]+ unless-stopped 10m healthy$' || fail "limits, restart rule, log limit or health of $name"
 done
@@ -62,7 +63,7 @@ done
 if docker exec "$(service app)" sh -c 'echo x > /tmp/../x' 2>/dev/null; then fail 'the root is writable'; fi
 docker exec "$(service app)" sh -c 'echo x > /data/x && rm /data/x' || fail '/data is not writable'
 if docker exec "$(service clickhouse)" wget -q -T 3 -O /dev/null http://1.1.1.1; then fail 'ClickHouse reaches the internet'; fi
-check 'three services, limits, networks, read-only root'
+check 'four services, limits, networks, read-only root'
 
 secret() { sed -n "s/^$1=//p" "$DIR/.env"; }
 write=(analytics "$(secret CLICKHOUSE_PASSWORD)") read=(analytics_read "$(secret CLICKHOUSE_READ_PASSWORD)")
@@ -133,6 +134,19 @@ docker run --rm --label job=rewrite --label lane=pack --memory 300m -e HELPER_OP
   --entrypoint "$DIR/analytics" "$POSTGRES_IMAGE" status > "$WORK/out" 2>&1 || { cat "$WORK/out"; fail 'status in a container'; }
 grep -q 'ready: 200' "$WORK/out" || { cat "$WORK/out"; fail 'status in a container cannot reach the app'; }
 check 'status in a container'
+
+docker stop "$(service app)" > /dev/null
+gate=$(docker inspect -f '{{.State.StartedAt}}' "$(service gate)")
+curl -s -m 40 -o /dev/null -w '%{http_code}' "$URL/_health" > "$WORK/held" & held=$!
+sleep 2
+[[ ! -s $WORK/held ]] || fail "not held while the app is away: $(cat "$WORK/held")"
+docker start "$(service app)" > /dev/null
+wait "$held" || fail 'a request while the app is away'
+[[ $(cat "$WORK/held") == 200 ]] || fail "a request while the app is away: $(cat "$WORK/held")"
+echo "APP_MEMORY=700m" >> "$DIR/.env"
+quietly analytics install
+[[ $(docker inspect -f '{{.State.StartedAt}}' "$(service gate)") == "$gate" ]] || fail 'the gate was started again with the app'
+check 'the gate holds requests while the app is away, and stays when it is replaced'
 
 start=$SECONDS
 docker stop "$(service app)" "$(service clickhouse)" "$(service postgres)" > /dev/null
