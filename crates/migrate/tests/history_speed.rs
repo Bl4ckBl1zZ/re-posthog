@@ -247,6 +247,19 @@ impl Bench {
              AND log_comment = 'migrate (read only)' FORMAT Vertical",
         );
         println!("queries at the old server:\n{load}");
+        let failed = clickhouse(
+            "default",
+            "SELECT exception_code AS code, count() AS queries, \
+             formatReadableSize(max(memory_usage)) AS memory, \
+             substring(any(exception), 1, 330) AS error, \
+             substring(any(query), 1, 500) AS text FROM system.query_log \
+             WHERE type NOT IN ('QueryStart', 'QueryFinish') \
+             AND log_comment = 'migrate (read only)' \
+             GROUP BY normalized_query_hash, code LIMIT 6 FORMAT Vertical",
+        );
+        if !failed.trim().is_empty() {
+            println!("failed at the old server:\n{failed}");
+        }
         // What these need depends on the data, and the server here is small.
         let ours = "SELECT exception_code AS code, formatReadableSize(max(memory_usage)) AS memory, \
                     count() AS queries, substring(any(query), 1, 220) AS text \
