@@ -5892,7 +5892,7 @@ export interface components {
              * @description Of the next attempt, if it is pending.
              */
             next_at: string;
-            /** @description `pending`, `sent`, `failed`, or `skipped` if the event was deleted. */
+            /** @description `pending`, `sent`, `failed`, or `skipped` if the event was deleted or is too large. */
             status: string;
             /** Format: int32 */
             status_code?: number | null;

@@ -27605,7 +27605,7 @@
           },
           "status": {
             "type": "string",
-            "description": "`pending`, `sent`, `failed`, or `skipped` if the event was deleted."
+            "description": "`pending`, `sent`, `failed`, or `skipped` if the event was deleted or is too large."
           },
           "status_code": {
             "type": [

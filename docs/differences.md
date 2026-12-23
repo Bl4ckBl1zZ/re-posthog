@@ -124,6 +124,7 @@ These are others:
 | Destinations: webhook, HTTP request, Slack, Discord, Teams, Mattermost, Telegram, ntfy and e-mail | Others need their own logins and programs | No ready template for CRMs, ads or data stores | "HTTP request" with a template |
 | Slack is the address of an incoming webhook, for destinations, alerts and subscriptions | There is no Slack app of ours that a project could be connected to | Copied ones are off until somebody enters the address | [migration.md](migration.md#do-these-things-by-hand-after-the-move) |
 | No Hog programs in destinations, and no filters by SQL, group, session or element | Not built | An error when saving; copied ones are left out and listed | Filter by event or person, and compute in the receiver |
+| Destinations do not send an event with millions of small values (over 96 MB of memory for its properties, person and groups) | It could end the server | The delivery is "skipped" and says why. Usual large events, up to 12 MB of texts or stacks, are sent | Fewer values in one event |
 | Batch exports go to S3 and the like only | Not built | No BigQuery, Snowflake, Postgres or Redshift | Load the files from S3 there |
 | Subscriptions send tables and no pictures | There is no browser on the server | Mails and messages with numbers and a link | Open the link, or download a PNG in the insight |
 | Alerts tell by e-mail, Slack, Discord, Teams and webhook, and not when one ends | Not built | No message "back to normal" | - |

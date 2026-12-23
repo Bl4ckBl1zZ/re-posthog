@@ -15,7 +15,6 @@ use app_core::event::LogRecord;
 use app_core::ids::TeamId;
 use app_core::jobs::{JobError, JobHandler, NewJob};
 use app_core::log::{Consumer, Entry, LogError, Offset, Start, Stream};
-use app_core::teams::Team;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -24,7 +23,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::events::{self, Event, EventRef, Loaded};
+use crate::events::{self, EventRef, Loaded, Stored};
 use crate::filters::{self, Filter, FilterError};
 use crate::internal;
 use crate::store::{deliver_job, switch_off};
@@ -284,27 +283,35 @@ async fn add(
     team: TeamId,
     active: &[Active],
     refs: &[EventRef],
-    stored: &HashMap<Uuid, Event>,
+    stored: &HashMap<Uuid, Stored>,
     seen: &mut HashSet<Uuid>,
 ) -> Result<(), ApiError> {
     let mut cohorts = HashSet::new();
     active
         .iter()
         .for_each(|it| cohorts.extend(it.filter.cohorts()));
-    let persons = stored.values().map(|event| event.person_id).collect();
+    let persons = stored.values().map(|one| one.event.person_id).collect();
     let members = filters::members(context, team, &cohorts, &persons).await?;
 
     let mut destinations = vec![];
     let (mut uuids, mut names, mut times) = (vec![], vec![], vec![]);
     let mut woken = BTreeSet::new();
-    for event in refs.iter().filter_map(|it| stored.get(&it.uuid)) {
+    for one in refs.iter().filter_map(|it| stored.get(&it.uuid)) {
+        let event = &one.event;
         if !seen.insert(event.uuid) {
             continue;
         }
-        for active in active
-            .iter()
-            .filter(|it| it.filter.matches(event, &members))
-        {
+        let wanted: Vec<&Active> = if one.is_too_large() {
+            // Nobody can say whether it fits, so its delivery says that it is not sent.
+            let may_fit = |it: &&Active| it.filter.wants(&event.event);
+            active.iter().filter(may_fit).collect()
+        } else {
+            let _turn = one.turn(false).await;
+            let whole = one.read();
+            let fits = |it: &&Active| it.filter.matches(&whole, &members);
+            active.iter().filter(fits).collect()
+        };
+        for active in wanted {
             destinations.push(active.id);
             uuids.push(event.uuid);
             // Postgres text has no NUL.
@@ -379,19 +386,4 @@ impl JobHandler for Late {
             Err(error) => Err(JobError::Retry(error.to_string())),
         }
     }
-}
-
-/// What a template needs besides the event, for [`crate::deliver`] and tests.
-pub async fn globals(
-    context: &Context,
-    team: &Team,
-    source: (&str, &str),
-    event: &events::Event,
-    with_groups: bool,
-) -> Result<Value, ApiError> {
-    let mut globals = events::globals(&context.config.public_url, team, source, event);
-    if with_groups {
-        globals["groups"] = events::groups(context, team, event).await?;
-    }
-    Ok(globals)
 }

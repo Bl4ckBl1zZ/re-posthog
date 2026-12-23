@@ -6,7 +6,7 @@ use std::time::Duration;
 use app_core::context::Context;
 use app_core::error::ApiError;
 use app_core::jobs::{JobError, JobHandler};
-use app_core::outgoing::{Failure, Outcome, sender};
+use app_core::outgoing::{Failure, Message, Outcome, sender};
 use app_core::teams::Team;
 use async_trait::async_trait;
 use chrono::{DateTime, Utc};
@@ -16,10 +16,9 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::events::{self, Event, EventRef};
+use crate::events::{self, EventRef, Stored};
 use crate::filters::unavailable;
 use crate::internal;
-use crate::reader::globals;
 use crate::store::{COLUMNS, DELIVER, Destination, deliver_job, switch_off};
 use crate::template;
 use crate::templates::{self, Template};
@@ -76,6 +75,17 @@ pub struct Plan {
     uses_groups: bool,
 }
 
+/// Why there is no message.
+enum Unsent {
+    /// The properties, those of the person or those of the groups.
+    TooLarge,
+    Failed(Failure),
+}
+
+const GONE: &str = "The event does not exist any more.";
+const TOO_LARGE: &str = "Not sent: the properties of the event, its person or its groups have so \
+    many values that they need too much memory. Filters by property were not checked.";
+
 impl Plan {
     pub fn new(
         team: std::sync::Arc<Team>,
@@ -95,21 +105,37 @@ impl Plan {
         }
     }
 
-    pub async fn send(&self, context: &Context, event: &Event) -> Outcome {
+    /// The error says why nothing was sent, which is no failure of the other side.
+    pub async fn send(&self, context: &Context, stored: &Stored) -> Result<Outcome, &'static str> {
+        match self.message(context, stored).await {
+            Ok(message) => Ok(sender().send(&context.config, &message).await),
+            Err(Unsent::Failed(failure)) => Ok(failure.into()),
+            Err(Unsent::TooLarge) => Err(TOO_LARGE),
+        }
+    }
+
+    /// Nothing of the event is left as values after this.
+    async fn message(&self, context: &Context, stored: &Stored) -> Result<Message, Unsent> {
+        if stored.is_too_large() {
+            return Err(Unsent::TooLarge);
+        }
         let id = self.id.to_string();
         let source = (id.as_str(), self.name.as_str());
-        let globals = globals(context, &self.team, source, event, self.uses_groups).await;
-        let globals = match globals {
-            Ok(globals) => globals,
-            Err(_) => return Failure::temporary("The groups cannot be read now.").into(),
+        let _turn = stored.turn(self.uses_groups).await;
+        let groups = match self.uses_groups {
+            true => events::groups(context, &self.team, &stored.event)
+                .await
+                .map_err(|_| Failure::temporary("The groups cannot be read now."))
+                .map_err(Unsent::Failed)?
+                .ok_or(Unsent::TooLarge)?,
+            false => Map::new().into(),
         };
+        let site = &context.config.public_url;
+        let globals = events::globals(site, &self.team, source, stored.read(), groups);
         // The same for each attempt, but another one for other destinations.
-        let message_id = Uuid::new_v5(&self.id, event.uuid.as_bytes()).to_string();
-        let message = match self.template.message(&self.inputs, &globals, &message_id) {
-            Ok(message) => message,
-            Err(error) => return Failure::lasting(error).into(),
-        };
-        sender().send(&context.config, &message).await
+        let message_id = Uuid::new_v5(&self.id, stored.event.uuid.as_bytes()).to_string();
+        let message = self.template.message(&self.inputs, &globals, &message_id);
+        message.map_err(|error| Unsent::Failed(Failure::lasting(error)))
     }
 }
 
@@ -234,8 +260,8 @@ async fn deliver(context: &Context, id: Uuid, stop: &CancellationToken) -> Resul
         let sends = begin.map(|delivery| async move {
             let started = Instant::now();
             let outcome = match events.get(&delivery.event_uuid) {
-                Some(event) => Some(attempt(context, plan, &delivery, event).await?),
-                None => None,
+                Some(event) => attempt(context, plan, &delivery, event).await?,
+                None => Err(GONE),
             };
             Ok::<_, ApiError>((delivery, outcome, started.elapsed()))
         });
@@ -243,7 +269,7 @@ async fn deliver(context: &Context, id: Uuid, stop: &CancellationToken) -> Resul
         let mut is_off = false;
         while let Some(sent) = sends.next().await {
             let (delivery, outcome, took) = sent?;
-            let is_failure = outcome.as_ref().is_some_and(|it| it.error.is_some());
+            let is_failure = outcome.as_ref().is_ok_and(|it| it.error.is_some());
             in_a_row = if is_failure { in_a_row + 1 } else { 0 };
             match finish(context, plan, &delivery, outcome, took).await? {
                 Next::Go => {}
@@ -284,14 +310,14 @@ async fn attempt(
     context: &Context,
     plan: &Plan,
     delivery: &Delivery,
-    event: &Event,
-) -> Result<Outcome, ApiError> {
+    event: &Stored,
+) -> Result<Result<Outcome, &'static str>, ApiError> {
     if delivery.is_interrupted && !plan.template.has_message_id() {
         let failure = Failure {
             may_have_arrived: true,
             ..Failure::temporary(INTERRUPTED)
         };
-        return Ok(failure.into());
+        return Ok(Ok(failure.into()));
     }
     sqlx::query(
         "UPDATE destination_deliveries SET attempts = attempts + 1, error = NULL WHERE id = $1",
@@ -302,24 +328,28 @@ async fn attempt(
     Ok(plan.send(context, event).await)
 }
 
-/// Stores the result.
+/// Stores the result, or why nothing was sent.
 async fn finish(
     context: &Context,
     plan: &Plan,
     delivery: &Delivery,
-    outcome: Option<Outcome>,
+    outcome: Result<Outcome, &'static str>,
     took: Duration,
 ) -> Result<Next, ApiError> {
     let (postgres, id) = (&context.postgres, plan.id);
-    let Some(outcome) = outcome else {
-        sqlx::query(
-            "UPDATE destination_deliveries SET status = 'skipped', finished_at = now(),
-                 error = 'The event does not exist any more.' WHERE id = $1",
-        )
-        .bind(delivery.id)
-        .execute(postgres)
-        .await?;
-        return Ok(Next::Go);
+    let outcome = match outcome {
+        Ok(outcome) => outcome,
+        Err(why) => {
+            sqlx::query(
+                "UPDATE destination_deliveries SET status = 'skipped', finished_at = now(),
+                     error = $2 WHERE id = $1",
+            )
+            .bind(delivery.id)
+            .bind(why)
+            .execute(postgres)
+            .await?;
+            return Ok(Next::Go);
+        }
     };
     // It says when to come back, so this is no attempt. It is about all requests: more of
     // them would only make the wait longer.

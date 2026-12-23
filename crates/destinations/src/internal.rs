@@ -17,7 +17,7 @@ use std::sync::atomic::Ordering::Relaxed;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::events::{Event, encoded};
+use crate::events::{Event, Stored, encoded};
 use crate::filters::Members;
 use crate::reader::{COUNTERS, active};
 use crate::store::deliver_job;
@@ -72,9 +72,9 @@ fn event(uuid: Uuid, name: String, timestamp: DateTime<Utc>, data: Data) -> Even
 }
 
 /// The event of a delivery that keeps its data.
-pub fn stored(uuid: Uuid, name: &str, timestamp: DateTime<Utc>, data: Value) -> Option<Event> {
+pub fn stored(uuid: Uuid, name: &str, timestamp: DateTime<Utc>, data: Value) -> Option<Stored> {
     let data = serde_json::from_value(data).ok()?;
-    Some(event(uuid, name.to_owned(), timestamp, data))
+    Some(event(uuid, name.to_owned(), timestamp, data).into())
 }
 
 /// For tests of a destination.

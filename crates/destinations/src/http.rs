@@ -8,7 +8,7 @@ use app_core::context::Context;
 use app_core::error::{ApiError, ErrorBody};
 use app_core::http::with_slash;
 use app_core::ids::TeamId;
-use app_core::outgoing::Outcome;
+use app_core::outgoing::{Failure, Outcome};
 use axum::Json;
 use axum::extract::rejection::{JsonRejection, PathRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
@@ -667,28 +667,38 @@ async fn test(
     let names = filter.names();
     let latest = events::latest(&context.clickhouse, team, names.as_ref()).await;
     let latest = latest.map_err(unavailable)?;
-    let persons = latest.iter().map(|event| event.person_id).collect();
+    let persons = latest.iter().map(|one| one.event.person_id).collect();
     let members: Members = filters::members(&context, team, &filter.cohorts(), &persons).await?;
-    let found = latest
-        .into_iter()
-        .filter(|event| !internal::is_internal(&event.event))
-        .find(|event| filter.matches(event, &members));
+    let mut found = None;
+    for one in latest {
+        if internal::is_internal(&one.event.event) || one.is_too_large() {
+            continue;
+        }
+        let turn = one.turn(false).await;
+        let fits = filter.matches(&one.read(), &members);
+        drop(turn);
+        if fits {
+            found = Some(one);
+            break;
+        }
+    }
     let is_example = found.is_none();
     let name = names.as_ref().and_then(|names| names.first());
     let event = found.unwrap_or_else(|| match name {
-        Some(name) if internal::is_internal(name) => internal::example(name),
-        name => events::example(name.map(String::as_str)),
+        Some(name) if internal::is_internal(name) => internal::example(name).into(),
+        name => events::example(name.map(String::as_str)).into(),
     });
 
     let (id, title) = old.map_or((Uuid::new_v4(), "Test".into()), |old| (old.id, old.name));
     let plan = Plan::new(access.team.clone(), id, title, template, inputs);
-    let outcome: Outcome = plan.send(&context, &event).await;
+    let outcome = plan.send(&context, &event).await;
+    let outcome: Outcome = outcome.unwrap_or_else(|why| Failure::lasting(why).into());
     Ok(Json(TestResult {
         ok: outcome.error.is_none(),
         error: outcome.error.map(|error| error.message),
         status_code: outcome.status_code,
         answer: outcome.body,
-        event: event.event,
+        event: event.event.event,
         is_example,
     }))
 }
@@ -699,7 +709,7 @@ struct DeliveryView {
     event_uuid: Uuid,
     event: String,
     event_timestamp: DateTime<Utc>,
-    /// `pending`, `sent`, `failed`, or `skipped` if the event was deleted.
+    /// `pending`, `sent`, `failed`, or `skipped` if the event was deleted or is too large.
     status: String,
     attempts: i32,
     /// Of the next attempt, if it is pending.

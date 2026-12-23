@@ -23,6 +23,10 @@ Code: `crates/destinations`, `web/src/features/destinations`, tables in migratio
   filters, template or secrets cannot be used any more. Events from then on are not sent. What waits
   is sent when it is switched on again.
 - Deliveries are kept for 7 days, also those that wait.
+- An event with millions of small values in its properties, those of its person or its groups is not
+  sent, since it could end the server: as values it would need over 96 MB. Its delivery is `skipped` and
+  says why, for each destination that wants events of its name; filters by property are not checked.
+  An event of 12 MB, the most that is taken, is sent if its texts have some hundred characters each.
 
 Private addresses are refused, see [configuration.md](configuration.md#requests-to-other-servers).
 Redirects are not followed. E-mail needs `SMTP_URL`. Secrets are

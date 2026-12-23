@@ -258,7 +258,7 @@ async fn large_events_are_loaded_one_after_the_other() {
     assert_eq!((loaded.events.len(), loaded.left.len()), (2, 2));
     assert!(!loaded.left.contains(&gone));
     let text = |uuid| {
-        loaded.events[uuid].properties["text"]
+        loaded.events[uuid].read().properties["text"]
             .as_str()
             .unwrap()
             .len()
@@ -280,6 +280,109 @@ async fn large_events_are_loaded_one_after_the_other() {
     }
     world.deliver(&id).await;
     assert_eq!(world.statuses(&id).await, ["sent"; 4]);
+}
+
+/// Reads what is stored for destinations, and sends it.
+async fn send_all(world: &World, ids: &[&Value]) {
+    world.ingested().await;
+    let mut reader = Reader::new(world.context.clone());
+    reader.step(false).await.unwrap();
+    for id in ids {
+        world.deliver(id).await;
+    }
+}
+
+/// An event of 1 MB can need 100 MB as values.
+#[tokio::test]
+async fn an_event_with_too_many_values_is_not_sent_and_says_so() {
+    let world = World::new().await;
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+    let mut by_property = webhook(&server);
+    by_property["filters"] = json!({"events": [{"id": "paid"}], "properties": [
+        {"key": "plan", "type": "event", "operator": "exact", "value": "pro"}]});
+    let mut other = webhook(&server);
+    other["filters"] = json!({"events": [{"id": "other"}]});
+    let mut ids = vec![];
+    for new in [webhook(&server), by_property, other] {
+        ids.push(world.ok("POST", "destinations", new).await["id"].clone());
+    }
+    let values = vec![r#"{"":1}"#; 140_000].join(",");
+    let heavy = format!(r#"{{"plan":"pro","a":[{values}]}}"#);
+    assert!(heavy.len() < 1_000_000);
+    world.send_with(&["paid"], true, &heavy).await;
+    world.send_with(&["paid"], true, r#"{"plan":"pro"}"#).await;
+    send_all(&world, &ids.iter().collect::<Vec<_>>()).await;
+
+    for id in &ids[..2] {
+        let path = format!("destinations/{}/deliveries", id.as_str().unwrap());
+        let page = world.ok("GET", &path, Value::Null).await;
+        let rows = page["results"].as_array().unwrap();
+        let mut found: Vec<_> = rows
+            .iter()
+            .map(|row| (row["status"].as_str().unwrap(), row["error"].as_str()))
+            .collect();
+        found.sort_unstable();
+        assert_eq!(found[0], ("sent", None));
+        assert_eq!(found[1].0, "skipped");
+        assert!(found[1].1.unwrap().contains("too much memory"));
+        // Nobody can switch a destination off with such events.
+        let failures: i32 = sqlx::query_scalar("SELECT failures FROM destinations WHERE id = $1")
+            .bind(id.as_str().unwrap().parse::<Uuid>().unwrap())
+            .fetch_one(&world.context.postgres)
+            .await
+            .unwrap();
+        assert_eq!(failures, 0);
+    }
+    assert!(world.statuses(&ids[2]).await.is_empty());
+    assert_eq!(server.received_requests().await.unwrap().len(), 2);
+}
+
+/// Long stacks and long talks with a model come as they are.
+#[tokio::test]
+async fn large_events_are_sent_as_they_are() {
+    let world = World::new().await;
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200))
+        .mount(&server)
+        .await;
+    let mut hook = webhook(&server);
+    hook["inputs"]["body"] = json!({"properties": "{event.properties}", "person": "{person}"});
+    let id = world.ok("POST", "destinations", hook).await["id"].clone();
+    let frame = |n: usize| {
+        json!({"raw_id": format!("{n}/0"), "mangled_name": "f", "resolved_name": "run", "line": n,
+            "column": 7, "source": "src/a \"b\" \\.ts", "in_app": true, "lang": "javascript",
+            "resolved": true, "synthetic": false, "suspicious": false})
+    };
+    let frames: Vec<_> = (0..2_000).map(frame).collect();
+    let stack =
+        json!({"$exception_list": [{"type": "TypeError", "stacktrace": {"frames": frames}}]});
+    let message =
+        |n| json!({"role": "user", "content": format!("{n} {}", "\u{e4}\n\"".repeat(500))});
+    let talk = json!({"$ai_input": (0..1_000).map(message).collect::<Vec<_>>()});
+    for properties in [&stack, &talk] {
+        world
+            .send_with(&["paid"], true, &properties.to_string())
+            .await;
+    }
+    send_all(&world, &[&id]).await;
+    assert_eq!(world.statuses(&id).await, ["sent"; 2]);
+    let requests = server.received_requests().await.unwrap();
+    let bodies: Vec<Value> = requests
+        .iter()
+        .map(|request| serde_json::from_slice(&request.body).unwrap())
+        .collect();
+    for properties in [stack, talk] {
+        let sent = bodies.iter().find(|body| body["properties"] == properties);
+        assert_eq!(
+            sent.unwrap()["person"]["properties"],
+            json!({"name": "Ann"})
+        );
+    }
 }
 
 #[tokio::test]
