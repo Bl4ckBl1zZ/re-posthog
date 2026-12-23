@@ -142,6 +142,8 @@ pub struct DestinationView {
     enabled: bool,
     /// Why it was switched off by itself.
     disabled_reason: Option<String>,
+    /// Why one that was moved from PostHog is off, and what to do.
+    moved_note: Option<String>,
     /// Failed attempts since the last one that worked.
     failures: i32,
     failing_since: Option<DateTime<Utc>>,
@@ -165,6 +167,7 @@ fn view(context: &Context, row: Destination, last_day: DeliveryCounts) -> Destin
         filters: row.filters,
         enabled: row.enabled,
         disabled_reason: row.disabled_reason,
+        moved_note: row.moved_note,
         failures: row.failures,
         failing_since: row.failing_since,
         created_at: row.created_at,
@@ -501,11 +504,24 @@ async fn update(
         }
     }
     let is_switched_on = change.enabled == Some(true) && !old.enabled;
+    if is_switched_on && old.moved_note.is_some() {
+        // One from PostHog can lack something, such as the address of a channel.
+        let now = Destination {
+            inputs: inputs.clone(),
+            secret_inputs: secret_inputs.clone(),
+            ..old.clone()
+        };
+        let all = now.all_inputs(&context.secrets).unwrap_or_default();
+        let allow_private = context.config.allow_private_network;
+        let checked = template(&old.template_id)?.check(&all, allow_private);
+        checked.map_err(|(key, error)| ApiError::invalid(&format!("inputs.{key}"), error))?;
+    }
     sqlx::query(
         "UPDATE destinations SET name = coalesce($2, name),
              description = coalesce($3, description), inputs = $4, secret_inputs = $5,
              filters = coalesce($6, filters), enabled = coalesce($7, enabled),
              disabled_reason = CASE WHEN $7 IS NULL THEN disabled_reason END,
+             moved_note = CASE WHEN $7 THEN NULL ELSE moved_note END,
              failures = CASE WHEN $8 THEN 0 ELSE failures END,
              failing_since = CASE WHEN $8 THEN NULL ELSE failing_since END,
              paused_until = CASE WHEN $8 OR $9 THEN NULL ELSE paused_until END,

@@ -818,3 +818,63 @@ async fn row(world: &World, id: Uuid) -> export::Export {
     let row = sqlx::query_as(sqlx::AssertSqlSafe(sql)).bind(id);
     row.fetch_one(&world.context.postgres).await.unwrap()
 }
+
+#[tokio::test]
+async fn one_from_posthog_starts_only_when_it_is_complete() {
+    let world = World::new().await;
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO destinations (team_id, name, template_id, inputs, enabled, moved_note) \
+         VALUES ($1, 'Chat', 'slack', '{\"text\": \"{event.event}\"}', false, \
+             'It posted to #general.') RETURNING id",
+    )
+    .bind(world.team.id)
+    .fetch_one(&world.context.postgres)
+    .await
+    .unwrap();
+    let path = format!("destinations/{id}");
+    let shown = world.ok("GET", &path, Value::Null).await;
+    assert_eq!(shown["moved_note"], "It posted to #general.");
+    let who = format!("Test {}", world.team.id);
+    let on = json!({"enabled": true});
+    let (status, body) = world.call(&who, "PATCH", &path, on.clone()).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.to_string().contains("url"), "{body}");
+    let inputs = json!({"url": "https://hooks.example.com/a", "text": "{event.event}"});
+    world.ok("PATCH", &path, json!({"inputs": inputs})).await;
+    let shown = world.ok("PATCH", &path, on).await;
+    assert_eq!(
+        (&shown["enabled"], &shown["moved_note"]),
+        (&json!(true), &Value::Null)
+    );
+}
+
+#[tokio::test]
+async fn an_export_from_posthog_says_what_to_check_and_needs_its_key() {
+    let world = World::new().await;
+    let id: Uuid = sqlx::query_scalar(
+        "INSERT INTO batch_exports (team_id, name, interval, format, bucket, region, credentials, \
+             enabled, exported_until, moved_note) \
+         VALUES ($1, 'Lake', 'day', 'parquet', 'lake', 'eu-central-1', '', false, now(), \
+             'Check the folder.') RETURNING id",
+    )
+    .bind(world.team.id)
+    .fetch_one(&world.context.postgres)
+    .await
+    .unwrap();
+    let path = format!("batch_exports/{id}");
+    let shown = world.ok("GET", &path, Value::Null).await;
+    assert_eq!(shown["moved_note"], "Check the folder.");
+    assert_eq!(shown["needs_key"], true);
+    let who = format!("Test {}", world.team.id);
+    let (status, _) = world
+        .call(&who, "PATCH", &path, json!({"enabled": true}))
+        .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let key = json!({"enabled": true, "access_key_id": "a", "secret_access_key": "b"});
+    let shown = world.ok("PATCH", &path, key).await;
+    assert_eq!(
+        (&shown["enabled"], &shown["moved_note"]),
+        (&json!(true), &Value::Null)
+    );
+    assert_eq!(shown["needs_key"], false);
+}

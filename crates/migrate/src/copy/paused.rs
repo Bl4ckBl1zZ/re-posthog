@@ -8,8 +8,9 @@ use super::CopyError;
 use super::tables::one;
 use super::write::{PLAIN, Row, Target};
 
-/// Shown at a destination that waits.
-pub const REASON: &str = "Waits for the end of the migration";
+/// Shown at everything that waits.
+pub const REASON: &str = "It waits for the end of the migration, since the old instance still \
+                          sends the same. `migrate cutover --finish` starts it.";
 /// For the notes.
 pub const NOTE: &str = "are switched off until the end of the migration, since the old instance \
                         still sends them. `migrate cutover --finish` starts them";
@@ -50,11 +51,11 @@ pub async fn start(pool: &PgPool) -> Result<Started, CopyError> {
     };
     let alerts = app_alerts::start_alerts(&mut db, &of("alerts")).await?;
     let subscriptions = app_alerts::start_subscriptions(&mut db, &of("subscriptions")).await?;
-    // Without the reason somebody has already decided about it here.
+    // With another note somebody has to finish it first. Without any, somebody has already decided about it here.
     let destinations = sqlx::query(
-        "UPDATE destinations SET enabled = true, disabled_reason = NULL, updated_at = now() \
+        "UPDATE destinations SET enabled = true, moved_note = NULL, updated_at = now() \
          WHERE id = ANY($1::text[]::uuid[]) AND NOT enabled AND deleted_at IS NULL \
-         AND disabled_reason = $2",
+         AND moved_note = $2",
     )
     .bind(of("destinations"))
     .bind(REASON)
@@ -67,6 +68,12 @@ pub async fn start(pool: &PgPool) -> Result<Started, CopyError> {
         subscriptions,
         destinations: usize::try_from(destinations.rows_affected()).unwrap_or(0),
     })
+}
+
+/// `C0123|#general` as `#general`: how PostHog keeps a channel in Slack.
+pub fn channel(text: &str) -> &str {
+    let name = text.split_once('|').map_or(text, |(_, name)| name).trim();
+    if name.is_empty() { "a channel" } else { name }
 }
 
 /// Rows that wait and are on already: somebody has switched them on here.

@@ -64,10 +64,6 @@ const LEFT: &[(&str, &str)] = &[
         "links between flags and dashboards",
     ),
     (
-        "posthog_errortrackingstackframe",
-        "source lines next to old errors",
-    ),
-    (
         "posthog_errortrackingissuefingerprint",
         "fingerprints of an older version",
     ),

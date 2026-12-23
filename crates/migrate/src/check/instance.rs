@@ -340,6 +340,7 @@ pub const COPIED: &[&str] = &[
     "posthog_experimentsavedmetric",
     "posthog_experimenttosavedmetric",
     "posthog_errortrackingissue",
+    "posthog_errortrackingstackframe",
     "posthog_errortrackingissuefingerprintv2",
     "posthog_errortrackingissueassignment",
     "posthog_errortrackinggroupingrule",

@@ -527,16 +527,17 @@ async fn work(
                     writeln!(out, "The migration is finished.\n")?;
                     writeln!(
                         out,
-                        "Started: {} alerts, {} subscriptions, {} destinations. Batch exports and \
-                         what the findings of the copy name stay switched off.\n",
+                        "Started: {} alerts, {} subscriptions, {} destinations.\n",
                         started.alerts, started.subscriptions, started.destinations
                     )?;
+                    writeln!(out, "{}", cutover::by_hand(&target).await?)?;
                     writeln!(out, "{}", cutover::guide(&target).await?)?;
                     return Ok(exit::CLEAN);
                 }
             }
             if open.is_empty() {
-                writeln!(out, "Nothing is open. Run it again with --finish")?;
+                writeln!(out, "Nothing is open. Run it again with --finish\n")?;
+                writeln!(out, "{}", cutover::by_hand(&target).await?)?;
                 return Ok(exit::CLEAN);
             }
             writeln!(out, "Still open:")?;

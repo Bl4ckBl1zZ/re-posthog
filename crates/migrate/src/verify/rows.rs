@@ -66,6 +66,10 @@ const VITAL: &[(&str, &[&str])] = &[
     ),
     ("ai_prompt_labels", &["prompt_id"]),
     ("early_access_features", &["team_id", "flag_id", "stage"]),
+    // These say who is counted where.
+    ("experiments", &["team_id", "feature_flag_id"]),
+    ("error_fingerprints", &["issue_id", "is_moved"]),
+    ("error_rules", &["team_id", "kind", "filters"]),
     // These say where data goes.
     (
         "destinations",

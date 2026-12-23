@@ -43,6 +43,8 @@ export interface Destination {
   filters: DestinationFilters
   enabled: boolean
   disabled_reason: string | null
+  /** Why one that was moved from PostHog is off, and what to do. */
+  moved_note: string | null
   failures: number
   failing_since: string | null
   created_at: string
@@ -106,6 +108,10 @@ export interface BatchExport {
   exclude_events: string[]
   enabled: boolean
   disabled_reason: string | null
+  /** Why one that was moved from PostHog is off, and what to do. */
+  moved_note: string | null
+  /** It was moved without its access key. */
+  needs_key: boolean
   exported_until: string
   created_at: string
   updated_at: string

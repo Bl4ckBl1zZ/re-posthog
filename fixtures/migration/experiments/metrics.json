@@ -1,0 +1,725 @@
+[
+ {
+  "name": "a count",
+  "old": {
+   "kind": "ExperimentTrendsQuery",
+   "count_query": {
+    "kind": "TrendsQuery",
+    "series": [
+     {
+      "kind": "EventsNode",
+      "event": "purchase",
+      "name": "purchase"
+     }
+    ]
+   },
+   "name": "Buys",
+   "uuid": "00000000-0000-4000-8000-000000000001"
+  },
+  "posthog": {
+   "kind": "ExperimentMetric",
+   "source": {
+    "kind": "EventsNode",
+    "event": "purchase"
+   },
+   "metric_type": "mean",
+   "name": "Buys"
+  },
+  "ours": "same"
+ },
+ {
+  "name": "a count that says so",
+  "old": {
+   "kind": "ExperimentTrendsQuery",
+   "count_query": {
+    "kind": "TrendsQuery",
+    "series": [
+     {
+      "kind": "EventsNode",
+      "event": "purchase",
+      "name": "purchase",
+      "math": "total"
+     }
+    ]
+   }
+  },
+  "posthog": {
+   "kind": "ExperimentMetric",
+   "source": {
+    "kind": "EventsNode",
+    "event": "purchase",
+    "name": "purchase",
+    "math": "total"
+   },
+   "metric_type": "mean"
+  },
+  "ours": "same"
+ },
+ {
+  "name": "a sum",
+  "old": {
+   "kind": "ExperimentTrendsQuery",
+   "count_query": {
+    "kind": "TrendsQuery",
+    "series": [
+     {
+      "kind": "EventsNode",
+      "event": "purchase",
+      "name": "purchase",
+      "math": "sum",
+      "math_property": "price",
+      "math_property_type": "event_properties"
+     }
+    ]
+   }
+  },
+  "posthog": {
+   "kind": "ExperimentMetric",
+   "source": {
+    "kind": "EventsNode",
+    "event": "purchase",
+    "name": "purchase",
+    "math": "sum",
+    "math_property": "price"
+   },
+   "metric_type": "mean"
+  },
+  "ours": "same"
+ },
+ {
+  "name": "people",
+  "old": {
+   "kind": "ExperimentTrendsQuery",
+   "count_query": {
+    "kind": "TrendsQuery",
+    "series": [
+     {
+      "kind": "EventsNode",
+      "event": "purchase",
+      "name": "purchase",
+      "math": "dau"
+     }
+    ]
+   }
+  },
+  "posthog": {
+   "kind": "ExperimentMetric",
+   "source": {
+    "kind": "EventsNode",
+    "event": "purchase",
+    "name": "purchase",
+    "math": "dau"
+   },
+   "metric_type": "mean"
+  },
+  "ours": "same"
+ },
+ {
+  "name": "sessions",
+  "old": {
+   "kind": "ExperimentTrendsQuery",
+   "count_query": {
+    "kind": "TrendsQuery",
+    "series": [
+     {
+      "kind": "EventsNode",
+      "event": "purchase",
+      "name": "purchase",
+      "math": "unique_session"
+     }
+    ]
+   }
+  },
+  "posthog": {
+   "kind": "ExperimentMetric",
+   "source": {
+    "kind": "EventsNode",
+    "event": "purchase",
+    "name": "purchase",
+    "math": "unique_session"
+   },
+   "metric_type": "mean"
+  },
+  "ours": "same"
+ },
+ {
+  "name": "an action",
+  "old": {
+   "kind": "ExperimentTrendsQuery",
+   "count_query": {
+    "kind": "TrendsQuery",
+    "series": [
+     {
+      "kind": "ActionsNode",
+      "id": 1,
+      "name": "Buys"
+     }
+    ]
+   }
+  },
+  "posthog": {
+   "kind": "ExperimentMetric",
+   "source": {
+    "kind": "ActionsNode",
+    "id": 1
+   },
+   "metric_type": "mean"
+  },
+  "ours": "same"
+ },
+ {
+  "name": "a step with a filter",
+  "old": {
+   "kind": "ExperimentTrendsQuery",
+   "count_query": {
+    "kind": "TrendsQuery",
+    "series": [
+     {
+      "kind": "EventsNode",
+      "event": "purchase",
+      "name": "purchase",
+      "properties": [
+       {
+        "key": "plan",
+        "value": "pro",
+        "type": "event"
+       }
+      ]
+     }
+    ]
+   }
+  },
+  "posthog": {
+   "kind": "ExperimentMetric",
+   "source": {
+    "kind": "EventsNode",
+    "event": "purchase",
+    "properties": [
+     {
+      "key": "plan",
+      "value": "pro",
+      "type": "event"
+     }
+    ]
+   },
+   "metric_type": "mean"
+  },
+  "ours": "same"
+ },
+ {
+  "name": "an empty exposure query",
+  "old": {
+   "kind": "ExperimentTrendsQuery",
+   "count_query": {
+    "kind": "TrendsQuery",
+    "series": [
+     {
+      "kind": "EventsNode",
+      "event": "purchase",
+      "name": "purchase"
+     }
+    ]
+   },
+   "exposure_query": null
+  },
+  "posthog": {
+   "kind": "ExperimentMetric",
+   "source": {
+    "kind": "EventsNode",
+    "event": "purchase"
+   },
+   "metric_type": "mean"
+  },
+  "ours": "same"
+ },
+ {
+  "name": "an own exposure query",
+  "old": {
+   "kind": "ExperimentTrendsQuery",
+   "count_query": {
+    "kind": "TrendsQuery",
+    "series": [
+     {
+      "kind": "EventsNode",
+      "event": "purchase",
+      "name": "purchase"
+     }
+    ]
+   },
+   "exposure_query": {
+    "kind": "TrendsQuery",
+    "series": [
+     {
+      "kind": "EventsNode",
+      "event": "seen",
+      "name": "seen"
+     }
+    ]
+   }
+  },
+  "posthog": {
+   "kind": "ExperimentMetric",
+   "source": {
+    "kind": "EventsNode",
+    "event": "purchase"
+   },
+   "metric_type": "mean"
+  },
+  "ours": "stays"
+ },
+ {
+  "name": "an average",
+  "old": {
+   "kind": "ExperimentTrendsQuery",
+   "count_query": {
+    "kind": "TrendsQuery",
+    "series": [
+     {
+      "kind": "EventsNode",
+      "event": "purchase",
+      "name": "purchase",
+      "math": "avg",
+      "math_property": "price"
+     }
+    ]
+   }
+  },
+  "posthog": {
+   "kind": "ExperimentMetric",
+   "source": {
+    "kind": "EventsNode",
+    "event": "purchase",
+    "name": "purchase",
+    "math": "avg",
+    "math_property": "price"
+   },
+   "metric_type": "mean"
+  },
+  "ours": "stays"
+ },
+ {
+  "name": "several series",
+  "old": {
+   "kind": "ExperimentTrendsQuery",
+   "count_query": {
+    "kind": "TrendsQuery",
+    "series": [
+     {
+      "kind": "EventsNode",
+      "event": "purchase",
+      "name": "purchase"
+     },
+     {
+      "kind": "EventsNode",
+      "event": "refund",
+      "name": "refund"
+     }
+    ]
+   }
+  },
+  "posthog": {
+   "kind": "ExperimentMetric",
+   "source": {
+    "kind": "EventsNode",
+    "event": "purchase"
+   },
+   "metric_type": "mean"
+  },
+  "ours": "stays"
+ },
+ {
+  "name": "a formula",
+  "old": {
+   "kind": "ExperimentTrendsQuery",
+   "count_query": {
+    "kind": "TrendsQuery",
+    "series": [
+     {
+      "kind": "EventsNode",
+      "event": "purchase",
+      "name": "purchase"
+     }
+    ],
+    "trendsFilter": {
+     "formula": "A * 2"
+    }
+   }
+  },
+  "posthog": {
+   "kind": "ExperimentMetric",
+   "source": {
+    "kind": "EventsNode",
+    "event": "purchase"
+   },
+   "metric_type": "mean"
+  },
+  "ours": "stays"
+ },
+ {
+  "name": "a breakdown",
+  "old": {
+   "kind": "ExperimentTrendsQuery",
+   "count_query": {
+    "kind": "TrendsQuery",
+    "series": [
+     {
+      "kind": "EventsNode",
+      "event": "purchase",
+      "name": "purchase"
+     }
+    ],
+    "breakdownFilter": {
+     "breakdown": "$browser"
+    }
+   }
+  },
+  "posthog": {
+   "kind": "ExperimentMetric",
+   "source": {
+    "kind": "EventsNode",
+    "event": "purchase"
+   },
+   "metric_type": "mean"
+  },
+  "ours": "stays"
+ },
+ {
+  "name": "filters of the whole insight",
+  "old": {
+   "kind": "ExperimentTrendsQuery",
+   "count_query": {
+    "kind": "TrendsQuery",
+    "series": [
+     {
+      "kind": "EventsNode",
+      "event": "purchase",
+      "name": "purchase"
+     }
+    ],
+    "properties": [
+     {
+      "key": "a",
+      "value": "b",
+      "type": "event"
+     }
+    ]
+   }
+  },
+  "posthog": {
+   "kind": "ExperimentMetric",
+   "source": {
+    "kind": "EventsNode",
+    "event": "purchase"
+   },
+   "metric_type": "mean"
+  },
+  "ours": "stays"
+ },
+ {
+  "name": "a warehouse",
+  "old": {
+   "kind": "ExperimentTrendsQuery",
+   "count_query": {
+    "kind": "TrendsQuery",
+    "series": [
+     {
+      "kind": "DataWarehouseNode",
+      "id": "t",
+      "table_name": "t"
+     }
+    ]
+   }
+  },
+  "posthog": {
+   "kind": "ExperimentMetric",
+   "source": {
+    "kind": "DataWarehouseNode",
+    "id": "t",
+    "table_name": "t"
+   },
+   "metric_type": "mean"
+  },
+  "ours": "stays"
+ },
+ {
+  "name": "a funnel",
+  "old": {
+   "kind": "ExperimentFunnelsQuery",
+   "funnels_query": {
+    "kind": "FunnelsQuery",
+    "series": [
+     {
+      "kind": "EventsNode",
+      "event": "$pageview",
+      "name": "$pageview"
+     },
+     {
+      "kind": "EventsNode",
+      "event": "purchase",
+      "name": "purchase"
+     }
+    ]
+   },
+   "name": "Checkout"
+  },
+  "posthog": {
+   "kind": "ExperimentMetric",
+   "series": [
+    {
+     "kind": "EventsNode",
+     "event": "$pageview"
+    },
+    {
+     "kind": "EventsNode",
+     "event": "purchase"
+    }
+   ],
+   "metric_type": "funnel",
+   "name": "Checkout"
+  },
+  "ours": "same"
+ },
+ {
+  "name": "a funnel with a window",
+  "old": {
+   "kind": "ExperimentFunnelsQuery",
+   "funnels_query": {
+    "kind": "FunnelsQuery",
+    "series": [
+     {
+      "kind": "EventsNode",
+      "event": "$pageview",
+      "name": "$pageview"
+     },
+     {
+      "kind": "EventsNode",
+      "event": "purchase",
+      "name": "purchase"
+     }
+    ],
+    "funnelsFilter": {
+     "funnelWindowInterval": 7,
+     "funnelWindowIntervalUnit": "day"
+    }
+   }
+  },
+  "posthog": {
+   "kind": "ExperimentMetric",
+   "series": [
+    {
+     "kind": "EventsNode",
+     "event": "$pageview"
+    },
+    {
+     "kind": "EventsNode",
+     "event": "purchase"
+    }
+   ],
+   "metric_type": "funnel"
+  },
+  "ours": "same"
+ },
+ {
+  "name": "a funnel in any order",
+  "old": {
+   "kind": "ExperimentFunnelsQuery",
+   "funnels_query": {
+    "kind": "FunnelsQuery",
+    "series": [
+     {
+      "kind": "EventsNode",
+      "event": "$pageview",
+      "name": "$pageview"
+     },
+     {
+      "kind": "EventsNode",
+      "event": "purchase",
+      "name": "purchase"
+     }
+    ],
+    "funnelsFilter": {
+     "funnelOrderType": "unordered"
+    }
+   }
+  },
+  "posthog": {
+   "kind": "ExperimentMetric",
+   "series": [
+    {
+     "kind": "EventsNode",
+     "event": "$pageview"
+    },
+    {
+     "kind": "EventsNode",
+     "event": "purchase"
+    }
+   ],
+   "metric_type": "funnel"
+  },
+  "ours": "same and funnel_order_type"
+ },
+ {
+  "name": "a funnel with exclusions",
+  "old": {
+   "kind": "ExperimentFunnelsQuery",
+   "funnels_query": {
+    "kind": "FunnelsQuery",
+    "series": [
+     {
+      "kind": "EventsNode",
+      "event": "$pageview",
+      "name": "$pageview"
+     },
+     {
+      "kind": "EventsNode",
+      "event": "purchase",
+      "name": "purchase"
+     }
+    ],
+    "funnelsFilter": {
+     "exclusions": [
+      {
+       "kind": "EventsNode",
+       "event": "logout",
+       "name": "logout",
+       "funnelFromStep": 0,
+       "funnelToStep": 1
+      }
+     ]
+    }
+   }
+  },
+  "posthog": {
+   "kind": "ExperimentMetric",
+   "series": [
+    {
+     "kind": "EventsNode",
+     "event": "$pageview"
+    },
+    {
+     "kind": "EventsNode",
+     "event": "purchase"
+    }
+   ],
+   "metric_type": "funnel"
+  },
+  "ours": "stays"
+ },
+ {
+  "name": "a funnel by group",
+  "old": {
+   "kind": "ExperimentFunnelsQuery",
+   "funnels_query": {
+    "kind": "FunnelsQuery",
+    "series": [
+     {
+      "kind": "EventsNode",
+      "event": "$pageview",
+      "name": "$pageview"
+     },
+     {
+      "kind": "EventsNode",
+      "event": "purchase",
+      "name": "purchase"
+     }
+    ],
+    "aggregation_group_type_index": 0
+   }
+  },
+  "posthog": {
+   "kind": "ExperimentMetric",
+   "series": [
+    {
+     "kind": "EventsNode",
+     "event": "$pageview"
+    },
+    {
+     "kind": "EventsNode",
+     "event": "purchase"
+    }
+   ],
+   "metric_type": "funnel"
+  },
+  "ours": "stays"
+ },
+ {
+  "name": "a funnel with a breakdown",
+  "old": {
+   "kind": "ExperimentFunnelsQuery",
+   "funnels_query": {
+    "kind": "FunnelsQuery",
+    "series": [
+     {
+      "kind": "EventsNode",
+      "event": "$pageview",
+      "name": "$pageview"
+     },
+     {
+      "kind": "EventsNode",
+      "event": "purchase",
+      "name": "purchase"
+     }
+    ],
+    "breakdownFilter": {
+     "breakdowns": [
+      {
+       "property": "$browser"
+      }
+     ]
+    }
+   }
+  },
+  "posthog": {
+   "kind": "ExperimentMetric",
+   "series": [
+    {
+     "kind": "EventsNode",
+     "event": "$pageview"
+    },
+    {
+     "kind": "EventsNode",
+     "event": "purchase"
+    }
+   ],
+   "metric_type": "funnel"
+  },
+  "ours": "stays"
+ },
+ {
+  "name": "a funnel with a warehouse",
+  "old": {
+   "kind": "ExperimentFunnelsQuery",
+   "funnels_query": {
+    "kind": "FunnelsQuery",
+    "series": [
+     {
+      "kind": "EventsNode",
+      "event": "purchase",
+      "name": "purchase"
+     },
+     {
+      "kind": "DataWarehouseNode",
+      "id": "t",
+      "table_name": "t"
+     }
+    ]
+   }
+  },
+  "posthog": {
+   "kind": "ExperimentMetric",
+   "series": [
+    {
+     "kind": "EventsNode",
+     "event": "purchase"
+    },
+    {
+     "kind": "DataWarehouseNode",
+     "id": "t",
+     "table_name": "t"
+    }
+   ],
+   "metric_type": "funnel"
+  },
+  "ours": "stays"
+ }
+]

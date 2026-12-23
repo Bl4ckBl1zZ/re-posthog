@@ -10,6 +10,7 @@ import { MultiCombobox } from '@/components/combobox'
 import { ConfirmDialog, Dialog, DialogActions } from '@/components/dialog'
 import { Field, Input, TextField } from '@/components/field'
 import { Form } from '@/components/form'
+import { MovedNote } from '@/components/moved-note'
 import { PageHeader, Panel } from '@/components/page'
 import { PasswordInput } from '@/components/password-input'
 import { Select } from '@/components/select'
@@ -125,6 +126,9 @@ export function ExportPage() {
         }
       />
       <div className="flex flex-col gap-4">
+        {saved.moved_note !== null && (
+          <MovedNote note={saved.moved_note} start={() => toggle.mutate(true)} pending={toggle.isPending} />
+        )}
         {saved.disabled_reason !== null && (
           <Banner tone="danger">
             This export was switched off. {saved.disabled_reason} The missing files are written when you switch it on
@@ -268,7 +272,7 @@ function Editor({ saved }: { saved: BatchExport | null }) {
   const [start, setStart] = useState(draft)
   const edit = (next: Partial<typeof draft>) => setDraft((before) => ({ ...before, ...next }))
   const isDirty = JSON.stringify(draft) !== JSON.stringify(start)
-  const secretHint = saved ? 'Saved. Type to replace it.' : ''
+  const secretHint = !saved ? '' : saved.needs_key ? 'It did not come along from PostHog.' : 'Saved. Type to replace it.'
   const save = useMutation({
     mutationFn: (body: ExportInput) => (saved ? updateExport(teamId, saved.id, body) : createExport(teamId, body)),
     onSuccess: async (stored) => {

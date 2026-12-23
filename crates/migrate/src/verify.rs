@@ -77,6 +77,8 @@ pub async fn run(
         ("flags", "Results of flags"),
         ("insights", "Insights"),
         ("sending", "What sends messages"),
+        ("metrics", "Converted metrics of experiments"),
+        ("frames", "Code around old errors"),
     ] {
         say(title);
         let mut section = Section::new(id, title);
@@ -87,7 +89,9 @@ pub async fn run(
             "groups" => Box::pin(groups::compare(&ctx, target, &mut section)).await?,
             "flags" => Box::pin(flags(&ctx, target, options, &mut section)).await?,
             "insights" => Box::pin(insights(&ctx, target, options, &mut section, say)).await?,
-            _ => sending(target, &mut section).await?,
+            "sending" => sending(target, &mut section).await?,
+            "metrics" => metrics(target, &mut section).await?,
+            _ => frames(&ctx, target, &mut section).await?,
         }
         let unit = Unit {
             cursor: serde_json::to_value(&section).ok(),
@@ -170,6 +174,85 @@ async fn counts(
         "here now",
     ];
     section.whole_table("Rows", &columns, rows);
+    Ok(())
+}
+
+/// Old metrics count something else than those that were made of them, so nothing is compared.
+async fn metrics(target: &TargetProgress, section: &mut Section) -> Result<(), CopyError> {
+    let sql = "SELECT e.id, e.name, m->>'name', \
+                   m->'converted_from'->>'kind' = 'ExperimentFunnelsQuery' OR m->>'metric_type' = 'funnel' \
+               FROM experiments e, jsonb_array_elements(e.metrics || e.metrics_secondary) m \
+               WHERE e.deleted_at IS NULL AND m ? 'converted_from' \
+               UNION ALL SELECT s.id, 'shared', s.name, s.query->>'metric_type' = 'funnel' \
+               FROM experiment_saved_metrics s WHERE s.query ? 'converted_from' ORDER BY 1, 3";
+    let rows: Vec<(i64, String, Option<String>, Option<bool>)> =
+        sqlx::query_as(sql).fetch_all(target.pool()).await?;
+    let reason = "converted, not comparable: PostHog measured them in another way before";
+    let ids: Vec<i64> = rows.iter().map(|row| row.0).collect();
+    section.info("experiments", "metrics", reason, Found::of(ids));
+    let rows = rows.into_iter().map(|(id, experiment, metric, is_funnel)| {
+        let kind = if is_funnel == Some(true) {
+            "funnel: now against everybody exposed, before against the first step"
+        } else {
+            "trend: now all events after the first exposure, before those with the variant"
+        };
+        vec![json!(id), json!(experiment), json!(metric), json!(kind)]
+    });
+    let columns = ["id", "experiment", "metric", "converted, not comparable"];
+    section.table("Converted metrics", &columns, rows.collect());
+    Ok(())
+}
+
+/// A sample of the frames, by the id that the events have.
+async fn frames(
+    ctx: &Ctx<'_>,
+    target: &TargetProgress,
+    section: &mut Section,
+) -> Result<(), CopyError> {
+    const TABLE: &str = "posthog_errortrackingstackframe";
+    if !ctx.schema.has(TABLE, "context") || !ctx.schema.has(TABLE, "contents") {
+        return Ok(());
+    }
+    let sql = "SELECT f.team_id::bigint, f.contents->>'raw_id', f.context::text FROM posthog_errortrackingstackframe f \
+               JOIN posthog_team t ON t.id = f.team_id \
+               WHERE jsonb_typeof(f.context) = 'object' AND f.contents->>'raw_id' IS NOT NULL \
+               ORDER BY f.id LIMIT 500";
+    let rows: Result<Vec<(i64, String, String)>, SourceError> =
+        ctx.pg(TABLE, sql.to_owned()).all().await;
+    let Some(rows) = answer(section, TABLE, rows)? else {
+        return Ok(());
+    };
+    let known: HashSet<i64> = teams(target)
+        .await?
+        .into_iter()
+        .map(|team| team.0)
+        .collect();
+    let rows: Vec<_> = rows
+        .into_iter()
+        .filter(|row| known.contains(&row.0))
+        .collect();
+    let (mut lost, mut other) = (Vec::new(), Vec::new());
+    for (team, id, context) in &rows {
+        let same: Option<bool> = sqlx::query_scalar(
+            "SELECT context = $3::text::jsonb FROM error_frames WHERE team_id = $1 AND raw_id = $2",
+        )
+        .bind(team)
+        .bind(id)
+        .bind(context)
+        .fetch_optional(target.pool())
+        .await?;
+        match same {
+            Some(true) => {}
+            Some(false) => other.push(id.clone()),
+            None => lost.push(id.clone()),
+        }
+    }
+    section.fact("frames compared", rows.len());
+    let reason = "have code around them at the source that is not here";
+    section.block("error_frames", "", reason, Found::of(lost));
+    let reason =
+        "have other code around them than at the source: an error of the same place came in since";
+    section.info("error_frames", "", reason, Found::of(other));
     Ok(())
 }
 

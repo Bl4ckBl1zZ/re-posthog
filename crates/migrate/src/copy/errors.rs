@@ -4,8 +4,8 @@
 use serde_json::{Value, json};
 
 use super::row::Old;
-use super::tables::{Cx, Side, Spec, TEAM, given, one, side};
-use super::write::{Need, PLAIN, Ref, Row, Target};
+use super::tables::{Cx, Side, Spec, TEAM, given, is_blank, one, side};
+use super::write::{Need, PLAIN, Ref, Row, Target, Todo};
 use crate::progress::Severity::{Info, Warning};
 
 const FINGERPRINTS: &str = "posthog_errortrackingissuefingerprintv2";
@@ -85,6 +85,20 @@ pub const SPECS: &[Spec] = &[
         "error_assignment_rules",
         assignment,
     ),
+    // Only added: a frame is always the same, and there can be very many.
+    Spec {
+        source: "posthog_errortrackingstackframe",
+        sides: &[],
+        make: frame,
+        target: Target {
+            entity: "error_frames",
+            table: "error_frames",
+            key: &["team_id", "raw_id"],
+            refs: &[TEAM],
+            track: false,
+            ..PLAIN
+        },
+    },
     Spec {
         source: "posthog_errortrackingrelease",
         sides: &[],
@@ -98,8 +112,41 @@ pub const SPECS: &[Spec] = &[
     },
 ];
 
-const ROLE: &str = "are assigned to a role or a group, which the new instance does not have. They \
-                    have no assignee now";
+const ROLE: &str = "were assigned to this role, or to a group, which the new instance does not \
+                    have. They have no assignee now";
+const ONE_MEMBER: &str = "were assigned to a role with one member, who is the assignee now";
+const RULE: &str = "assigned issues to this role, or to a group, which the new instance does not \
+                    have. Not copied";
+const ASSIGN: &str =
+    "The new instance has no roles. Assign the issues and rules of this role to a person.";
+
+/// The person for a row of a role: its only member. Otherwise nobody, and the role is named.
+fn person(cx: &mut Cx<'_>, row: &Old, item: &str, id: &str, lost: &'static str) -> Option<i64> {
+    if let Some(user) = row.number("user_id") {
+        return Some(user);
+    }
+    if is_blank(row.get("role_id")) && is_blank(row.get("user_group_id")) {
+        return None;
+    }
+    let env = cx.env;
+    let role = env.roles.get(&row.id("role_id"));
+    if let Some([user]) = role.map(|role| role.members.as_slice()) {
+        cx.notes.add(Info, item, ONE_MEMBER, id);
+        return Some(*user);
+    }
+    let name = role.map_or("a group", |role| role.name.as_str());
+    cx.notes.add(Warning, name, lost, id);
+    if let Some(role) = role {
+        cx.notes.todo(Todo {
+            id: row.id("role_id"),
+            team: None,
+            name: role.name.clone(),
+            detail: String::new(),
+            todo: ASSIGN,
+        });
+    }
+    None
+}
 
 fn issue(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
     let id = old.id("id");
@@ -114,10 +161,8 @@ fn issue(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
         }
     };
     let assigned = cx.side(ASSIGNED, "issue_id", old).first();
-    let assignee = assigned.and_then(|link| link.number("user_id"));
-    if assigned.is_some() && assignee.is_none() {
-        cx.notes.add(Info, "assignee", ROLE, &id);
-    }
+    let assigned = assigned.map(|link| Old(link.0.clone()));
+    let assignee = assigned.and_then(|link| person(cx, &link, "assignee", &id, ROLE));
     if old.text("severity").is_some() {
         let reason = "have a severity, which the new instance does not have";
         cx.notes.add(Info, "severity", reason, &id);
@@ -151,7 +196,7 @@ fn fingerprint(_: &mut Cx<'_>, old: &Old) -> Vec<Row> {
     }))
 }
 
-fn rule(cx: &mut Cx<'_>, old: &Old, kind: &str) -> Vec<Row> {
+fn rule(cx: &mut Cx<'_>, old: &Old, kind: &str, assignee: Option<i64>) -> Vec<Row> {
     let id = old.id("id");
     if given(old.get("disabled_data")).is_some() {
         let reason = "were switched off by PostHog because of an error. Not copied";
@@ -170,7 +215,7 @@ fn rule(cx: &mut Cx<'_>, old: &Old, kind: &str) -> Vec<Row> {
         "kind": kind,
         "filters": old.or("filters", json!({})),
         "description": old.any_text(&["description"]),
-        "assignee_id": old.get("user_id"),
+        "assignee_id": assignee,
         "sampling_rate": rate.clamp(0.0, 1.0),
         "order_key": old.number("order_key").unwrap_or(0),
         "created_at": old.time(&["created_at"]),
@@ -179,25 +224,43 @@ fn rule(cx: &mut Cx<'_>, old: &Old, kind: &str) -> Vec<Row> {
 }
 
 fn grouping(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
-    let has = |name: &str| old.get(name) != &Value::Null;
-    if !has("user_id") && (has("role_id") || has("user_group_id")) {
-        cx.notes.add(Info, "grouping", ROLE, old.id("id"));
-    }
-    rule(cx, old, "grouping")
+    let assignee = person(cx, old, "grouping", &old.id("id"), ROLE);
+    rule(cx, old, "grouping", assignee)
 }
 
 fn suppression(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
-    rule(cx, old, "suppression")
+    rule(cx, old, "suppression", None)
 }
 
 fn assignment(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
-    if old.number("user_id").is_none() {
-        let reason =
-            "assign to a role or a group, which the new instance does not have. Not copied";
-        cx.notes.add(Warning, "assignment", reason, old.id("id"));
+    match person(cx, old, "assignment", &old.id("id"), RULE) {
+        Some(user) => rule(cx, old, "assignment", Some(user)),
+        None => Vec::new(),
+    }
+}
+
+/// The code around a frame. The page asks for it by the id that is in the event.
+fn frame(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
+    if !old.get("context").is_object() {
         return Vec::new();
     }
-    rule(cx, old, "assignment")
+    let mut contents = old.get("contents").clone();
+    if let Some(contents) = contents.as_object_mut() {
+        contents.remove("junk_drawer");
+        contents.remove("code_variables");
+    }
+    let id = contents["raw_id"].as_str().map(str::to_owned);
+    let id = id.unwrap_or_else(|| {
+        let part = old.number("part").unwrap_or(0);
+        format!("{}/{part}", old.any_text(&["raw_id"]))
+    });
+    one(json!({
+        "team_id": old.get("team_id"),
+        "raw_id": id,
+        "contents": contents,
+        "context": old.get("context"),
+        "seen_at": cx.env.now,
+    }))
 }
 
 fn release(_: &mut Cx<'_>, old: &Old) -> Vec<Row> {

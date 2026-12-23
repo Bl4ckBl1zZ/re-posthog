@@ -87,7 +87,7 @@ CREATE TABLE posthog_hogfunction (id uuid PRIMARY KEY, team_id int, name varchar
   inputs jsonb, encrypted_inputs text, filters jsonb, mappings jsonb, masking jsonb, created_at timestamptz, updated_at timestamptz, created_by_id int);
 INSERT INTO posthog_hogfunction VALUES
   ('00000000-0000-4000-8000-000000000931', 1, 'Hook', '', 'destination', 'template-webhook', true, false, 'return 1', '{"url": {"value": "https://hook.example.test/a"}, "body": {"value": {"e": "{event.event}"}, "bytecode": ["_H", 1]}}', 'SEALED', '{"events": [{"id": "$pageview", "type": "events"}], "bytecode": ["_H", 1]}', NULL, NULL, '2025-01-01Z', '2025-01-01Z', 1),
-  ('00000000-0000-4000-8000-000000000932', 1, 'Chat', '', 'destination', 'template-slack', true, false, '', '{"text": {"value": "{event.event}"}, "channel": {"value": "C1"}}', NULL, '{}', NULL, NULL, '2025-01-01Z', '2025-01-01Z', 1),
+  ('00000000-0000-4000-8000-000000000932', 1, 'Chat', '', 'destination', 'template-slack', true, false, '', '{"text": {"value": "{event.event}"}, "channel": {"value": "C1|#sales"}}', NULL, '{}', NULL, NULL, '2025-01-01Z', '2025-01-01Z', 1),
   ('00000000-0000-4000-8000-000000000933', 1, 'Sales', '', 'destination', 'template-hubspot', true, false, '', '{}', NULL, '{}', NULL, NULL, '2025-01-01Z', '2025-01-01Z', 1),
   ('00000000-0000-4000-8000-000000000934', 1, 'Alert', '', 'internal_destination', 'template-discord', true, false, '', '{"webhookUrl": {"value": "https://discord.com/api/webhooks/1/made-up"}, "content": {"value": "x"}}', NULL, '{"events": [{"id": "$insight_alert_firing", "type": "events"}], "properties": [{"key": "alert_id", "value": "00000000-0000-4000-8000-000000000911"}]}', NULL, NULL, '2025-01-01Z', '2025-01-01Z', 1),
   ('00000000-0000-4000-8000-000000000935', 1, 'Place', '', 'transformation', 'template-geoip', true, false, '', '{}', NULL, '{}', NULL, NULL, '2025-01-01Z', '2025-01-01Z', 1),
@@ -160,6 +160,20 @@ UPDATE posthog_action SET pinned_at = '2025-03-01Z' WHERE id = 1;
 ALTER TABLE posthog_team ADD COLUMN IF NOT EXISTS path_cleaning_filters jsonb;
 UPDATE posthog_team SET path_cleaning_filters = '[{"regex": "/\\d+", "alias": "/:id"}]',
   modifiers = coalesce(modifiers, '{}') || '{"customChannelTypeRules": [{"id": "r", "items": [], "channel_type": "Partners", "combiner": "AND"}]}' WHERE id = 1;
+INSERT INTO posthog_hogfunction VALUES
+  ('00000000-0000-4000-8000-000000000939', 1, 'Alert in Slack', '', 'internal_destination', 'template-slack', true, false, '', '{"channel": {"value": "C2|#alerts"}}', NULL, '{"events": [{"id": "$insight_alert_firing", "type": "events"}], "properties": [{"key": "alert_id", "value": "00000000-0000-4000-8000-000000000911"}]}', NULL, NULL, '2025-01-01Z', '2025-01-01Z', 1);
+INSERT INTO ee_role VALUES ('00000000-0000-4000-8000-000000000a98', '00000000-0000-4000-8000-00000000000a', 'Web team');
+INSERT INTO ee_rolemembership VALUES ('00000000-0000-4000-8000-000000000a97', '00000000-0000-4000-8000-000000000a98', 1, NULL);
+INSERT INTO ee_role VALUES ('00000000-0000-4000-8000-000000000a99', '00000000-0000-4000-8000-00000000000a', 'On call');
+INSERT INTO posthog_errortrackingissue VALUES ('00000000-0000-4000-8000-000000000a04', 1, 'Of a role', NULL, 'active', NULL, '2025-01-05Z', NULL, NULL);
+INSERT INTO posthog_errortrackingissueassignment VALUES ('00000000-0000-4000-8000-000000000a23', '00000000-0000-4000-8000-000000000a04', NULL, '00000000-0000-4000-8000-000000000a98');
+CREATE TABLE posthog_errortrackingstackframe (id uuid PRIMARY KEY, team_id int, raw_id text, part int, created_at timestamptz, contents jsonb, resolved bool, context jsonb);
+INSERT INTO posthog_errortrackingstackframe VALUES
+  ('00000000-0000-4000-8000-000000000a71', 1, 'java-v2:abc', 0, '2025-01-01Z', '{"raw_id": "java-v2:abc/0", "junk_drawer": {"a": 1}, "in_app": true}', true, '{"before": [], "line": {"number": 7, "line": "throw it"}, "after": []}'),
+  ('00000000-0000-4000-8000-000000000a72', 1, 'def', 0, '2025-01-01Z', '{"raw_id": "def/0"}', false, NULL);
+INSERT INTO posthog_experiment VALUES
+  (9, 1, 'Judged long ago', 1, NULL, '{}', NULL, '[{"kind": "ExperimentTrendsQuery", "name": "Buys", "count_query": {"filterTestAccounts": true, "series": [{"kind": "EventsNode", "event": "purchase", "name": "purchase"}]}},
+    {"kind": "ExperimentFunnelsQuery", "funnels_query": {"aggregation_group_type_index": 0, "series": [{"kind": "EventsNode", "event": "purchase"}]}}]', '2025-01-02Z', '2025-01-09Z', 'lost', false, false, '2025-01-01Z');
 "#;
 
 const SENDS: &str = "SELECT 'alerts' AS what, id::text, enabled FROM alerts UNION ALL \
@@ -187,9 +201,11 @@ async fn alerts_and_destinations(fixture: &Fixture, found: &[String]) {
 
     // Secrets have our seal now.
     let ours = Secrets::new(fixture.get("SECRET_KEY")).unwrap();
-    let channels = "SELECT type, host, sealed_url FROM alert_destinations";
+    let channels = "SELECT type, host, sealed_url FROM alert_destinations ORDER BY type";
     let channels = rows(fixture, channels).await;
-    assert_eq!(channels.as_array().unwrap().len(), 1);
+    assert_eq!(channels.as_array().unwrap().len(), 2);
+    let slack = json!({"type": "slack", "host": "#alerts", "sealed_url": null});
+    assert_eq!(channels[1], slack);
     assert_eq!(channels[0]["type"], "discord");
     let url = channels[0]["sealed_url"].as_str().unwrap();
     assert_eq!(
@@ -252,12 +268,27 @@ async fn reports_exports_and_prompts(fixture: &Fixture, found: &[String]) {
         json!([
             {"id": 1, "insight_id": 1, "dashboard_id": null, "chosen": [],
              "to": "a@example.test,b@example.test", "enabled": false},
+            {"id": 2, "insight_id": 1, "dashboard_id": null, "chosen": [],
+             "to": "#general", "enabled": false},
             {"id": 3, "insight_id": null, "dashboard_id": 1, "chosen": [1, 2],
              "to": "a@example.test", "enabled": false},
         ])
     );
     has(found, "warning subscriptions", "incoming webhook");
     has(found, "warning subscriptions", "written by AI");
+    let notes = "SELECT (SELECT moved_note FROM subscriptions WHERE id = 2) AS report, \
+                 (SELECT moved_note FROM destinations WHERE id::text LIKE '%932') AS chat, \
+                 (SELECT moved_note FROM destinations WHERE id::text LIKE '%931') AS hook, \
+                 (SELECT moved_note FROM destinations WHERE id::text LIKE '%936') AS off";
+    let notes = rows(fixture, notes).await;
+    let note = |name: &str| notes[0][name].as_str().unwrap_or_default().to_owned();
+    assert!(
+        note("report").starts_with("It went to #general in Slack."),
+        "{notes}"
+    );
+    assert!(note("chat").starts_with("It posted to #sales."), "{notes}");
+    assert!(note("hook").starts_with("It waits for the end"), "{notes}");
+    assert_eq!(notes[0]["off"], Value::Null);
 
     let export = "SELECT id, name, \"interval\", format, bucket, region, prefix, exclude_events, \
                   enabled, credentials FROM batch_exports";
@@ -306,6 +337,8 @@ async fn issues_and_symbols(fixture: &Fixture, found: &[String], data: &std::pat
              "seen": "2025-01-05", "resolved": "2025-01-06"},
             {"id": "a03", "name": "Quiet", "status": "suppressed", "who": null,
              "seen": "2025-01-05", "resolved": null},
+            {"id": "a04", "name": "Of a role", "status": "active", "who": 1,
+             "seen": "2025-01-05", "resolved": null},
         ])
     );
     let prints = "SELECT fingerprint, is_moved FROM error_fingerprints ORDER BY 1";
@@ -315,7 +348,12 @@ async fn issues_and_symbols(fixture: &Fixture, found: &[String], data: &std::pat
     let rules = "SELECT kind, description, right(id::text, 3) AS id FROM error_rules";
     let expected = json!([{"kind": "grouping", "description": "Types", "id": "a31"}]);
     assert_eq!(rows(fixture, rules).await, expected);
-    has(found, "warning error_assignment_rules", "role");
+    has(found, "warning error_assignment_rules [On call]", "role");
+    has(found, "warning error_issues [On call]", "no assignee");
+    let frames = "SELECT raw_id, contents ? 'junk_drawer' AS junk, context #>> '{line,line}' AS line \
+                  FROM error_frames";
+    let expected = json!([{"raw_id": "java-v2:abc/0", "junk": false, "line": "throw it"}]);
+    assert_eq!(rows(fixture, frames).await, expected);
     has(found, "warning error_symbol_sets", "no file");
     let symbols = "SELECT ref, size, content_hash, file_key, release_id IS NOT NULL AS released \
                    FROM error_symbol_sets";
@@ -339,10 +377,24 @@ async fn experiments_and_surveys(fixture: &Fixture, found: &[String]) {
             {"id": 4, "holdout_id": 3, "flag": 1, "ended": true, "conclusion": "won",
              "without": ["b"], "metrics": 1, "page": true},
             {"id": 5, "holdout_id": null, "flag": 1, "ended": null, "conclusion": null,
-             "without": [], "metrics": 0, "page": false},
+             "without": [], "metrics": 1, "page": false},
+            {"id": 9, "holdout_id": null, "flag": 1, "ended": true, "conclusion": "lost",
+             "without": [], "metrics": 2, "page": false},
         ])
     );
-    has(found, "warning experiments [metrics]", "(1)");
+    has(found, "warning experiments [metrics]", "as PostHog does it");
+    has(
+        found,
+        "warning experiments [metrics]",
+        "make them again (1)",
+    );
+    let old = "SELECT conclusion, exposure_criteria ->> 'filterTestAccounts' AS tests, \
+               metrics #>> '{0,metric_type}' AS first, metrics #>> '{0,name}' AS name, \
+               metrics #>> '{0,converted_from,kind}' AS before, metrics #>> '{1,kind}' AS second, \
+               metrics #>> '{0,uuid}' IS NOT NULL AS id FROM experiments WHERE id = 9";
+    let expected = json!([{"conclusion": "lost", "tests": "true", "first": "mean", "name": "Buys",
+        "before": "ExperimentTrendsQuery", "second": "ExperimentFunnelsQuery", "id": true}]);
+    assert_eq!(rows(fixture, old).await, expected);
     has(found, "warning experiment_saved_metrics", "(1)");
     let shared = "SELECT m.name, l.experiment_id AS used FROM experiment_saved_metrics m \
                   LEFT JOIN experiment_saved_metric_links l ON l.saved_metric_id = m.id ORDER BY m.id";
@@ -426,6 +478,11 @@ async fn the_cutover(fixture: &Fixture, data: &std::path::Path, key: &str) {
     change(fixture, early).await;
     let found = step(fixture, "verify").await;
     has(&found, "warning subscriptions", "before the cutover");
+    has(&found, "info experiments [metrics]", "not comparable");
+    assert!(
+        !found.iter().any(|f| f.starts_with("blocker error_frames")),
+        "{found:#?}"
+    );
     assert!(
         !found.iter().any(|f| f.contains("SECRET_KEY")),
         "{found:#?}"
@@ -451,6 +508,22 @@ async fn the_cutover(fixture: &Fixture, data: &std::path::Path, key: &str) {
     assert_eq!(done.code, 0, "{} {}", done.said, done.out);
     let said = "Started: 1 alerts, 1 subscriptions, 2 destinations";
     assert!(done.out.contains(said), "{}", done.out);
+    // The list of what is left has the real names.
+    let (_, list) = done.out.split_once("Do these things by hand").unwrap();
+    for line in [
+        "- Chat (#sales, project ",
+        "- Alert in Slack (#alerts, project ",
+        "- Channel (#general, project ",
+        "- Sales (template-hubspot, project ",
+        "- To S3 (exports, project ",
+        "- To Snow (Snowflake, project ",
+        "- Judged long ago (project ",
+        "- On call\n",
+    ] {
+        assert!(list.contains(line), "{line}: {list}");
+    }
+    assert!(!list.contains("- Hook "), "{list}");
+    assert!(!done.out.contains("made-up"), "{}", done.out);
     let on: Vec<String> = rows(fixture, SENDS)
         .await
         .as_array()
@@ -515,7 +588,7 @@ async fn newer_products_arrive_and_wait_for_the_cutover() {
         "warning destinations [internal]",
         "other than alerts and issues",
     );
-    has(&found, "info destinations []", "(4)");
+    has(&found, "info destinations []", "(5)");
     has(&found, "info destinations []", "cutover --finish");
     has(&found, "info alerts []", "(2)");
     has(&found, "warning batch_exports", "(2)");

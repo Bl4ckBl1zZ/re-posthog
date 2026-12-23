@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use super::env::Env;
 use super::row::{Old, bytes, hex, plain, sha256};
-use super::write::{Gone, Need, Notes, PLAIN, Ref, Row, Target};
+use super::write::{Gone, Need, Notes, PLAIN, Ref, Row, Target, Todo};
 use crate::convert::{
     CohortRow, Conversion, FlagRow, Outcome, cohort_columns, convert_action, convert_cohort,
     convert_dashboard_filters, convert_flag, convert_insight, convert_tile_overrides,
@@ -59,6 +59,18 @@ impl Cx<'_> {
             .position(|side| side.table == table && side.column == column);
         let rows = found.and_then(|n| self.sides[n].get(&plain(old.get(self.list[n].from))));
         rows.map_or(&[], Vec::as_slice)
+    }
+
+    /// Leaves something to people, with its name.
+    pub fn todo(&mut self, old: &Old, name: &str, detail: &str, todo: &'static str) {
+        let name = if name.is_empty() { "Untitled" } else { name };
+        self.notes.todo(Todo {
+            id: old.id("id"),
+            team: old.number("team_id"),
+            name: name.to_owned(),
+            detail: detail.to_owned(),
+            todo,
+        });
     }
 
     pub fn project(&self, old: &Old) -> Value {

@@ -124,3 +124,42 @@ test('inputs become text and back', () => {
   expect(toInputs(fields, { ...texts, token: 'new' }, saved)['token']).toBe('new')
   expect(Object.keys(findMistakes(fields, { body: '{', headers: 'no colon', token: '' }))).toEqual(['body', 'headers'])
 })
+
+/** With something that came from PostHog and is off. */
+function openMoved(path: string, change: (state: ReturnType<typeof destinations>) => void) {
+  let world: World | undefined
+  const app = renderApp(path, (created) => {
+    world = created
+    change(destinations(created))
+  })
+  return { ...app, state: () => destinations(world as World) }
+}
+
+test('says what to finish on a destination that was moved, and starts it', async () => {
+  const { user, state } = openMoved('/project/1/destinations/a1', ({ items }) =>
+    Object.assign(items[0] ?? {}, { enabled: false, moved_note: 'It posted to #general. Enter the address.' }),
+  )
+  const note = await screen.findByText(/It posted to #general/)
+  expect(screen.getByText('Moved, off')).toBeTruthy()
+  await user.click(within(note.parentElement as HTMLElement).getByRole('button', { name: 'Switch on' }))
+  await waitFor(() => expect(state().items[0]?.enabled).toBe(true))
+  await waitFor(() => expect(screen.queryByText(/It posted to #general/)).toBeNull())
+})
+
+test('does not offer to start what the end of the move starts', async () => {
+  openMoved('/project/1/destinations/a1', ({ items }) =>
+    Object.assign(items[0] ?? {}, { enabled: false, moved_note: 'It waits. `migrate cutover --finish` starts it.' }),
+  )
+  const note = await screen.findByText(/It waits/)
+  expect(within(note.parentElement as HTMLElement).queryByRole('button')).toBeNull()
+})
+
+test('a batch export that was moved asks for its key and starts with one button', async () => {
+  const { user, state } = openMoved('/project/1/batch_exports/e1', ({ exports }) =>
+    Object.assign(exports[0] ?? {}, { enabled: false, needs_key: true, moved_note: 'Check the folder.' }),
+  )
+  const note = await screen.findByText(/Check the folder/)
+  expect(screen.getAllByPlaceholderText('It did not come along from PostHog.').length).toBeGreaterThan(0)
+  await user.click(within(note.parentElement as HTMLElement).getByRole('button', { name: 'Switch on' }))
+  await waitFor(() => expect(state().exports[0]?.enabled).toBe(true))
+})

@@ -28,7 +28,7 @@ pub const SPECS: &[Spec] = &[
             table: "destinations",
             refs: &[TEAM, AUTHOR],
             // Sealed with a new nonce each time.
-            quiet: &["secret_inputs", "updated_at"],
+            quiet: &["secret_inputs", "updated_at", "moved_note"],
             ..PLAIN
         },
     },
@@ -89,20 +89,63 @@ pub fn opened(keys: &KeyRing, old: &Old) -> Result<Map<String, Value>, &'static 
     Ok(inputs)
 }
 
+/// Why a destination cannot be started as it is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+struct Problem {
+    finding: &'static str,
+    /// What somebody has to do, for the page and for the list.
+    todo: &'static str,
+}
+
 /// A destination as we have it.
 struct Converted {
     template: &'static str,
     inputs: Map<String, Value>,
     secret: Map<String, Value>,
     /// Why it cannot be started as it is. Somebody has to change it first.
-    problem: Option<&'static str>,
+    problem: Option<Problem>,
     hints: Vec<&'static str>,
 }
 
-const SLACK: &str = "post through an app that is connected to the old instance. They stay switched \
-                     off until somebody enters the address of an incoming webhook";
-const UNKNOWN: &str = "use something in their texts or filters that the new instance does not \
-                       understand. They stay switched off: open them and correct it";
+const SLACK: Problem = Problem {
+    finding: "post through an app that is connected to the old instance. They stay switched off \
+              until somebody enters the address of an incoming webhook",
+    todo: "Enter the address of an incoming webhook for its channel in Slack, save, then switch it on.",
+};
+const UNKNOWN: Problem = Problem {
+    finding: "use something in their texts or filters that the new instance does not understand. \
+              They stay switched off: open them and correct it",
+    todo: "Something in its texts or filters does not exist here. Correct it, send a test, then \
+           switch it on.",
+};
+const SIGNED: Problem = Problem {
+    finding: "are signed in a way that the new instance does not have. They stay switched off, \
+              since the receiver would refuse them",
+    todo: "Its requests were signed in a way that does not exist here. Enter a signing secret for \
+           Standard Webhooks and change the receiver, then switch it on.",
+};
+const ONLY_HTML: Problem = Problem {
+    finding: "are written in HTML only. They stay switched off until somebody writes a text",
+    todo: "Its mail was in HTML only. Write a text, then switch it on.",
+};
+const OTHER_SOURCE: Problem = Problem {
+    finding: "wait for something else than events. They stay switched off",
+    todo: "It waited for something else than events. Choose the events, then switch it on.",
+};
+const MAPPED: Problem = Problem {
+    finding: "send different messages for different events. The new instance has one message for \
+              each destination: they stay switched off",
+    todo: "It had different messages for different events. Make one destination for each, then \
+           delete this one or switch it on.",
+};
+const LIMITED: Problem = Problem {
+    finding: "are limited to fewer messages than events, which the new instance cannot do. They \
+              stay switched off, or they would send one for each event",
+    todo: "It sent fewer messages than events. Here it sends one for each event: choose fewer \
+           events, then switch it on.",
+};
+const OTHER_SERVICE: &str = "Not copied: there is no template for this service here. Make it again as a webhook or \
+                             an HTTP request.";
 
 /// The text with our kind of brackets, if it only names fields: `{{ person.name }}`.
 fn liquid(text: &str) -> Option<String> {
@@ -221,10 +264,7 @@ fn convert(old: &Old, given: &Map<String, Value>) -> Option<Converted> {
             let is_other = format.is_some_and(|format| format == "hmac_sha256");
             if made.secret.contains_key("signing_secret") && (is_other || is_text) {
                 made.secret.remove("signing_secret");
-                made.problem = Some(
-                    "are signed in a way that the new instance does not have. They stay switched \
-                     off, since the receiver would refuse them",
-                );
+                made.problem = Some(SIGNED);
             }
         }
         "template-discord" => {
@@ -277,9 +317,7 @@ fn convert(old: &Old, given: &Map<String, Value>) -> Option<Converted> {
                 );
             }
             if !made.inputs.contains_key("text") {
-                made.problem = Some(
-                    "are written in HTML only. They stay switched off until somebody writes a text",
-                );
+                made.problem = Some(ONLY_HTML);
             }
         }
         _ => return None,
@@ -317,25 +355,19 @@ fn convert(old: &Old, given: &Map<String, Value>) -> Option<Converted> {
 }
 
 /// What the function has around its template.
-fn unfit(old: &Old) -> Option<&'static str> {
+fn unfit(old: &Old) -> Option<Problem> {
     let filters = old.get("filters");
     if filters["source"]
         .as_str()
         .is_some_and(|name| !["events", "internal-events"].contains(&name))
     {
-        return Some("wait for something else than events. They stay switched off");
+        return Some(OTHER_SOURCE);
     }
     if !is_blank(old.get("mappings")) {
-        return Some(
-            "send different messages for different events. The new instance has one message for \
-             each destination: they stay switched off",
-        );
+        return Some(MAPPED);
     }
     if !is_blank(old.get("masking")) {
-        return Some(
-            "are limited to fewer messages than events, which the new instance cannot do. They \
-             stay switched off, or they would send one for each event",
-        );
+        return Some(LIMITED);
     }
     let ids = filters["actions"].as_array().into_iter().flatten();
     let ids = ids.filter_map(|action| {
@@ -411,10 +443,14 @@ fn destination(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
     let Some(made) = convert(old, &inputs) else {
         let reason = "send to a service for which the new instance has no template. Not copied: \
                       make them again as a webhook or an HTTP request";
-        return left(severity, reason);
+        left(severity, reason);
+        if old.is("enabled") {
+            cx.todo(old, old.any_text(&["name"]), &name, OTHER_SERVICE);
+        }
+        return Vec::new();
     };
     if let Some(problem) = made.problem {
-        left(severity, problem);
+        left(severity, problem.finding);
     } else if old.is("enabled") {
         left(Info, paused::NOTE);
     }
@@ -436,10 +472,22 @@ fn destination(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
             .secrets
             .seal_text(&format!("destination:{id}"), &text)
     });
-    // The first says that it starts by itself.
-    let reason = match made.problem {
-        Some(_) => Some("Copied from PostHog. Something is missing: check it, then switch it on"),
-        None => old.is("enabled").then_some(paused::REASON),
+    let slack = inputs
+        .get("channel")
+        .and_then(|input| input["value"].as_str());
+    let slack = slack.map(paused::channel).unwrap_or_default();
+    let note = match made.problem {
+        Some(problem) => {
+            if old.is("enabled") {
+                cx.todo(old, old.any_text(&["name"]), slack, problem.todo);
+            }
+            let channel = match (problem == SLACK, slack) {
+                (true, name) if !name.is_empty() => format!("It posted to {name}. "),
+                _ => String::new(),
+            };
+            Some(format!("{channel}{}", problem.todo))
+        }
+        None => old.is("enabled").then(|| paused::REASON.to_owned()),
     };
     one(json!({
         "id": id,
@@ -451,7 +499,7 @@ fn destination(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
         "secret_inputs": sealed,
         "filters": filter_of(old),
         "enabled": false,
-        "disabled_reason": reason,
+        "moved_note": note,
         "created_by": old.get("created_by_id"),
         "created_at": old.time(&["created_at"]),
         "updated_at": old.time(&["updated_at", "created_at"]),

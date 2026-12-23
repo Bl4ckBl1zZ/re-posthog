@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 use serde_json::json;
 
 use super::{CheckError, Ctx, answer};
+use crate::copy::paused::channel;
 use crate::copy::{OUR_TEMPLATES, template_name};
 use crate::report::Section;
 
@@ -80,8 +81,8 @@ pub async fn acting(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckErr
         if kind.as_deref() == Some("email") {
             *waiting.entry("subscriptions").or_default() += count;
         } else {
-            let reason = "go to a channel through an app of the old instance. They are not copied: \
-                          make them again with the address of an incoming webhook";
+            let reason = "go to a channel through an app of the old instance. Those to Slack are \
+                          copied and stay off until somebody enters the address of an incoming webhook";
             section.warn("subscriptions", "", reason, count);
         }
     }
@@ -121,5 +122,79 @@ pub async fn acting(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckErr
         .iter()
         .map(|(what, count)| vec![json!(what), json!(count)]);
     section.table("Waits for the cutover", &["what", "on now"], rows.collect());
+    by_name(ctx, section).await
+}
+
+/// What somebody has to finish by hand, with its name and channel. Only in the report of this
+/// run: findings are kept, and have no names.
+async fn by_name(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckError> {
+    type Named = (String, String, String, Option<String>);
+    /// Of each kind. More is not a list to read.
+    const MOST: usize = 1000;
+    let ours = OUR_TEMPLATES.map(|name| format!("'{name}'")).join(", ");
+    let functions = format!(
+        "SELECT CASE WHEN type = 'internal_destination' THEN 'channel of an alert' ELSE 'destination' END, \
+             id::text, coalesce(nullif(name, ''), 'Untitled'), \
+             CASE WHEN template_id = 'template-slack' THEN 'Slack|' || coalesce(inputs->'channel'->>'value', '') \
+                  ELSE coalesce(template_id, 'own code') END \
+         FROM posthog_hogfunction WHERE enabled AND NOT deleted AND (template_id = 'template-slack' \
+             OR coalesce(template_id, '') NOT IN ({ours})) \
+             AND coalesce(type, 'destination') IN ('destination', 'internal_destination') \
+         ORDER BY 1, 3 LIMIT {}",
+        MOST
+    );
+    let subscriptions = format!(
+        "SELECT 'subscription', id::text, coalesce(nullif(title, ''), 'Untitled'), \
+             CASE target_type WHEN 'slack' THEN 'Slack|' || coalesce(target_value, '') ELSE target_type END \
+         FROM posthog_subscription WHERE NOT deleted AND target_type <> 'email' ORDER BY 3 LIMIT {}",
+        MOST
+    );
+    let exports = format!(
+        "SELECT 'batch export', b.id::text, coalesce(nullif(b.name, ''), 'Untitled'), d.type::text \
+         FROM posthog_batchexport b JOIN posthog_batchexportdestination d ON d.id = b.destination_id \
+         WHERE NOT b.deleted AND NOT b.paused ORDER BY 3 LIMIT {}",
+        MOST
+    );
+    let mut rows = Vec::new();
+    for (table, columns, sql) in [
+        (
+            "posthog_hogfunction",
+            &[
+                "type",
+                "template_id",
+                "enabled",
+                "deleted",
+                "inputs",
+                "name",
+            ][..],
+            functions,
+        ),
+        (
+            "posthog_subscription",
+            &["target_type", "target_value", "deleted", "title"][..],
+            subscriptions,
+        ),
+        (
+            "posthog_batchexport",
+            &["paused", "deleted", "name", "destination_id"][..],
+            exports,
+        ),
+    ] {
+        if !columns.iter().all(|column| ctx.schema.has(table, column)) {
+            continue;
+        }
+        let found: Result<Vec<Named>, _> = ctx.pg(table, sql).all().await;
+        let found = answer(section, table, found)?.unwrap_or_default();
+        for (what, id, name, place) in found {
+            let place = place.unwrap_or_default();
+            let place = match place.strip_prefix("Slack|") {
+                Some(name) => format!("Slack, {}", channel(name)),
+                None => place,
+            };
+            rows.push(vec![json!(what), json!(name), json!(place), json!(id)]);
+        }
+    }
+    let columns = ["what", "name", "goes to", "id"];
+    section.whole_table("To finish by hand after the move", &columns, rows);
     Ok(())
 }

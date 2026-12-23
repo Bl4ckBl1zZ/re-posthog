@@ -127,6 +127,8 @@ pub struct AlertConfiguration {
     #[schema(value_type = Option<Object>)]
     schedule_restriction: Option<Value>,
     last_value: Option<f64>,
+    /// Why an alert that was moved from PostHog is off, and what to do.
+    moved_note: Option<String>,
     /// The latest first. Only for a single alert.
     #[sqlx(skip)]
     checks: Vec<AlertCheck>,
@@ -169,6 +171,7 @@ macro_rules! select {
                  CASE WHEN a.enabled THEN a.next_check_at END AS next_check_at,
                  a.schedule_start_time, a.config, a.detector_config, a.evaluation_delay_intervals,
                  a.calculation_interval, a.snoozed_until, a.skip_weekend, a.schedule_restriction,
+                 a.moved_note,
                  i.short_id AS insight_short_id,
                  coalesce(nullif(i.name, ''), 'Untitled insight') AS insight_display_name,
                  jsonb_build_object('id', i.id, 'short_id', i.short_id, 'name', i.name,
@@ -495,7 +498,8 @@ async fn store(db: &mut PgConnection, alert: &Alert) -> Result<(), ApiError> {
              config = $6, detector_config = $7, evaluation_delay_intervals = $8,
              calculation_interval = $9, schedule_restriction = $10, schedule_start_time = $11,
              skip_weekend = $12, enabled = $13, state = $14, snoozed_until = $15,
-             next_check_at = $16, version = version + 1
+             next_check_at = $16, version = version + 1,
+             moved_note = CASE WHEN $13 THEN NULL ELSE moved_note END
          WHERE id = $1",
     )
     .bind(alert.id)
