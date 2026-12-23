@@ -446,6 +446,53 @@ async fn events_query() {
     assert_eq!(answer.await.unwrap().results, json!([]));
 }
 
+/// What the page of a group asks. Fewer events are read, with the same result.
+#[tokio::test]
+async fn events_and_people_of_a_group() {
+    let (context, engine, team) = setup(|_| {}).await;
+    let time = "2024-04-01 09:00:00";
+    let of = |name: &str, id: &str, group: &str, who: u32, version: u32| {
+        let mut row = event(team.id, name, id, time, json!({}));
+        row["group_0"] = json!(group);
+        row["person_id"] = json!(person(who));
+        row["version"] = json!(version);
+        row
+    };
+    let sent_first = of("moved", "g1", "acme", 1, 1);
+    let mut sent_again = of("moved", "g1", "other", 1, 2);
+    sent_again["uuid"] = sent_first["uuid"].clone();
+    let events = [
+        of("here", "g1", "acme", 1, 1),
+        of("elsewhere", "g1", "other", 1, 1),
+        of("without", "g1", "", 1, 1),
+        of("here", "g2", "acme", 2, 1),
+        sent_first,
+        sent_again,
+    ];
+    insert(&context.clickhouse, "events", &events).await;
+    let ask = async |query: &str, values: Value| {
+        let query = request(json!({"kind": "HogQLQuery", "query": query, "values": values}));
+        engine.run(team.id, query).await.unwrap().results
+    };
+    let events = "SELECT event, distinct_id FROM events WHERE $group_0 = {key}
+        AND event != 'purchase' ORDER BY event, distinct_id";
+    assert_eq!(
+        ask(events, json!({"key": "acme"})).await,
+        json!([["here", "g1"], ["here", "g2"]])
+    );
+    assert_eq!(
+        ask(events, json!({"key": "other"})).await,
+        json!([["elsewhere", "g1"], ["moved", "g1"]])
+    );
+    assert_eq!(ask(events, json!({"key": "nobody"})).await, json!([]));
+    let names = "SELECT toString(id), properties.email, properties.name FROM persons
+        WHERE id IN {ids} ORDER BY id LIMIT 500";
+    assert_eq!(
+        ask(names, json!({"ids": [person(1), person(77)]})).await,
+        json!([[person(1), "one@example.com", null]])
+    );
+}
+
 /// The newest days are read first, which must not change what a page has.
 #[tokio::test]
 async fn pages_of_events_are_the_same_wherever_the_events_are() {
