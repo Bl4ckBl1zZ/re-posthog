@@ -48,6 +48,7 @@ try {
 
   const headers = { authorization: `Bearer ${accounts.apiKey}`, "content-type": "application/json" };
   const base = `${stack.directUrl}/api/projects/${team.id}`;
+  const queries = `${stack.directUrl}/api/environments/${team.id}/query/`;
   type Answer = { status: number; ms: number; body: any };
   const call = async (method: string, path: string, body?: unknown): Promise<Answer> => {
     const start = performance.now();
@@ -86,7 +87,7 @@ try {
   const some_rows = (body: any) => (body.results.length > 0 ? undefined : "no rows");
   const filter = (key: string, value: unknown, operator = "exact") =>
     `properties=${encodeURIComponent(JSON.stringify([{ type: "person", key, value, operator }]))}`;
-  const run = (query: object) => call("POST", "/query/", { query, refresh: "force_blocking" });
+  const run = (query: object) => call("POST", queries, { query, refresh: "force_blocking" });
 
   const pages = async (rounds: number) => {
     say("| | median ms | most ms | |\n|---|---|---|---|");
@@ -99,7 +100,7 @@ try {
     }, count(100));
     await measure("search: whole e-mail address", rounds, (n) => call("GET", `/persons/?search=person-${some(n)}@company-${some(n) % 5000}.example`), count(1));
     await measure("search: part of few addresses", rounds, (n) => call("GET", `/persons/?search=son-${some(n)}@`), count(1));
-    await measure("search: part of many addresses", rounds, (n) => call("GET", `/persons/?search=company-${n % 9}`), count(100));
+    await measure("search: part of many addresses", rounds, (n) => call("GET", `/persons/?search=company-${1 + (n % 9)}`), count(100));
     await measure("search: distinct id", rounds, (n) => call("GET", `/persons/?search=user-${some(n)}`), count(1));
     await measure("search: nothing fits", rounds, (n) => call("GET", `/persons/?search=nothing-${n}-here`), count(0));
     await measure("search: two letters, nothing fits", Math.min(rounds, 3), () => call("GET", "/persons/?search=%C3%BC%C3%BC"), count(0));
@@ -118,7 +119,7 @@ try {
       orderBy: ["timestamp DESC"], after: "-30d", limit: 100, personId: uuids[n] }), some_rows);
     await measure("person: events of all time", rounds, (n) => run({ kind: "EventsQuery", select: ["uuid", "event", "timestamp"],
       orderBy: ["timestamp DESC"], after: "all", limit: 100, personId: uuids[n] }), some_rows);
-    await measure("person: recordings", rounds, (n) => call("GET", `/session_recordings/?person_id=${uuids[n]}&date_from=all`));
+    await measure("person: recordings", rounds, (n) => call("GET", `/session_recordings?person_id=${uuids[n]}&date_from=all`));
     await measure("person: cohorts", rounds, (n) => call("GET", `/persons/${uuids[n]}/cohorts/`));
     await measure("person: flags", rounds, (n) => call("GET", `/feature_flags/evaluation_reasons/?distinct_id=user-${some(n)}`));
     await measure("group: events", rounds, (n) => run({ kind: "EventsQuery", select: ["uuid", "event", "timestamp"], orderBy: ["timestamp DESC"], after: "-30d", limit: 100,
@@ -203,8 +204,11 @@ try {
   const drain = (Date.now() - drained) / 1000;
   sampling = false;
   await watch;
-  const seen = async () => Number(await stack.clickhouse(`SELECT count() FROM events WHERE team_id = ${team.id} AND position(properties, '"live":true') > 0 AND timestamp > now() - INTERVAL 2 HOUR`));
-  await until("all events are stored", 120, async () => (await seen()) >= traffic.sent);
+  // Only those of visitors without a person: some of the others were deleted above.
+  const seen = async () => stack.clickhouse(`SELECT count() = uniqExact(uuid), count() FROM events FINAL WHERE team_id = ${team.id}
+    AND position(properties, '"counted":true') > 0 AND timestamp > now() - INTERVAL 2 HOUR`);
+  const wanted = `1\t${traffic.counted}`;
+  await until(`all ${traffic.counted} events are stored`, 120, async () => (await seen()).trim() === wanted);
   say(`\n## Traffic\n\n- ${traffic.sent} events in ${seconds.toFixed(0)} s, ${(traffic.sent / seconds).toFixed(0)} a second, ${traffic.refused} refused; all stored`);
   say(`- outbox: at most ${mostRows} rows and ${mostLag} s behind; empty ${drain.toFixed(1)} s after the traffic`);
   for (const service of SERVICES) {

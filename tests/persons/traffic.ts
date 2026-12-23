@@ -8,6 +8,8 @@ const BATCH = 100;
 export class Traffic {
   sent = 0;
   refused = 0;
+  /** Sent events that no deletion touches. */
+  counted = 0;
   private stopped = false;
   private open = new Set<Promise<void>>();
   private running: Promise<void> = Promise.resolve();
@@ -47,7 +49,7 @@ export class Traffic {
         uuid: randomUUID(), event: name, distinct_id, timestamp: now,
         properties: { $current_url: "https://shop.example.com/", $browser: "Chrome", $lib: "web", live: true, ...properties },
       });
-      if (index < 20) return event("$pageview", randomUUID(), { $process_person_profile: false });
+      if (index < 20) return event("$pageview", randomUUID(), { $process_person_profile: false, counted: true });
       if (index < 32) return event("$identify", known(), { $anon_distinct_id: randomUUID(), $set: { last_login: now } });
       if (index < 40) {
         const user = `new-${this.team.id}-${this.next++}`;
@@ -61,7 +63,7 @@ export class Traffic {
       body: JSON.stringify({ api_key: this.team.token, batch, sent_at: now }), signal: AbortSignal.timeout(20_000),
     });
     await response.arrayBuffer();
-    if (response.status === 200) this.sent += BATCH;
+    if (response.status === 200) [this.sent, this.counted] = [this.sent + BATCH, this.counted + 20];
     else this.refused += BATCH;
   }
 }

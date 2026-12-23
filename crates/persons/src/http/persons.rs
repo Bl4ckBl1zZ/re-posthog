@@ -338,7 +338,7 @@ pub(crate) async fn list(
         let (rows, has_more) = filtered(&context, team, &properties, &term, limit, from).await?;
         let params = [
             ("search", term),
-            ("properties", Some(properties).filter(|_| !is_plain)),
+            ("properties", (!is_plain).then_some(properties)),
             ("limit", Some(limit.to_string())),
             ("cursor", Some((-(from + limit)).to_string())),
         ];
