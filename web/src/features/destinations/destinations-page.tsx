@@ -1,6 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { linkOptions, useNavigate, useSearch } from '@tanstack/react-router'
-import { Plus } from 'lucide-react'
+import { Plus, Send } from 'lucide-react'
 
 import { useTeamId } from '@/app/session'
 import { Badge } from '@/components/badge'
@@ -86,7 +86,7 @@ function DestinationList() {
           })
         }
         empty={
-          <EmptyState title="No destinations yet">
+          <EmptyState icon={<Send size={20} aria-hidden />} title="No destinations yet">
             Send events to a webhook, Slack, Discord, Teams, e-mail and more.
           </EmptyState>
         }
@@ -157,7 +157,7 @@ function ExportList() {
           })
         }
         empty={
-          <EmptyState title="No exports yet">
+          <EmptyState icon={<Send size={20} aria-hidden />} title="No exports yet">
             Write all events of each hour or day to a file in S3, as Parquet or JSON lines.
           </EmptyState>
         }

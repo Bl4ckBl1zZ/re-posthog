@@ -1,6 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { useNavigate, useSearch } from '@tanstack/react-router'
-import { Plus, Star } from 'lucide-react'
+import { ChartLine, Plus, Star } from 'lucide-react'
 import { useEffect, useState } from 'react'
 
 import { useMutation } from '@/api/mutation'
@@ -154,7 +154,7 @@ export function InsightsPage() {
             isFiltered ? (
               <EmptyState title="No insight fits">Try other words or fewer filters.</EmptyState>
             ) : (
-              <EmptyState title="No insights yet">Make a chart of what people do in your product, and save it here.</EmptyState>
+              <EmptyState icon={<ChartLine size={20} aria-hidden />} title="No insights yet">Make a chart of what people do in your product, and save it here.</EmptyState>
             )
           }
         />

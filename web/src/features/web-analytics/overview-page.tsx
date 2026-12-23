@@ -88,7 +88,7 @@ function Numbers({ items, chart, onChart }: { items: OverviewItem[]; chart: Char
   )
 }
 
-function VisitsChart({ chart }: { chart: Chart }) {
+function VisitsChart({ chart, onRefresh }: { chart: Chart; onRefresh: () => void }) {
   const teamId = useTeamId()
   const { team } = useCurrentProject()
   const { search } = useWebState()
@@ -98,7 +98,16 @@ function VisitsChart({ chart }: { chart: Chart }) {
   const series = [{ kind: 'GroupNode', operator: 'OR', nodes, custom_name: title, math: CHARTS[chart] }]
   const run = useQueryRun<TrendResult[]>(teamId, { query: trends('chart', series, search) })
   return (
-    <QueryView run={run} minHeight="23rem">
+    <QueryView
+      run={{
+        ...run,
+        refresh: () => {
+          run.refresh()
+          onRefresh()
+        },
+      }}
+      minHeight="23rem"
+    >
       {({ results, last_refresh }) => (
         <div className="p-4">
           <TimeSeriesChart
@@ -122,11 +131,11 @@ function Summary() {
   const run = useQueryRun<OverviewItem[]>(teamId, { query: { ...common(search), kind: 'WebOverviewQuery' } })
   return (
     <section aria-label="Summary" className="min-w-0 overflow-hidden rounded-lg border border-line bg-surface">
-      <QueryView run={run} minHeight="8rem">
+      <QueryView run={run} minHeight="7rem" quiet>
         {({ results }) => <Numbers items={results} chart={chart} onChart={setChart} />}
       </QueryView>
       <div className="border-t border-line">
-        <VisitsChart chart={chart} />
+        <VisitsChart chart={chart} onRefresh={run.refresh} />
       </div>
     </section>
   )

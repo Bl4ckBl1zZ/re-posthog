@@ -16,9 +16,13 @@ export function ExposuresPanel({ experiment }: { experiment: Experiment }) {
   const { team } = useCurrentProject()
   const run = useQueryRun<Exposures>(team.id, exposureSpec(experiment.id, experiment.version))
   return (
-    <Panel title="Exposures" description="People who saw each variant. They count from the first time on.">
+    <Panel title="Exposures" description="People who saw each variant. They count from the first time on." flush>
       <QueryView run={run} minHeight="20rem">
-        {({ results, last_refresh, timezone }) => <Chart exposures={results} computedAt={last_refresh} timezone={timezone} />}
+        {({ results, last_refresh, timezone }) => (
+          <div className="p-4">
+            <Chart exposures={results} computedAt={last_refresh} timezone={timezone} />
+          </div>
+        )}
       </QueryView>
     </Panel>
   )

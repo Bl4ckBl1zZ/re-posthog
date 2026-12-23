@@ -40,7 +40,7 @@ export function DefinitionName({ item, onOpen }: { item: EventDefinition | Prope
   return (
     <div className="flex min-w-0 flex-col items-start gap-0.5">
       <span className="flex max-w-full flex-wrap items-center gap-1.5">
-        <button type="button" onClick={onOpen} className="rounded-sm text-left font-medium wrap-anywhere text-accent hover:underline">
+        <button type="button" onClick={onOpen} className="rounded-sm text-left font-medium wrap-anywhere hover:underline">
           {item.name}
         </button>
         {item.verified && <Badge tone="success">Verified</Badge>}

@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate, useSearch } from '@tanstack/react-router'
-import { ArchiveRestore, Copy, Ellipsis, Pin, PinOff, Plus, Trash2 } from 'lucide-react'
+import { ArchiveRestore, Copy, Ellipsis, LayoutDashboard, Pin, PinOff, Plus, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 
 import { useMutation } from '@/api/mutation'
@@ -105,7 +105,7 @@ export function DashboardsPage() {
           onRetry={() => void dashboards.refetch()}
           empty={
             search === '' ? (
-              <EmptyState title="No dashboards yet">A dashboard shows insights next to each other. Start with a template or an empty one.</EmptyState>
+              <EmptyState icon={<LayoutDashboard size={20} aria-hidden />} title="No dashboards yet">A dashboard shows insights next to each other. Start with a template or an empty one.</EmptyState>
             ) : (
               <EmptyState title="No dashboard fits">Try another word.</EmptyState>
             )
@@ -129,7 +129,7 @@ export function DashboardsPage() {
                   <Link
                     to="/project/$teamId/dashboard/$dashboardId"
                     params={{ teamId, dashboardId: id }}
-                    className="rounded-sm font-medium wrap-anywhere text-accent hover:underline"
+                    className="rounded-sm font-medium wrap-anywhere hover:underline"
                   >
                     {name || 'Untitled'}
                   </Link>

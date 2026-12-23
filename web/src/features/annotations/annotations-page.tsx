@@ -1,6 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { getRouteApi } from '@tanstack/react-router'
-import { Pencil, Plus, Trash2 } from 'lucide-react'
+import { MessageSquareText, Pencil, Plus, Trash2 } from 'lucide-react'
 import { useEffect, useState } from 'react'
 
 import { useMutation } from '@/api/mutation'
@@ -157,7 +157,7 @@ export function AnnotationsPage() {
             q || scope ? (
               <EmptyState title="Nothing found" />
             ) : (
-              <EmptyState title="No annotations yet">Write down what happened and when, and it appears on your charts.</EmptyState>
+              <EmptyState icon={<MessageSquareText size={20} aria-hidden />} title="No annotations yet">Write down what happened and when, and it appears on your charts.</EmptyState>
             )
           }
         />

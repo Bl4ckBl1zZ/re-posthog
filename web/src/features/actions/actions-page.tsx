@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate, useSearch } from '@tanstack/react-router'
-import { Copy, Ellipsis, Pin, PinOff, Plus, Trash2 } from 'lucide-react'
+import { Copy, Ellipsis, MousePointerClick, Pin, PinOff, Plus, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 
 import { useMutation } from '@/api/mutation'
@@ -168,7 +168,7 @@ export function ActionsPage() {
           onRetry={() => void actions.refetch()}
           empty={
             search === '' ? (
-              <EmptyState title="No actions yet">
+              <EmptyState icon={<MousePointerClick size={20} aria-hidden />} title="No actions yet">
                 Use actions in insights, funnels and cohorts in place of single events.
               </EmptyState>
             ) : (

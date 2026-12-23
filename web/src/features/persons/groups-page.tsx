@@ -1,6 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { getRouteApi, Link, linkOptions, Navigate } from '@tanstack/react-router'
-import { Pencil } from 'lucide-react'
+import { Building2, Pencil } from 'lucide-react'
 import { useEffect, useState } from 'react'
 
 import { useMutation } from '@/api/mutation'
@@ -36,7 +36,7 @@ export function AllGroupsPage() {
     <>
       <PageHeader title="Groups" description="Companies, workspaces or anything else that several persons belong to." />
       <Panel>
-        <EmptyState title="No groups yet">
+        <EmptyState icon={<Building2 size={20} aria-hidden />} title="No groups yet">
           They appear once your app calls{' '}
           <code className="font-mono text-xs">posthog.group(&apos;company&apos;, &apos;acme&apos;)</code>.
         </EmptyState>
@@ -85,8 +85,8 @@ export function GroupsPage() {
           ))}
         </nav>
       )}
-      <GroupList key={index} index={index} title={title} />
-      {type && <RenameType key={index} type={type} open={renaming} onClose={() => setRenaming(false)} />}
+      <GroupList key={`list-${index}`} index={index} title={title} />
+      {type && <RenameType key={`name-${index}`} type={type} open={renaming} onClose={() => setRenaming(false)} />}
     </>
   )
 }

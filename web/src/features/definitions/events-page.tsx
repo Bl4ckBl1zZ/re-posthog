@@ -1,4 +1,5 @@
 import { getRouteApi } from '@tanstack/react-router'
+import { Tags } from 'lucide-react'
 import { useEffect, useState } from 'react'
 
 import { useTeamId } from '@/app/session'
@@ -88,7 +89,7 @@ export function EventDefinitionsPage() {
             q || only ? (
               <EmptyState title="Nothing found" />
             ) : (
-              <EmptyState title="No events yet">They are listed here after your app has sent them.</EmptyState>
+              <EmptyState icon={<Tags size={20} aria-hidden />} title="No events yet">They are listed here after your app has sent them.</EmptyState>
             )
           }
         />

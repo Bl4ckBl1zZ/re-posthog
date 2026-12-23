@@ -1,6 +1,6 @@
 import { useQueryClient } from '@tanstack/react-query'
 import { getRouteApi } from '@tanstack/react-router'
-import { Download, RefreshCw } from 'lucide-react'
+import { Download, ListTree, RefreshCw } from 'lucide-react'
 import { useEffect, useMemo, useRef, useState } from 'react'
 
 import { explainQueryError } from '@/api/query'
@@ -203,6 +203,7 @@ export function ExplorePage() {
             more={more}
             empty={
               <EmptyState
+                icon={<ListTree size={20} aria-hidden />}
                 title="No events found"
                 action={
                   <LinkButton to="/project/$teamId/settings/install" params={{ teamId: team.id }}>
