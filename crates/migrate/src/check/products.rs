@@ -345,7 +345,7 @@ pub const OTHERS: &[(&str, &str, &str, bool)] = &[
     ),
     ("posthog_changerequest", "true", "change requests", false),
     ("posthog_heatmapsaved", "true", "saved heatmaps", false),
-    ("posthog_producttour", "true", "product tours", false),
+    ("product_tours_producttour", "true", "product tours", false),
     (
         "posthog_webanalyticsfilterpreset",
         "true",

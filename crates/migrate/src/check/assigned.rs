@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use super::instance::COPIED;
 use super::products::{OTHERS, PRODUCTS, numbered};
-use super::{CheckError, Ctx, answer};
+use super::{CheckError, Ctx, answer, ordinary};
 use crate::report::{Found, Section};
 use crate::source::{SourceError, ident};
 
@@ -191,6 +191,9 @@ const SETTINGS: &[&str] = &[
 /// Who must agree to a change. Without it somebody can do alone what they must not.
 const APPROVALS: &str = "posthog_approvalpolicy";
 
+/// Who may come in from which address.
+const ADDRESSES: &str = "posthog_organizationiprestrictions";
+
 const MADE_AGAIN: &[&str] = &["posthog_eventproperty", "posthog_materializedcolumnslot"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -200,6 +203,8 @@ enum Fate {
     /// By the check `products`, for each product or thing that is left behind.
     Product,
     Left(&'static str),
+    /// A history, or filled by PostHog itself: only a note.
+    Filled(&'static str),
     MadeAgain,
 }
 
@@ -217,6 +222,12 @@ fn fate(table: &str) -> Option<Fate> {
     }
     if let Some((_, what)) = { LEFT.iter().chain(LEFT_NEWER) }.find(|(name, _)| *name == table) {
         return Some(Fate::Left(what));
+    }
+    if let Some(what) = ordinary::made(table) {
+        return Some(Fate::Left(what));
+    }
+    if let Some(what) = ordinary::filled(table) {
+        return Some(Fate::Filled(what));
     }
     let is_made = MADE_AGAIN.contains(&table) || BY_ITSELF.contains(&table);
     is_made.then_some(Fate::MadeAgain)
@@ -297,7 +308,10 @@ pub async fn postgres(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckE
     for (database, name, path, bytes) in tables {
         // Here only if persons are in a table with another name.
         let fate = fate(&name).filter(|_| name != "posthog_person");
-        if !matches!(fate, None | Some(Fate::Left(_) | Fate::MadeAgain)) {
+        if !matches!(
+            fate,
+            None | Some(Fate::Left(_) | Fate::Filled(_) | Fate::MadeAgain)
+        ) {
             continue;
         }
         // Those without an environment come with PostHog, nobody made them.
@@ -307,7 +321,9 @@ pub async fn postgres(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckE
         } else {
             ""
         };
-        let own = if name == APPROVALS && schema.main.has(&name, "enabled") {
+        let own = if [APPROVALS, ADDRESSES].contains(&name.as_str())
+            && schema.main.has(&name, "enabled")
+        {
             "WHERE enabled"
         } else if name == "posthog_filesystem" && schema.main.has(&name, "type") {
             // The others are the things themselves, one row for each.
@@ -341,6 +357,10 @@ pub async fn postgres(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckE
                 section.warn("tables", &name, &reason, rows);
                 section.skip(&name, "nothing copies it", rows);
             }
+            Some(Fate::Filled(what)) => {
+                let reason = format!("is not copied: {what}");
+                section.info("tables", &name, &reason, rows);
+            }
             Some(_) if BY_ITSELF.contains(&name.as_str()) => {
                 let reason = "is not copied: PostHog fills it by itself, and nothing that somebody \
                               has made is in it";
@@ -351,6 +371,13 @@ pub async fn postgres(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckE
                 let reason = "rules that say who must approve a change, such as one of a flag. The \
                               new instance has no such rules, so everybody who may edit could \
                               change it alone. Take the right to edit from those people, or accept it";
+                section.block("tables", &name, reason, rows);
+                section.skip(&name, "nothing copies it", rows);
+            }
+            None if name == ADDRESSES => {
+                let reason = "only lets people in from some addresses. The new instance has no such \
+                              rule, so they could come in from everywhere. Limit it in front of the \
+                              new instance, such as in the proxy or firewall, or accept it";
                 section.block("tables", &name, reason, rows);
                 section.skip(&name, "nothing copies it", rows);
             }
@@ -373,8 +400,8 @@ pub async fn postgres(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckE
         .iter()
         .map(|(name, ..)| name)
         .filter(|name| !is_technical(name));
-    let reason = "tables with rows outside our map, listed below. They are not copied. Look for \
-                  those that a fork has added";
+    let reason = "tables with rows outside our map, listed below. They are not \
+                  copied. A fork or a newer version has added them: find out what is in them";
     section.warn("tables", "Postgres", reason, Found::of(names));
     section.whole_table(
         "Postgres tables with rows outside our map",
@@ -567,6 +594,18 @@ mod tests {
         }
         // It has its own finding, and no other list may hide it.
         assert_eq!(fate(APPROVALS), None);
+        assert_eq!(fate(ADDRESSES), None);
+        // An ordinary table that is also on another list would get the wrong words.
+        let mut seen = std::collections::BTreeSet::new();
+        for table in ordinary::tables() {
+            assert!(seen.insert(table), "{table}");
+            assert!(!KNOWN.contains_key(table), "{table}");
+            let expected = ordinary::made(table).map_or_else(
+                || ordinary::filled(table).map(Fate::Filled),
+                |what| Some(Fate::Left(what)),
+            );
+            assert_eq!(fate(table), expected, "{table}");
+        }
     }
 
     /// `CHECKED` must not say that a check reads a table when none does.

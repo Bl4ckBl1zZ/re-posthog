@@ -31,6 +31,7 @@ mod deletes;
 pub mod events;
 mod formats;
 mod instance;
+mod ordinary;
 mod persons;
 mod product;
 pub(crate) mod products;
