@@ -5,7 +5,7 @@ import { Link } from '@tanstack/react-router'
 import { RefreshCw } from 'lucide-react'
 import type { ReactNode } from 'react'
 
-import { explainQueryError, type QuerySpec, refreshQuery, useQueryRun } from '@/api/query'
+import { describeRun, explainQueryError, type QuerySpec, refreshQuery, useQueryRun } from '@/api/query'
 import { useCurrentProject } from '@/app/session'
 import { Banner } from '@/components/banner'
 import { Button, IconButton } from '@/components/button'
@@ -59,7 +59,7 @@ export function InsightTile({ tile, spec, isStoredFor, actions, movable = false 
           <div className="flex h-7 shrink-0 items-center gap-1 px-3 text-xs text-muted">
             {run.isRunning ? (
               <>
-                <span role="status">Calculating…</span>
+                <span role="status">{describeRun(run)}</span>
                 <Button size="sm" variant="ghost" onClick={run.cancel}>
                   Stop
                 </Button>

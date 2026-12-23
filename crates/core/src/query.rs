@@ -64,6 +64,16 @@ pub struct People {
     pub are_distinct_ids: bool,
 }
 
+/// Why a query has not started yet.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum Waits {
+    /// Others are before it.
+    ForTurn,
+    /// Another query that takes minutes has to end first. Only one runs at a time.
+    ForLong,
+}
+
 #[async_trait]
 pub trait QueryEngine: Send + Sync {
     /// The caller has checked access to `team`. The engine itself makes sure that
@@ -79,6 +89,12 @@ pub trait QueryEngine: Send + Sync {
         request: QueryRequest,
     ) -> Result<QueryResponse, ApiError> {
         self.run(team, request).await
+    }
+
+    /// What the request with this name of the same person waits for. `None` if it runs,
+    /// or if there is no such request.
+    fn waits(&self, _team: TeamId, _user: Option<UserId>, _name: &str) -> Option<Waits> {
+        None
     }
 
     /// All persons of an `ActorsQuery` or of a `HogQLQuery` that has one of

@@ -1251,6 +1251,21 @@ async fn schema_of_the_editor() {
     assert_eq!(stranger, StatusCode::NOT_FOUND);
 }
 
+/// The unit tests of the queue have what it says while something waits.
+#[tokio::test]
+async fn what_a_query_waits_for() {
+    let (context, _, team) = setup(|_| {}).await;
+    let path = format!("/api/environments/{}/query/a-name/turn/", team.id);
+    let auth = format!("Test {} member readonly", team.id);
+    let (status, body) = get(&context, &path, Some(&auth)).await;
+    assert_eq!(status, StatusCode::OK);
+    let body = body.collect().await.unwrap().to_bytes();
+    assert_eq!(body, r#"{"waits":null}"#);
+    assert_eq!(get(&context, &path, None).await.0, StatusCode::UNAUTHORIZED);
+    let stranger = get(&context, &path, Some("Test 1")).await.0;
+    assert_eq!(stranger, StatusCode::NOT_FOUND);
+}
+
 #[tokio::test]
 async fn live_events_of_one_team() {
     let (context, _, team) = setup(|_| {}).await;
