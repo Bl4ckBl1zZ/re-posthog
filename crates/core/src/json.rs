@@ -17,6 +17,29 @@ pub fn read(text: &str) -> Option<(Value, bool)> {
     Some((value, true))
 }
 
+/// About the memory that JSON text takes once it is read, without reading it. Small values take
+/// many times their text. A list with one value has space for four, and an object with one field at
+/// least 640 bytes.
+#[must_use]
+pub fn weight(text: &str) -> usize {
+    let (mut values, mut lists, mut objects) = (1, 0, 0);
+    let (mut in_text, mut escaped) = (false, false);
+    for byte in text.bytes() {
+        match byte {
+            _ if escaped => escaped = false,
+            b'\\' => escaped = in_text,
+            b'"' => in_text = !in_text,
+            b',' | b':' | b'[' | b'{' if !in_text => {
+                values += 1;
+                lists += usize::from(byte == b'[');
+                objects += usize::from(byte == b'{');
+            }
+            _ => {}
+        }
+    }
+    text.len() + values * 64 + lists * 128 + objects * 640
+}
+
 /// Before the digits of a number in [`read_exact`]. A private character that no text has.
 const NUMBER: &str = "\u{e000}number:";
 
