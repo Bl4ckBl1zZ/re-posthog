@@ -117,7 +117,10 @@ test('a failed refresh leaves the old numbers and says that they are old', async
   const { world } = setUp(sql('a'))
   await screen.findByText('a of 1')
   world.intercept = () => fail(503, 'unavailable', 'Too many queries are running.')
+  world.requests = []
   act(() => run.refresh())
   expect(await screen.findByText('Could not refresh: Too many queries are running.')).toBeTruthy()
+  // Trying again by itself would make a busy server busier.
+  expect(bodies(world)).toHaveLength(1)
   expect(screen.getByText('a of 1')).toBeTruthy()
 })

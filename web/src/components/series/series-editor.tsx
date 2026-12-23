@@ -211,7 +211,7 @@ function SeriesRow({ teamId, node, mark, math, onChange, onDuplicate, onRemove, 
         </Menu>
       </div>
       {(naming || node.custom_name !== undefined) && (
-        <div className="max-w-64 sm:ml-8">
+        <div className="ml-8 max-w-64">
           <Input
             aria-label={`Name of ${mark}`}
             placeholder="Name in the chart"

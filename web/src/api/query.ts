@@ -57,7 +57,7 @@ export interface QueryRun<Results = unknown> {
   data: QueryAnswer<Results> | undefined
   error: Error | null
   isRunning: boolean
-  /** `data` belongs to the query before this one. Show it pale. */
+  /** `data` belongs to the query before this one. Show it as old. */
   isOutdated: boolean
   /** Someone has stopped it before there was a result. */
   isCancelled: boolean

@@ -147,7 +147,11 @@ test('keys that appear after the page was opened are shown and asked about', asy
   })
   resetLink(world).api_keys.push(KEY)
   await submit()
-  await user.click(await screen.findByRole('radio', { name: /keep them/ }))
+  const keep = await screen.findByRole('radio', { name: /keep them/ })
+  await submit()
+  // Only the one from before the question.
+  expect(sent(world, 'POST', COMPLETE)).toHaveLength(1)
+  await user.click(keep)
   await submit()
   expect(await screen.findByRole('heading', { name: 'Password changed' })).toBeTruthy()
   expect(sent(world, 'POST', COMPLETE).at(-1)).toMatchObject({ remove_api_keys: false, password: PASSWORD })

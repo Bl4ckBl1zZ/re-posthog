@@ -123,7 +123,7 @@ function FilterRow({ teamId, types, filter, onChange }: FilterRowProps) {
   // A saved filter can have an operator that no longer fits the property. Keep it.
   if (!operators.includes(filter.operator)) operators = [filter.operator, ...operators]
   return (
-    <div className="grid min-w-0 flex-1 gap-1.5 sm:grid-cols-[minmax(8rem,14rem)_auto_minmax(8rem,24rem)]">
+    <div className="grid min-w-0 flex-1 gap-1.5 sm:justify-start sm:grid-cols-[minmax(8rem,14rem)_auto_minmax(8rem,24rem)]">
       <KeyPicker teamId={teamId} types={types} filter={filter} onPick={onChange} />
       <Select
         aria-label="Condition"

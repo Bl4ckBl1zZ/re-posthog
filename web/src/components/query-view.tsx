@@ -26,7 +26,8 @@ export function QueryView<Results>({ run, children, idle = null, minHeight = '16
   let content: ReactNode = idle
   if (data && !(problem && isOutdated)) {
     content = (
-      <div aria-busy={isRunning} className={cx('transition-opacity', isOutdated && 'opacity-50')}>
+      <div aria-busy={isRunning} // Without its colours, but as easy to read.
+        className={cx('transition-[filter]', isOutdated && 'grayscale')}>
         <ErrorBoundary key={data.last_refresh}>{children(data)}</ErrorBoundary>
       </div>
     )
@@ -36,8 +37,8 @@ export function QueryView<Results>({ run, children, idle = null, minHeight = '16
     )
   } else if (isRunning) {
     content = (
-      <div className="flex flex-col gap-3 p-4" style={{ minHeight }}>
-        <Skeleton className="min-h-0 w-full flex-1" />
+      <div className="flex flex-1 flex-col p-4">
+        <Skeleton className="w-full flex-1" />
       </div>
     )
   } else if (isCancelled) {
@@ -56,10 +57,10 @@ export function QueryView<Results>({ run, children, idle = null, minHeight = '16
           </Banner>
         </div>
       )}
-      <div className="flex-1">{content}</div>
+      <div className="flex flex-1 flex-col">{content}</div>
       <div className="flex min-h-9 items-center gap-2 px-4 pb-2 text-xs text-muted">
         {isRunning ? (
-          <Running onCancel={cancel} />
+          <Running onCancel={cancel} isOutdated={isOutdated} />
         ) : (
           data &&
           !isOutdated && (
@@ -79,7 +80,7 @@ export function QueryView<Results>({ run, children, idle = null, minHeight = '16
 }
 
 /** Quick queries show nothing: words that flash up are only noise. */
-function Running({ onCancel }: { onCancel: () => void }) {
+function Running({ onCancel, isOutdated }: { onCancel: () => void; isOutdated: boolean }) {
   const [seconds, setSeconds] = useState(0)
   useEffect(() => {
     const timer = setInterval(() => setSeconds((count) => count + 1), 1000)
@@ -87,7 +88,7 @@ function Running({ onCancel }: { onCancel: () => void }) {
   }, [])
   return (
     <>
-      <span role="status">{seconds > 0 && 'Calculating…'}</span>
+      <span role="status">{seconds > 0 && (isOutdated ? 'Calculating… This is the result from before.' : 'Calculating…')}</span>
       {seconds > 0 && (
         <>
           <span aria-hidden className="tabular-nums">

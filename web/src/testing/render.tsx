@@ -1,4 +1,4 @@
-import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { QueryClientProvider } from '@tanstack/react-query'
 import { createMemoryHistory } from '@tanstack/react-router'
 import { render } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
@@ -32,7 +32,8 @@ export function renderApp(path: string, prepare?: (world: World) => void) {
 /** Renders one component that asks the server for data but needs no page. */
 export function renderWithData(element: ReactElement) {
   const world = startMock()
-  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  // With the rules of the app, such as what is tried again.
+  const client = createApp(createMemoryHistory()).queryClient
   const wrap = (child: ReactElement) => (
     <QueryClientProvider client={client}>
       <TooltipProvider>{child}</TooltipProvider>

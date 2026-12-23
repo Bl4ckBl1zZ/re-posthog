@@ -199,6 +199,12 @@ test('groups of filters are joined with and or or', async () => {
     <FilterGroupsEditor teamId={1} groups={groups} onChange={onChange} />
   ))
   await pick(user, 'Match which conditions of group 1', 'any')
+  // Another filter in a group leaves the group inside of it alone.
+  const first = screen.getByRole('group', { name: 'Filter group 1' })
+  await user.click(within(first).getByRole('button', { name: 'Add filter' }))
+  await user.click(await screen.findByRole('option', { name: 'plan' }))
+  expect(last.value.values[0]?.values).toEqual([chrome, { type: 'person', key: 'plan', operator: 'exact' }, nested])
+  await user.click(within(first).getByRole('button', { name: 'Remove filter 2' }))
   await user.click(screen.getByRole('button', { name: 'Add filter group' }))
   await pick(user, 'Match which groups', 'any')
   const second = screen.getByRole('group', { name: 'Filter group 2' })

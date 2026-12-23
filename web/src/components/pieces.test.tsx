@@ -29,7 +29,9 @@ test('a list is loaded page by page, and a page that fails can be asked for agai
   const { world, user, rerender } = renderWithData(<div />)
   const server = createMockServer(world, [() => ({ 'GET /api/items/': (request) => cursorPage(request, ITEMS, 2) })])
   // A server behind a proxy that does not know its own name.
+  const origins = new Set<string>()
   vi.stubGlobal('fetch', async (request: Request) => {
+    origins.add(new URL(request.url).origin)
     const response = await server(request)
     const { origin } = new URL(request.url)
     return new Response((await response.text()).replaceAll(origin, 'http://10.0.0.7'), response)
@@ -54,6 +56,7 @@ test('a list is loaded page by page, and a page that fails can be asked for agai
   await screen.findByText('All 5 rows')
   expect(names()).toEqual(ITEMS.map(({ name }) => name))
   expect(screen.queryByRole('button', { name: 'Load more' })).toBeNull()
+  expect([...origins]).toEqual([window.location.origin])
   expect(new URLSearchParams(world.requests.at(-1)?.query).get('search')).toBe('item')
 })
 

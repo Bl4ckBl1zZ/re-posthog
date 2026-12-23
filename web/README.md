@@ -36,7 +36,14 @@ Touch only `src/features/<name>/`. Each folder is already wired up and has:
 | `mock.ts` | exports `mock`: the same endpoints in the fake server |
 | `*-page.tsx`, `*.test.tsx` | pages and tests |
 
-A new folder also needs one line each in `router.tsx`, `app/nav.ts` and `testing/features.ts`.
+| `redirects.ts` | optional: old PostHog addresses |
+| `*.gallery.tsx` | optional: examples for the browser tests, see below |
+
+All of these are found by their names, so a new folder needs no line in any shared file. If you feel that you
+have to edit `router.tsx`, `app/`, `testing/`, `styles.css` or `e2e/gallery/` to add a feature, something is
+missing there: say so. Styles that Tailwind cannot do go into a `.css` file that the page imports.
+
+`nav.ts` says where the entry stands: `section` and `order`, in steps of 10.
 
 ### Example
 `api.ts`
@@ -62,8 +69,11 @@ Both ways throw an `ApiError` for every answer that is not 2xx.
 `mock.ts`
 
 ```ts
-export const mock: MockFeature = () => {
-  const items: Annotation[] = [{ id: 1, content: 'Release 2.0' }]
+/** Tests can look at this and change it: `annotations(world).items`. */
+export const annotations = mockState(() => ({ items: [{ id: 1, content: 'Release 2.0' }] as Annotation[] }))
+
+export const mock: MockFeature = (world) => {
+  const { items } = annotations(world)
   return {
     'GET /api/projects/:team/annotations/': () => page(items),
     'POST /api/projects/:team/annotations/': ({ body }) => {
@@ -86,6 +96,13 @@ const list = createRoute({
 })
 
 export const routes = [list] as const
+
+// Tells the type of links about these pages.
+declare module '@/app/routes' {
+  interface FeatureRoutes {
+    annotations: typeof routes
+  }
+}
 ```
 
 `annotations-page.tsx`
@@ -136,6 +153,12 @@ test('adds a note', async () => {
 `renderApp(path, (world) => ...)` opens the whole app on the fake server. The second argument changes
 who is signed in, their role and their projects. `renderWithData` renders one component.
 
+A list that comes in pages: `cursorPage(request, items, 50)` in the mock. Queries: the mock of a feature adds an
+answer for its kind, `queryAnswers(world).kinds.TrendsQuery = (query) => ({ results })`, from `testing/query.ts`.
+
+A `<name>.gallery.tsx` with a default export is the page `/gallery/<name>` for Playwright, which also takes a
+picture of it by itself.
+
 In `e2e/<name>.spec.ts`, import `test` from `./fixtures` and call `checkPage('name')` in each state worth
 seeing. It takes a screenshot, runs axe, and fails if the page scrolls sideways. Every test runs in light
 and dark, at 1440 and 390 px. Look at the screenshots. The test server
@@ -152,7 +175,7 @@ sends the Content-Security-Policy of the real one, so what it forbids fails the 
 - **State that someone may want to share** (filters, tabs, date range) goes into the address with
   `validateSearch`, with `searchText`, `searchNumber`, `searchOneOf` and the others in `lib/search.ts`. Return
   every key: the router keeps the unchecked value of a missing one.
-- **Old PostHog addresses** go into `features/<name>/redirects.ts`, listed in `app/redirects.ts`.
+- **Old PostHog addresses** go into `features/<name>/redirects.ts`.
 - **Every view of data** has a loading, an empty and an error state. `DataTable` has all three.
 - Errors from the server go to `<Form error>`, which shows them at the field in `attr`. Outside of forms use
   `ErrorState`, or `toast.error` after an action.
@@ -163,6 +186,12 @@ sends the Content-Security-Policy of the real one, so what it forbids fails the 
 - **An ended session** needs no code. The request waits while a dialog asks to sign in again, then goes on.
 - **Forms that change something** use `useEdits(saved)`: send only `changed`, or the edits of a colleague are
   undone. Put `<UnsavedGuard when={isDirty} />` next to them. Give a form a `key` with the id of what it edits.
+- **Queries**: `useQueryRun(teamId, { query })`, shown with `QueryView`. It stops the query on the server when
+  the query changes, the page closes or someone presses Stop, and keeps the last result until the next one is
+  there. Pass `null` while the query is not finished. `refreshQuery` is for "refresh all".
+- **Long lists**: `usePages(key, path, query)` gives `rows` and `more` for `DataTable`.
+- **Faults** stay in their `Panel`. Put an `ErrorBoundary` around parts that are in no panel.
+- **Details of a row**: `rowLink` puts the id into the address, and `SidePanel` shows it with `contentKey`.
 - **Search while typing**: `useSettled(text)` before it goes into a query key.
 - Secrets that are shown once: `gcTime: 0` on the mutation, `closable={!isPending}` while they are made, and
   `sticky` on the dialog that shows them.
@@ -175,9 +204,9 @@ sends the Content-Security-Policy of the real one, so what it forbids fails the 
 | | |
 |---|---|
 | Actions | `Button`, `IconButton`, `LinkButton`, `Menu` with `MenuItem`, `MenuLink`, `MenuChoice` |
-| Input | `Form`, `Field`, `TextField`, `Input`, `TextArea`, `PasswordInput`, `Select`, `Combobox`, `MultiCombobox`, `Switch`, `Checkbox` |
-| Analytics | `DateRangePicker`, `PropertyFilterEditor`, `CodeEditor` (SQL, loads on first use) |
-| Overlays | `Dialog`, `ConfirmDialog`, `Popover`, `Tooltip`, `toast` |
+| Input | `Form`, `Field`, `TextField`, `Input`, `TextArea`, `PasswordInput`, `Select`, `Combobox`, `MultiCombobox`, `Switch`, `Checkbox`, `RadioGroup` |
+| Analytics | `DateRangePicker`, `PropertyFilterEditor`, `FilterGroupsEditor`, `EventPicker`, `SeriesEditor`, `BreakdownPicker`, `QueryView`, `CodeEditor` (SQL, loads on first use) |
+| Overlays | `SidePanel`, `Dialog`, `ConfirmDialog`, `Popover`, `Tooltip`, `toast` |
 | Content | `PageHeader`, `Panel`, `Tabs`, `DataTable`, `Badge`, `Banner`, `CodeBlock`, `CopyField`, `CopyButton`, `TimeAgo`, `Kbd` |
 | States | `EmptyState`, `ErrorState`, `LoadingState`, `Skeleton` |
 
@@ -188,15 +217,22 @@ sends the Content-Security-Policy of the real one, so what it forbids fails the 
 - `PropertyFilterEditor` works on PostHog's filter objects and has all its operators. Rows can be unfinished,
   so send `filters.filter(isComplete)`. `types` limits what can be picked; feature flags use
   `['person', 'group', 'cohort', 'flag']`. Kinds it cannot edit, such as `hogql`, are shown and kept.
+- `FilterGroupsEditor` works on `toGroups(query.properties)`. Send `completeGroups(groups)`.
+- `SeriesEditor` works on `series` of a query. `math` is what can be counted: `trends`, `stickiness`, `funnel` or
+  `none`. Run the query when `series.every(isSeriesComplete)`, with `completeSeries(series)`.
+- `BreakdownPicker` works on `breakdownFilter`. With `max={1}` it writes the form that funnels need.
 
 Installed for features, not used yet: `react-grid-layout` (dashboards), `@rrweb/replay` (replay).
 
 ## API shapes
 Accounts, projects and keys follow the accounts lane (branch `t3/accounts-and-access`), which merges first.
 The types in `features/auth/api.ts` and `features/settings/api.ts` are written by hand and were checked against
-its generated `schema.d.ts` at 648c0a1: every path, request and answer fits. After the merge, replace the bodies
+its generated `schema.d.ts` at 648c0a1: every path, request and answer fits. The later parts, confirming an address
+and the choices when resetting a password, were written from its Rust types at 1ce7205. After the merge, replace the bodies
 of those functions with the generated client. Only `ingested_event` below is not in it.
 Errors are `ErrorBody` from `core::error`; `attr` names the field.
+
+`POST /api/environments/:id/query/` follows the query lane (branch `t3/hogql-query-engine`), read from its `http.rs`.
 
 No server exists yet for the following, which are assumptions. `:id` is the id in the page address, that of the
 environment. Lists are `{ count, next, previous, results }`.
@@ -207,6 +243,7 @@ environment. Lists are `{ count, next, previous, results }`.
 | `GET /api/projects/:id/property_definitions/?type=&search=&group_type_index=&limit=` | list of `{ id, name, property_type }` |
 | `GET /api/projects/:id/events/values/`, `.../persons/values/`, `.../groups/property_values/` with `?key=&value=` | `{ results: [{ name }] }` |
 | `GET /api/projects/:id/groups_types/` | array of `{ group_type, group_type_index, name_singular, name_plural }` |
+| `GET /api/projects/:id/event_definitions/?search=&limit=` and `.../actions/?search=&limit=` | lists with at least `{ id, name }`, the most used events first |
 | `GET /api/projects/:id/cohorts/?search=` and `.../feature_flags/?search=` | lists with at least `{ id, name }` and `{ id, key }` |
 
 - `ingested_event` on an environment is wished for: false until its first event. With it, a new project opens
