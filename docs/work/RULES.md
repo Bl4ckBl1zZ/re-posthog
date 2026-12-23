@@ -45,6 +45,11 @@ Files have the number and a name; add ClickHouse ones to `crates/core/src/schema
 Two places, both good. Take the one with the shorter queue:
 - PC: `wsl -d rewrite -e dev run --mem 3 <lane:port> '<path>' -- <cmd>`, 4 slots
   (`dev slot --status`). First choice for small checks: your build folder is still there.
+- Slots go to who waits longest; now that can be 30 minutes and more. A time limit belongs
+  inside the job (`dev run ... -- timeout 15m <cmd>`), never around `dev run`: there it counts the
+  waiting too, kills the job before it starts, and the place in the queue is lost. Same for the
+  limit of the tool you start it with: run it in the background. A new lane needs
+  `dev lane-db <lane:port> create` first.
 - VM (closed since 23 December, 04:00: the hours are used up, everything runs in local slots): `wsl -d rewrite -e dev boat-run <lane:port> '<path>' -- <cmd>`, 8 cores each
   (`dev boat-run --status`). For whole suites, large data and browsers. The hours are limited, so
   no trial runs there: check first that it compiles. Never --start or --stop. The VM gets the
