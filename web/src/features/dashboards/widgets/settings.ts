@@ -1,5 +1,5 @@
 import type { EventFilters } from '@/features/events/explore'
-import type { ListQuery, Order as IssueOrder, Status as IssueStatus } from '@/features/errors/api'
+import { type ListQuery, type Order as IssueOrder, ORDERS, type Status as IssueStatus } from '@/features/errors/api'
 import type { ListFilter } from '@/features/experiments/api'
 import { type AttributeFilter, LEVELS, type LogsFilter } from '@/features/logs/api'
 import type { RecordingSearch } from '@/features/replay/api'
@@ -211,7 +211,7 @@ export function readIssues(settings: unknown): Settings<IssuesSettings> {
       search: '',
       severity: null,
       tag: null,
-      order_by: reader.oneOf<IssueOrder>('orderBy', ['last_seen', 'first_seen', 'occurrences', 'users', 'sessions']) ?? 'occurrences',
+      order_by: reader.oneOf<IssueOrder>('orderBy', ORDERS) ?? 'occurrences',
       ascending: !reader.isDescending(),
     },
     limit: reader.limit(10, 100),

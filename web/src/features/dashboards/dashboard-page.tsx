@@ -6,6 +6,7 @@ import {
   Ellipsis,
   House,
   LayoutTemplate,
+  List,
   Maximize,
   Minimize,
   MousePointerClick,
@@ -20,7 +21,7 @@ import {
   Trash2,
   Type,
 } from 'lucide-react'
-import { useEffect, useMemo, useState } from 'react'
+import { Suspense, useEffect, useMemo, useState } from 'react'
 
 import { useMutation } from '@/api/mutation'
 import type { QuerySpec } from '@/api/query'
@@ -57,7 +58,7 @@ import {
   updateDashboard,
   type VariableValues,
 } from './api'
-import { AddInsightDialog, ButtonDialog, DeleteDialog, DetailsDialog, DuplicateDialog, GroupDialog, PickDashboardDialog, TextDialog } from './dialogs'
+import { AddInsightDialog, ButtonDialog, DeleteDialog, DetailsDialog, DuplicateDialog, GroupDialog, PickDashboardDialog, TextDialog, useRestore } from './dialogs'
 import { completeFilters, DatesPicker, FiltersPicker, VariablesBar } from './filter-bar'
 import { type GroupAction, GroupedGrid } from './grouped-grid'
 import { type Band, bandsOf, groupOf, showsTabs, stack } from './groups'
@@ -66,6 +67,7 @@ import { placeTiles, type Placed } from './layout'
 import { SharingDialog } from './sharing-dialog'
 import { PlainTile } from './plain-tile'
 import { TileMenu, type TileMenuAction } from './tile-menu'
+import { WidgetDialog } from './widgets'
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
 
@@ -89,7 +91,7 @@ const REFRESH = [
 
 type Open =
   | { what: 'insight' | 'share' | 'details' | 'duplicate' | 'delete' }
-  | { what: 'text' | 'button'; tile: Tile | null }
+  | { what: 'text' | 'button' | 'widget'; tile: Tile | null }
   | { what: 'group'; tile: Tile }
   | { what: 'rename'; group: string }
   | { what: 'move' | 'copy' | 'remove'; tile: Tile }
@@ -153,13 +155,14 @@ export function DashboardView({ dashboard }: { dashboard: Dashboard }) {
       },
     })
   const saveTile = (tile: TileChange, onSuccess?: () => void) => save({ tiles: [tile] }, onSuccess)
+  const restore = useRestore()
   const remove = useMutation({
     mutationFn: (withInsights: boolean) =>
       updateDashboard(teamId, dashboard.id, { deleted: true, ...(withInsights && { delete_insights: true }) }),
     onSuccess: async () => {
       await navigate({ to: '/project/$teamId/dashboard', params: { teamId }, search: { search: undefined } })
       await client.invalidateQueries({ queryKey: dashboardsKey(teamId) })
-      toast.success('Dashboard deleted')
+      toast.undoable('Dashboard deleted', () => restore.mutate([dashboard.id]))
     },
   })
   const send = useMutation({
@@ -223,7 +226,7 @@ export function DashboardView({ dashboard }: { dashboard: Dashboard }) {
   useFullScreen(full, () => overrides.set({ full: undefined }))
 
   const act = (tile: Tile, action: TileMenuAction) => {
-    if (action.do === 'edit') return setOpen({ what: tile.button_tile ? 'button' : 'text', tile })
+    if (action.do === 'edit') return setOpen({ what: tile.button_tile ? 'button' : tile.widget ? 'widget' : 'text', tile })
     if (action.do === 'change') return saveTile({ id: tile.id, ...action.change })
     if (action.do === 'place') {
       // Only among those that stand together: the others are in another group.
@@ -322,6 +325,9 @@ export function DashboardView({ dashboard }: { dashboard: Dashboard }) {
                 </MenuItem>
                 <MenuItem icon={<Type size={14} aria-hidden />} onSelect={() => setOpen({ what: 'text', tile: null })}>
                   Text
+                </MenuItem>
+                <MenuItem icon={<List size={14} aria-hidden />} onSelect={() => setOpen({ what: 'widget', tile: null })}>
+                  List of recordings, errors and more
                 </MenuItem>
                 <MenuItem icon={<MousePointerClick size={14} aria-hidden />} onSelect={() => setOpen({ what: 'button', tile: null })}>
                   Button
@@ -443,6 +449,19 @@ export function DashboardView({ dashboard }: { dashboard: Dashboard }) {
         error={change.error}
         onSave={(button_tile) => saveTile({ ...(openTile && { id: openTile.id }), button_tile }, close)}
       />
+      {open?.what === 'widget' && (
+        <Suspense fallback={null}>
+          <WidgetDialog
+            key={openTile?.id ?? 'new'}
+            open
+            onClose={close}
+            widget={openTile?.widget ?? null}
+            pending={change.isPending}
+            error={change.error}
+            onSave={(widget) => saveTile({ ...(openTile && { id: openTile.id }), widget }, close)}
+          />
+        </Suspense>
+      )}
       <GroupDialog
         key={open?.what === 'group' || open?.what === 'rename' ? open.what : 'no group'}
         open={open?.what === 'group' || open?.what === 'rename'}

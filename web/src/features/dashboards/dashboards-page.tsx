@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate, useSearch } from '@tanstack/react-router'
-import { Copy, Ellipsis, Pin, PinOff, Plus, Trash2 } from 'lucide-react'
+import { ArchiveRestore, Copy, Ellipsis, Pin, PinOff, Plus, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 
 import { useMutation } from '@/api/mutation'
@@ -18,7 +18,7 @@ import { plural } from '@/lib/format'
 import { useSettled } from '@/lib/use-settled'
 
 import { dashboardsKey, dashboardsQuery, type DashboardChange, type DashboardSummary, deleteDashboards, updateDashboard } from './api'
-import { DeleteDialog, DuplicateDialog, NewDashboardDialog } from './dialogs'
+import { DeletedDialog, DeleteDialog, DuplicateDialog, NewDashboardDialog, useRestore } from './dialogs'
 
 const NONE: ReadonlySet<number> = new Set()
 
@@ -29,6 +29,8 @@ export function DashboardsPage() {
   const navigate = useNavigate({ from: '/project/$teamId/dashboard' })
   const dashboards = useQuery(dashboardsQuery(teamId, useSettled(search.trim())))
   const [creating, setCreating] = useState(false)
+  const [showsDeleted, setShowsDeleted] = useState(false)
+  const restore = useRestore()
   const [duplicating, setDuplicating] = useState<DashboardSummary | null>(null)
   const [deleting, setDeleting] = useState<readonly DashboardSummary[] | null>(null)
   const [picked, setPicked] = useState(NONE)
@@ -49,8 +51,10 @@ export function DashboardsPage() {
     onSuccess: ({ deleted, skipped }) => {
       setDeleting(null)
       setPicked(NONE)
-      const gone = skipped.length > 0 ? `${plural(skipped.length, 'dashboard')} had already been deleted.` : undefined
-      toast.success(deleted.length === 1 ? 'Dashboard deleted' : `${plural(deleted.length, 'dashboard')} deleted`, gone)
+      const gone = skipped.length > 0 ? `. ${plural(skipped.length, 'dashboard')} had already been deleted` : ''
+      const text = (deleted.length === 1 ? 'Dashboard deleted' : `${plural(deleted.length, 'dashboard')} deleted`) + gone
+      if (deleted.length === 0) toast.success(text)
+      else toast.undoable(text, () => restore.mutate(deleted))
     },
     // Also after an error: a part of many can be done.
     onSettled: () => client.invalidateQueries({ queryKey: dashboardsKey(teamId) }),
@@ -58,9 +62,14 @@ export function DashboardsPage() {
   const pin = ({ id, pinned }: DashboardSummary) =>
     change.mutate({ id, pinned: !pinned }, { onError: (error) => toast.error('This could not be saved', error.message) })
   const add = (
-    <Button variant="primary" icon={<Plus size={14} aria-hidden />} onClick={() => setCreating(true)}>
-      New dashboard
-    </Button>
+    <>
+      <Button icon={<ArchiveRestore size={14} aria-hidden />} onClick={() => setShowsDeleted(true)}>
+        Recently deleted
+      </Button>
+      <Button variant="primary" icon={<Plus size={14} aria-hidden />} onClick={() => setCreating(true)}>
+        New dashboard
+      </Button>
+    </>
   )
   return (
     <>
@@ -185,6 +194,7 @@ export function DashboardsPage() {
           ]}
         />
       </Panel>
+      <DeletedDialog open={showsDeleted} onClose={() => setShowsDeleted(false)} />
       <NewDashboardDialog open={creating} onClose={() => setCreating(false)} />
       {duplicating && <DuplicateDialog open dashboard={duplicating} onClose={() => setDuplicating(null)} />}
       <DeleteDialog

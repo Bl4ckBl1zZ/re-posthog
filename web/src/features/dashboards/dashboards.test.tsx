@@ -144,6 +144,26 @@ test('moves a tile, removes one and deletes the dashboard', async () => {
   await user.click(await screen.findByRole('menuitem', { name: 'Delete' }))
   await user.click(await screen.findByRole('button', { name: 'Delete dashboard' }))
   await waitFor(() => expect(router.state.location.pathname).toBe('/project/1/dashboard'))
+  // The page of it is gone, and its way back still works.
+  await user.click(await screen.findByRole('button', { name: 'Undo' }))
+  await screen.findByText('The dashboard is back')
+  await screen.findByRole('link', { name: 'Shop overview' })
+  expect(sent(world, 'PATCH', PATCHED).at(-1)).toEqual({ deleted: false })
+})
+
+test('a deleted dashboard is brought back from the list of the last day', async () => {
+  const { user, world } = renderApp('/project/1/dashboard', (prepared) => {
+    const state = dashboards(prepared)
+    state.deleted = state.items.splice(1, 1).map((item) => ({ ...item, deleted_at: new Date().toISOString() }))
+  })
+  await screen.findByRole('link', { name: 'Shop overview' })
+  expect(screen.queryByRole('link', { name: 'Marketing' })).toBeNull()
+  await user.click(screen.getByRole('button', { name: 'Recently deleted' }))
+  await user.click(await screen.findByRole('button', { name: 'Bring back Marketing' }))
+  await screen.findByText('Nothing was deleted')
+  await user.click(screen.getByRole('button', { name: 'Close' }))
+  await screen.findByRole('link', { name: 'Marketing' })
+  expect(sent(world, 'PATCH', '/api/projects/1/dashboards/2/')).toEqual([{ deleted: false }])
 })
 
 test('shares with a link and warns before the last password goes', async () => {
@@ -321,7 +341,7 @@ test('several dashboards are chosen and deleted, after a question about their in
   // Somebody else is faster.
   dashboards(world).items = dashboards(world).items.filter(({ id }) => id !== 2)
   await user.click(within(dialog).getByRole('button', { name: 'Delete 2 dashboards' }))
-  await screen.findByText('1 dashboard had already been deleted.')
+  await screen.findByText('Dashboard deleted. 1 dashboard had already been deleted')
   await screen.findByText('No dashboards yet')
   expect(sent(world, 'POST', '/api/projects/1/dashboards/bulk_delete/')).toEqual([{ ids: [1, 2], delete_insights: true }])
 })

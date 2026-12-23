@@ -1450,6 +1450,19 @@ async fn assigning_and_changing_many() {
     let found = s.issues(json!({"severity": "critical"})).await;
     assert_eq!((found.len(), &found[0]["id"]), (1, &json!(ids[0])));
     assert_eq!(found[0]["severity"], "critical");
+    let mild = json!({"action": "set_severity", "ids": [ids[1]], "severity": "medium"});
+    s.ask(Method::POST, "issues/bulk", mild).await;
+    // By how bad they are, and not by the name of it.
+    for (ascending, expected) in [(false, [&ids[0], &ids[1]]), (true, [&ids[1], &ids[0]])] {
+        let order = json!({"order_by": "severity", "ascending": ascending});
+        let found = s.issues(order).await;
+        let found: Vec<_> = found.iter().map(|issue| &issue["id"]).collect();
+        assert_eq!(found, expected, "{ascending}");
+    }
+    let last = json!({"action": "set_severity", "ids": [ids[0]], "severity": null});
+    s.ask(Method::POST, "issues/bulk", last).await;
+    let found = s.issues(json!({"order_by": "severity"})).await;
+    assert_eq!(found[0]["id"], json!(ids[1]), "those without one are last");
     let none = json!({"action": "set_severity", "ids": ids, "severity": null});
     s.ask(Method::POST, "issues/bulk", none).await;
     assert!(s.issues(json!({"severity": "critical"})).await.is_empty());
