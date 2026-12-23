@@ -51,7 +51,9 @@ Found by reading code and tests at `7fc77b15`; [completeness.md](completeness.md
 | Budget | Passed, see [Memory and CPU](#memory-and-cpu) |
 | Attacks | **Parts of it failed with 4 CPUs**, see below |
 | The load of 15 million events a month, for 40 minutes on an empty stack | Passed: 18,833 of 18,833, none doubled. At most 267 MB for the whole stack, and no growth of the app's memory |
-| Idle, changes of persons under load, a move of surveys | **OPEN:** running |
+| Idle for 10 minutes, empty stack | Passed: at most 161 MB for the whole stack, 3.7 % of one CPU, no growth of the app's memory |
+| A move of surveys, shown by the real posthog-js before and after | Passed |
+| Changes of persons under load | **OPEN:** running |
 | 6 hours without a break | **OPEN:** still running, on the older `96e1db1b` |
 | The images for x86 and ARM start, answer and pass their self-test | Passed, ARM under emulation. Countries and cities: passed on x86, not run on ARM |
 | Install, backup, restore, update and Dokploy with the final image | **OPEN:** only run on earlier versions, [see below](#install-backup-and-update) |
@@ -247,7 +249,7 @@ The copy takes about 3.3 minutes for each million events, measured up to 6 milli
 - [ ] **OPEN** The end of the two security reviews that still run
 - [ ] **OPEN** Repeat the 7 failed server tests, and find the cause of those that fail again
 - [ ] **OPEN** Unit tests of the web app on `1107cf16`
-- [ ] **OPEN** Idle, changes of persons under load, and a move of surveys on `1107cf16`
+- [ ] **OPEN** Changes of persons under load on `1107cf16`
 - [ ] **OPEN** The run over 90 million events
 - [ ] **OPEN** The end of the 6-hour run
 - [ ] **OPEN** Install, backup, restore, update and Dokploy with the final image
