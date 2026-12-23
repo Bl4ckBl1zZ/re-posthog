@@ -1,7 +1,9 @@
 # Testing the whole product
 
 These suites use the built binary from outside, like users do. Every suite starts Postgres, ClickHouse and the app in
-containers on a small disk of their own, and removes them at the end. Unit tests are in the crates (`cargo nextest run`).
+containers on a small disk of their own, and removes them at the end. The containers are those of `deploy/compose.yml`,
+read from the file at each start: images, settings, users and limits of ClickHouse, memory, rights, networks, health checks.
+Other than there, the app is the binary of this lane, and nothing starts again by itself after a crash. Unit tests are in the crates (`cargo nextest run`).
 
     wsl -d rewrite -e dev run <lane>:<port> . -- bash tools/test/run <suite> [options]
 

@@ -17,6 +17,9 @@ services:
     cap_drop: [ALL]
     mem_limit: ${APP_MEMORY:-768m}
     pids_limit: 512
+    # Docker's own limit can be 1024, which is also the number of open connections.
+    ulimits:
+      nofile: { soft: 65536, hard: 65536 }
     # Intake goes on while a database is down, so this waits for neither.
     depends_on: [postgres, clickhouse]
     environment:
