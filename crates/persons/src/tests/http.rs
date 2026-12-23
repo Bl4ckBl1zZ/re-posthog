@@ -9,7 +9,7 @@ use app_core::testing::FakeTeams;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use http_body_util::BodyExt;
 use serde_json::{Value, json};
 use tower::ServiceExt;
@@ -879,8 +879,8 @@ async fn group_properties_by_hand() {
     api.setup.finish().await;
 }
 
-#[tokio::test]
-async fn persons_by_filters_and_their_cohorts() {
+/// With the real engine for queries.
+async fn api_with_queries() -> Api {
     use app_query::{engine::Engine, execute::Database};
     let mut api = Api::new().await;
     let context = &mut api.setup.context;
@@ -896,6 +896,125 @@ async fn persons_by_filters_and_their_cohorts() {
         .split_for_parts()
         .0
         .with_state(context.clone());
+    api
+}
+
+/// As after a move: everybody was stored at once, in another order than they were first
+/// seen. While somebody reads the pages, persons come, and others get an earlier time.
+#[tokio::test]
+async fn persons_are_in_the_order_of_their_first_visit() {
+    let api = api_with_queries().await;
+    let setup = &api.setup;
+    // Two of each time.
+    setup
+        .execute(
+            "INSERT INTO persons (team_id, uuid, created_at, version, properties)
+             SELECT $1, gen_random_uuid(), '2026-01-01'::timestamptz - n * 7 % 60 / 2 * interval '1 day',
+                 1, jsonb_build_object('name', 'person ' || n) FROM generate_series(1, 60) AS n",
+        )
+        .await;
+    let to_clickhouse = async || {
+        let rows: Vec<(Uuid, DateTime<Utc>, i64, String)> = sqlx::query_as(
+            "SELECT uuid, created_at, version, properties::text FROM persons WHERE team_id = $1",
+        )
+        .bind(setup.team())
+        .fetch_all(&setup.context.postgres)
+        .await
+        .unwrap();
+        let rows = rows.into_iter().map(|(id, at, version, properties)| {
+            let row = json!({"team_id": setup.team(), "id": id, "properties": properties,
+                "is_identified": 0, "version": version, "is_deleted": 0,
+                "created_at": at.format("%Y-%m-%d %H:%M:%S%.3f").to_string()});
+            row.to_string()
+        });
+        let rows = rows.collect::<Vec<_>>().join("\n");
+        let insert = setup
+            .context
+            .clickhouse
+            .statement("INSERT INTO persons FORMAT JSONEachRow");
+        insert.insert(rows.into(), None).await.unwrap();
+    };
+    to_clickhouse().await;
+    let time = |person: &Value| {
+        let text = person["created_at"].as_str().unwrap();
+        text.parse::<DateTime<Utc>>().unwrap()
+    };
+    for list in ["limit=7", "limit=7&search=person", "limit=7&properties=[]"] {
+        let mut waiting: std::collections::HashSet<Uuid> =
+            sqlx::query_scalar("SELECT uuid FROM persons WHERE team_id = $1")
+                .bind(setup.team())
+                .fetch_all(&setup.context.postgres)
+                .await
+                .unwrap()
+                .into_iter()
+                .collect();
+        let (mut next, mut last, mut twice, mut moved) =
+            (Some(format!("persons?{list}")), None, 0, 0);
+        while let Some(path) = next {
+            let page = api.get(&path).await;
+            let persons = page["results"].as_array().unwrap();
+            for person in persons {
+                assert!(
+                    last.is_none_or(|last| time(person) <= last),
+                    "{list}: {person}"
+                );
+                last = Some(time(person));
+                let uuid = person["uuid"].as_str().unwrap().parse().unwrap();
+                twice += i32::from(!waiting.remove(&uuid));
+            }
+            next = page["next"].as_str().map(str::to_owned);
+            // One that was shown and one that was not get earlier times, and one is new.
+            if moved < 3 && next.is_some() {
+                moved += 1;
+                let shown: Uuid = persons[0]["uuid"].as_str().unwrap().parse().unwrap();
+                let change = sqlx::query(
+                    "UPDATE persons SET version = version + 1, created_at = created_at - interval '9 days'
+                     WHERE team_id = $1 AND uuid = ANY($2)",
+                );
+                change
+                    .bind(setup.team())
+                    .bind(vec![shown, *waiting.iter().next().unwrap()])
+                    .execute(&setup.context.postgres)
+                    .await
+                    .unwrap();
+                setup
+                    .execute(
+                        "INSERT INTO persons (team_id, uuid, created_at, version, properties)
+                         VALUES ($1, gen_random_uuid(), now(), 1, '{\"name\": \"person new\"}')",
+                    )
+                    .await;
+                to_clickhouse().await;
+            }
+        }
+        assert_eq!(waiting.len(), 0, "{list}: left out");
+        assert!(twice <= moved, "{list}: {twice} came twice");
+    }
+    let first = api.get("persons?limit=1").await;
+    let cursor = first["next"]
+        .as_str()
+        .unwrap()
+        .split("cursor=")
+        .nth(1)
+        .unwrap();
+    let wrong = [
+        format!("properties=[]&cursor={cursor}"),
+        "cursor=5".into(),
+        "cursor=-9000000000000000000_1".into(),
+        "cursor=1_".into(),
+        format!("email=a&cursor=1_{}", Uuid::nil()),
+    ];
+    for query in wrong {
+        assert_eq!(
+            api.call(get(&format!("persons?{query}"))).await.0,
+            400,
+            "{query}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn persons_by_filters_and_their_cohorts() {
+    let api = api_with_queries().await;
     let setup = &api.setup;
     let person = |id: &str, second, plan: &str| {
         change(

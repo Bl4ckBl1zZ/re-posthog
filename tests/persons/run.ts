@@ -3,7 +3,7 @@
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { app, finish, only, quick } from "../../tools/test/lib/options.ts";
+import { app, finish, millions, only, quick } from "../../tools/test/lib/options.ts";
 import { Sampler } from "../../tools/test/lib/sampler.ts";
 import { seedAccounts, seedFlags, LOAD_FLAGS } from "../../tools/test/lib/seed.ts";
 import { results, SERVICES, Stack, until } from "../../tools/test/lib/stack.ts";
@@ -12,7 +12,7 @@ import { Traffic } from "./traffic.ts";
 
 const SIZE: Size = quick
   ? { persons: 20_000, groups: 1_000, events: 200_000, overrides: 10_000 }
-  : { persons: 1_000_000, groups: 40_000, events: 15_000_000, overrides: 300_000 };
+  : { persons: 1_000_000, groups: 40_000, events: millions * 1_000_000 || 15_000_000, overrides: 300_000 };
 /** Nobody waits longer than this. */
 const MOST_MS = 2000;
 const RATE = 500;

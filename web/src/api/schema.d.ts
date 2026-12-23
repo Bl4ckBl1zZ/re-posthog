@@ -3522,7 +3522,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Newest first. */
+        /** Those who were seen first most recently come first. */
         get: operations["listPersons"];
         put?: never;
         post?: never;
@@ -21187,7 +21187,7 @@ export interface operations {
                 /** @description 1 to 1,000; 100 if not given. Large persons can make a page shorter. */
                 limit?: number;
                 /** @description From the address in `next`. */
-                cursor?: number;
+                cursor?: string;
             };
             header?: never;
             path: {

@@ -59,11 +59,15 @@ const GROUPS = 'groups'
 export const peopleKey = (teamId: number) => [PEOPLE, teamId] as const
 export const groupsKey = (teamId: number) => [GROUPS, teamId] as const
 
-export const usePersons = (teamId: number, search: string, filters: readonly PropertyFilter[]) =>
-  usePages<Person>([...peopleKey(teamId), 'list', search, filters], projectPath(teamId, 'persons/'), {
+export function usePersons(teamId: number, search: string, filters: readonly PropertyFilter[]) {
+  const pages = usePages<Person>([...peopleKey(teamId), 'list', search, filters], projectPath(teamId, 'persons/'), {
     search,
     properties: filters.length > 0 ? JSON.stringify(filters) : null,
   })
+  // Who gets an earlier time between two pages is in both.
+  const rows = pages.rows && [...new Map(pages.rows.map((person) => [person.uuid, person])).values()]
+  return { ...pages, rows }
+}
 
 const personPath = (teamId: number, id: string, rest = '') =>
   projectPath(teamId, `persons/${encodeURIComponent(id)}/${rest}`)

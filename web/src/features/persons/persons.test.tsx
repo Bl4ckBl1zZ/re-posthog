@@ -176,6 +176,16 @@ test('renames a group type', async () => {
   )
 })
 
+test('shows nobody twice who is in two pages', async () => {
+  const { user, world } = renderApp('/project/1/persons')
+  expect((await screen.findAllByText('visitor-25')).length).toBeGreaterThan(0)
+  // Everybody moves one down, so the last one of this page is the first of the next one.
+  people(world).persons.unshift(makePerson(99, 'new@example.com'))
+  await user.click(screen.getByRole('button', { name: /more/i }))
+  await screen.findAllByText('visitor-30')
+  expect(screen.getAllByRole('checkbox', { name: 'Select visitor-25' })).toHaveLength(1)
+})
+
 test('reads typed values', () => {
   expect(readValue('number', ' ')).toHaveProperty('problem')
   expect(readValue('json', '{')).toHaveProperty('problem')

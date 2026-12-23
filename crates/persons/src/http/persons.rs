@@ -74,6 +74,12 @@ pub(super) struct Row {
     pub(super) position: i64,
 }
 
+impl Row {
+    pub(super) fn cursor(&self) -> Cursor {
+        Cursor::Postgres(self.created_at, self.id)
+    }
+}
+
 /// Made by an SDK, like a uuid: five parts of lower case letters and digits.
 fn is_anonymous(id: &str) -> bool {
     let is_part = |part: &str| {
@@ -165,7 +171,48 @@ pub(crate) struct Filters {
     /// 1 to 1,000; 100 if not given. Large persons can make a page shorter.
     limit: Option<i64>,
     /// From the address in `next`.
-    cursor: Option<i64>,
+    #[param(value_type = Option<String>)]
+    cursor: Option<Cursor>,
+}
+
+/// The last person of a page. A place that is counted would move when somebody comes or
+/// goes. `created_at` can become earlier, by an older event or a merge, but not later: a
+/// person can come twice, and nobody is left out.
+#[derive(Debug, Clone, Copy, PartialEq, Deserialize)]
+#[serde(try_from = "String")]
+pub(super) enum Cursor {
+    Postgres(DateTime<Utc>, i64),
+    /// Milliseconds and uuid: its times are shorter, and it sorts uuids in its own way.
+    /// The next page has to come from there too.
+    ClickHouse(i64, Uuid),
+}
+
+impl std::fmt::Display for Cursor {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Postgres(at, id) => write!(f, "{}_{id}", at.timestamp_micros()),
+            Self::ClickHouse(at, id) => write!(f, "{at}_{id}"),
+        }
+    }
+}
+
+impl TryFrom<String> for Cursor {
+    type Error = &'static str;
+
+    fn try_from(text: String) -> Result<Self, Self::Error> {
+        // The first time that Postgres knows, in the year 4714 BC.
+        const FIRST: i64 = -210_866_803_200_000_000;
+        let parse = || {
+            let (at, id) = text.split_once('_')?;
+            let at = at.parse().ok()?;
+            if let Ok(id) = id.parse() {
+                let at = DateTime::from_timestamp_micros(at).filter(|_| at >= FIRST)?;
+                return Some(Self::Postgres(at, id));
+            }
+            Some(Self::ClickHouse(at, id.parse().ok()?))
+        };
+        parse().ok_or("not a cursor")
+    }
 }
 
 /// Persons with these filters, and with the term if there is one.
@@ -207,12 +254,19 @@ async fn filtered(
     properties: &str,
     term: &Option<String>,
     limit: i64,
-    from: i64,
-) -> Result<(Vec<Row>, Option<i64>), ApiError> {
+    after: Option<(i64, Uuid)>,
+) -> Result<(Vec<Row>, Option<Cursor>), ApiError> {
     let mut query = filter_query(context, team, properties, term).await?;
+    let mut rest = "";
+    if let Some((at, id)) = after {
+        rest = "AND (toUnixTimestamp64Milli(created_at) < {at}
+             OR toUnixTimestamp64Milli(created_at) = {at} AND id < toUUID({id}))";
+        query["values"]["at"] = at.into();
+        query["values"]["id"] = id.to_string().into();
+    }
     query["query"] = format!(
-        "SELECT toString(id) FROM persons WHERE {MATCHES}
-         ORDER BY created_at DESC, id DESC LIMIT {} OFFSET {from}",
+        "SELECT toString(id), toString(toUnixTimestamp64Milli(created_at)) FROM persons
+         WHERE {MATCHES} {rest} ORDER BY created_at DESC, id DESC LIMIT {}",
         limit + 1
     )
     .into();
@@ -224,18 +278,23 @@ async fn filtered(
     };
     let answer = context.query.run(team, request).await?;
     let ids = answer.results.as_array().into_iter().flatten();
-    let ids = ids.filter_map(|row| row[0].as_str()?.parse().ok());
-    let mut ids: Vec<Uuid> = ids.collect();
+    let ids = ids.filter_map(|row| {
+        let id: Uuid = row[0].as_str()?.parse().ok()?;
+        let at: i64 = row[1].as_str()?.parse().ok()?;
+        Some((id, at))
+    });
+    let (mut ids, times): (Vec<_>, Vec<_>) = ids.unzip();
     let has_more = ids.len() as i64 > limit;
     ids.truncate(limit as usize);
     let rows = in_order(context, team, &ids).await?;
     let is_cut = rows
         .first()
         .is_some_and(|row| row.found > rows.len() as i64);
-    let next = match rows.last() {
-        Some(last) if is_cut => Some(from + last.position),
-        _ => has_more.then_some(from + limit),
+    let last = match rows.last() {
+        Some(last) if is_cut => Some(last.position as usize),
+        _ => has_more.then_some(ids.len()),
     };
+    let next = last.map(|last| Cursor::ClickHouse(times[last - 1], ids[last - 1]));
     Ok((rows, next))
 }
 
@@ -302,15 +361,19 @@ async fn search(
         &Option<String>,
     ),
 ) -> Result<Vec<Row>, sqlx::Error> {
+    let after = match filters.cursor {
+        Some(Cursor::Postgres(at, id)) => Some((at, id)),
+        _ => None,
+    };
     let mut transaction = context.postgres.begin_with(begin).await?;
     // The column `search` has the address and the name, for its index.
     let rows = sqlx::query_as(
         "SELECT * FROM (
-             SELECT *, count(*) OVER () AS found, row_number() OVER (ORDER BY id DESC) AS position,
-                 sum(octet_length(properties::text)) OVER (ORDER BY id DESC) AS total
+             SELECT *, count(*) OVER () AS found, row_number() OVER newest AS position,
+                 sum(octet_length(properties::text)) OVER newest AS total
              FROM (
          SELECT id, uuid, created_at, is_identified, properties FROM persons
-         WHERE team_id = $1 AND ($2::bigint IS NULL OR id < $2)
+         WHERE team_id = $1 AND ($2::bigint IS NULL OR (created_at, id) < ($11, $2))
              AND ($3::text IS NULL OR id = (SELECT person_id FROM person_distinct_ids
                  WHERE team_id = $1 AND distinct_id = $3))
              AND ($4::text IS NULL OR properties->>'email' = $4 AND search ILIKE $10)
@@ -319,13 +382,13 @@ async fn search(
                      WHERE team_id = $1 AND distinct_id = $5)
                  OR search ILIKE $7
                      AND (properties->>'email' ILIKE $7 OR properties->>'name' ILIKE $7))
-         ORDER BY id DESC LIMIT $8
-             ) AS found
+         ORDER BY created_at DESC, id DESC LIMIT $8
+             ) AS found WINDOW newest AS (ORDER BY created_at DESC, id DESC)
          ) AS page
-         WHERE total <= $9 OR position = 1 ORDER BY id DESC",
+         WHERE total <= $9 OR position = 1 ORDER BY position",
     )
     .bind(team)
-    .bind(filters.cursor)
+    .bind(after.map(|(_, id)| id))
     .bind(distinct_id)
     .bind(email)
     .bind(term)
@@ -334,13 +397,14 @@ async fn search(
     .bind(limit + 1)
     .bind(MAX_PAGE_BYTES)
     .bind(email.as_deref().map(pattern))
+    .bind(after.map(|(at, _)| at))
     .fetch_all(&mut *transaction)
     .await?;
     transaction.rollback().await?;
     Ok(rows)
 }
 
-/// Newest first.
+/// Those who were seen first most recently come first.
 #[utoipa::path(get, path = "/api/projects/{team_id}/persons", operation_id = "listPersons",
     params(("team_id" = i64, Path), Filters),
     responses((status = 200, body = PersonPage), (status = 400, body = ErrorBody),
@@ -375,16 +439,21 @@ pub(crate) async fn list(
         .map(clean);
 
     // Postgres is slow at some terms, such as two letters that nobody has. ClickHouse
-    // reads only the properties. Its pages have a negative cursor, so that the next one
-    // comes from there too.
+    // reads only the properties.
     let is_plain = filters.properties.is_none() && email.is_none() && distinct_id.is_none();
     let mut properties = given(&filters.properties);
-    if is_plain && filters.cursor.is_some_and(|cursor| cursor < 0) {
+    let after = match filters.cursor {
+        Some(Cursor::ClickHouse(at, id)) if is_plain || properties.is_some() => Some((at, id)),
+        Some(Cursor::Postgres(..)) if properties.is_none() => None,
+        None => None,
+        Some(_) => return Err(ApiError::invalid("cursor", "Belongs to another list.")),
+    };
+    if after.is_some() && properties.is_none() {
         properties = Some("[]".into());
     }
     let mut rows = vec![];
     if properties.is_none() {
-        // Not in the middle of a list: the two have different orders.
+        // Not in the middle of a list: the two have different cursors.
         let can_ask_clickhouse = is_plain && term.is_some() && filters.cursor.is_none();
         let ways = ways(term.as_deref(), !can_ask_clickhouse);
         for (index, begin) in ways.iter().copied().enumerate() {
@@ -405,17 +474,16 @@ pub(crate) async fn list(
     }
     if let Some(properties) = properties {
         let term = term.or(email).or(distinct_id);
-        let from = filters.cursor.unwrap_or(0).saturating_abs();
-        let (rows, from) = filtered(&context, team, &properties, &term, limit, from).await?;
+        let (rows, last) = filtered(&context, team, &properties, &term, limit, after).await?;
         let params = [
             ("search", term),
             ("properties", (!is_plain).then_some(properties)),
             ("limit", Some(limit.to_string())),
-            ("cursor", from.map(|from| (-from).to_string())),
+            ("cursor", last.map(|last| last.to_string())),
         ];
         let path = format!("/api/projects/{team}/persons");
         return Ok(Json(PersonPage {
-            next: from.is_some().then(|| next(&context, &path, &params)),
+            next: last.is_some().then(|| next(&context, &path, &params)),
             previous: None,
             results: with_ids(&context, team, rows, FEW_IDS).await?,
         }));
@@ -431,7 +499,7 @@ pub(crate) async fn list(
             ("distinct_id", distinct_id),
             ("email", email),
             ("limit", Some(limit.to_string())),
-            ("cursor", Some(last.id.to_string())),
+            ("cursor", Some(last.cursor().to_string())),
         ];
         next(&context, &format!("/api/projects/{team}/persons"), &params)
     });
@@ -1051,7 +1119,7 @@ pub(crate) async fn cohorts(
 pub(super) async fn page_of_all(
     context: &Context,
     team: TeamId,
-    cursor: Option<i64>,
+    cursor: Option<Cursor>,
     limit: i64,
 ) -> Result<Vec<Row>, ApiError> {
     let filters = Filters {

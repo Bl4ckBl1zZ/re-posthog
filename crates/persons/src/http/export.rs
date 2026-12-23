@@ -21,7 +21,7 @@ use utoipa::IntoParams;
 use uuid::Uuid;
 
 use super::persons::{
-    FEW_IDS, PersonBody, READ, Row, in_order, page_of_all, query_for_all, with_ids,
+    Cursor, FEW_IDS, PersonBody, READ, Row, in_order, page_of_all, query_for_all, with_ids,
 };
 use super::{query, team};
 use crate::text::clean;
@@ -49,8 +49,8 @@ pub(crate) struct Selection {
 }
 
 enum Which {
-    /// The id of the last one that was written.
-    All(Option<i64>),
+    /// The last one that was written.
+    All(Option<Cursor>),
     These {
         ids: Vec<Uuid>,
         next: usize,
@@ -244,7 +244,7 @@ impl Export {
                         .first()
                         .is_none_or(|row| row.found == rows.len() as i64);
                     self.which = match rows.last() {
-                        Some(last) if !is_last => Which::All(Some(last.id)),
+                        Some(last) if !is_last => Which::All(Some(last.cursor())),
                         _ => Which::Done,
                     };
                     return Ok(rows);

@@ -32,7 +32,7 @@ export const minutes = values.minutes ? Number(values.minutes) : undefined;
 export const gate = values.gate;
 /** For the whole stack in `budget`. Fewer than 2 stand for 2 slower ones. */
 export const cpuLimit = values.cpus ? Number(values.cpus) : 2;
-/** Events, in millions, that `budget` finds there. */
+/** Events, in millions, that `budget` finds there, and `persons` instead of 15. */
 export const millions = values.events ? Number(values.events) : 0;
 export const profile = positionals[0];
 /** Seconds that a database is away in `crash`. */

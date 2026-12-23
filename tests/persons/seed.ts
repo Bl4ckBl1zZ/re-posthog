@@ -42,7 +42,9 @@ export async function seedLarge(stack: Stack, accounts: Accounts, size: Size) {
           '$raw_user_agent', 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36',
           '$geoip_city_name', 'City ' || n % 400, '$geoip_country_code', (ARRAY['DE', 'FR', 'US', 'PT', 'JP'])[1 + n % 5],
           'signed_up_at', to_char(now() - n % 700 * interval '1 day', 'YYYY-MM-DD'))),
-        n % 2 = 0, 1700000000000000 + n, now() - (${size.persons} - n) * interval '40 seconds'
+        n % 2 = 0, 1700000000000000 + n,
+        -- As after a move: in another order than the ids.
+        now() - (n * 7919::bigint % ${size.persons}) * interval '40 seconds'
       FROM generate_series(${from}, ${to}) AS n;
       INSERT INTO person_distinct_ids (team_id, distinct_id, person_id, version)
       SELECT ${team.id}, 'user-' || n, ${FIRST_ID} + n, 1700000000000000 + n FROM generate_series(${from}, ${to}) AS n

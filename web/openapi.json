@@ -17459,7 +17459,7 @@
     },
     "/api/projects/{team_id}/persons": {
       "get": {
-        "summary": "Newest first.",
+        "summary": "Those who were seen first most recently come first.",
         "operationId": "listPersons",
         "parameters": [
           {
@@ -17523,8 +17523,7 @@
             "description": "From the address in `next`.",
             "required": false,
             "schema": {
-              "type": "integer",
-              "format": "int64"
+              "type": "string"
             }
           }
         ],
