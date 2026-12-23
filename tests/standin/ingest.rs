@@ -75,7 +75,16 @@ pub async fn run(app: Shared) {
             .filter_map(|record| serde_json::from_slice(record).ok())
             .collect();
         // Decided once per batch, so that a repeated batch is the same.
-        let copies: Vec<_> = records.iter().map(|_| app.faults.copies()).collect();
+        let copies: Vec<_> = records
+            .iter()
+            .map(|record| {
+                let number = match record {
+                    Record::Event(event) => event.properties.get("lt_seq").and_then(Value::as_u64),
+                    Record::Replay(_) => None,
+                };
+                app.faults.copies(number)
+            })
+            .collect();
         let token = format!("{}-{next}", app.log.committed());
         while let Err(error) = process(&app, &records, &copies, &token, &mut known).await {
             eprintln!("standin: trying again: {error:#}");
@@ -214,7 +223,9 @@ async fn first_time(
         .param("uuid", event.uuid)
         .rows()
         .await?;
-    let stored = rows.first().and_then(|row| row["at"].as_str()?.parse().ok());
+    let stored = rows
+        .first()
+        .and_then(|row| row["at"].as_str()?.parse().ok());
     let first = stored
         .and_then(DateTime::from_timestamp_micros)
         .unwrap_or(event.timestamp);

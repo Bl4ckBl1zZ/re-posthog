@@ -9,7 +9,7 @@ use anyhow::{Context, Result, bail};
 pub struct Faults {
     /// Drops one stored event in this many.
     pub lose: Option<u64>,
-    /// Stores this event, by order of arrival, a second time. The copy gets another
+    /// Stores this event, by its number, a second time. The copy gets another
     /// day, because equal rows are collapsed by the table and would be harmless.
     pub twice: Option<u64>,
     /// Acknowledges at once and writes half a second later: `kill -9` loses events.
@@ -54,9 +54,11 @@ impl Faults {
         Ok(faults)
     }
 
-    /// How often to store the next event: 1 without a fault.
-    pub fn copies(&self) -> u32 {
-        let number = self.seen.fetch_add(1, Relaxed);
+    /// How often to store an event: 1 without a fault. Those of the load generator have a
+    /// number, so it is the same one in every run, also if it comes twice. Others are
+    /// counted as they arrive.
+    pub fn copies(&self, number: Option<u64>) -> u32 {
+        let number = number.unwrap_or_else(|| self.seen.fetch_add(1, Relaxed));
         if self.lose.is_some_and(|every| number % every == every / 2) {
             return 0;
         }
