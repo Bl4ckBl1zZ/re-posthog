@@ -474,6 +474,9 @@ async fn a_full_file_system_stops_only_appends() {
     let mut log = DiskLog::open(small(&dir)).await.unwrap();
     log.register(Events, Ingest, Start::Oldest).await.unwrap();
     for round in 0..3 {
+        // Later there may be no room for a new file, not even an empty one.
+        let blocker = Path::new(&small_dir).join("blocker");
+        let mut file = std::fs::File::create(&blocker).unwrap();
         let mut count = 0;
         loop {
             let record = Bytes::from(vec![round; 20_000]);
@@ -485,8 +488,6 @@ async fn a_full_file_system_stops_only_appends() {
         }
         assert!(count > 100, "only {count}");
         assert_eq!(log.metrics().streams[0].level, Level::Full);
-        let blocker = Path::new(&small_dir).join("blocker");
-        let mut file = std::fs::File::create(&blocker).unwrap();
         while file.write_all(&[1; 512]).is_ok() {}
         let _ = file.sync_all();
 
