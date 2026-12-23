@@ -957,7 +957,7 @@ impl TableUse {
                 for (group, key) in self.groups.into_iter().zip(keys) {
                     join(group, Some(row(key)));
                 }
-                join(self.session, Some(row("session_id")));
+                join(self.session, Some(session_key()));
             }
             View::Persons => {
                 select.from = Some(scan(Table::Persons));
@@ -991,8 +991,20 @@ impl TableUse {
                 filters.push(func("notEmpty", [row("session_id")]));
                 let bounds = self.bounds.into_iter();
                 filters.extend(bounds.map(|(op, limit)| infix(op, row("timestamp"), limit)));
-                select.group_by = vec![row("session_id")];
-                self.columns.push(key("session_id"));
+                if self.name == SESSION {
+                    // Joined to events: a number instead of the text saves a third of the
+                    // memory, and time.
+                    for (sql, _) in &mut self.columns {
+                        if *sql == row("session_id") {
+                            *sql = func("any", [row("session_id")]);
+                        }
+                    }
+                    select.group_by = vec![session_key()];
+                    self.columns.push((session_key(), Name::Fixed("key")));
+                } else {
+                    select.group_by = vec![row("session_id")];
+                    self.columns.push(key("session_id"));
+                }
             }
             View::Replays => {
                 select.from = Some(scan(Table::ReplayBlocks));
@@ -1037,6 +1049,11 @@ pub(crate) fn group_index(name: &str, env: &Environment) -> Option<u8> {
     let number = number.filter(|index| *index < 5);
     let named = || env.group_types.iter().find(|(other, _)| other == name);
     number.or_else(|| named().map(|(_, index)| *index).filter(|index| *index < 5))
+}
+
+/// What sessions are joined by.
+fn session_key() -> Sql {
+    func("cityHash64", [row("session_id")])
 }
 
 fn session_start() -> Sql {
