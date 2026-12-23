@@ -4,7 +4,7 @@ import { projectRoute } from '@/app/routes'
 import type { PropertyFilter } from '@/components/property-filter'
 import { searchJson, searchOneOf, searchText } from '@/lib/search'
 
-export const PERSON_TABS = ['properties', 'events', 'recordings', 'cohorts', 'flags', 'ids'] as const
+export const PERSON_TABS = ['properties', 'events', 'recordings', 'groups', 'cohorts', 'flags', 'ids'] as const
 export type PersonTab = (typeof PERSON_TABS)[number]
 export const GROUP_TABS = ['properties', 'events', 'people'] as const
 export type GroupTab = (typeof GROUP_TABS)[number]

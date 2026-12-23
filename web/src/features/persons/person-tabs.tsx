@@ -10,10 +10,12 @@ import { CopyButton } from '@/components/code-block'
 import { ConfirmDialog } from '@/components/dialog'
 import { Field } from '@/components/field'
 import { Panel } from '@/components/page'
+import { useGroupTypes } from '@/components/property-filter/api'
 import { Select } from '@/components/select'
 import { EmptyState } from '@/components/states'
 import { Checkbox } from '@/components/switch'
 import { type Column, DataTable } from '@/components/table'
+import { TimeAgo } from '@/components/time'
 import { toast } from '@/components/toast'
 import { formatDateTime, plural } from '@/lib/format'
 
@@ -21,12 +23,15 @@ import {
   type FlagReason,
   type Person,
   type PersonCohort,
+  type PersonGroup,
   personCohortsQuery,
   personFlagsQuery,
+  personGroupsQuery,
   personRecordingsQuery,
   type Recording,
   splitPerson,
 } from './api'
+import { singularOf } from './group-names'
 
 /** To a page of a feature that has its routes in another folder. */
 function PageLink({ path, children }: { path: string; children: ReactNode }) {
@@ -108,6 +113,52 @@ export function PersonCohorts({ person }: { person: Person }) {
         error={cohorts.error}
         onRetry={() => void cohorts.refetch()}
         empty={<EmptyState title="In no cohort">Dynamic cohorts are as of their last calculation.</EmptyState>}
+      />
+    </div>
+  )
+}
+
+export function PersonGroups({ person }: { person: Person }) {
+  const teamId = useTeamId()
+  const groups = useQuery(personGroupsQuery(teamId, person.uuid))
+  const types = useGroupTypes(teamId)
+  const typeOf = (index: number) => {
+    const type = types.data?.find((item) => item.group_type_index === index)
+    return type ? singularOf(type) : `Type ${index}`
+  }
+  const columns: Column<PersonGroup>[] = [
+    {
+      id: 'name',
+      header: 'Group',
+      cell: ({ group_type_index: index, group_key: key, name }) => (
+        <PageLink path={`groups/${index}/${encodeURIComponent(key)}`}>{name}</PageLink>
+      ),
+      sortValue: (row) => row.name,
+    },
+    {
+      id: 'type',
+      header: 'Type',
+      cell: (row) => <Badge>{typeOf(row.group_type_index)}</Badge>,
+      sortValue: (row) => typeOf(row.group_type_index),
+    },
+    {
+      id: 'seen',
+      header: 'Last event',
+      belowOnPhone: true,
+      cell: (row) => <TimeAgo value={row.last_seen} />,
+      sortValue: (row) => row.last_seen,
+    },
+  ]
+  return (
+    <div className="rounded-lg border border-line bg-surface">
+      <DataTable
+        label={`Groups of ${person.name}`}
+        columns={columns}
+        rows={groups.data?.results}
+        rowKey={(row) => `${row.group_type_index} ${row.group_key}`}
+        error={groups.error}
+        onRetry={() => void groups.refetch()}
+        empty={<EmptyState title="In no group">No event of the last 90 days has a group.</EmptyState>}
       />
     </div>
   )

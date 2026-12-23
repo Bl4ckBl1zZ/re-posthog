@@ -5,6 +5,7 @@ use std::fmt::Write as _;
 
 use app_core::clickhouse::{self, Statement};
 use app_core::context::Context;
+use app_core::csv::cell;
 use app_core::error::ApiError;
 use app_core::ids::TeamId;
 use app_core::teams::Team;
@@ -689,7 +690,7 @@ pub async fn responses(
 pub fn csv(survey: &Survey, responses: &[Response]) -> String {
     let mut out = String::new();
     let mut line = |cells: &mut dyn Iterator<Item = String>| {
-        let cells: Vec<String> = cells.map(|cell| cell_text(&cell)).collect();
+        let cells: Vec<String> = cells.map(|text| cell(&text)).collect();
         out.push_str(&cells.join(","));
         out.push_str("\r\n");
     };
@@ -742,23 +743,6 @@ pub fn csv(survey: &Survey, responses: &[Response]) -> String {
         line(&mut fixed.into_iter().chain(answers).chain(extra).chain(ids));
     }
     out
-}
-
-/// Spreadsheets run what starts like a formula, and anybody can send an answer.
-fn cell_text(text: &str) -> String {
-    // Also behind spaces.
-    let is_formula = text.trim_start().starts_with(['=', '+', '-', '@']);
-    let risky = is_formula || text.starts_with(['\t', '\r', '\n']);
-    let risky = risky && text.parse::<f64>().is_err();
-    let text = if risky {
-        format!("'{text}")
-    } else {
-        text.to_owned()
-    };
-    match text.contains([',', '"', '\n', '\r']) {
-        true => format!("\"{}\"", text.replace('"', "\"\"")),
-        false => text,
-    }
 }
 
 #[cfg(test)]
@@ -819,11 +803,11 @@ mod tests {
 
     #[test]
     fn cells() {
-        assert_eq!(cell_text("a, \"b\""), "\"a, \"\"b\"\"\"");
+        assert_eq!(cell("a, \"b\""), "\"a, \"\"b\"\"\"");
         for formula in ["=1+1", "  =1+1", "\u{a0}@SUM(A1)", "\t+1", "-1+1"] {
-            assert_eq!(cell_text(formula), format!("'{formula}"));
+            assert_eq!(cell(formula), format!("'{formula}"));
         }
-        assert_eq!(cell_text("\n=1"), "\"'\n=1\"");
-        assert_eq!(cell_text("-5"), "-5");
+        assert_eq!(cell("\n=1"), "\"'\n=1\"");
+        assert_eq!(cell("-5"), "-5");
     }
 }

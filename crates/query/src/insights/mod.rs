@@ -21,6 +21,7 @@ use crate::hogql::{Error, Options};
 
 mod actors;
 mod breakdown;
+mod correlation;
 mod displays;
 mod formula;
 mod funnels;

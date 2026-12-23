@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::ops::Range;
 use std::sync::Mutex;
-use std::sync::atomic::{AtomicI64, AtomicU64, Ordering::Relaxed};
+use std::sync::atomic::{AtomicBool, AtomicI64, AtomicU64, Ordering::Relaxed};
 
 use app_core::event::{CapturedEvent, CapturedReplay, LogRecord};
 use app_core::log::{Consumer, DurableLog, Entry, Offset, Stream};
@@ -62,6 +62,8 @@ pub struct Mirror {
 
 #[derive(Default)]
 pub struct Counters {
+    /// What is set aside has been read.
+    pub is_open: AtomicBool,
     pub events_stored: AtomicU64,
     pub events_parked: AtomicU64,
     pub exceptions_waiting: AtomicU64,
@@ -78,6 +80,17 @@ pub struct Counters {
     skipped: Mutex<BTreeMap<&'static str, u64>>,
     errors: Mutex<BTreeMap<&'static str, u64>>,
     stopped: Mutex<BTreeMap<&'static str, String>>,
+}
+
+/// Whether an event that is not in ClickHouse can still come, though ingestion is past it.
+/// `true` as well as long as nobody knows, which is until the consumer is open. Read it
+/// before looking for the event: whatever goes on in the meantime, an event is stored before
+/// it is not set aside any more.
+pub fn may_be_set_aside() -> bool {
+    let c = &*COUNTERS;
+    !c.is_open.load(Relaxed)
+        || c.events_parked.load(Relaxed) > 0
+        || c.exceptions_waiting.load(Relaxed) > 0
 }
 
 #[derive(Default)]

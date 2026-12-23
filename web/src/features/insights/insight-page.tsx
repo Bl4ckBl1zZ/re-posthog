@@ -26,6 +26,7 @@ import { useSettled } from '@/lib/use-settled'
 
 import type { Actors } from './actors'
 import { createInsight, type Insight, type InsightChanges, insightQuery, markViewed, updateInsight } from './api'
+import { Correlation } from './correlation'
 import { DashboardsDialog, DetailsDialog, HistoryPanel } from './dialogs'
 import { QueryEditor, QueryToolbar } from './editor'
 import { InsightResult } from './insight-result'
@@ -297,6 +298,7 @@ function InsightEditor({ insight, type, q }: InsightEditorProps) {
                     />
                   </ChartCaution>
                   <RatesNote teamId={teamId} query={settled} />
+                  {isInsightQuery(settled) && settled.kind === 'FunnelsQuery' && <Correlation teamId={teamId} query={settled} onPick={setActors} />}
                 </div>
               )}
             </QueryView>

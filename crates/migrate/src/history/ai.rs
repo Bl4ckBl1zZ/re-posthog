@@ -235,12 +235,19 @@ fn columns(table: &ChTable) -> String {
     format!("[{}]", columns.join(", "))
 }
 
-/// The properties of an AI event without the texts, in an order of its own, as SQL.
-pub fn without_texts() -> String {
+/// Properties that ClickHouse does not have to read as JSON: that needs more than ten times
+/// their size, and with an event of 25 MB more than a query may use.
+const LARGE: &str = "(length(properties) > 1048576)";
+
+/// A checksum of the properties of an AI event without the texts, in an order of its own, as
+/// SQL. Of large ones it is one of all of the text. So these seem to differ if their texts were
+/// added here, and [`changed`] looks at them.
+pub fn hash_without_texts() -> String {
     let names = TEXTS.map(|(name, _)| format!("'{name}'")).join(", ");
     format!(
-        "toString(arraySort(arrayFilter(x -> x.1 NOT IN ({names}), \
-         JSONExtractKeysAndValuesRaw(properties))))"
+        "if({LARGE}, cityHash64(properties), cityHash64(toString(arraySort(arrayFilter(\
+         x -> x.1 NOT IN ({names}), \
+         JSONExtractKeysAndValuesRaw(if({LARGE}, '', properties)))))))"
     )
 }
 
@@ -641,13 +648,24 @@ pub async fn changed(
         table.path()
     );
     let mut changed = Vec::new();
-    for part in ids.chunks(OURS_AT_ONCE) {
+    let (mut at, mut size) = (0, OURS_AT_ONCE);
+    while at < ids.len() {
+        let part = &ids[at..(at + size).min(ids.len())];
         let rows = history.source.clickhouse.query(sql.clone());
         let rows = rows
             .param("team", team)
             .param("day", day)
-            .param_array("uuids", part.iter().map(Uuid::to_string));
-        let there: Vec<Row> = rows.all().await?;
+            .param_array("uuids", part.iter().map(Uuid::to_string))
+            .max_bytes(if size == 1 { EVENT_BYTES } else { ANSWER_BYTES });
+        let there: Vec<Row> = match rows.all().await {
+            // Large events.
+            Err(error) if error.is_limit() && size > 1 => {
+                size = (size / 4).max(1);
+                continue;
+            }
+            result => result?,
+        };
+        at += part.len();
         // Of several versions the last one counts.
         let there: HashMap<Uuid, String> = there
             .into_iter()
@@ -858,12 +876,18 @@ impl Source<'_> {
             events.path(),
             table.path()
         );
-        let names = TEXTS.map(|(name, _)| format!("'{name}'")).join(", ");
+        // Each by itself: a function over the names would hold the properties once for each.
+        let texts = TEXTS.map(|(name, _)| format!("JSONExtractRaw(small, '{name}')"));
+        let names = TEXTS.map(|(name, _)| format!("'\"{name}\"'"));
+        // The sum of large ones is 0, so they are looked at one by one.
         let ours = format!(
-            "SELECT uuid AS id, arrayMap(x -> JSONExtractRaw(properties, x), [{names}]) AS texts, \
-             cityHash64(texts) AS sum, toUInt8(arrayExists(x -> x != '', texts)) AS has_text, \
-             toUInt8(version = 0) AS is_copy FROM events FINAL WHERE team_id = {{team:Int64}} \
-             AND toDate(timestamp) = {{day:Date}} AND startsWith(event, '$ai_')"
+            "SELECT uuid AS id, if({LARGE}, '', properties) AS small, [{}] AS texts, \
+             if({LARGE}, 0, cityHash64(texts)) AS sum, \
+             toUInt8(if({LARGE}, multiSearchAny(properties, [{}]), \
+             arrayExists(x -> x != '', texts))) AS has_text, toUInt8(version = 0) AS is_copy FROM events FINAL WHERE team_id = {{team:Int64}} \
+             AND toDate(timestamp) = {{day:Date}} AND startsWith(event, '$ai_')",
+            texts.join(", "),
+            names.join(", ")
         );
         let ours = format!("SELECT id, sum, has_text, is_copy FROM ({ours})");
         for Day { day } in days {

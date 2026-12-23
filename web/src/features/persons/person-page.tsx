@@ -16,7 +16,7 @@ import { TimeAgo } from '@/components/time'
 import { peopleKey, type Person, personQuery, setPersonProperty, unsetPersonProperty } from './api'
 import { EventList } from './event-list'
 import { DeletePerson, MergePerson } from './person-actions'
-import { PersonCohorts, PersonFlags, PersonIds, PersonRecordings } from './person-tabs'
+import { PersonCohorts, PersonFlags, PersonGroups, PersonIds, PersonRecordings } from './person-tabs'
 import { PropertyList } from './property-list'
 
 const route = getRouteApi('/signed-in/project/$teamId/persons/$personId')
@@ -108,6 +108,7 @@ function Loaded({ person }: { person: Person }) {
             content: <EventList label={`Events of ${name}`} scope={{ personId: uuid }} />,
           },
           { value: 'recordings', label: 'Recordings', content: <PersonRecordings person={person} /> },
+          { value: 'groups', label: 'Groups', content: <PersonGroups person={person} /> },
           { value: 'cohorts', label: 'Cohorts', content: <PersonCohorts person={person} /> },
           { value: 'flags', label: 'Feature flags', content: <PersonFlags person={person} /> },
           {

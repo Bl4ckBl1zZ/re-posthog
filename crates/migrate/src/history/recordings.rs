@@ -12,7 +12,8 @@ use std::path::Path;
 use app_core::context::Context;
 use app_core::ids::TeamId;
 use app_replay::import::{
-    ConsoleLog, Figures, ImportError, Kept, OldBlock, compare, import_again, split_windows,
+    ConsoleLog, Figures, ImportError, Kept, OldBlock, compare, event_hashes, has_others,
+    import_again, split_windows,
 };
 use bytes::Bytes;
 use chrono::{DateTime, TimeDelta, Utc};
@@ -612,6 +613,7 @@ impl Times {
 }
 
 /// Where the lines of a part wait until they are written.
+#[derive(Clone)]
 enum Held {
     Memory(Bytes),
     /// Offset and length.
@@ -663,6 +665,11 @@ fn no_file(error: std::io::Error) -> HistoryError {
     HistoryError::Other(format!("cannot use a temporary file in DATA_DIR: {kind}"))
 }
 
+fn cannot_read(error: &anyhow::Error) -> HistoryError {
+    tracing::debug!(%error, "cannot read recordings");
+    HistoryError::Other("the recordings of the target cannot be read".into())
+}
+
 /// What a page of recordings has given so far.
 #[derive(Default)]
 struct Page {
@@ -676,6 +683,8 @@ struct Page {
     cut: HashSet<Uuid>,
     /// Parts that were read completely, so they can replace what is here.
     whole: HashSet<Uuid>,
+    /// Recordings of which events are here that the source has lost. They stay as they are.
+    longer: HashSet<String>,
 }
 
 /// What reading a recording has given.
@@ -695,6 +704,15 @@ impl Content {
         Self {
             problems: vec![NOT_READ],
             is_open: true,
+            ..Self::default()
+        }
+    }
+
+    /// There is a copy here, and what the source has now is not a part of it: it would be here
+    /// in addition.
+    fn stays() -> Self {
+        Self {
+            problems: vec![MORE],
             ..Self::default()
         }
     }
@@ -907,6 +925,8 @@ impl Copier<'_> {
         }
         let ids: Vec<String> = sessions.iter().map(|session| session.id.clone()).collect();
         let starts = self.live_starts(here, &ids).await?;
+        let before = self.copied(here, &ids).await?;
+        let nothing = HashSet::new();
         let mut logs = HashMap::new();
         let mut copied: i64 = 0;
         let mut page = Page::default();
@@ -944,8 +964,19 @@ impl Copier<'_> {
                 tally.add(EXPIRED, &session.id);
                 continue;
             }
-            let mut content = self.read(team, here, &session).await?;
+            let before = before.get(&session.id).unwrap_or(&nothing);
+            let mut content = self.read(team, before, &session).await?;
             *is_open |= content.is_open;
+            // In the older formats a part begins where the one before ends, so with a file less
+            // all of them are others. The blocks of today have names of their own.
+            if (self.is_check || self.repair)
+                && content.parts.iter().any(|part| part.stored.is_none())
+                && self
+                    .is_longer(here, &session.id, before, &mut content)
+                    .await?
+            {
+                page.longer.insert(session.id.clone());
+            }
             let live = starts.get(&session.id);
             if self.history.target.mirror.is_some() {
                 let stored = |part: &Part| part.stored.unwrap_or(part.times.last_until_now);
@@ -1038,12 +1069,28 @@ impl Copier<'_> {
         Ok(copied - i64::try_from(page.failed.len()).unwrap_or_default())
     }
 
+    /// Whether events of an earlier copy are here that the source does not have any more.
+    async fn is_longer(
+        &self,
+        here: TeamId,
+        session: &str,
+        before: &HashSet<Uuid>,
+        content: &mut Content,
+    ) -> Result<bool> {
+        let mut known = HashSet::new();
+        for part in &content.parts {
+            let lines = content.spool.read(part.lines.clone()).map_err(no_file)?;
+            known.extend(event_hashes(&lines));
+        }
+        let blocks = before.iter().copied();
+        let found = has_others(&self.context, here, session, blocks, &known).await;
+        found.map_err(|error| cannot_read(&error))
+    }
+
     /// What is here of the blocks.
     async fn kept(&self, blocks: &[OldBlock]) -> Result<Vec<Kept>> {
-        compare(&self.context, blocks).await.map_err(|error| {
-            tracing::debug!(%error, "cannot read recordings");
-            HistoryError::Other("the recordings of the target cannot be read".into())
-        })
+        let kept = compare(&self.context, blocks).await;
+        kept.map_err(|error| cannot_read(&error))
     }
 
     async fn compare(&self, mut blocks: Vec<OldBlock>, page: &mut Page) -> Result<()> {
@@ -1065,6 +1112,10 @@ impl Copier<'_> {
                 Kept::Missing => NOT_HERE,
                 // The source can lose old files, and then this is the better copy.
                 Kept::More if !page.cut.contains(&block.block_id) => {
+                    page.found.insert((MORE, block.session_id.clone()));
+                    continue;
+                }
+                Kept::Other if page.longer.contains(&block.session_id) => {
                     page.found.insert((MORE, block.session_id.clone()));
                     continue;
                 }
@@ -1099,7 +1150,9 @@ impl Copier<'_> {
             return Ok(HashSet::new());
         }
         let kept = self.kept(blocks).await?;
-        let ids = blocks.iter().map(|block| block.block_id).zip(kept);
+        let ids = blocks.iter().zip(kept);
+        let ids = ids.filter(|(block, _)| !page.longer.contains(&block.session_id));
+        let ids = ids.map(|(block, kept)| (block.block_id, kept));
         let ids = ids.filter(|(id, kept)| match kept {
             Kept::Other => page.whole.contains(id),
             Kept::More => page.whole.contains(id) && page.cut.contains(id),
@@ -1277,70 +1330,98 @@ impl Copier<'_> {
         Ok(found)
     }
 
-    /// The parts of a recording that an earlier copy has brought.
-    async fn copied(&self, here: TeamId, session: &str) -> Result<HashSet<Uuid>> {
+    /// The parts of these recordings that an earlier copy has brought.
+    async fn copied(
+        &self,
+        here: TeamId,
+        sessions: &[String],
+    ) -> Result<HashMap<String, HashSet<Uuid>>> {
         #[derive(Deserialize)]
         struct Row {
+            session_id: String,
             block_id: Uuid,
         }
-        let rows = self.history.clickhouse.statement(
-            "SELECT block_id FROM replay_blocks FINAL WHERE team_id = {team:Int64} \
-             AND session_id = {session:String} AND version = 0 AND is_deleted = 0",
-        );
-        let rows = rows.param("team", here).param("session", session);
-        let rows = rows.rows::<Row>().await?.into_iter();
-        Ok(rows.map(|row| row.block_id).collect())
+        let mut found: HashMap<String, HashSet<Uuid>> = HashMap::new();
+        for part in sessions.chunks(500) {
+            let rows = self.history.clickhouse.statement(
+                "SELECT session_id, block_id FROM replay_blocks FINAL \
+                 WHERE team_id = {team:Int64} AND session_id IN {ids:Array(String)} \
+                 AND version = 0 AND is_deleted = 0",
+            );
+            let rows = rows.param("team", here).param_array("ids", part);
+            for row in rows.rows::<Row>().await? {
+                found
+                    .entry(row.session_id)
+                    .or_default()
+                    .insert(row.block_id);
+            }
+        }
+        Ok(found)
     }
 
     /// A recording can be at the source in more than one form, and the parts of each have other
-    /// names. So it stays with the form that an earlier copy has taken, or it would be here twice.
-    async fn read(&mut self, team: i64, here: TeamId, session: &Session) -> Result<Content> {
+    /// names. So it stays with the form that an earlier copy has taken, or it would be here
+    /// twice. `before`: the parts of that copy.
+    async fn read(
+        &mut self,
+        team: i64,
+        before: &HashSet<Uuid>,
+        session: &Session,
+    ) -> Result<Content> {
+        let fits = |content: &Content| before.is_empty() || content.has_one_of(before);
         let pinned = self.pinned.get(&(team, session.id.clone())).cloned();
         let pinned = pinned.unwrap_or_default();
         let mut urls: Vec<&str> = session.urls.iter().map(String::as_str).collect();
         urls.retain(|url| !url.is_empty());
         let urls_of_pin: Vec<&str> = pinned.url.iter().map(String::as_str).collect();
-        let content = self.blocks(&urls).await?;
+        let mut content = self.blocks(&urls).await?;
         if !urls_of_pin.is_empty() {
             if content.is_open {
                 return Ok(Content::not_read());
             }
-            let copied = self.copied(here, &session.id).await?;
             // The copy that somebody pinned is the whole recording. It counts if the blocks
             // are not all there, which is so once they have expired.
             let is_whole = !content.parts.is_empty() && content.problems.is_empty();
-            if copied.is_empty() && is_whole || content.has_one_of(&copied) {
+            let is_taken = if before.is_empty() {
+                is_whole
+            } else {
+                content.has_one_of(before)
+            };
+            if is_taken {
                 return Ok(content);
             }
             let copy = self.blocks(&urls_of_pin).await?;
             if copy.is_open {
                 return Ok(Content::not_read());
             }
-            let is_taken = copied.is_empty() || copy.has_one_of(&copied);
-            if !copy.parts.is_empty() && is_taken {
+            if !copy.parts.is_empty() && fits(&copy) {
                 return Ok(copy);
             }
         }
         if !content.parts.is_empty() || content.is_open {
-            return Ok(content);
+            return Ok(if content.parts.is_empty() || fits(&content) {
+                content
+            } else if content.is_open {
+                Content::not_read()
+            } else {
+                Content::stays()
+            });
         }
-        let mut content = content;
         let v1 = format!(
             "session_recordings/team_id/{team}/session_id/{}",
             session.id
         );
+        let mut is_other = false;
         for path in pinned.path.as_deref().into_iter().chain([v1.as_str()]) {
             let mut files = self.files(key_of(path)).await?;
-            if files.is_open {
+            if files.is_open || !files.parts.is_empty() && fits(&files) {
                 return Ok(files);
             }
-            if !files.parts.is_empty() {
-                let copied = self.copied(here, &session.id).await?;
-                if copied.is_empty() || files.has_one_of(&copied) {
-                    return Ok(files);
-                }
-            }
+            is_other |= !files.parts.is_empty();
             content.problems.append(&mut files.problems);
+        }
+        if is_other {
+            return Ok(Content::stays());
         }
         if content.problems.is_empty() {
             content.problems.push(LOST);

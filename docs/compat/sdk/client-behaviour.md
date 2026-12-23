@@ -40,6 +40,19 @@ again. "Kept" means that the event arrived afterwards.
 
 The node clients keep events after a network error, but not after a 503.
 
+**When we are slow.** Under overload the server lets requests wait and does not refuse them for that: four 503 lose the
+events of the older clients within 10 s, four time outs take a minute or more. Read in the installed versions, not measured:
+
+| Client | Time limit | After 4 attempts without an answer |
+|---|---|---|
+| posthog-js 1.467 | 60 s | Lost |
+| posthog-node 6 and 4 | 10 s | Kept in the queue |
+| posthog-python 8 and 3 | 15 s | Lost |
+
+All repeat with the same uuids, but posthog-python 3.25 sends none unless the program gives one. Each arrival then gets a
+new uuid, as at PostHog, so a repeat after a time out can be stored twice. An idea for later: derive the uuid from the
+time, name, distinct id and properties of the event.
+
 **When the queue is full**
 
 | Client | Limit | Then |

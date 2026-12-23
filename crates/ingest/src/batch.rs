@@ -48,8 +48,8 @@ pub struct Batch {
     pub is_repeat: bool,
     /// For events that were set aside: their project.
     pub found: Option<Found>,
-    /// They are exceptions that waited for their source maps.
-    pub is_waiting: bool,
+    /// They are exceptions that waited for their source maps: whether that was long enough.
+    pub waited: Option<bool>,
 }
 
 /// By API token. `None`: no team has it.
@@ -116,7 +116,7 @@ impl Consumer {
             entries,
             is_repeat,
             found,
-            is_waiting,
+            waited,
         } = batch;
         let retry = self.options.retry;
         let is_parked = found.is_some();
@@ -178,14 +178,14 @@ impl Consumer {
                 &events,
                 &plan,
                 (!is_parked).then_some(self.options.patience),
-                is_again,
+                (!is_again).then_some(waited),
             )
             .await;
-        if is_waiting && !waiting.is_empty() {
+        if waited.is_some() && !waiting.is_empty() {
             failing.extend(ready.pending.iter().map(|one| one.team));
         }
         if !failing.is_empty() || !waiting.is_empty() {
-            if is_waiting || (is_parked && !failing.is_empty()) {
+            if waited.is_some() || (is_parked && !failing.is_empty()) {
                 for (_, key) in fresh {
                     self.window.remove(&key);
                 }
@@ -285,14 +285,14 @@ impl Consumer {
 
     /// Works out all rows. Persons and groups are changed on the way, with one call
     /// each per team. Also returns the teams for which that fails, and the exceptions whose
-    /// source maps are not loaded yet.
+    /// source maps are not loaded yet. `waited` as in [`Batch`], or `None` if none may wait.
     async fn work(
         &mut self,
         log_token: &str,
         events: &[Event],
         plan: &Plan,
         mut patience: Option<Duration>,
-        is_again: bool,
+        waited: Option<Option<bool>>,
     ) -> (Ready, BTreeSet<TeamId>, BTreeSet<Offset>) {
         let geoip = self.context.geoip.clone();
         let persons = self.context.persons.clone();
@@ -379,10 +379,13 @@ impl Consumer {
         let tokens = plan.teams.iter();
         let tokens = tokens.filter_map(|(token, team)| Some((team.as_ref()?.id, &**token)));
         let may_wait: BTreeSet<TeamId> = tokens
-            .filter(|(_, token)| self.may_wait(token))
+            .filter(|(_, token)| match waited {
+                Some(Some(is_over)) => !is_over,
+                _ => self.may_wait(token),
+            })
             .map(|(team, _)| team)
             .collect();
-        let may_wait = (!is_again).then_some(may_wait);
+        let may_wait = waited.is_some().then_some(may_wait);
         let mut waiting = self
             .group_errors(
                 &mut ready.pending,
@@ -480,12 +483,7 @@ impl Consumer {
                 properties: std::mem::take(&mut pending[at].built.properties),
                 patience: match &may_wait {
                     None => app_errors::Patience::Here,
-                    Some(teams)
-                        if teams.contains(&team)
-                            && !self.is_over(pending[at].captured.received_at) =>
-                    {
-                        app_errors::Patience::Later
-                    }
+                    Some(teams) if teams.contains(&team) => app_errors::Patience::Later,
                     Some(_) => app_errors::Patience::Over,
                 },
             });
@@ -642,8 +640,8 @@ impl Consumer {
             }
         }
         for (token, events) in by_token {
-            let since = events.iter().map(|event| event.captured.received_at).min();
-            let since = since.filter(|_| kind == Kind::Waiting);
+            // Not when they arrived: after the ingestion stood still, all are old.
+            let since = (kind == Kind::Waiting).then(Utc::now);
             until_done("parked", self.options.retry, async |_| {
                 let records = events.iter().map(|event| {
                     let record = event.captured.encode().map_err(std::io::Error::other)?;

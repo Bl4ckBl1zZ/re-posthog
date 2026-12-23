@@ -11,6 +11,7 @@ use std::sync::{Arc, Mutex};
 
 use app_core::clickhouse::{self as target, ClickHouse};
 use app_core::config::Hidden;
+use app_ingest::import::OldEvent;
 use common::{Fixture, clickhouse, findings, root};
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -1060,6 +1061,81 @@ async fn large_files_of_older_formats_need_little_memory() {
     history.end().await;
 }
 
+/// Once old files expire at the source, the copy here is the only one that is whole.
+#[tokio::test]
+async fn an_old_recording_that_loses_a_file_at_the_source_stays_whole_here() {
+    let mut history = History::new("history_shorter").await;
+    let store = history.third_store();
+    let folder = "posthog/session_recordings/team_id/1/session_id/large-lost";
+    let folder = store.path().join(folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    let mut event = pictures();
+    for file in 0..3 {
+        let to = std::fs::File::create(folder.join(format!("176000000000{file}-{file}"))).unwrap();
+        let mut to = flate2::write::GzEncoder::new(to, flate2::Compression::fast());
+        for n in 0..16 {
+            let event = event(file * 100 + n);
+            writeln!(to, "{{\"window_id\":\"w\",\"data\":[{event}]}}").unwrap();
+        }
+        to.finish().unwrap();
+    }
+    history.source(&indexed("large-lost", &[]));
+    let events = async |name: &str| {
+        let recordings = history.recordings().await;
+        let events = &recordings["large-lost"]["w"];
+        let times = events
+            .iter()
+            .map(|event| event["timestamp"].as_u64().unwrap() % 1000);
+        let mut times: Vec<u64> = times.collect();
+        times.sort_unstable();
+        let all: Vec<u64> = (0..3)
+            .flat_map(|file| file * 100..file * 100 + 16)
+            .collect();
+        assert_eq!(times, all, "{name}");
+    };
+    history.report(&["copy", "--recordings"]).await;
+    events("after the copy").await;
+
+    // A part that cannot be read here has no events that the source could lack.
+    let sql = "SELECT location FROM replay_blocks FINAL WHERE session_id = 'large-lost' \
+               ORDER BY first_timestamp LIMIT 1";
+    #[derive(Deserialize)]
+    struct Block {
+        location: String,
+    }
+    let block = &history.rows::<Block>(sql).await[0];
+    std::fs::write(
+        history.files.path().join("blobs").join(&block.location),
+        "x".repeat(40 * MB),
+    )
+    .unwrap();
+    let (code, report) = history.report(&["verify", "--recordings"]).await;
+    assert_eq!(code, 4, "{:#?}", findings(&report));
+    history.report(&["copy", "--recordings"]).await;
+    events("after a repair").await;
+
+    std::fs::remove_file(folder.join("1760000000000-0")).unwrap();
+    for name in ["the first time", "again"] {
+        let (code, report) = history.report(&["verify", "--recordings"]).await;
+        assert!([0, 3].contains(&code), "{name}: {:#?}", findings(&report));
+        assert!(
+            has(&report, "parts here that the source does not have"),
+            "{name}"
+        );
+        // As if something else of the day had been found.
+        sqlx::query(
+            "UPDATE migration_units SET cursor = cursor || '{\"is_open\": true, \"repair\": true}' \
+                     WHERE entity LIKE 'recording%' AND jsonb_typeof(cursor) = 'object'",
+        )
+        .execute(&history.fixture.target)
+        .await
+        .unwrap();
+        history.report(&["copy", "--recordings"]).await;
+        events(name).await;
+    }
+    history.end().await;
+}
+
 /// An S3 server with the files of a directory, which refuses to give some of them.
 struct Failing {
     endpoint: String,
@@ -1247,7 +1323,7 @@ async fn a_pinned_recording_is_not_here_twice_after_a_store_failed() {
         format!("s3://{key}?range=bytes=0-{}", data.len() - 1)
     };
     let mut urls = Vec::new();
-    for session in ["pin-a", "pin-b"] {
+    for session in ["pin-a", "pin-b", "pin-c"] {
         let name = |n: u64| format!("176000010000{n}-0000000000000{session}");
         let one = write(
             folder.join(name(1)),
@@ -1271,8 +1347,11 @@ async fn a_pinned_recording_is_not_here_twice_after_a_store_failed() {
     let new = |history: &History| {
         history.source(&indexed("pin-a", &urls[0]));
         history.source(&indexed("pin-b", &urls[1][..1]));
+        history.source(&indexed("pin-c", &urls[2]));
     };
     new(&history);
+    // Of this one a block is gone, so the copy of its own counts.
+    std::fs::remove_file(folder.join("1760000100001-0000000000000pin-c")).unwrap();
     let store = history.third_server(root.path().to_owned()).await;
 
     store.refuse(&["1760000100001-0000000000000pin-a"]);
@@ -1295,6 +1374,116 @@ async fn a_pinned_recording_is_not_here_twice_after_a_store_failed() {
     new(&history);
     history.copy_with("a block has expired", true).await;
     assert_eq!(history.size("pin-a").await, (4, 2));
+
+    // Nobody has pinned it any more: the block that is left does not come in addition.
+    assert_eq!(history.size("pin-c").await, (4, 1));
+    let sql = "UPDATE posthog_sessionrecording SET full_recording_v2_path = NULL \
+               WHERE session_id = 'pin-c'";
+    history.fixture.sql(sql).await;
+    new(&history);
+    let (_, report) = history.report(&["copy", "--recordings"]).await;
+    let text = "parts here that the source does not have";
+    assert!(has(&report, text), "{:#?}", findings(&report));
+    assert_eq!(history.size("pin-c").await, (4, 1));
+    history.end().await;
+}
+
+#[derive(Deserialize, Debug)]
+#[allow(dead_code)]
+struct Needed {
+    mb: u64,
+    sql: String,
+}
+
+impl History {
+    /// The questions of the program that needed most at the target.
+    async fn most_memory(&self) -> Vec<Needed> {
+        self.sql("SYSTEM FLUSH LOGS query_log").await;
+        let sql = "SELECT toUInt64(memory_usage / 1000000) AS mb, substring(query, 1, 200) AS sql \
+                   FROM system.query_log WHERE type != 'QueryStart' \
+                   AND current_database = currentDatabase() \
+                   AND query_kind = 'Select' AND query NOT LIKE 'SELECT right(toString(uuid)%' \
+                   ORDER BY memory_usage DESC LIMIT 12";
+        self.rows(sql).await
+    }
+}
+
+/// ClickHouse needs more than twenty times the text for an insert, and gives it 1 GB.
+#[tokio::test]
+async fn large_events_that_come_together_are_stored_in_several_inserts() {
+    let history = History::new("history_inserts").await;
+    let event = |n: usize, size: usize| OldEvent {
+        team_id: app_core::ids::TeamId(ONE),
+        uuid: Uuid::now_v7(),
+        event: "$ai_generation".into(),
+        distinct_id: format!("user-{n}"),
+        timestamp: chrono::Utc::now(),
+        created_at: chrono::Utc::now(),
+        properties: format!("{{\"n\":{n},\"text\":\"{}\"}}", "word ".repeat(size / 5)),
+        elements_chain: String::new(),
+        person_id: Uuid::now_v7(),
+        person_created_at: chrono::Utc::now(),
+        person_properties: "{}".into(),
+        person_mode: app_core::persons::PersonMode::Full,
+        historical_migration: false,
+    };
+    let large = (0..10).map(|n| event(n, 24 * MB));
+    let events: Vec<OldEvent> = large.chain((0..20_000).map(|n| event(n, 2000))).collect();
+    // The second time is a repeat, which stores nothing.
+    for _ in 0..2 {
+        let broken = app_ingest::import::import(&history.target, &events, "1").await;
+        assert!(broken.unwrap().is_empty());
+    }
+    #[derive(Deserialize, Debug)]
+    struct Count {
+        count: u64,
+    }
+    let count: Vec<Count> = history.rows("SELECT count() AS count FROM events").await;
+    assert_eq!(count[0].count, 20_010);
+    history.sql("SYSTEM FLUSH LOGS query_log").await;
+    let sql = "SELECT toUInt64(memory_usage / 1000000) AS mb, substring(query, 1, 30) AS sql \
+               FROM system.query_log WHERE type != 'QueryStart' \
+               AND current_database = currentDatabase() AND query LIKE 'INSERT INTO events%' \
+               ORDER BY memory_usage DESC LIMIT 1";
+    let most = history.rows::<Needed>(sql).await.remove(0);
+    println!("INSERT {} MB", most.mb);
+    assert!(most.mb < 700, "{most:?}");
+    history.end().await;
+}
+
+/// How long a day with many large events takes, and what it needs. Not a normal test:
+/// `LARGE_EVENTS=2000 cargo nextest run -p app-migrate --run-ignored only -E 'test(many_large)'`.
+#[tokio::test]
+#[ignore = "takes minutes, with 2,000 events most of an hour"]
+async fn many_large_events_on_one_day() {
+    let history = History::new("history_many_large").await;
+    let count = std::env::var("LARGE_EVENTS").map_or(50, |count| count.parse::<u64>().unwrap());
+    // From 1 to 25 MB, 7 on average. The source has the texts apart, so all are written in another way here.
+    let ids = format!(
+        "SELECT toUUID('00000000-0000-7000-8000-' || leftPad(toString(number), 12, '0')) AS id, \
+         number, [1, 1, 2, 2, 3, 4, 6, 9, 15, 25][1 + number % 10] AS size FROM numbers({count})"
+    );
+    history.source(&format!(
+        "INSERT INTO sharded_events (uuid, event, properties, timestamp, team_id, distinct_id, \
+         created_at, person_id, person_mode, _timestamp, inserted_at) SELECT id, \
+         '$ai_generation', '{{\"$ai_trace_id\": \"t' || toString(number) || '\"}}', \
+         '2026-03-02 19:30:00', 1, 'alice', now(), '00000000-0000-4000-8000-000000000401', \
+         'full', now(), now() FROM ({ids}); \
+         INSERT INTO sharded_ai_events (uuid, event, timestamp, team_id, distinct_id, properties, \
+         trace_id, input, _timestamp) SELECT id, '$ai_generation', '2026-03-02 19:30:00', 1, \
+         'alice', '{{}}', 't' || toString(number), '[ {{\"role\": \"user\", \"content\": \"' || \
+         repeat(repeat(leftPad(toString(number), 8, 'x'), 125), size * 1000) || '\"}} ]', now() \
+         FROM ({ids}) SETTINGS max_block_size = 1, min_insert_block_size_rows = 1;"
+    ));
+    let began = std::time::Instant::now();
+    let run = history.fixture.run(&["copy", "--events"]).await;
+    println!("MANY copy: {:?}, {} MB", began.elapsed(), peak_memory());
+    assert!([0, 3].contains(&run.code), "{}: {}", run.code, run.said);
+    let began = std::time::Instant::now();
+    let (code, report) = history.report(&["verify", "--events"]).await;
+    println!("MANY verify: {:?}, {} MB", began.elapsed(), peak_memory());
+    println!("MANY questions {:#?}", history.most_memory().await);
+    assert!([0, 3].contains(&code), "{code}: {:#?}", findings(&report));
     history.end().await;
 }
 
@@ -1303,7 +1492,7 @@ async fn a_pinned_recording_is_not_here_twice_after_a_store_failed() {
 async fn large_texts_that_expired_at_the_source_stay_here() {
     let history = History::new("history_ai_large").await;
     let ids = "SELECT toUUID('00000000-0000-7000-8000-000000000a1' || toString(number)) AS id, \
-               number FROM numbers(5)";
+               number FROM numbers(10)";
     history.source(&format!(
         "INSERT INTO sharded_events (uuid, event, properties, timestamp, team_id, distinct_id, \
          created_at, person_id, person_mode, _timestamp, inserted_at) SELECT id, \
@@ -1331,7 +1520,28 @@ async fn large_texts_that_expired_at_the_source_stay_here() {
     let run = history.fixture.run(&["copy", "--events"]).await;
     assert!([0, 3].contains(&run.code), "{}: {}", run.code, run.said);
     let first = all().await;
-    assert_eq!(first.len(), 5);
+    assert_eq!(first.len(), 10);
+    // Both here and at the source some queries read all of it.
+    let (code, report) = history.report(&["verify", "--events"]).await;
+    assert!([0, 3].contains(&code), "{code}: {:#?}", findings(&report));
+    // The new server is small, and gives a query 1 GB. An insert needs about half of that.
+    let most = history.most_memory().await;
+    println!("MOST MEMORY {most:#?}");
+    assert!(most.iter().all(|one| one.mb < 500), "{most:#?}");
+    // One of the large ones differs, and only that one is found.
+    history.source(
+        "INSERT INTO sharded_ai_events (uuid, event, timestamp, team_id, distinct_id, properties, \
+         trace_id, input, _timestamp) SELECT toUUID('00000000-0000-7000-8000-000000000a13'), \
+         '$ai_generation', '2026-03-02 19:30:00', 1, 'alice', '{}', 'large', '\"' || \
+         repeat(repeat('x', 1000), 25000) || '\"', now() + 10;",
+    );
+    let (code, report) = history.report(&["verify", "--events"]).await;
+    let text = "whose prompts, answers or files are not here as they are at the source (1)";
+    assert!(has(&report, text), "{code}: {:#?}", findings(&report));
+    history.source(
+        "SYSTEM START MERGES sharded_ai_events; ALTER TABLE sharded_ai_events DELETE WHERE \
+         startsWith(assumeNotNull(input), '\"xx') SETTINGS mutations_sync = 2;",
+    );
     assert!(first.iter().all(|row| row.size > 25_000_000), "{first:?}");
 
     history.source(
@@ -2004,14 +2214,17 @@ async fn hostile_ids_and_sizes_do_not_stop_the_copy() {
     let id = |start: &str| {
         format!("toUUID(concat('{start}-0000-7000-8000-', leftPad(toString(number), 12, '0')))")
     };
+    // An event and its texts have the same time, also if a second passes between the inserts.
+    let now = std::time::UNIX_EPOCH.elapsed().unwrap().as_secs();
+    let now = format!("toDateTime({now})");
     let trace =
         "if(number < 3, repeat('%', 60000 + number), concat(repeat('%', 80), toString(number)))";
     history.source(&format!(
         "{event} SELECT {id}, '$ai_generation', concat('{{\"$ai_trace_id\":\"', {trace}, '\"}}'), \
-         now(), 1, 'alice', now(), {person}, 'full', now(), now() FROM numbers(700); \
+         {now}, 1, 'alice', {now}, {person}, 'full', {now}, {now} FROM numbers(700); \
          INSERT INTO sharded_ai_events (uuid, event, timestamp, team_id, distinct_id, person_id, \
-         properties, trace_id, input, _timestamp) SELECT {id}, '$ai_generation', now(), 1, \
-         'alice', {person}, '{{}}', {trace}, '\"kept\"', now() FROM numbers(700);",
+         properties, trace_id, input, _timestamp) SELECT {id}, '$ai_generation', {now}, 1, \
+         'alice', {person}, '{{}}', {trace}, '\"kept\"', {now} FROM numbers(700);",
         id = id("a1a1a1a1")
     ));
     // Somebody with very many and very long ids was deleted here.

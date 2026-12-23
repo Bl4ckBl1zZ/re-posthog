@@ -1381,9 +1381,22 @@ async fn widgets_keep_their_settings() {
             700 + n,
         ));
     }
+    // The old name of one of them, and that of today.
+    let by = json!({"breakdown": "$browser", "breakdown_type": "event", "breakdown_limit": 5});
+    for (dashboard, name) in [(1, "breakdown_filter"), (906, "breakdownFilter")] {
+        let filters = json!({"date_from": "-7d", name: by});
+        sql.push_str(&format!(
+            "INSERT INTO posthog_dashboard (id, team_id, name, created_at) \
+             VALUES ({dashboard}, 1, 'By browser', '2025-01-01Z') ON CONFLICT DO NOTHING; \
+             UPDATE posthog_dashboard SET filters = '{filters}' WHERE id = {dashboard}; ",
+        ));
+    }
     fixture.sql(&sql).await;
     checked(&fixture).await;
     copied(&fixture).await;
+    let boards = "SELECT filters FROM dashboards WHERE id IN (1, 906)";
+    let filters = json!({"filters": {"date_from": "-7d", "breakdown_filter": by}});
+    assert_eq!(rows(&fixture, boards).await, json!([filters, filters]));
     let found =
         "SELECT widget FROM dashboard_tiles WHERE id >= 700 AND widget IS NOT NULL ORDER BY id";
     let wanted = widgets.as_array().unwrap().iter().map(|widget| {

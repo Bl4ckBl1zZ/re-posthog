@@ -10,6 +10,7 @@ pub mod clickhouse;
 pub mod client;
 pub mod config;
 pub mod context;
+pub mod csv;
 mod deletes;
 pub mod error;
 pub mod event;

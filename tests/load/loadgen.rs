@@ -740,7 +740,8 @@ async fn send_other(shared: &Shared, kind: &'static str, number: u64) {
     let seed = options.seed ^ 0x07e5 ^ (kind.len() as u64) << 32;
     let uuid = event_uuid(seed, number, now.timestamp_millis() as u64);
     let user = format!("lt-other-{}", number % 50);
-    let nanos = |ms: i64| ((now.timestamp_millis() + ms) * 1_000_000).to_string();
+    // Never a whole second: a log line with such a time is stored again if it comes again.
+    let nanos = |ms: i64| ((now.timestamp_millis() + ms) * 1_000_000 + 1).to_string();
     let resource = json!({"attributes": [
         {"key": "service.name", "value": {"stringValue": options.run}}]});
     let json_type = "application/json";
@@ -793,7 +794,7 @@ async fn send_other(shared: &Shared, kind: &'static str, number: u64) {
     };
     let body = Bytes::from(body);
     let work = async {
-        let mut attempt = 0;
+        let (mut attempt, mut is_repeated) = (0, false);
         loop {
             let request = shared
                 .http
@@ -802,20 +803,25 @@ async fn send_other(shared: &Shared, kind: &'static str, number: u64) {
                 .header("content-type", content_type);
             let reply = shared.call(path, 0, request.body(body.clone())).await;
             if reply.status == 200 {
-                return true;
+                if !is_repeated {
+                    shared.report(Outcome::Other(kind, uuid));
+                }
+                if is_repeated || !number.is_multiple_of(10) {
+                    return;
+                }
+                // Now and then as if the answer was lost.
+                is_repeated = true;
+                tokio::time::sleep(Duration::from_millis(number % 7 * 500)).await;
+                continue;
             }
             attempt += 1;
             if (400..500).contains(&reply.status) || !shared.back_off(attempt, &reply).await {
-                return false;
+                return;
             }
         }
     };
-    if tokio::time::timeout_at(shared.deadline, work)
-        .await
-        .unwrap_or(false)
-    {
-        shared.report(Outcome::Other(kind, uuid));
-    }
+    // What has no answer until then does not count.
+    let _ = tokio::time::timeout_at(shared.deadline, work).await;
 }
 
 /// Every answer is compared with what the documented hash gives.

@@ -408,6 +408,7 @@ impl Insight<'_> {
         match point.source["kind"].as_str() {
             Some("TrendsQuery") => self.trends_actors(point).await,
             Some("FunnelsQuery") => self.funnel_actors(point).await,
+            Some("FunnelCorrelationQuery") => self.correlation_actors(node).await,
             Some(
                 kind @ ("RetentionQuery" | "LifecycleQuery" | "StickinessQuery" | "PathsQuery"),
             ) => {
@@ -1054,12 +1055,7 @@ impl Insight<'_> {
         let query: FunnelsQuery = read(&point.source)?;
         let people = self.funnel_people(&query, point, None).await?;
         let ids = people.into_iter().map(|one| one.id).collect();
-        let who = match query.aggregate_by() {
-            Some("properties.$session_id") => Who::Session,
-            Some(_) => Who::Other,
-            None => self.who(query.group),
-        };
-        Ok(Actors::List(ids, who))
+        Ok(Actors::List(ids, self.funnel_who(&query)))
     }
 
     /// The events of the step for these actors. `None` for other insights.

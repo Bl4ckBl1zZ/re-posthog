@@ -290,3 +290,37 @@ test('a step of a funnel can be optional', async () => {
   await user.click((await boxes())[0]!)
   await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Save' }).disabled).toBe(true))
 })
+
+test('what goes with coming through a funnel', async () => {
+  localStorage.clear()
+  const { world, user } = renderApp('/project/1/insights/insight2')
+  const asked = (kind: string) => sent(world, 'POST', '/api/environments/1/query/').map(({ query }) => query as Record<string, unknown>).filter((query) => query.kind === kind)
+  const open = await screen.findByRole('button', { name: 'What goes with success or failure?' })
+  // It reads a lot, so nothing runs by itself.
+  expect(asked('FunnelCorrelationQuery')).toEqual([])
+  await user.click(open)
+  const table = await screen.findByRole('table', { name: 'Correlation' })
+  const rows = () => within(table).getAllByRole('row').slice(1).map((row) => row.textContent)
+  await waitFor(() => expect(rows()).toHaveLength(2))
+  // The strongest first, in both directions.
+  expect(rows()[0]).toContain('payment failed')
+  expect(rows()[0]).toContain('7.7× lower')
+  expect(rows()[1]).toContain('5.2× higher')
+  expect(asked('FunnelCorrelationQuery').at(-1)).toMatchObject({ source: { kind: 'FunnelsQuery' }, funnelCorrelationType: 'events' })
+
+  await user.click(within(table).getByRole('button', { name: '260, got lost, payment failed' }))
+  const panel = await screen.findByRole('dialog', { name: 'Got lost · payment failed' })
+  expect(await within(panel).findByText('ada@example.com')).toBeTruthy()
+  expect(asked('ActorsQuery').at(-1)).toMatchObject({
+    source: { kind: 'FunnelCorrelationActorsQuery', funnelCorrelationPersonConverted: false, funnelCorrelationPersonEntity: { event: 'payment failed' } },
+  })
+  await user.keyboard('{Escape}')
+
+  await user.click(await screen.findByRole('button', { name: 'Leave out payment failed' }))
+  await waitFor(() => expect(asked('FunnelCorrelationQuery').at(-1)?.funnelCorrelationExcludeEventNames).toContain('payment failed'))
+  expect(localStorage.getItem('funnel-correlation:1')).toContain('payment failed')
+
+  await user.click(screen.getByRole('tab', { name: 'Properties of people' }))
+  expect(await screen.findByText('$browser: not set')).toBeTruthy()
+  expect(asked('FunnelCorrelationQuery').at(-1)).toMatchObject({ funnelCorrelationType: 'properties' })
+})

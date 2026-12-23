@@ -30,6 +30,14 @@ export interface PersonCohort {
   is_static: boolean
 }
 
+/** From the events of the last 90 days. */
+export interface PersonGroup {
+  group_type_index: number
+  group_key: string
+  name: string
+  last_seen: string
+}
+
 export interface Recording {
   id: string
   start_time: string
@@ -99,6 +107,46 @@ export const mergePersons = (teamId: number, id: string, ids: string[]) =>
 
 export const deletePerson = (teamId: number, id: string, withEvents: boolean) =>
   request('DELETE', personPath(teamId, id), { query: { delete_events: withEvents || null } })
+
+/** Persons in one request of the server. */
+const AT_ONCE = 1000
+
+/** Deletes persons, and answers how many there were. */
+export async function deletePersons(teamId: number, ids: readonly string[], withEvents: boolean): Promise<number> {
+  let deleted = 0
+  for (let start = 0; start < ids.length; start += AT_ONCE) {
+    const body = { ids: ids.slice(start, start + AT_ONCE), delete_events: withEvents }
+    const answer = await request<{ persons_deleted: number }>('POST', projectPath(teamId, 'persons/bulk_delete/'), { body })
+    deleted += answer.persons_deleted
+  }
+  return deleted
+}
+
+interface ExportOptions {
+  search?: string
+  filters?: readonly PropertyFilter[]
+  /** The persons behind a number of an insight. Not with the others. */
+  source?: unknown
+  /** Filters of a dashboard, for `source`. */
+  overrides?: Record<string, unknown> | undefined
+}
+
+/** The address of a CSV file with all persons, or only with some of them. */
+export function personsExportUrl(teamId: number, { search, filters = [], source, overrides }: ExportOptions = {}): string {
+  const query = new URLSearchParams()
+  if (search) query.set('search', search)
+  if (filters.length > 0) query.set('properties', JSON.stringify(filters))
+  if (source !== undefined) query.set('source', JSON.stringify(source))
+  if (overrides) query.set('filters_override', JSON.stringify(overrides))
+  const text = query.toString()
+  return `${projectPath(teamId, 'persons/export/')}${text && `?${text}`}`
+}
+
+export const personGroupsQuery = (teamId: number, id: string) =>
+  queryOptions({
+    queryKey: [...peopleKey(teamId), 'groups', id],
+    queryFn: ({ signal }) => request<{ results: PersonGroup[] }>('GET', personPath(teamId, id, 'groups/'), { signal }),
+  })
 
 export const personCohortsQuery = (teamId: number, id: string) =>
   queryOptions({

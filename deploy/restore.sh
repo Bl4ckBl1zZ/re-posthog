@@ -250,12 +250,14 @@ else
   # belong to a batch that is stored only in part.
   rm -f ingest/batch
   if [[ -e .new-ingest/batch ]]; then cp -l .new-ingest/batch ingest/batch; fi
-  # Parked events are nowhere else, and some of the backup were stored since, in the
-  # database that is replaced. Linked, so a file is there completely or not at all.
-  if [[ -d .new-ingest/parked ]]; then
-    install -d -o "$(stat -c %u /data)" -g "$(stat -c %g /data)" ingest ingest/parked
-    find .new-ingest/parked -type f -exec cp -ln -t ingest/parked -- {} +
-  fi
+  # Events that were set aside are nowhere else, and some of the backup were stored since, in
+  # the database that is replaced. Linked, so a file is there completely or not at all.
+  for folder in parked waiting; do
+    if [[ -d .new-ingest/$folder ]]; then
+      install -d -o "$(stat -c %u /data)" -g "$(stat -c %g /data)" ingest "ingest/$folder"
+      find ".new-ingest/$folder" -type f -exec cp -ln -t "ingest/$folder" -- {} +
+    fi
+  done
 fi
 # This server goes on as the installation that made the backup, and may add to its
 # backups and delete old ones.

@@ -54,8 +54,8 @@ pub struct Options {
     /// How long a step for one project may fail, while Postgres answers, before its
     /// events are set aside so that the others go on.
     pub patience: Duration,
-    /// How long after its arrival an exception is stored without the source maps that are
-    /// not loaded by then.
+    /// How long an exception waits for its source maps, before it is stored without those
+    /// that are not loaded.
     pub maps_patience: Duration,
 }
 
@@ -92,6 +92,10 @@ const MOST_POSTPONED: u32 = 16;
 const LOOK_AGAIN: Duration = Duration::from_millis(500);
 /// And when loading ended without them, to try again.
 const TRY_AGAIN: Duration = Duration::from_secs(5);
+/// Differences between two looks at the clock that mean nothing.
+const CLOCK: chrono::Duration = chrono::Duration::minutes(1);
+/// How long events that were set aside are worked off while a batch of the log is due.
+const THEIR_TURN: Duration = Duration::from_millis(500);
 /// Files with waiting exceptions of one project. Each is stored on its own.
 const MOST_WAITING_FILES: usize = 100;
 
@@ -108,6 +112,10 @@ pub struct Consumer {
     pub group_types: HashMap<ProjectId, HashMap<String, u8>>,
     /// Start of the last batch.
     last: Option<Instant>,
+    /// The first record of the next batch, and when it was seen.
+    seen: Option<(Offset, Instant)>,
+    /// Since when events that were set aside are worked off, after the last batch.
+    others: Option<Instant>,
     /// Tokens that no team has, and when that was confirmed.
     unknown: HashMap<String, Instant>,
     pub parked: Parked,
@@ -118,8 +126,16 @@ pub struct Consumer {
     /// When to try the parked events of a token again, and the wait after that. All
     /// others are due.
     postponed: HashMap<String, (Instant, Duration)>,
-    /// When to look at the waiting exceptions of a token again.
-    looked: HashMap<String, Instant>,
+    /// When to look again at the exceptions that wait, of all tokens at once.
+    look: Instant,
+    /// By token, when its exceptions were last worked off, or are to be tried again. The
+    /// oldest is next.
+    turns: HashMap<String, Instant>,
+}
+
+/// Less than nothing: the clock was set back.
+fn is_over(waited: chrono::Duration, patience: Duration) -> bool {
+    waited < -CLOCK || waited.to_std().unwrap_or_default() >= patience
 }
 
 /// A batch of the log that was just prepared.
@@ -174,6 +190,7 @@ impl Consumer {
         let (Some(waiting), Some(parked)) = (both.pop(), both.pop()) else {
             unreachable!("both were opened");
         };
+        COUNTERS.is_open.store(true, Relaxed);
         tracing::info!(events = window.len(), "ingestion starts");
         Self {
             plan_file,
@@ -185,12 +202,15 @@ impl Consumer {
             marked: HashSet::new(),
             group_types: HashMap::new(),
             last: None,
+            seen: None,
+            others: None,
             unknown: HashMap::new(),
             parked,
             waiting,
             unfinished,
             postponed: HashMap::new(),
-            looked: HashMap::new(),
+            look: Instant::now(),
+            turns: HashMap::new(),
         }
     }
 
@@ -226,20 +246,27 @@ impl Consumer {
                 if let Some((kind, file)) = self.unfinished.take() {
                     return self.work_off(kind, file, true).await;
                 }
-                if let Some(file) = self.next_waiting().await {
-                    return self.work_off(Kind::Waiting, file, false).await;
-                }
+                // They and the log take turns, however much there is of either.
+                let is_over = self
+                    .others
+                    .is_some_and(|since| since.elapsed() >= THEIR_TURN)
+                    && matches!(self.due(start).await, Ok(Some(due)) if due <= Instant::now());
                 let next_due = self.next_due();
-                if let Some((token, due)) = &next_due
-                    && *due <= Instant::now()
-                    && let Some(file) = self.parked.first(token).cloned()
-                {
-                    return self.work_off(Kind::Parked, file, false).await;
+                if !is_over {
+                    if let Some(file) = self.next_waiting().await {
+                        self.others.get_or_insert_with(Instant::now);
+                        return self.work_off(Kind::Waiting, file, false).await;
+                    }
+                    if let Some((token, due)) = &next_due
+                        && *due <= Instant::now()
+                        && let Some(file) = self.parked.first(token).cloned()
+                    {
+                        self.others.get_or_insert_with(Instant::now);
+                        return self.work_off(Kind::Parked, file, false).await;
+                    }
                 }
                 let has_parked = next_due.is_some();
-                let look = self.waiting.tokens().into_iter();
-                let look = look.map(|token| self.looked.get(&token).copied());
-                let look = look.map(|due| due.unwrap_or_else(Instant::now)).min();
+                let look = (!self.waiting.is_empty()).then_some(self.look);
                 let has_due = has_parked || look.is_some();
                 let due = next_due.map_or_else(Instant::now, |(_, due)| due);
                 // These files are not part of the log's limit, so they need one too.
@@ -247,15 +274,22 @@ impl Consumer {
                 if has_parked && self.parked.bytes() >= self.context.config.log_max_bytes / 10 {
                     let reason = "too many events of failing projects are set aside";
                     COUNTERS.stopped("ingest", reason.into());
+                    self.others = None;
                     return tokio::time::sleep_until(due).await;
                 }
                 let due = match look {
                     Some(look) if !has_parked || look < due => look,
                     _ => due,
                 };
-                let next = tokio::select! {
-                    next = self.next(start) => next,
+                let ready = tokio::select! {
+                    biased;
+                    ready = self.ready(start) => ready,
                     () = tokio::time::sleep_until(due), if has_due => return,
+                };
+                self.others = None;
+                let next = match ready {
+                    Ok(()) => self.next(start).await,
+                    Err(error) => Err(error),
                 };
                 match next {
                     Ok(Some(next)) => next,
@@ -281,7 +315,7 @@ impl Consumer {
             entries,
             is_repeat,
             found: None,
-            is_waiting: false,
+            waited: None,
         };
         let stored = self.process(batch).await.unwrap_or(0);
         until_done("commit", retry, async |_| {
@@ -318,28 +352,31 @@ impl Consumer {
 
     /// The next exceptions whose source maps are loaded, or do not come in time.
     async fn next_waiting(&mut self) -> Option<parked::File> {
-        let mut tokens = self.waiting.tokens();
-        self.looked.retain(|token, _| tokens.contains(token));
         let now = Instant::now();
-        tokens.retain(|token| self.looked.get(token).is_none_or(|due| *due <= now));
-        tokens.sort_by_key(|token| self.looked.get(token).copied());
+        if self.look > now {
+            return None;
+        }
+        let mut tokens = self.waiting.tokens();
+        self.turns.retain(|token, _| tokens.contains(token));
+        tokens.retain(|token| self.turns.get(token).is_none_or(|due| *due <= now));
+        tokens.sort_by_key(|token| self.turns.get(token).copied());
         for token in tokens {
             let file = self.waiting.first(&token)?.clone();
-            let is_over = file.since.is_none_or(|since| self.is_over(since));
-            let team = self.context.teams.by_token(&token).await;
+            let team = self.context.teams.by_token_to_store(&token).await;
             let is_loading = matches!(team, Ok(Some(team)) if self.errors.is_loading(team.id));
-            if is_over || !is_loading {
+            if !is_loading || self.is_over(&file) {
                 return Some(file);
             }
-            self.looked.insert(token, now + LOOK_AGAIN);
         }
+        self.look = now + LOOK_AGAIN;
         None
     }
 
-    /// Whether an exception that arrived then has waited long enough for its source maps.
-    pub fn is_over(&self, arrived: DateTime<Utc>) -> bool {
-        let waited = (Utc::now() - arrived).to_std().unwrap_or_default();
-        waited >= self.options.maps_patience
+    /// Whether these exceptions have waited long enough for their source maps.
+    fn is_over(&self, file: &parked::File) -> bool {
+        let patience = self.options.maps_patience;
+        file.since
+            .is_none_or(|since| is_over(Utc::now() - since, patience))
     }
 
     /// Whether more exceptions of this project may wait. Otherwise they are stored without
@@ -362,7 +399,7 @@ impl Consumer {
             Kind::Parked => self.postpone(token),
             Kind::Waiting => {
                 let due = Instant::now() + TRY_AGAIN.min(self.options.retry);
-                self.looked.insert(token.to_owned(), due);
+                self.turns.insert(token.to_owned(), due);
             }
         }
     }
@@ -438,7 +475,7 @@ impl Consumer {
             entries,
             is_repeat,
             found: Some(found),
-            is_waiting: kind == Kind::Waiting,
+            waited: (kind == Kind::Waiting).then(|| self.is_over(&file)),
         };
         if self.process(batch).await.is_none() {
             return self.put_off(kind, &token);
@@ -448,8 +485,7 @@ impl Consumer {
         until_done("plan", retry, async |_| self.plan_file.clear().await).await;
         match kind {
             Kind::Parked => drop(self.postponed.remove(&token)),
-            // The next file of the project.
-            Kind::Waiting => drop(self.looked.remove(&token)),
+            Kind::Waiting => drop(self.turns.insert(token, Instant::now())),
         }
     }
 
@@ -459,19 +495,38 @@ impl Consumer {
         log.prepare(Stream::Events, Name::Ingest, end).await
     }
 
-    /// Waits for records and prepares a batch of them. `None`: it cannot go on now.
+    /// When a batch from here on is due. `None`: the log has nothing for it.
+    async fn due(&mut self, start: Offset) -> Result<Option<Instant>, LogError> {
+        let end = self.context.log.bounds(Stream::Events).await?.end;
+        let now = Instant::now();
+        let waiting = end.saturating_sub(start);
+        if waiting == 0 {
+            return Ok(None);
+        }
+        // A large backlog of large events is seen one batch later.
+        if waiting >= self.options.batch_events as u64 {
+            return Ok(Some(now));
+        }
+        let seen = self.seen.filter(|(offset, _)| *offset == start);
+        let (_, seen) = *self.seen.insert(seen.unwrap_or((start, now)));
+        let gathered = seen + self.options.gather;
+        let last = self.last.map(|last| last + self.options.interval);
+        Ok(Some(last.map_or(gathered, |last| last.max(gathered))))
+    }
+
+    /// Waits until a batch from here on is due. Dropping it and asking again takes no longer.
+    async fn ready(&mut self, start: Offset) -> Result<(), LogError> {
+        let log = self.context.log.clone();
+        log.wait_for(Stream::Events, start).await?;
+        if let Some(due) = self.due(start).await? {
+            tokio::time::sleep_until(due).await;
+        }
+        Ok(())
+    }
+
+    /// Prepares a batch of what the log has. `None`: it cannot go on now.
     async fn next(&mut self, start: Offset) -> Result<Option<Next>, LogError> {
         let log = &self.context.log;
-        log.wait_for(Stream::Events, start).await?;
-        let waiting = log.bounds(Stream::Events).await?.end - start;
-        if waiting < self.options.batch_events as u64 {
-            let gathered = Instant::now() + self.options.gather;
-            let due = self
-                .last
-                .map_or(gathered, |last| last + self.options.interval);
-            // A large backlog of large events is seen one batch later.
-            tokio::time::sleep_until(due.max(gathered)).await;
-        }
         let mut batch = log
             .read(Stream::Events, start, None, self.options.batch_bytes)
             .await?;
@@ -689,5 +744,25 @@ fn planned(team: &Team) -> PlannedTeam {
             drop_events_older_than_seconds: team.drop_events_older_than_seconds,
             timezone: team.timezone.clone(),
         },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn exceptions_do_not_wait_for_a_clock_that_was_set_back() {
+        let patience = Duration::from_secs(300);
+        for (seconds, expected) in [
+            (0, false),
+            (299, false),
+            (300, true),
+            (-5, false),
+            (-61, true),
+        ] {
+            let waited = chrono::Duration::seconds(seconds);
+            assert_eq!(is_over(waited, patience), expected, "{seconds}");
+        }
     }
 }

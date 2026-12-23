@@ -168,6 +168,43 @@ pub async fn compare(context: &Context, blocks: &[OldBlock]) -> anyhow::Result<V
     Ok(kept)
 }
 
+/// Hashes of events, for [`has_others`].
+pub fn event_hashes(text: &[u8]) -> impl Iterator<Item = u64> {
+    use std::hash::{BuildHasher as _, BuildHasherDefault, DefaultHasher};
+    lines(text).map(|line| BuildHasherDefault::<DefaultHasher>::default().hash_one(line))
+}
+
+/// Whether these blocks have an event here that is not among `known`. What cannot be read has
+/// none.
+pub async fn has_others(
+    context: &Context,
+    team_id: TeamId,
+    session_id: &str,
+    blocks: impl IntoIterator<Item = Uuid>,
+    known: &HashSet<u64>,
+) -> anyhow::Result<bool> {
+    let ids = blocks.into_iter().map(|block_id| BlockId {
+        team_id,
+        session_id: session_id.to_owned(),
+        block_id,
+    });
+    let stored = current_blocks(context, ids).await?.blocks;
+    for copy in stored.values().filter_map(|copies| copies.first()) {
+        let data = context.blobs.get(&copy.location, copy.range.clone()).await;
+        let data = match data {
+            Ok(data) => data,
+            Err(app_core::blob::BlobError::NotFound) => continue,
+            Err(error) => return Err(error.into()),
+        };
+        let text = spawn_blocking(move || zstd::decode_all(&data[..])).await?;
+        let Ok(text) = text else { continue };
+        if event_hashes(&text).any(|hash| !known.contains(&hash)) {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
 /// Where another import or an upload added the same block at the same time.
 async fn note_replaced_copies(context: &Context, ids: Vec<BlockId>) -> anyhow::Result<()> {
     let stored = stored_blocks(context, ids).await?.blocks.into_values();

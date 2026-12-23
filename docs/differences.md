@@ -45,7 +45,7 @@ These are others:
 4. **Transformations** and apps that change events when they arrive.
 5. **Destinations** for CRMs, ads and data stores, and batch exports to anything but S3.
 6. **CSV files** of persons, of cohort members and of the people behind a number.
-7. **Charts:** no confidence intervals, no lines at the limits of alerts, and no choice of single days of the week. Funnels have no correlation analysis.
+7. **Charts:** no confidence intervals, no lines at the limits of alerts, and no choice of single days of the week.
 8. **Accounts:** no SSO, no passkeys and no roles.
 9. **Summaries by AI** of answers, issues and recordings, and evaluations of AI calls.
 10. **SQL** on tables of PostHog itself, such as flags and accounts, and on those of a data warehouse.
@@ -92,7 +92,7 @@ These are others:
 | A subquery in SQL cannot use columns of the query around it | Not built | An error | A join |
 | Insights cannot use tables of a data warehouse | No data warehouse | Such a series is an error | Send the data as events |
 | Charts: no confidence intervals, no lines at the limits of alerts, and no choice of single days of the week | Not built in the editor | Copied settings are kept. The days of the week still count in the numbers; the other two are not drawn | A goal line at the limit of the alert |
-| Funnels have no correlation analysis | Not built | No list of the events and properties that go with converting or not | Break the funnel down by a property, or open the paths of those who got lost |
+| Funnels show what goes with success or failure | PostHog has taken this view away and gives SQL for it. Ours follows the rules of that SQL, but for people who entered more than once it takes the attempt that the funnel reports | One view more. What you leave out there is kept in your browser: PostHog's old setting (`correlation_config`) has no use any more and is not copied | - |
 | Paths of funnels do not name recordings | Not built | No link to a recording | Open the person |
 | No breakdown for a whole dashboard | Not built | Its filters are the time and properties | A breakdown in each insight |
 | Text from JSON has its escapes resolved | A user wants the text | `a"b` where PostHog shows `a\"b` | - |

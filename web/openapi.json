@@ -17920,6 +17920,116 @@
         }
       }
     },
+    "/api/projects/{team_id}/persons/export": {
+      "get": {
+        "summary": "A file with a line for each person. At most 1,000,000 persons of a search, a cohort or an\ninsight; of all persons there is no limit.",
+        "operationId": "exportPersons",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "description": "As in the list of persons.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "properties",
+            "in": "query",
+            "description": "Property filters as JSON, as in the list of persons. A cohort is a filter too:\n`[{\"type\": \"cohort\", \"key\": \"id\", \"value\": 5}]`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "source",
+            "in": "query",
+            "description": "The `source` of an `ActorsQuery` as JSON, for the persons behind a number of an\ninsight. Not with the others.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "filters_override",
+            "in": "query",
+            "description": "Filters of a dashboard as JSON, laid over `source`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/csv": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Too many exports at once",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/projects/{team_id}/persons/values": {
       "get": {
         "tags": [
@@ -18384,6 +18494,70 @@
           },
           "503": {
             "description": "Try again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/persons/{id}/groups": {
+      "get": {
+        "summary": "The groups in the events of a person in the last 90 days, the latest first.",
+        "operationId": "listPersonGroups",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Uuid or id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonGroups"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
             "content": {
               "application/json": {
                 "schema": {
@@ -34325,6 +34499,46 @@
           "status": {
             "type": "string",
             "description": "`pending` or `completed`."
+          }
+        }
+      },
+      "PersonGroup": {
+        "type": "object",
+        "required": [
+          "group_type_index",
+          "group_key",
+          "name",
+          "last_seen"
+        ],
+        "properties": {
+          "group_key": {
+            "type": "string"
+          },
+          "group_type_index": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "last_seen": {
+            "type": "string",
+            "description": "The last event of the person with this group."
+          },
+          "name": {
+            "type": "string",
+            "description": "The property `name`, or else the key."
+          }
+        }
+      },
+      "PersonGroups": {
+        "type": "object",
+        "required": [
+          "results"
+        ],
+        "properties": {
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/PersonGroup"
+            }
           }
         }
       },

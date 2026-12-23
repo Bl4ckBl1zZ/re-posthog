@@ -712,6 +712,10 @@ async fn sessions_whose_events_are_on_their_way_stay() {
     let again = async {
         let mut done = 0;
         for _ in 0..8 {
+            // Without a mark it would have nothing to do.
+            while run("SELECT count() FROM sessions_changed WHERE team_id = TEAM").await < 5 {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            }
             done += i32::from(keep().await);
         }
         is_over.store(true, std::sync::atomic::Ordering::Relaxed);

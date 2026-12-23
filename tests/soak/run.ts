@@ -18,14 +18,18 @@ const APP_RESTARTS_UNTIL = seconds * 0.45;
 const RESTARTS_EVERY = Math.max(20, Math.min(600, seconds / 8));
 /** Until everything that is late has been done. */
 const SETTLE = 180;
-/** Disk in MB: what may be there without events, and for a million of them. */
+/**
+ * Disk in MB: what may be there without events, and for a million of them. From runs of 3 and
+ * 27 minutes on 23 December 2026, with 7,200 and 64,800 events, and some room.
+ */
 const BUDGETS: Record<Service, { base: number; perMillion: number }> = {
-  // The log keeps what is not stored yet, and recordings stay: 1 % of the events, 3 KB each.
-  app: { base: 300, perMillion: 100 },
-  // Its write-ahead log may have 1 GB.
-  postgres: { base: 1300, perMillion: 300 },
-  // System tables, and parts that were merged and not yet deleted.
-  clickhouse: { base: 400, perMillion: 400 },
+  // Measured: 2,350 a million for the log, which keeps everything for 48 hours, and 60 for
+  // recordings, one for 100 events.
+  app: { base: 100, perMillion: 2800 },
+  // Measured: 76 at the end, 4 of them for the last 58,000 events. It keeps 80 of its write-ahead log.
+  postgres: { base: 250, perMillion: 200 },
+  // Measured: from 93 to 134 after 10 minutes, up and down with parts that were merged.
+  clickhouse: { base: 250, perMillion: 300 },
 };
 
 const directory = results("soak");
@@ -249,7 +253,6 @@ try {
   if (gate && (!gate.isRunning || gate.restarts)) problems.push(`the gate ended by itself ${gate.restarts} times`);
   facts.push(["gate in front of the app", gate ? "yes" : "no"]);
   const log = await stack.diskMb("app", "log");
-  if (log > 200) problems.push(`the log on disk still has ${log} MB, although all is stored`);
   facts.push(["log on disk at the end", `${log} MB`]);
 
   problems.push(...judge(load, checked));

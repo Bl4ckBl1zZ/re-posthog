@@ -182,24 +182,16 @@ async fn a_map_that_never_comes() {
             .await
             .contains("did not arrive in time")
     );
-    // An old one does not begin to wait.
+    // The ingestion stood still for an hour: these begin to wait now.
     let mut old = scripts.exception(&world.other, 1);
-    old.received_at -= chrono::Duration::seconds(3);
+    old.received_at -= chrono::Duration::hours(1);
     append(&*context.log, &[old]).await;
-    drain(
-        context,
-        Options {
-            maps_patience: Duration::from_secs(2),
-            ..fast()
-        },
-    )
-    .await;
-    assert_eq!(files(context), 0);
-    assert!(
-        failure(context, &world.other)
-            .await
-            .contains("did not arrive in time")
-    );
+    consumer.step().await;
+    assert_eq!(files(context), 1);
+    scripts.is_open.store(true, SeqCst);
+    settle(&mut consumer, context).await;
+    let failure = failure(context, &world.other).await;
+    assert!(!failure.contains("did not arrive in time"), "{failure}");
 }
 
 /// Nobody else waits when there is no room for more that waits.
@@ -289,4 +281,44 @@ async fn each_is_stored_once_whatever_happens() {
         assert_eq!(issues(context, team).await, 3, "point {point}");
     }
     assert!(crashes > 10, "{crashes}");
+}
+
+/// Whatever the rhythm in which the exceptions of many projects are looked at.
+#[tokio::test]
+async fn many_projects_that_wait_do_not_stop_the_log() {
+    let mut world = open_world().await;
+    let hostile = support::add_teams(&mut world, 10).await;
+    let (context, team) = (&world.context, &world.team);
+    let scripts = Scripts::start(false).await;
+    let mut consumer = Consumer::open(context.clone(), fast()).await;
+    // Each begins to wait at another time of the half second between two looks.
+    let sending = async {
+        for (n, hostile) in (0..).zip(&hostile) {
+            append(&*context.log, &[scripts.exception(hostile, n)]).await;
+            tokio::time::sleep(Duration::from_millis(45)).await;
+        }
+        while files(context) < hostile.len() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::select! {
+        () = consumer.run() => {}
+        () = sending => {}
+    }
+
+    // Longer than from one of these times to the next.
+    consumer.options.gather = Duration::from_millis(200);
+    append(&*context.log, &[event(team, "e", "d", 50, &json!({}))]).await;
+    let start = std::time::Instant::now();
+    let watching = async {
+        while stored(context, team).await.is_empty() {
+            assert!(start.elapsed() < Duration::from_secs(5), "it never comes");
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    };
+    tokio::select! {
+        () = consumer.run() => {}
+        () = watching => {}
+    }
+    assert_eq!(files(context), 10);
 }

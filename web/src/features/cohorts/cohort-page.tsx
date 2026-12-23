@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate, useParams, useSearch } from '@tanstack/react-router'
-import { Copy, Ellipsis, RefreshCw, Trash2, X } from 'lucide-react'
+import { Copy, Download, Ellipsis, RefreshCw, Trash2, X } from 'lucide-react'
 import { useState } from 'react'
 
 import { useMutation } from '@/api/mutation'
@@ -18,6 +18,8 @@ import { type Column, DataTable } from '@/components/table'
 import { TimeAgo } from '@/components/time'
 import { toast } from '@/components/toast'
 import { UnsavedGuard } from '@/components/unsaved-guard'
+import { personsExportUrl } from '@/features/persons/api'
+import { download } from '@/lib/download'
 import { formatNumber, plural } from '@/lib/format'
 import { useEdits } from '@/lib/use-edits'
 
@@ -110,6 +112,14 @@ function Details({ cohort }: { cohort: Cohort }) {
           <Menu align="end" trigger={<Button icon={<Ellipsis size={16} aria-hidden />}>More</Button>}>
             <MenuItem icon={<RefreshCw size={14} aria-hidden />} onSelect={() => recalculate.mutate()}>
               Calculate now
+            </MenuItem>
+            <MenuItem
+              icon={<Download size={14} aria-hidden />}
+              onSelect={() =>
+                download(personsExportUrl(teamId, { filters: [{ type: 'cohort', key: 'id', value: cohort.id, operator: 'in' }] }))
+              }
+            >
+              Export persons as CSV
             </MenuItem>
             <MenuItem icon={<Copy size={14} aria-hidden />} onSelect={() => copy.mutate()}>
               Copy as a static cohort

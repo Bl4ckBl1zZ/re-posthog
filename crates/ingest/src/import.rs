@@ -13,6 +13,10 @@ use crate::rows::{self, Row, Rows};
 /// Large inserts on a slow disk.
 const TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
 
+/// Of one insert, unless it is one larger event. ClickHouse needs about twenty times as much
+/// for the columns that it takes out of the properties.
+const INSERT_BYTES: usize = 16 << 20;
+
 #[derive(Debug, Clone)]
 pub struct OldEvent {
     pub team_id: TeamId,
@@ -41,12 +45,13 @@ pub async fn import(
     events: &[OldEvent],
     run: &str,
 ) -> Result<Vec<Uuid>, clickhouse::Error> {
-    if events.is_empty() {
-        return Ok(vec![]);
-    }
     let mut broken = vec![];
     let mut rows = Rows::default();
     for event in events {
+        let size = event.properties.len() + event.person_properties.len();
+        if rows.len() + size > INSERT_BYTES {
+            store(clickhouse, std::mem::take(&mut rows), run).await?;
+        }
         let properties = Object::parse(&event.properties).unwrap_or_else(|_| {
             broken.push(event.uuid);
             Object::default()
@@ -75,10 +80,17 @@ pub async fn import(
             historical_migration: event.historical_migration,
         });
     }
+    store(clickhouse, rows, run).await?;
+    Ok(broken)
+}
+
+async fn store(clickhouse: &ClickHouse, rows: Rows, run: &str) -> Result<(), clickhouse::Error> {
+    if rows.count == 0 {
+        return Ok(());
+    }
     let data = rows.finish();
     let hash = Sha256::digest(&data);
     let hash: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
     let token = format!("import:{run}:{hash}");
-    rows::insert(clickhouse, data, &token, TIMEOUT).await?;
-    Ok(broken)
+    rows::insert(clickhouse, data, &token, TIMEOUT).await
 }
