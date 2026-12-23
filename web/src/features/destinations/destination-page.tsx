@@ -162,7 +162,7 @@ export function DestinationPage() {
         {saved.disabled_reason !== null && (
           <Banner tone="danger">
             This destination was switched off. {saved.disabled_reason} Events since then are not sent. What was waiting
-            is sent when you switch it on again.
+            is sent if you switch it on again within 7 days.
           </Banner>
         )}
         <Tabs

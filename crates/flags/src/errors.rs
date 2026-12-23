@@ -13,7 +13,7 @@ pub enum SdkError {
     Undecodable(String),
     #[error(
         "Decompressed request body exceeded {limit} bytes (got {size}). \
-         If this is a legitimate workload, contact PostHog support."
+         Send less in one request."
     )]
     TooLarge { size: usize, limit: usize },
     #[error(

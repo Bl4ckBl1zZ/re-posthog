@@ -140,7 +140,7 @@ export function ListPage() {
                 </LinkButton>
               }
             >
-              Turn on recording, and sessions appear here a few seconds after they start.
+              Once recording is on, sessions appear here a few seconds after they start.
             </EmptyState>
           )
         }
