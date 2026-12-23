@@ -47,6 +47,9 @@ impl Default for Limits {
     }
 }
 
+pub(crate) const TOO_MUCH_MEMORY: &str =
+    "The query needs too much memory. Use a shorter time range, or group by fewer values.";
+
 /// For queries that read the whole JSON of the events, which is most of the table.
 const JSON_TIMEOUT: Duration = Duration::from_secs(180);
 
@@ -467,9 +470,7 @@ fn explain(error: clickhouse::Error, query: &Compiled) -> RunError {
         241 if message.contains("(total)") || message.contains("User memory limit") => {
             RunError::Crowded
         }
-        241 => RunError::Limit(
-            "The query needs too much memory. Use a shorter time range, or group by fewer values.",
-        ),
+        241 => RunError::Limit(TOO_MUCH_MEMORY),
         158 | 307 => RunError::Limit("The query reads too much data. Use a shorter time range."),
         396 => RunError::Limit(TOO_LARGE),
         202 | 203 | 242 | 243 | 252 | 425 | 473 => RunError::Busy,

@@ -27,6 +27,8 @@ name=insight-speed-$EVENTS
 port=$((LANE_PORT_FIRST + 60))
 state=$LANE_DIR/insight-speed
 export CLICKHOUSE_URL=http://127.0.0.1:$port CLICKHOUSE_USER=analytics CLICKHOUSE_PASSWORD=speed CLICKHOUSE_DATABASE=analytics
+# The one of deploy/compose.yml whose queries together have a limit, so that events have room.
+export CLICKHOUSE_READ_USER=analytics_read CLICKHOUSE_READ_PASSWORD=speed
 
 config() {
   mkdir -p "$state"

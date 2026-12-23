@@ -19,6 +19,7 @@ The command builds what it needs and exits with 0 if all is well. It works in Gi
 | `survey-move` | The real posthog-js in browsers that were asked at a stand-in for PostHog: after `migrate copy` nobody is asked twice, and whoever was not asked is | After changes to surveys, flags or the copy of persons | 3 min | 1 slot |
 | `crash` | Disturbances in random order, databases away for up to 2 min | Every night, and after changes to the disk log or the writer | 35 min | 1 slot |
 | `load bursts`, `load idle`, `load overload` | Budgets of [architecture.md](architecture.md) | Before a release | 16, 12, 5 min | **Alone** |
+| `budget` | Memory and CPU of the shipped `compose.yml` on 2 CPUs and 4 GB: idle, 15 million events a month, 500 events a second, and that each event is stored once. `--events 15` stores 15 million first, `--cpus 0.8` stands for slow CPUs, `--gate` adds the gate. Numbers in [operations.md](operations.md#memory-and-cpu) | Before a release, and after changes to the settings of the databases | 9 min with `--minutes 2`, 45 with `--events 15 --minutes 5` | A VM |
 | `persons` | A million persons and 15 million events: how long people wait on the person pages, and whether the jobs and the outbox keep up, while 500 events a second arrive | After changes to persons, groups or their jobs | 15 min | A VM |
 | `load month` | A day of 15 million events a month, in one hour | Before a release | 62 min | **Alone** |
 | `soak` | The real image with `deploy/compose.yml` and everything at once, for leaks and backlogs | Before a release, and `--minutes 3` after changes to jobs or destinations | 6 h | 1 slot, `--mem 5` |
@@ -83,8 +84,14 @@ or killed from time to time, the app only in the first half, so that the growth 
 seen in the second. At the end:
 - every acknowledged event is visible exactly once, as in `load`, and every acknowledged exception
 - the webhook got every event it is for, and the chat service got none twice
+- each new error was announced once
 - no jobs or deliveries wait, none failed for good, nothing ended by itself or ran out of memory
 - no container has used more disk than its budget, which grows with the number of events: `BUDGETS` in `tests/soak/run.ts`
+
+23 December 2026, `79d4ad4a`, 27 minutes on a VM with 7 restarts and kills: 64,800 of 64,800 events, 648 recordings, 324
+exceptions and 841 webhook calls, none missing or doubled. The app used up to 46 MB of memory without the page cache,
+Postgres 85 and ClickHouse 251. Not run yet: 6 hours. The disk log takes 2.35 GB for a million of these events, since it
+keeps them for 48 hours.
 
 ## Results of the loss tests
 

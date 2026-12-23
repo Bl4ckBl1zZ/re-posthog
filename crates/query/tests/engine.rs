@@ -833,7 +833,7 @@ async fn long_queries_leave_a_place_for_others() {
 
 #[tokio::test]
 async fn limits_stop_queries() {
-    let (_, engine, team) = setup(|_| {}).await;
+    let (context, engine, team) = setup(|_| {}).await;
     let target = engine.target(team.id).await.unwrap();
     let run = async |query: &str, limits: Limits| {
         let run = Run {
@@ -865,6 +865,14 @@ async fn limits_stop_queries() {
             .await
             .starts_with("The query needs too much memory.")
     );
+    // It was tried again with one thread, which needs less.
+    let log = "SELECT Settings['max_threads'] FROM system.query_log WHERE event_date >= today() - 1 \
+        AND Settings['max_memory_usage'] = '50000000' AND exception_code = 241 \
+        AND current_database = currentDatabase() ORDER BY event_time_microseconds DESC LIMIT 2";
+    let flush = context.clickhouse.statement("SYSTEM FLUSH LOGS query_log");
+    flush.execute().await.unwrap();
+    let threads = context.clickhouse.statement(log).execute().await.unwrap();
+    assert_eq!(String::from_utf8_lossy(&threads), "1\n2\n");
     let result = Limits {
         result_bytes: 1000,
         ..normal

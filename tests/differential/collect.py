@@ -238,7 +238,8 @@ class Run:
         self.refuse_old_events()
         if "replays" in self.sections:
             # Before the events: what takes recordings looks at the settings only now and then.
-            self.side.set_team(session_recording_opt_in=True, capture_console_log_opt_in=True)
+            console = {"capture_console_log_opt_in": True}
+            self.side.set_team(session_recording_opt_in=True, **(console if self.side.clickhouse else {"settings": console}))
         if "flags" in self.sections:
             attempt(lambda: self.flag_cohort)   # an error shows up in the section
         self.send()
