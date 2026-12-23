@@ -42,6 +42,20 @@ Days and weeks are those of the project: its time zone and its first day of the 
 - Persons of stickiness are those of one series, not of all.
 - Of events of one person at the same microsecond, paths take them by name.
 
+## Correlation
+
+`FunnelCorrelationQuery` says which events (`funnelCorrelationType: events`) or which properties of people
+or groups (`properties`, named in `funnelCorrelationNames`, at most 20) go with coming through a funnel.
+
+- Who entered, when, and who came through is what the funnel itself says, without its breakdown.
+- An event counts once for each person who did it after the first step and before the last one, or before
+  the time for the funnel was over. Steps are left out.
+- Odds ratio: `(s + 1) * (F - f + 1) / ((S - s + 1) * (f + 1))`, with `s` of `S` who came through and `f` of `F`
+  who got lost. Less than 25 people, or 2% if that is fewer, are left out. The 50 strongest on each side are shown.
+- `FunnelCorrelationActorsQuery` gives the people behind a number, also for a cohort.
+- 20 million events of 500,000 people in 180 days, with 2 CPUs: 17 s for events, 6 s for two properties, and
+  0.4 GB in ClickHouse.
+
 ## Speed
 
 `tools/test/insight-speed` fills a ClickHouse that has the limits of the real one with 90

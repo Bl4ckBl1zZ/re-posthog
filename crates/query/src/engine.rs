@@ -1131,12 +1131,14 @@ impl QueryEngine for Engine {
             "ActorsQuery"
             | "InsightActorsQuery"
             | "StickinessActorsQuery"
-            | "FunnelsActorsQuery" => insight.actors(&laid_under(node, &request)?).await,
+            | "FunnelsActorsQuery"
+            | "FunnelCorrelationActorsQuery" => insight.actors(&laid_under(node, &request)?).await,
             "InsightActorsQueryOptions" => {
                 let node = laid_under(node, &request)?;
                 insight.actors_options(&node).await
             }
             "FunnelsQuery" => insight.funnels(&laid_over(node, &request)?).await,
+            "FunnelCorrelationQuery" => insight.correlation(&laid_under(node, &request)?).await,
             "HogQLQuery" => self.hogql(&target, node, &request).await,
             "EventsQuery" => self.events(&target, node).await,
             kind if traces::KINDS.contains(&kind) => {

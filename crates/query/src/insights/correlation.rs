@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::actors::{Actors, Who};
-use super::funnels::{Entrant, FunnelsQuery};
+use super::funnels::{Entrant, FunnelsQuery, known_actor};
 use super::nodes::Node;
 use super::range::Range;
 use super::{Insight, Made, bad, hogql, read, resolved};
@@ -131,7 +131,10 @@ fn odds((done, lost): Counts, (all_done, all_lost): Counts) -> f64 {
 }
 
 /// The strongest first, and those that say nothing not at all.
-fn ranked(found: impl IntoIterator<Item = (String, Option<String>, Counts)>, all: Counts) -> Vec<Found> {
+fn ranked(
+    found: impl IntoIterator<Item = (String, Option<String>, Counts)>,
+    all: Counts,
+) -> Vec<Found> {
     let least = LEAST.min(LEAST_SHARE * (all.0 + all.1) as f64);
     let mut list: Vec<Found> = found
         .into_iter()
@@ -289,15 +292,15 @@ impl Insight<'_> {
         let value = chosen.values.iter().flatten().next().cloned();
         let event = chosen.event.and_then(|node| node.event);
         // Who has no such property is found by leaving out who has it.
-        let wants_ids = value.as_ref().is_some_and(|one| wanted(&one.value).is_empty());
+        let wants_ids = value
+            .as_ref()
+            .is_some_and(|one| wanted(&one.value).is_empty());
         let (entered, range, _) = self.funnel_entrants(&funnel, wants_ids).await?;
         let ids = entered.ids;
         let mut entrants: Entrants = entered.keys.into_iter().zip(entered.who).collect();
         entrants.retain(|_, one| one.is_done == is_done);
         let ids = match (event, value) {
-            (Some(event), None) => {
-                self.who_did(&funnel, &range, &event, entrants).await?
-            }
+            (Some(event), None) => self.who_did(&funnel, &range, &event, entrants).await?,
             (None, Some(one)) if wants_ids => {
                 let known = self.who_has(who, &one.key, None, &range, &entrants).await?;
                 let known: HashSet<Key> = known.iter().map(|id| key(id)).collect();
@@ -326,11 +329,7 @@ impl Insight<'_> {
         let time = || field(["timestamp"]);
         let actor = self.funnel_actor(funnel)?;
         let mut all = range.conditions(&time());
-        if actor.to_string() != field(["person_id"]).to_string() {
-            let known = compare(CompareOp::NotEq, call("toString", [actor.clone()]), "");
-            all.push(compare(CompareOp::NotEq, actor.clone(), null()));
-            all.push(known);
-        }
+        all.extend(known_actor(&actor));
         let mut names = BTreeSet::new();
         step_names(&funnel.series, &mut names);
         if let Some(only) = only {
@@ -372,12 +371,16 @@ impl Insight<'_> {
             let Some(one) = entrants.get(&key(&actor)) else {
                 return Ok(());
             };
-            let own = times.iter().zip(&names).filter(|(time, _)| one.covers(**time));
+            let own = times
+                .iter()
+                .zip(&names)
+                .filter(|(time, _)| one.covers(**time));
             let own: HashSet<&str> = own.map(|(_, name)| name.as_str()).collect();
             for name in own {
+                let is_full = all.0.len() >= MAX_EVENTS;
                 match all.0.get_mut(name) {
                     Some(counts) => add(counts, one.is_done),
-                    None if all.0.len() >= MAX_EVENTS => {
+                    None if is_full => {
                         return Err(RunError::Limit("There are too many different events."));
                     }
                     None => add(all.0.entry(name.to_owned()).or_default(), one.is_done),
@@ -428,7 +431,10 @@ impl Insight<'_> {
         if let Who::Group(index) = who {
             query = query.filter(eq(field(["index"]), i64::from(index)));
         }
-        Ok(only.into_iter().fold(query, |query, one| query.filter(one)).build())
+        Ok(only
+            .into_iter()
+            .fold(query, |query, one| query.filter(one))
+            .build())
     }
 
     async fn by_value(
@@ -461,7 +467,9 @@ impl Insight<'_> {
             }
             Ok(())
         };
-        let (mut all, made) = self.fold::<ByValue>(&query, self.age(range), rules, each).await?;
+        let (mut all, made) = self
+            .fold::<ByValue>(&query, self.age(range), rules, each)
+            .await?;
         // Without any person in the table.
         all.0.resize_with(names.len(), || Some(HashMap::new()));
         Ok((all, made))
@@ -515,7 +523,9 @@ impl Correlation {
             }
         }
         match names.len() {
-            0 => Err(bad("Choose at least one property in `funnelCorrelationNames`.")),
+            0 => Err(bad(
+                "Choose at least one property in `funnelCorrelationNames`.",
+            )),
             count if count > MAX_PROPERTIES => {
                 Err(bad(format!("Choose at most {MAX_PROPERTIES} properties.")))
             }
@@ -558,8 +568,13 @@ mod tests {
         // With 100 people, 2 are enough.
         let small = [("one", (1, 0)), ("two", (2, 0))];
         assert_eq!(names(&small, (50, 50)), ["two"]);
-        let many: Vec<_> = (0..200u64).map(|n| (n.to_string(), None, (n + 100, 0))).collect();
-        let shown = ranked(many.into_iter().chain([("lost".into(), None, (0, 90))]), all);
+        let many: Vec<_> = (0..200u64)
+            .map(|n| (n.to_string(), None, (n + 100, 0)))
+            .collect();
+        let shown = ranked(
+            many.into_iter().chain([("lost".into(), None, (0, 90))]),
+            all,
+        );
         assert_eq!(shown.len(), SHOWN + 1);
         assert!(shown.iter().any(|one| one.name == "lost"));
     }

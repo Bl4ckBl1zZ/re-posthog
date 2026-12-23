@@ -1054,6 +1054,31 @@ async fn paths_of_a_funnel() {
     assert_eq!(error, "The funnel does not have this step.");
 }
 
+/// Some events belong to no visit, and so to no path.
+#[tokio::test]
+async fn paths_of_a_funnel_of_something_else() {
+    let visit = |name: &str| json!({"visit": name});
+    let seen: Vec<Seen<'static>> = vec![
+        (1, "view", "2024-05-01 10:00:00", visit("a")),
+        (1, "cart", "2024-05-01 10:00:20", visit("a")),
+        (1, "buy", "2024-05-01 10:00:30", visit("a")),
+        (2, "view", "2024-05-01 10:00:00", visit("b")),
+        (2, "cart", "2024-05-01 10:00:10", json!({})),
+        (2, "help", "2024-05-01 10:00:20", visit("")),
+        (2, "help", "2024-05-01 10:00:25", json!({"visit": null})),
+    ];
+    let server = server(|_| {}, &seen).await;
+    let steps = ["view", "cart"].map(|event| json!({"kind": "EventsNode", "event": event}));
+    let funnel = json!({"kind": "FunnelsQuery", "series": steps,
+        "dateRange": {"date_from": "2024-05-01", "date_to": "2024-05-02"},
+        "funnelsFilter": {"funnelAggregateByHogQL": "properties.visit"}});
+    let of = json!({"funnelPathType": "funnel_path_after_step", "funnelStep": 1, "funnelSource": funnel});
+    let query = put(paths(json!({})), "funnelPathsFilter", of);
+    let mut found = edges(&server.results(query).await);
+    found.sort();
+    assert_eq!(found, ["1_view 2_cart 1 20000", "2_cart 3_buy 1 10000"]);
+}
+
 #[tokio::test]
 async fn persons_of_paths() {
     let server = server(|_| {}, &walks()).await;

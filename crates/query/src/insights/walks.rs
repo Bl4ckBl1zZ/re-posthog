@@ -11,7 +11,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::actors::DataPoint;
-use super::funnels::{FunnelsQuery, Someone};
+use super::funnels::{FunnelsQuery, Someone, known_actor};
 use super::paths::{Edge, Paths};
 use super::range::Range;
 use super::{Insight, Made, bad, hogql, read};
@@ -174,8 +174,10 @@ impl Paths {
         let query: FunnelsQuery = read(&of.funnel_source)?;
         let Funnel { windows, cut } = self.funnel(insight, of).await?;
         let make = || {
-            let actor = call("toString", [insight.funnel_actor(&query)?]);
+            let actor = insight.funnel_actor(&query)?;
             let events = self.events(insight, range, false)?;
+            let events = events.filter(and(known_actor(&actor)));
+            let actor = call("toString", [actor]);
             let events = events.column(actor.named("actor")).build();
             let person = || field(["person"]);
             let own = select([

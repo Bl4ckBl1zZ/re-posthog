@@ -319,6 +319,26 @@ fn insights() -> Vec<(&'static str, Value)> {
             json!({"kind": "FunnelsQuery", "series": [view(), node("item viewed")],
                 "funnelsFilter": {"funnelVizType": "trends"}}),
         ),
+        (
+            "funnel correlation events",
+            json!({"kind": "FunnelCorrelationQuery", "funnelCorrelationType": "events",
+                "source": {"kind": "FunnelsQuery", "series": [view(), node("purchase")]}}),
+        ),
+        (
+            "funnel correlation persons",
+            json!({"kind": "FunnelCorrelationQuery", "funnelCorrelationType": "properties",
+                "funnelCorrelationNames": ["plan", "email"],
+                "source": {"kind": "FunnelsQuery", "series": [view(), node("purchase")]}}),
+        ),
+        (
+            "people of funnel correlation",
+            json!({"kind": "ActorsQuery", "select": ["person"],
+                "source": {"kind": "FunnelCorrelationActorsQuery",
+                    "funnelCorrelationPersonConverted": true,
+                    "funnelCorrelationPersonEntity": node("item viewed"),
+                    "source": {"kind": "FunnelCorrelationQuery",
+                        "source": {"kind": "FunnelsQuery", "series": [view(), node("purchase")]}}}}),
+        ),
         ("lifecycle", kind("LifecycleQuery", view())),
         ("lifecycle any event", kind("LifecycleQuery", any())),
         ("stickiness", kind("StickinessQuery", view())),
@@ -475,6 +495,18 @@ async fn measure() {
             );
         }
     }
+    // Funnels, paths and correlation keep people here.
+    println!("our own memory at most: {} MB", own_peak() / 1000);
+}
+
+/// In KB, since the process began.
+fn own_peak() -> u64 {
+    let status = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
+    let line = status.lines().find(|line| line.starts_with("VmHWM"));
+    let number = line.and_then(|line| line.split_whitespace().nth(1));
+    number
+        .and_then(|text| text.parse().ok())
+        .unwrap_or_default()
 }
 
 /// The tiles of a dashboard, all of which load at once.

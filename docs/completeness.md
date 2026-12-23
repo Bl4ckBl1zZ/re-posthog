@@ -19,7 +19,7 @@ reading code and tests at 7fc77b15 on 2026-12-23. No test was run for this page;
 | Persons | `persons` (find, filter, change, merge, split, delete one or several, export as CSV), `web` (a person with everything that is linked, called by the property that the project chose); `crates/persons/src/tests` | None | - |
 | Groups | `persons` (groups with events and people, the groups of a person); `crates/api/tests/insights`, `crates/flags/tests` | None | - |
 | Trends | `insights` (built in the editor, numbers checked), `pages` (each kind opens without an error), `cohorts` and `dashboards` (one number checked); numbers: `crates/query/tests/trends.rs`, `golden.rs`, `tests/differential`; editor: `web/e2e/insights.spec.ts`, `web/src/features/insights/*.test.tsx` | No confidence intervals, no lines for alert thresholds, no choice of single days of the week in the editor; copied ones are kept | Annoying |
-| Funnels | As trends; `crates/query/tests/funnels.rs`, `funnels_random.rs` | No correlation analysis ([differences.md](differences.md)) | Annoying |
+| Funnels | As trends; `crates/query/tests/funnels.rs`, `funnels_random.rs` | None found | Minor |
 | Retention | As trends; `crates/query/tests/people_over_time.rs` | None found | Minor |
 | Paths | As retention | None found | Minor |
 | Dashboards | `dashboards` (template, filters, breakdown, text, layout, people, link, groups, widgets, deleting), `features`; `crates/product/tests/api.rs` | Widgets of products that do not exist here show only their name | Minor |

@@ -11,7 +11,7 @@ use futures::stream::{self, StreamExt as _, TryStreamExt as _};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use super::actors::DataPoint;
+use super::actors::{DataPoint, Who};
 use super::breakdown::{Breakdown, BreakdownInput, Kind};
 use super::nodes::Node;
 use super::range::{Bucket, DateInput, Interval, Range};
@@ -160,6 +160,46 @@ pub(super) struct Someone {
     pub before: Option<i64>,
     /// The uuid, session and window of the event of the step, if they were asked for.
     pub event: Vec<String>,
+}
+
+/// Someone who entered a funnel. Times are in microseconds. Kept without the names of the
+/// fields, as there can be a million of them.
+#[derive(Debug, Clone, Copy, Hash, Serialize, Deserialize)]
+#[serde(from = "(i64, i64, bool)", into = "(i64, i64, bool)")]
+pub(super) struct Entrant {
+    /// The first step.
+    pub from: i64,
+    /// The last step, or when the time for it was over.
+    pub to: i64,
+    pub is_done: bool,
+}
+
+impl From<(i64, i64, bool)> for Entrant {
+    fn from((from, to, is_done): (i64, i64, bool)) -> Self {
+        Self { from, to, is_done }
+    }
+}
+
+impl From<Entrant> for (i64, i64, bool) {
+    fn from(one: Entrant) -> Self {
+        (one.from, one.to, one.is_done)
+    }
+}
+
+impl Entrant {
+    /// Whether this was on their way through the funnel.
+    pub fn covers(self, time: i64) -> bool {
+        self.from < time && time < self.to
+    }
+}
+
+/// Everyone who entered a funnel, in lists of the same length.
+#[derive(Debug, Default, Serialize, Deserialize)]
+pub(super) struct Entered {
+    pub keys: Vec<(u64, u64)>,
+    pub who: Vec<Entrant>,
+    /// Only if they were asked for, as they need much more room.
+    pub ids: Vec<String>,
 }
 
 /// The time in microseconds, the bits of its steps and exclusions, and its value.
@@ -737,6 +777,18 @@ enum Pick {
     Entrance(usize, bool),
 }
 
+/// Leaves out events that belong to nobody, such as those without a session.
+pub(super) fn known_actor(actor: &Expr) -> Vec<Expr> {
+    if actor.to_string() == field(["person_id"]).to_string() {
+        return vec![];
+    }
+    let text = call("toString", [actor.clone()]);
+    vec![
+        compare(CompareOp::NotEq, actor.clone(), null()),
+        compare(CompareOp::NotEq, text, ""),
+    ]
+}
+
 /// The breakdown of a funnel, which has its own rules for them.
 pub(super) struct By {
     breakdown: Breakdown,
@@ -915,11 +967,7 @@ impl Insight<'_> {
         ];
         all.extend(range.gaps(&time()));
         all.extend(self.shared_filters(&query.properties, query.filter_test_accounts)?);
-        if actor.to_string() != field(["person_id"]).to_string() {
-            let known = compare(CompareOp::NotEq, call("toString", [actor.clone()]), "");
-            all.push(compare(CompareOp::NotEq, actor.clone(), null()));
-            all.push(known);
-        }
+        all.extend(known_actor(&actor));
         if let Some(only) = wanted.only {
             let only = only.iter().map(|id| id.as_str().into());
             all.push(is_in(call("toString", [actor.clone()]), only));
@@ -1162,6 +1210,62 @@ impl Insight<'_> {
         let mut people = folded.0;
         people.sort_by(|a, b| a.id.cmp(&b.id));
         Ok(people)
+    }
+
+    pub(super) fn funnel_who(&self, query: &FunnelsQuery) -> Who {
+        match query.aggregate_by() {
+            Some("properties.$session_id") => Who::Session,
+            Some(_) => Who::Other,
+            None => self.who(query.group),
+        }
+    }
+
+    /// Who entered the funnel, whatever their breakdown is, and who came to the last step.
+    pub(super) async fn funnel_entrants(
+        &self,
+        query: &FunnelsQuery,
+        wants_ids: bool,
+    ) -> Result<(Entered, Range, Made), ApiError> {
+        let mut query = query.clone();
+        query.breakdown_filter = None;
+        if let Some(filter) = &mut query.funnels_filter {
+            filter.funnel_viz_type = None;
+        }
+        let (range, _) = self.funnel_ranges(&query).await?;
+        let plan = query.plan(0)?;
+        let wanted = Wanted {
+            ids: true,
+            only: None,
+        };
+        let everyone = Part { cohort: None };
+        let events = self.funnel_events(&query, &plan, None, everyone, &range, wanted);
+        let events = events.map_err(hogql)?;
+        let rules = format!("entrants {wants_ids} {plan:?}");
+        let add = move |all: &mut Entered, line: &[u8]| {
+            let actor = plan.read(line)?;
+            let reached = actor.walked.iter().find_map(|one| plan.reached(one));
+            let Some((reached, from)) = reached.and_then(|reached| {
+                let from = *reached.times.first()?;
+                Some((reached, from))
+            }) else {
+                return Ok(());
+            };
+            let is_done = reached.steps & (1 << (plan.rules.count - 1)) != 0;
+            let last = reached.times.last().copied().unwrap_or(from);
+            let to = if is_done {
+                last
+            } else {
+                from + plan.rules.window
+            };
+            all.keys.push(super::correlation::key(&actor.id));
+            all.who.push(Entrant { from, to, is_done });
+            if wants_ids {
+                all.ids.push(actor.id);
+            }
+            Ok(())
+        };
+        let (all, made) = self.fold(&events, self.age(&range), rules, add).await?;
+        Ok((all, range, made))
     }
 
     /// The breakdown of a result, and its underlying value.
