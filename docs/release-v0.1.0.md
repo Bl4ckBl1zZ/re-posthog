@@ -15,6 +15,7 @@ The published version will be one more build, after the migrations are frozen. T
 - The features of all three stages of the [plan](../PLAN.md) are built, with the gaps below.
 - In the tests that stopped programs, cut the power, filled disks or sent too much, no acknowledged event was lost or stored twice.
 - It stays within its budget of memory and CPU.
+- **One serious security finding is open:** somebody who is signed in can use up the memory of the server.
 - **7 server tests failed** and were not repeated yet. Parts of the attack suite failed on 4 CPUs.
 - **Most tests of install, backup and update ran on earlier versions only**, and it never ran on a real ARM server.
 - Large questions over 90 million events can take minutes or fail.
@@ -88,7 +89,8 @@ Done on 22 and 23 December by agents that also built parts of the program, not b
 from reading code. **It was never done as a whole on `1107cf16`:** they read the code of that time, not every line, and later
 single changes. On `1107cf16` only the attack suite ran.
 
-All critical and high findings that the reviewers know of are fixed, and the fixes are in `1107cf16`. "Critical" and "high" are their own ratings:
+**One high finding is open in `1107cf16`**, the first line under *Open*. All other critical and high ones that the reviewers know of
+are fixed there. "Critical" and "high" are their own ratings:
 
 | Where | Found | Fixed in |
 |---|---|---|
@@ -96,7 +98,7 @@ All critical and high findings that the reviewers know of are fixed, and the fix
 | AI calls | 2 high: small requests that took gigabytes of memory | `1e73f65c`, `cb5c1362` |
 | Logs, traces, flags | 1 high: small packed uploads that could end the app. New in `1107cf16` | `a85cd8fe`, `ba32185e` |
 | Slow connections of strangers | 1 high: they used up the memory | `96e1db1b` |
-| Persons and destinations | 2 high: memory for many large persons or events | `b7cab482`, `ae809138`; for destinations no commit was named |
+| Persons and destinations | 2 high: memory for many large persons or events | `b7cab482`, `ae809138`, `d80144db` |
 | Accounts | 6 high, in three checks: logins, resets of passwords, rights of keys | `e7446655`, `b9cbe1de`, `7e4df05e` |
 | Copy from PostHog | 3 high: odd or hostile data of the source | `53869793` |
 
@@ -106,6 +108,8 @@ that was built anew for each request (`5119dee2`).
 
 Open:
 
+- **OPEN, high:** somebody who is signed in can use up the memory of the server. Strangers cannot. High if people of other
+  owners have projects on the server, medium if all belong to one owner. The details follow once it is fixed.
 - **OPEN, running:** a reading of what changed late in error tracking, experiments, logs, capture, AI, flags, recordings and surveys, and a
   first separate review of the requests that the server sends to others (destinations, alerts, source maps, storage). So far
   only their author had read and tested these.
@@ -239,6 +243,8 @@ The copy takes about 3.3 minutes for each million events, measured up to 6 milli
 
 ## Open before the release
 
+- [ ] **OPEN** Decide on the open high finding of the security review, and fix it
+- [ ] **OPEN** The end of the two security reviews that still run
 - [ ] **OPEN** Repeat the 7 failed server tests, and find the cause of those that fail again
 - [ ] **OPEN** Unit tests of the web app on `1107cf16`
 - [ ] **OPEN** Idle, changes of persons under load, and a move of surveys on `1107cf16`
