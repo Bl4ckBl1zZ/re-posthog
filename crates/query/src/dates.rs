@@ -41,6 +41,12 @@ impl Clock {
 
     /// Reads one date. As in PostHog, relative dates keep the current time of day.
     pub fn parse(&self, text: &str) -> Option<(DateTime<Utc>, Precision)> {
+        // Outside of this ClickHouse has no times.
+        let is_known = |time: &DateTime<Utc>| (1900..2299).contains(&time.year());
+        self.read(text).filter(|(time, _)| is_known(time))
+    }
+
+    fn read(&self, text: &str) -> Option<(DateTime<Utc>, Precision)> {
         let text = match text.trim() {
             "today" => "dStart",
             text => text,
@@ -398,6 +404,8 @@ mod tests {
             "2024-13-01",
             "-99999999999d",
             "-4294967295y",
+            "+262000-01-01T00:00:00Z",
+            "0000-01-01",
         ] {
             assert_eq!(clock.parse(text), None, "{text}");
         }

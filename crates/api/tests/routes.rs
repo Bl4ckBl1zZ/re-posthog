@@ -10,6 +10,8 @@
 //!   [`BY_KEY`] or [`OPEN`]. Better: put it into the document.
 #![allow(clippy::unwrap_used)]
 
+#[path = "routes/bad_input.rs"]
+mod bad_input;
 #[path = "accounts/support.rs"]
 #[allow(dead_code)]
 mod support;
