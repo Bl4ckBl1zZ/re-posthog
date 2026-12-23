@@ -23,6 +23,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import check
 import compare
+import dashboards
 from broad import Broad, point_of
 import collect
 from collect import Gone, Run, Side, load, save, tidy
@@ -185,7 +186,7 @@ class PagesTest(unittest.TestCase):
     def make(self, posthog):
         side = Side({**LOCAL, "clickhouse_url": "http://127.0.0.1:9", **({"product": "posthog"} if posthog else {})})
         run = Run(side, 5, 6000, "v~", log=lambda _: None, sections=pages.PAGES, kind="full")
-        side.check, side.set_team = lambda: None, lambda **_: None
+        side.check, side.set_team, side.call = lambda: None, lambda **_: None, lambda *_: {}
         return pages.Pages(run, Broad(run, {"v~a": "p-1", "v~b": "p-1"}))
 
     def test_names_are_those_of_the_answers(self):
@@ -230,6 +231,48 @@ class PagesTest(unittest.TestCase):
         shown = self.make(True)
         shown.broad.ask = lambda _: {"results": [{"id": "t", "person": {"uuid": "p-1", "distinct_id": "v~b"}, "events": [{"id": "e", "properties": {"x": 1}}]}]}
         self.assertEqual(shown.traces({})["rows"], [{"id": "t", "who": "v~a", "events": [{"id": "e", "properties": {"x": 1}}]}])
+
+
+class DashboardsTest(unittest.TestCase):
+    """Dashboards after a move."""
+
+    def side(self, change=lambda tiles: None, there=(1, 2)):
+        query = {"kind": "InsightVizNode", "source": {"kind": "TrendsQuery"}}
+        tiles = [{"id": 7, "color": None, "layouts": {"sm": {"x": 1}}, "insight": {"id": 3, "name": "a", "query": query, "result": [{"label": "l", "data": [1, 2], "persons_urls": ["/x"]}]}},
+                 {"id": 8, "text": {"body": "hello"}}, {"id": 9, "insight": {"name": "sql", "query": {"kind": "DataVisualizationNode", "source": {"kind": "HogQLQuery"}}, "result": [[1]]}}]
+        change(tiles)
+
+        def api(method, path, body=None, tries=5):
+            if "limit" in path:
+                return {"results": [{"id": number, "name": f"board {number}"} for number in there]}
+            return {"name": "board", "tiles": tiles}
+
+        side = Side(LOCAL)
+        side.api = api
+        return side
+
+    def found(self, *sides):
+        return dashboards.compare(*sides, log=lambda _: None)
+
+    def test_equal(self):
+        self.assertEqual(self.found(self.side(), self.side(lambda tiles: tiles[0]["insight"]["result"][0].pop("persons_urls"))), ([], 6, 6))
+
+    def test_finds(self):
+        cases = {"a number": lambda tiles: tiles[0]["insight"]["result"][0]["data"].__setitem__(1, 3), "a tile": lambda tiles: tiles.pop(), "a text": lambda tiles: tiles[1]["text"].update(body="x"),
+                 "a name": lambda tiles: tiles[0]["insight"].update(name="b"), "a place": lambda tiles: tiles[0]["layouts"]["sm"].update(x=2),
+                 "a table": lambda tiles: tiles[2]["insight"].update(result=[[2]]), "no answer": lambda tiles: tiles[0]["insight"].update(result=None)}
+        for name, change in cases.items():
+            with self.subTest(name):
+                self.assertTrue(self.found(self.side(), self.side(change))[0])
+        self.assertEqual(self.found(self.side(), self.side(there=(1,)))[0], [("dashboard 2 board 2", "there", "missing")])
+
+    def test_both_failing_is_a_difference(self):
+        def broken():
+            side = self.side()
+            whole = side.api
+            side.api = lambda method, path, *more: whole(method, path) if "limit" in path else (_ for _ in ()).throw(RuntimeError("500"))
+            return side
+        self.assertTrue(self.found(broken(), broken())[0])
 
 
 class CompareTest(unittest.TestCase):

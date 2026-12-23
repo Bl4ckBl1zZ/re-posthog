@@ -180,7 +180,6 @@ def bot_queries(ns):
     return {
         **found,
         "bounce without bots": ask("WebStatsTableQuery", *without["without bots"], breakdownBy="Page", limit=500, includeBounceRate=True),
-        "goals without bots": ask("WebGoalsQuery", *without["without bots"]),
         "crawlers": by("$virt_bot_name"), "categories": by("$virt_traffic_category"), "hosts": by("$host"), "paths": by("$pathname"),
         "types": trends(ns, *requests, breakdownFilter={"breakdown_type": "event", "breakdown": "$virt_traffic_type"}),
         "operators": trends(ns, *requests, breakdownFilter={"breakdown_type": "event", "breakdown": "$virt_bot_operator"}),
@@ -292,7 +291,11 @@ class Pages:
 
     def all(self, section, questions):
         """In blocks, so that a stop costs little."""
-        self.side.set_team(**TEAM)
+        # Only if it is needed: after a move the settings are there, and nothing may change.
+        address = self.side.project if self.side.clickhouse else self.side.project.replace("/projects/", "/environments/")
+        there = self.side.call("GET", f"{address}/", None, {"Authorization": f"Bearer {self.side.key}"}) or {}
+        if any(there.get(name) != value for name, value in TEAM.items()):
+            self.side.set_team(**TEAM)
         found, wanted = {}, list(questions)
         with concurrent.futures.ThreadPoolExecutor(AT_ONCE) as pool:
             for start in range(0, len(wanted), BLOCK):

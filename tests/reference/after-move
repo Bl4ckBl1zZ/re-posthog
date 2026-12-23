@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# What a team sees after the move, asked of our server with the moved data. The step `ask` of
+# crates/api/tests/whole_move.rs calls it, while the old one still runs:
+#   after-move OLD.json NEW.json
+# RECORDED has the folder of tests/reference/window with the answers of PostHog, FOLDER is for ours.
+set -euo pipefail
+here=$(dirname "$(readlink -f "$0")")/../differential
+old=$1 new=$2 failed=0
+folder=${FOLDER:?where to put the answers}
+mkdir -p "$folder"
+echo "== dashboards at $(date +%T)"
+python3 -I "$here/dashboards.py" "$old" "$new" --report "$folder/dashboards.json" || failed=1
+for name in ${RECORDED:+full}; do
+  [[ -e $RECORDED/$name.json.gz ]] || { echo "== no recording $name"; failed=1; continue; }
+  echo "== pages at $(date +%T)"
+  python3 -I "$here/diff.py" collect --to "$new" -o "$folder/$name.json.gz" --loaded --shared-project --like "$RECORDED/$name.json.gz" || failed=1
+  python3 -I "$here/diff.py" compare "$RECORDED/$name.json.gz" "$folder/$name.json.gz" || failed=1
+done
+echo "== after the move: $failed at $(date +%T)"
+exit "$failed"
