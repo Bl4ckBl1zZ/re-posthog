@@ -248,7 +248,13 @@ impl Breakdown {
             .unwrap_or(VALUES)
             .min(1000);
         let cleans_paths = input.breakdown_path_cleaning == Some(true);
-        let kind = if is_multiple {
+        let is_cohort = |part: &PartInput| part.r#type.as_deref() == Some("cohort");
+        // The same as `breakdown_type: "cohort"` with a list of ids.
+        let are_cohorts = is_multiple && parts.iter().all(is_cohort);
+        let kind = if are_cohorts {
+            let ids = parts.iter().map(|part| &part.property);
+            Self::cohorts(ids, &mut limit)?
+        } else if is_multiple {
             let parts = parts.iter().take(3);
             let parts = parts.map(|part| Part::new(part, cleans_paths, target));
             Kind::Properties(parts.collect::<Result<_, _>>()?)
@@ -259,14 +265,7 @@ impl Breakdown {
                 Value::Array(list) => list.as_slice(),
                 one => std::slice::from_ref(one),
             };
-            let ids = list.iter().map(|value| match value.as_str() {
-                Some("all") => Ok(0),
-                _ => super::nodes::id(value)
-                    .ok_or_else(|| wrong("A breakdown by cohorts needs their ids.")),
-            });
-            let ids: Vec<i64> = ids.collect::<Result<_, _>>()?;
-            limit = limit.max(ids.len());
-            Kind::Cohorts(ids)
+            Self::cohorts(list.iter(), &mut limit)?
         } else {
             let property = match &input.breakdown {
                 Value::Array(list) => list.first().cloned().unwrap_or_default(),
@@ -283,10 +282,24 @@ impl Breakdown {
         };
         Ok(Some(Self {
             kind,
-            is_multiple,
+            is_multiple: is_multiple && !are_cohorts,
             limit,
             hides_other: input.breakdown_hide_other_aggregation == Some(true),
         }))
+    }
+
+    fn cohorts<'v>(
+        list: impl Iterator<Item = &'v Value>,
+        limit: &mut usize,
+    ) -> Result<Kind, Error> {
+        let ids = list.map(|value| match value.as_str() {
+            Some("all") => Ok(0),
+            _ => super::nodes::id(value)
+                .ok_or_else(|| wrong("A breakdown by cohorts needs their ids.")),
+        });
+        let ids: Vec<i64> = ids.collect::<Result<_, _>>()?;
+        *limit = ids.len().max(*limit);
+        Ok(Kind::Cohorts(ids))
     }
 
     /// Funnels have lists of values, except for groups, and at most 25 without "Other".

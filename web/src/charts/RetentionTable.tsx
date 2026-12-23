@@ -63,6 +63,7 @@ export function RetentionTable(props: RetentionProps) {
     <Frame
       chart={props}
       isTable
+      scrolls
       empty={!cohorts.length || cohorts.every(({ size }) => !size)}
       table={() => ({
         columns: ['Cohort', 'Size', ...periods.flatMap((period) => [`${period} (count)`, amounts ? period : `${period} (%)`]), ...(inProgress ? ['In progress from'] : [])],

@@ -207,6 +207,11 @@ async fn command(environment: &[(String, String)], args: &[&str]) -> (u8, String
             if table["title"] == "Postgres tables with rows outside our map" {
                 println!("  {}: {}", table["title"], table["rows"]);
             }
+            if table["title"] == "ClickHouse tables with rows" {
+                let rows = table["rows"].as_array().into_iter().flatten();
+                let unread: Vec<&Value> = rows.filter(|row| row[3] != "").collect();
+                println!("  ClickHouse tables that nothing reads: {unread:?}");
+            }
         }
     }
     (code, out, findings)

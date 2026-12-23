@@ -17,7 +17,7 @@ use uuid::Uuid;
 use crate::messages::{self, About, Recipient};
 use crate::notice::Notice;
 use crate::report::{self, Overrides};
-use crate::shared::{Insight, insight, link, retry};
+use crate::shared::{Insight, insight, insight_columns, link, retry};
 use crate::subscriptions::{Record, addresses, columns};
 use crate::unsubscribe;
 
@@ -182,16 +182,19 @@ async fn content(
     let Some((name, filters, variables)) = found else {
         return Ok(None);
     };
-    let mut insights: Vec<Insight> = sqlx::query_as(
-        "SELECT i.id, i.short_id, i.name, i.query FROM dashboard_tiles t
+    const TILES: &str = concat!(
+        "SELECT ",
+        insight_columns!(),
+        " FROM dashboard_tiles t
          JOIN insights i ON i.id = t.insight_id AND i.deleted_at IS NULL
          WHERE t.dashboard_id = $1 AND (cardinality($2::bigint[]) = 0 OR i.id = ANY($2))
-         ORDER BY t.id",
-    )
-    .bind(dashboard)
-    .bind(&subscription.dashboard_export_insights)
-    .fetch_all(pool)
-    .await?;
+         ORDER BY t.id"
+    );
+    let mut insights: Vec<Insight> = sqlx::query_as(TILES)
+        .bind(dashboard)
+        .bind(&subscription.dashboard_export_insights)
+        .fetch_all(pool)
+        .await?;
     let total = insights.len();
     insights.truncate(MAX_INSIGHTS);
     let some = |value: Value| {
@@ -261,6 +264,9 @@ async fn deliver(context: &Context, id: Uuid) -> Result<(), JobError> {
         };
         let (short_id, name) = (&insight.short_id, insight.title());
         let mut entry = json!({"id": insight.id, "short_id": short_id, "name": name});
+        if let Some(loss) = &insight.import_loss {
+            entry["import_loss"] = loss.clone();
+        }
         if !ok {
             entry["query_error"] = json!({"message": section.note});
         }

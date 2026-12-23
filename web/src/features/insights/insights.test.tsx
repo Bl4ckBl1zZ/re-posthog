@@ -6,6 +6,7 @@ import { queryAnswers } from '@/testing/query'
 import { renderApp } from '@/testing/render'
 import { sent, type World } from '@/testing/world'
 
+import { LOSS_TEXT } from './loss'
 import { insights } from './mock'
 
 const lastQuery = (world: World) => sent(world, 'POST', '/api/environments/1/query/').at(-1)?.query as Record<string, unknown> | undefined
@@ -95,6 +96,7 @@ test('duplicates and deletes', async () => {
   await user.click(await screen.findByRole('menuitem', { name: 'Duplicate' }))
   await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Save' }))
   expect(await screen.findByRole('heading', { name: 'From visit to order (copy)' })).toBeTruthy()
+  expect(sent(world, 'POST', '/api/projects/1/insights/')[0]).toMatchObject({ copy_of: 2 })
   expect(insights(world).items.at(-1)).toMatchObject({ tags: ['shop'], query: insights(world).items[1]?.query })
 
   await user.click(screen.getByRole('button', { name: 'More' }))
@@ -164,8 +166,101 @@ test('trends as a box plot and as heat maps', async () => {
 })
 
 test('says that a copied insight lost something', async () => {
-  renderApp('/project/1/insights/insight1', (world) => {
-    Object.assign(insights(world).items[0]!, { import_outcome: 'kept_only' })
+  const { user, world } = renderApp('/project/1/insights/insight1', (world) => {
+    insights(world).items[0]!.import_loss = [{ path: 'properties[0]', message: 'the key is missing' }]
   })
-  expect(await screen.findByText(/part of it could not be read/)).toBeTruthy()
+  expect((await screen.findByText('the key is missing')).textContent).toContain('properties[0]')
+  // Also in the chart, and so in the image and the CSV.
+  const chart = await screen.findByRole('figure', { name: 'Visits per day' })
+  expect(await within(chart).findByText(LOSS_TEXT)).toBeTruthy()
+
+  await user.click(screen.getByRole('button', { name: 'I have checked it, hide this' }))
+  await waitFor(() => expect(screen.queryByText(LOSS_TEXT)).toBeNull())
+  expect(sent(world, 'PATCH', '/api/projects/1/insights/insight1/')).toEqual([{ import_loss: null }])
+})
+
+test('a funnel of sessions or of an expression', async () => {
+  const { world, user } = renderApp('/project/1/insights/insight2')
+  const choose = async (name: string) => {
+    await user.click(await screen.findByRole('combobox', { name: 'Who is counted' }))
+    await user.click(await screen.findByRole('option', { name }))
+  }
+  const counted = () => (lastQuery(world)?.funnelsFilter as Record<string, unknown> | undefined)?.funnelAggregateByHogQL
+  await choose('Sessions')
+  await waitFor(() => expect(counted()).toBe('properties.$session_id'))
+  await choose('An SQL expression')
+  const box = await screen.findByRole<HTMLInputElement>('textbox', { name: 'Expression that is counted' })
+  await user.clear(box)
+  await user.type(box, 'properties.order_id')
+  await waitFor(() => expect(counted()).toBe('properties.order_id'))
+  await choose('Persons')
+  // As it was when it was opened.
+  await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Save' }).disabled).toBe(true))
+  expect(screen.queryByRole('textbox', { name: 'Expression that is counted' })).toBeNull()
+})
+
+test('retention with other periods, more events and amounts', async () => {
+  const { world, user } = renderApp('/project/1/insights/insight3')
+  const filter = () => lastQuery(world)?.retentionFilter as Record<string, unknown> | undefined
+  const choose = async (box: string, name: string | RegExp) => {
+    await user.click(await screen.findByRole('combobox', { name: box }))
+    await user.click(await screen.findByRole('option', { name }))
+  }
+  await user.click(await screen.findByRole('switch', { name: 'Count who came back then or later' }))
+  await user.click(screen.getByRole('switch', { name: 'Periods of different lengths' }))
+  const lengths = screen.getByRole('textbox', { name: 'Lengths of the periods' })
+  await user.clear(lengths)
+  await user.type(lengths, '2, 5')
+  expect(screen.getByText('Day 0, then day 1–2, 3–7.')).toBeTruthy()
+  await waitFor(() => expect(filter()).toMatchObject({ cumulative: true, retentionCustomBrackets: [2, 5] }))
+  await user.type(lengths, ', x')
+  expect(screen.getByText(/Write whole numbers/)).toBeTruthy()
+
+  // The server cannot do both.
+  await choose('When periods begin', /From the first event/)
+  await waitFor(() => expect(filter()).toMatchObject({ timeWindowMode: '24_hour_windows' }))
+  expect(filter()).not.toHaveProperty('cumulative')
+  await choose('What is shown', 'Sum of a property')
+  expect(await screen.findByText('Until a property is chosen, people are counted.')).toBeTruthy()
+  await waitFor(() => expect(filter()).toMatchObject({ aggregationType: 'sum' }))
+  expect(filter()).not.toHaveProperty('timeWindowMode')
+})
+
+test('paths around a funnel, with clean addresses', async () => {
+  const step = (event: string) => ({ kind: 'EventsNode', event })
+  const q = {
+    kind: 'PathsQuery',
+    pathsFilter: { includeEventTypes: ['$pageview'] },
+    funnelPathsFilter: {
+      funnelPathType: 'funnel_path_before_step',
+      funnelStep: 1,
+      funnelSource: { kind: 'FunnelsQuery', series: [step('$pageview'), step('order placed')] },
+    },
+  }
+  const { world, user } = renderApp(`/project/1/insights/new?q=${encodeURIComponent(JSON.stringify(q))}`)
+  expect(await screen.findByText('$pageview → order placed')).toBeTruthy()
+  await user.click(screen.getByRole('switch', { name: 'Clean addresses' }))
+  await user.click(screen.getByRole('combobox', { name: 'Part of their way' }))
+  await user.click(await screen.findByRole('option', { name: /^Between/ }))
+  await waitFor(() =>
+    expect(lastQuery(world)).toMatchObject({
+      pathsFilter: { pathReplacements: true },
+      funnelPathsFilter: { funnelPathType: 'funnel_path_between_steps', funnelStep: 2 },
+    }),
+  )
+  await user.click(screen.getByRole('button', { name: 'Look at everyone' }))
+  await waitFor(() => expect(lastQuery(world)).not.toHaveProperty('funnelPathsFilter'))
+})
+
+test('a step of a funnel can be optional', async () => {
+  const { world, user } = renderApp('/project/1/insights/insight2')
+  const boxes = () => screen.findAllByRole('checkbox', { name: 'Optional' })
+  const steps = () => lastQuery(world)?.series as Record<string, unknown>[]
+  const before = (await boxes()).length
+  await user.click((await boxes())[0]!)
+  await waitFor(() => expect(steps()[1]).toMatchObject({ optionalInFunnel: true }))
+  // The first step has no such choice.
+  expect(steps()).toHaveLength(before + 1)
+  await user.click((await boxes())[0]!)
+  await waitFor(() => expect(screen.getByRole<HTMLButtonElement>('button', { name: 'Save' }).disabled).toBe(true))
 })

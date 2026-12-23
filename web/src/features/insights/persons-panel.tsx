@@ -9,7 +9,7 @@ import { EmptyState } from '@/components/states'
 import { SaveAsCohort } from '@/features/cohorts/save-as-cohort'
 import { plural } from '@/lib/format'
 
-import type { Actors } from './actors'
+import { type Actors, pathsAround } from './actors'
 
 interface Actor {
   id: string
@@ -78,6 +78,16 @@ function Persons({ teamId, source, title, overrides }: PersonsProps) {
                 <SaveAsCohort teamId={teamId} name={title} filters={overrides?.filtersOverride} query={{ kind: 'ActorsQuery', source, select: ['actor'] }} />
               )}
             </div>
+            {/* A dashboard can change the funnel, and paths would not know. */}
+            {overrides === undefined && pathsAround(source).length > 0 && (
+              <nav aria-label="Paths of these people" className="flex flex-wrap gap-x-4 gap-y-1">
+                {pathsAround(source).map(({ label, query }) => (
+                  <Link key={label} to="/project/$teamId/insights/new" params={{ teamId }} search={{ q: query }} className="text-accent hover:underline">
+                    {label}
+                  </Link>
+                ))}
+              </nav>
+            )}
             <ul className="flex flex-col divide-y divide-line">
               {results.map(([actor]) => (
                 <li key={actor.id} className="flex flex-col py-2">

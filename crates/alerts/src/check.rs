@@ -150,7 +150,7 @@ pub fn notice(
     alert: &Alert,
     insight: &Insight,
     state: &str,
-    lines: Vec<String>,
+    mut lines: Vec<String>,
     value: Option<f64>,
     is_test: bool,
 ) -> Notice {
@@ -169,8 +169,12 @@ pub fn notice(
         "alert_id": alert.id, "alert_name": alert.name, "alert_url": alert_url,
         "insight_id": insight.short_id, "insight_name": insight.title(), "insight_url": url,
         "project_id": alert.team_id, "state": state, "calculated_value": value,
-        "breaches": lines, "is_test": is_test, "timestamp": Utc::now(),
+        "breaches": lines, "is_incomplete": insight.import_loss.is_some(), "is_test": is_test, "timestamp": Utc::now(),
     });
+    // Not at the end, where long messages are cut.
+    if let Some(warning) = insight.warning(false).filter(|_| state != "Errored") {
+        lines.insert(lines.len().min(1), warning);
+    }
     Notice {
         subject,
         lines,

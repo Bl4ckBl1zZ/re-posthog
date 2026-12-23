@@ -10,3 +10,9 @@ slow-timeout = { period = "60s", terminate-after = 8 }
 [[profile.default.overrides]]
 filter = "package(app-capture) or package(app-logs) or package(app-api)"
 slow-timeout = { period = "60s", terminate-after = 3 }
+
+# For `tools/test/skipped`: these take minutes. As an override, because those of the
+# default profile would come before a plain setting here.
+[[profile.long.overrides]]
+filter = "all()"
+slow-timeout = { period = "60s", terminate-after = 45 }

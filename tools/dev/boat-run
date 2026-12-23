@@ -22,14 +22,14 @@ TYPE=large RATE=2 MAX_VMS=24 MAX_HOURS=295 start=1
 closed=
 MIN_PLAN_HOURS=300   # never start a VM below this
 TTL=3600
-MIN_LEFT=1200        # a job starts with at least this many seconds left
+MIN_LEFT=3500        # a job starts with at least this many seconds left, else its VM is extended to TTL
 FULL=1024            # under this many free MB a disk is full
 MIN_ROOM=12288       # and this many free MB; a lane's folder takes 2 to 9 GB
 JOB_LIMIT=$((TTL + 60))   # no VM lives longer than this after a job starts
 # One place for every caller, whatever REWRITE_STATE says: the lock and the hours
 # only work if all share them. A test replaces the directory and `boat` together.
 DIR=/home/dev/state/boat
-if [[ -n ${BOAT_RUN_TEST:-} ]]; then DIR=$BOAT_RUN_TEST BOAT=$BOAT_RUN_TEST/boat JOB_LIMIT=${BOAT_RUN_TEST_LIMIT:-$JOB_LIMIT} TYPE=default RATE=1 MAX_VMS=3 MAX_HOURS=40 start= closed=; fi
+if [[ -n ${BOAT_RUN_TEST:-} ]]; then DIR=$BOAT_RUN_TEST BOAT=$BOAT_RUN_TEST/boat JOB_LIMIT=${BOAT_RUN_TEST_LIMIT:-$JOB_LIMIT} TYPE=default MIN_LEFT=1200 RATE=1 MAX_VMS=3 MAX_HOURS=40 start= closed=; fi
 # "<id> <seconds>", or "<id> -" while its use still grows, or while a VM is being
 # created "pending-<time>-<random> 3600". The VM's name has the same time and number.
 LEDGER=$DIR/vms-v2
@@ -386,17 +386,29 @@ extend_vm() {
   say "$((${LEFT[$1]} / 60)) minutes were left on $1, extended to $((TTL / 60))"
 }
 
+# The orchestrator names the lanes that go before the line in $DIR/first.
+goes_first() { [[ -e $DIR/first ]] && grep -qw -- "$1" "$DIR/first"; }
+first_waits() {
+  local f line lane
+  [[ -s $DIR/first ]] || return 1
+  for f in "$DIR"/waiters/*; do
+    line=$(head -1 "$f" 2>/dev/null) || continue
+    read -r _ lane _ <<<"$line"
+    if kill -0 "${f##*/}" 2>/dev/null && goes_first "${lane%%:*}"; then return 0; fi
+  done
+  return 1
+}
 # Wait in line for a VM.
 get_vm() {
   mkdir -p "$DIR/waiters"
   echo "$(pid_start $$) $(describe)" >"$DIR/waiters/$$"
   front=
   exec 9>>"$DIR/queue.lock"
-  if flock -n 9; then front=1; fi
+  if goes_first "$LANE"; then front=1; elif ! first_waits && flock -n 9; then front=1; fi
   if ! acquire; then
     ((failures)) || say "all VMs are busy, waiting. See: boat-run --status"
     if [[ -z $front ]]; then flock 9; front=1 next_list=0; fi
-    until acquire; do sleep 1; done
+    until { goes_first "$LANE" || ! first_waits; } && acquire; do sleep 1; done
   fi
   exec 9>&-
   rm -f "$DIR/waiters/$$"

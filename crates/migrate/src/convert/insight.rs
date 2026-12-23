@@ -736,9 +736,14 @@ fn breakdown(f: &mut Fields, kind: Kind, notes: &mut Notes) -> Map<String, Value
         }
         let first = &several[0];
         if several.len() > 1 {
-            // `_breakdown_filter` refuses it too.
-            let message = "a funnel can have only one breakdown";
-            notes.block(&f.at("breakdowns"), message);
+            let path = f.at("breakdowns");
+            // `_breakdown_filter` refuses it. Our funnels can do as many as trends.
+            match kind {
+                Kind::Funnels if several.len() <= 3 => {
+                    notes.changed(&path, "PostHog shows no funnel with several breakdowns");
+                }
+                _ => notes.block(&path, "only one breakdown is possible"),
+            }
             result.insert("breakdowns".into(), several.into());
             return result;
         }

@@ -1081,6 +1081,20 @@ async fn verify_asks_both_servers() {
         assert!(body.get("$anon_distinct_id").is_none(), "{body}");
     }
 
+    // One that lost a part is never equal, and a difference is no surprise.
+    let lose = "UPDATE insights SET imported_filters = \
+         '{\"outcome\": \"kept_only\", \"lost\": [{\"path\": \"properties[0]\", \"message\": \"missing\"}]}' \
+         WHERE query->'source'->>'kind' IN ('TrendsQuery', 'PathsQuery')";
+    change(&fixture, lose).await;
+    let found = verify(&fixture).await;
+    has(
+        &found,
+        "warning insight numbers [] lost a part in the move, and give other",
+    );
+    has(&found, "which does not count as equal");
+    let blocked = "blocker insight numbers [] give other numbers";
+    assert!(!found.iter().any(|f| f.contains(blocked)), "{found:#?}");
+
     // The public name can lead to the new instance by now.
     fixture.set("MIGRATE_SOURCE_API_URL", &new.uri());
     has(&verify(&fixture).await, "is not a PostHog");

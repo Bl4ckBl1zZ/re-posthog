@@ -176,7 +176,9 @@ macro_rules! select {
                  coalesce(nullif(i.name, ''), 'Untitled insight') AS insight_display_name,
                  jsonb_build_object('id', i.id, 'short_id', i.short_id, 'name', i.name,
                      'derived_name', NULL, 'description', i.description, 'favorited', i.favorited,
-                     'tags', i.tags, 'deleted', false, 'saved', true) AS insight,
+                     'tags', i.tags, 'deleted', false, 'saved', true, 'import_loss', ",
+            app_core::import_loss!("i"),
+            ") AS insight,
                  (SELECT count(*) FROM alert_destinations d WHERE d.alert_id = a.id)
                      AS destination_count,
                  (SELECT calculated_value FROM alert_checks c WHERE c.alert_id = a.id

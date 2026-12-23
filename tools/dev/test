@@ -894,6 +894,23 @@ t_boat_flaky() {
   boat_clean
 }
 
+# A lane named in the file "first" goes before those that came earlier.
+t_boat_first() {
+  local B tree one two three
+  boat_repo boat9
+  fake_boat boatfirst
+  boat_vm bx_a
+  "$here/boat-run" zz-t:21900 "$tree" -- bash -c "touch $B/on; sleep 4" >/dev/null 2>&1 & one=$!
+  until_true 15 test -e "$B/on" || fail "boat-run: setup"
+  "$here/boat-run" zz-u:21800 "$tree" -- bash -c "echo u >>$B/order" >/dev/null 2>&1 & two=$!
+  sleep 1
+  echo "zz-x zz-v" >"$B/first"
+  "$here/boat-run" zz-v:21700 "$tree" -- bash -c "echo v >>$B/order" >/dev/null 2>&1 & three=$!
+  wait "$one" "$two" "$three"
+  equal "boat-run: a lane that goes first passes the line, the others follow" "$(xargs <"$B/order")" "v u"
+  boat_clean
+}
+
 # VMs whose disk is full.
 t_boat_disk() {
   local B tree id
@@ -1038,7 +1055,7 @@ t_boat_hidden() {
 }
 
 # Each can be run alone too: dev test boat_choice
-t_boat() { t_boat_limits & t_boat_jobs & t_boat_cancel & t_boat_choice & t_boat_parallel & t_boat_dead & t_boat_pending & t_boat_flaky & t_boat_disk & t_boat_room & t_boat_hidden & wait; }
+t_boat() { t_boat_limits & t_boat_jobs & t_boat_cancel & t_boat_choice & t_boat_parallel & t_boat_dead & t_boat_pending & t_boat_flaky & t_boat_disk & t_boat_first & t_boat_room & t_boat_hidden & wait; }
 
 t_static() {
   local out

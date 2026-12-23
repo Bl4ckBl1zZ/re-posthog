@@ -3,6 +3,7 @@ import { queryOptions } from '@tanstack/react-query'
 import type { QueryAnswer, QueryNode, QuerySpec } from '@/api/query'
 import { type Page, projectPath, request, sendRequest } from '@/api/request'
 import type { PropertyFilter } from '@/components/property-filter'
+import type { ImportLoss } from '@/features/insights/loss'
 
 export interface Person {
   id: number
@@ -57,6 +58,7 @@ export interface TileInsight extends InsightAnswer {
   name: string
   description: string
   query: QueryNode
+  import_loss?: ImportLoss
 }
 
 export interface TileButton {

@@ -111,7 +111,7 @@ test('server keys', async ({ page, checkPage, world }) => {
 
 test('organisation', async ({ page, checkPage, world }) => {
   await page.goto(settings('organization'))
-  await expect(page.getByRole('switch')).toBeDisabled()
+  await expect(page.getByRole('switch', { name: 'Everyone needs a second factor' })).toBeDisabled()
   await expect(page.getByRole('link', { name: 'set up your own second factor' })).toBeVisible()
   await checkPage('settings-organization')
   world.totp = true

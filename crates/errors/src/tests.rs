@@ -652,7 +652,13 @@ async fn names_that_refer_to_themselves() {
     for (name, expected) in [
         (bomb, bomb),
         ("_RNvC1a1b", "a::b"),
-        ("_ZN4shop4cartEv", "shop::cart()"),
+        ("_ZN4shop4cart17h0123456789abcdefE", "shop::cart"),
+        // Of C++. Reading this one would take longer than anybody lives.
+        (
+            &format!("_Z1fI1a{}", "S_I".repeat(40)),
+            &format!("_Z1fI1a{}", "S_I".repeat(40)),
+        ),
+        ("_ZN4shop4cartEv", "_ZN4shop4cartEv"),
         ("?run@shop@@YAXXZ", "?run@shop@@YAXXZ"),
     ] {
         let frame = json!({"platform": "rust", "function": name, "instruction_addr": "0x10"});

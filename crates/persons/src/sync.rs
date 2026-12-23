@@ -18,7 +18,7 @@ use crate::edit::remove;
 use crate::erase::{self, Request};
 use crate::store::{Group, load_groups, save_groups};
 use crate::text::{clean, clean_all, is_long, size_all};
-use crate::work::{Outbox, override_row};
+use crate::work::{Outbox, is_first_value, override_row};
 
 /// Which properties somebody had, with hashes of the names and values: 8 bytes each. Says
 /// nothing about the values to a reader.
@@ -105,7 +105,7 @@ fn revise(ours: &mut Properties, was: &[u8], now: &Properties, wins: bool) -> (b
             _ => false,
         };
         // The first values come from the old instance, which has seen the person first.
-        if is_untouched || (mine.is_some() && key.starts_with("$initial_")) {
+        if is_untouched || (mine.is_some() && is_first_value(key)) {
             result.insert(key.clone(), value.clone());
             changed = true;
         } else {
@@ -290,6 +290,18 @@ mod tests {
 
     fn map(value: Value) -> Properties {
         value.as_object().unwrap().clone()
+    }
+
+    #[test]
+    fn the_first_values_are_those_of_the_old_instance() {
+        let first =
+            json!({"$creator_event_uuid": "there", "$initial_os": "there", "plan": "there"});
+        let mut ours =
+            map(json!({"$creator_event_uuid": "here", "$initial_os": "here", "plan": "here"}));
+        assert_eq!(revise(&mut ours, &[], &map(first), false), (true, true));
+        let wanted =
+            json!({"$creator_event_uuid": "there", "$initial_os": "there", "plan": "here"});
+        assert_eq!(ours, map(wanted));
     }
 
     #[test]

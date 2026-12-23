@@ -105,6 +105,11 @@ async function part(name: string, length: number, rate?: number, accounts?: Acco
   const usage = await sampler.end();
   if (usage.outOfMemoryKills) problems.push(`${name}: ${usage.outOfMemoryKills} processes were killed for lack of memory`);
   parts.push({ name, usage, load, checked, queries, ages });
+  // At once: a machine that goes away in the middle takes the report with it.
+  const { services, ...all } = usage;
+  console.log(`part: ${JSON.stringify({ name, all, services, latency: load?.latency_of_200, visibleAfter: checked?.seconds_until_visible,
+    ages: ages.length ? [0.5, 0.95, 1].map((share) => quantile(ages, share)) : undefined,
+    queries: Object.fromEntries([...queries].map(([what, times]) => [what, [quantile(times, 0.5), Math.max(...times)].map(Math.round)])), problems })}`);
 }
 
 try {

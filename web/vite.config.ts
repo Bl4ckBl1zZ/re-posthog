@@ -25,6 +25,17 @@ const sdkScripts = (): Plugin => ({
 export default defineConfig({
   plugins: [react(), tailwindcss(), sdkScripts()],
   resolve: { tsconfigPaths: true },
+  build: {
+    rolldownOptions: {
+      output: {
+        // What every page needs and what seldom changes: browsers keep this file when the app is updated.
+        // Not for libraries that only some pages use, which would then load with the first page.
+        codeSplitting: {
+          groups: [{ name: 'libraries', test: /node_modules[\\/](?:react|react-dom|scheduler|@tanstack[\\/](?:history|query-core|react-query|react-router|react-store|router-core|store))[\\/]/ }],
+        },
+      },
+    },
+  },
   test: {
     environment: 'happy-dom',
     include: ['src/**/*.test.{ts,tsx}'],

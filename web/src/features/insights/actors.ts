@@ -11,7 +11,7 @@ import type {
   TrendPoint,
 } from '@/charts'
 
-import { formulasOf, type InsightQuery, runnable } from './query'
+import { defaultQuery, formulasOf, type InsightQuery, isInsightQuery, optionalSteps, runnable } from './query'
 
 /** The persons, or groups, behind one value of a chart. */
 export interface Actors {
@@ -126,4 +126,30 @@ export const funnelActors = {
             funnelStepBreakdown: breakdown(result.breakdown_value),
           }),
         },
+}
+
+export interface PathsAround {
+  label: string
+  query: InsightQuery
+}
+
+/** The ways of the people of one step of a funnel. Empty for other values, and for parts of a step. */
+export function pathsAround(source: QueryNode): PathsAround[] {
+  const { source: funnel, funnelStep: step, funnelStepBreakdown, compare } = source
+  if (source.kind !== 'FunnelsActorsQuery' || !isInsightQuery(funnel as QueryNode) || typeof step !== 'number') return []
+  if (funnelStepBreakdown !== undefined || compare === 'previous') return []
+  const query = funnel as InsightQuery
+  // Nobody knows when an optional step was.
+  if (step > 0 && optionalSteps(query).includes(step - 1)) return []
+  const paths = (type: string): InsightQuery => ({
+    ...defaultQuery('PathsQuery'),
+    ...(query.dateRange && { dateRange: query.dateRange }),
+    pathsFilter: { ...defaultQuery('PathsQuery').pathsFilter, includeEventTypes: ['$pageview', 'custom_event'] },
+    funnelPathsFilter: { funnelPathType: type, funnelStep: step, funnelSource: query },
+  })
+  return [
+    { label: step > 0 ? 'Paths to this step' : 'Paths before they got lost', query: paths('funnel_path_before_step') },
+    ...(step > 1 ? [{ label: 'Paths from the step before', query: paths('funnel_path_between_steps') }] : []),
+    { label: step > 0 ? 'Paths after this step' : 'Paths after they got lost', query: paths('funnel_path_after_step') },
+  ]
 }

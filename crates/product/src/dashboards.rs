@@ -18,7 +18,7 @@ use utoipa_axum::routes;
 use crate::http::{
     Access, Body, HistoryQuery, Params, QueryOf, Window, access, add, contains, history, log,
 };
-use crate::insights::{complete, insert, insight_json, merge, order_by};
+use crate::insights::{complete, insert, insight_json, keep_loss, merge, order_by};
 use crate::results::{Question, Refresh, answer, tile_filters};
 use crate::{templates, tiles};
 
@@ -148,6 +148,16 @@ async fn list(
     Ok(Json(window.page(&context, &uri, count, results)))
 }
 
+/// In filters that lost a part in the move from PostHog: which one.
+const LOSS: &str = "import_loss";
+
+/// Filters that somebody saves are what they want.
+fn without_loss(mut filters: Option<Value>) -> Option<Value> {
+    let map = filters.as_mut().and_then(Value::as_object_mut);
+    map.map(|map| map.remove(LOSS));
+    filters
+}
+
 /// A dashboard with its tiles, without results.
 pub async fn find(postgres: &PgPool, owner: TeamId, id: i64) -> Result<Value, ApiError> {
     const FIND: &str = concat!(
@@ -182,6 +192,12 @@ pub async fn find(postgres: &PgPool, owner: TeamId, id: i64) -> Result<Value, Ap
     for tile in &mut tiles {
         if tile["insight"].is_object() {
             tile["insight"] = complete(tile["insight"].take());
+            // Its numbers are also wrong if the filters around it lost something.
+            let around = tile_filters(&dashboard["filters"], &tile["filters_overrides"]);
+            let lost = around.and_then(|mut filters| Some(filters.get_mut(LOSS)?.take()));
+            if let Some(lost) = lost.filter(|_| tile["insight"][LOSS].is_null()) {
+                tile["insight"][LOSS] = lost;
+            }
         }
     }
     dashboard["tiles"] = tiles.into();
@@ -378,11 +394,11 @@ async fn duplicate(
                 .filter_map(|tag| tag.as_str().map(str::to_owned))
                 .collect();
             let texts = (text("name"), text("description"), &tags[..]);
-            insight = Some(
-                insert(&mut transaction, access, texts, &of["query"])
-                    .await?
-                    .0,
-            );
+            let (copy, _) = insert(&mut transaction, access, texts, &of["query"]).await?;
+            if let Some(from) = insight {
+                keep_loss(&mut transaction, access.owner, (from, copy)).await?;
+            }
+            insight = Some(copy);
         }
         copy_row(
             &mut transaction,
@@ -559,6 +575,7 @@ async fn change_tiles(
         let has_color = tile.get("color").is_some();
         let color = tile["color"].as_str();
         let (layouts, overrides) = (object("layouts")?, object("filters_overrides")?);
+        let overrides = without_loss(overrides);
         let show_description = tile["show_description"].as_bool();
         let button = tiles::button(&tile["button_tile"])?;
         let widget = tiles::widget(&tile["widget"], tile["id"].is_null())?;
@@ -682,7 +699,7 @@ async fn change(context: &Context, access: &Access, id: i64, body: &Body) -> Res
     .bind(name.as_deref().map(str::trim))
     .bind(body.text("description", 10_000)?)
     .bind(body.flag("pinned")?)
-    .bind(body.object("filters")?)
+    .bind(without_loss(body.object("filters")?))
     .bind(body.object("variables")?)
     .bind(body.tags()?)
     .bind(deleted)

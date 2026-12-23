@@ -244,8 +244,9 @@ pub async fn compare(
                     section.warn("groups", &item, reason, ids);
                 }
                 ALTERED => {
-                    let reason = "have another value here than was copied, which the source still \
-                                  has. Did somebody change it here?";
+                    let reason = "have another value here than was copied, and the source still \
+                                  has the old one. Did a newer event or somebody change it here? \
+                                  Then it is right";
                     section.warn("groups", &item, reason, ids);
                 }
                 _ => {

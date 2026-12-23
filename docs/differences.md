@@ -15,8 +15,8 @@ when it is solved. No row for what works as in PostHog.
 | Heatmap data is not stored | No page shows it | A warning `heatmap_not_stored` under "Ingestion warnings"; other events are fine | Turn heatmaps off in the SDK |
 | Events are not changed when they arrive: no transformations, plugins or apps. Only the place of the address is added | Not built | Events arrive as the SDK sent them, with what a transformation would have removed | Change or drop them in `before_send` of the SDK |
 | The place of an address needs a file (`GEOIP_DATABASE`) | Its licence | No countries and no world map without it | Set it, see [configuration.md](configuration.md) |
-| SQL has no `system.*`, `raw_cohort_people`, `person_distinct_ids`, `log_entries`, `heatmaps` and warehouse tables | They belong to parts that do not exist, or could show more than the project | An error with the position | `events`, `persons`, `sessions`, `groups`, `cohort_people` |
-| SQL functions that do not exist: `matchesInsight`, `embedText`, `languageCodeToName`, `explainCSPReport`, `tumble`, `hop`, edit distances, `geo*`, `h3*`, `bitmap*`; also `{% %}` templates and the `$virt_` columns of persons | Not built, or they ignore the time limit | An error that names the function | [hogql.md](hogql.md#differences-from-posthog) |
+| SQL has no `system.*`, `query_log`, `raw_cohort_people`, `person_distinct_ids`, `log_entries`, `heatmaps` and warehouse tables | They belong to parts that do not exist, or could show more than the project | An error with the position | `events`, `persons`, `sessions`, `groups`, `cohort_people`, `logs`, `trace_spans` |
+| SQL functions that do not exist: `matchesInsight`, `embedText`, `languageCodeToName`, `explainCSPReport`, `tumble`, `hop`, edit distances, `geo*`, `h3*`, `bitmap*`; also `{% %}` templates, `$virt_revenue` and `$virt_mrr` | Not built, or they ignore the time limit | An error that names the function | [hogql.md](hogql.md#differences-from-posthog) |
 | A subquery in SQL cannot use columns of the query around it | Not built | An error | A join |
 | Exchange rates from 2025 on are others: ECB each working day, and U.S. Treasury each quarter for rare currencies. They end with the day of the release | PostHog pays a service, and a server here never downloads anything | Converted sums differ a little, for rare currencies more. The page says up to which day there are rates | Update to a newer version, [insights.md](insights.md#currencies) |
 | Insights cannot use tables of a data warehouse | No data warehouse | Such a series is an error | Send the data as events |
@@ -39,6 +39,7 @@ when it is solved. No row for what works as in PostHog.
 | Experiments: no breakdown of metrics and no quantile metrics | Not built | An error when saving | One metric for each value, with a filter |
 | Surveys: no summaries of answers by AI | Not built | They are missing in the results | Export the answers as CSV |
 | Large symbols of iOS, macOS and native code need more memory than the app has by default | They are read in the container of the app, in at most 60 % of its memory | "The symbols cannot be read, or there is too little memory for them" at the frames | A larger `APP_MEMORY`, see [operations.md](operations.md) |
+| Names of C++ functions in frames without symbols | They stay as they came, such as `_ZN4shop4cartEv`. Names from uploaded symbols and those of Rust are readable | The name of the frame | Reading a short name that is made for it can take days, and anybody can send one |
 | No bundles of Java and Kotlin sources | Not built | Class, method and line are readable with the ProGuard mapping, but no lines of code are next to them | - |
 | `posthog-cli login` does not work | It needs a login page for programs, which is not built | The browser shows "not found" | Set `POSTHOG_CLI_HOST`, `POSTHOG_CLI_PROJECT_ID` and `POSTHOG_CLI_API_KEY` |
 | Issues are assigned to people, not to roles | There are no roles, see Accounts | - | A tag for each group, by a rule |
@@ -83,6 +84,7 @@ when it is solved. No row for what works as in PostHog.
 | A wrong date in a filter is an error | PostHog takes the current time, and nobody sees it | An error | Correct the date |
 | Sessions are looked for up to 3 days around the range | Speed | A "session" that lasted for weeks is cut | - |
 | `actionId`, `actionSteps` and `source` do not work in an `EventsQuery` | Not used by our pages | An error from the API | `matchesAction` in `where` |
+| Funnels have no correlation analysis | Not built | No list of the events and properties that go with converting or not | Break the funnel down by a property, or open the paths of those who got lost |
 | Persons behind stickiness are those of one series; paths of funnels do not name recordings | Not built | A shorter list, no link to a recording | Open the person |
 | Column names that you did not choose are written as in your SQL | Clearer | Another title in a CSV file | Use `AS` |
 | `created_at` of a person has milliseconds | PostHog cuts them | Differences below a second | - |

@@ -812,10 +812,13 @@ async fn insights(
     let sql = "SELECT i.id::bigint FROM posthog_dashboarditem i \
                WHERE NOT coalesce(i.deleted, false) AND i.saved ORDER BY i.id";
     let there: Vec<(i64,)> = ctx.pg("posthog_dashboarditem", sql).all().await?;
-    let sql = "SELECT team_id, id, coalesce(query->'source'->>'kind', query->>'kind', ''), query \
+    let sql = "SELECT team_id, id, coalesce(query->'source'->>'kind', query->>'kind', '') AS kind, \
+               query, \
+               name, coalesce(imported_filters->>'outcome' IN ('kept_only', 'failed'), false) \
+                   AS is_incomplete, imported_filters->'lost' AS lost \
                FROM insights WHERE deleted_at IS NULL ORDER BY id";
     let here: Vec<api::Saved> = sqlx::query_as(sql).fetch_all(target.pool()).await?;
-    let ids: HashSet<i64> = here.iter().map(|row| row.1).collect();
+    let ids: HashSet<i64> = here.iter().map(|row| row.id).collect();
     let teams: HashSet<i64> = teams(target)
         .await?
         .into_iter()
@@ -837,7 +840,10 @@ async fn insights(
     section.block("insights", "", reason, Found::of(&lost));
     let mut kinds: BTreeMap<&str, usize> = BTreeMap::new();
     let (mut empty, mut broken) = (Vec::new(), Vec::new());
-    for (_, id, kind, query) in &here {
+    for api::Saved {
+        id, kind, query, ..
+    } in &here
+    {
         let sql = query["source"]["query"]
             .as_str()
             .or(query["query"].as_str());
@@ -859,8 +865,27 @@ async fn insights(
         .into_iter()
         .map(|(kind, count)| vec![json!(kind), json!(count)]);
     section.table("Insights by kind", &["kind", "insights"], rows.collect());
+    let incomplete = here.iter().filter(|row| row.is_incomplete);
+    let incomplete: Vec<_> = incomplete.collect();
+    let reason = "insights lost a part in the move, so their numbers can be wrong. They never \
+                  count as equal. See the table of lost parts";
+    let numbers = incomplete.iter().map(|row| row.id);
+    section.warn("insights", "", reason, Found::of(numbers));
+    if !incomplete.is_empty() {
+        let rows = incomplete.iter().map(|row| {
+            let parts = row.lost.as_ref().and_then(Value::as_array);
+            let parts = parts.into_iter().flatten().map(|part| {
+                let text = |key: &str| part[key].as_str().unwrap_or_default();
+                format!("{}: {}", text("path"), text("message"))
+            });
+            let parts: Vec<_> = parts.collect();
+            vec![json!(row.id), json!(row.name), json!(parts.join("; "))]
+        });
+        let columns = ["insight", "name", "lost parts"];
+        section.whole_table("Insights that lost a part", &columns, rows.collect());
+    }
     // New ones of this instance have nothing to be compared with.
     let there: HashSet<i64> = there.into_iter().map(|(id,)| id).collect();
-    let saved = here.into_iter().filter(|(_, id, ..)| there.contains(id));
+    let saved = here.into_iter().filter(|row| there.contains(&row.id));
     api::insights(ctx, options, saved.collect(), section, say).await
 }

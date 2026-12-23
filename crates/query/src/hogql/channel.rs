@@ -200,6 +200,21 @@ fn condition(shared: &mut Shared, entry: &Entry, condition: &Condition) -> Optio
     }
 }
 
+/// The kind of site that a domain is, such as `Organic Search`, as in PostHog's
+/// `$virt_initial_referring_domain_type`. NULL for others.
+pub(crate) fn domain_type(domain: Sql) -> Sql {
+    let short = func("cutToFirstSignificantSubdomain", [text(domain.clone())]);
+    let kind = |name| SOURCES.channel(SOURCES.line(name), Sql::Int(0));
+    func(
+        "if",
+        [
+            infix("=", text(domain.clone()), Sql::Text("$direct")),
+            Sql::Text("$direct"),
+            func("coalesce", [kind(text(domain)), kind(short)]),
+        ],
+    )
+}
+
 /// The channel as text. Never NULL.
 pub(crate) fn channel_type(shared: &mut Shared, entry: Entry) -> Sql {
     let Entry {

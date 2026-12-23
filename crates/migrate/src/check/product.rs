@@ -150,9 +150,13 @@ pub async fn insights(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckE
     let tiles: BTreeSet<i64> = tiles.into_iter().map(|row| row.0).collect();
     let warehouse = warehouse_tables(ctx, section).await?;
 
-    let columns = ["id", "filters", "query", "saved", "deleted"];
+    let columns = ["id", "name", "filters", "query", "saved", "deleted"];
+    let has_derived = ctx.schema.has(TABLE, "derived_name");
     let old_link = ctx.schema.has(TABLE, "dashboard_id");
     let mut columns = columns.to_vec();
+    if has_derived {
+        columns.push("derived_name");
+    }
     if old_link {
         columns.push("dashboard_id");
     }
@@ -170,6 +174,7 @@ pub async fn insights(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckE
     let mut other_databases = BTreeSet::new();
     let mut formats = Formats::default();
     let mut unreadable = Vec::new();
+    let mut lost_parts = Vec::new();
     loop {
         let page = pages.page(&ctx.source.postgres, after.as_ref()).await?;
         for row in &page.rows {
@@ -204,7 +209,20 @@ pub async fn insights(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckE
             let has_old = old.get("insight").is_some()
                 || old.get("events").is_some()
                 || old.get("actions").is_some();
-            let Some(kind) = unwrap(&query)["kind"].as_str() else {
+            let kind = unwrap(&query)["kind"].as_str();
+            if has_old || kind.is_some() {
+                let name = |column| {
+                    let name = row.try_get::<Option<String>, _>(column).ok().flatten();
+                    name.filter(|name| !name.trim().is_empty())
+                };
+                let name = name("name").or_else(|| name("derived_name"));
+                let name = name.unwrap_or_else(|| "(without a name)".into());
+                for part in &result.lost {
+                    let place = json!(part.path);
+                    lost_parts.push(vec![json!(id), json!(name), place, json!(part.message)]);
+                }
+            }
+            let Some(kind) = kind else {
                 if has_old {
                     legacy.add(
                         old["insight"].as_str().unwrap_or("TRENDS").to_uppercase(),
@@ -248,6 +266,11 @@ pub async fn insights(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckE
         }
     }
     section.fact("insights", live);
+    if !lost_parts.is_empty() {
+        let columns = ["insight", "name", "part", "why it is lost"];
+        let title = "Insights that lose a part, so that their numbers can be wrong";
+        section.whole_table(title, &columns, lost_parts);
+    }
     section.warn(
         "insights",
         &ids(&unreadable),

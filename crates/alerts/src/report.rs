@@ -36,6 +36,9 @@ pub async fn section(
         link: link(context, team, &format!("insights/{}", insight.short_id)),
         ..Section::default()
     };
+    let filters = overrides.filters.as_ref();
+    let around = filters.is_some_and(|filters| filters.get("import_loss").is_some());
+    section.warning = insight.warning(around);
     let request = QueryRequest {
         query: insight.query.clone(),
         filters_override: overrides.filters.clone(),
@@ -49,6 +52,7 @@ pub async fn section(
             if let ApiError::Internal(source) = &error {
                 tracing::warn!(error = %source, "the query of a report failed");
             }
+            section.warning = None;
             section.note = Some("This insight could not be computed.".into());
             return Ok((section, false));
         }

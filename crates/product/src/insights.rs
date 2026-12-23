@@ -60,8 +60,9 @@ macro_rules! insight_json {
             "jsonb_build_object('id', t.id, 'dashboard_id', t.dashboard_id) ORDER BY t.id), '[]') ",
             "FROM dashboard_tiles t JOIN dashboards d ON d.id = t.dashboard_id ",
             "WHERE t.team_id = i.team_id AND t.insight_id = i.id AND d.deleted_at IS NULL), ",
-            // `kept_only` or `failed`: the copy from PostHog could not read all of the query.
-            "'import_outcome', i.imported_filters->>'outcome', 'is_sample', false, 'user_access_level', 'editor', ",
+            "'import_loss', ",
+            app_core::import_loss!("i"),
+            ", 'is_sample', false, 'user_access_level', 'editor', ",
             "'effective_restriction_level', 21, 'effective_privilege_level', 37)"
         )
     };
@@ -379,6 +380,8 @@ struct Change {
     deleted: Option<bool>,
     tags: Option<Vec<String>>,
     dashboards: Option<Vec<i64>>,
+    /// Somebody has looked at what the copy from PostHog lost, and it is fine now.
+    is_checked: bool,
 }
 
 impl Change {
@@ -392,6 +395,11 @@ impl Change {
             deleted: body.flag("deleted")?,
             tags: body.tags()?,
             dashboards: body.ids("dashboards")?,
+            is_checked: match body.0.get("import_loss") {
+                None => false,
+                Some(Value::Null) => true,
+                Some(_) => return Err(ApiError::invalid("import_loss", "Must be null.")),
+            },
         })
     }
 
@@ -405,6 +413,7 @@ impl Change {
             ("deleted", self.deleted.is_some()),
             ("tags", self.tags.is_some()),
             ("dashboards", self.dashboards.is_some()),
+            ("import_loss", self.is_checked),
         ];
         fields
             .into_iter()
@@ -512,6 +521,25 @@ pub async fn insert(
     Ok((id, short_id))
 }
 
+/// A copy of an insight that lost something in the move from PostHog has lost it too.
+pub async fn keep_loss(
+    connection: &mut PgConnection,
+    owner: TeamId,
+    (from, to): (i64, i64),
+) -> Result<(), ApiError> {
+    sqlx::query(
+        "UPDATE insights i SET imported_filters = f.imported_filters FROM insights f
+         WHERE i.id = $3 AND f.id = $2 AND i.team_id = $1 AND f.team_id = $1
+            AND f.imported_filters ? 'outcome'",
+    )
+    .bind(owner)
+    .bind(from)
+    .bind(to)
+    .execute(connection)
+    .await?;
+    Ok(())
+}
+
 /// Saves a query.
 #[utoipa::path(post, path = "/api/projects/{team_id}/insights/", operation_id = "createInsight",
     tag = TAG, params(("team_id" = i64, Path)), request_body = Object,
@@ -539,6 +567,10 @@ async fn create(
         .bind(change.saved.unwrap_or(true))
         .execute(&mut *transaction)
         .await?;
+    // The id of the insight that this one is made from.
+    if let Some(from) = body.0.get("copy_of").and_then(Value::as_i64) {
+        keep_loss(&mut transaction, access.owner, (from, id)).await?;
+    }
     if let Some(dashboards) = &change.dashboards {
         place(&mut transaction, access.owner, id, dashboards).await?;
     }
@@ -587,9 +619,8 @@ async fn change(
             last_modified_at = CASE WHEN $9 THEN now() ELSE last_modified_at END,
             last_modified_by = CASE WHEN $9 THEN $10 ELSE last_modified_by END,
             updated_at = now(),
-            -- Someone has looked at it, so what the copy could not read no longer matters.
-            imported_filters = CASE WHEN $4 IS NOT NULL AND imported_filters ? 'outcome'
-                THEN imported_filters || '{\"outcome\": \"edited\"}' ELSE imported_filters END
+            imported_filters = CASE WHEN $11 AND imported_filters ? 'outcome'
+                THEN imported_filters || '{\"outcome\": \"checked\"}' ELSE imported_filters END
          WHERE id = $1",
     )
     .bind(id)
@@ -602,6 +633,7 @@ async fn change(
     .bind(change.deleted)
     .bind(is_content)
     .bind(access.user)
+    .bind(change.is_checked)
     .execute(&mut *transaction)
     .await?;
     if let Some(dashboards) = &change.dashboards {

@@ -3,13 +3,13 @@ import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { Api } from "../../tools/test/lib/api.ts";
-import { ComposeStack, HERE } from "../../tools/test/lib/compose.ts";
+import { ComposeStack } from "../../tools/test/lib/compose.ts";
 import { check, generate, judge, type CheckReport, type LoadReport } from "../../tools/test/lib/load.ts";
 import { finish, image, minutes, seed } from "../../tools/test/lib/options.ts";
 import { growth, leaks, Sampler } from "../../tools/test/lib/sampler.ts";
 import { LOAD_FLAGS, seedAccounts, seedFlags } from "../../tools/test/lib/seed.ts";
-import { port, results, SERVICES, type Service } from "../../tools/test/lib/stack.ts";
-import { Receiver } from "./standin.ts";
+import { results, SERVICES, type Service } from "../../tools/test/lib/stack.ts";
+import type { Received } from "./standin.ts";
 
 const seconds = (minutes ?? 360) * 60;
 const RATE = 40;
@@ -45,7 +45,6 @@ const QUERIES: Record<string, object> = {
   "newest events": { kind: "HogQLQuery", query: "SELECT event, distinct_id, properties FROM events ORDER BY timestamp DESC LIMIT 100" },
 };
 
-const receiver = new Receiver();
 const stack = await ComposeStack.start(image ?? "");
 const begin = Date.now();
 const now = () => (Date.now() - begin) / 1000;
@@ -84,7 +83,7 @@ async function watch(): Promise<Watched> {
 }
 
 try {
-  const url = await receiver.listen(HERE, port(1));
+  const url = await stack.runStandin("tests/soak", "standin.ts");
   const accounts = await seedAccounts(stack, ["soak"]);
   const [team] = accounts.teams;
   await seedFlags(stack, team, LOAD_FLAGS);
@@ -197,18 +196,23 @@ try {
   if (failed) problems.push(...failed.split("\n").map((line) => `a job failed for good: ${line}`));
 
   // Destinations.
+  const receiver = (await (await fetch(`${url}/received`)).json()) as Received;
+  const hook = new Map(Object.entries(receiver.hook));
+  const reasons = await stack.sql(`SELECT count(*) || ' deliveries: ' || status || ', ' || left(error, 200)
+    FROM destination_deliveries WHERE error IS NOT NULL GROUP BY status, left(error, 200) ORDER BY count(*) DESC LIMIT 5;`);
+  for (const reason of reasons.trim().split("\n").filter(Boolean)) facts.push(["with an error", reason]);
   const list = async (where: string) =>
     (await api.query(team, `SELECT toString(uuid) FROM events WHERE ${where} LIMIT 50000`)).map(([uuid]) => String(uuid));
   const wanted = await list("event = 'subscription changed'");
-  const missing = wanted.filter((uuid) => !receiver.hook.has(uuid));
+  const missing = wanted.filter((uuid) => !hook.has(uuid));
   if (wanted.length === 0) problems.push("there was no event for the webhook");
   if (missing.length) problems.push(`the webhook did not get ${missing.length} of ${wanted.length} events, such as ${missing[0]}`);
-  const strange = [...receiver.hook].filter(([uuid, ids]) => ids.size !== 1 || !wanted.includes(uuid));
+  const strange = [...hook].filter(([uuid, ids]) => ids.length !== 1 || !wanted.includes(uuid));
   if (strange.length) problems.push(`${strange.length} events came to the webhook with several ids, or are not stored`);
   const chats = await list("event = 'subscription changed' AND properties.new_plan = 'plan-1'");
-  const doubled = [...receiver.chat.values()].filter((count) => count > 1).length;
+  const doubled = Object.values(receiver.chat).filter((count) => count > 1).length;
   if (doubled) problems.push(`${doubled} messages came to the chat twice`);
-  const lost = chats.filter((uuid) => !receiver.chat.has(uuid)).length;
+  const lost = chats.filter((uuid) => !(uuid in receiver.chat)).length;
   // The server stopped while it was sent, and it says so: nobody knows whether it had arrived.
   const states = await stack.sql("SELECT d.name, status, count(*) FROM destination_deliveries JOIN destinations d ON d.id = destination_id GROUP BY 1, 2 ORDER BY 1, 2;");
   const given = Number(states.match(/^Chat\|failed\|(\d+)$/m)?.[1] ?? 0);
@@ -222,12 +226,12 @@ try {
   }
   const issues = Number(await stack.sql(`SELECT count(*) FROM error_issues WHERE team_id = ${team.id};`).catch(() => "NaN"));
   if (issues === 0) problems.push("the exceptions made no issue");
-  if (receiver.errors.size !== issues) problems.push(`there are ${issues} new issues, but ${receiver.errors.size} messages about them`);
+  if (receiver.errors.length !== issues) problems.push(`there are ${issues} new issues, but ${receiver.errors.length} messages about them`);
   facts.push(
     ["events for the webhook / requests that came again with the same id", `${wanted.length} / ${receiver.repeated}`],
     ["events for the chat / not sent because the server stopped", `${chats.length} / ${lost}`],
     ["exceptions acknowledged / stored", `${load.acknowledged_errors} / ${uuids}`],
-    ["issues / messages about new ones", `${issues} / ${receiver.errors.size}`],
+    ["issues / messages about new ones", `${issues} / ${receiver.errors.length}`],
     ["messages of the alert", receiver.alerts],
   );
 
@@ -259,7 +263,6 @@ try {
   problems.push(error instanceof Error ? (error.stack ?? error.message) : String(error));
   for (const service of SERVICES) writeFileSync(join(directory, `${service}.log`), await stack.logs(service, 5000));
 } finally {
-  receiver.close();
   await ComposeStack.clean();
 }
 

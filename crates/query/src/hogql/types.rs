@@ -17,6 +17,8 @@ pub(crate) enum Base {
     Time,
     Interval,
     Array,
+    /// Texts by name.
+    Map,
     Tuple,
     /// Unfinished aggregation, as from `uniqState`.
     State,
@@ -58,6 +60,7 @@ impl Type {
             Base::UtcTime | Base::Time => "DateTime",
             Base::Interval => "Interval",
             Base::Array => "Array",
+            Base::Map => "Map",
             Base::Tuple => "Tuple",
             Base::State => "AggregateFunction",
         }

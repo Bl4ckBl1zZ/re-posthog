@@ -128,13 +128,17 @@ pub async fn is_drained(log: &dyn DurableLog) -> bool {
 
 /// Runs a new consumer until the log is empty.
 pub async fn drain(context: &Context, options: Options) {
+    drain_within(Duration::from_secs(60), context, options).await;
+}
+
+pub async fn drain_within(limit: Duration, context: &Context, options: Options) {
     let work = async {
         let mut consumer = Consumer::open(context.clone(), options).await;
         while !is_drained(&*context.log).await {
             consumer.step().await;
         }
     };
-    tokio::time::timeout(Duration::from_secs(60), work)
+    tokio::time::timeout(limit, work)
         .await
         .expect("the log is not drained");
 }
