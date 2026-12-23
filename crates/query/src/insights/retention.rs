@@ -538,10 +538,27 @@ impl Retention {
                 Some(_) => return Err(wrong("Only event and person properties can be added up.")),
             };
             let value = call("ifNull", [call("toFloat", [value]), 0.0.into()]);
-            let entry = || tuple([place(), value.clone(), time()]);
+            let all = |value: Expr, condition: Expr| {
+                call("groupArrayIf", [tuple([place(), value, time()]), condition])
+            };
+            let start_values = match is_same {
+                true => all(value.clone(), starting),
+                // Only when they began in each interval matters, and there can be thousands
+                // of events for each person.
+                false => {
+                    let first = [array([place()]), array([time()]), starting];
+                    let first = call("minMappedArraysIf", first);
+                    template(
+                        "arrayMap((p, t) -> (p, 0., t), tupleElement({first}, 1), tupleElement({first}, 2))",
+                        &[("first", first)],
+                    )?
+                }
+            };
+            // The property is read only for the events that count, since that is slow.
+            let value = call("if", [returning.clone(), value, 0.0.into()]);
             people = people
-                .column(call("groupArrayIf", [entry(), starting]).named("start_values"))
-                .column(call("groupArrayIf", [entry(), returning]).named("return_values"));
+                .column(start_values.named("start_values"))
+                .column(all(value, returning).named("return_values"));
         }
         for condition in self.events(insight, cohort)? {
             people = people.filter(condition);
