@@ -81,6 +81,11 @@ pub struct Processor {
     tags: moka::sync::Cache<(Uuid, String), ()>,
     /// Threads that still work on an event that was given up.
     stuck: Arc<AtomicUsize>,
+    /// Batches that this process has begun, with their number of tries: only another start of
+    /// the server counts as one.
+    begun: moka::sync::Cache<(TeamId, Uuid), i32>,
+    /// Events that this process has marked and works on, or could not unmark.
+    marked: moka::sync::Cache<(TeamId, Uuid), ()>,
 }
 
 /// Events that a thread works on, one after the other.
@@ -182,6 +187,8 @@ impl Processor {
                 .time_to_live(std::time::Duration::from_secs(12 * 60 * 60))
                 .build(),
             stuck: Arc::default(),
+            begun: moka::sync::Cache::new(KNOWN_FRAMES),
+            marked: moka::sync::Cache::new(KNOWN_FRAMES),
             context,
         }
     }
@@ -203,9 +210,14 @@ impl Processor {
             return Ok(vec![]);
         };
         // The batch is the same after a restart.
-        let tries = attempts::begin(postgres, team, first).await?;
+        let tries = match self.begun.get(&(team, first)) {
+            Some(tries) => tries,
+            None => attempts::begin(postgres, team, first).await?,
+        };
+        self.begun.insert((team, first), tries);
         let result = self.process_again(team, items, tries).await;
         attempts::end(postgres, team, first, true).await?;
+        self.begun.invalidate(&(team, first));
         result
     }
 
@@ -221,6 +233,7 @@ impl Processor {
         if tries > 1 {
             let all: Vec<Uuid> = items.iter().map(|item| item.uuid).collect();
             given_up = attempts::marked(postgres, team, &all).await?;
+            given_up.retain(|event| !self.marked.contains_key(&(team, *event)));
         }
         let mut outcomes = Vec::with_capacity(items.len());
         let mut left = Left::default();
@@ -232,11 +245,14 @@ impl Processor {
             for item in items {
                 let one = std::slice::from_ref(item);
                 if !given_up.contains(&item.uuid) {
+                    self.marked.insert((team, item.uuid), ());
                     attempts::mark(postgres, team, &[item.uuid]).await?;
                 }
                 let result = self.part(team, one, &mut left, &given_up).await;
-                if !given_up.contains(&item.uuid) {
+                // It stays marked if it took too long.
+                if self.marked.contains_key(&(team, item.uuid)) {
                     attempts::end(postgres, team, item.uuid, false).await?;
+                    self.marked.invalidate(&(team, item.uuid));
                 }
                 outcomes.extend(result?);
             }
@@ -298,6 +314,9 @@ impl Processor {
         if !late.is_empty() {
             let events: Vec<Uuid> = late.iter().map(|&at| items[at].uuid).collect();
             attempts::mark(&self.context.postgres, team, &events).await?;
+            for event in events {
+                self.marked.invalidate(&(team, event));
+            }
         }
         for at in late {
             outcomes[at] = items[at].as_it_came("the server could not work on it in time");
@@ -339,7 +358,8 @@ impl Processor {
             let (sender, mut results) = tokio::sync::mpsc::unbounded_channel();
             let (own, maps, rules) = (queue.clone(), maps.clone(), rules.clone());
             let stuck = self.stuck.clone();
-            tokio::task::spawn_blocking(move || {
+            // Not one of tokio's: the process can only end when all of those are done.
+            let work = move || {
                 while let Some((at, mut work, mut left)) = next(&own, thread) {
                     #[cfg(test)]
                     work.misbehave();
@@ -355,7 +375,13 @@ impl Processor {
                         return;
                     }
                 }
-            });
+            };
+            let begun = std::thread::Builder::new().name("exceptions".to_owned());
+            if let Err(error) = begun.spawn(work) {
+                tracing::error!(%error, "no thread for exceptions, so they are stored as they came");
+                late.extend(wanted.drain(..));
+                break;
+            }
             let mut waited = Duration::ZERO;
             loop {
                 match tokio::time::timeout(LOOK, results.recv()).await {
@@ -676,7 +702,15 @@ fn next(queue: &Mutex<Queue>, thread: usize) -> Option<(usize, Work, Left)> {
     let (at, work) = queue.works.pop_front()?;
     let own = rustix::thread::gettid().as_raw_pid();
     queue.begun = time_of(own).map(|start| (own, start));
-    Some((at, work, std::mem::take(&mut queue.left)))
+    let left = std::mem::take(&mut queue.left);
+    // For the next thread, if this one does not give it back.
+    queue.left = Left {
+        frames: left.frames,
+        found: left.found / 2,
+        time: left.time.saturating_sub(MOST_TIME),
+        ..Left::default()
+    };
+    Some((at, work, left))
 }
 
 impl Item {
@@ -700,6 +734,9 @@ impl Work {
                 let start = own_time();
                 while own_time() - start < MOST_TIME * 2 {}
             }
+            "never ends" => loop {
+                std::thread::park();
+            },
             "ends its thread" => panic!("as wanted"),
             _ => {}
         }

@@ -735,7 +735,7 @@ async fn many_small_frames() {
 /// Also what nobody has thought of holds the others for a moment only, and once.
 #[tokio::test]
 async fn an_exception_that_does_not_end() {
-    let s = setup().await;
+    let mut s = setup().await;
     let values = ["one", "takes too long", "two", "ends its thread", "three"];
     let items: Vec<Item> = values
         .iter()
@@ -746,7 +746,7 @@ async fn an_exception_that_does_not_end() {
             properties: json!({"$exception_list": [{"type": "E", "value": value}]}).to_string(),
         })
         .collect();
-    let check = async |bad: &str| {
+    let check = async |s: &Setup, bad: &str| {
         let start = std::time::Instant::now();
         let outcomes = s.processor.process(s.team.id, &items).await.unwrap();
         for (n, outcome) in outcomes.iter().enumerate() {
@@ -759,15 +759,15 @@ async fn an_exception_that_does_not_end() {
         }
         start.elapsed()
     };
-    assert!(check("not work on it in time").await < Duration::from_secs(8));
-    let count = async || -> i64 {
+    assert!(check(&s, "not work on it in time").await < Duration::from_secs(8));
+    let count = async |s: &Setup| -> i64 {
         sqlx::query_scalar("SELECT count(*) FROM error_attempts WHERE team_id = $1")
             .bind(s.team.id)
             .fetch_one(&s.context.postgres)
             .await
             .unwrap()
     };
-    assert_eq!(count().await, 2);
+    assert_eq!(count(&s).await, 2);
 
     // As if the server had ended with the same batch, once and then again.
     for tries in [1, 5] {
@@ -780,10 +780,36 @@ async fn an_exception_that_does_not_end() {
         .execute(&s.context.postgres)
         .await
         .unwrap();
-        let time = check("the server ended while").await;
+        // Of another start.
+        s.processor = Processor::new(s.context.clone());
+        let time = check(&s, "the server ended while").await;
         assert!(time < Duration::from_secs(1), "{time:?}");
-        assert_eq!(count().await, 2);
+        assert_eq!(count(&s).await, 2);
     }
+}
+
+/// A thread that hangs must not keep the server from ending.
+#[test]
+fn the_server_ends_with_an_exception_that_hangs() {
+    let mut builder = tokio::runtime::Builder::new_multi_thread();
+    let runtime = builder.worker_threads(2).enable_all().build().unwrap();
+    let error = |value: &str| json!({"$exception_list": [{"type": "E", "value": value}]});
+    let done = runtime.block_on(async {
+        let s = setup().await;
+        let hung = s.process(&error("never ends"), Utc::now()).await.unwrap();
+        let next = s.process(&error("fine"), Utc::now()).await.unwrap();
+        (hung, next)
+    });
+    assert!(
+        done.0["$cymbal_errors"][0]
+            .as_str()
+            .unwrap()
+            .contains("in time")
+    );
+    assert!(done.1["$exception_issue_id"].is_string());
+    let start = std::time::Instant::now();
+    drop(runtime);
+    assert!(start.elapsed() < Duration::from_secs(1));
 }
 
 /// The id of an image and what a map says are in every frame that uses them.
