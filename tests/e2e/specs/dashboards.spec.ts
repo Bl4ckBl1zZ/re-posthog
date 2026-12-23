@@ -211,13 +211,105 @@ test("a shared link shows the dashboard and nothing else", async ({ page, data, 
   expect(await policy((link ?? "").replace(/.*\/shared/, "/embedded"))).toContain("frame-ancestors *");
   expect(await policy("/login")).toContain("frame-ancestors 'self'");
 
+  // Without its last password nobody gets in, until somebody lets everyone in.
   await page.reload();
   await page.getByRole("button", { name: "Share", exact: true }).click();
+  await page.getByRole("button", { name: /^Remove password/ }).click();
+  await page.getByRole("alertdialog").getByRole("button", { name: "Remove password" }).click();
+  await expect(page.getByText(/Nobody can open the link now/)).toBeVisible();
+  await visitor.reload();
+  await expect(heading(visitor, "Nobody can open this link now")).toBeVisible();
+  await page.getByRole("switch", { name: "Ask for a password" }).click();
+  await page.getByRole("button", { name: "Let everyone in" }).click();
+  await expect(page.getByRole("switch", { name: "Ask for a password" })).not.toBeChecked();
+  await visitor.reload();
+  await expect(heading(visitor, "Shop today")).toBeVisible();
+
   await page.getByRole("switch", { name: "Share with a link" }).click();
   await expect(page.getByText(/\/shared\/\w+$/)).toHaveCount(0);
   await visitor.reload();
   await expect(heading(visitor, "This link does not work")).toBeVisible();
   await visitor.context().close();
+});
+
+test("quick filters and colours of a dashboard", async ({ page, data, browser, baseURL, shot }) => {
+  test.setTimeout(90_000);
+  await data.shop(12);
+  const team = data.team.id;
+  await page.goto(`/project/${team}/home`);
+  const failed = failuresOf(page);
+  const broken = { breakdownFilter: { breakdown: "$browser", breakdown_type: "event" } };
+  // Something nobody sees: the insight has its own colour for Chrome, and the dashboard counts more.
+  const own = { trendsFilter: { display: "ActionsBarValue", resultCustomizations: { '{"series":0,"breakdown_value":["Chrome"]}': { assignmentBy: "value", color: "preset-7" } } } };
+  const first = await send(page, team, "POST", "insights/", { name: "Visits", query: trends("$pageview", { ...broken, ...own }), saved: true });
+  const second = await send(page, team, "POST", "insights/", { name: "Items", query: trends("item added", { ...broken, trendsFilter: { display: "ActionsPie" } }), saved: true });
+  const at = (x: number) => ({ sm: { x, y: 0, w: 6, h: 5 } });
+  const board = await send(page, team, "POST", "dashboards/", { name: "In colour", tiles: [{ insight: first.id, layouts: at(0) }, { insight: second.id, layouts: at(6) }] });
+  const address = `/project/${team}/dashboard/${board.id}`;
+  const visits = page.locator("section").filter({ has: heading(page, "Visits", 2) });
+  await page.goto(address);
+  await expect(visits).toContainText("Firefox");
+
+  // A quick filter with one choice, made on the page.
+  await page.getByRole("button", { name: "More" }).click();
+  await page.getByRole("menuitem", { name: "Quick filters" }).click();
+  await page.getByRole("button", { name: "New quick filter" }).click();
+  await page.getByRole("textbox", { name: "Name", exact: true }).fill("Browser");
+  await page.getByRole("combobox", { name: /^Property/ }).click();
+  await expect(page.locator("input:focus")).toBeVisible();
+  await page.keyboard.type("$browser");
+  await page.getByRole("option", { name: "$browser", exact: true }).click();
+  await page.getByRole("textbox", { name: "Name of choice 1" }).fill("Only Chrome");
+  await page.getByRole("textbox", { name: "Value of choice 1" }).fill("Chrome");
+  await page.getByRole("button", { name: "Save filter" }).click();
+  await expect(page.getByRole("checkbox", { name: /Browser/ })).toBeChecked();
+  await shot("dashboard-quick-filters-dialog");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await page.getByRole("combobox", { name: "Browser", exact: true }).click();
+  await page.getByRole("option", { name: "Only Chrome" }).click();
+  await expect(visits).not.toContainText("Firefox");
+  await expect(page).toHaveURL(/quick_filters=/);
+  await shot("dashboard-quick-filter");
+  // It is in the address, and the dashboard has not changed.
+  await page.reload();
+  await expect(visits).toContainText("Chrome");
+  await expect(visits).not.toContainText("Firefox");
+  const saved = await (await page.request.get(`/api/projects/${team}/dashboards/${board.id}/`)).json();
+  expect(saved.filters.properties ?? []).toEqual([]);
+  await page.goto(address);
+  await expect(visits).toContainText("Firefox");
+
+  // One colour for Chrome, on all tiles.
+  await page.getByRole("button", { name: "More" }).click();
+  await page.getByRole("menuitem", { name: "Colours" }).click();
+  await page.getByRole("button", { name: "Colour of Chrome" }).click();
+  await page.getByRole("menuitem", { name: "Red" }).click();
+  await shot("dashboard-colours-dialog");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await shot("dashboard-colours");
+  const stored = await (await page.request.get(`/api/projects/${team}/dashboards/${board.id}/`)).json();
+  // As PostHog stores it.
+  expect(stored.breakdown_colors).toEqual([{ breakdownValue: "Chrome", breakdownType: "event", breakdownProperty: "event::$browser", colorToken: "preset-5", source: "manual" }]);
+
+  // A theme of its own, which a visitor sees as well.
+  const theme = await send(page, team, "POST", "data_color_themes/", { name: "Ours", colors: ["#112233", "#445566", "#778899", "#aabbcc", "#ff0088"] });
+  await send(page, team, "PATCH", `dashboards/${board.id}/`, { data_color_theme_id: theme.id });
+  await page.reload();
+  await expect(visits).toContainText("Chrome");
+  const { access_token } = await send(page, team, "PATCH", `dashboards/${board.id}/sharing/`, { enabled: true, settings: { theme: "dark", whitelabel: true } });
+  const visitor = await (await browser.newContext({ baseURL })).newPage();
+  await visitor.goto(`/shared/${access_token}`);
+  await expect(visitor.getByText("Chrome").first()).toBeVisible();
+  await expect(visitor).toHaveTitle("In colour");
+  for (const shown of [page, visitor]) {
+    // The fifth colour of the theme, by the place that is stored for Chrome.
+    await expect.poll(() => shown.evaluate(() => [...document.querySelectorAll("[style*='--chart-5']")].map((one) => getComputedStyle(one).getPropertyValue("--chart-5").trim()))).toContain("#ff0088");
+  }
+  await expect(visitor.locator("html")).toHaveAttribute("data-theme", "dark");
+  await shot("dashboard-colours-shared", { page: visitor });
+  await visitor.context().close();
+  expect(failed).toEqual([]);
 });
 
 test("the home page and the search", async ({ page, data, shot }) => {

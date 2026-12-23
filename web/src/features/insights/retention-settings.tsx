@@ -39,6 +39,13 @@ const VIEWS = [
   { value: 'ActionsLineGraph', label: 'Lines' },
 ]
 
+/** PostHog's names. Without one it is the table. */
+const ON_DASHBOARDS = [
+  { value: 'table_only', label: 'Table' },
+  { value: 'graph_only', label: 'Lines' },
+  { value: 'all', label: 'Lines and table' },
+]
+
 const toEntity = (entity: RetentionEntity | undefined): Entity =>
   entity?.type === 'actions'
     ? { type: 'action', id: Number(entity.id), name: entity.name ?? `Action ${entity.id}` }
@@ -156,6 +163,15 @@ export function RetentionSettings(props: EditorProps) {
         </Setting>
         <Setting label="View">
           <Select inline aria-label="View of retention" options={VIEWS} value={display} onChange={(value) => change({ display: value === 'ActionsTable' ? undefined : value })} />
+        </Setting>
+        <Setting label="On dashboards">
+          <Select
+            inline
+            aria-label="View of retention on dashboards"
+            options={ON_DASHBOARDS}
+            value={filter.dashboardDisplay ?? 'table_only'}
+            onChange={(value) => change({ dashboardDisplay: value === 'table_only' ? undefined : value })}
+          />
         </Setting>
         <Setting label="Count from">
           <Select inline aria-label="Number of the first period" options={[0, 1].map((n) => ({ value: String(n), label: `${filter.period ?? 'Day'} ${n}` }))} value={String(filter.cohortLabelStartIndex ?? 0)} onChange={(value) => change({ cohortLabelStartIndex: Number(value) || undefined })} />

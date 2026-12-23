@@ -22,7 +22,7 @@ reading code and tests at 7fc77b15 on 2026-12-23. No test was run for this page;
 | Funnels | As trends; `crates/query/tests/funnels.rs`, `funnels_random.rs` | None found | Minor |
 | Retention | As trends; `crates/query/tests/people_over_time.rs` | None found | Minor |
 | Paths | As retention | None found | Minor |
-| Dashboards | `dashboards` (template, filters, breakdown, text, layout, people, link, groups, widgets, deleting), `features`; `crates/product/tests/api.rs` | Widgets of products that do not exist here show only their name | Minor |
+| Dashboards | `dashboards` (template, filters, breakdown, quick filters, colours, text, layout, people, link with and without its password, groups, widgets, deleting), `features`; `crates/product/tests/api.rs` | Widgets of products that do not exist here show only their name | Minor |
 | Cohorts | `cohorts` (criteria, CSV list, action, people behind a number, a query), `features` (decides a flag), `dashboards` (saved from a chart); `crates/cohorts/tests/cohorts.rs` | None | - |
 | Feature flags | `features` (made, off, planned, reaches the SDK), `early-access` (joined with the real SDK), `persons`; `crates/flags/tests`; `web/e2e/flags.spec.ts` (editor, repeated change, early access) | One environment for each flag. | Minor |
 | HogQL editor | `sql` (suggestions, mistakes, stop, chart, variable, `{filters}`, a copied insight with its axes, colours and rules); `crates/query/tests/parser.rs`, `isolation.rs`; `tests/differential/sql_questions.py` | No `system.*`, no warehouse, some functions | Minor |

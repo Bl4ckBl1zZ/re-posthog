@@ -20,7 +20,7 @@ use crate::http::{
 };
 use crate::insights::{complete, insert, insight_json, keep_loss, merge, order_by};
 use crate::results::{Question, Refresh, answer, tile_filters};
-use crate::{templates, tiles};
+use crate::{looks, templates, tiles};
 
 const TAG: &str = "dashboards";
 const READ: Scope = Scope::read("dashboard");
@@ -64,8 +64,9 @@ macro_rules! dashboard_json {
             "'last_accessed_at', d.last_accessed_at, 'updated_at', d.updated_at, 'created_by', ",
             crate::http::user_json!("d.created_by"),
             ", 'is_shared', EXISTS (SELECT FROM shared_links l WHERE l.dashboard_id = d.id ",
-            "AND l.enabled), 'creation_mode', 'default', 'breakdown_colors', '[]'::jsonb, ",
-            "'data_color_theme_id', null, 'restriction_level', 21, ",
+            "AND l.enabled), 'creation_mode', 'default', 'breakdown_colors', d.breakdown_colors, ",
+            "'data_color_theme_id', d.data_color_theme_id, ",
+            "'quick_filter_ids', d.quick_filter_ids, 'restriction_level', 21, ",
             "'effective_restriction_level', 21, 'effective_privilege_level', 37, ",
             "'user_access_level', 'editor')"
         )
@@ -172,6 +173,7 @@ pub async fn find(postgres: &PgPool, owner: TeamId, id: i64) -> Result<Value, Ap
         "jsonb_build_object('id', t.id, 'body', t.text_body) END, ",
         "'button_tile', t.button || jsonb_build_object('id', t.id), ",
         "'widget', t.widget || jsonb_build_object('id', t.id), 'group_key', t.group_key, ",
+        "'transparent_background', t.transparent_background, 'badge', t.badge, ",
         "'insight', CASE WHEN i.id IS NOT NULL THEN ",
         insight_json!(),
         " END) FROM dashboard_tiles t LEFT JOIN insights i ON i.id = t.insight_id ",
@@ -346,6 +348,7 @@ async fn add_dashboard(
     .bind(tiles::customization(body)?.unwrap_or(json!({})))
     .fetch_one(&mut *connection)
     .await?;
+    looks::change(connection, access, id, body).await?;
     if let Some(tiles) = body.0.get("tiles").and_then(Value::as_array) {
         change_tiles(connection, access, id, tiles).await?;
     }
@@ -367,7 +370,15 @@ async fn duplicate(
     let old_name = source["name"].as_str().unwrap_or_default();
     copy.0
         .insert("name".into(), format!("{old_name} (copy)").into());
-    for key in ["description", "filters", "variables", "tags"] {
+    for key in [
+        "description",
+        "filters",
+        "variables",
+        "tags",
+        "breakdown_colors",
+        "data_color_theme_id",
+        "quick_filter_ids",
+    ] {
         copy.0.insert(key.into(), source[key].clone());
     }
     for (key, value) in &body.0 {
@@ -424,9 +435,10 @@ async fn copy_row(
 ) -> Result<Option<i64>, ApiError> {
     let copy = sqlx::query_scalar(
         "INSERT INTO dashboard_tiles (team_id, dashboard_id, insight_id, text_body, button,
-            widget, group_key, layouts, color, filters_overrides, show_description)
+            widget, group_key, layouts, color, filters_overrides, show_description,
+            transparent_background, badge)
          SELECT team_id, $3, $4, text_body, button, widget, group_key, layouts, color,
-            filters_overrides, show_description
+            filters_overrides, show_description, transparent_background, badge
          FROM dashboard_tiles WHERE team_id = $1 AND id = $2
          ON CONFLICT (dashboard_id, insight_id) DO NOTHING RETURNING id",
     )
@@ -477,7 +489,7 @@ async fn build(
     let mut made = Vec::new();
     for tile in tiles.iter().take(MAX_TILES as usize) {
         let mut new = json!({});
-        for key in ["layouts", "color", "group_key"] {
+        for key in ["layouts", "color", "group_key", "transparent_background"] {
             new[key] = tile[key].clone();
         }
         if tile["type"] == "TEXT" {
@@ -577,6 +589,10 @@ async fn change_tiles(
         let (layouts, overrides) = (object("layouts")?, object("filters_overrides")?);
         let overrides = without_loss(overrides);
         let show_description = tile["show_description"].as_bool();
+        let is_transparent = tile["transparent_background"].as_bool();
+        let badge = looks::badge(tile)?;
+        let has_badge = badge.is_some();
+        let badge = badge.flatten();
         let button = tiles::button(&tile["button_tile"])?;
         let widget = tiles::widget(&tile["widget"], tile["id"].is_null())?;
         let group = tiles::group_key(tile)?;
@@ -597,7 +613,9 @@ async fn change_tiles(
                     text_body = CASE WHEN text_body IS NULL THEN NULL ELSE coalesce($8, text_body) END,
                     button = CASE WHEN button IS NULL THEN NULL ELSE coalesce($9, button) END,
                     widget = widget || coalesce($10, '{}'::jsonb),
-                    group_key = CASE WHEN $11 THEN $12 ELSE group_key END
+                    group_key = CASE WHEN $11 THEN $12 ELSE group_key END,
+                    transparent_background = coalesce($13, transparent_background),
+                    badge = CASE WHEN $14 THEN $15 ELSE badge END
                  WHERE dashboard_id = $1 AND id = $2",
             )
             .bind(dashboard)
@@ -612,6 +630,9 @@ async fn change_tiles(
             .bind(widget)
             .bind(has_group)
             .bind(group)
+            .bind(is_transparent)
+            .bind(has_badge)
+            .bind(badge)
             .execute(&mut *connection)
             .await?
         } else {
@@ -629,9 +650,10 @@ async fn change_tiles(
             sqlx::query(
                 "INSERT INTO dashboard_tiles (team_id, dashboard_id, insight_id, text_body,
                     layouts, color, filters_overrides, show_description, button, widget,
-                    group_key)
+                    group_key, transparent_background, badge)
                  SELECT $1, $2, $3, $4, coalesce($5, '{}'::jsonb), $6,
-                    coalesce($7, '{}'::jsonb), coalesce($8, false), $9, $10, $11
+                    coalesce($7, '{}'::jsonb), coalesce($8, false), $9, $10, $11,
+                    coalesce($12, false), $13
                  WHERE $3::bigint IS NULL OR EXISTS (SELECT FROM insights
                     WHERE id = $3 AND team_id = $1 AND deleted_at IS NULL)
                  ON CONFLICT (dashboard_id, insight_id) DO UPDATE SET layouts = excluded.layouts",
@@ -647,6 +669,8 @@ async fn change_tiles(
             .bind(button)
             .bind(widget)
             .bind(group)
+            .bind(is_transparent)
+            .bind(badge)
             .execute(&mut *connection)
             .await?
         };
@@ -706,6 +730,7 @@ async fn change(context: &Context, access: &Access, id: i64, body: &Body) -> Res
     .bind(tiles::customization(body)?)
     .execute(&mut *transaction)
     .await?;
+    looks::change(&mut transaction, access, id, body).await?;
     if deleted == Some(true) && body.flag("delete_insights")? == Some(true) {
         // Not those that are on another dashboard too.
         sqlx::query(
@@ -737,6 +762,9 @@ async fn change(context: &Context, access: &Access, id: i64, body: &Body) -> Res
         "group_display",
         "grid_spacing",
         "layout_compaction",
+        "breakdown_colors",
+        "data_color_theme_id",
+        "quick_filter_ids",
     ];
     let fields: Vec<_> = known
         .into_iter()
@@ -930,7 +958,7 @@ fn text_body(body: &Body) -> Result<Option<String>, ApiError> {
 
 /// The fields of a tile that a request for a text can have too.
 fn look(body: &Body, tile: &mut Value) {
-    for key in ["layouts", "color"] {
+    for key in ["layouts", "color", "transparent_background"] {
         if let Some(value) = body.0.get(key) {
             tile[key] = value.clone();
         }

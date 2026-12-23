@@ -37,11 +37,11 @@ test('a choice is taken back, and unknown ones stay', () => {
 
 test('both periods share a look, and looks can move from values to places', () => {
   const periods = [result(0, [1], { compare_label: 'current' }), result(1, [1], { compare_label: 'current' }), result(0, [1], { compare_label: 'previous' }), result(1, [1], { compare_label: 'previous' })]
-  const query = customize(trends(), periods, 1, { color: 'preset-6', label: 'Orders' })
+  const query = customize(trends(), periods, 1, { color: 'preset-7', label: 'Orders' })
   expect(withLooks(query, periods).map(({ look }) => look)).toEqual([undefined, { slot: 5, label: 'Orders' }, undefined, { slot: 5, label: 'Orders' }])
   const moved = customizeBy(query, periods, 'position')
-  expect(moved.trendsFilter).toEqual({ resultCustomizationBy: 'position', resultCustomizations: { 1: { assignmentBy: 'position', color: 'preset-6' } } })
-  expect(customizationsOf(moved, periods)[3]).toEqual({ assignmentBy: 'position', color: 'preset-6' })
+  expect(moved.trendsFilter).toEqual({ resultCustomizationBy: 'position', resultCustomizations: { 1: { assignmentBy: 'position', color: 'preset-7' } } })
+  expect(customizationsOf(moved, periods)[3]).toEqual({ assignmentBy: 'position', color: 'preset-7' })
 })
 
 test('axes are chosen, or found from the size of the values', () => {
@@ -65,8 +65,8 @@ test('the only result cannot be hidden, and looks are not sent to the server', (
 
 test('any colour is drawn, and text that is none is not', () => {
   const colour = (customColor: string) => withLooks(trends({ resultCustomizations: { '{"series":0}': { color: 'preset-2', customColor } } }), plain)[0]!.look
-  expect(colour('#12ab34')).toEqual({ slot: 1, color: '#12ab34' })
-  expect(colour('url(#x)')).toEqual({ slot: 1 })
+  expect(colour('#12ab34')).toEqual({ slot: 6, color: '#12ab34' })
+  expect(colour('url(#x)')).toEqual({ slot: 6 })
 })
 
 test('a stored legend has its place only if it is switched on, and lines are straight unless told otherwise', () => {

@@ -126,7 +126,7 @@ test("a trend with several events as one series, and how it looks", async ({ pag
     chartStyle: { curve: "smooth" },
     resultCustomizations: {
       '{"series":0}': { assignmentBy: "value", label: "Visitors" },
-      '{"series":1}': { assignmentBy: "value", label: "Income", color: "preset-6", yAxisPosition: "right" },
+      '{"series":1}': { assignmentBy: "value", label: "Income", color: "preset-7", yAxisPosition: "right" },
     },
   });
 });

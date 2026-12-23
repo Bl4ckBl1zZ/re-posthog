@@ -83,11 +83,22 @@ export function customizeBy(query: InsightQuery, results: readonly Named[], by: 
   )
 }
 
-/** The slot of a colour in the charts. */
-export function slotOf(color: string | undefined): number | undefined {
+/**
+ * Where each colour of PostHog's own theme is among ours: blue, purple, teal, magenta, red, brown,
+ * green, light blue, pink, navy, turquoise, dark orange, yellow, lilac, light teal. So what somebody
+ * made red stays red. From 8 on it is the same colour with a dash or a texture.
+ */
+const PLACES = [0, 6, 2, 4, 7, 9, 5, 8, 12, 16, 10, 1, 3, 14, 18]
+
+/** The slot of a colour in the charts. In a theme of somebody's own it is the place in the theme. */
+export function slotOf(color: string | undefined, hasOwnTheme = false): number | undefined {
   const number = Number(/^preset-(\d+)$/.exec(color ?? '')?.[1])
-  return number >= 1 ? number - 1 : undefined
+  if (!(number >= 1)) return undefined
+  return hasOwnTheme ? number - 1 : PLACES[(number - 1) % PLACES.length]
 }
+
+/** The other way round, for the slots that people can choose. */
+export const presetOf = (slot: number, hasOwnTheme = false): string => `preset-${(hasOwnTheme ? slot : PLACES.indexOf(slot)) + 1}`
 
 /** An axis for each result, or `undefined` when all are on one. */
 function axesOf(query: InsightQuery, results: readonly TrendResult[], chosen: Customization[]): number[] | undefined {
@@ -104,13 +115,20 @@ function axesOf(query: InsightQuery, results: readonly TrendResult[], chosen: Cu
   return positions.map((position) => axes[position]!)
 }
 
-/** The results with the looks that were chosen for them. */
-export function withLooks(query: InsightQuery, results: readonly TrendResult[]): TrendResult[] {
+/** The results with the looks that were chosen for them. `slotsAround` are those of the dashboard, which count more. */
+export function withLooks(
+  query: InsightQuery,
+  results: readonly TrendResult[],
+  hasOwnTheme = false,
+  slotsAround?: (chosen: (number | undefined)[]) => number[] | undefined,
+): TrendResult[] {
   const chosen = customizationsOf(query, results)
+  const own = chosen.map(({ color }) => slotOf(color, hasOwnTheme))
+  const slots = slotsAround?.(own) ?? own
   const axes = axesOf(query, results, chosen)
   return results.map((result, index) => {
-    const { color, customColor, label } = chosen[index]!
-    const look = without({ slot: slotOf(color), ...colorLook(customColor), label: label || undefined, axis: axes?.[index] }) as ResultLook
+    const { customColor, label } = chosen[index]!
+    const look = without({ slot: slots[index], ...colorLook(customColor), label: label || undefined, axis: axes?.[index] }) as ResultLook
     return Object.keys(look).length > 0 ? { ...result, look } : result
   })
 }

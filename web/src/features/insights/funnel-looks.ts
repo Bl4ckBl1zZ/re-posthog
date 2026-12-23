@@ -24,18 +24,18 @@ function chosen({ resultCustomizations }: FunnelsFilter, result: Named): Customi
 }
 
 /** The results with the colours that were chosen for them. */
-export function withFunnelColors<Result extends Named & { look?: ResultLook }>(filter: FunnelsFilter, results: readonly Result[]): Result[] {
+export function withFunnelColors<Result extends Named & { look?: ResultLook }>(filter: FunnelsFilter, results: readonly Result[], hasOwnTheme = false): Result[] {
   return results.map((result) => {
     const { color, customColor } = chosen(filter, result)
-    const slot = slotOf(color)
+    const slot = slotOf(color, hasOwnTheme)
     const look: ResultLook = { ...result.look, ...(slot !== undefined && { slot }), ...colorLook(customColor) }
     return Object.keys(look).length > 0 ? { ...result, look } : result
   })
 }
 
-export function withStepColors(filter: FunnelsFilter, results: FunnelStepsResult): FunnelStepsResult {
+export function withStepColors(filter: FunnelsFilter, results: FunnelStepsResult, hasOwnTheme = false): FunnelStepsResult {
   const isNested = (list: FunnelStepsResult): list is FunnelStep[][] => Array.isArray(list[0])
-  return isNested(results) ? results.map((steps) => withFunnelColors(filter, steps)) : withFunnelColors(filter, results)
+  return isNested(results) ? results.map((steps) => withFunnelColors(filter, steps, hasOwnTheme)) : withFunnelColors(filter, results, hasOwnTheme)
 }
 
 /** Keys of the charts for the values that are hidden at first. */

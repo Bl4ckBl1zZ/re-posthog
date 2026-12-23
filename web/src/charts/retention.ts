@@ -7,6 +7,8 @@ export interface RetentionGroup {
   /** As in every chart, see `seriesKey`. */
   key: string
   label: string
+  /** A colour that somebody chose for it. */
+  slot?: number | undefined
 }
 
 export interface Cohort {
@@ -47,16 +49,16 @@ export function readRetention(
   const amounts = results.some(({ values }) => values.some(({ aggregation_value }) => typeof aggregation_value === 'number'))
   const broken = hasBreakdown(results)
   const groups = new Map<string, RetentionGroup>()
-  const groupOf = (breakdown_value: string | number | null) => {
+  const groupOf = (breakdown_value: string | number | null, slot: number | undefined) => {
     const key = seriesKey({ order: 0, breakdown_value })
     let group = groups.get(key)
     if (!group) {
-      group = { key, label: names?.[String(breakdown_value)] ?? breakdownLabel(breakdown_value) }
+      group = { key, label: names?.[String(breakdown_value)] ?? breakdownLabel(breakdown_value), slot }
       groups.set(key, group)
     }
     return group
   }
-  const cohorts = results.map(({ date, values, breakdown_value }): Cohort => {
+  const cohorts = results.map(({ date, values, breakdown_value, look }): Cohort => {
     const start = parseBuckets([date], timezone)[0]!
     let incompleteFrom = values.length
     let missingFrom = values.length
@@ -73,7 +75,7 @@ export function readRetention(
     return {
       label: bucketTitle(start, interval, timezone, weekStart, locale),
       date,
-      group: broken ? groupOf(breakdown_value ?? null) : undefined,
+      group: broken ? groupOf(breakdown_value ?? null, look?.slot) : undefined,
       size,
       counts,
       incompleteFrom,

@@ -38,7 +38,8 @@ pub struct RecordingSharing {
     /// The secret part of the link. Missing until it was shared for the first time.
     access_token: Option<String>,
     created_at: Option<DateTime<Utc>>,
-    /// The link has a password from PostHog. A new link has none.
+    /// The link lets in only who gives its password, which it has from PostHog. A new link
+    /// of the same recording has the same one.
     password_required: bool,
 }
 
@@ -63,9 +64,8 @@ async fn state(
 ) -> sqlx::Result<RecordingSharing> {
     let found = sqlx::query_as(
         "SELECT enabled AND team_id IN (SELECT id FROM public_teams) AS enabled, \
-         token AS access_token, created_at, EXISTS (SELECT FROM \
-         shared_link_passwords password WHERE password.token = link.token) AS password_required \
-         FROM shared_links link WHERE team_id = $1 AND recording_session_id = $2 \
+         token AS access_token, created_at, needs_password AS password_required \
+         FROM shared_links WHERE team_id = $1 AND recording_session_id = $2 \
          AND (expires_at IS NULL OR expires_at > now()) \
          ORDER BY expires_at IS NOT NULL, created_at DESC, token LIMIT 1",
     );
@@ -95,6 +95,8 @@ pub async fn show(
 #[serde(deny_unknown_fields)]
 pub struct ShareRecording {
     enabled: bool,
+    /// `false` lets in everybody who has the link.
+    password_required: Option<bool>,
 }
 
 /// Shares a recording, or stops that. The link stays the same.
@@ -112,7 +114,7 @@ pub async fn change(
 ) -> Result<Json<RecordingSharing>, ApiError> {
     let access = access(&context, &headers, team, &session_id, WRITE_SHARING).await?;
     let Json(body) = super::playlists::read_body(body)?;
-    write(&context, &access, &session_id, body.enabled, false).await
+    write(&context, &access, &session_id, &body, false).await
 }
 
 /// Shares a recording with a new link. The old ones stop working at once.
@@ -128,17 +130,22 @@ pub async fn renew(
     headers: HeaderMap,
 ) -> Result<Json<RecordingSharing>, ApiError> {
     let access = access(&context, &headers, team, &session_id, WRITE_SHARING).await?;
-    write(&context, &access, &session_id, true, true).await
+    let body = ShareRecording {
+        enabled: true,
+        password_required: None,
+    };
+    write(&context, &access, &session_id, &body, true).await
 }
 
 async fn write(
     context: &Context,
     access: &TeamAccess,
     session_id: &str,
-    enabled: bool,
+    body: &ShareRecording,
     renew: bool,
 ) -> Result<Json<RecordingSharing>, ApiError> {
     let team = access.team.id;
+    let enabled = body.enabled;
     if enabled {
         check_public_links(&context.postgres, team).await?;
     }
@@ -156,22 +163,43 @@ async fn write(
     if is_deleted {
         return Err(ApiError::NotFound);
     }
-    if renew {
-        remove_links(&mut transaction, team, &[session_id.to_owned()]).await?;
-    }
     let before = state(&mut transaction, team, session_id).await?;
-    if before.access_token.is_none() {
+    let is_new = renew || before.access_token.is_none();
+    let kept = before.access_token.filter(|_| !renew);
+    let token = kept.unwrap_or_else(|| Uuid::new_v4().simple().to_string());
+    if is_new {
+        // As those of the same recording from before: with their passwords, and showing the
+        // console and the network or not.
         sqlx::query(
-            "INSERT INTO shared_links (token, team_id, recording_session_id, enabled, created_by) \
-             VALUES ($1, $2, $3, $4, $5)",
+            "INSERT INTO shared_links (token, team_id, recording_session_id, enabled, created_by, \
+                 needs_password, settings) \
+             SELECT $1, $2, $3, $4, $5, coalesce(bool_or(needs_password), false), \
+                 coalesce((array_agg(settings ORDER BY created_at DESC))[1], \
+                     '{\"showInspector\": true}') \
+             FROM shared_links WHERE team_id = $2 AND recording_session_id = $3",
         )
-        .bind(Uuid::new_v4().simple().to_string())
+        .bind(&token)
         .bind(team)
         .bind(session_id)
         .bind(enabled)
         .bind(access.user_id)
         .execute(&mut *transaction)
         .await?;
+        let old = "team_id = $2 AND recording_session_id = $3 AND token <> $1";
+        for change in [
+            format!(
+                "UPDATE shared_link_passwords SET token = $1 \
+                 WHERE token IN (SELECT token FROM shared_links WHERE {old})"
+            ),
+            format!("DELETE FROM shared_links WHERE {old}"),
+        ] {
+            sqlx::query(sqlx::AssertSqlSafe(change))
+                .bind(&token)
+                .bind(team)
+                .bind(session_id)
+                .execute(&mut *transaction)
+                .await?;
+        }
     } else {
         // Off means that every link is off, also older ones.
         sqlx::query(
@@ -181,11 +209,24 @@ async fn write(
         .bind(team)
         .bind(session_id)
         .bind(enabled)
-        .bind(&before.access_token)
+        .bind(&token)
         .execute(&mut *transaction)
         .await?;
     }
-    if renew || before.enabled != enabled {
+    if let Some(protected) = body.password_required {
+        // On is for every link, off only for this one.
+        sqlx::query(
+            "UPDATE shared_links SET needs_password = $3 WHERE team_id = $1 \
+             AND recording_session_id = $2 AND (token = $4 OR $3)",
+        )
+        .bind(team)
+        .bind(session_id)
+        .bind(protected)
+        .bind(&token)
+        .execute(&mut *transaction)
+        .await?;
+    }
+    if renew || before.enabled != enabled || body.password_required.is_some() {
         let detail = json!({"changes": ["sharing"], "enabled": enabled});
         let item = ("Replay", session_id);
         record(&mut transaction, access, item, "updated", detail).await?;
@@ -215,17 +256,17 @@ async fn open(
     headers: &HeaderMap,
 ) -> Result<(TeamId, String), ApiError> {
     super::check_id(token)?;
-    let link: Option<(TeamId, String, Vec<i64>)> = sqlx::query_as(
-        "SELECT team_id, recording_session_id, ARRAY(SELECT id FROM shared_link_passwords password \
-         WHERE password.token = link.token) FROM shared_links link WHERE token = $1 AND enabled \
+    let link: Option<(TeamId, String, bool, Vec<i64>)> = sqlx::query_as(
+        "SELECT team_id, recording_session_id, needs_password, \
+         ARRAY(SELECT id FROM shared_link_passwords password WHERE password.token = link.token) FROM shared_links link WHERE token = $1 AND enabled \
          AND recording_session_id IS NOT NULL AND (expires_at IS NULL OR expires_at > now()) \
          AND team_id IN (SELECT id FROM public_teams)",
     )
     .bind(token)
     .fetch_optional(&context.postgres)
     .await?;
-    let (team, session_id, passwords) = link.ok_or(ApiError::NotFound)?;
-    if !is_open(&context.secrets, token, &passwords, headers) {
+    let (team, session_id, needs_password, passwords) = link.ok_or(ApiError::NotFound)?;
+    if !is_open(&context.secrets, token, needs_password, &passwords, headers) {
         return Err(ApiError::Forbidden);
     }
     if !is_session_id(&session_id) {

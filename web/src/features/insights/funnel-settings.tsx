@@ -113,6 +113,11 @@ export function FunnelSettings(props: EditorProps) {
             <Setting label="Direction">
               <Select inline aria-label="Direction of the funnel" options={LAYOUTS} value={filter.layout ?? 'vertical'} onChange={(layout) => change({ layout })} />
             </Setting>
+            <Switch
+              label="Show the total conversion on dashboards"
+              checked={filter.showSummaryOnDashboards === true}
+              onChange={(on) => change({ showSummaryOnDashboards: on || undefined })}
+            />
           </>
         )}
         {view !== 'steps' && steps.length > 1 && (

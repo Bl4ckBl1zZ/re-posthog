@@ -3,9 +3,11 @@ import { fail, type MockFeature, page } from '@/testing/mock'
 import { answerQueries } from '@/testing/query'
 import { mockState } from '@/testing/state'
 import { insights, makeInsight } from '@/features/insights/mock'
+import type { ColorTheme } from '@/features/insights/themes'
 import { replay } from '@/features/replay/mock'
 
 import type { Dashboard, DashboardChange, DashboardTemplate, Person, QueryVariable, Sharing, Tile, TileChange, TileInsight } from './api'
+import type { QuickFilter } from './quick-filters'
 
 const robin: Person = { id: 1, uuid: '0195aaaa-0000-7000-8000-000000000001', first_name: 'Robin Example', email: 'robin@example.com' }
 
@@ -75,6 +77,8 @@ interface State {
   templates: DashboardTemplate[]
   variables: QueryVariable[]
   home: number | null
+  themes: ColorTheme[]
+  quickFilters: QuickFilter[]
   /** By kind and id, such as `dashboards/1`. */
   sharing: Map<string, Sharing>
   /** Passwords by token. */
@@ -115,6 +119,8 @@ export const dashboards = mockState((): State => {
       { id: 'v1', name: 'Country', code_name: 'country', type: 'List', default_value: 'DE', values: ['DE', 'FR'], is_multi: false, values_query: null },
     ],
     home: 1,
+    themes: [],
+    quickFilters: [],
     sharing: new Map(),
     passwords: new Map(),
     nextId: 1000,
@@ -221,6 +227,27 @@ export const mock: MockFeature = (world) => {
       state.templates.unshift(made)
       return made
     },
+    'GET /api/projects/:team/data_color_themes/': () => ({ ...page(state.themes), default_data_theme: null }),
+    'POST /api/projects/:team/data_color_themes/': ({ body }) => {
+      const made = { ...body, id: state.nextId++, is_global: false } as ColorTheme
+      state.themes.push(made)
+      return made
+    },
+    'GET /api/projects/:team/quick_filters/': () => page(state.quickFilters),
+    'POST /api/projects/:team/quick_filters/': ({ body }) => {
+      const made = { ...body, id: `0195bbbb-0000-7000-8000-${String(state.nextId++).padStart(12, '0')}` } as QuickFilter
+      state.quickFilters.push(made)
+      return made
+    },
+    'PATCH /api/projects/:team/quick_filters/:id/': ({ params, body }) => {
+      const found = state.quickFilters.find(({ id }) => id === params.id)
+      if (!found) throw fail(404, 'not_found', 'Not found.')
+      return Object.assign(found, body)
+    },
+    'DELETE /api/projects/:team/quick_filters/:id/': ({ params }) => {
+      state.quickFilters = state.quickFilters.filter(({ id }) => id !== params.id)
+      return undefined
+    },
     'GET /api/projects/:team/insight_variables/': () => page(state.variables),
     'GET /api/projects/:team/home/': () => ({
       primary_dashboard: state.home,
@@ -264,21 +291,22 @@ export const mock: MockFeature = (world) => {
     'DELETE /api/projects/:team/:kind/:id/sharing/passwords/:password/': ({ params }) => {
       const sharing = sharingOf(params)
       sharing.share_passwords = sharing.share_passwords.filter(({ id }) => String(id) !== params.password)
-      sharing.password_required = sharing.share_passwords.length > 0
-      if (!sharing.password_required) {
-        state.passwords.delete(sharing.access_token ?? '')
-        sharing.enabled = false
-      }
+      if (sharing.share_passwords.length === 0) state.passwords.delete(sharing.access_token ?? '')
       return undefined
     },
     'GET /api/shared/:token/': ({ params, headers }) => {
       const [kind, id] = byToken(params.token)
-      if (!isOpen(params.token, headers)) return { password_required: true }
-      const common = { password_required: false, settings: {}, timezone: 'Europe/Berlin', week_starts_monday: true }
+      const link = kind === 'recording' ? replay(world).sharing.get(id ?? '') : state.sharing.get(`${kind}/${id}`)
+      if (link?.password_required && !state.passwords.has(params.token ?? '') && !replay(world).locked.has(params.token ?? '')) {
+        return { password_required: true, closed: true }
+      }
+      if (link?.password_required !== false && !isOpen(params.token, headers)) return { password_required: true, closed: false }
+      const settings = link && 'settings' in link ? link.settings : { showInspector: true }
+      const common = { password_required: false, settings, timezone: 'Europe/Berlin', week_starts_monday: true, themes: state.themes, default_data_theme: null }
       if (kind === 'recording') return { ...common, recording: true }
       if (kind === 'insights') return { ...common, insight: INSIGHTS.find((item) => item.short_id === id) }
-      const { name, description, tiles } = find(id)
-      return { ...common, dashboard: { id: Number(id), name, description, tiles } }
+      const { name, description, tiles, breakdown_colors, data_color_theme_id } = find(id)
+      return { ...common, dashboard: { id: Number(id), name, description, tiles, breakdown_colors, data_color_theme_id } }
     },
     'POST /api/shared/:token/unlock/': ({ params, body }) => {
       byToken(params.token)

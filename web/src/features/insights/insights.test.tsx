@@ -99,7 +99,7 @@ test('the look of a result is stored, and nothing is calculated again', async ()
         showValuesOnSeries: true,
         yAxisStartAtZero: false,
         yAxisMin: 5,
-        resultCustomizations: { '{"series":0}': { assignmentBy: 'value', color: 'preset-6', label: 'Visits' } },
+        resultCustomizations: { '{"series":0}': { assignmentBy: 'value', color: 'preset-7', label: 'Visits' } },
       },
     },
   })

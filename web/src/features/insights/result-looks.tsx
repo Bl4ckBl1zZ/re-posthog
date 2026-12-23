@@ -1,17 +1,16 @@
 import { Eye, EyeOff } from 'lucide-react'
 
 import { seriesKey, seriesLabels, type TrendResult } from '@/charts'
-import { Button, IconButton } from '@/components/button'
+import { IconButton } from '@/components/button'
 import { Input } from '@/components/field'
-import { Menu, MenuItem } from '@/components/menu'
 import { Select, type SelectOption } from '@/components/select'
 import { colorLook } from '@/features/sql/looks'
 
+import { ColorMenu } from './color-menu'
 import { customizationsOf, customize, customizeBy, isByPosition, isStacked, slotOf } from './looks'
 import { Setting } from './parts'
 import { displayOf, type InsightQuery, isTotal } from './query'
-
-const COLOURS = ['Blue', 'Orange', 'Teal', 'Yellow', 'Pink', 'Green', 'Purple', 'Red']
+import { useOwnColors } from './themes'
 
 const AXES = [
   { value: 'auto', label: 'Auto' },
@@ -27,10 +26,6 @@ const WAYS: SelectOption<'value' | 'position'>[] = [
 /** So many are enough to find what matters, and a breakdown can have hundreds. */
 const MOST = 25
 
-function Swatch({ slot, color }: { slot: number; color?: string | undefined }) {
-  return <span aria-hidden className="size-3.5 shrink-0 rounded-full" style={{ background: color ?? `var(--chart-${(slot % COLOURS.length) + 1})` }} />
-}
-
 interface ResultLooksProps {
   query: InsightQuery
   onChange: (query: InsightQuery) => void
@@ -41,6 +36,7 @@ interface ResultLooksProps {
 /** Colour, name and axis of each result, and which ones are hidden at first. */
 export function ResultLooks({ query, onChange, results }: ResultLooksProps) {
   const chosen = customizationsOf(query, results)
+  const hasOwnTheme = useOwnColors() !== undefined
   const labels = seriesLabels(results)
   const keys = results.map(seriesKey)
   // Two periods of a series look the same.
@@ -58,16 +54,7 @@ export function ResultLooks({ query, onChange, results }: ResultLooksProps) {
         const change = (changes: Parameters<typeof customize>[3]) => onChange(customize(query, results, index, changes))
         return (
           <div key={keys[index]} className="flex items-center gap-2">
-            <Menu trigger={<Button size="sm" variant="ghost" aria-label={`Colour of ${name}`} icon={<Swatch slot={slotOf(color) ?? position} {...colorLook(customColor)} />} />}>
-              <MenuItem icon={<Swatch slot={position} />} onSelect={() => change({ color: undefined, customColor: undefined })}>
-                Automatic
-              </MenuItem>
-              {COLOURS.map((colour, slot) => (
-                <MenuItem key={colour} icon={<Swatch slot={slot} />} onSelect={() => change({ color: `preset-${slot + 1}`, customColor: undefined })}>
-                  {colour}
-                </MenuItem>
-              ))}
-            </Menu>
+            <ColorMenu name={name} slot={slotOf(color, hasOwnTheme) ?? position} color={colorLook(customColor).color} usual={position} onPick={(next) => change({ color: next, customColor: undefined })} />
             {byPosition ? (
               <span className="min-w-0 flex-1 truncate">{name}</span>
             ) : (

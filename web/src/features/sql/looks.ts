@@ -1,5 +1,6 @@
 /** The looks of SQL insights: PostHog's `chartSettings` and `tableSettings`, as they are stored. */
 import { type AxisLook, BREAKDOWN_NULL, type GoalLine, type ResultLook, type TrendResult, type ValueFormat } from '@/charts'
+import { slotOf } from '@/features/insights/looks'
 
 export interface Formatting {
   style?: 'none' | 'number' | 'short' | 'percent' | undefined
@@ -126,8 +127,9 @@ export function colorLook(color: unknown): Pick<ResultLook, 'slot' | 'color'> {
   const known = color.toLowerCase()
   const slot = PALETTE.findIndex((one) => one === known)
   if (slot >= 0) return { slot }
-  const preset = Number(/^preset-(\d{1,2})$/.exec(known)?.[1])
-  if (preset >= 1) return { slot: preset - 1 }
+  // The same colour of PostHog's theme as in the other insights.
+  const preset = slotOf(known)
+  if (preset !== undefined) return { slot: preset }
   return toRgb(known) ? { color: known } : {}
 }
 

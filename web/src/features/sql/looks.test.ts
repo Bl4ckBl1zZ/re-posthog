@@ -10,7 +10,7 @@ const rule = (next: Partial<Rule>): Rule => ({ id: 'a', templateId: 'greater_tha
 
 test('our own colours follow the theme, and others stay', () => {
   expect(colorLook('#F47230')).toEqual({ slot: 1 })
-  expect(colorLook('preset-6')).toEqual({ slot: 5 })
+  expect(colorLook('preset-7')).toEqual({ slot: 5 })
   expect(colorLook('#123456')).toEqual({ color: '#123456' })
   expect(colorLook('url(https://example.com/x)')).toEqual({})
   expect(colorLook(5)).toEqual({})
@@ -30,7 +30,7 @@ test('formats of PostHog become ours', () => {
 test('a column says how it is drawn, and a value of the split its colour and name', () => {
   const settings = { formatting: { prefix: '$' }, display: { label: 'Income', color: '#123456', displayType: 'line', yAxisPosition: 'right', trendLine: true, valueLabels: 'hide' } } as const
   expect(seriesLook(settings, 'bar')).toEqual({ color: '#123456', label: 'Income', axis: 1, display: 'line', format: { kind: 'numeric', prefix: '$' }, trend: true, showValues: false })
-  expect(seriesLook(settings, 'bar', { look: { color: 'preset-2', label: 'Paid' }, prefix: 'Income - ' })).toEqual({
+  expect(seriesLook(settings, 'bar', { look: { color: 'preset-12', label: 'Paid' }, prefix: 'Income - ' })).toEqual({
     slot: 1, label: 'Income - Paid', axis: 1, display: 'line', format: { kind: 'numeric', prefix: '$' },
   })
 })

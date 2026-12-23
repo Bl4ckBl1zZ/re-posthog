@@ -499,10 +499,8 @@ async fn tables_that_nothing_copies_are_named() {
         .sql(
             &("CREATE TABLE posthog_revokedteamsecrettoken (id int); INSERT INTO posthog_revokedteamsecrettoken VALUES (1); \
                CREATE TABLE posthog_filesystem (id int); INSERT INTO posthog_filesystem VALUES (1); \
-               CREATE TABLE posthog_datacolortheme (id int); INSERT INTO posthog_datacolortheme VALUES (1); \
                CREATE TABLE fork_project_access (id int); INSERT INTO fork_project_access VALUES (1); \
                CREATE TABLE product_tours_producttour (id int); INSERT INTO product_tours_producttour VALUES (1), (2); \
-               CREATE TABLE posthog_quickfilter (id int); INSERT INTO posthog_quickfilter VALUES (1); \
                CREATE TABLE posthog_alertcheck (id int); INSERT INTO posthog_alertcheck VALUES (1); \
                CREATE TABLE posthog_organizationiprestrictions (id int, enabled bool); \
                INSERT INTO posthog_organizationiprestrictions VALUES (1, true), (2, false); \
@@ -512,11 +510,7 @@ async fn tables_that_nothing_copies_are_named() {
         )
         .await;
     let report = fixture.check().await;
-    for table in [
-        "posthog_revokedteamsecrettoken",
-        "posthog_filesystem",
-        "posthog_datacolortheme",
-    ] {
+    for table in ["posthog_revokedteamsecrettoken", "posthog_filesystem"] {
         expect(
             &report,
             &[&format!("warning tables [{table}]"), "is not copied"],
@@ -524,12 +518,6 @@ async fn tables_that_nothing_copies_are_named() {
     }
     // Tables of PostHog itself have their name, and are not among those of a fork.
     expect(&report, &["warning products [product tours]", "(2)"]);
-    let filters = [
-        "warning tables [posthog_quickfilter]",
-        "quick filters",
-        "(1)",
-    ];
-    expect(&report, &filters);
     expect(&report, &["info tables [posthog_alertcheck]", "history"]);
     let addresses = "blocker tables [posthog_organizationiprestrictions]";
     expect(&report, &[addresses, "(1)"]);

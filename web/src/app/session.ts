@@ -31,7 +31,8 @@ export interface CurrentProject {
 export function useCurrentProject(): CurrentProject {
   const teamId = useTeamId()
   const me = useMe()
-  const loaded = useRouteContext({ strict: false }).organization
+  // With its type written down, as it depends on the types of all pages.
+  const loaded: Organization | null | undefined = useRouteContext({ strict: false }).organization
   const has = (item: Organization | null | undefined) => item?.teams.some(({ id }) => id === teamId)
   // While someone goes to another organisation, this page still shows the old one.
   const organization = has(me.organization) ? me.organization : loaded

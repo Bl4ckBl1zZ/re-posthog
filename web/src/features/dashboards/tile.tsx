@@ -1,8 +1,10 @@
 import { type ReactNode, useEffect, useRef, useState } from 'react'
 
+import { Badge } from '@/components/badge'
 import { ErrorBoundary } from '@/components/error-boundary'
 import { cx } from '@/lib/cx'
 
+import type { TileBadge } from './api'
 import { Markdown } from './markdown'
 
 /** Colours of the edge of a tile, by PostHog's names. */
@@ -28,7 +30,13 @@ export function edgeOf(color: string | null): string {
   return TILE_COLORS.find(({ value }) => value === color)?.edge ?? OTHER_COLORS[color] ?? ''
 }
 
+/** What somebody can put on a tile, by PostHog's names. */
+export const BADGES: Record<TileBadge, string> = { winner: 'Winner', 'cheeky-hog': 'Cheeky hog' }
+
 export interface TileFrameProps {
+  badge?: TileBadge | null | undefined
+  /** No box around the content. */
+  transparent?: boolean | undefined
   title?: ReactNode
   description?: string | undefined
   color: string | null
@@ -41,7 +49,7 @@ export interface TileFrameProps {
   children: (height: number) => ReactNode
 }
 
-export function TileFrame({ title, description, color, actions, footer, movable = false, children }: TileFrameProps) {
+export function TileFrame({ badge, transparent = false, title, description, color, actions, footer, movable = false, children }: TileFrameProps) {
   const body = useRef<HTMLDivElement>(null)
   const [height, setHeight] = useState(0)
   useEffect(() => {
@@ -57,18 +65,25 @@ export function TileFrame({ title, description, color, actions, footer, movable 
   return (
     <section
       className={cx(
-        'relative flex h-full min-w-0 flex-col overflow-hidden rounded-lg border border-line bg-surface',
+        'relative flex h-full min-w-0 flex-col overflow-hidden rounded-lg border',
+        transparent && !movable ? 'border-transparent' : 'border-line bg-surface',
         edge !== '' && `border-l-4 ${edge}`,
       )}
     >
       {/* Without a title the buttons stand over the content, which often is only one line. */}
-      {!hasHeader && actions !== undefined && <div className="absolute top-1.5 right-1.5 z-1">{actions}</div>}
+      {!hasHeader && (actions !== undefined || badge) && (
+        <div className="absolute top-1.5 right-1.5 z-1 flex items-center gap-1">
+          {badge && <TileMark badge={badge} />}
+          {actions}
+        </div>
+      )}
       {hasHeader && (
         <div className={cx('flex min-h-10 shrink-0 items-center gap-2 pr-1.5 pl-3', movable && 'dashboard-tile-handle bg-sunken')}>
           <div className="min-w-0 flex-1 py-1">
             {title !== undefined && <h2 className="truncate font-semibold">{title}</h2>}
             {description && <p className="truncate text-xs text-muted" title={description}>{description}</p>}
           </div>
+          {badge && <TileMark badge={badge} />}
           {actions}
         </div>
       )}
@@ -80,9 +95,16 @@ export function TileFrame({ title, description, color, actions, footer, movable 
   )
 }
 
-export function TextTile({ body, color, actions, movable = false }: { body: string; color: string | null; actions?: ReactNode; movable?: boolean }) {
+function TileMark({ badge }: { badge: TileBadge }) {
+  // One that a newer PostHog has says nothing here.
+  return Object.hasOwn(BADGES, badge) ? <Badge tone={badge === 'winner' ? 'success' : 'info'}>{BADGES[badge]}</Badge> : null
+}
+
+type TextTileProps = Omit<TileFrameProps, 'title' | 'description' | 'footer' | 'children'> & { body: string }
+
+export function TextTile({ body, actions, movable = false, ...frame }: TextTileProps) {
   return (
-    <TileFrame color={color} movable={movable} {...(actions !== undefined && { actions })}>
+    <TileFrame {...frame} movable={movable} {...(actions !== undefined && { actions })}>
       {() => (
         <div className={cx('py-2 pl-3', actions !== undefined && !movable ? 'pr-10' : 'pr-3')}>
           <Markdown text={body} />

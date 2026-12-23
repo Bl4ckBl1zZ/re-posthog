@@ -140,13 +140,7 @@
       ]
     },
     "posthog_dashboard": {
-      "lost": {
-        "breakdown_colors": "fixed colours of breakdown values",
-        "data_color_theme_id": "colours of the dashboard",
-        "quick_filter_ids": "quick filters on top of the dashboard"
-      },
       "own": [
-        "last_accessed_at",
         "creation_mode",
         "deprecated_tags",
         "last_refresh"
@@ -166,10 +160,6 @@
       ]
     },
     "posthog_dashboardtile": {
-      "lost": {
-        "badge": "badge of a tile",
-        "transparent_background": "a tile without background"
-      },
       "own": [
         "filters_hash",
         "last_refresh",
@@ -633,9 +623,6 @@
       ]
     },
     "dashboards": {
-      "lost": {
-        "last_accessed_at": "when it was looked at last"
-      },
       "own": [
         "deleted_at"
       ]
@@ -803,7 +790,6 @@
       "conversations_settings": "support conversations",
       "correlation_config": "what correlation leaves out",
       "data_attributes": "attributes that name an element",
-      "default_data_theme": "colours of charts",
       "default_evaluation_contexts_enabled": "contexts for new flags",
       "default_experiment_confidence_level": "confidence level of new experiments",
       "experiment_recalculation_time": "time at which experiments are calculated",
