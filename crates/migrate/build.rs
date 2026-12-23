@@ -8,6 +8,8 @@ use proc_macro2::{TokenStream, TokenTree};
 use serde_json::Value;
 use syn::Lit;
 
+/// Its warning is a finding of the check too.
+const PLACES: &str = "../core/src/geoip.rs";
 const LOOKS: &str = "../../web/src/features/insights/lost-looks.json";
 
 fn hash(path: &Path, sum: &mut u64) -> std::io::Result<()> {
@@ -48,11 +50,16 @@ fn read_texts(path: &Path, all: &mut BTreeSet<String>) -> std::io::Result<()> {
         if path.is_dir() {
             read_texts(&path, all)?;
         } else if path.extension().is_some_and(|name| name == "rs") {
-            let code: Result<TokenStream, _> = std::fs::read_to_string(&path)?.parse();
-            let code = code.map_err(|error| std::io::Error::other(error.to_string()))?;
-            texts(code, all);
+            read_file(&path, all)?;
         }
     }
+    Ok(())
+}
+
+fn read_file(path: &Path, all: &mut BTreeSet<String>) -> std::io::Result<()> {
+    let code: Result<TokenStream, _> = std::fs::read_to_string(path)?.parse();
+    let code = code.map_err(|error| std::io::Error::other(error.to_string()))?;
+    texts(code, all);
     Ok(())
 }
 
@@ -73,6 +80,7 @@ fn main() -> std::io::Result<()> {
     hash(Path::new("src"), &mut sum)?;
     let mut all = BTreeSet::new();
     read_texts(Path::new("src"), &mut all)?;
+    read_file(Path::new(PLACES), &mut all)?;
     read_looks(Path::new(LOOKS), &mut all)?;
     let out = std::env::var_os("OUT_DIR").ok_or(std::io::ErrorKind::NotFound)?;
     std::fs::write(
@@ -80,6 +88,7 @@ fn main() -> std::io::Result<()> {
         serde_json::to_string(&all)?,
     )?;
     println!("cargo::rerun-if-changed=src");
+    println!("cargo::rerun-if-changed={PLACES}");
     println!("cargo::rerun-if-changed={LOOKS}");
     println!("cargo::rustc-env=MIGRATE_CODE={sum:016x}");
     Ok(())
