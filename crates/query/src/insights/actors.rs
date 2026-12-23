@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-use super::breakdown::{Breakdown, Kind};
+use super::breakdown::{Breakdown, Kind, is_other};
 use super::funnels::FunnelsQuery;
 use super::range::{DateInput, Interval, Range};
 use super::trends::{Job, TrendsQuery};
@@ -931,7 +931,11 @@ impl Insight<'_> {
             is_previous: point.is_previous(),
             cohort: None,
         };
-        let query = self.trends_actors_query(&query, &job, point);
+        let shown = match is_other(&point.breakdown) {
+            true => self.shown_values(&query, point, place).await?,
+            false => vec![],
+        };
+        let query = self.trends_actors_query(&query, &job, point, &shown);
         let who = match super::trends::is_group_math(node) {
             true => self.who(node.math_group_type_index),
             false => self.person(),
@@ -939,17 +943,39 @@ impl Insight<'_> {
         Ok(Actors::Query(query.map_err(hogql)?.into(), who))
     }
 
+    /// The values with a line of their own. Everyone else is behind "Other".
+    async fn shown_values(
+        &self,
+        query: &TrendsQuery,
+        point: &DataPoint,
+        place: usize,
+    ) -> Result<Vec<Value>, ApiError> {
+        let mut answer = self.trends(&point.source).await?;
+        let lines = answer.results.as_array_mut().into_iter().flatten();
+        let lines = lines.filter(|line| {
+            let is_previous = line["compare_label"] == "previous";
+            // Formulas have the same values in all series.
+            let is_same = query.has_formulas() || line["order"] == place;
+            is_same && is_previous == point.is_previous() && !is_other(&line["breakdown_value"])
+        });
+        Ok(lines.map(|line| line["breakdown_value"].take()).collect())
+    }
+
     fn trends_actors_query(
         &self,
         query: &TrendsQuery,
         job: &Job<'_>,
         point: &DataPoint,
+        shown: &[Value],
     ) -> Result<Query, Error> {
         let mut by = vec![];
         if !point.breakdown.is_null() {
             let filter = query.breakdown_filter.as_ref();
             if let Some(breakdown) = Breakdown::new(filter, self.target, None)? {
                 by = breakdown.matches(&point.breakdown)?;
+                for value in shown {
+                    by.push(not(and(breakdown.matches(value)?)));
+                }
             }
         }
         let actor = self.trends_actor(job.node);

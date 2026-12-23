@@ -244,6 +244,10 @@ impl TrendsQuery {
         found
     }
 
+    pub fn has_formulas(&self) -> bool {
+        !self.formulas().is_empty()
+    }
+
     fn compares(&self) -> bool {
         if self.date_range.as_ref().is_some_and(DateInput::is_all) {
             return false;
