@@ -161,7 +161,7 @@ class Broad:
 
         def rename(inner, is_value=False):
             if isinstance(inner, dict):
-                return {key: rename(one, key in ("breakdown", "breakdown_value")) for key, one in inner.items()}
+                return {key: rename(one, key in ("breakdown", "breakdown_value", "funnelStepBreakdown")) for key, one in inner.items()}
             if isinstance(inner, list):
                 return [rename(one, is_value) for one in inner]
             return names.get(str(inner), inner) if is_value else inner

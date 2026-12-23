@@ -23,6 +23,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import check
 import compare
+from broad import Broad
 import collect
 from collect import Gone, Run, Side, load, save, tidy
 from diff import judge, recognised
@@ -575,6 +576,14 @@ class PartsTest(unittest.TestCase):
         self.assertTrue(run.traffic.sessions)
         # Also the same questions, although a part gives names in another order.
         self.assertEqual({query for query in self.asked}, whole_asked)
+
+    def test_a_cohort_has_its_name_everywhere(self):
+        self.stop_at = 0
+        broad = Broad(self.make(), {})
+        query = {"kind": "FunnelsQuery", "breakdownFilter": {"breakdown_type": "cohort"}, "funnelsFilter": {}}
+        broad.ask = lambda _: {"results": []}
+        self.assertEqual(broad.behind({"source": query, "funnelStep": -2, "funnelStepBreakdown": 5})["point"],
+                         {"funnelStep": -2, "funnelStepBreakdown": "cohort payers"})
 
     def test_parts_of_another_recording(self):
         self.stop_at = 0
