@@ -4,7 +4,7 @@
 //
 // The seed fixes the order, the kinds and the waiting times. What the server is
 // doing at the moment of a kill still differs from run to run.
-import { writeFileSync } from "node:fs";
+import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { check, generate, judge, type LoadReport } from "../../tools/test/lib/load.ts";
@@ -185,11 +185,10 @@ async function full(...services: Service[]) {
 /** Takes back the last migration of each database that can be taken back with data. */
 async function undoUpdates() {
   await stack.sql("DROP TABLE early_access_features CASCADE; DELETE FROM _sqlx_migrations WHERE version = 25;");
-  const columns = await stack.clickhouse(
-    "SELECT concat('DROP COLUMN ', name) FROM system.columns WHERE database = 'analytics' AND table = 'events' AND name LIKE 'p\\_%' FORMAT TSVRaw;",
-  );
+  const migration = readFileSync(new URL("../../migrations/clickhouse/0003_property_columns.sql", import.meta.url), "utf8");
+  const columns = [...migration.matchAll(/ADD COLUMN IF NOT EXISTS (\w+)/g)].map(([, name]) => `DROP COLUMN ${name}`);
   await stack.clickhouse(
-    `ALTER TABLE analytics.events ${columns.trim().replaceAll("\n", ", ")} SETTINGS mutations_sync = 2;
+    `ALTER TABLE analytics.events ${columns.join(", ")} SETTINGS mutations_sync = 2;
      DELETE FROM analytics.schema_migrations WHERE name = '0003_property_columns';`,
   );
 }
