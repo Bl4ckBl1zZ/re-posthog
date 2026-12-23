@@ -249,6 +249,10 @@ configs:
         <background_message_broker_schedule_pool_size>1</background_message_broker_schedule_pool_size>
         <background_distributed_schedule_pool_size>1</background_distributed_schedule_pool_size>
         <max_thread_pool_size>500</max_thread_pool_size>
+        <!-- Statistics about itself that nobody reads: by default a quarter of the work of
+             an idle server. -->
+        <asynchronous_metrics_update_period_s>60</asynchronous_metrics_update_period_s>
+        <asynchronous_heavy_metrics_update_period_s>86400</asynchronous_heavy_metrics_update_period_s>
         <max_backups_io_thread_pool_size>4</max_backups_io_thread_pool_size>
 
         <!-- System tables that grow while the server is idle. query_log, part_log
