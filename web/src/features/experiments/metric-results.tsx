@@ -46,13 +46,14 @@ export function MetricCard({ experiment, metric, shared, onEdit, onRemove }: Met
       {experiment.start_date === null ? (
         <p className="px-4 py-3 text-muted">Results are here once the experiment runs.</p>
       ) : (
-        <Results experiment={experiment} metric={metric} />
+        <MetricResults experiment={experiment} metric={metric} />
       )}
     </section>
   )
 }
 
-function Results({ experiment, metric }: { experiment: Experiment; metric: Metric }) {
+/** The result of each variant, calculated when it is shown. */
+export function MetricResults({ experiment, metric }: { experiment: Experiment; metric: Metric }) {
   const teamId = useTeamId()
   const [byDay, setByDay] = useState(false)
   const relative = isRelative(experiment)

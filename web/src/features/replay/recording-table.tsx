@@ -16,10 +16,14 @@ interface RecordingTableProps extends Pick<TableProps, 'rows' | 'sort' | 'onSort
   onRetry: () => void
   /** The last cell of each row. */
   action?: { header: string; cell: (recording: Recording) => ReactNode }
+  /** With fewer columns and without a frame, for a small place. */
+  compact?: boolean
 }
 
+const COMPACT = new Set(['person', 'start_time', 'duration', 'click_count', 'console_error_count'])
+
 /** Ids of columns are the orders of the server. */
-export function RecordingTable({ label, error, onRetry, action, ...table }: RecordingTableProps) {
+export function RecordingTable({ label, error, onRetry, action, compact = false, ...table }: RecordingTableProps) {
   const { team } = useCurrentProject()
   const columns: Column<Recording>[] = [
     {
@@ -91,12 +95,14 @@ export function RecordingTable({ label, error, onRetry, action, ...table }: Reco
     },
     ...(action ? [{ id: 'action', header: action.header, hideHeader: true, cell: action.cell }] : []),
   ]
+  // Such a list has an order of its own.
+  const shown = compact ? columns.filter(({ id }) => COMPACT.has(id)).map(({ sortValue: _, ...column }) => column) : columns
   return (
-    <div className="rounded-lg border border-line bg-surface">
+    <div className={compact ? undefined : 'rounded-lg border border-line bg-surface'}>
       <DataTable
         {...table}
         label={label}
-        columns={columns}
+        columns={shown}
         rowKey={(row) => row.id}
         rowLink={(row) =>
           linkOptions({ to: '/project/$teamId/replay/$sessionId', params: { teamId: team.id, sessionId: row.id } })
