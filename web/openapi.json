@@ -466,6 +466,52 @@
         }
       }
     },
+    "/api/environments/{team_id}/query/schema/": {
+      "get": {
+        "summary": "The tables and columns that a HogQL text can use.",
+        "operationId": "getQuerySchema",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Schema"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/environments/{team_id}/query/validate/": {
       "post": {
         "summary": "Checks a HogQL text without running it.",
@@ -4512,6 +4558,79 @@
             }
           },
           "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/live_events/": {
+      "get": {
+        "summary": "Events as they are stored. A slow reader misses some.",
+        "operationId": "liveEvents",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "event",
+            "in": "query",
+            "description": "Only events with this name.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "distinct_id",
+            "in": "query",
+            "description": "Only events with this distinct id.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "$ref": "#/components/schemas/LiveEventBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
             "content": {
               "application/json": {
                 "schema": {
@@ -9813,6 +9932,35 @@
           }
         ]
       },
+      "LiveEventBody": {
+        "type": "object",
+        "required": [
+          "uuid",
+          "event",
+          "distinct_id",
+          "timestamp",
+          "properties"
+        ],
+        "properties": {
+          "distinct_id": {
+            "type": "string"
+          },
+          "event": {
+            "type": "string"
+          },
+          "properties": {
+            "type": "object"
+          },
+          "timestamp": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "uuid": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
       "Login": {
         "type": "object",
         "required": [
@@ -12143,6 +12291,94 @@
             ],
             "format": "date-time",
             "default": null
+          }
+        }
+      },
+      "Schema": {
+        "type": "object",
+        "required": [
+          "tables"
+        ],
+        "properties": {
+          "tables": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SchemaTable"
+            }
+          }
+        }
+      },
+      "SchemaColumn": {
+        "type": "object",
+        "required": [
+          "name",
+          "type",
+          "about"
+        ],
+        "properties": {
+          "about": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "type": {
+            "type": "string"
+          }
+        }
+      },
+      "SchemaJoin": {
+        "type": "object",
+        "required": [
+          "name",
+          "table"
+        ],
+        "properties": {
+          "group_type_index": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The `index` of the type of group, for joins to `groups`.",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string"
+          },
+          "table": {
+            "type": "string",
+            "description": "Name of the table."
+          }
+        }
+      },
+      "SchemaTable": {
+        "type": "object",
+        "required": [
+          "name",
+          "about",
+          "columns",
+          "joins"
+        ],
+        "properties": {
+          "about": {
+            "type": "string"
+          },
+          "columns": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SchemaColumn"
+            }
+          },
+          "joins": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SchemaJoin"
+            },
+            "description": "Other tables that can be reached with a dot, such as `person.properties`."
+          },
+          "name": {
+            "type": "string"
           }
         }
       },

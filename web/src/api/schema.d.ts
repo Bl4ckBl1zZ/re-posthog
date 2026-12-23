@@ -151,6 +151,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/environments/{team_id}/query/schema/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The tables and columns that a HogQL text can use. */
+        get: operations["getQuerySchema"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/environments/{team_id}/query/validate/": {
         parameters: {
             query?: never;
@@ -1035,6 +1052,23 @@ export interface paths {
         head?: never;
         /** Changes how group types are called in the app. All or none. */
         patch: operations["renameGroupTypes"];
+        trace?: never;
+    };
+    "/api/projects/{team_id}/live_events/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Events as they are stored. A slow reader misses some. */
+        get: operations["liveEvents"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/projects/{team_id}/persons": {
@@ -2370,6 +2404,15 @@ export interface components {
         /** @enum {string} */
         JobState: "ready" | "running" | "done" | "failed";
         Keys: string | string[];
+        LiveEventBody: {
+            distinct_id: string;
+            event: string;
+            properties: Record<string, never>;
+            /** Format: date-time */
+            timestamp: string;
+            /** Format: uuid */
+            uuid: string;
+        };
         Login: {
             email: string;
             password: string;
@@ -3131,6 +3174,31 @@ export interface components {
              */
             scheduled_at: string | null;
         };
+        Schema: {
+            tables: components["schemas"]["SchemaTable"][];
+        };
+        SchemaColumn: {
+            about: string;
+            name: string;
+            type: string;
+        };
+        SchemaJoin: {
+            /**
+             * Format: int32
+             * @description The `index` of the type of group, for joins to `groups`.
+             */
+            group_type_index?: number | null;
+            name: string;
+            /** @description Name of the table. */
+            table: string;
+        };
+        SchemaTable: {
+            about: string;
+            columns: components["schemas"]["SchemaColumn"][];
+            /** @description Other tables that can be reached with a dot, such as `person.properties`. */
+            joins: components["schemas"]["SchemaJoin"][];
+            name: string;
+        };
         SecondFactor: {
             /** @description Six digits from the app, or a backup code. */
             token: string;
@@ -3697,6 +3765,43 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Suggestions"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getQuerySchema: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Schema"];
                 };
             };
             401: {
@@ -6266,6 +6371,56 @@ export interface operations {
                 };
             };
             404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    liveEvents: {
+        parameters: {
+            query?: {
+                /** @description Only events with this name. */
+                event?: string;
+                /** @description Only events with this distinct id. */
+                distinct_id?: string;
+            };
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "text/event-stream": components["schemas"]["LiveEventBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            503: {
                 headers: {
                     [name: string]: unknown;
                 };

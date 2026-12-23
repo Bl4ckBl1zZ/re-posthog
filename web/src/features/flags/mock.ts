@@ -1,5 +1,6 @@
+import type { QueryNode } from '@/api/query'
 import { cursorPage, fail, type MockFeature, page } from '@/testing/mock'
-import { queryAnswers } from '@/testing/query'
+import { answerQueries } from '@/testing/query'
 import { mockState } from '@/testing/state'
 
 import type { Activity, EarlyAccessFeature, FeatureFlag, FlagChange, FlagFilters, ScheduledChange } from './api'
@@ -137,7 +138,7 @@ export const mock: MockFeature = (world) => {
     if (filters) Object.assign(target, { filters: { ...target.filters, ...filters }, broken: false })
   }
 
-  queryAnswers(world).kinds.HogQLQuery ??= (query) => {
+  const answer = (query: QueryNode) => {
     const { key, days } = (query.values ?? {}) as { key?: string; days?: number }
     if (days === undefined) return undefined
     if (key !== 'new-checkout') return { results: [] }
@@ -158,6 +159,7 @@ export const mock: MockFeature = (world) => {
       ],
     }
   }
+  answerQueries(world, 'flags', { HogQLQuery: answer })
 
   return {
     // Before those with `:id`, which would take it.

@@ -1,5 +1,6 @@
+import type { QueryNode } from '@/api/query'
 import { cursorPage, fail, type MockFeature } from '@/testing/mock'
-import { queryAnswers } from '@/testing/query'
+import { answerQueries } from '@/testing/query'
 import { mockState } from '@/testing/state'
 
 import type { Block, Playlist, Recording } from './api'
@@ -157,14 +158,9 @@ export const mock: MockFeature = (world) => {
     return before - state.recordings.length
   }
 
-  const { kinds } = queryAnswers(world)
-  const others = kinds.HogQLQuery
-  kinds.HogQLQuery = (query, teamId) => {
+  const answer = (query: QueryNode) => {
     const { session, uuid } = (query.values ?? {}) as { session?: string; uuid?: string }
-    if (session === undefined) {
-      if (!others) throw fail(400, 'invalid_input', 'HogQLQuery is not supported.', 'query')
-      return others(query, teamId)
-    }
+    if (session === undefined) return undefined
     const start = Date.parse(find(session).start_time)
     const url = 'https://shop.example.com/checkout?step=2'
     if (uuid !== undefined) return { results: [[JSON.stringify({ $current_url: url, $browser: 'Firefox' })]] }
@@ -177,6 +173,7 @@ export const mock: MockFeature = (world) => {
       ],
     }
   }
+  answerQueries(world, 'replay', { HogQLQuery: answer })
 
   return {
     'GET /api/projects/:team/session_recordings': (request) => {
