@@ -1,0 +1,26 @@
+# Release
+
+One machine builds both images, without emulation: the compilers run on its own platform
+and build for the other one ([Dockerfile](../Dockerfile)). It needs Docker with buildx, 4 GB
+of memory for the build, and `qemu` in `binfmt_misc` to start the image of the other platform.
+
+    tools/release                      # builds and tests analytics:amd64 and analytics:arm64
+    tools/release arm64                # only one
+    tools/release --push ghcr.io/bl4ckbl1zz/re-posthog:v0.1.0
+
+On the machine for development, in a slot:
+
+    dev run --mem 4 <lane> <worktree> -- env COMMIT=$(git rev-parse HEAD) tools/release
+
+Before `--push`, test the image that will be published:
+
+| Test | Time |
+|---|---|
+| `deploy/test/real.sh <image>`: install, backup, restore, a new server | 2 min |
+| `deploy/test/update-real.sh <old image> <image>`: update under load, back, a migration that fails | 3 min |
+| `deploy/test/log-real.sh <old image> <image>`: parts of the data that do not fit together | 3 min |
+| `deploy/test/full-disk.sh <image>`: full and broken disks. Needs `sudo` | 6 min |
+| `deploy/test/dokploy-here.sh <image>`: a real Dokploy in a container. Not together with `full-disk.sh` | 6 min |
+
+`--push` needs `docker login ghcr.io` with a token that may write packages. The workflow
+`images.yml` does the same on GitHub for a version tag, if there are minutes for it.
