@@ -66,6 +66,19 @@ impl Error {
     }
 }
 
+/// A safety net: a query that asks for too much gets what is allowed.
+fn lower(query: &mut [(String, String)]) {
+    for (name, value) in query {
+        let limit = READ_LIMITS.iter().find(|(limited, _)| limited == name);
+        if let Some((_, limit)) = limit
+            && value.parse().is_ok_and(|value: u64| value > *limit)
+        {
+            tracing::warn!(name, asked = %value, limit, "lowered a setting of a query");
+            *value = limit.to_string();
+        }
+    }
+}
+
 /// What fits in a URL, with some room for settings.
 const MAX_URL: usize = 64_000;
 
@@ -370,14 +383,9 @@ impl ClickHouse {
         }
         if self.config.read_only {
             query.retain(|(name, _)| name != "readonly");
-            for (name, value) in &mut query {
-                let limit = READ_LIMITS.iter().find(|(limited, _)| limited == name);
-                if let Some((_, limit)) = limit
-                    && value.parse().is_ok_and(|value: u64| value > *limit)
-                {
-                    tracing::warn!(name, asked = %value, limit, "lowered a setting of a query");
-                    *value = limit.to_string();
-                }
+            // In tests ClickHouse refuses such a query, so that somebody corrects it.
+            if !cfg!(feature = "testing") {
+                lower(&mut query);
             }
             query.push(("readonly".into(), "2".into()));
         }
@@ -422,30 +430,21 @@ fn escape(value: &str) -> String {
 mod tests {
     use super::*;
 
-    fn url(read_only: bool, setting: (&str, u64)) -> String {
-        let client = ClickHouse::new(Config {
-            url: "http://127.0.0.1:1".into(),
-            database: "d".into(),
-            user: "u".into(),
-            password: Hidden(String::new()),
-            read_only,
-        });
-        let client = client.unwrap();
-        let query = client.statement("SELECT 1").setting(setting.0, setting.1);
-        let request = client.request(query.query, "".into(), Duration::from_secs(900), true);
-        request.unwrap().url().to_string()
-    }
-
     /// The recordings, logs and AI traces asked for more, and only failed on a server
     /// that was installed as we say.
     #[test]
     fn reading_never_asks_for_more_than_the_user_may() {
-        let threads = |read_only, value| url(read_only, ("max_threads", value));
-        assert!(threads(true, 4).contains("max_threads=2&"));
-        assert!(threads(true, 1).contains("max_threads=1&"));
-        assert!(threads(false, 4).contains("max_threads=4"));
-        assert!(threads(true, 1).contains("max_execution_time=300"));
-        assert!(threads(false, 1).contains("max_execution_time=900"));
+        let lowered = |name: &str, value: &str| {
+            let mut query = [(name.to_owned(), value.to_owned())];
+            lower(&mut query);
+            query[0].1.clone()
+        };
+        assert_eq!(lowered("max_threads", "4"), "2");
+        assert_eq!(lowered("max_threads", "1"), "1");
+        assert_eq!(lowered("max_execution_time", "7200"), "300");
+        assert_eq!(lowered("max_memory_usage", "1500000000"), "1073741824");
+        assert_eq!(lowered("max_rows_to_read", "7200"), "7200");
+        assert_eq!(lowered("param_max_threads", "4"), "4");
     }
 
     #[test]
