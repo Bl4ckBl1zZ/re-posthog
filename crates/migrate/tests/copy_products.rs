@@ -133,6 +133,7 @@ INSERT INTO posthog_errortrackingsymbolset VALUES
   ('00000000-0000-4000-8000-000000000a62', 1, 'chunk-2', NULL, 'symbolsets/lost', 'other-hash', NULL, '2025-01-01Z', NULL),
   ('00000000-0000-4000-8000-000000000a63', 1, 'https://example.test/a.js', NULL, NULL, NULL, 'not found', '2025-01-01Z', NULL);
 INSERT INTO posthog_hogfunction VALUES
+  ('00000000-0000-4000-8000-000000000938', 1, 'Log', '', 'internal_destination', 'template-discord', true, false, '', '{}', NULL, '{"events": [{"id": "$activity_log_entry_created", "type": "events"}]}', NULL, NULL, '2025-01-01Z', '2025-01-01Z', 1),
   ('00000000-0000-4000-8000-000000000937', 1, 'New issue', '', 'internal_destination', 'template-discord', true, false, '', '{"webhookUrl": {"value": "https://discord.com/api/webhooks/3/made-up"}, "content": {"value": "{event.properties.name}"}}', NULL, '{"source": "internal-events", "events": [{"id": "$error_tracking_issue_created", "type": "events"}]}', NULL, NULL, '2025-01-01Z', '2025-01-01Z', 1);
 CREATE TABLE posthog_experimentholdout (id serial PRIMARY KEY, team_id int, name varchar(400), filters jsonb, created_at timestamptz);
 INSERT INTO posthog_experimentholdout VALUES (3, 1, 'Tenth', '[{"properties": [], "rollout_percentage": 10, "variant": "holdout-3"}]', '2025-01-01Z');
@@ -182,7 +183,12 @@ async fn newer_products_arrive_and_wait_for_the_cutover() {
         .await;
     let found = step(&fixture, "check").await;
     has(&found, "warning destinations [template-hubspot]", "(1)");
-    has(&found, "warning destinations [internal]", "(1)");
+    has(
+        &found,
+        "warning destinations [internal]",
+        "other than alerts and issues",
+    );
+    has(&found, "info destinations []", "(4)");
     has(&found, "info destinations []", "cutover --finish");
     has(&found, "info alerts []", "(2)");
     has(&found, "warning batch_exports", "(2)");
