@@ -2525,5 +2525,28 @@ async fn logs_that_we_have_sent_there_are_not_copied() {
     assert_eq!(history.logs("is_copy").await, Sums { rows: 1, ids: 1 });
     let (code, _) = history.report(&["verify", "--logs"]).await;
     assert_eq!(code, 4);
+
+    // The way back says what stays here: not the two that were sent, and no copies.
+    let back = history.fixture.run(&["rollback"]).await;
+    let none = "Logs and traces that are only here:\n- none";
+    assert!(back.out.contains(none), "{}", back.out);
+    for (table, count) in [("logs", 3), ("trace_spans", 1)] {
+        history
+            .sql(&format!(
+                "INSERT INTO {table} (team_id, uuid, timestamp, expires_at) SELECT {ONE}, \
+                 generateUUIDv4(), toStartOfDay(now('UTC')) - INTERVAL 1 DAY, \
+                 now() + INTERVAL 14 DAY FROM numbers({count})"
+            ))
+            .await;
+    }
+    let back = history.fixture.run(&["rollback"]).await;
+    for text in [
+        format!("- environment {ONE}: 3 logs, from "),
+        format!("- environment {ONE}: 1 spans, from "),
+        "STAYS HERE if you go back".into(),
+        "It sends no logs and traces".into(),
+    ] {
+        assert!(back.out.contains(&text), "{text}: {}", back.out);
+    }
     history.end().await;
 }

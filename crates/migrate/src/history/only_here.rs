@@ -111,7 +111,7 @@ pub async fn find(history: &History<'_>, list: &mut List<'_>) -> Result<Vec<Only
     Ok(found)
 }
 
-async fn all_environments(history: &History<'_>) -> Result<BTreeMap<i64, Option<i64>>> {
+pub async fn all_environments(history: &History<'_>) -> Result<BTreeMap<i64, Option<i64>>> {
     let all: Vec<i64> = sqlx::query_scalar("SELECT id FROM teams ORDER BY id")
         .fetch_all(&history.postgres)
         .await?;

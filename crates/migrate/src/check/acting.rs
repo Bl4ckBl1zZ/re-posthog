@@ -37,6 +37,7 @@ pub async fn acting(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckErr
     let sql = format!(
         "SELECT CASE WHEN coalesce(type, 'destination') = 'destination' THEN coalesce(template_id, '') \
          WHEN type = 'internal_destination' AND ({filters} LIKE '%$insight_alert_%' \
+             OR {filters} LIKE '%$logs_alert_%' \
              OR {filters} LIKE '%$error_tracking_issue_%') THEN coalesce(template_id, '') \
          ELSE '=' || type END, count(*) FROM posthog_hogfunction \
          WHERE enabled AND NOT deleted AND type IS DISTINCT FROM 'transformation' \
@@ -95,7 +96,16 @@ pub async fn acting(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckErr
         "SELECT NULL::text, count(*) FROM posthog_alertconfiguration WHERE enabled",
     )
     .await?;
-    *waiting.entry("alerts").or_default() += alerts.iter().map(|(_, count)| count).sum::<i64>();
+    let on_logs = counted(
+        ctx,
+        section,
+        "logs_logsalertconfiguration",
+        &["enabled"],
+        "SELECT NULL::text, count(*) FROM logs_logsalertconfiguration WHERE enabled",
+    )
+    .await?;
+    let alerts = alerts.iter().chain(&on_logs);
+    *waiting.entry("alerts").or_default() += alerts.map(|(_, count)| count).sum::<i64>();
 
     let exports = counted(
         ctx,

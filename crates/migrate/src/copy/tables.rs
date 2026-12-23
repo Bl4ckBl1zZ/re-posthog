@@ -726,6 +726,8 @@ pub const PRODUCT: &[Spec] = &[
 /// The products that came later, one file for each, in the order in which they refer to
 /// each other. They are copied after all of [`PRODUCT`].
 const LATER: &[&[Spec]] = &[
+    // Before the channels, which are for both kinds of alerts.
+    super::logs_alerts::SPECS,
     super::alerts::SPECS,
     super::subscriptions::SPECS,
     super::destinations::SPECS,

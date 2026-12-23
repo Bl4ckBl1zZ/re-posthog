@@ -7,7 +7,7 @@
 mod api;
 mod consumer;
 mod filters;
-mod hogql;
+pub mod hogql;
 pub mod import;
 mod intake;
 mod mirror;

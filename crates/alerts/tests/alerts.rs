@@ -380,6 +380,32 @@ async fn an_alert_fires_and_sends_each_message_once() {
 }
 
 #[tokio::test]
+async fn an_alert_can_tell_only_once_until_it_has_ended() {
+    let server = Server::new().await;
+    let once = json!({"type": "TrendsAlertConfig", "series_index": 0, "once": true,
+        "cooldown_minutes": 60});
+    let id = server.new_alert(json!({"config": once})).await;
+    let messages = async || {
+        server.make_due("alerts", "next_check_at", &id).await;
+        server.check(&id).await;
+        server.take("alerts.send").len()
+    };
+    let change = async |sql: &str| {
+        let sql = format!("UPDATE alerts SET {sql} WHERE id::text = $1");
+        let done = sqlx::query(sqlx::AssertSqlSafe(sql)).bind(&id);
+        done.execute(&server.context.postgres).await.unwrap();
+    };
+    assert_eq!(messages().await, 1);
+    assert_eq!(messages().await, 0);
+    // It has ended and fires again, but too soon after the first message.
+    change("state = 'Not firing'").await;
+    assert_eq!(messages().await, 0);
+    let long_ago = "state = 'Not firing', last_notified_at = now() - interval '2 hours'";
+    change(long_ago).await;
+    assert_eq!(messages().await, 1);
+}
+
+#[tokio::test]
 async fn a_message_is_only_sent_again_if_it_surely_did_not_arrive() {
     let server = Server::new().await;
     for (answer, again, state) in [

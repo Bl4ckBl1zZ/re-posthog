@@ -12,6 +12,7 @@
 # use too: with 2g everything together needs less than 6 GB, and at most 5 CPUs, which it leaves
 # to others first. `history-speed stop`, in the same lane, ends a part early within a minute or
 # two and keeps the data.
+# LOGS=20000000 history-speed measures `migrate copy --logs` with so many lines instead.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 old=rewrite-$LANE-source-ch new=history-speed-$LANE app=history-speed-$LANE-app
@@ -99,4 +100,4 @@ done
 echo "servers ready after $SECONDS s"
 ANALYTICS=$state/analytics OLD=$old NEW=$new APP=$app STATE=$state APP_IMAGE=$app_image USER_ID=$(id -u):$(id -g) \
   CLICKHOUSE_URL=http://127.0.0.1:$port CLICKHOUSE_USER=analytics CLICKHOUSE_PASSWORD=speed CLICKHOUSE_DATABASE=analytics \
-  "$state/measure" --ignored --exact --nocapture measure
+  "$state/measure" --ignored --exact --nocapture "measure${LOGS:+_logs}"

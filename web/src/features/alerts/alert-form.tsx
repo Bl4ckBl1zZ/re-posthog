@@ -226,6 +226,14 @@ export function AlertDialog({ alert, source, onClose, onSaved }: AlertDialogProp
             onValueChange={(quietTo) => edit({ quietTo })}
           />
         </div>
+        {kind && (
+          <Switch
+            label="Tell only once"
+            hint="Else every check that fires sends a message. The next one comes when it fires again after it has ended."
+            checked={values.once}
+            onChange={(once) => edit({ once })}
+          />
+        )}
         <Switch label="Not on weekends" checked={values.skipWeekend} onChange={(skipWeekend) => edit({ skipWeekend })} />
         <Field label="Send e-mail to" name="subscribed_users" hint="Slack and other chats can be added after saving.">
           <MultiCombobox

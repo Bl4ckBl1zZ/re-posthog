@@ -8,7 +8,7 @@ use sqlx::Row as _;
 
 use crate::copy::{self, CopyError, paused};
 use crate::cutover::STEP;
-use crate::history::{OnlyHere, Sent};
+use crate::history::{OnlyHere, Sent, Stay};
 use crate::progress::{Progress as _, TargetProgress, UnitId};
 
 /// Names in one line. The rest is only counted.
@@ -337,6 +337,35 @@ pub fn set_aside(found: Option<&BTreeMap<String, u64>>) -> String {
     )
 }
 
+/// Logs and spans that going back leaves behind.
+pub fn missing_logs(found: &[Stay], is_forwarded: bool) -> String {
+    let mut out = String::from("Logs and traces that are only here:\n");
+    if found.is_empty() {
+        out.push_str("- none\n");
+        return out;
+    }
+    for stay in found {
+        let time = |at: DateTime<Utc>| at.format("%Y-%m-%d %H:%M:%S").to_string();
+        let _ = writeln!(
+            out,
+            "- environment {}: {} {}, from {} to {} UTC",
+            stay.team,
+            stay.rows,
+            stay.what,
+            time(stay.first),
+            time(stay.last)
+        );
+    }
+    out.push_str(if is_forwarded {
+        "New ones are forwarded, which can take a minute. What is still here after some minutes \
+         STAYS HERE if you go back: nothing sends it later, also not `--send-events`.\n"
+    } else {
+        "They STAY HERE if you go back: nothing sends them later, also not `--send-events`. With \
+         MIRROR_URL and MIRROR_MARKER the next ones go to both.\n"
+    });
+    out
+}
+
 pub fn sent(sent: &Sent) -> String {
     let mut out = format!("{} events were sent to the old instance.\n", sent.events);
     if sent.not_stored > 0 {
@@ -396,7 +425,8 @@ Nothing was deleted at the old instance, so it can take over again:
 4. Point the clients to the old instance: DNS or the reverse proxy, without a pause in which
    neither answers. Keep this instance running, with forwarding on.
 5. `migrate rollback` again, until no events are only here. Without forwarding,
-   `migrate rollback --send-events` sends them.
+   `migrate rollback --send-events` sends them. It sends no logs and traces: those that the
+   list names stay here. Keep this instance as long as you need them.
 6. Dashboards, insights and cohorts that were made or changed here must be made again there.
 
 To come here again later, do not start from zero. Run `migrate copy`, `copy --events`,

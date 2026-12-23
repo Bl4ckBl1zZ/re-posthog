@@ -515,7 +515,7 @@ async fn go_back(
         Err(error) if !send_events && error.code() != exit::INTERRUPTED => {
             writeln!(
                 out,
-                "Events and recordings were NOT compared: {error}\n{}",
+                "Events, recordings and logs were NOT compared: {error}\n{}",
                 rollback::STEPS
             )?;
             return Ok(exit::FAILED);
@@ -541,16 +541,17 @@ async fn go_back(
     writeln!(out, "{}", rollback::missing(&found, is_forwarded))?;
     let aside = app_ingest::set_aside(&ours.data_dir)?;
     write!(out, "{}", rollback::set_aside(aside.as_ref()))?;
+    let logs = Box::pin(history::logs_only_here(config, ours, &source, target, say)).await?;
+    writeln!(out, "{}", rollback::missing_logs(&logs, is_forwarded))?;
     if !send_events {
         writeln!(out, "{}", rollback::STEPS)?;
     }
-    Ok(
-        if found.is_empty() && aside.is_none_or(|aside| aside.is_empty()) {
-            exit::CLEAN
-        } else {
-            exit::WARNINGS
-        },
-    )
+    let has_all = found.is_empty() && logs.is_empty();
+    Ok(if has_all && aside.is_none_or(|aside| aside.is_empty()) {
+        exit::CLEAN
+    } else {
+        exit::WARNINGS
+    })
 }
 
 const NEED_TARGET: &str =

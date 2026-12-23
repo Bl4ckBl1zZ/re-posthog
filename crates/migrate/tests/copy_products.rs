@@ -838,3 +838,114 @@ async fn deleted_accounts_stay_away() {
     let invites = "SELECT count(*) FROM organization_invites";
     assert_eq!(rows(&fixture, invites).await, json!([{"count": 2}]));
 }
+
+/// Two tables and channels for alerts on logs.
+const LOGS_ALERTS: &str = r#"
+CREATE TABLE logs_logsalertconfiguration (id uuid PRIMARY KEY, team_id int, name varchar(255), enabled bool, filters jsonb, threshold_count int, threshold_operator varchar(10), window_minutes int, check_interval_minutes int,
+  state varchar(20), evaluation_periods int, datapoints_to_alarm int, cooldown_minutes int, snooze_until timestamptz, last_notified_at timestamptz, created_by_id int, created_at timestamptz, updated_at timestamptz, schedule_restriction jsonb, owner varchar(16));
+INSERT INTO logs_logsalertconfiguration VALUES
+  ('00000000-0000-4000-8000-000000000d01', 1, 'Plain', true, '{"severityLevels": ["error"], "serviceNames": ["it''s"]}', 5, 'above', 10, 1, 'firing', 1, 1, 30, NULL, '2025-01-03Z', 1, '2025-01-01Z', '2025-01-02Z', '{"blocked_windows": [{"start": "22:00", "end": "07:00"}]}', 'source'),
+  ('00000000-0000-4000-8000-000000000d02', 1, 'Three of five', true, '{"severityLevels": ["error"]}', 5, 'below', 60, 60, 'not_firing', 5, 3, 0, NULL, NULL, 1, '2025-01-01Z', NULL, NULL, 'source'),
+  ('00000000-0000-4000-8000-000000000d03', 1, 'Off', false, '{}', 100, 'above', 5, 5, 'not_firing', 1, 1, 0, NULL, NULL, NULL, '2025-01-01Z', NULL, NULL, 'source'),
+  ('00000000-0000-4000-8000-000000000d04', 1, 'Given up', true, '{"severityLevels": ["error"]}', 1, 'above', 5, 5, 'broken', 1, 1, 0, NULL, NULL, 1, '2025-01-01Z', NULL, NULL, 'source'),
+  ('00000000-0000-4000-8000-000000000d05', 1, 'Odd filter', true, '{"filterGroup": {"type": "AND", "values": [{"key": "x", "type": "of_the_future", "operator": "exact", "value": "1"}]}}', 1, 'above', 5, 5, 'not_firing', 1, 1, 0, NULL, NULL, 1, '2025-01-01Z', NULL, NULL, 'source');
+INSERT INTO posthog_hogfunction VALUES
+  ('00000000-0000-4000-8000-000000000d11', 1, 'Fires', '', 'internal_destination', 'template-discord', true, false, '', '{"webhookUrl": {"value": "https://discord.com/api/webhooks/2/made-up"}}', NULL, '{"events": [{"id": "$logs_alert_firing", "type": "events"}], "properties": [{"key": "alert_id", "value": "00000000-0000-4000-8000-000000000d01"}]}', NULL, NULL, '2025-01-01Z', '2025-01-01Z', 1),
+  ('00000000-0000-4000-8000-000000000d12', 1, 'Ends', '', 'internal_destination', 'template-discord', true, false, '', '{"webhookUrl": {"value": "https://discord.com/api/webhooks/2/made-up"}}', NULL, '{"events": [{"id": "$logs_alert_resolved", "type": "events"}], "properties": [{"key": "alert_id", "value": "00000000-0000-4000-8000-000000000d01"}]}', NULL, NULL, '2025-01-01Z', '2025-01-01Z', 1);
+"#;
+
+#[tokio::test(flavor = "multi_thread")]
+async fn alerts_on_logs_become_ours_and_wait() {
+    let fixture = Fixture::new("copy_logs_alerts").await;
+    let secret = sealed("{}");
+    fixture.sql(&TABLES.replace("SEALED", &secret)).await;
+    fixture.sql(LOGS_ALERTS).await;
+    step(&fixture, "check").await;
+    accept(&fixture).await;
+    let found = step(&fixture, "copy").await;
+    let alerts = "SELECT right(a.id::text, 3) AS id, a.name, a.enabled, a.state, calculation_interval AS every, \
+                  threshold #> '{configuration,bounds}' AS bounds, config, i.id < 0 AS own, \
+                  schedule_restriction IS NOT NULL AS quiet, moved_note FROM alerts a \
+                  JOIN insights i ON i.id = a.insight_id AND i.team_id = a.team_id \
+                  WHERE a.id::text LIKE '%0d0_' ORDER BY id";
+    let copied = rows(&fixture, alerts).await;
+    let one = |id: &str, name: &str, state: &str, every: &str, bounds: Value, pause: i64| {
+        json!({"id": id, "name": name, "enabled": false, "state": state, "every": every,
+            "bounds": bounds, "own": true, "quiet": id == "d01",
+            "config": {"type": "HogQLAlertConfig", "once": true, "cooldown_minutes": pause}})
+    };
+    let mut without_notes = copied.clone();
+    for row in without_notes.as_array_mut().unwrap() {
+        row.as_object_mut().unwrap().remove("moved_note");
+    }
+    let upper = |limit: i64| json!({"lower": null, "upper": limit});
+    assert_eq!(
+        without_notes,
+        json!([
+            one("d01", "Plain", "Firing", "real_time", upper(5), 30),
+            one("d02", "Three of five", "Not firing", "hourly", upper(2), 0),
+            one("d03", "Off", "Not firing", "real_time", upper(100), 0),
+            one("d04", "Given up", "Not firing", "real_time", upper(1), 0),
+        ])
+    );
+    let note = |n: usize| copied[n]["moved_note"].as_str().unwrap_or_default();
+    assert!(note(0).contains("cutover --finish"), "{}", note(0));
+    assert_eq!(note(2), "");
+    assert!(note(3).contains("given it up"), "{}", note(3));
+    has(&found, "warning logs_alerts", "given up by PostHog");
+    has(&found, "warning logs_alert_insights", "a filter");
+    has(
+        &found,
+        "warning alert_destinations",
+        "only tell when an alert ends",
+    );
+
+    let queries =
+        "SELECT query #>> '{source,query}' AS sql FROM insights WHERE id < 0 ORDER BY name";
+    let queries = rows(&fixture, queries).await.to_string();
+    for part in [
+        "service_name IN ('it\\\\'s')",
+        "INTERVAL 300 MINUTE",
+        "if(c0 < 5, if(c0 < 5, 1, 0) + ",
+    ] {
+        assert!(queries.contains(part), "{part}: {queries}");
+    }
+    let channel = "SELECT right(id::text, 3) AS id, right(alert_id::text, 3) AS alert, type \
+                   FROM alert_destinations WHERE id::text LIKE '%0d1_'";
+    let expected = json!([{"id": "d11", "alert": "d01", "type": "discord"}]);
+    assert_eq!(rows(&fixture, channel).await, expected);
+    let waits = "SELECT right(id, 3) AS id FROM migration_paused WHERE id LIKE '%0d0_' ORDER BY id";
+    let waits = async || rows(&fixture, waits).await;
+    assert_eq!(waits().await, json!([{"id": "d01"}, {"id": "d02"}]));
+
+    // The same insight again, and an alert that is gone at the source goes here too.
+    let gone = "DELETE FROM logs_logsalertconfiguration WHERE id::text LIKE '%d02'";
+    fixture.sql(gone).await;
+    step(&fixture, "copy").await;
+    assert_eq!(waits().await, json!([{"id": "d01"}]));
+    let count = "SELECT count(*) AS n FROM insights WHERE id < 0 AND deleted_at IS NULL";
+    assert_eq!(rows(&fixture, count).await, json!([{"n": 3}]));
+
+    step(&fixture, "verify").await;
+    let args = ["cutover", "--finish", "--without-history"];
+    let mut done = Box::pin(fixture.run(&args)).await;
+    for _ in 0..2 {
+        if done.code != 0 {
+            accept(&fixture).await;
+            done = Box::pin(fixture.run(&args)).await;
+        }
+    }
+    assert_eq!(done.code, 0, "{} {}", done.said, done.out);
+    let (_, list) = done.out.split_once("Do these things by hand").unwrap();
+    assert!(list.contains("- Odd filter (project "), "{list}");
+    assert!(list.contains("- Given up (project "), "{list}");
+    let on = "SELECT right(id::text, 3) AS id FROM alerts WHERE enabled AND id::text LIKE '%0d0_'";
+    assert_eq!(rows(&fixture, on).await, json!([{"id": "d01"}]));
+    let back = fixture.run(&["rollback", "--start"]).await;
+    assert!(
+        back.out.contains("Switched off here: 2 alerts"),
+        "{}",
+        back.out
+    );
+    assert_eq!(rows(&fixture, on).await, json!([]));
+}

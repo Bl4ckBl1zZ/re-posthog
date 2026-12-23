@@ -1307,3 +1307,178 @@ mod tests {
         assert_eq!(values, ["440", "440.0", "1.5", "440", "x y"]);
     }
 }
+
+/// Logs or spans of one environment that came here directly and are not at the source.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stay {
+    /// Its id here.
+    pub team: i64,
+    /// `logs` or `spans`.
+    pub what: &'static str,
+    pub rows: u64,
+    pub first: DateTime<Utc>,
+    pub last: DateTime<Utc>,
+}
+
+/// For the way back: what the mirror did not bring to the source. `teams` are the
+/// environments here, each with its id there.
+pub async fn only_here(
+    history: &History<'_>,
+    teams: &BTreeMap<i64, Option<i64>>,
+) -> Result<Vec<Stay>> {
+    let mut found = Vec::new();
+    for kind in [Kind::Logs, Kind::Spans] {
+        let old = Old::find(history, kind);
+        for (&here, &there) in teams {
+            let there = there.filter(|_| old.marker.is_some() && !old.tables.is_empty());
+            found.extend(stay(history, &old, TeamId(here), there).await?);
+        }
+    }
+    found.sort_by_key(|stay| (stay.team, stay.what));
+    Ok(found)
+}
+
+async fn stay(
+    history: &History<'_>,
+    old: &Old<'_>,
+    here: TeamId,
+    there: Option<i64>,
+) -> Result<Option<Stay>> {
+    #[derive(Deserialize)]
+    struct Here {
+        day: NaiveDate,
+        first: i64,
+        last: i64,
+    }
+    /// Of one pass. The ids of more would need much memory.
+    const MOST: u64 = 2_000_000;
+    let kind = old.kind;
+    let sql = format!(
+        "SELECT toDate(timestamp, 'UTC') AS day, toUnixTimestamp64Micro(min(timestamp)) AS first, \
+         toUnixTimestamp64Micro(max(timestamp)) AS last FROM {} \
+         WHERE team_id = {{team:Int64}} AND NOT is_copy GROUP BY day ORDER BY day",
+        kind.table()
+    );
+    let rows = history.clickhouse.statement(sql).param("team", here);
+    let days: Vec<Here> = rows.timeout(TIMEOUT).rows().await?;
+    let (Some(start), Some(end)) = (days.first(), days.last()) else {
+        return Ok(None);
+    };
+    let (first, last) = (start.first, end.last);
+    // The source can have them under the time at which they came there, which is later.
+    let end = end.day.max(Utc::now().date_naive()) + chrono::Days::new(1);
+    let (mut ours, mut theirs) = (Vec::new(), Vec::new());
+    for day in start.day.iter_days().take_while(|day| *day <= end) {
+        let mut here = minutes_here(history, kind, here, span(day), false).await?;
+        let there = match there {
+            Some(there) => old.sent(history, there, span(day)).await?,
+            None => Vec::new(),
+        };
+        for minute in there {
+            if here.get(&minute.minute) == Some(&(minute.rows, minute.checksum)) {
+                here.remove(&minute.minute);
+            } else {
+                theirs.push(minute);
+            }
+        }
+        let here = here.into_iter().map(|(minute, (rows, checksum))| Minute {
+            minute,
+            rows,
+            checksum,
+        });
+        ours.extend(here);
+    }
+    ours.sort_by_key(|minute| minute.minute);
+    let count: u64 = ours.iter().map(|minute| minute.rows).sum();
+    let mut stay = Stay {
+        team: here.0,
+        what: kind.things(),
+        rows: count,
+        first: from_micros(first),
+        last: from_micros(last),
+    };
+    let Some(there) = there.filter(|_| !theirs.is_empty()) else {
+        // Nothing to compare with, so all of these minutes are only here.
+        if let (Some(first), Some(last)) = (ours.first(), ours.last()) {
+            let time = |minute: i64| DateTime::from_timestamp(minute, 0).unwrap_or_default();
+            stay.first = stay.first.max(time(first.minute));
+            stay.last = stay.last.min(time(last.minute + MINUTE));
+        }
+        return Ok(Some(stay).filter(|stay| stay.rows > 0));
+    };
+    let (ours, theirs) = (pages(ours), pages(theirs));
+    let passes = u32::try_from(count.div_ceil(MOST)).unwrap_or(u32::MAX);
+    let mut times: Option<(i64, i64)> = None;
+    stay.rows = 0;
+    for pass in 0..passes {
+        let missing = missing(
+            history,
+            old,
+            (here, there),
+            (&ours, &theirs),
+            (pass, passes),
+        );
+        for time in missing.await?.into_values() {
+            stay.rows += 1;
+            let (first, last) = times.unwrap_or((time, time));
+            times = Some((first.min(time), last.max(time)));
+        }
+    }
+    let Some((first, last)) = times else {
+        return Ok(None);
+    };
+    (stay.first, stay.last) = (from_micros(first), from_micros(last));
+    Ok(Some(stay))
+}
+
+/// Ids and times of the rows of these minutes here that are not in those minutes there.
+async fn missing(
+    history: &History<'_>,
+    old: &Old<'_>,
+    (here, there): (TeamId, i64),
+    (ours, theirs): (&[Span], &[Span]),
+    (pass, passes): Part,
+) -> Result<HashMap<Uuid, i64>> {
+    #[derive(Deserialize)]
+    struct Found {
+        uuid: Uuid,
+        at: i64,
+    }
+    #[derive(Deserialize)]
+    struct Sent {
+        ours: Uuid,
+    }
+    let sql = format!(
+        "SELECT uuid, toUnixTimestamp64Micro(timestamp) AS at FROM {} \
+         WHERE team_id = {{team:Int64}} AND timestamp >= toDateTime64({{from:Int64}}, 6) \
+         AND timestamp < toDateTime64({{to:Int64}}, 6) AND NOT is_copy \
+         AND cityHash64(uuid) % {{passes:UInt32}} = {{pass:UInt32}}",
+        old.kind.table()
+    );
+    let mut found = HashMap::new();
+    for (from, to) in ours {
+        let rows = history.clickhouse.statement(sql.clone()).timeout(TIMEOUT);
+        let rows = rows
+            .param("team", here)
+            .param("from", *from)
+            .param("to", *to);
+        let rows = rows.param("passes", passes).param("pass", pass);
+        let rows = rows.rows::<Found>().await?.into_iter();
+        found.extend(rows.map(|row| (row.uuid, row.at)));
+    }
+    let sql = format!(
+        "SELECT assumeNotNull(ours) AS ours FROM {} WHERE marker = {{marker:String}} \
+         AND ours IS NOT NULL AND cityHash64(assumeNotNull(ours)) % {passes} = {pass}",
+        old.sent_rows()
+    );
+    let mut work = Work::new(theirs.to_vec());
+    while let Some((span, part)) = work.0.pop() {
+        match old.ask::<Sent>(history, &sql, there, span, part).await {
+            Ok(rows) => rows.iter().for_each(|row| {
+                found.remove(&row.ours);
+            }),
+            Err(error) => work.split(span, part, error)?,
+        }
+    }
+    Ok(found)
+}

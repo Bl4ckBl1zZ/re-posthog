@@ -23,6 +23,7 @@ mod experiments;
 mod gone;
 mod legacy_metrics;
 mod logs;
+mod logs_alerts;
 mod media;
 pub mod paused;
 mod persons;

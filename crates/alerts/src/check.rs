@@ -48,6 +48,7 @@ pub struct Alert {
     pub enabled: bool,
     pub state: String,
     pub snoozed_until: Option<DateTime<Utc>>,
+    pub last_notified_at: Option<DateTime<Utc>>,
     pub next_check_at: DateTime<Utc>,
     pub version: i64,
 }
@@ -56,7 +57,8 @@ macro_rules! columns {
     () => {
         "id, team_id, insight_id, name, condition, threshold, config, detector_config, \
          evaluation_delay_intervals, calculation_interval, schedule_restriction, \
-         schedule_start_time, skip_weekend, enabled, state, snoozed_until, next_check_at, version"
+         schedule_start_time, skip_weekend, enabled, state, snoozed_until, last_notified_at, \
+         next_check_at, version"
     };
 }
 pub(crate) use columns;
@@ -93,6 +95,19 @@ impl Alert {
             skip_weekend: self.skip_weekend,
             quiet: quiet.and_then(Result::ok).unwrap_or_default(),
         }
+    }
+
+    /// Whether the messages wait. Usually every check that finds something tells of it. With
+    /// `once` in the settings only the first one does, until the alert has ended, and then
+    /// `cooldown_minutes` can pass before the next message.
+    fn is_told(&self, now: DateTime<Utc>) -> bool {
+        let config = self.config.as_ref().unwrap_or(&Value::Null);
+        if config["once"] != true {
+            return false;
+        }
+        let pause = config["cooldown_minutes"].as_i64().unwrap_or(0);
+        let pause = chrono::Duration::minutes(pause.clamp(0, 525_600));
+        self.state == "Firing" || self.last_notified_at.is_some_and(|last| last + pause > now)
     }
 
     fn is_due(&self, now: DateTime<Utc>) -> bool {
@@ -325,6 +340,7 @@ async fn check(context: &Context, id: Uuid) -> Result<(), JobError> {
             error.clone(),
             "It is tried again at the next check. This message comes only once.".into(),
         ],
+        None if alert.is_told(now) => vec![],
         _ => outcome.breaches.clone(),
     };
     let to = match lines.is_empty() {

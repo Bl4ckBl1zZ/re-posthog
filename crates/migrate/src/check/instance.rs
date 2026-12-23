@@ -330,6 +330,7 @@ pub const COPIED: &[&str] = &[
     "posthog_earlyaccessfeature",
     "posthog_llmprompt",
     "posthog_llmpromptlabel",
+    "logs_logsalertconfiguration",
     "logs_logsview",
     "logs_logsexclusionrule",
     "logs_teamlogsconfig",

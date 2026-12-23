@@ -499,6 +499,43 @@ impl Bench {
     }
 }
 
+/// An empty instance on the server of the script, and the settings to copy into it.
+async fn open(is_new: bool) -> (std::mem::ManuallyDrop<Fixture>, ClickHouse) {
+    let state = env("STATE");
+    // The script removes the databases when all is done, not a part that ends or fails.
+    let mut fixture = std::mem::ManuallyDrop::new(Fixture::open("speed", is_new).await);
+    let ours = ClickHouse::new(target::Config {
+        url: env("CLICKHOUSE_URL"),
+        database: env("CLICKHOUSE_DATABASE"),
+        user: env("CLICKHOUSE_USER"),
+        password: Hidden(env("CLICKHOUSE_PASSWORD")),
+        read_only: false,
+    })
+    .unwrap();
+    app_core::schema::migrate_clickhouse(&fixture.target, &ours)
+        .await
+        .unwrap();
+    fixture.set("SECRET_KEY", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=");
+    fixture.set("DATA_DIR", &format!("{state}/data"));
+    std::fs::create_dir_all(format!("{state}/data")).unwrap();
+    fixture.set("MIGRATE_MIN_FREE_MEMORY_MB", "1");
+    if is_new {
+        sqlx::raw_sql(
+            "INSERT INTO organizations (id, name, slug) \
+         VALUES ('00000000-0000-0000-0000-000000000001', 'Speed', 'speed'); \
+         INSERT INTO projects (id, organization_id, name) \
+         VALUES (1, '00000000-0000-0000-0000-000000000001', 'Speed'); \
+         INSERT INTO teams (id, project_id, name, api_token) \
+         VALUES (1, 1, 'One', 'phc_' || 'FixtureProjectTokenOne'), \
+         (2, 1, 'Two', 'OldFixtureTokenWithoutAnyPrefixAtAll000000')",
+        )
+        .execute(&fixture.target)
+        .await
+        .unwrap();
+    }
+    (fixture, ours)
+}
+
 /// By month: events, and a sum over their ids. The same on both sides if each event of the
 /// source is here once.
 fn sums(from: &str) -> String {
@@ -531,36 +568,8 @@ async fn measure() {
         until: minutes.map(|minutes| start + minutes),
     };
     let is_new = parts.get("started").is_none();
-    // The script removes the databases when all is done, not a part that ends or fails.
-    let mut fixture = std::mem::ManuallyDrop::new(Fixture::open("speed", is_new).await);
-    let ours = ClickHouse::new(target::Config {
-        url: env("CLICKHOUSE_URL"),
-        database: env("CLICKHOUSE_DATABASE"),
-        user: env("CLICKHOUSE_USER"),
-        password: Hidden(env("CLICKHOUSE_PASSWORD")),
-        read_only: false,
-    })
-    .unwrap();
-    app_core::schema::migrate_clickhouse(&fixture.target, &ours)
-        .await
-        .unwrap();
-    fixture.set("SECRET_KEY", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=");
-    fixture.set("DATA_DIR", &format!("{state}/data"));
-    std::fs::create_dir_all(format!("{state}/data")).unwrap();
-    fixture.set("MIGRATE_MIN_FREE_MEMORY_MB", "1");
+    let (fixture, ours) = open(is_new).await;
     if is_new {
-        sqlx::raw_sql(
-            "INSERT INTO organizations (id, name, slug) \
-         VALUES ('00000000-0000-0000-0000-000000000001', 'Speed', 'speed'); \
-         INSERT INTO projects (id, organization_id, name) \
-         VALUES (1, '00000000-0000-0000-0000-000000000001', 'Speed'); \
-         INSERT INTO teams (id, project_id, name, api_token) \
-         VALUES (1, 1, 'One', 'phc_' || 'FixtureProjectTokenOne'), \
-         (2, 1, 'Two', 'OldFixtureTokenWithoutAnyPrefixAtAll000000')",
-        )
-        .execute(&fixture.target)
-        .await
-        .unwrap();
         let now = chrono::Utc::now();
         let first = now - chrono::TimeDelta::days(364);
         parts.set("started", &first.timestamp_millis().to_string());
@@ -827,4 +836,118 @@ async fn measure() {
     assert_eq!(found[0]["sessions"], (recordings + 1).to_string());
     bench.disk();
     parts.set("finished", "");
+}
+
+/// As the tables of PostHog, less what is computed. A line is about 1 KB with its attributes.
+const LOGS: &str = r#"
+CREATE TABLE IF NOT EXISTS logs34 (time_bucket DateTime MATERIALIZED toStartOfDay(timestamp), uuid String,
+  team_id Int32, trace_id String, span_id String, trace_flags Int32, timestamp DateTime64(6),
+  observed_timestamp DateTime64(6), body String, severity_text LowCardinality(String),
+  severity_number Int32, service_name LowCardinality(String),
+  resource_attributes Map(LowCardinality(String), String), instrumentation_scope String,
+  event_name String, attributes_map_str Map(LowCardinality(String), String),
+  original_expiry_timestamp DateTime64(6))
+  ENGINE = MergeTree ORDER BY (team_id, time_bucket, service_name, timestamp);
+INSERT INTO logs34 (uuid, team_id, trace_id, span_id, timestamp, observed_timestamp, body,
+  severity_text, severity_number, service_name, resource_attributes, instrumentation_scope,
+  attributes_map_str)
+WITH {FROM} + number AS n, sipHash64(n) AS h,
+  toDateTime64(today() - 12, 6, 'UTC') + toIntervalMillisecond(intDiv(n * 1000000000, {ALL})) AS at
+SELECT toString(generateUUIDv7(n)), 1, base64Encode(unhex(hex(sipHash128(intDiv(n, 8))))),
+  base64Encode(unhex(hex(h))), 1, at, at + toIntervalMillisecond(h % 3000),
+  concat('Request ', toString(h % 1000000), ' of user ', toString(h % 40000), ' to /api/orders/',
+    toString(h % 9999), ' took ', toString(h % 900), ' ms, ', hex(sipHash128(n)), ' ', hex(sipHash128(n + 1))),
+  ['info', 'info', 'info', 'debug', 'warn', 'error'][h % 6 + 1], 9,
+  concat('service-', toString(h % 12)),
+  map('service.name', concat('service-', toString(h % 12)), 'service.version', '1.20.3',
+    'host.name', concat('node-', toString(h % 30), '.example.test'), 'k8s.namespace.name', 'production',
+    'k8s.pod.name', concat('pod-', toString(h % 90)), 'telemetry.sdk.language', 'nodejs'), 'http@1.2.0',
+  map('http.method__str', 'POST', 'http.route__str', '/api/orders/:id', 'http.status_code__str', toString(200 + h % 5),
+    'user.id__str', toString(h % 40000), 'request.id__str', hex(sipHash128(n, 'request')),
+    'duration_ms__str', toString(h % 900), 'net.peer.ip__str', IPv4NumToString(toUInt32(h % 4000000000)),
+    'user_agent__str', 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0')
+FROM numbers({COUNT}) SETTINGS max_insert_threads = 2, max_threads = 4;
+"#;
+
+#[derive(serde::Deserialize, Debug, PartialEq)]
+struct Lines {
+    day: String,
+    logs: String,
+    ids: String,
+}
+
+/// `LOGS=20000000 tools/test/history-speed`: the same for lines of logs.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "takes long: LOGS=20000000 tools/test/history-speed"]
+async fn measure_logs() {
+    const PART: u64 = 1_000_000;
+    let lines = number("LOGS", 20_000_000);
+    let (fixture, ours) = open(true).await;
+    let name = fixture.name.clone();
+    let start = Instant::now();
+    for from in (0..lines).step_by(PART as usize) {
+        let sql = LOGS
+            .replace("{FROM}", &from.to_string())
+            .replace("{ALL}", &lines.to_string())
+            .replace("{COUNT}", &(lines - from).min(PART).to_string());
+        clickhouse(&name, &sql);
+    }
+    println!("{lines} logs made in {} s", start.elapsed().as_secs());
+    println!(
+        "{}",
+        clickhouse(
+            &name,
+            "SELECT sum(rows), formatReadableSize(sum(bytes_on_disk)), \
+             formatReadableSize(sum(data_uncompressed_bytes)) FROM system.parts \
+             WHERE active AND database = currentDatabase() AND table = 'logs34'"
+        )
+    );
+    let bench = Bench {
+        old: env("OLD"),
+        new: env("NEW"),
+        analytics: env("ANALYTICS"),
+        app: env("APP"),
+        fixture: std::mem::ManuallyDrop::into_inner(fixture),
+    };
+    let bench = std::mem::ManuallyDrop::new(bench);
+    let parts = Parts {
+        folder: env("STATE").into(),
+        until: None,
+    };
+    let slow = Duration::from_secs(number("SLOW", 240));
+    assert!(bench.copy_on(&parts, "logs", slow).await);
+    // Nothing is left to do.
+    bench.sample(&["copy", "--logs"], Some(4000), None);
+    bench.sample(&["verify", "--logs"], Some(4000), None);
+    bench.tail();
+    let on_disk: Vec<serde_json::Value> = ours
+        .statement(
+            "SELECT table, active, toUInt32(count()) AS parts, toUInt32(sum(rows)) AS rows, \
+             toUInt32(sum(bytes_on_disk) / 1000000) AS mb FROM system.parts \
+             WHERE database = currentDatabase() GROUP BY ALL HAVING mb > 1 ORDER BY mb DESC",
+        )
+        .rows()
+        .await
+        .unwrap();
+    for part in on_disk {
+        println!("disk here: {part}");
+    }
+    let sums = |from: &str| {
+        format!(
+            "SELECT toString(toDate(timestamp, 'UTC')) AS day, toString(count()) AS logs, \
+             toString(sum(cityHash64(toString(uuid)))) AS ids FROM {from} \
+             WHERE team_id = 1 GROUP BY day ORDER BY day"
+        )
+    };
+    let there = clickhouse(&name, &format!("{} FORMAT JSONEachRow", sums("logs34")));
+    let there = there
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap());
+    let there: Vec<Lines> = there.collect();
+    let here = sums("logs");
+    let here = ours.statement(&here).timeout(Duration::from_secs(900));
+    let here: Vec<Lines> = here.rows().await.unwrap();
+    println!("days: {}, the first: {:?}", here.len(), here.first());
+    assert_eq!(there, here, "not the same logs");
+    bench.disk();
 }

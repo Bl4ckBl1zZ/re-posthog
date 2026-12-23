@@ -167,7 +167,8 @@ people would get everything twice. `verify` warns about it.
 | Surveys | The same, with their public pages. Nobody who has answered is asked again. Summaries by AI are not copied |
 | Web analytics: channels, path cleaning, pinned actions as goals | The same |
 | AI prompts, early access features | The same |
-| Saved views and sampling rules of logs, saved views of traces | The same. Alerts on logs are not copied |
+| Saved views and sampling rules of logs, saved views of traces | The same |
+| Alerts on logs with Discord, Teams and webhooks | An alert on an insight that counts the logs. It fires at the same numbers, also for "3 of the last 5 checks", and tells once. Nobody is told that it has ended. One for each service or level fires for all together. One with a filter that does not exist here is not copied, and is in the list of things to do |
 
 ## Logs and traces
 
@@ -186,12 +187,12 @@ the attributes that link persons and sessions come with `migrate copy`.
   warnings (`mirror_given_up`, stream `logs`). PostHog removes no doubles, so an upload whose
   answer was not clear is not sent again and may be missing there. After a crash of this
   instance, up to 4 uploads may be there twice. Here nothing is missing or double.
-  `migrate rollback --send-events` sends events only: without the mirror, logs and traces from
-  between are only here.
+  `migrate rollback` counts the logs and spans that are only here, before you decide. They stay
+  here: `--send-events` sends events only.
 - If the old instance is away for so long that the log on disk gets nearly full, the older half
   of what waits is not sent. PostHog also changes the time of logs that arrive more than 24
   hours late.
-- Not copied: alerts on logs, rules for retention, signing secrets, metrics, and
+- Not copied: rules for retention, signing secrets, metrics, and
   the message of the status of a span, which PostHog does not store.
 
 ### Gaps in error tracking

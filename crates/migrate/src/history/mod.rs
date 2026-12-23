@@ -158,6 +158,7 @@ impl Step {
     }
 }
 
+pub use logs::Stay;
 pub use only_here::{List, OnlyHere, Sent};
 
 /// For the way back: what is only here. `list` gets each event and recording.
@@ -171,6 +172,19 @@ pub async fn only_here(
 ) -> Result<Vec<OnlyHere>> {
     let history = open(config, target, source, progress, None, say).await?;
     only_here::find(&history, list).await
+}
+
+/// The same for logs and spans, which nothing sends there later.
+pub async fn logs_only_here(
+    config: &Config,
+    target: &app_core::config::Config,
+    source: &Source,
+    progress: &TargetProgress,
+    say: &Say,
+) -> Result<Vec<Stay>> {
+    let history = open(config, target, source, progress, None, say).await?;
+    let teams = only_here::all_environments(&history).await?;
+    logs::only_here(&history, &teams).await
 }
 
 /// Sends the events that are only here to the old instance.

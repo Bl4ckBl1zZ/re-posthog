@@ -168,6 +168,7 @@ is missing or gone (`tests/skipped.rs`, which calls `tools/test/skipped list`). 
 | `app-migrate::history_speed measure` | Takes an hour | `tools/test/history-speed` | Run by A3 with 60 million events, result to come |
 | `app-ai::large_texts a_day_with_large_prompts` | Takes minutes, and measures | By hand: `cargo nextest run -p app-ai --test large_texts --run-ignored only` | Result to come |
 | `app-migrate::history many_large_events_on_one_day` | Takes minutes, with 2,000 events most of an hour | By hand: `LARGE_EVENTS=2000 cargo nextest run -p app-migrate --run-ignored only -E 'test(many_large)'` | Result to come |
+| `app-migrate::history_speed measure_logs` | Takes half an hour | `LOGS=20000000 tools/test/history-speed` | Result to come |
 | `app-tests::differential answers_like_posthog` | Compares with stored answers of PostHog, takes minutes | By hand: `tests/differential/README.md` | Run by H1 on 23 December, 12:55, on master with the fourth snapshot, as `PLAN.md` says: 0 differences, 1,539 accepted by a rule. Not covered: recordings, bots, AI events, issues |
 | `app-api::whole_move stand_in` | No test: the old instance for `move.sh`, until it is killed | `deploy/test/move.sh` | See the result there |
 | `app-api::whole_move real` | Needs a real PostHog. The normal run has it with a stand-in: `dry_run` | `tests/reference/session` | Passed on 23 December at 09:39 and, with the way back, at 12:27, with made-up data: `PLAN.md`, and the marks that `session` leaves for each step |

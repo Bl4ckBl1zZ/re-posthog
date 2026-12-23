@@ -62,6 +62,8 @@ pub struct AlertInput {
     #[schema(value_type = Option<Object>)]
     condition: Option<Option<Value>>,
     /// `TrendsAlertConfig`, `HogQLAlertConfig` or `FunnelsAlertConfig`, by its `type`.
+    /// With `"once": true` only the first check that fires sends messages, until the alert has
+    /// ended, and the next one not before `cooldown_minutes`.
     #[serde(deserialize_with = "given")]
     #[schema(value_type = Option<Object>)]
     config: Option<Option<Value>>,
@@ -636,6 +638,7 @@ pub async fn create(
         enabled: true,
         state: "Not firing".into(),
         snoozed_until: None,
+        last_notified_at: None,
         next_check_at: now,
         version: 1,
     };

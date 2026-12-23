@@ -145,7 +145,7 @@ pub async fn by_hand(target: &TargetProgress) -> Result<String, CopyError> {
          JOIN migration_units u ON u.source = t.source AND u.entity = $2 AND u.unit = $3 \
          WHERE t.source = $1 AND rtrim(t.run, '+') = u.cursor->>'run' \
          AND (t.team_id IS NULL OR teams.id IS NOT NULL) \
-         AND NOT EXISTS (SELECT 1 FROM alerts x WHERE t.entity = 'alerts' \
+         AND NOT EXISTS (SELECT 1 FROM alerts x WHERE t.entity IN ('alerts', 'logs_alerts') \
              AND x.id::text = t.id AND x.moved_note IS NULL) \
          AND NOT EXISTS (SELECT 1 FROM subscriptions x WHERE t.entity = 'subscriptions' \
              AND x.id::text = t.id AND (x.moved_note IS NULL OR x.deleted)) \

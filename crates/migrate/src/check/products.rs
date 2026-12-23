@@ -64,8 +64,8 @@ pub const PRODUCTS: &[Product] = &[
         tables: |name| name == "logs" || numbered(name, "logs"),
         events: None,
         postgres: |name| name.starts_with("logs_"),
-        left_behind: "alerts on logs, rules for retention and metrics, and signing secrets are not \
-                      copied",
+        left_behind: "rules for retention and metrics, signing secrets, and the history of alerts are \
+                      not copied",
         command: Some("migrate copy --logs"),
     },
     Product {
