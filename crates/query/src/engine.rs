@@ -15,7 +15,8 @@ use async_trait::async_trait;
 use bytes::Bytes;
 use chrono::{DateTime, Utc};
 use moka::future::Cache;
-use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest as _, Sha256};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
@@ -23,7 +24,7 @@ use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 use crate::actions;
 use crate::dates::{Clock, DateRange};
 use crate::events_query::EventsQuery;
-use crate::execute::{Database, Limits, Rows, RunError, count_values, fetch};
+use crate::execute::{Database, Limits, Rows, RunError, count_values, fetch, walk};
 use crate::filters::{Filters, Rules, Scope, constant, properties};
 use crate::hogql::ast;
 use crate::hogql::schema::View;
@@ -283,6 +284,71 @@ impl Engine {
         Ok(all)
     }
 
+    /// Runs a query with many rows and folds them into one value, starting with
+    /// `S::default()`. The value is kept like other results. `rules` says what `each`
+    /// does besides the query. Also gives when it was calculated, and whether that was
+    /// earlier.
+    pub(crate) async fn fold<S>(
+        &self,
+        target: &Target,
+        query: &ast::Query,
+        run: &Run,
+        rules: String,
+        mut each: impl FnMut(&mut S, &[u8]) -> Result<(), RunError> + Send,
+    ) -> Result<(S, DateTime<Utc>, bool), QueryError>
+    where
+        S: Default + Serialize + DeserializeOwned + Send,
+    {
+        let (query, options) = (query.clone(), run.options.clone());
+        let environment = target.environment.clone();
+        let compile = move || Ok::<_, QueryError>(compile(&query, &environment, &options)?);
+        let compiled = aside(compile).await?;
+        let team = target.environment.team;
+        let key = Sha256::digest(format!(
+            "{:?}",
+            ("fold", team, &compiled.sql, &compiled.params, rules)
+        ));
+        let work = async {
+            let slot = self.queue.slot(team, QUEUE_TIME).await;
+            let slot = slot.ok_or(RunError::Busy)?;
+            let mut all = S::default();
+            let add = |line: &[u8]| each(&mut all, line);
+            walk(&self.database, &compiled, run.limits, slot, add).await?;
+            serde_json::to_vec(&all)
+                .map(Bytes::from)
+                .map_err(|error| RunError::Other(error.into()))
+        };
+        let (kept, is_cached) = self.kept(key.into(), run.max_age, work).await?;
+        let all = serde_json::from_slice(&kept.body)
+            .map_err(|error| Arc::new(RunError::Other(error.into())))?;
+        Ok((all, kept.calculated_at, is_cached))
+    }
+
+    /// The result with this key, if it is not too old, or else that of `work`.
+    async fn kept(
+        &self,
+        key: [u8; 32],
+        max_age: Duration,
+        work: impl Future<Output = Result<Bytes, RunError>>,
+    ) -> Result<(Arc<Kept>, bool), QueryError> {
+        if let Some(old) = self.results.get(&key).await {
+            let age = Utc::now().signed_duration_since(old.calculated_at);
+            if age.to_std().unwrap_or_default() < max_age {
+                return Ok((old, true));
+            }
+            self.results.invalidate(&key).await;
+        }
+        let work = async {
+            let body = work.await?;
+            Ok::<_, RunError>(Arc::new(Kept {
+                values: count_values(&body),
+                body,
+                calculated_at: Utc::now(),
+            }))
+        };
+        Ok((self.results.try_get_with(key, work).await?, false))
+    }
+
     async fn answer(
         &self,
         target: &Target,
@@ -296,32 +362,12 @@ impl Engine {
             "{:?}",
             (team, &compiled.sql, &compiled.params, limits.result_bytes)
         ));
-        let key: [u8; 32] = key.into();
-        let mut kept = self.results.get(&key).await;
-        if let Some(old) = &kept {
-            let age = Utc::now().signed_duration_since(old.calculated_at);
-            if age.to_std().unwrap_or_default() >= max_age {
-                self.results.invalidate(&key).await;
-                kept = None;
-            }
-        }
-        let is_cached = kept.is_some();
-        let kept = match kept {
-            Some(kept) => kept,
-            None => {
-                let work = async {
-                    let slot = self.queue.slot(team, QUEUE_TIME).await;
-                    let slot = slot.ok_or(RunError::Busy)?;
-                    let body = fetch(&self.database, &compiled, limits, slot).await?;
-                    Ok::<_, RunError>(Arc::new(Kept {
-                        values: count_values(&body),
-                        body,
-                        calculated_at: Utc::now(),
-                    }))
-                };
-                self.results.try_get_with(key, work).await?
-            }
+        let work = async {
+            let slot = self.queue.slot(team, QUEUE_TIME).await;
+            let slot = slot.ok_or(RunError::Busy)?;
+            fetch(&self.database, &compiled, limits, slot).await
         };
+        let (kept, is_cached) = self.kept(key.into(), max_age, work).await?;
         // Measured: a value needs 32 bytes, and its text a place of its own.
         let kilobytes = (kept.values * 64 + kept.body.len()) / 1000 + 1;
         let kilobytes = u32::try_from(kilobytes).unwrap_or(READING).min(READING);
@@ -696,6 +742,7 @@ impl QueryEngine for Engine {
             "ActorsQuery" | "InsightActorsQuery" | "StickinessActorsQuery" => {
                 insight.actors(node).await
             }
+            "FunnelsQuery" => insight.funnels(&laid_over(node, &request)?).await,
             "HogQLQuery" => self.hogql(&target, node, &request).await,
             "EventsQuery" => self.events(&target, node).await,
             _ => Err(ApiError::invalid(

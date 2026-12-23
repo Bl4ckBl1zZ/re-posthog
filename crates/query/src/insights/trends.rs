@@ -846,18 +846,31 @@ impl Insight<'_> {
         is_matching: bool,
         more: impl IntoIterator<Item = crate::hogql::ast::Column>,
     ) -> Result<Query, Error> {
-        let range = &job.range;
-        let time = || field(["timestamp"]);
-        let narrow = self.narrowing(query, job)?;
-        let from = range.conditions(&time());
-        let mut good = vec![from[0].clone()];
-        good.extend(range.weekdays(&time()));
-        let mut all: Vec<Expr> = job.node.which(self.target)?.into_iter().collect();
-        all.push(from[1].clone());
-        match is_matching {
-            true => all.extend(narrow),
-            false => good.extend(narrow),
+        let mut narrow = self.narrowing(query, job)?;
+        let mut which: Vec<Expr> = job.node.which(self.target)?.into_iter().collect();
+        if is_matching {
+            which.append(&mut narrow);
         }
+        let actor = self.trends_actor(job.node);
+        Ok(self.first_events(&job.range, which, narrow, actor, more))
+    }
+
+    /// One row for each actor whose first event of all time, of those that meet
+    /// `which`, is in the range and meets `good`. `more` are columns of that event.
+    pub(super) fn first_events(
+        &self,
+        range: &Range,
+        which: Vec<Expr>,
+        good: Vec<Expr>,
+        actor: Expr,
+        more: impl IntoIterator<Item = crate::hogql::ast::Column>,
+    ) -> Query {
+        let time = || field(["timestamp"]);
+        let limits = range.conditions(&time());
+        let (mut all, mut good) = (which, good);
+        good.push(limits[0].clone());
+        good.extend(range.weekdays(&time()));
+        all.push(limits[1].clone());
         let more = more.into_iter().map(|column| {
             let value = call("argMin", [column.expr, time()]);
             value.named(column.alias.unwrap_or_default())
@@ -866,12 +879,12 @@ impl Insight<'_> {
             call("min", [time()]).named("first"),
             call("minIf", [time(), and(good)]).named("good"),
         ];
-        Ok(select(columns.into_iter().chain(more))
+        select(columns.into_iter().chain(more))
             .from("events")
             .filter(and(all))
-            .group_by([self.trends_actor(job.node)])
+            .group_by([actor])
             .having(eq(field(["first"]), field(["good"])))
-            .build())
+            .build()
     }
 
     async fn trends_lines(

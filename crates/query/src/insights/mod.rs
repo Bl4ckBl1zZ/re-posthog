@@ -8,10 +8,12 @@ use std::time::Duration;
 use app_core::error::ApiError;
 use app_core::query::{QueryRequest, QueryResponse};
 use chrono::{DateTime, Utc};
-use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 use crate::engine::{Answer, Engine, QueryError, Run, Target};
+use crate::execute::{Limits, RunError};
 use crate::filters::Scope;
 use crate::hogql::ast::{CompareOp, Expr, Query};
 use crate::hogql::build::*;
@@ -21,12 +23,14 @@ mod actors;
 #[allow(dead_code, reason = "The persons behind a data point need the rest.")]
 mod breakdown;
 mod formula;
+mod funnels;
 mod lifecycle;
 mod nodes;
 mod paths;
 mod places;
 mod range;
 mod retention;
+mod steps;
 mod stickiness;
 mod trends;
 
@@ -167,6 +171,37 @@ impl<'a> Insight<'a> {
         Ok(answer)
     }
 
+    /// Folds the rows of a query into one value: see [`Engine::fold`].
+    async fn fold<S>(
+        &self,
+        query: &Query,
+        age: Duration,
+        rules: String,
+        each: impl FnMut(&mut S, &[u8]) -> Result<(), RunError> + Send,
+    ) -> Result<(S, Made), ApiError>
+    where
+        S: Default + Serialize + DeserializeOwned + Send,
+    {
+        let rows = u32::MAX.into();
+        let run = Run {
+            options: Options {
+                default_limit: rows,
+                max_limit: rows,
+                now: self.target.clock.now,
+                ..Options::default()
+            },
+            limits: Limits {
+                // The rows are not kept.
+                result_bytes: 8_000_000_000,
+                ..Limits::default()
+            },
+            max_age: age,
+        };
+        let done = self.engine.fold(self.target, query, &run, rules, each);
+        let (all, at, is_cached) = done.await.map_err(QueryError::for_reader)?;
+        Ok((all, Made { is_cached, at }))
+    }
+
     /// The conditions of the whole insight.
     fn shared_filters(
         &self,
@@ -277,7 +312,7 @@ pub(crate) fn laid_over(node: &Value, request: &QueryRequest) -> Result<Value, A
         "LifecycleQuery",
         "StickinessQuery",
     ];
-    let has_compare = ["TrendsQuery", "StickinessQuery"];
+    let has_compare = ["TrendsQuery", "FunnelsQuery", "StickinessQuery"];
     let has_breakdown = ["TrendsQuery", "FunnelsQuery", "RetentionQuery"];
     for (from, to, kinds) in [
         ("breakdown_filter", "breakdownFilter", &has_breakdown[..]),
