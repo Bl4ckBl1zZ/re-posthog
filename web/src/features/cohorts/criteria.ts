@@ -1,4 +1,6 @@
 import { isComplete, type PropertyFilter } from '@/components/property-filter'
+import type { FilterValue } from '@/components/property-filter/filter'
+import type { PropertyOperator } from '@/components/property-filter/operators'
 
 /** Criteria of a dynamic cohort, as PostHog stores them. */
 export type Behaviour =
@@ -36,7 +38,13 @@ export interface BehaviourCriterion {
   total_periods?: number | string
 }
 
-export type PersonCriterion = Extract<PropertyFilter, { type: 'person' }> & { negation?: boolean }
+export interface PersonCriterion {
+  type: 'person'
+  key: string
+  operator: PropertyOperator
+  value?: FilterValue
+  negation?: boolean
+}
 export interface CohortCriterion {
   type: 'cohort'
   key: 'id'
@@ -45,7 +53,16 @@ export interface CohortCriterion {
   operator?: string
 }
 
-export type Criterion = BehaviourCriterion | PersonCriterion | CohortCriterion | { type: 'person_metadata'; key: string }
+/** Columns of persons, such as `created_at`. Only shown. */
+export interface MetadataCriterion {
+  type: 'person_metadata'
+  key: string
+  operator?: string
+  value?: unknown
+  negation?: boolean
+}
+
+export type Criterion = BehaviourCriterion | PersonCriterion | CohortCriterion | MetadataCriterion
 export interface Group {
   type: 'AND' | 'OR'
   values: Criterion[]

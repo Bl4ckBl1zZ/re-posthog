@@ -31,7 +31,7 @@ export function CohortsPage() {
   const teamId = useTeamId()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
-  const { search = '' } = useSearch({ from: '/project/$teamId/cohorts' })
+  const { search = '' } = useSearch({ from: '/signed-in/project/$teamId/cohorts' })
   const cohorts = useQuery(cohortsQuery(teamId, useSettled(search.trim())))
   const [deleting, setDeleting] = useState<Cohort | null>(null)
   const recalculate = useMutation({

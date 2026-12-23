@@ -32,10 +32,18 @@ struct Api {
 }
 
 /// Name, plan, and events as (name, days ago, amount).
-type Person = (&'static str, &'static str, &'static [(&'static str, f64, i64)]);
+type Person = (
+    &'static str,
+    &'static str,
+    &'static [(&'static str, f64, i64)],
+);
 
 const PEOPLE: [Person; 5] = [
-    ("ann", "pro", &[("buy", 1.0, 5), ("buy", 3.0, 5), ("buy", 20.0, 50)]),
+    (
+        "ann",
+        "pro",
+        &[("buy", 1.0, 5), ("buy", 3.0, 5), ("buy", 20.0, 50)],
+    ),
     ("bob", "free", &[("buy", 20.0, 5), ("view", 19.5, 0)]),
     ("cat", "pro", &[("view", 2.0, 0), ("buy", 1.0, 5)]),
     ("dan", "pro", &[]),
@@ -170,7 +178,10 @@ impl Api {
 
     async fn ok(&self, method: &str, rest: &str, body: Value) -> Value {
         let (status, body) = self.call(method, rest, body).await;
-        assert!((200..300).contains(&status), "{method} {rest}: {status} {body}");
+        assert!(
+            (200..300).contains(&status),
+            "{method} {rest}: {status} {body}"
+        );
         body
     }
 
@@ -196,7 +207,13 @@ impl Api {
             }
             let kind = "application/json";
             let (status, _) = self
-                .request(auth.as_deref(), method, &self.path(rest), kind, body.to_string())
+                .request(
+                    auth.as_deref(),
+                    method,
+                    &self.path(rest),
+                    kind,
+                    body.to_string(),
+                )
                 .await;
             assert_eq!(status, expected, "{method} {rest}");
         }
@@ -287,12 +304,21 @@ async fn dynamic_members() {
     let steps = json!([{"event": "buy", "properties":
         [{"key": "amount", "value": 50, "type": "event", "operator": "exact"}]}]);
     let action = api
-        .ok("POST", "actions/", json!({"name": "Big buy", "steps": steps}))
+        .ok(
+            "POST",
+            "actions/",
+            json!({"name": "Big buy", "steps": steps}),
+        )
         .await["id"]
         .clone();
     let big = json!([{"key": "amount", "value": 50, "type": "event", "operator": "exact"}]);
     let week = json!({"time_value": "7", "explicit_datetime": "-7d"});
-    let recent = |kind| did(kind, json!({"seq_time_value": 7, "seq_time_interval": "day"}));
+    let recent = |kind| {
+        did(
+            kind,
+            json!({"seq_time_value": 7, "seq_time_interval": "day"}),
+        )
+    };
     let not = |mut criterion: Value| {
         criterion["negation"] = true.into();
         criterion
@@ -303,8 +329,16 @@ async fn dynamic_members() {
         ("AND", json!([plan("pro"), plan("free")]), vec![]),
         ("OR", json!([plan("pro"), plan("free")]), everybody.to_vec()),
         ("AND", json!([not(plan("pro"))]), vec!["bob", "eve"]),
-        ("AND", json!([did("performed_event", week.clone())]), vec!["ann", "cat", "eve"]),
-        ("AND", json!([not(did("performed_event", week.clone()))]), vec!["bob", "dan"]),
+        (
+            "AND",
+            json!([did("performed_event", week.clone())]),
+            vec!["ann", "cat", "eve"],
+        ),
+        (
+            "AND",
+            json!([not(did("performed_event", week.clone()))]),
+            vec!["bob", "dan"],
+        ),
         (
             "AND",
             json!([did("performed_event", json!({"event_filters": big}))]),
@@ -312,49 +346,84 @@ async fn dynamic_members() {
         ),
         (
             "AND",
-            json!([did("performed_event", json!({"key": action, "event_type": "actions"}))]),
+            json!([did(
+                "performed_event",
+                json!({"key": action, "event_type": "actions"})
+            )]),
             vec!["ann"],
         ),
         (
             "AND",
-            json!([did("performed_event",
-                json!({"explicit_datetime": "-25d", "explicit_datetime_to": "-15d"}))]),
+            json!([did(
+                "performed_event",
+                json!({"explicit_datetime": "-25d", "explicit_datetime_to": "-15d"})
+            )]),
             vec!["ann", "bob"],
         ),
         (
             "AND",
-            json!([did("performed_event_multiple", json!({"operator": "gte", "operator_value": 2}))]),
+            json!([did(
+                "performed_event_multiple",
+                json!({"operator": "gte", "operator_value": 2})
+            )]),
             vec!["ann"],
         ),
         (
             "AND",
-            json!([did("performed_event_multiple", json!({"operator": "exact", "operator_value": 1}))]),
+            json!([did(
+                "performed_event_multiple",
+                json!({"operator": "exact", "operator_value": 1})
+            )]),
             vec!["bob", "cat", "eve"],
         ),
-        ("AND", json!([did("performed_event_first_time", week)]), vec!["cat"]),
         (
             "AND",
-            json!([did("performed_event_first_time", json!({"event_filters": big}))]),
-            vec!["ann"],
-        ),
-        (
-            "AND",
-            json!([did("performed_event_sequence", json!({"key": "view", "seq_event": "buy",
-                "seq_event_type": "events", "seq_time_value": 2, "seq_time_interval": "day"}))]),
+            json!([did("performed_event_first_time", week)]),
             vec!["cat"],
         ),
         (
             "AND",
-            json!([did("performed_event_sequence", json!({"key": "view", "seq_event": "buy",
-                "seq_event_type": "events", "seq_time_value": 12, "seq_time_interval": "hour"}))]),
-            vec![],
+            json!([did(
+                "performed_event_first_time",
+                json!({"event_filters": big})
+            )]),
+            vec!["ann"],
         ),
-        ("AND", json!([recent("stopped_performing_event")]), vec!["bob"]),
-        ("AND", json!([recent("restarted_performing_event")]), vec!["eve"]),
         (
             "AND",
-            json!([did("performed_event_regularly", json!({"operator": "gte", "operator_value": 1,
-                "time_value": 1, "min_periods": 2, "total_periods": 7}))]),
+            json!([did(
+                "performed_event_sequence",
+                json!({"key": "view", "seq_event": "buy",
+                "seq_event_type": "events", "seq_time_value": 2, "seq_time_interval": "day"})
+            )]),
+            vec!["cat"],
+        ),
+        (
+            "AND",
+            json!([did(
+                "performed_event_sequence",
+                json!({"key": "view", "seq_event": "buy",
+                "seq_event_type": "events", "seq_time_value": 12, "seq_time_interval": "hour"})
+            )]),
+            vec![],
+        ),
+        (
+            "AND",
+            json!([recent("stopped_performing_event")]),
+            vec!["bob"],
+        ),
+        (
+            "AND",
+            json!([recent("restarted_performing_event")]),
+            vec!["eve"],
+        ),
+        (
+            "AND",
+            json!([did(
+                "performed_event_regularly",
+                json!({"operator": "gte", "operator_value": 1,
+                "time_value": 1, "min_periods": 2, "total_periods": 7})
+            )]),
             vec!["ann"],
         ),
         (
@@ -368,7 +437,9 @@ async fn dynamic_members() {
     ];
     let mut made = vec![];
     for (index, (group, values, expected)) in cases.into_iter().enumerate() {
-        let id = api.dynamic(&format!("Case {index}"), group, values.clone()).await;
+        let id = api
+            .dynamic(&format!("Case {index}"), group, values.clone())
+            .await;
         made.push((id, values, expected));
     }
     api.work().await;
@@ -384,9 +455,7 @@ async fn cohorts_in_cohorts_and_new_versions() {
     let ann = api.persons["ann"];
     let body = json!({"name": "Chosen", "is_static": true, "_create_static_person_ids": [ann]});
     let chosen = api.ok("POST", "cohorts", body).await["id"].clone();
-    let inside = |id: &Value, negation: bool| {
-        json!({"type": "cohort", "key": "id", "value": id, "negation": negation})
-    };
+    let inside = |id: &Value, negation: bool| json!({"type": "cohort", "key": "id", "value": id, "negation": negation});
     let both = json!([inside(&pro, false), inside(&chosen, true)]);
     let both = api.dynamic("Other pros", "AND", both).await;
     api.work().await;
@@ -404,21 +473,25 @@ async fn cohorts_in_cohorts_and_new_versions() {
     assert_eq!(api.members(&pro).await, ["bob", "eve"]);
     assert_eq!(api.members(&both).await, ["eve"]);
     let version = api.get(&path).await["version"].as_i64().unwrap();
-    api.ok("POST", &format!("{path}/recalculate"), json!({})).await;
+    api.ok("POST", &format!("{path}/recalculate"), json!({}))
+        .await;
     api.work().await;
     assert!(api.get(&path).await["version"].as_i64().unwrap() > version);
     assert_eq!(api.members(&pro).await, ["bob", "eve"]);
 
     // No circles, and nothing that is in use disappears.
     let circle = json!({"properties": {"type": "AND", "values": [inside(&both, false)]}});
-    let detail = api.refused("PATCH", &path, json!({"filters": circle})).await;
+    let detail = api
+        .refused("PATCH", &path, json!({"filters": circle}))
+        .await;
     assert!(detail.contains("depends on itself"), "{detail}");
     let detail = api.refused("DELETE", &path, Value::Null).await;
     assert_eq!(detail, "The cohort is used by cohorts 'Other pros'.");
     let used = api.get(&format!("{path}/used_in")).await;
     assert_eq!(used["cohorts"]["results"][0]["id"], both);
     assert_eq!(used["insights"]["total"], 0);
-    api.ok("DELETE", &format!("cohorts/{both}"), Value::Null).await;
+    api.ok("DELETE", &format!("cohorts/{both}"), Value::Null)
+        .await;
     api.ok("DELETE", &path, Value::Null).await;
     assert_eq!(api.get("cohorts/").await["count"], 1);
     api.work().await;
@@ -428,7 +501,10 @@ async fn cohorts_in_cohorts_and_new_versions() {
     api.work().await;
     let copy = format!("{path}/duplicate_as_static_cohort/");
     let copy = api.ok("POST", &copy, json!({})).await;
-    assert_eq!((&copy["name"], &copy["is_static"]), (&json!("Pro (static copy)"), &json!(true)));
+    assert_eq!(
+        (&copy["name"], &copy["is_static"]),
+        (&json!("Pro (static copy)"), &json!(true))
+    );
     api.work().await;
     assert_eq!(api.members(&copy["id"]).await, ["bob", "eve"]);
 }
@@ -440,10 +516,12 @@ async fn static_members() {
         let part = |name: &str, value: &str| {
             format!("--x\r\ncontent-disposition: form-data; name=\"{name}\"\r\n\r\n{value}\r\n")
         };
-        let body = part("name", name) + &part("is_static", "true") + &part("csv", csv) + "--x--\r\n";
+        let body =
+            part("name", name) + &part("is_static", "true") + &part("csv", csv) + "--x--\r\n";
         let kind = "multipart/form-data; boundary=x";
         let auth = api.auth();
-        api.request(Some(&auth), method, &api.path(path), kind, body).await
+        api.request(Some(&auth), method, &api.path(path), kind, body)
+            .await
     };
     let (status, made) = upload("POST", "cohorts/", "List", "ann\nbob\nbob\nnobody\n").await;
     assert_eq!(status, 201, "{made}");
@@ -465,19 +543,25 @@ async fn static_members() {
     assert_eq!(upload("POST", "cohorts/", "List", "a,b\n1,2").await.0, 400);
 
     // From a query.
-    let query = |sql: &str| json!({"name": "Q", "is_static": true, "query":
-        {"kind": "DataVisualizationNode", "source": {"kind": "HogQLQuery", "query": sql}}});
+    let query = |sql: &str| {
+        json!({"name": "Q", "is_static": true, "query":
+        {"kind": "DataVisualizationNode", "source": {"kind": "HogQLQuery", "query": sql}}})
+    };
     let sql = "SELECT person_id, count() FROM events WHERE event = 'view' GROUP BY person_id";
     let views = api.ok("POST", "cohorts", query(sql)).await["id"].clone();
     api.work().await;
     assert_eq!(api.members(&views).await, ["bob", "cat"]);
-    api.refused("POST", "cohorts", query("SELECT event FROM events")).await;
-    api.refused("POST", "cohorts", query("SELECT nothing FROM events")).await;
+    api.refused("POST", "cohorts", query("SELECT event FROM events"))
+        .await;
+    api.refused("POST", "cohorts", query("SELECT nothing FROM events"))
+        .await;
 
     // Members belong to one environment.
     let path = format!("/api/projects/{}/cohorts/{id}/persons", api.sibling.id);
     let kind = "application/json";
-    let (status, page) = api.request(Some(&api.auth()), "GET", &path, kind, String::new()).await;
+    let (status, page) = api
+        .request(Some(&api.auth()), "GET", &path, kind, String::new())
+        .await;
     assert_eq!((status, &page["count"]), (200, &json!(0)));
     // The person of another project with the same distinct id was not taken.
     let strangers: i64 = sqlx::query_scalar(
@@ -501,19 +585,32 @@ async fn flags_use_cohorts() {
     for (key, id) in [("pro", &pro), ("list", &list)] {
         let property = json!({"key": "id", "type": "cohort", "operator": "in", "value": id});
         let filters = json!({"groups": [{"properties": [property], "rollout_percentage": 100}]});
-        api.ok("POST", "feature_flags/", json!({"key": key, "filters": filters})).await;
+        api.ok(
+            "POST",
+            "feature_flags/",
+            json!({"key": key, "filters": filters}),
+        )
+        .await;
     }
     for (name, in_pro, in_list) in [("ann", true, false), ("bob", false, true)] {
         let body = json!({"token": api.team.api_token, "distinct_id": name}).to_string();
-        let (_, answer) = api.request(None, "POST", "/flags/?v=2", "application/json", body).await;
+        let (_, answer) = api
+            .request(None, "POST", "/flags/?v=2", "application/json", body)
+            .await;
         let on = |key: &str| answer["flags"][key]["enabled"].as_bool().unwrap();
         assert_eq!((on("pro"), on("list")), (in_pro, in_list), "{name}");
     }
     // Flags cannot look at events, so the cohort cannot start to.
-    let events = json!({"properties": {"type": "AND", "values": [did("performed_event", json!({}))]}});
+    let events =
+        json!({"properties": {"type": "AND", "values": [did("performed_event", json!({}))]}});
     let path = format!("cohorts/{pro}");
-    let detail = api.refused("PATCH", &path, json!({"filters": events})).await;
-    assert!(detail.contains("The feature flag 'pro' uses this cohort"), "{detail}");
+    let detail = api
+        .refused("PATCH", &path, json!({"filters": events}))
+        .await;
+    assert!(
+        detail.contains("The feature flag 'pro' uses this cohort"),
+        "{detail}"
+    );
     let detail = api.refused("DELETE", &path, Value::Null).await;
     assert_eq!(detail, "The cohort is used by feature flags 'pro'.");
 }
@@ -526,14 +623,21 @@ async fn cohort_endpoints() {
     api.denied("POST", "cohorts", good.clone()).await;
     let made = api.ok("POST", "cohorts/", good.clone()).await;
     assert_eq!((&made["name"], &made["filters"]), (&json!("Pro"), &filters));
-    assert_eq!((&made["count"], &made["is_calculating"]), (&Value::Null, &json!(true)));
+    assert_eq!(
+        (&made["count"], &made["is_calculating"]),
+        (&Value::Null, &json!(true))
+    );
     let with = |change: Value| {
         let mut body = good.clone();
-        body.as_object_mut().unwrap().extend(change.as_object().unwrap().clone());
+        body.as_object_mut()
+            .unwrap()
+            .extend(change.as_object().unwrap().clone());
         body
     };
-    let only = |criterion: Value| with(json!({"filters": {"properties":
-        {"type": "AND", "values": [criterion]}}}));
+    let only = |criterion: Value| {
+        with(json!({"filters": {"properties":
+        {"type": "AND", "values": [criterion]}}}))
+    };
     for wrong in [
         json!({}),
         json!({"name": "x"}),
@@ -544,7 +648,10 @@ async fn cohort_endpoints() {
         only(json!({"type": "cohort", "key": "id", "value": 1})),
         only(json!({"type": "person", "key": "a", "operator": "regex", "value": "("})),
         only(json!({"type": "person", "key": "a", "operator": "?", "value": "x"})),
-        only(did("performed_event", json!({"event_type": "actions", "key": 1}))),
+        only(did(
+            "performed_event",
+            json!({"event_type": "actions", "key": 1}),
+        )),
         only(did("performed_event", json!({"explicit_datetime": "soon"}))),
         json!({"name": "x", "is_static": true, "query": {"kind": "TrendsQuery"}}),
     ] {
@@ -560,13 +667,19 @@ async fn cohort_endpoints() {
         ("POST", "/recalculate"),
         ("POST", "/duplicate_as_static_cohort"),
     ] {
-        api.denied(method, &format!("{path}{rest}"), json!({"name": "x"})).await;
+        api.denied(method, &format!("{path}{rest}"), json!({"name": "x"}))
+            .await;
     }
-    api.refused("PATCH", &path, json!({"is_static": true})).await;
+    api.refused("PATCH", &path, json!({"is_static": true}))
+        .await;
     let add = format!("{path}/add_persons_to_static_cohort");
-    api.refused("PATCH", &add, json!({"person_ids": [Uuid::nil()]})).await;
+    api.refused("PATCH", &add, json!({"person_ids": [Uuid::nil()]}))
+        .await;
     let changed = api.ok("PATCH", &path, json!({"name": "Paying"})).await;
-    assert_eq!((&changed["name"], &changed["description"]), (&json!("Paying"), &json!("Pays")));
+    assert_eq!(
+        (&changed["name"], &changed["description"]),
+        (&json!("Paying"), &json!("Pays"))
+    );
     assert_eq!(api.get("cohorts/?search=payi&limit=5").await["count"], 1);
     assert_eq!(api.get("cohorts/?search=nothing").await["count"], 0);
     assert_eq!(api.get("cohorts/?type=static").await["count"], 0);
@@ -575,15 +688,23 @@ async fn cohort_endpoints() {
     // Something that worked and then does not is shown, and the members stay.
     let action = json!({"name": "A", "steps": [{"event": "buy"}]});
     let action = api.ok("POST", "actions", action).await["id"].clone();
-    let buyers = did("performed_event", json!({"event_type": "actions", "key": action}));
+    let buyers = did(
+        "performed_event",
+        json!({"event_type": "actions", "key": action}),
+    );
     let buyers = api.dynamic("Buyers", "AND", json!([buyers])).await;
     api.work().await;
     assert_eq!(api.members(&buyers).await, ["ann", "bob", "cat", "eve"]);
-    api.ok("DELETE", &format!("actions/{action}"), Value::Null).await;
-    api.ok("POST", &format!("cohorts/{buyers}/recalculate"), json!({})).await;
+    api.ok("DELETE", &format!("actions/{action}"), Value::Null)
+        .await;
+    api.ok("POST", &format!("cohorts/{buyers}/recalculate"), json!({}))
+        .await;
     api.work().await;
     let broken = api.get(&format!("cohorts/{buyers}")).await;
-    assert_eq!((&broken["errors_calculating"], &broken["count"]), (&json!(1), &json!(4)));
+    assert_eq!(
+        (&broken["errors_calculating"], &broken["count"]),
+        (&json!(1), &json!(4))
+    );
     let detail = broken["last_error_message"].as_str().unwrap();
     assert!(detail.contains("does not exist any more"), "{detail}");
 }
@@ -626,7 +747,10 @@ async fn actions() {
     let new = json!({"name": " Buys ", "steps": steps, "tags": ["B", "a"]});
     api.denied("POST", "actions", new.clone()).await;
     let action = api.ok("POST", "actions/", new.clone()).await;
-    assert_eq!((&action["name"], &action["tags"]), (&json!("Buys"), &json!(["a", "b"])));
+    assert_eq!(
+        (&action["name"], &action["tags"]),
+        (&json!("Buys"), &json!(["a", "b"]))
+    );
     assert_eq!(action["steps"], steps);
     let (status, error) = api.call("POST", "actions", new).await;
     assert_eq!((status, &error["code"]), (400, &json!("unique")));
@@ -643,8 +767,13 @@ async fn actions() {
     let path = format!("actions/{}", action["id"]);
     let pin = json!({"pinned_at": "2026-01-01T00:00:00Z", "description": "All buys"});
     api.ok("PATCH", &path, pin).await;
-    let copy = api.ok("POST", &format!("{path}/duplicate"), Value::Null).await;
-    assert_eq!((&copy["name"], &copy["pinned_at"]), (&json!("Buys (copy)"), &Value::Null));
+    let copy = api
+        .ok("POST", &format!("{path}/duplicate"), Value::Null)
+        .await;
+    assert_eq!(
+        (&copy["name"], &copy["pinned_at"]),
+        (&json!("Buys (copy)"), &Value::Null)
+    );
     let names = |page: Value| -> Vec<Value> {
         let results = page["results"].as_array().unwrap().iter();
         results.map(|row| row["name"].clone()).collect()
@@ -656,5 +785,8 @@ async fn actions() {
     api.ok("DELETE", &path, Value::Null).await;
     assert_eq!(names(api.get("actions/").await), ["Buys (copy)"]);
     let back = api.ok("PATCH", &path, json!({"deleted": false})).await;
-    assert_eq!((&back["deleted"], &back["description"]), (&json!(false), &json!("All buys")));
+    assert_eq!(
+        (&back["deleted"], &back["description"]),
+        (&json!(false), &json!("All buys"))
+    );
 }

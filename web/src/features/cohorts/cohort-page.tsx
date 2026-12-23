@@ -237,7 +237,7 @@ function Members({ cohort }: { cohort: Cohort }) {
   const teamId = useTeamId()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
-  const { page: asked } = useSearch({ from: '/project/$teamId/cohorts/$cohortId' })
+  const { page: asked } = useSearch({ from: '/signed-in/project/$teamId/cohorts/$cohortId' })
   const page = Math.max(1, Math.floor(asked ?? 1))
   const members = useQuery(membersQuery(teamId, cohort.id, page, cohort.last_calculation))
   const remove = useMutation({

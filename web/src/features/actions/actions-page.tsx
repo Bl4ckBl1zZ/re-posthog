@@ -23,7 +23,7 @@ export function ActionsPage() {
   const teamId = useTeamId()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
-  const { search = '' } = useSearch({ from: '/project/$teamId/actions' })
+  const { search = '' } = useSearch({ from: '/signed-in/project/$teamId/actions' })
   const actions = useQuery(actionsQuery(teamId, useSettled(search.trim())))
   const [deleting, setDeleting] = useState<Action | null>(null)
   const refresh = () => queryClient.invalidateQueries({ queryKey: ['actions', teamId] })

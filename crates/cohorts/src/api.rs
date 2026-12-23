@@ -283,7 +283,46 @@ async fn check_filters(
     let target = load_target(&context.postgres, &*context.persons, access.team.clone()).await?;
     let query = plan::members(&target, known, id, None, 1)
         .and_then(|query| compile(&query, &target.environment, &Options::default()));
-    query.map(drop).map_err(|error| wrong(error.describe("")))
+    query.map(drop).map_err(|error| wrong(error.describe("")))?;
+    check_patterns(context, filters).await
+}
+
+/// Only the database knows which regular expressions it can read.
+async fn check_patterns(context: &Context, filters: &Value) -> Result<(), ApiError> {
+    let mut patterns = vec![];
+    let mut pending = vec![filters];
+    while let Some(value) = pending.pop() {
+        match value {
+            Value::Array(items) => pending.extend(items),
+            Value::Object(items) => {
+                let operator = items.get("operator").and_then(Value::as_str);
+                if operator.is_some_and(|operator| operator.contains("regex")) {
+                    match items.get("value") {
+                        Some(Value::Array(list)) => patterns.extend(list),
+                        value => patterns.extend(value),
+                    }
+                }
+                pending.extend(items.values());
+            }
+            _ => {}
+        }
+    }
+    for pattern in patterns.into_iter().filter_map(Value::as_str) {
+        let check = context
+            .clickhouse_read
+            .statement("SELECT match('', {pattern:String})");
+        match check.param("pattern", pattern).execute().await {
+            Ok(_) => {}
+            Err(app_core::clickhouse::Error::Unreachable(_)) => {
+                return Err(ApiError::Unavailable("The database is busy.".into()));
+            }
+            Err(_) => {
+                let detail = format!("`{pattern}` is not a regular expression.");
+                return Err(ApiError::invalid("filters", detail));
+            }
+        }
+    }
+    Ok(())
 }
 
 async fn log(

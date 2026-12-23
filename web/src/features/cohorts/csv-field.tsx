@@ -24,7 +24,7 @@ export function CsvField({ onChange, error, required = false }: CsvFieldProps) {
         type="file"
         accept=".csv,.txt,text/csv,text/plain"
         required={required}
-        onChange={(event) => onChange((event.currentTarget as HTMLInputElement).files?.[0] ?? null)}
+        onChange={(event) => onChange(event.currentTarget.files?.[0] ?? null)}
         className="max-w-full text-sm file:mr-3 file:h-8 file:rounded-md file:border file:border-solid file:border-control file:bg-surface file:px-3 file:font-medium"
       />
     </Field>

@@ -26,7 +26,7 @@ export function NewCohortPage() {
   const teamId = useTeamId()
   const navigate = useNavigate()
   const queryClient = useQueryClient()
-  const { type = 'dynamic' } = useSearch({ from: '/project/$teamId/cohorts/new' })
+  const { type = 'dynamic' } = useSearch({ from: '/signed-in/project/$teamId/cohorts/new' })
   const isStatic = type === 'static'
   const [name, setName] = useState('')
   const [description, setDescription] = useState('')

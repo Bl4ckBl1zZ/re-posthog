@@ -233,7 +233,9 @@ function PersonRow({ teamId, criterion, onChange }: RowProps<PersonCriterion>) {
         types={['person']}
         placeholder="Property"
         filter={criterion.key === '' ? null : { ...criterion, operator }}
-        onPick={(filter) => filter.type === 'person' && onChange({ ...filter, ...keep })}
+        onPick={(filter) => {
+          if (filter.type === 'person') onChange({ type: 'person', key: filter.key, operator: filter.operator, ...keep })
+        }}
       />
       {criterion.key !== '' && (
         <>
