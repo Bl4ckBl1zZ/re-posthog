@@ -31,6 +31,9 @@ export interface LoadReport {
   violations: Record<string, number>;
   /** Events per second since the start: acknowledged, refused, unanswered. */
   timeline: [number, number, number][];
+  started_ms: number;
+  /** Requests without an answer: milliseconds since the start, path, events. */
+  unanswered: [number, string, number][];
   generator: { cpu_seconds: number; cpu_percent_of_one_core: number; cpu_ms_per_1000_events: number; peak_memory_mb: number };
 }
 

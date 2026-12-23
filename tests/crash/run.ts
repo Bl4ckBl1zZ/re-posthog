@@ -8,7 +8,7 @@ import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { check, generate, judge, type LoadReport } from "../../tools/test/lib/load.ts";
-import { app, finish, minutes, only, outage as asked, quick, seed, standin } from "../../tools/test/lib/options.ts";
+import { app, finish, gate, minutes, only, outage as asked, quick, seed, standin } from "../../tools/test/lib/options.ts";
 import { LOAD_FLAGS, seedAccounts, seedFlags } from "../../tools/test/lib/seed.ts";
 import { results, SERVICES, Stack, until, type Service } from "../../tools/test/lib/stack.ts";
 
@@ -29,6 +29,8 @@ interface Note {
   what: string;
   /** The app was up and had disk space, so it must have accepted everything. */
   mustAccept: boolean;
+  /** Only the app was away, until this second: the gate holds what comes meanwhile. */
+  heldUntil?: number;
 }
 
 const RATE = 300;
@@ -41,7 +43,7 @@ const outage = asked ?? (quick ? 8 : 120);
 const problems: string[] = [];
 const notes: Note[] = [];
 // Logs and traces are refused when less than 5 GB are free.
-const stack = await Stack.start({ ...app, diskGb: 8, clock: chosen.includes(CLOCK) });
+const stack = await Stack.start({ ...app, gate, diskGb: 8, clock: chosen.includes(CLOCK) });
 let begin = Date.now();
 const now = () => (Date.now() - begin) / 1000;
 
@@ -53,11 +55,12 @@ async function during(what: string, mustAccept: boolean, work: () => Promise<unk
 }
 
 /** Starts what is down, and waits until all three work. */
-async function recover() {
-  for (const service of SERVICES) {
+async function recover(seconds = 90) {
+  // The app is asked through the gate if there is one.
+  for (const service of stack.parts) {
     if (!(await stack.running(service))) await stack.startService(service);
   }
-  for (const service of SERVICES) await stack.ready(service, 90);
+  for (const service of SERVICES) await stack.ready(service, seconds);
 }
 
 const kill = (...services: Service[]) => async () => {
@@ -72,6 +75,25 @@ const kill = (...services: Service[]) => async () => {
     await sleep(between(0, 2500));
   });
   await recover();
+  const note = notes.at(-1);
+  if (gate && note && services.join() === "app") note.heldUntil = now();
+};
+
+/** Only with --gate. */
+const killGate = (withApp: boolean) => async () => {
+  await during(withApp ? "kill gate and app" : "kill gate", false, async () => {
+    await Promise.all([stack.kill("gate"), ...(withApp ? [stack.kill("app")] : [])]);
+    await sleep(between(0, 1500));
+  });
+  await recover();
+};
+
+/** Only with --gate: as in an update, where the app may finish its work first. */
+const restartApp = async () => {
+  await during("restart app in order", false, () => stack.stopApp());
+  await recover();
+  const note = notes.at(-1);
+  if (note) note.heldUntil = now();
 };
 
 const ACTIONS: Record<string, () => Promise<void>> = {
@@ -80,6 +102,9 @@ const ACTIONS: Record<string, () => Promise<void>> = {
   "kill-postgres": kill("postgres"),
   "kill-app-clickhouse": kill("app", "clickhouse"),
   "kill-app-postgres": kill("app", "postgres"),
+  "restart-app-gate": restartApp,
+  "kill-gate": killGate(false),
+  "kill-app-gate": killGate(true),
   "kill-all": kill("app", "clickhouse", "postgres"),
   "kill-while-recovering": async () => {
     await during("kill app, and again while it starts", false, async () => {
@@ -94,6 +119,22 @@ const ACTIONS: Record<string, () => Promise<void>> = {
   },
   "power-cut": async () => {
     await during("power cut", false, () => stack.cutPower());
+    await recover();
+  },
+  "power-cut-disk-full": async () => {
+    await during("power cut with full disks", false, async () => {
+      for (const service of SERVICES) await stack.fillDisk(service);
+      await sleep(between(500, 2500));
+      await stack.cutPower();
+      // What was not synced has left some space.
+      for (const service of SERVICES) await stack.fillDisk(service);
+      // They may end, since Postgres needs space to recover, but must lose nothing.
+      for (const service of SERVICES) await stack.startService(service);
+      await sleep(between(2000, 5000));
+      const down = await Promise.all(SERVICES.map(async (service) => ((await stack.running(service)) ? [] : [service])));
+      console.log(`           ended without disk space: ${down.flat().join(", ") || "none"}`);
+      await stack.freeDisks();
+    });
     await recover();
   },
   "disk-full": () => full(...SERVICES),
@@ -265,7 +306,15 @@ async function checkOthers(load: LoadReport, settle: number) {
   if (events !== sessions) problems.push(`sessions and their pages are ${sessions}, but the events say ${events}`);
 }
 
-const NAMES = chosen.length ? chosen : Object.keys(ACTIONS).filter((name) => name !== CLOCK);
+const DEFAULT = Object.keys(ACTIONS).filter((name) => name !== CLOCK && !name.endsWith("-gate"));
+/** Mostly the app alone, at many moments: also between storing an event and the answer,
+ * when the gate sends the request again. */
+const WITH_GATE = [
+  ...Array<string>(12).fill("kill-app"), ...Array<string>(4).fill("kill-gate"), "kill-app-gate", "kill-app-gate",
+  "restart-app-gate", "restart-app-gate", "restart-app-gate",
+  "kill-while-recovering", "kill-while-updating", "kill-app-clickhouse", "kill-app-postgres", "kill-all", "power-cut", "restart-while-away",
+];
+const NAMES = chosen.length ? chosen : gate ? WITH_GATE : DEFAULT;
 const unknown = NAMES.find((name) => !ACTIONS[name]);
 if (unknown) throw new Error(`unknown action ${unknown}: ${Object.keys(ACTIONS).join(", ")}`);
 /** Seconds for one of each. */
@@ -310,15 +359,35 @@ try {
   } catch (error) {
     isUp = false;
     problems.push(`after ${notes.at(-1)?.what}: ${error instanceof Error ? error.message : error}`);
+    // All that comes back from a VM is the output.
+    console.log(await stack.state());
+    // Late is bad, but lost would be worse, so the data is looked at all the same.
+    const since = Date.now();
+    isUp = await recover(600).then(() => true, () => false);
+    console.log(isUp ? `All is up again after ${Math.round((Date.now() - since) / 1000)} s more.` : `Still not up after 10 minutes more.\n${await stack.state()}`);
   }
   load = await loading;
   if (isUp) checked = await check(stack, accounts, team, directory, seed, quick && !asked ? 90 : 600, chosen.includes(CLOCK) ? 3 * DAY : 0);
   if (isUp) await checkOthers(load, quick && !asked ? 90 : 600);
-  for (const service of SERVICES) writeFileSync(join(directory, `${service}.log`), await stack.logs(service, 5000));
+  for (const service of stack.parts) writeFileSync(join(directory, `${service}.log`), await stack.logs(service, 5000));
 } finally {
   await Stack.clean();
 }
 
+if (gate) {
+  // The gate gives up after 30 s, longer than any restart here and than the generator waits.
+  const gone = Object.entries(load.violations).filter(([text]) => text.endsWith("status 502"));
+  for (const [text, count] of gone) problems.push(`the gate gave up: ${text} (${count} times)`);
+  load.violations = Object.fromEntries(Object.entries(load.violations).filter(([text]) => !text.endsWith("status 502")));
+  for (const note of notes) {
+    if (note.heldUntil === undefined) continue;
+    for (const [ms, path, events] of load.unanswered) {
+      const at = (load.started_ms + ms - begin) / 1000;
+      if (at < note.from || at > note.heldUntil) continue;
+      problems.push(`${path} with ${events} events got no answer at ${at.toFixed(2)} s, while only the app restarted (from ${note.from.toFixed(2)} to ${note.heldUntil.toFixed(2)} s)`);
+    }
+  }
+}
 problems.push(...judge(load, checked));
 for (const note of notes.filter((note) => note.mustAccept)) {
   // Whole seconds inside the outage, without its edges.
@@ -337,6 +406,7 @@ const lines = [
   problems.length ? "**Failed**" : "**Passed**",
   ...problems.map((problem) => `- ${problem}`),
   "",
+  gate ? "Sent through the gate." : "Sent straight to the app.",
   `Offered ${load.offered_events} events, acknowledged ${load.acknowledged_events}, open ${load.open_events}.`,
   checked
     ? `Visible ${checked.events.visible}, missing ${checked.events.missing_count}, doubled ${checked.events.doubled_count}. ` +

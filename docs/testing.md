@@ -35,6 +35,7 @@ disk and the caches of the processor, and may run on the same two CPUs (the last
 | `--seed N` | Repeats a run: same events, same order of disturbances. What the server is doing at the moment of a kill still differs. Every run prints its seed |
 | `--minutes N` | Another length for `load` and `crash` |
 | `--only NAME` | SDKs whose name contains this (`python`, `browser 1.150`), kinds of disturbance (`power-cut,kill-app`), titles of browser tests, or cases of `faults` |
+| `--gate` | `crash` sends through the gate, kills mostly the app and also the gate, and checks that nobody is left without an answer while only the app restarts |
 | `--outage SECONDS` | How long a database is away, hangs, is slow or has no disk space in `crash`: `--only both-away --outage 600` |
 | `--image NAME` | `soak` with an image that is there, such as a published version, and not one built from this source |
 | `--standin` | Tests the stand-in server and not the product |
