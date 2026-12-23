@@ -15,7 +15,7 @@ stub "$T/repo/tests/differential/record" 'echo record >>"$LOG"; [[ ! -e $T/no-ev
 stub "$T/repo/tests/reference/schema" 'echo schema >>"$LOG"; [[ ! -e $T/no-schema ]]'
 stub "$T/bin/docker" '[[ $1 == ps ]] && echo web-1 || echo "last words"'
 stub "$T/bin/dev" 'echo "export LANE=$2"'
-stub "$T/bin/python3" 'if [[ $* == *diff.py* ]]; then echo refused; elif [[ $* == *definitions ]]; then echo "${*: -1}"; [[ ! -e $T/no-flags ]]; else echo "${*: -2}"; fi >>"$LOG"'
+stub "$T/bin/python3" 'if [[ $* == *diff.py* ]]; then echo refused; elif [[ $* == *ask_flags* ]]; then echo flags; elif [[ $* == *definitions ]]; then echo "${*: -1}"; [[ ! -e $T/no-flags ]]; else echo "${*: -2}"; fi >>"$LOG"'
 stub "$T/move" 'echo "move $WHOLE_MOVE ${WHOLE_MOVE_FRESH:-} $LANE" >>"$LOG"; [[ $(cat "$T/break" 2>/dev/null) != "$WHOLE_MOVE" ]]'
 stub "$T/mirror" 'echo "mirror $LANE" >>"$LOG"; [[ $(cat "$T/break" 2>/dev/null) != the-test ]]'
 failed=0
@@ -24,7 +24,7 @@ check() { # name, wanted code, found code, wanted log
   if [[ $2 == "$3" && $(tr '\n' ';' <"$LOG") == "$4" ]]; then echo "ok   $1"; else echo "FAIL $1: $3, $(tr '\n' ';' <"$LOG")"; cat "$T/out"; failed=1; fi
 }
 start="reference run --set rehearsal --fresh --stage load;record;--only-definitions;reference stage ask;refused;reference stage rehearsal;--only-recordings 12;reference stage databases;schema;move copy 1 g;reference stage ingest;move mirror  g;mirror ingest:22600;"
-rest="reference stage databases;move history  g;reference stage verify;move ask  g;reference stage ingest;move finish  g;"
+rest="reference stage databases;move history  g;reference stage verify;move ask  g;flags;reference stage ingest;move finish  g;"
 go --fresh; check "everything, in order" 0 $? "$start$rest"
 go; check "nothing twice" 0 $? "reference run --set rehearsal --stage databases;"
 rm "$T/folder/move-finish.done"
@@ -32,10 +32,10 @@ go; check "starts with what the next step needs" 0 $? "reference run --set rehea
 go --fresh; check "not fresh over an old session" 2 $? ""
 
 rm -r "$T/folder"; echo history >"$T/break"
-go --fresh; check "a failed move" 1 $? "${start}reference stage databases;move history  g;"
+go --fresh; check "a failed move" 1 $? "${start}reference stage databases;move history  g;reference stage verify;flags;"
 rm "$T/break"
 if grep -qs "last words" "$T/folder/logs/move-history/web-1.log"; then echo "ok     and keeps what the containers said"; else echo "FAIL no logs"; failed=1; fi
-go; check "  goes on where it was" 0 $? "reference run --set rehearsal --stage databases;$rest"
+go; check "  goes on where it was" 0 $? "reference run --set rehearsal --stage databases;${rest/flags;/}"
 
 rm -r "$T/folder"; touch "$T/no-schema"
 go --fresh; check "the move does not need the schema" 1 $? "$start$rest"

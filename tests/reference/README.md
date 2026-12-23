@@ -35,7 +35,8 @@ most. `tests/differential/record` goes through the stages and keeps every part, 
 go on after a stop. Recordings of flags, saved insights or replay need all services.
 
 `tests/reference/session` does a recording, the move of a whole PostHog and the mirror test
-in one start, and goes on after a stop. It also writes the tables of the reference, without rows, to `FOLDER/schema`. `test_session.sh` checks its order with stand-ins.
+in one start, and goes on after a stop. It also writes the tables of the reference, without rows, to `FOLDER/schema`.
+The step `flags` keeps what PostHog answers for the flags of every person in `FOLDER/flags.json`. `test_session.sh` checks its order with stand-ins.
 
 `tools/test/reference/on-vm` runs the reference on a rented VM.
 
