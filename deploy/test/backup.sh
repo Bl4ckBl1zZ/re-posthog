@@ -10,7 +10,7 @@ load "$WORK/acked" 8 > "$WORK/load" & loader=$!
 sleep 6
 # In place of `./analytics migrate`: it writes the same number to one file after the other.
 # With one of another installation, which must go on.
-trap 'code=$?; docker rm -f "$COMPOSE_PROJECT_NAME-migrate-"{"$COMPOSE_PROJECT_NAME",another} > /dev/null 2>&1 || true; (exit $code); end' EXIT
+trap 'code=$?; docker rm -f "$COMPOSE_PROJECT_NAME-migrate-"{"$COMPOSE_PROJECT_NAME",another} > /dev/null 2>&1 || true; set +e; (exit $code); end' EXIT
 # shellcheck disable=SC2016
 for project in "$COMPOSE_PROJECT_NAME" another; do
   docker run -d --name "$COMPOSE_PROJECT_NAME-migrate-$project" --label job=rewrite --label lane=pack --memory 100m --label "analytics.migrate=$project" \
@@ -33,7 +33,9 @@ docker rm -f "$COMPOSE_PROJECT_NAME-migrate-"{"$COMPOSE_PROJECT_NAME",another} >
 sleep 2
 kill "$loader"; wait "$loader"
 id=$(analytics backups | cut -d' ' -f1)
-read -r first second < <(inside "zstd -dc /b/$id/log.tar.zst | tar -xOf - ingest/$COMPOSE_PROJECT_NAME-a ingest/$COMPOSE_PROJECT_NAME-b | paste -sd ' '")
+# One by one: tar prints them in the order of the archive.
+number() { inside "zstd -dc /b/$id/log.tar.zst | tar -xOf - ingest/$COMPOSE_PROJECT_NAME-$1"; }
+first=$(number a) second=$(number b)
 ((first > 100 && (first == second || first == second + 1))) || fail "the migration was not paused: $first and $second"
 check 'a migration is paused with the app, and goes on'
 [[ $id == 2*Z ]] || fail 'no backup'

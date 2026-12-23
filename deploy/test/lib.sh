@@ -65,13 +65,16 @@ state() { curl -fsS "$URL/state" | sed -n "s/.*\"$1\": \"\{0,1\}\([^,\"}]*\).*/\
 
 # Only in the background: `kill` must reach Python itself.
 load() { exec python3 "$ROOT/deploy/test/load.py" "$URL" "$@"; }
+# How long it takes depends on the computer, so only standing still is an error.
 drained() {
-  local _
-  for _ in {1..300}; do
-    if [[ $(state committed) == "$(state end)" ]]; then return; fi
+  local now last='' since=$SECONDS begin=$SECONDS
+  while ((SECONDS < since + 60 && SECONDS < begin + 900)); do
+    now=$(state committed)
+    if [[ $now == "$(state end)" ]]; then return; fi
+    if [[ $now != "$last" ]]; then last=$now since=$SECONDS; fi
     sleep 0.2
   done
-  fail "ingestion does not catch up"
+  fail "ingestion does not catch up: at $last of $(state end) after $((SECONDS - begin)) s"
 }
 # Each batch was applied to Postgres exactly once.
 exactly_once() {

@@ -337,22 +337,27 @@ freeze() { # [app], without it only a migration
   if [[ -z $pid || $(inspect "$APP" '{{.State.Pid}}') == "$pid" ]] &&
     docker exec "$WATCHER" bash -c 'until [[ -e /tmp/pid && -n $(< /tmp/others)$(< /tmp/pid) ]]; do sleep 0.02; done
       kill -STOP $(< /tmp/others) || true
-      if [[ -n $(< /tmp/pid) ]]; then kill -STOP "$(< /tmp/pid)"; fi' 2> /dev/null && stopped 5; then return 0; fi
+      if [[ -n $(< /tmp/pid) ]]; then kill -STOP "$(< /tmp/pid)"; fi' 2> /dev/null && stopped wait; then return 0; fi
   thaw || true
   if [[ -z $pid || $(inspect "$APP" '{{.State.Pid}} {{.State.Status}}') == "$pid running" ]]; then die "the app or the migration could not be paused, and goes on. On a very slow server, set PAUSE_LIMIT=300 (seconds) in .env"; fi
   return 1
 }
 
 # Every thread stands still, also one that was writing. A migration may have ended.
-stopped() { # [seconds to wait]
+stopped() { # [wait], without it one look
+  local limit
+  limit=$(setting PAUSE_LIMIT 30)
+  # The look itself takes seconds on a very slow server. That is no reason to give up: if the
+  # app went on meanwhile, the look sees that.
+  if [[ -n ${1:-} ]]; then limit=$((limit > 36 ? limit / 6 : 6)); fi
   # shellcheck disable=SC2016
-  docker exec "$WATCHER" timeout $((${1:-0} + 1)) bash -c '
+  docker exec "$WATCHER" timeout "$limit" bash -c '
     still() { states=$(sed -n "s/^State:[[:space:]]*//p" "/proc/$1"/task/*/status) && [[ -n $states ]] && ! grep -qv "^T" <<< "$states"; }
     all() {
       for pid in $(< /tmp/others); do still "$pid" || [[ ! -e /proc/$pid ]] || return 1; done
       [[ -z $(< /tmp/pid) ]] || still "$(< /tmp/pid)"
     }
-    until all; do if (($1)); then sleep 0.02; else exit 1; fi; done' _ "${1:-0}" 2> /dev/null
+    until all; do if [[ -n $1 ]]; then sleep 0.02; else exit 1; fi; done' _ "${1:-}" 2> /dev/null
 }
 
 # Lets them go on. The container does it too when it ends.

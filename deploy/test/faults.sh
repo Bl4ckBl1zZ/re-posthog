@@ -7,7 +7,11 @@ quietly analytics install --image standin:1 --bind "127.0.0.1:$PORT"
 
 # A backup that was killed after it copied recordings, and before it listed them.
 killed_backup_loses_no_recordings() {
-  load_for 2 "$WORK/acked"
+  # A busy computer sends few in 2 s.
+  for _ in {1..20}; do
+    load_for 2 "$WORK/acked"
+    if (($(in_data 'find /data/blobs -type f | wc -l') > 50)); then break; fi
+  done
   drained
   # The right names and sizes, but the content was not written yet.
   in_data 'cd /data/blobs && find . -type f | xargs sha256sum | cut -c 1-64' | docker run --rm -i --label job=rewrite \
@@ -161,5 +165,26 @@ crash_loop_does_not_stop_an_update() {
   stored "$WORK/acked"
 }
 
+# To look whether the app stands still can take seconds. That is not a pause that was too long.
+a_slow_server_can_be_backed_up() {
+  # shellcheck disable=SC2016
+  wrap_docker 'args=(); for word in "$@"; do case $word in *"still()"*) word="sleep 3; $word" ;; esac; args+=("$word"); done; set -- "${args[@]}"'
+  load_for 2 "$WORK/acked"
+  quietly with_wrapped backup
+  quietly analytics verify "$(last_backup)"
+}
+
+# After the limit the app goes on by itself, so the copy is not of one moment.
+a_pause_over_the_limit_is_refused() {
+  local before
+  before=$(last_backup)
+  # shellcheck disable=SC2016
+  wrap_docker 'case "$*" in *copy-log*) sleep 6 ;; esac'
+  PAUSE_LIMIT=3 refuses 'copying the log took too long' with_wrapped backup
+  [[ $(last_backup) == "$before" ]] || fail 'the backup is in the list'
+  exactly_once
+}
+
 run_cases killed_backup_loses_no_recordings erased_data_leaves_the_backups wrong_clock_deletes_nothing retention_keeps_the_newest_complete \
-  a_much_smaller_backup_deletes_nothing growing_segment_is_copied another_installation_is_refused the_app_starts_again crash_loop_does_not_stop_an_update
+  a_much_smaller_backup_deletes_nothing growing_segment_is_copied another_installation_is_refused the_app_starts_again \
+  a_slow_server_can_be_backed_up a_pause_over_the_limit_is_refused crash_loop_does_not_stop_an_update
