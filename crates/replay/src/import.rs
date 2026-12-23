@@ -115,7 +115,7 @@ pub async fn import_again(
     report.written = wanted.len();
     let blocks = spawn_blocking(|| compress(wanted)).await;
     let blocks = blocks.map_err(anyhow::Error::from)??;
-    Write::new(blocks, None).run(context).await?;
+    Write::new(blocks, None, false).run(context).await?;
     steps::reached("after the import").await;
     note_replaced_copies(context, ids).await?;
     store::remove_deleted(context, &sessions).await?;

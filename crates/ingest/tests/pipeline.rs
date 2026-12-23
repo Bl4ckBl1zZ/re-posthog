@@ -1356,3 +1356,57 @@ async fn sessions_that_cannot_be_written_are_marked() {
     let drop = home.statement(format!("DROP DATABASE {database} SYNC"));
     drop.execute().await.unwrap();
 }
+
+/// ClickHouse was killed after it wrote the token of a batch, and before its rows were in
+/// place. Here the rows are deleted, which leaves the token too.
+#[tokio::test]
+async fn rows_that_clickhouse_only_believes_to_have_are_stored_again() {
+    for kept in ["false", "event = 'kept'", "distinct_id != 'lost'"] {
+        let mut world = world(|_| {}).await;
+        let log = NamedLog::default();
+        world.context.log = Arc::new(log.clone());
+        let mut events: Vec<_> = (0..60)
+            .map(|n| {
+                let name = ["kept", "e", "$pageview"][n as usize % 3];
+                let distinct_id = ["lost", "é'\\"][n as usize % 2];
+                event(
+                    &world.team,
+                    name,
+                    distinct_id,
+                    n,
+                    &json!({"n": n, "$session_id": "s"}),
+                )
+            })
+            .collect();
+        // Of more than one month, so of more than one part, and one from before 1970.
+        for (n, days) in [(10, 40), (11, 80), (13, 25_000)] {
+            events[n].timestamp -= chrono::Duration::days(days);
+        }
+        append(&log, &events).await;
+        log.holds_commits.store(true, SeqCst);
+        tokio::select! {
+            () = drain(&world.context, fast()) => panic!("it is committed"),
+            () = async {
+                while log.held.load(SeqCst) == 0 {
+                    tokio::time::sleep(Duration::from_millis(5)).await;
+                }
+            } => {}
+        }
+        let before = stored(&world.context, &world.team).await;
+        assert_eq!(before.len(), 60);
+        let delete = format!("DELETE FROM events WHERE team_id = {{team:Int64}} AND NOT ({kept})");
+        // A merge at the same time can bring some of them back.
+        let left = loop {
+            let delete = world.context.clickhouse.statement(&delete);
+            delete.param("team", world.team.id).execute().await.unwrap();
+            let left = stored(&world.context, &world.team).await.len();
+            if left <= 30 {
+                break left;
+            }
+        };
+        assert_eq!(left == 0, kept == "false");
+        log.holds_commits.store(false, SeqCst);
+        drain(&world.context, fast()).await;
+        assert_eq!(stored(&world.context, &world.team).await, before, "{kept}");
+    }
+}

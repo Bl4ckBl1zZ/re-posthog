@@ -8,7 +8,7 @@
 //! [`files`](crate::files) erases what those rows pointed to. A file without rows and
 //! without a note is suspicious: see there.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ops::Range;
 use std::time::Duration;
 
@@ -143,14 +143,18 @@ pub struct Write {
     offsets: Vec<u64>,
     body: Bytes,
     token: Option<String>,
+    /// The rows may have been sent before, also by the process before this one.
+    is_repeat: bool,
     /// The file of an earlier attempt, and when it was begun.
     pub file: Option<(String, DateTime<Utc>)>,
 }
 
 impl Write {
     /// With a token, ClickHouse ignores the rows if it already has those of an
-    /// earlier attempt.
-    pub fn new(mut blocks: Vec<Block>, token: Option<String>) -> Self {
+    /// earlier attempt. But it remembers a token just before the rows are in place. Killed
+    /// in between, it ignores rows that it does not have. So if it `is_repeat`, that is
+    /// looked up, and what is missing is stored without a token.
+    pub fn new(mut blocks: Vec<Block>, token: Option<String>, is_repeat: bool) -> Self {
         // Then what a player reads together is one piece of the file.
         blocks.sort_by(|a, b| {
             // In the order in which ClickHouse sorts UUIDs: by the second half.
@@ -173,6 +177,7 @@ impl Write {
             offsets,
             body: body.into(),
             token,
+            is_repeat,
             file: None,
         }
     }
@@ -201,17 +206,70 @@ impl Write {
             key
         };
         steps::reached("after the file").await;
-        // First the logs: where the blocks are stored, nothing is added again.
-        self.insert(context, "replay_console_logs", self.log_rows()?)
+        // Whatever happens to these inserts, the next ones are a repeat.
+        let is_repeat = std::mem::replace(&mut self.is_repeat, true);
+        let token = self.token.as_deref();
+        // First the logs: where the blocks are stored, nothing is added again. The same
+        // ones twice do no harm.
+        let logs_token = token.filter(|_| !is_repeat);
+        self.insert(context, "replay_console_logs", self.log_rows()?, logs_token)
             .await?;
         steps::reached("after the console logs").await;
-        self.insert(context, "replay_blocks", self.block_rows(&key)?)
-            .await?;
+        let rows = self.block_rows(&key, |_| true)?;
+        self.insert(context, "replay_blocks", rows, token).await?;
+        if is_repeat && token.is_some() {
+            let stored = self.stored(context).await?;
+            let rows = self.block_rows(&key, |block| {
+                let version = stored.get(&(block.team_id, block.block_id));
+                version.is_none_or(|version| *version < block.version)
+            })?;
+            if !rows.is_empty() {
+                tracing::warn!("ClickHouse knew the token of recordings but did not have them all");
+                self.insert(context, "replay_blocks", rows, None).await?;
+            }
+        }
         steps::reached("after the blocks").await;
         Ok(())
     }
 
-    async fn insert(&self, context: &Context, table: &str, rows: Vec<u8>) -> anyhow::Result<()> {
+    /// Which of the blocks the table has, with the highest version of each.
+    async fn stored(&self, context: &Context) -> anyhow::Result<HashMap<(TeamId, Uuid), u64>> {
+        #[derive(Deserialize)]
+        struct Row {
+            block_id: Uuid,
+            version: u64,
+        }
+        let mut stored = HashMap::new();
+        for team in self.blocks.chunk_by(|a, b| a.team_id == b.team_id) {
+            // Two lists have to fit in one request.
+            for blocks in team.chunks(IDS_PER_QUERY / 2) {
+                let sessions: BTreeSet<_> = blocks.iter().map(|block| &block.session_id).collect();
+                let ids = blocks.iter().map(|block| block.block_id.to_string());
+                let rows = context.clickhouse.statement(
+                    "SELECT block_id, max(version) AS version FROM replay_blocks \
+                     WHERE team_id = {team:Int64} AND session_id IN {sessions:Array(String)} \
+                     AND block_id IN {ids:Array(UUID)} GROUP BY block_id",
+                );
+                let rows = rows
+                    .param("team", blocks[0].team_id)
+                    .param_array("sessions", sessions)
+                    .param_array("ids", ids)
+                    .setting("output_format_json_quote_64bit_integers", 0);
+                let rows: Vec<Row> = rows.rows().await?;
+                let rows = rows.into_iter();
+                stored.extend(rows.map(|row| ((blocks[0].team_id, row.block_id), row.version)));
+            }
+        }
+        Ok(stored)
+    }
+
+    async fn insert(
+        &self,
+        context: &Context,
+        table: &str,
+        rows: Vec<u8>,
+        token: Option<&str>,
+    ) -> anyhow::Result<()> {
         if rows.is_empty() {
             return Ok(());
         }
@@ -219,16 +277,23 @@ impl Write {
         let mut insert = context.clickhouse.statement(sql);
         // One block of rows, also if there are many.
         insert = insert.setting("input_format_parallel_parsing", 0);
-        if self.token.is_none() {
+        if token.is_none() {
             insert = insert.setting("deduplicate_insert", "disable");
         }
-        insert.insert(rows.into(), self.token.as_deref()).await?;
+        insert.insert(rows.into(), token).await?;
         Ok(())
     }
 
-    fn block_rows(&self, location: &str) -> serde_json::Result<Vec<u8>> {
+    fn block_rows(
+        &self,
+        location: &str,
+        wanted: impl Fn(&Block) -> bool,
+    ) -> serde_json::Result<Vec<u8>> {
         let mut rows = vec![];
         for (block, range) in self.blocks.iter().zip(self.offsets.windows(2)) {
+            if !wanted(block) {
+                continue;
+            }
             let figures = &block.figures;
             let row = BlockRow {
                 team_id: block.team_id,

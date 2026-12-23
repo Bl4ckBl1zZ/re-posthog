@@ -7,7 +7,7 @@ use super::jobs::expiring;
 use super::*;
 use crate::consumer::keep_unreadable;
 use crate::import::import;
-use crate::rrweb::Figures;
+use crate::rrweb::{ConsoleLog, Figures};
 use crate::store::{Block, Sessions, Write, remove_deleted};
 
 async fn delete(s: &Setup, session: &str) {
@@ -412,11 +412,65 @@ async fn an_old_attempt_gets_a_new_file() {
     };
     for (session, minutes, is_new) in [("a", 61, true), ("b", 59, false)] {
         let key = format!("replay/x/{}", Uuid::now_v7());
-        let mut write = Write::new(vec![block(session)], None);
+        let mut write = Write::new(vec![block(session)], None, false);
         write.file = Some((key.clone(), Utc::now() - TimeDelta::minutes(minutes)));
         write.run(&s.context).await.unwrap();
         let rows = s.rows().await;
         let row = rows.iter().find(|row| row.session_id == session).unwrap();
         assert_eq!(row.location != key, is_new, "{session}");
     }
+}
+
+/// ClickHouse was killed after it wrote the token of a batch, and before its rows were in
+/// place. Here the rows are deleted, which leaves the token too.
+#[tokio::test]
+async fn rows_that_clickhouse_only_believes_to_have_are_stored_again() {
+    let s = setup().await;
+    let ids = [Uuid::now_v7(), Uuid::now_v7()];
+    let blocks = || {
+        let block = |n: usize| Block {
+            team_id: s.team.id,
+            session_id: ["a", "b"][n].into(),
+            block_id: ids[n],
+            window_id: "w".into(),
+            distinct_id: "d".into(),
+            first_timestamp: 1_700_000_000_000,
+            last_timestamp: 1_700_000_000_000,
+            figures: Figures::default(),
+            first_url: String::new(),
+            snapshot_source: "web".into(),
+            expires_at: DateTime::from_timestamp(4_000_000_000, 0).unwrap(),
+            version: 1,
+            data: zstd::encode_all(&b"x"[..], 1).unwrap(),
+            console_logs: vec![ConsoleLog {
+                timestamp: 1_700_000_000_000,
+                level: "info",
+                message: "text".into(),
+            }],
+        };
+        vec![block(0), block(1)]
+    };
+    let token = Uuid::new_v4().to_string();
+    let write = async |is_repeat: bool| {
+        let mut write = Write::new(blocks(), Some(token.clone()), is_repeat);
+        write.run(&s.context).await.unwrap();
+        (s.rows().await.len(), s.log_count().await)
+    };
+    assert_eq!(write(false).await, (2, 2));
+    for lost in ["session_id = 'b'", "true"] {
+        s.lose("replay_blocks", lost).await;
+        s.lose("replay_console_logs", lost).await;
+        assert_eq!(write(true).await, (2, 2), "{lost}");
+        s.check_files().await;
+    }
+    // Nothing is doubled if it was there.
+    let count = async || {
+        let count = "SELECT count() AS n FROM replay_blocks WHERE team_id = {team:Int64}";
+        let count = s.context.clickhouse.statement(count);
+        let count: Vec<Value> = count.param("team", s.team.id).rows().await.unwrap();
+        count[0]["n"].clone()
+    };
+    let before = count().await;
+    write(true).await;
+    assert_eq!(count().await, before);
 }

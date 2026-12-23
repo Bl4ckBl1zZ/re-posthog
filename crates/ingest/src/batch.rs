@@ -231,7 +231,9 @@ impl Consumer {
 
         // 4. ClickHouse.
         let teams: BTreeSet<TeamId> = ready.pending.iter().map(|one| one.team).collect();
-        let stored = self.insert(&token, &mut plan, ready, &mut warnings).await;
+        let stored = self
+            .insert(&token, &mut plan, ready, &mut warnings, is_repeat)
+            .await;
         self.mark(&teams).await;
 
         // 5. What can be repeated.
@@ -818,6 +820,7 @@ impl Consumer {
         plan: &mut Plan,
         ready: Ready,
         warnings: &mut Warnings,
+        is_repeat: bool,
     ) -> u64 {
         let Ready {
             pending,
@@ -847,7 +850,8 @@ impl Consumer {
             // One token must always mean the same rows. So where an insert ends is kept
             // before it is sent, and later attempts follow that.
             while plan.splits.get(insert).is_some_and(|next| offset >= *next) {
-                self.send(std::mem::take(&mut rows), &part(insert)).await;
+                self.send(std::mem::take(&mut rows), &part(insert), is_repeat)
+                    .await;
                 insert += 1;
             }
             let is_last = !plan.is_closed && insert == plan.splits.len();
@@ -855,7 +859,8 @@ impl Consumer {
                 plan.splits.push(offset);
                 let save = async |_| self.plan_file.save(token, plan).await;
                 until_done("plan", self.options.retry, save).await;
-                self.send(std::mem::take(&mut rows), &part(insert)).await;
+                self.send(std::mem::take(&mut rows), &part(insert), is_repeat)
+                    .await;
                 insert += 1;
             }
             for notice in &built.notices {
@@ -935,14 +940,14 @@ impl Consumer {
         }
         let is_split = is_split || insert > 0;
         let last = if is_split { part(insert) } else { token.into() };
-        self.send(rows, &last).await;
+        self.send(rows, &last, is_repeat).await;
         for event in live_events {
             self.context.live.send(event);
         }
         count as u64
     }
 
-    async fn send(&self, rows: Rows, token: &str) {
+    async fn send(&self, rows: Rows, token: &str, is_repeat: bool) {
         if rows.count == 0 {
             return;
         }
@@ -952,7 +957,10 @@ impl Consumer {
         until_done("clickhouse", self.options.retry, async |attempt| {
             let timeout = self.options.insert_timeout * (attempt + 1).min(10);
             let clickhouse = &self.context.clickhouse;
-            rows::insert(clickhouse, data.clone(), token, timeout, attempt > 0).await
+            let is_repeated = attempt > 0;
+            let may_be_known = is_repeat || is_repeated;
+            let data = data.clone();
+            rows::insert(clickhouse, data, token, timeout, is_repeated, may_be_known).await
         })
         .await;
     }

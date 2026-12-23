@@ -74,6 +74,10 @@ Three layers, because each covers a gap in the others:
    without fsync, so a power cut can take the last ones away, and the same batch
    is then stored twice (5 of 5 power cuts right after an insert; never after a
    kill). So no table may rely on the token alone: see the list below.
+   The other way round, ClickHouse writes a token just before the rows are in place.
+   Killed in between, it takes the repeat for one that it has. So after every
+   repeated insert, the writer looks whether the rows are there, and stores what is
+   missing without a token.
 2. SDK retry with the same UUID: a recent-UUID window in the writer, rebuilt
    from the log and ClickHouse at start.
 3. Everything else, however late: the events table collapses rows with the same

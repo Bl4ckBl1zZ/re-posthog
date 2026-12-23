@@ -117,7 +117,8 @@ async fn next_batch(context: &Context, settings: Settings, hurry: bool) -> anyho
     // Also for a batch that a crash interrupted.
     let token = log.prepare(STREAM, CONSUMER, end).await?;
     steps::reached("after prepare").await;
-    process(context, settings, start..end, token, batch).await?;
+    let is_repeat = position.prepared.is_some();
+    process(context, settings, start..end, (token, is_repeat), batch).await?;
     Ok(position.prepared.is_none() && end < known_end)
 }
 
@@ -125,7 +126,7 @@ async fn process(
     context: &Context,
     settings: Settings,
     range: Range<Offset>,
-    token: String,
+    (token, is_repeat): (String, bool),
     mut batch: Batch,
 ) -> anyhow::Result<()> {
     let log = &context.log;
@@ -153,7 +154,7 @@ async fn process(
     });
     let blocks = pending.finish();
     let count = blocks.len();
-    let mut write = Write::new(blocks, Some(token));
+    let mut write = Write::new(blocks, Some(token), is_repeat);
     let mut pauses = Pauses::new(settings.max_pause);
     // Here and not in `run`, or an outage would leave a file for each attempt.
     while let Err(error) = write.run(context).await {

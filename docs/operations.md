@@ -518,6 +518,13 @@ Settings that must stay, because events could get lost or doubled without them:
 | `insert_deduplicate = 1` (profile) | Turns that on. Also the default, written down so that it stays |
 | `fsync_after_insert`, `fsync_part_directory`, `min_compressed_bytes_to_fsync_after_merge` (tables) | The app deletes events from its log once ClickHouse has them. Without fsync, a power cut in between loses them |
 
+One case stays open. If the disk of ClickHouse dies in the moment in which it puts a batch in place,
+ClickHouse can say that the batch is stored although it is not: it only writes the error to its own
+log, as `Cannot fdatasync`. The events of that second or so are then missing after the restart. They
+stay in the log of the app for 48 hours after they were processed, or less if it needs the room. What
+helps is a healthy disk, and a backup: `restore <backup> --keep-log` processes again what the log
+still has since that backup.
+
 The rest of the configuration is only about size.
 
 ## When people ask for too much
