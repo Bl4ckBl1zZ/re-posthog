@@ -271,7 +271,7 @@ export const mock: MockFeature = (world) => ({
       enforce_2fa: false,
       ...ORGANIZATION_RULES,
       created_at: new Date().toISOString(),
-      projects: [{ id, name: team.name, effective_membership_level: LEVELS.owner, environments: [team] }],
+      projects: [{ id, name: team.name, is_private: false, effective_membership_level: LEVELS.owner, environments: [team] }],
       teams: [team],
     }
     world.newTeams.add(id)
