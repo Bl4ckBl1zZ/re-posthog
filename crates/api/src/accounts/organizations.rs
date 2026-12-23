@@ -7,13 +7,13 @@ use axum::Json;
 use axum::http::{HeaderMap, StatusCode};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::json;
-use sqlx::{PgConnection, Postgres, Transaction};
+use serde_json::{Map, Value, json};
+use sqlx::{PgConnection, PgExecutor, Postgres, Transaction};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
 use super::Accounts;
-use super::access::{Caller, Which, level};
+use super::access::{Caller, OrganizationAccess, Which, level, rules_of};
 use super::activity::record_in_organization;
 use super::change::Hold;
 use super::crypto::{random_token, sha256};
@@ -26,6 +26,7 @@ use super::projects::{EnvironmentBasic, Project};
 
 /// As in PostHog.
 const INVITE_DAYS: i32 = 3;
+const MAX_DOMAINS: usize = 50;
 
 #[derive(Serialize, ToSchema, sqlx::FromRow)]
 pub struct OrganizationBasic {
@@ -46,6 +47,18 @@ pub struct Organization {
     membership_level: i16,
     /// Members without a second factor cannot access the organisation.
     enforce_2fa: bool,
+    /// Without it only admins can.
+    members_can_create_projects: bool,
+    /// As members, and they only see their own invites. Without it only admins can.
+    members_can_invite: bool,
+    /// Without it only those of admins work here. Flags for server SDKs work with any.
+    members_can_use_personal_api_keys: bool,
+    /// Without it members see themselves, and those who are listed in the same project.
+    members_can_see_org_members: bool,
+    /// Without it no link works for people without an account.
+    allow_publicly_shared_resources: bool,
+    /// Only people with an address of these domains get in. Empty: everybody can.
+    allowed_domains: Vec<String>,
     member_count: i64,
     /// Those that the caller can see.
     #[sqlx(skip)]
@@ -74,8 +87,7 @@ impl Accounts {
         Ok(all)
     }
 
-    /// `None` if the caller is no member, or lacks a second factor that the
-    /// organisation requires.
+    /// `None` if the caller is no member, or the rules of the organisation keep them out.
     pub async fn organization_details(
         &self,
         caller: &Caller,
@@ -84,19 +96,25 @@ impl Accounts {
         if !caller.sees_organization(id) {
             return Ok(None);
         }
+        let rules = rules_of(&self.pool, caller, id).await?;
+        if rules.is_none_or(|(level, rules)| rules.check(caller, level).is_err()) {
+            return Ok(None);
+        }
         let found: Option<Organization> = sqlx::query_as(
             "SELECT o.id, o.name, o.slug, o.created_at, o.enforce_2fa,
+                 o.members_can_create_projects, o.members_can_invite,
+                 o.members_can_use_personal_api_keys, o.members_can_see_org_members,
+                 o.allow_publicly_shared_resources,
+                 coalesce(o.allowed_domains, '{}') AS allowed_domains,
                  m.level AS membership_level,
                  (SELECT count(*) FROM organization_members
                   WHERE organization_id = o.id) AS member_count
              FROM organizations o
              JOIN organization_members m ON m.organization_id = o.id AND m.user_id = $2
-             WHERE o.id = $1 AND ($3 OR NOT o.enforce_2fa)
-                 AND o.deletion_requested_at IS NULL",
+             WHERE o.id = $1 AND o.deletion_requested_at IS NULL",
         )
         .bind(id)
         .bind(caller.user_id)
-        .bind(caller.has_2fa)
         .fetch_optional(&self.pool)
         .await?;
         let Some(mut organization) = found else {
@@ -235,9 +253,44 @@ pub struct UpdateOrganization {
     name: Option<String>,
     /// Only someone with a second factor can turn this on.
     enforce_2fa: Option<bool>,
+    members_can_create_projects: Option<bool>,
+    /// Turning it off also deletes the open invites of members.
+    members_can_invite: Option<bool>,
+    members_can_use_personal_api_keys: Option<bool>,
+    members_can_see_org_members: Option<bool>,
+    allow_publicly_shared_resources: Option<bool>,
+    /// Such as `example.com`, which does not include `mail.example.com`. Has to include that
+    /// of the caller. Empty: everybody can get in.
+    allowed_domains: Option<Vec<String>>,
 }
 
-/// Needs an admin, and a session to change `enforce_2fa`.
+/// Lower case, sorted, and each one once.
+fn clean_domains(domains: Vec<String>) -> Result<Vec<String>, ApiError> {
+    let invalid = |detail: String| Err(ApiError::invalid("allowed_domains", detail));
+    if domains.len() > MAX_DOMAINS {
+        return invalid(format!("Use at most {MAX_DOMAINS} domains."));
+    }
+    let mut clean = Vec::new();
+    for domain in domains {
+        let domain = domain.trim().to_lowercase();
+        let domain = domain.strip_prefix('@').unwrap_or(&domain);
+        let is_label = |label: &str| {
+            !label.is_empty()
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label.chars().all(|c| c.is_alphanumeric() || c == '-')
+        };
+        if domain.len() > 253 || !domain.contains('.') || !domain.split('.').all(is_label) {
+            return invalid("Write each domain like example.com.".into());
+        }
+        clean.push(domain.to_owned());
+    }
+    clean.sort();
+    clean.dedup();
+    Ok(clean)
+}
+
+/// Needs an admin, and a session to change anything but the name.
 #[utoipa::path(patch, path = "/api/organizations/{organization}/",
     operation_id = "updateOrganization", tag = "organizations",
     params(("organization" = String, Path, description = "Id, or `@current`")),
@@ -259,22 +312,72 @@ pub async fn update(
         let detail = "Turn on two-factor authentication for yourself first.";
         return Err(ApiError::invalid("enforce_2fa", detail));
     }
-    if input.enforce_2fa.is_some() {
+    let domains = input.allowed_domains.map(clean_domains).transpose()?;
+    let settings = json!({
+        "enforce_2fa": input.enforce_2fa,
+        "members_can_create_projects": input.members_can_create_projects,
+        "members_can_invite": input.members_can_invite,
+        "members_can_use_personal_api_keys": input.members_can_use_personal_api_keys,
+        "members_can_see_org_members": input.members_can_see_org_members,
+        "allow_publicly_shared_resources": input.allow_publicly_shared_resources,
+        "allowed_domains": domains,
+    });
+    let mut changes = Map::new();
+    if let Value::Object(settings) = settings {
+        changes.extend(settings.into_iter().filter(|(_, value)| !value.is_null()));
+    }
+    if !changes.is_empty() {
         access.caller.needs_session()?;
     }
-    let changes = json!({ "name": name.is_some(), "enforce_2fa": input.enforce_2fa });
+    changes.insert("name".into(), name.is_some().into());
     let (mut db, access) = accounts.change_organization(access, Hold::Changed).await?;
+    let user = access.caller.user_id;
+    if let Some(domains) = domains.as_ref().filter(|domains| !domains.is_empty()) {
+        // Whoever sets it must not lock themselves out: nobody else may be left inside.
+        let own = "SELECT address_allowed(email, $2) FROM users WHERE id = $1";
+        let own = sqlx::query_scalar(own).bind(user).bind(domains);
+        let own: bool = own.fetch_one(&mut *db).await?;
+        if !own {
+            let detail = "Add the domain of your own e-mail address, or you lose access.";
+            return Err(ApiError::invalid("allowed_domains", detail));
+        }
+    }
     sqlx::query(
         "UPDATE organizations SET name = coalesce($2, name),
-             enforce_2fa = coalesce($3, enforce_2fa) WHERE id = $1",
+             enforce_2fa = coalesce($3, enforce_2fa),
+             members_can_create_projects = coalesce($4, members_can_create_projects),
+             members_can_invite = coalesce($5, members_can_invite),
+             members_can_use_personal_api_keys =
+                 coalesce($6, members_can_use_personal_api_keys),
+             members_can_see_org_members = coalesce($7, members_can_see_org_members),
+             allow_publicly_shared_resources = coalesce($8, allow_publicly_shared_resources),
+             allowed_domains = CASE WHEN $9::text[] IS NULL THEN allowed_domains
+                 ELSE nullif($9, '{}') END
+         WHERE id = $1",
     )
     .bind(access.id)
     .bind(name)
     .bind(input.enforce_2fa)
+    .bind(input.members_can_create_projects)
+    .bind(input.members_can_invite)
+    .bind(input.members_can_use_personal_api_keys)
+    .bind(input.members_can_see_org_members)
+    .bind(input.allow_publicly_shared_resources)
+    .bind(domains)
     .execute(&mut *db)
     .await?;
-    let user = access.caller.user_id;
+    if input.members_can_invite == Some(false) {
+        sqlx::query(
+            "DELETE FROM organization_invites i USING organization_members m
+             WHERE i.organization_id = $1 AND m.organization_id = $1
+                 AND m.user_id = i.created_by AND m.level < 8",
+        )
+        .bind(access.id)
+        .execute(&mut *db)
+        .await?;
+    }
     let (id, kind) = (access.id, "Organization");
+    let changes = changes.into();
     record_in_organization(&mut db, id, user, kind, id, "updated", changes).await?;
     db.commit().await?;
     let organization = accounts.organization_details(&access.caller, access.id);
@@ -330,10 +433,13 @@ pub struct Member {
     is_2fa_enabled: bool,
 }
 
+/// For `seen_by` only those whom that member can see if members cannot see each other:
+/// themselves, and who is listed in a project together with them.
 async fn members(
     pool: &sqlx::PgPool,
     organization: Uuid,
     user: Option<i64>,
+    seen_by: Option<i64>,
 ) -> Result<Vec<Member>, sqlx::Error> {
     sqlx::query_as(
         "SELECT m.id, m.user_id, u.uuid, u.name, u.email, m.level, m.joined_at,
@@ -341,15 +447,22 @@ async fn members(
                  WHERE d.user_id = u.id AND d.confirmed_at IS NOT NULL) AS is_2fa_enabled
          FROM organization_members m JOIN users u ON u.id = m.user_id
          WHERE m.organization_id = $1 AND u.is_active AND ($2::bigint IS NULL OR u.id = $2)
+             AND ($3::bigint IS NULL OR u.id = $3
+                 OR (SELECT members_can_see_org_members FROM organizations WHERE id = $1)
+                 OR EXISTS (SELECT 1 FROM project_members own
+                     JOIN project_members theirs ON theirs.project_id = own.project_id
+                     WHERE own.organization_id = $1 AND own.user_id = $3
+                         AND theirs.user_id = u.id))
          ORDER BY m.joined_at DESC, m.id",
     )
     .bind(organization)
     .bind(user)
+    .bind(seen_by)
     .fetch_all(pool)
     .await
 }
 
-/// Every member can see the others.
+/// Every member can see the others, unless `members_can_see_org_members` is off.
 #[utoipa::path(get, path = "/api/organizations/{organization}/members/",
     operation_id = "listMembers", tag = "organizations",
     params(("organization" = String, Path, description = "Id, or `@current`"), Paging),
@@ -364,7 +477,8 @@ pub async fn list_members(
     let access = accounts
         .organization(&headers, &id, scope, Level::Member)
         .await?;
-    let all = members(&accounts.pool, access.id, None).await?;
+    let seen_by = (access.level < Level::Admin).then_some(access.caller.user_id);
+    let all = members(&accounts.pool, access.id, None, seen_by).await?;
     let base = &accounts.site;
     let url = format!("{base}/api/organizations/{}/members/", access.id);
     Ok(Page::new(all, &paging, &url))
@@ -439,15 +553,14 @@ pub async fn trim_invites(
     user: i64,
     now: Option<Level>,
 ) -> Result<(), sqlx::Error> {
-    // Only admins can invite.
-    let allowed = now.filter(|level| *level >= Level::Admin);
     sqlx::query(
         "DELETE FROM organization_invites
-         WHERE organization_id = $1 AND created_by = $2 AND level > $3",
+         WHERE organization_id = $1 AND created_by = $2 AND level > CASE WHEN $3 >= 8
+             OR (SELECT members_can_invite FROM organizations WHERE id = $1) THEN $3 ELSE 0 END",
     )
     .bind(organization)
     .bind(user)
-    .bind(allowed.map_or(0, |level| level as i16))
+    .bind(now.map_or(0, |level| level as i16))
     .execute(db)
     .await?;
     Ok(())
@@ -526,7 +639,9 @@ pub async fn update_member(
     let kind = "OrganizationMembership";
     record_in_organization(&mut db, access.id, caller, kind, user, "updated", detail).await?;
     db.commit().await?;
-    let member = members(&accounts.pool, access.id, Some(user)).await?.pop();
+    let member = members(&accounts.pool, access.id, Some(user), None)
+        .await?
+        .pop();
     member.map(Json).ok_or(ApiError::NotFound)
 }
 
@@ -697,6 +812,7 @@ async fn invites(
     organization: Uuid,
     max: Level,
     id: Option<Uuid>,
+    by: Option<i64>,
 ) -> Result<Vec<Invite>, sqlx::Error> {
     sqlx::query_as(
         "SELECT i.id, i.email, i.level, i.created_at, i.expires_at,
@@ -705,16 +821,40 @@ async fn invites(
                  'uuid', u.uuid, 'name', u.name, 'email', u.email) END AS created_by
          FROM organization_invites i LEFT JOIN users u ON u.id = i.created_by
          WHERE i.organization_id = $1 AND i.level <= $2 AND ($3::uuid IS NULL OR i.id = $3)
+             AND ($4::bigint IS NULL OR i.created_by = $4)
          ORDER BY i.created_at DESC, i.id",
     )
     .bind(organization)
     .bind(max as i16)
     .bind(id)
+    .bind(by)
     .fetch_all(pool)
     .await
 }
 
-/// Needs an admin. Invites above the caller's level are left out.
+/// Members can only invite, and look after what they sent, if the organisation allows it.
+/// The user whose invites they are limited to: `None` for an admin.
+async fn may_invite(
+    db: impl PgExecutor<'_>,
+    access: &OrganizationAccess,
+) -> Result<Option<i64>, ApiError> {
+    if access.level >= Level::Admin {
+        return Ok(None);
+    }
+    let allowed = "SELECT members_can_invite FROM organizations WHERE id = $1";
+    let allowed = sqlx::query_scalar(allowed).bind(access.id);
+    let allowed: bool = allowed.fetch_one(db).await?;
+    if !allowed {
+        return Err(ApiError::Refused(
+            "Only administrators can invite people to this organization. An administrator can \
+             allow it to members in the settings of the organization.",
+        ));
+    }
+    Ok(Some(access.caller.user_id))
+}
+
+/// Needs an admin, or `members_can_invite`: then only one's own. Invites above the
+/// caller's level are left out.
 #[utoipa::path(get, path = "/api/organizations/{organization}/invites/",
     operation_id = "listInvites", tag = "organizations",
     params(("organization" = String, Path, description = "Id, or `@current`"), Paging),
@@ -727,9 +867,10 @@ pub async fn list_invites(
 ) -> Result<Json<Page<Invite>>, ApiError> {
     let scope = Scope::read("organization_member");
     let access = accounts
-        .organization(&headers, &id, scope, Level::Admin)
+        .organization(&headers, &id, scope, Level::Member)
         .await?;
-    let all = invites(&accounts.pool, access.id, access.level, None).await?;
+    let by = may_invite(&accounts.pool, &access).await?;
+    let all = invites(&accounts.pool, access.id, access.level, None, by).await?;
     let base = &accounts.site;
     let url = format!("{base}/api/organizations/{}/invites/", access.id);
     Ok(Page::new(all, &paging, &url))
@@ -754,8 +895,8 @@ pub struct CreateInvite {
     send_email: bool,
 }
 
-/// Needs an admin. Works for 3 days, and replaces an earlier invite for the same
-/// address. Needs a session.
+/// Needs an admin, or `members_can_invite`, and a session. Works for 3 days, and replaces
+/// an earlier invite for the same address.
 #[utoipa::path(post, path = "/api/organizations/{organization}/invites/",
     operation_id = "createInvite", tag = "organizations",
     params(("organization" = String, Path, description = "Id, or `@current`")),
@@ -769,16 +910,25 @@ pub async fn create_invite(
 ) -> Result<(StatusCode, Json<NewInvite>), ApiError> {
     let scope = Scope::write("organization_member");
     let access = accounts
-        .organization(&headers, &id, scope, Level::Admin)
+        .organization(&headers, &id, scope, Level::Member)
         .await?;
     access.caller.needs_session()?;
+    may_invite(&accounts.pool, &access).await?;
     let email = clean_email("target_email", &input.target_email)?;
     let mailer = accounts.mailer.as_ref().filter(|_| input.send_email);
     accounts.limits.mail.check(access.caller.user_id)?;
 
     let (mut db, access) = accounts.change_organization(access, Hold::Changed).await?;
     let (caller, own) = (access.caller.user_id, access.level);
+    may_invite(&mut *db, &access).await?;
     let level = level_input(input.level, own)?;
+    let fits = "SELECT address_allowed($2, allowed_domains) FROM organizations WHERE id = $1";
+    let fits = sqlx::query_scalar(fits).bind(access.id).bind(&email);
+    let fits: bool = fits.fetch_one(&mut *db).await?;
+    if !fits {
+        let detail = "This organization only lets in people with an address of its own domains.";
+        return Err(ApiError::invalid("target_email", detail));
+    }
     let is_member: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM organization_members m JOIN users u ON u.id = m.user_id
              WHERE m.organization_id = $1 AND lower(u.email) = lower($2))",
@@ -843,7 +993,7 @@ pub async fn create_invite(
             Err(error) => tracing::error!(%error, "an invite was not sent"),
         }
     }
-    let invite = invites(&accounts.pool, access.id, own, Some(id)).await?;
+    let invite = invites(&accounts.pool, access.id, own, Some(id), None).await?;
     let invite = invite.into_iter().next().ok_or(ApiError::NotFound)?;
     let new = NewInvite {
         invite,
@@ -853,7 +1003,8 @@ pub async fn create_invite(
     Ok((StatusCode::CREATED, Json(new)))
 }
 
-/// Needs an admin. An invite above the caller's level is not found.
+/// Needs an admin, or `members_can_invite`: then only one's own. An invite above the
+/// caller's level is not found.
 #[utoipa::path(delete, path = "/api/organizations/{organization}/invites/{invite}/",
     operation_id = "deleteInvite", tag = "organizations",
     params(("organization" = String, Path, description = "Id, or `@current`"),
@@ -866,16 +1017,19 @@ pub async fn delete_invite(
 ) -> Result<StatusCode, ApiError> {
     let scope = Scope::write("organization_member");
     let access = accounts
-        .organization(&headers, &id, scope, Level::Admin)
+        .organization(&headers, &id, scope, Level::Member)
         .await?;
     let (mut db, access) = accounts.change_organization(access, Hold::Changed).await?;
+    let by = may_invite(&mut *db, &access).await?;
     let deleted = sqlx::query(
         "DELETE FROM organization_invites
-         WHERE id = $1 AND organization_id = $2 AND level <= $3",
+         WHERE id = $1 AND organization_id = $2 AND level <= $3
+             AND ($4::bigint IS NULL OR created_by = $4)",
     )
     .bind(invite)
     .bind(access.id)
     .bind(access.level as i16)
+    .bind(by)
     .execute(&mut *db)
     .await?;
     if deleted.rows_affected() == 0 {
@@ -897,5 +1051,25 @@ mod tests {
         assert_eq!(slug("  My Ünit & Co. "), "my-nit-co");
         assert_eq!(slug("🦔"), "organization");
         assert_eq!(slug(&"a".repeat(100)).len(), 48);
+    }
+
+    #[test]
+    fn domains() {
+        let clean = |list: &[&str]| clean_domains(list.iter().map(|d| (*d).into()).collect());
+        let all = clean(&[" Example.com ", "@b.example.org", "example.com"]).unwrap();
+        assert_eq!(all, ["b.example.org", "example.com"]);
+        assert!(clean(&[]).unwrap().is_empty());
+        for bad in [
+            "",
+            "com",
+            "a@example.com",
+            "-a.com",
+            "a..com",
+            "a b.com",
+            "*.com",
+        ] {
+            assert!(clean(&[bad]).is_err(), "{bad}");
+        }
+        assert!(clean(&["a.com"; 51]).is_err());
     }
 }

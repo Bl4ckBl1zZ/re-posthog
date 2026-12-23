@@ -323,20 +323,20 @@ export function NewProjectPage() {
       await navigate({ to: '/project/$teamId/settings/install', params: { teamId: project.environments[0]?.id ?? project.id } })
     },
   })
-  const allowed = (organization?.membership_level ?? 0) >= LEVELS.admin
+  const allowed = organization && (organization.membership_level >= LEVELS.admin || organization.members_can_create_projects)
   const back = me.team && (
     <Link to="/" className={TEXT_LINK}>
       Cancel
     </Link>
   )
-  if (!organization || !allowed) {
+  if (!allowed) {
     return (
       <AuthLayout
-        title="No project yet"
+        title={me.organization_refusal ? 'No access' : 'No project yet'}
         description={
           organization
             ? `You have no access to a project in ${organization.name}. Ask an administrator for access.`
-            : 'You do not belong to an organisation. Ask for an invite.'
+            : (me.organization_refusal ?? 'You do not belong to an organisation. Ask for an invite.')
         }
         footer={back}
       >

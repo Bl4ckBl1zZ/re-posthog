@@ -31,6 +31,16 @@ export interface World {
 export const sent = (world: World, method: string, path: string) =>
   world.requests.filter((request) => request.method === method && request.path === path).map(({ body }) => body)
 
+/** What members may do in a new organisation. */
+export const ORGANIZATION_RULES = {
+  members_can_create_projects: false,
+  members_can_invite: false,
+  members_can_use_personal_api_keys: true,
+  members_can_see_org_members: true,
+  allow_publicly_shared_resources: true,
+  allowed_domains: [] as string[],
+}
+
 /** Gives the signed-in person another role in the first organisation. */
 export function setLevel(world: World, level: Level) {
   const [organization] = world.organizations
@@ -82,6 +92,7 @@ export function createWorld(): World {
         name: 'Northwind',
         membership_level: 15,
         enforce_2fa: false,
+        ...ORGANIZATION_RULES,
         created_at: '2026-02-03T09:00:00Z',
         ...content([
           { id: 1, name: 'Web shop', teams: [team(1, 1, 'Production'), team(3, 1, 'Staging')] },
@@ -93,6 +104,7 @@ export function createWorld(): World {
         name: 'Side project',
         membership_level: 1,
         enforce_2fa: false,
+        ...ORGANIZATION_RULES,
         created_at: '2026-05-10T09:00:00Z',
         ...content([{ id: 7, name: 'Weather bot', teams: [team(7, 7, 'Default')] }], LEVELS.member),
       },

@@ -31,6 +31,9 @@ pub enum ApiError {
     NotAuthenticated,
     #[error("You do not have permission to do this.")]
     Forbidden,
+    /// As `Forbidden`, with the reason: a setting of the organisation.
+    #[error("{0}")]
+    Refused(&'static str),
     /// Also for things that exist but belong to someone else.
     #[error("Not found.")]
     NotFound,
@@ -84,7 +87,7 @@ impl IntoResponse for ApiError {
                 "authentication_error",
                 "not_authenticated",
             ),
-            Self::Forbidden => (
+            Self::Forbidden | Self::Refused(_) => (
                 StatusCode::FORBIDDEN,
                 "authentication_error",
                 "permission_denied",

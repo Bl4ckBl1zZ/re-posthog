@@ -3,6 +3,7 @@ import { expect, test, vi } from 'vitest'
 
 import { fail } from '@/testing/mock'
 import { renderApp } from '@/testing/render'
+import { toMe } from '@/features/auth/mock'
 import { sent, setLevel } from '@/testing/world'
 
 import { snippets } from './snippets'
@@ -47,6 +48,58 @@ test('the second factor rule alone does not send the name', async () => {
   await user.click(screen.getByRole('button', { name: 'Save changes' }))
   await screen.findByText('Organisation settings saved')
   expect(sent(world, 'PATCH', `/api/organizations/${world.organizationId}/`)).toEqual([{ enforce_2fa: true }])
+})
+
+test('the rights of members are sent alone, and domains as a list', async () => {
+  const { user, world } = renderApp(settings('organization'))
+  await user.click(await screen.findByRole('switch', { name: /Create projects/ }))
+  const domains = screen.getByLabelText('Only let in these e-mail domains')
+  await user.type(domains, 'example.com{Enter}, example.org{Enter}')
+  await user.click(screen.getByRole('button', { name: 'Save rights' }))
+  await screen.findByText('Rights saved')
+  expect(sent(world, 'PATCH', `/api/organizations/${world.organizationId}/`)).toEqual([
+    { members_can_create_projects: true, allowed_domains: ['example.com', 'example.org'] },
+  ])
+})
+
+const member = (allowed: boolean) =>
+  renderApp(settings('members'), (start) => {
+    setLevel(start, 1)
+    const [first] = start.organizations
+    if (first) Object.assign(first, { members_can_invite: allowed, members_can_create_projects: allowed })
+  })
+
+test('members do not invite people or create projects by default', async () => {
+  const { user } = member(false)
+  await screen.findByRole('heading', { name: 'Members and invites' })
+  expect(screen.queryByRole('button', { name: 'Invite someone' })).toBeNull()
+  await user.click(screen.getAllByRole('button', { name: /Change project/ })[0]!)
+  await screen.findByRole('option', { name: 'Mobile app' })
+  expect(screen.queryByRole('option', { name: 'New project' })).toBeNull()
+})
+
+test('members invite members and create projects if the organisation allows it', async () => {
+  const { user, router } = member(true)
+  await user.click((await screen.findAllByRole('button', { name: /Change project/ }))[0]!)
+  await user.click(await screen.findByRole('option', { name: 'New project' }))
+  await user.type(await screen.findByLabelText('Name'), 'Shop{Enter}')
+  await waitFor(() => expect(router.state.location.pathname).toMatch(/settings\/install$/))
+  await router.navigate({ to: '/project/$teamId/settings/members', params: { teamId: 1 } })
+  await user.click(await screen.findByRole('button', { name: 'Invite someone' }))
+  await user.click(await screen.findByRole('combobox', { name: 'Role' }))
+  const roles = (await screen.findAllByRole('option')).map((option) => option.textContent)
+  expect(roles).toEqual([expect.stringMatching(/^Member/)])
+})
+
+test('someone whose address may not enter reads why', async () => {
+  const reason = 'This organization only lets in people with an e-mail address of its own domains.'
+  renderApp('/', (start) => {
+    start.intercept = ({ method, path }) =>
+      method === 'GET' && path === '/api/users/@me/'
+        ? Response.json({ ...toMe(start), organization: null, team: null, organization_refusal: reason })
+        : undefined
+  })
+  await screen.findByText(reason)
 })
 
 test('time zones have their current names', async () => {

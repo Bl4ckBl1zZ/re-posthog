@@ -898,3 +898,107 @@ async fn flags_on_a_copied_cohort_work() {
         "{table}"
     );
 }
+
+/// What the source forbids to members is forbidden here too, and `check` says so.
+#[tokio::test]
+async fn settings_of_organisations_are_kept() {
+    let fixture = Fixture::new("copy_org_settings").await;
+    fixture
+        .sql(
+            "ALTER TABLE posthog_organization \
+               ADD IF NOT EXISTS members_can_invite boolean DEFAULT true, \
+               ADD IF NOT EXISTS members_can_create_projects boolean DEFAULT false, \
+               ADD IF NOT EXISTS members_can_use_personal_api_keys boolean NOT NULL DEFAULT true, \
+               ADD IF NOT EXISTS members_can_see_org_members boolean NOT NULL DEFAULT true, \
+               ADD IF NOT EXISTS allow_publicly_shared_resources boolean NOT NULL DEFAULT true, \
+               ADD IF NOT EXISTS enforce_verified_domains boolean, \
+               ADD IF NOT EXISTS read_only_mcp_access boolean NOT NULL DEFAULT false, \
+               ADD IF NOT EXISTS session_cookie_age integer, \
+               ADD IF NOT EXISTS available_product_features jsonb[]; \
+             CREATE TABLE IF NOT EXISTS posthog_organizationdomain (id uuid PRIMARY KEY, \
+               organization_id uuid, domain varchar(128), verified_at timestamptz); \
+             INSERT INTO posthog_organizationdomain (id, organization_id, domain, verified_at) \
+               SELECT gen_random_uuid(), o.id, d.domain, d.verified FROM posthog_organization o, \
+               (VALUES ('Example.test', now()), ('later.test', NULL)) d (domain, verified) \
+               WHERE o.slug = 'example-org'; \
+             UPDATE posthog_organization SET members_can_create_projects = true; \
+             UPDATE posthog_organization SET members_can_invite = false, \
+               members_can_create_projects = false, members_can_use_personal_api_keys = false, \
+               members_can_see_org_members = false, allow_publicly_shared_resources = false, \
+               enforce_verified_domains = true, read_only_mcp_access = true, \
+               session_cookie_age = 3600 WHERE slug = 'example-org'",
+        )
+        .await;
+    checked(&fixture).await;
+    let report = fixture.check().await;
+    let found = common::findings(&report);
+    let has = |start: &str, part: &str| {
+        let has = found
+            .iter()
+            .any(|f| f.starts_with(start) && f.contains(part));
+        assert!(has, "{start} {part}: {found:#?}");
+    };
+    for part in [
+        "may not invite others. This is kept",
+        "may not make projects. This is kept",
+        "may not see each other. This is kept",
+        "public links are off. This is kept",
+        "verified domains may enter. This is kept",
+    ] {
+        has("info access", part);
+    }
+    has("blocker access", "may only read through MCP");
+    has("warning access", "end sessions sooner");
+    assert!(!found.iter().any(|f| f.contains("no administrator has one")));
+
+    copied(&fixture).await;
+    let kept = "SELECT members_can_invite AS invite, members_can_create_projects AS make, \
+         members_can_use_personal_api_keys AS keys, members_can_see_org_members AS see, \
+         allow_publicly_shared_resources AS links, allowed_domains AS domains \
+         FROM organizations";
+    let strict = rows(&fixture, &format!("{kept} WHERE slug = 'example-org'")).await;
+    assert_eq!(
+        strict,
+        json!([{"invite": false, "make": false, "keys": false, "see": false, "links": false,
+            "domains": ["example.test"]}])
+    );
+
+    // Without a licence the source lets no member make projects, whatever the switch says.
+    fixture
+        .sql(
+            "UPDATE posthog_organization SET members_can_create_projects = true, \
+             members_can_invite = true, members_can_use_personal_api_keys = true, \
+             members_can_see_org_members = true, enforce_verified_domains = false",
+        )
+        .await;
+    copied(&fixture).await;
+    let open = rows(&fixture, &format!("{kept} WHERE slug = 'example-org'")).await;
+    let open = &open[0];
+    assert_eq!(
+        (&open["make"], &open["invite"]),
+        (&json!(false), &json!(true))
+    );
+    assert_eq!(
+        (&open["keys"], &open["domains"]),
+        (&json!(true), &Value::Null)
+    );
+    fixture
+        .sql(
+            "UPDATE posthog_organization SET available_product_features = \
+             ARRAY['{\"key\": \"organization_invite_settings\"}'::jsonb], \
+             enforce_verified_domains = true; \
+             UPDATE posthog_organizationdomain SET verified_at = NULL",
+        )
+        .await;
+    let report = fixture.check().await;
+    let found = common::findings(&report);
+    let closed = |f: &String| f.starts_with("blocker access") && f.contains("no administrator");
+    assert!(found.iter().any(closed), "{found:#?}");
+    checked(&fixture).await;
+    copied(&fixture).await;
+    let last = rows(&fixture, &format!("{kept} WHERE slug = 'example-org'")).await;
+    assert_eq!(
+        (&last[0]["make"], &last[0]["domains"]),
+        (&json!(true), &json!([]))
+    );
+}

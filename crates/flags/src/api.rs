@@ -592,10 +592,9 @@ async fn copy(
                 "The flag is in this project.",
             )),
             Ok(target) => copy_to(&context, &source.team, &target, &flag, &request).await,
-            Err(ApiError::NotFound | ApiError::Forbidden) => Err(ApiError::invalid(
-                "target_project_ids",
-                "Project not found.",
-            )),
+            Err(ApiError::NotFound | ApiError::Forbidden | ApiError::Refused(_)) => Err(
+                ApiError::invalid("target_project_ids", "Project not found."),
+            ),
             Err(error) => Err(error),
         };
         match copied {

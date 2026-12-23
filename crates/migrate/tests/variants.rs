@@ -120,7 +120,7 @@ async fn a_fork() {
              ALTER TABLE posthog_cohort ALTER is_static DROP DEFAULT, ALTER name TYPE varchar(100); \
              ALTER TABLE posthog_dashboard ALTER description DROP DEFAULT, ALTER description TYPE bytea USING ''::bytea; \
              ALTER TABLE posthog_annotation ALTER id TYPE text; \
-             ALTER TABLE posthog_organization ADD members_can_use_personal_api_keys boolean DEFAULT false; \
+             ALTER TABLE posthog_organization ADD members_can_invite boolean DEFAULT false; \
              CREATE SCHEMA fork; CREATE TABLE fork.hidden (id int); \
              CREATE TABLE \"Fork \"\"Quoted\" (\"odd name\" text); \
              INSERT INTO \"Fork \"\"Quoted\" VALUES ('gAAAAABlU_EAk2UEbAjIu9mhzvMQv2WzuyQzAJGHLHLCTL-C0KAkans-YpUkRCriYg3F4ESb9pGFmVUPvhrS1FGCYghHiiwcFA=='); \
@@ -177,8 +177,8 @@ async fn a_fork() {
                 "unknown access level",
             ],
             &[
-                "blocker access [posthog_organization]",
-                "may not use personal API keys",
+                "info access [posthog_organization]",
+                "may not invite",
                 "(2)",
             ],
             &[

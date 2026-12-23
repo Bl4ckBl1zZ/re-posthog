@@ -1270,3 +1270,33 @@ async fn single_tiles() {
     let reader = format!("Test {} readonly", api.team.id);
     assert_eq!(api.send(Some(&reader), "POST", &theirs, body).await.0, 403);
 }
+
+#[tokio::test]
+async fn an_organisation_can_turn_links_off() {
+    let api = Api::start().await;
+    let insight = api.insight("Shared").await;
+    let path = format!("insights/{}/sharing/", insight["id"]);
+    let on = json!({"enabled": true});
+    let link = api.ok("PATCH", &path, on.clone()).await;
+    let link = format!("/api/shared/{}/", link["access_token"].as_str().unwrap());
+    let set = async |allowed: bool| {
+        sqlx::query("UPDATE organizations SET allow_publicly_shared_resources = $2 WHERE id = $1")
+            .bind(api.team.organization_id)
+            .bind(allowed)
+            .execute(&api.context.postgres)
+            .await
+            .unwrap();
+    };
+    set(false).await;
+    assert_eq!(api.send(None, "GET", &link, Value::Null).await.0, 404);
+    let now = api.ok("GET", &path, Value::Null).await;
+    assert_eq!(now["enabled"], false);
+    let (status, refused) = api.call("PATCH", &path, on).await;
+    assert_eq!(status, 403);
+    assert!(refused["detail"].as_str().unwrap().contains("Public links"));
+    set(true).await;
+    assert_eq!(api.send(None, "GET", &link, Value::Null).await.0, 200);
+    api.ok("PATCH", &path, json!({"enabled": false})).await;
+    set(false).await;
+    api.ok("PATCH", &path, json!({"enabled": false})).await;
+}

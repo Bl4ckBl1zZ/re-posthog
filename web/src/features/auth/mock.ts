@@ -1,6 +1,6 @@
 import { fail, type MockFeature } from '@/testing/mock'
 import { mockState } from '@/testing/state'
-import { TEST_CODE, type World } from '@/testing/world'
+import { ORGANIZATION_RULES, TEST_CODE, type World } from '@/testing/world'
 
 import { LEVELS, type Me, type ResetInfo } from './api'
 
@@ -142,6 +142,7 @@ export const mock: MockFeature = (world) => ({
         name: String(body.organization_name),
         membership_level: 15,
         enforce_2fa: false,
+        ...ORGANIZATION_RULES,
         created_at: new Date().toISOString(),
         projects: [
           { id: 1, name: String(body.project_name), effective_membership_level: LEVELS.owner, environments: [team] },

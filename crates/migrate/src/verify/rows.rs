@@ -16,6 +16,18 @@ use crate::report::{Found, Section};
 /// Entities where a difference locks clients out, lets somebody in, or changes what they
 /// get, with the columns that do it.
 const VITAL: &[(&str, &[&str])] = &[
+    (
+        "organizations",
+        &[
+            "enforce_2fa",
+            "members_can_create_projects",
+            "members_can_invite",
+            "members_can_use_personal_api_keys",
+            "members_can_see_org_members",
+            "allow_publicly_shared_resources",
+            "allowed_domains",
+        ],
+    ),
     ("teams", &["api_token", "project_id"]),
     (
         "personal_api_keys",

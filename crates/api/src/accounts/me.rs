@@ -12,7 +12,7 @@ use utoipa::ToSchema;
 use uuid::Uuid;
 
 use super::Accounts;
-use super::access::{Caller, Credential};
+use super::access::{Caller, Credential, rules_of};
 use super::crypto::{backup_code, base32, sha256, totp_step};
 use super::http::{Body, Ids, SUCCESS, Service, Success};
 use super::login::{
@@ -49,6 +49,9 @@ pub struct User {
     /// that the user does not have yet.
     #[sqlx(skip)]
     organization: Option<Organization>,
+    /// Why `organization` is null, if a setting of it keeps the user out.
+    #[sqlx(skip)]
+    organization_refusal: Option<String>,
     /// The environment opened last.
     #[sqlx(skip)]
     team: Option<EnvironmentBasic>,
@@ -101,6 +104,11 @@ impl Accounts {
         user.organizations = self.organizations_of(&caller).await?;
         if let Some(id) = self.current_organization(&caller).await? {
             user.organization = self.organization_details(&caller, id).await?;
+            if let Some((level, rules)) = rules_of(&self.pool, &caller, id).await?
+                && let Err(ApiError::Refused(reason)) = rules.check(&caller, level)
+            {
+                user.organization_refusal = Some(reason.into());
+            }
         }
         user.team = self.current_environment(&caller).await?;
         Ok(user)

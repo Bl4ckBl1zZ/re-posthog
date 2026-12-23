@@ -21,7 +21,7 @@ function initials(name: string) {
 export function ProjectSwitcher() {
   const me = useMe()
   const [open, setOpen] = useState(false)
-  const { organization, project, team, isAdmin } = useCurrentProject()
+  const { organization, project, team, canCreateProjects } = useCurrentProject()
   const navigate = useNavigate()
   const router = useRouter()
   const queryClient = useQueryClient()
@@ -74,7 +74,7 @@ export function ProjectSwitcher() {
     },
     {
       value: 'New',
-      items: isAdmin
+      items: canCreateProjects
         ? [{ value: 'new', label: 'New project', icon: Plus, run: () => void navigate({ to: '/new-project' }) }]
         : [],
     },
