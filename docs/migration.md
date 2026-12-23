@@ -155,7 +155,7 @@ people would get everything twice. `verify` warns about it.
 | An archived issue, or one that waits for a release | Resolved. A new event opens it again |
 | A rule for a tag that asks an AI | Not copied, and named |
 | Colours of tags, bypass rules, tickets elsewhere, limits, settings for sudden increases, history and summaries by AI | Not copied. The report counts them |
-| Symbols of Android and Hermes | Copied, but not used |
+| Bundles with the sources of Java and Kotlin | Copied, but not used. Symbols of Android, React Native and iOS are used |
 
 ### Metrics of old experiments
 
