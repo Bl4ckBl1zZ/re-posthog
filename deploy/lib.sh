@@ -78,9 +78,10 @@ http_answer() {
     host=$(inspect "$(container app)" '{{range .NetworkSettings.Networks}}{{println .IPAddress}}{{end}}' | head -1) port=8000
   fi
   # shellcheck disable=SC2016  # expanded by the inner shell
-  local ask='exec 3<> "/dev/tcp/$1/$2"
+  local ask='exec 3<> "/dev/tcp/$1/$2" || exit
     printf "GET %s HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n" "$3" >&3
-    read -r _ status _ <&3; echo "$status"
+    read -r _ status _ <&3 || exit
+    echo "$status"
     end=$(printf "\r")
     while read -r line <&3 && [[ $line != "$end" ]]; do :; done
     cat <&3 || true'
