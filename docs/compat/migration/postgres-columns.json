@@ -17244,5 +17244,563 @@
   },
   "removed": {},
   "dropped_in": null
+ },
+ "posthog_threshold": {
+  "models": [
+   "alerts.Threshold"
+  ],
+  "columns": {
+   "id": {
+    "type": "uuid",
+    "null": false,
+    "pk": true,
+    "unique": false,
+    "since": "from the model"
+   },
+   "created_at": {
+    "type": "timestamptz",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "created_by_id": {
+    "type": "FK -> settings.AUTH_USER_MODEL",
+    "null": true,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "team_id": {
+    "type": "FK -> posthog.team",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "insight_id": {
+    "type": "FK -> product_analytics.insight",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "name": {
+    "type": "varchar(255)",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "configuration": {
+    "type": "jsonb",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   }
+  },
+  "removed": {},
+  "dropped_in": null
+ },
+ "posthog_alertsubscription": {
+  "models": [
+   "alerts.AlertSubscription"
+  ],
+  "columns": {
+   "id": {
+    "type": "uuid",
+    "null": false,
+    "pk": true,
+    "unique": false,
+    "since": "from the model"
+   },
+   "created_at": {
+    "type": "timestamptz",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "created_by_id": {
+    "type": "FK -> settings.AUTH_USER_MODEL",
+    "null": true,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "user_id": {
+    "type": "FK -> settings.AUTH_USER_MODEL",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "alert_configuration_id": {
+    "type": "FK -> alerts.alertconfiguration",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "subscribed": {
+    "type": "boolean",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   }
+  },
+  "removed": {},
+  "dropped_in": null
+ },
+ "posthog_subscription_dashboard_export_insights": {
+  "models": [
+   "subscriptions.Subscription.dashboard_export_insights"
+  ],
+  "columns": {
+   "id": {
+    "type": "bigint identity",
+    "null": false,
+    "pk": true,
+    "unique": false,
+    "since": "from the model"
+   },
+   "subscription_id": {
+    "type": "FK -> subscriptions.subscription",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "insight_id": {
+    "type": "FK -> product_analytics.insight",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   }
+  },
+  "removed": {},
+  "dropped_in": null
+ },
+ "posthog_hogfunction": {
+  "models": [
+   "cdp.HogFunction"
+  ],
+  "columns": {
+   "id": {
+    "type": "uuid",
+    "null": false,
+    "pk": true,
+    "unique": false,
+    "since": "from the model"
+   },
+   "team_id": {
+    "type": "FK -> posthog.team",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "name": {
+    "type": "varchar(400)",
+    "null": true,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "description": {
+    "type": "text",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "created_at": {
+    "type": "timestamptz",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "created_by_id": {
+    "type": "FK -> settings.AUTH_USER_MODEL",
+    "null": true,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "deleted": {
+    "type": "boolean",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "updated_at": {
+    "type": "timestamptz",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "enabled": {
+    "type": "boolean",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "type": {
+    "type": "varchar(24)",
+    "null": true,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "kind": {
+    "type": "varchar(24)",
+    "null": true,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "icon_url": {
+    "type": "text",
+    "null": true,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "hog": {
+    "type": "text",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "bytecode": {
+    "type": "jsonb",
+    "null": true,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "transpiled": {
+    "type": "text",
+    "null": true,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "inputs_schema": {
+    "type": "jsonb",
+    "null": true,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "inputs": {
+    "type": "jsonb",
+    "null": true,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "encrypted_inputs": {
+    "type": "text",
+    "null": true,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "filters": {
+    "type": "jsonb",
+    "null": true,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "mappings": {
+    "type": "jsonb",
+    "null": true,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "masking": {
+    "type": "jsonb",
+    "null": true,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "template_id": {
+    "type": "varchar(400)",
+    "null": true,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "hog_function_template_id": {
+    "type": "FK -> cdp.hogfunctiontemplate",
+    "null": true,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "execution_order": {
+    "type": "smallint",
+    "null": true,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "batch_export_id": {
+    "type": "FK -> batch_exports.batchexport",
+    "null": true,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "version": {
+    "type": "integer",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "draft": {
+    "type": "jsonb",
+    "null": true,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "draft_updated_at": {
+    "type": "timestamptz",
+    "null": true,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "draft_encrypted_inputs": {
+    "type": "text",
+    "null": true,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "last_terraform_read_at": {
+    "type": "timestamptz",
+    "null": true,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   }
+  },
+  "removed": {},
+  "dropped_in": null
+ },
+ "posthog_batchexport": {
+  "models": [
+   "batch_exports.BatchExport"
+  ],
+  "columns": {
+   "id": {
+    "type": "uuid",
+    "null": false,
+    "pk": true,
+    "unique": false,
+    "since": "from the model"
+   },
+   "team_id": {
+    "type": "FK -> posthog.team",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "name": {
+    "type": "text",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "destination_id": {
+    "type": "FK -> batch_exports.batchexportdestination",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "source_id": {
+    "type": "FK -> batch_exports.batchexportsource",
+    "null": true,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "interval": {
+    "type": "varchar(64)",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "paused": {
+    "type": "boolean",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "deleted": {
+    "type": "boolean",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "created_at": {
+    "type": "timestamptz",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "last_updated_at": {
+    "type": "timestamptz",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "last_modified_by_id": {
+    "type": "FK -> settings.AUTH_USER_MODEL",
+    "null": true,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "last_paused_at": {
+    "type": "timestamptz",
+    "null": true,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "start_at": {
+    "type": "timestamptz",
+    "null": true,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "end_at": {
+    "type": "timestamptz",
+    "null": true,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "schema": {
+    "type": "jsonb",
+    "null": true,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "model": {
+    "type": "varchar(64)",
+    "null": true,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "incremental_mode": {
+    "type": "varchar(64)",
+    "null": true,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "filters": {
+    "type": "jsonb",
+    "null": true,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "timezone": {
+    "type": "varchar(240)",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "interval_offset": {
+    "type": "integer",
+    "null": true,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   }
+  },
+  "removed": {},
+  "dropped_in": null
+ },
+ "posthog_batchexportdestination": {
+  "models": [
+   "batch_exports.BatchExportDestination"
+  ],
+  "columns": {
+   "id": {
+    "type": "uuid",
+    "null": false,
+    "pk": true,
+    "unique": false,
+    "since": "from the model"
+   },
+   "type": {
+    "type": "varchar(64)",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "config": {
+    "type": "jsonb (encrypted leaves)",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "created_at": {
+    "type": "timestamptz",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "last_updated_at": {
+    "type": "timestamptz",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "integration_id": {
+    "type": "FK -> posthog.integration",
+    "null": true,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   }
+  },
+  "removed": {},
+  "dropped_in": null
  }
 }
