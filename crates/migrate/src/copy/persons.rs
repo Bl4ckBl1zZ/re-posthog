@@ -24,6 +24,8 @@ pub const GROUPS: &str = "groups";
 pub const MEMBERS: &str = "static_cohort_members";
 pub const OVERRIDES: &str = "flag_hash_key_overrides";
 
+const DEEP: &str = "have a property with more than 128 levels, which is its JSON as text at the \
+                    new instance";
 const HUGE: &str = "hold a number above 1e308, which is text at the new instance";
 
 /// Without what the database says: that can hold data.
@@ -99,9 +101,8 @@ pub async fn persons(copy: &Copy<'_>) -> Result<(), CopyError> {
         };
         let mut found: Vec<(i64, i64, ImportedPerson)> = Vec::new();
         for (key, text) in Copy::texts(&page)? {
-            let Some((row, huge)) = Old::read(&text) else {
-                let reason = "have properties that this program cannot read, with more than 128 \
-                              levels. They were not copied";
+            let Some((row, sent)) = Old::read_with(&text, "properties") else {
+                let reason = "cannot be read by this program. They were not copied";
                 notes.add(Blocker, "", reason, key);
                 continue;
             };
@@ -120,19 +121,18 @@ pub async fn persons(copy: &Copy<'_>) -> Result<(), CopyError> {
                 notes.add(Info, "", reason, key);
                 continue;
             }
-            if huge {
+            if sent.is_huge {
                 notes.add(Warning, "", HUGE, &key);
             }
-            let properties = match row.get("properties") {
-                Value::Object(properties) => properties.clone(),
-                _ => serde_json::Map::new(),
-            };
+            if sent.is_deep {
+                notes.add(Warning, "", DEEP, &key);
+            }
             let person = ImportedPerson {
                 uuid,
                 created_at: moment(&row, "created_at"),
                 is_identified: row.is("is_identified"),
                 version: row.number("version").unwrap_or(0),
-                properties,
+                properties: sent.properties,
                 distinct_ids: Vec::new(),
             };
             found.push((team, id, person));
@@ -202,8 +202,8 @@ pub async fn groups(copy: &Copy<'_>) -> Result<(), CopyError> {
         };
         let mut changes: BTreeMap<i64, Vec<Group>> = BTreeMap::new();
         for (id, text) in Copy::texts(&page)? {
-            let Some((row, huge)) = Old::read(&text) else {
-                let reason = "have properties that this program cannot read. They were not copied";
+            let Some((row, sent)) = Old::read_with(&text, "group_properties") else {
+                let reason = "cannot be read by this program. They were not copied";
                 notes.add(Blocker, "", reason, id);
                 continue;
             };
@@ -215,19 +215,19 @@ pub async fn groups(copy: &Copy<'_>) -> Result<(), CopyError> {
                 notes.add(Info, "", reason, id);
                 continue;
             };
-            if huge {
+            if sent.is_huge {
                 notes.add(Warning, "", HUGE, &id);
             }
-            let set = match row.get("group_properties") {
-                Value::Object(properties) => properties.clone(),
-                _ => serde_json::Map::new(),
-            };
+            if sent.is_deep {
+                notes.add(Warning, "", DEEP, &id);
+            }
             let key = GroupKey {
                 type_index,
                 key: row.any_text(&["group_key"]).to_owned(),
                 created_at: moment(&row, "created_at"),
             };
-            changes.entry(team).or_default().push((key, set));
+            let of_team = changes.entry(team).or_default();
+            of_team.push((key, sent.properties));
         }
         for (team, changes) in changes {
             let count = changes.len();

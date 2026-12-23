@@ -726,6 +726,61 @@ async fn links_tags_files_and_other_ways_in() {
 }
 
 /// Weeks can pass between the first copy and the last one.
+/// Everybody who has the public token can send this, so it must not stop a migration.
+#[tokio::test]
+async fn properties_of_any_depth_are_copied() {
+    let fixture = Fixture::new("copy_deep").await;
+    let deep = "[".repeat(2000) + "]".repeat(2000).as_str();
+    fixture
+        .sql(&format!(
+            "INSERT INTO posthog_person (id, uuid, team_id, created_at, properties, is_identified, version, is_deleted) \
+             VALUES (1000, '00000000-0000-4000-9000-000000000001', 2, '2025-02-01Z', \
+                 '{{\"deep\": {deep}, \"plan\": {{\"n\": [1]}}}}', false, 0, false); \
+             INSERT INTO posthog_persondistinctid (id, distinct_id, person_id, team_id, version) \
+             VALUES (1000, 'deep-1', 1000, 2, 0); \
+             INSERT INTO posthog_group (id, team_id, group_type_index, group_key, group_properties, created_at, version) \
+             VALUES (1000, 1, 0, 'deep-group', '{{\"deep\": {deep}, \"name\": \"x\"}}', '2025-02-01Z', 0)"
+        ))
+        .await;
+    checked(&fixture).await;
+    let run = copied(&fixture).await;
+    let of = |run: &Run| -> Vec<String> {
+        let report = run.report();
+        let list = report["findings"].as_array().unwrap().iter();
+        let list = list.filter(|one| one["entity"] == "persons" || one["entity"] == "groups");
+        let list = list.filter(|one| one["severity"] != "info");
+        list.map(|one| format!("{} {} {}", one["severity"], one["entity"], one["reason"]))
+            .collect()
+    };
+    let found = of(&run);
+    let is_one = |entity: &str| {
+        let start = format!("\"warning\" \"{entity}\"");
+        let mut found = found.iter();
+        found.any(|one| one.starts_with(&start) && one.contains("more than 128 levels"))
+    };
+    assert!(is_one("persons") && is_one("groups"), "{found:#?}");
+    let person = rows(
+        &fixture,
+        "SELECT p.properties, d.distinct_id FROM persons p \
+         JOIN person_distinct_ids d ON d.person_id = p.id WHERE d.distinct_id = 'deep-1'",
+    );
+    let wanted = json!({"deep": deep, "plan": {"n": [1]}});
+    assert_eq!(
+        person.await,
+        json!([{"properties": wanted, "distinct_id": "deep-1"}])
+    );
+    let group = "SELECT properties FROM groups WHERE group_key = 'deep-group'";
+    let wanted = json!({"deep": deep, "name": "x"});
+    assert_eq!(rows(&fixture, group).await, json!([{"properties": wanted}]));
+    // The same is said to be the same.
+    let run = fixture.run(&["verify", "--format", "json"]).await;
+    let found = of(&run);
+    assert!(
+        !found.iter().any(|one| one.starts_with("\"blocker\"")),
+        "{found:#?}"
+    );
+}
+
 #[tokio::test]
 async fn brings_what_happened_between_two_runs() {
     let fixture = Fixture::new("copy_between").await;
