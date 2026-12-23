@@ -23,7 +23,7 @@ use crate::files;
 use crate::json::{Object, clean};
 use crate::metrics::COUNTERS;
 use crate::plan::{Plan, PlannedTeam};
-use crate::retry::{json_cause, until_done};
+use crate::retry::{Cause, json_cause, until_done};
 use crate::rows::{self, Row, Rows};
 use crate::rules::{self, Built, Skip, Surroundings};
 use crate::warnings::Warnings;
@@ -33,6 +33,8 @@ use crate::window::{COOKIELESS, Key, key, other_day};
 const EVENTS_PER_TURN: usize = 100;
 /// Most text of persons that are only read, as for those that are changed.
 const MOST_READ: usize = 64 << 20;
+/// Teams that are remembered as marked.
+const MOST_MARKED: usize = 100_000;
 /// Lookups of persons at the same time.
 const LOOKUPS: usize = 4;
 
@@ -217,7 +219,9 @@ impl Consumer {
         drop(events);
 
         // 4. ClickHouse.
+        let teams: BTreeSet<TeamId> = ready.pending.iter().map(|one| one.team).collect();
         let stored = self.insert(&token, &mut plan, ready, &mut warnings).await;
+        self.mark(&teams).await;
 
         // 5. What can be repeated.
         let postgres = &self.context.postgres;
@@ -235,6 +239,30 @@ impl Consumer {
         .await;
         COUNTERS.events_stored.fetch_add(stored, Relaxed);
         Some(stored)
+    }
+
+    /// Marks teams that have their first events. Only for the setup pages, so if it
+    /// fails, the next batch of the team does it.
+    async fn mark(&mut self, teams: &BTreeSet<TeamId>) {
+        let new = teams.iter().filter(|team| !self.marked.contains(team));
+        let new: Vec<TeamId> = new.copied().collect();
+        if new.is_empty() {
+            return;
+        }
+        let mark = sqlx::query(
+            "UPDATE teams SET ingested_event = true WHERE id = ANY($1) AND NOT ingested_event",
+        )
+        .bind(&new)
+        .execute(&self.context.postgres);
+        if let Err(error) = mark.await {
+            COUNTERS.error("first events");
+            tracing::warn!(cause = error.reason(), "cannot mark teams that have events");
+            return;
+        }
+        if self.marked.len() > MOST_MARKED {
+            self.marked.clear();
+        }
+        self.marked.extend(new);
     }
 
     async fn save_plan(&self, token: &str, plan: &Plan) {
