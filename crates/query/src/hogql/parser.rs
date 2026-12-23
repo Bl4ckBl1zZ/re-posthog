@@ -275,6 +275,10 @@ impl Parser {
     fn end(&self) -> Result<()> {
         match self.peek() {
             Token::End => Ok(()),
+            Token::Word(word) if ["select", "with"].contains(&word.to_lowercase().as_str()) => {
+                Err(Error::new("A second query begins here.", self.span())
+                    .suggest("Only one can run at a time."))
+            }
             _ => Err(self.unexpected("the end of the query")),
         }
     }

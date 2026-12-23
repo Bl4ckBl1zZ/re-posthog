@@ -720,6 +720,11 @@ impl Compiler<'_> {
                 "Write `(SELECT DISTINCT distinct_id, person_id FROM events)` in its place.",
             );
         }
+        if name.starts_with("system.") {
+            return error.suggest(
+                "PostHog has its own objects there, such as flags. Here only the API has them.",
+            );
+        }
         let withs = self.withs.iter().map(|with| with.label.as_str());
         let bindings = self
             .scopes
