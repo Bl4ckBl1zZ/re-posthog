@@ -166,10 +166,10 @@ test('a chart that failed is tried again when it is shown in another way', async
 
 test('features answer their own queries, and a clash is not silent', async () => {
   const { world, rerender } = setUp(null)
-  answerQueries(world, 'insights', { PathsQuery: ({ of }) => (of === 'x' ? { results: ['insights'] } : undefined) })
-  answerQueries(world, 'dashboards', { PathsQuery: ({ of }) => (of === 'z' ? undefined : { results: ['dashboards'] }) })
-  rerender(<Probe spec={{ query: { kind: 'PathsQuery', of: 'y' } }} />)
-  expect(await screen.findByText('dashboards')).toBeTruthy()
-  rerender(<Probe spec={{ query: { kind: 'PathsQuery', of: 'x' } }} />)
-  expect(await screen.findByText('The mocks of insights and dashboards both answer this PathsQuery.')).toBeTruthy()
+  answerQueries(world, 'one', { ExampleQuery: ({ of }) => (of === 'x' ? { results: ['one'] } : undefined) })
+  answerQueries(world, 'two', { ExampleQuery: ({ of }) => (of === 'z' ? undefined : { results: ['two'] }) })
+  rerender(<Probe spec={{ query: { kind: 'ExampleQuery', of: 'y' } }} />)
+  expect(await screen.findByText('two')).toBeTruthy()
+  rerender(<Probe spec={{ query: { kind: 'ExampleQuery', of: 'x' } }} />)
+  expect(await screen.findByText('The mocks of one and two both answer this ExampleQuery.')).toBeTruthy()
 })
