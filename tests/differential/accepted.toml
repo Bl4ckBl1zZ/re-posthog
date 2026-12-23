@@ -188,3 +188,18 @@ path = "queries/json access/types/2/0"
 a = "max(toFloat(toFloat(properties.price)))"
 b = "max(toFloat(properties.price))"
 reason = "Only a name in `types`. PostHog shows its internal expression there, we show the name of the column, the same as in `columns`."
+
+[[accept]]
+path = "dashboards/insight */query/source/version"
+b = "(missing)"
+reason = "PostHog stamps saved queries with the version of its own query format, for its own upgrades. Users do not see it, and queries without it work."
+
+[[accept]]
+path = "dashboards/tile funnel*/*/average_conversion_time"
+near = 1e-9
+reason = "PostHog subtracts seconds since 1970 as floating point numbers, which are exact to 0.2 microseconds. We subtract whole microseconds."
+
+[[accept]]
+path = "dashboards/tile funnel*/*/median_conversion_time"
+near = 1e-8
+reason = "PostHog subtracts seconds since 1970 as floating point numbers, which are exact to 0.2 microseconds. We subtract whole microseconds."
