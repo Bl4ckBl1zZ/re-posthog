@@ -12,10 +12,11 @@ use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
+use app_tests::events::{Sender, event_json, iso, replay_json, snapshot_text};
 use app_tests::ledger::{Entry, Kind, State, Writer};
 use app_tests::{Rng, event_uuid, expected_flag};
 use bytes::Bytes;
-use chrono::{DateTime, SecondsFormat, Utc};
+use chrono::{Timelike as _, Utc};
 use clap::Parser;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -52,8 +53,9 @@ struct Options {
     /// Share of acknowledged requests sent again, as if the answer had been lost.
     #[arg(long, default_value_t = 0.005)]
     resend: f64,
-    #[arg(long, default_value_t = 2000)]
-    users: u64,
+    /// Two persons who turn out to be one, for each event.
+    #[arg(long, default_value_t = 0.01)]
+    pairs_per_event: f64,
     /// Flags are asked for these users in turn, so that each one is checked.
     #[arg(long, default_value_t = 400)]
     flag_users: u64,
@@ -79,6 +81,7 @@ struct Segment {
 
 struct Shared {
     options: Options,
+    sender: Sender,
     http: reqwest::Client,
     results: mpsc::UnboundedSender<Outcome>,
     open: AtomicUsize,
@@ -184,6 +187,11 @@ async fn main() -> Result<()> {
     let start = Instant::now();
     let shared = Arc::new(Shared {
         deadline: start + Duration::from_secs_f64(total + options.grace as f64),
+        sender: Sender {
+            run: options.run.clone(),
+            token: options.token.clone(),
+            seed: options.seed,
+        },
         options: options.clone(),
         http,
         results,
@@ -201,6 +209,7 @@ async fn main() -> Result<()> {
     report["offered_events"] = offered.events.into();
     report["left_out_events"] = offered.left_out.into();
     report["offered_replays"] = offered.replays.into();
+    report["offered_pairs"] = offered.pairs.into();
     report["run"] = options.run.into();
     report["seed"] = options.seed.into();
     report["seconds"] = wall.into();
@@ -229,6 +238,7 @@ struct Offered {
     events: u64,
     left_out: u64,
     replays: u64,
+    pairs: u64,
 }
 
 /// Events due by `at` seconds into the schedule.
@@ -251,7 +261,8 @@ async fn send(shared: &Arc<Shared>, schedule: &[Segment]) -> Offered {
     let mut next = 0u64;
     let (mut flags, mut flag_user, mut replays) = (0.0, 0u64, 0.0);
     let mut recording = (0u64, 0u64);
-    let snapshot = snapshot_text(&mut rng);
+    let snapshot = snapshot_text(options.seed);
+    let mut pairs = (0.0, 0u64);
     let mut tick = tokio::time::interval(Duration::from_millis(5));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Burst);
     // Size and kind of the next request, fixed before it is due.
@@ -274,7 +285,7 @@ async fn send(shared: &Arc<Shared>, schedule: &[Segment]) -> Offered {
             let now = Utc::now();
             let items = numbers.map(|number| {
                 let uuid = event_uuid(options.seed, number, now.timestamp_millis() as u64);
-                let json = event_json(options, &mut rng, browser, number, uuid, now);
+                let json = event_json(&shared.sender, browser, number, uuid);
                 Item { number, uuid, json }
             });
             let items: Vec<_> = items.collect();
@@ -296,6 +307,16 @@ async fn send(shared: &Arc<Shared>, schedule: &[Segment]) -> Offered {
                     |shared| async move { ask_flags(&shared, user).await },
                 );
             }
+            pairs.0 += size as f64 * options.pairs_per_event;
+            while pairs.0 >= 1.0 {
+                pairs.0 -= 1.0;
+                let pair = pairs.1;
+                pairs.1 += 1;
+                offered.pairs += 1;
+                spawn(shared, move |shared| async move {
+                    merge_pair(&shared, pair).await;
+                });
+            }
             replays += size as f64 * options.replay_per_event;
             while replays >= 1.0 {
                 replays -= 1.0;
@@ -311,7 +332,7 @@ async fn send(shared: &Arc<Shared>, schedule: &[Segment]) -> Offered {
                     now.timestamp_millis() as u64,
                 );
                 let session = recording.0;
-                let body = replay_json(options, session, uuid, now, &snapshot);
+                let body = replay_json(&shared.sender, session, uuid, &snapshot);
                 spawn(shared, move |shared| async move {
                     replay_upload(&shared, session, uuid, body).await;
                 });
@@ -349,109 +370,6 @@ where
         work.await;
         shared.open.fetch_sub(1, Relaxed);
     });
-}
-
-fn iso(at: DateTime<Utc>) -> String {
-    at.to_rfc3339_opts(SecondsFormat::Millis, true)
-}
-
-/// Bodies are written by hand: this is the generator's main cost.
-fn event_json(
-    options: &Options,
-    rng: &mut Rng,
-    browser: bool,
-    number: u64,
-    uuid: Uuid,
-    now: DateTime<Utc>,
-) -> String {
-    let mark = format!(
-        r#""lt_run":"{}","lt_seq":{number},"lt_uuid":"{uuid}""#,
-        options.run
-    );
-    let user = rng.below(options.users);
-    let timestamp = iso(now);
-    if !browser {
-        let (event, more) = match rng.below(20) {
-            0 => (
-                "subscription changed",
-                format!(r#""$set":{{"plan":"plan-{}"}},"#, rng.below(4)),
-            ),
-            1..=9 => ("api request", String::new()),
-            _ => ("order completed", String::new()),
-        };
-        return format!(
-            r#"{{"event":"{event}","uuid":"{uuid}","distinct_id":"lt-user-{user}","timestamp":"{timestamp}","options":{{"process_person_profile":true}},"properties":{{{more}{mark},"amount":{},"currency":"EUR","path":"/v1/orders/{}","duration_ms":{},"region":"eu-{}","$lib":"posthog-node","$lib_version":"6.13.3","$is_server":true,"$geoip_disable":true}}}}"#,
-            rng.below(100_000) as f64 / 100.0,
-            rng.below(1_000_000),
-            rng.below(900),
-            rng.below(3),
-        );
-    }
-    let page = rng.below(200);
-    let (event, more) = match rng.below(20) {
-        0..=7 => ("$pageview", r#""title":"Synthetic page","#.to_owned()),
-        8..=14 => (
-            "$autocapture",
-            format!(
-                r#""$event_type":"click","$ce_version":1,"$elements_chain":"span.label:text=\"Open\"nth-child=\"1\"nth-of-type=\"1\";button.btn.btn-primary:attr__class=\"btn btn-primary\"attr__data-id=\"{page}\"nth-child=\"3\"nth-of-type=\"2\";div.toolbar:nth-child=\"1\"nth-of-type=\"1\";main:nth-child=\"2\"nth-of-type=\"1\";body:nth-child=\"2\"nth-of-type=\"1\"","#
-            ),
-        ),
-        15..=17 => (
-            "$pageleave",
-            format!(
-                r#""$prev_pageview_pathname":"/p/{page}","$prev_pageview_duration":{},"$prev_pageview_max_scroll_percentage":0.8,"#,
-                rng.below(300)
-            ),
-        ),
-        _ => (
-            "item added",
-            format!(r#""sku":"sku-{page}","quantity":{},"#, rng.between(1, 5)),
-        ),
-    };
-    // Most visitors are anonymous, as with `identified_only`.
-    let known = rng.below(5) == 0;
-    let distinct_id = if known {
-        format!("lt-user-{user}")
-    } else {
-        format!("0197c5a0-{:04x}-7000-8000-{user:012x}", user & 0xffff)
-    };
-    format!(
-        r#"{{"uuid":"{uuid}","event":"{event}","properties":{{{more}{mark},"token":"{token}","distinct_id":"{distinct_id}","$process_person_profile":{known},"$is_identified":{known},"$device_id":"0197c5a0-{user:04x}-7000-8000-00000000d0d0","$session_id":"0197c5a0-{user:04x}-7000-8000-0000000055e5","$window_id":"0197c5a0-{user:04x}-7000-8000-000000003333","$os":"Windows","$os_version":"10.0","$browser":"Chrome","$browser_version":143,"$browser_language":"en-GB","$browser_language_prefix":"en","$device_type":"Desktop","$raw_user_agent":"Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/143.0.0.0 Safari/537.36","$current_url":"https://app.example.test/p/{page}?tab=overview","$host":"app.example.test","$pathname":"/p/{page}","$screen_height":1440,"$screen_width":2560,"$viewport_height":1271,"$viewport_width":2560,"$referrer":"https://www.example.test/","$referring_domain":"www.example.test","utm_source":null,"utm_medium":null,"utm_campaign":null,"gclid":null,"$lib":"web","$lib_version":"1.467.5","$insert_id":"{number:016x}","$time":{seconds}.{millis:03},"$active_feature_flags":["lt-half"],"$feature/lt-half":true,"$configured_session_timeout_ms":1800000,"$sdk_debug_retry_queue_size":0,"$lib_custom_api_host":"https://events.example.test"}},"timestamp":"{timestamp}"}}"#,
-        token = options.token,
-        seconds = now.timestamp(),
-        millis = now.timestamp_subsec_millis(),
-    )
-}
-
-/// About 40 KB that compresses like a page.
-fn snapshot_text(rng: &mut Rng) -> String {
-    let mut nodes = String::new();
-    for id in 2..500 {
-        let words = [rng.below(5000), rng.below(5000)];
-        nodes.push_str(&format!(
-            r#"{{"type":2,"tagName":"div","attributes":{{"class":"row-{}"}},"childNodes":[{{"type":3,"textContent":"text {} {}","id":{}}}],"id":{id}}},"#,
-            rng.below(40), words[0], words[1], id + 1000
-        ));
-    }
-    nodes.pop();
-    nodes
-}
-
-fn replay_json(
-    options: &Options,
-    session: u64,
-    uuid: Uuid,
-    now: DateTime<Utc>,
-    nodes: &str,
-) -> String {
-    let ms = now.timestamp_millis();
-    format!(
-        r#"[{{"event":"$snapshot","uuid":"{uuid}","timestamp":"{at}","sent_at":"{at}","properties":{{"token":"{token}","distinct_id":"lt-user-{session}","$session_id":"{id}","$window_id":"{id}","$lib":"web","$snapshot_bytes":{size},"$snapshot_data":[{{"type":4,"timestamp":{ms},"data":{{"href":"https://app.example.test/","width":2560,"height":1271}}}},{{"type":5,"timestamp":{ms},"data":{{"tag":"lt_upload","payload":{{"uuid":"{uuid}"}}}}}},{{"type":2,"timestamp":{ms},"data":{{"node":{{"type":0,"childNodes":[{nodes}],"id":1}},"initialOffset":{{"left":0,"top":0}}}}}}]}}}}]"#,
-        at = iso(now),
-        token = options.token,
-        id = app_tests::session_id(options.seed, session),
-        size = nodes.len(),
-    )
 }
 
 fn gzip(text: &str) -> Bytes {
@@ -695,6 +613,58 @@ async fn server_batch(shared: &Shared, items: Vec<Item>, resend: bool) {
     }
 }
 
+/// Two ids get events and with them a person each, then `$identify` says that they are
+/// one, and the first id goes on. All of them must end up with one person who has the
+/// properties of both. The last event is sent twice, as if the first answer had been
+/// lost, and its corrected time crosses midnight UTC in between.
+async fn merge_pair(shared: &Shared, pair: u64) {
+    let options = &shared.options;
+    let (old, new) = (format!("lt-pair-{pair}-old"), format!("lt-pair-{pair}-new"));
+    let mut last = Uuid::nil();
+    let work = async {
+        for step in 0..5u64 {
+            let (event, id, more) = match step {
+                0 => ("pair step", &old, json!({"$set": {"from_old": "1"}})),
+                1 => ("pair step", &new, json!({"$set": {"from_new": "1"}})),
+                2 => ("$identify", &new, json!({"$anon_distinct_id": old})),
+                3 => ("pair step", &old, json!({})),
+                _ => ("pair midnight", &new, json!({})),
+            };
+            let now = Utc::now();
+            let ms = now.timestamp_millis() as u64;
+            last = event_uuid(options.seed ^ 0x9a12, pair * 5 + step, ms);
+            let mut properties = more;
+            properties["lt_pairs"] = options.run.as_str().into();
+            properties["lt_pair"] = pair.into();
+            // The server takes `sent_at` for now, so this is 0.5 s before midnight.
+            let since = i64::from(now.num_seconds_from_midnight()) * 1000 + 500;
+            let at = match step {
+                4 => now - chrono::TimeDelta::milliseconds(since),
+                _ => now,
+            };
+            let body = json!({"api_key": options.token, "sent_at": iso(now), "batch": [{
+                "event": event, "distinct_id": id, "uuid": last, "timestamp": iso(at),
+                "properties": properties,
+            }]});
+            let body = gzip(&body.to_string());
+            if !v0(shared, "/batch/", body.clone(), 0, false).await.0 {
+                return false;
+            }
+            if step == 4 {
+                tokio::time::sleep(Duration::from_millis(1100)).await;
+                v0(shared, "/batch/", body, 0, false).await;
+            }
+        }
+        true
+    };
+    let done = tokio::time::timeout_at(shared.deadline, work).await;
+    let state = match done {
+        Ok(true) => State::Acknowledged,
+        _ => State::Open,
+    };
+    shared.settle(Kind::Pair, state, 0, pair, last);
+}
+
 /// Every answer is compared with what the documented hash gives.
 async fn ask_flags(shared: &Shared, user: String) {
     let body = json!({"token": shared.options.token, "distinct_id": user}).to_string();
@@ -729,7 +699,7 @@ async fn ask_flags(shared: &Shared, user: String) {
 }
 
 async fn record(mut inbox: mpsc::UnboundedReceiver<Outcome>, mut ledger: Writer) -> Result<Value> {
-    let mut counts = [[0u64; 2]; 2];
+    let mut counts = [[0u64; 2]; 3];
     let mut statuses: BTreeMap<&str, BTreeMap<u16, u64>> = BTreeMap::new();
     let mut latency: BTreeMap<&str, Histogram> = BTreeMap::new();
     let mut seconds: Vec<Second> = Vec::new();
@@ -793,6 +763,7 @@ async fn record(mut inbox: mpsc::UnboundedReceiver<Outcome>, mut ledger: Writer)
         "open_events": counts[0][1],
         "acknowledged_replays": counts[1][0],
         "open_replays": counts[1][1],
+        "acknowledged_pairs": counts[2][0],
         "flags_checked": flags,
         "statuses": statuses,
         "latency_of_200": latency,
@@ -856,32 +827,6 @@ mod tests {
         assert_eq!(due(&schedule, 10.0), 500.0);
         assert_eq!(due(&schedule, 5.0), 125.0);
         assert_eq!(due(&schedule, 99.0), 600.0);
-    }
-
-    #[test]
-    fn bodies_are_json_with_the_mark() {
-        let mut rng = Rng::new(3);
-        let options = options();
-        for number in 0..500 {
-            let uuid = event_uuid(1, number, 1_700_000_000_000);
-            let text = event_json(
-                &options,
-                &mut rng,
-                number % 2 == 0,
-                number,
-                uuid,
-                Utc::now(),
-            );
-            let event: Value = serde_json::from_str(&text).unwrap();
-            assert_eq!(event["properties"]["lt_seq"], number);
-            assert_eq!(event["properties"]["lt_uuid"], uuid.to_string());
-        }
-        let nodes = snapshot_text(&mut rng);
-        let replay = replay_json(&options, 1, Uuid::nil(), Utc::now(), &nodes);
-        assert!(
-            serde_json::from_str::<Value>(&replay).unwrap()[0]["properties"]["$snapshot_data"]
-                .is_array()
-        );
     }
 
     #[test]

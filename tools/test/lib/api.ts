@@ -35,10 +35,10 @@ export class Api {
   }
 
   async query(team: Team, hogql: string): Promise<unknown[][]> {
-    const path = `/api/projects/${team.id}/query/`;
+    const path = `/api/environments/${team.id}/query/`;
     const response = await this.call(path, {
       query: { kind: "HogQLQuery", query: hogql },
-      freshness: "recalculate",
+      refresh: "force_blocking",
     });
     if (response.status === 404) throw new Error(`the server has no ${path}`);
     const { results } = (await response.json()) as { results: unknown[][] };
@@ -60,9 +60,10 @@ export class Api {
 
   /** The rrweb events of a recording, or none. */
   async recording(team: Team, session: string): Promise<{ type: number; data: unknown; timestamp: number }[]> {
-    const response = await this.call(`/api/projects/${team.id}/session_recordings/${session}/snapshots/`);
+    const response = await this.call(`/api/projects/${team.id}/session_recordings/${session}/snapshots`);
     if (response.status === 404) return [];
-    const { snapshots } = (await response.json()) as { snapshots: { data: [] }[] };
-    return snapshots.flatMap((snapshot) => snapshot.data);
+    // A window and an event on each line.
+    const lines = (await response.text()).split("\n").filter(Boolean);
+    return lines.map((line) => JSON.parse(line)[1]);
   }
 }

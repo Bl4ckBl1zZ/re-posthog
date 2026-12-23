@@ -40,6 +40,23 @@ pub async fn serve(method: Method, uri: Uri, headers: HeaderMap) -> Response {
         return StatusCode::NOT_FOUND.into_response();
     }
     let path = uri.path().trim_start_matches('/');
+    if let Some(name) = sdk_script(path) {
+        return match Dist::get(&format!("static/{name}")) {
+            Some(file) => {
+                let headers = [
+                    (
+                        header::CONTENT_TYPE,
+                        "application/javascript; charset=utf-8",
+                    ),
+                    (header::CACHE_CONTROL, "public, max-age=3600"),
+                    // The SDK loads them with `crossorigin`, from every site.
+                    (header::ACCESS_CONTROL_ALLOW_ORIGIN, "*"),
+                ];
+                (headers, file.data).into_response()
+            }
+            None => StatusCode::NOT_FOUND.into_response(),
+        };
+    }
     if let Some(file) = Dist::get(path) {
         let cache = if path.starts_with("assets/") {
             "public, max-age=31536000, immutable"
@@ -67,6 +84,24 @@ pub async fn serve(method: Method, uri: Uri, headers: HeaderMap) -> Response {
     }
 }
 
+/// Every version of the SDK gets the scripts of the one version that is embedded, as
+/// PostHog does it.
+fn sdk_script(path: &str) -> Option<&str> {
+    let mut parts = path.split('/');
+    let first = parts.next()?;
+    let (second, third) = (parts.next()?, parts.next());
+    if parts.next().is_some() {
+        return None;
+    }
+    match (first, third) {
+        ("static", None) => Some(second),
+        ("static", Some(name)) => Some(name),
+        ("array", Some("array.js")) => Some("array.js"),
+        _ => None,
+    }
+    .filter(|name| name.ends_with(".js"))
+}
+
 fn is_page(path: &str, accept: &str) -> bool {
     let first = path.split('/').next().unwrap_or_default();
     !RESERVED.contains(&first) && accept.contains("text/html")
@@ -75,6 +110,21 @@ fn is_page(path: &str, accept: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scripts_of_the_sdk() {
+        assert_eq!(sdk_script("static/array.js"), Some("array.js"));
+        assert_eq!(sdk_script("static/1.467.5/surveys.js"), Some("surveys.js"));
+        assert_eq!(sdk_script("array/phc_x/array.js"), Some("array.js"));
+        for other in [
+            "array/phc_x/config.js",
+            "static",
+            "static/a/b/c.js",
+            "assets/x.js",
+        ] {
+            assert_eq!(sdk_script(other), None, "{other}");
+        }
+    }
 
     #[test]
     fn only_browsers_get_pages_and_never_on_sdk_paths() {

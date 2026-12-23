@@ -148,6 +148,7 @@ const lines = [
   `| missing / doubled / unknown | ${checked ? `${checked.events.missing_count} / ${checked.events.doubled_count} / ${checked.events.foreign_count}` : "not checked"} |`,
   `| seconds until all were visible | ${checked ? round(checked.seconds_until_visible) : "not checked"} |`,
   `| recording uploads acknowledged / visible | ${load.acknowledged_replays} / ${checked?.replays.visible ?? "not checked"} |`,
+  `| events compared in full / merged pairs of persons / differences | ${checked ? `${checked.compared} / ${load.acknowledged_pairs} / ${checked.wrong_count}` : "not checked"} |`,
   `| flags compared | ${load.flags_checked} |`,
   "",
   "| Path | answers | p50 ms | p95 ms | p99 ms | max ms |",
