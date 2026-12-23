@@ -424,17 +424,18 @@ async fn check(setup: &Setup, steps: Vec<Step>) -> Result<(), TestCaseError> {
         match step {
             Step::Apply(changes, cut) => {
                 let batch = number.to_string();
-                let broken = setup.store.cut_at(cut);
+                // With each change in a part of its own, or all at once.
+                let store = match number % 2 {
+                    0 => setup.store.with_parts_of(1),
+                    _ => setup.store.clone(),
+                };
+                let broken = store.cut_at(cut);
                 let first = broken.apply(team, &batch, changes.clone()).await;
                 if first.is_err() {
                     compare(setup, team, &model).await?;
                 }
                 // Again after the error, or as if the answer had been lost.
-                let results = setup
-                    .store
-                    .apply(team, &batch, changes.clone())
-                    .await
-                    .unwrap();
+                let results = store.apply(team, &batch, changes.clone()).await.unwrap();
                 if let Ok(first) = first {
                     prop_assert_eq!(&first, &results);
                 }

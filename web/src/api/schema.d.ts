@@ -8007,6 +8007,8 @@ export interface components {
         };
         /** @description Persons by what was asked for. Unknown ones are missing. */
         PersonsByKey: {
+            /** @description These exist, but the answer would be too large with them. Ask for them alone. */
+            left_out: string[];
             results: {
                 [key: string]: components["schemas"]["Person"];
             };

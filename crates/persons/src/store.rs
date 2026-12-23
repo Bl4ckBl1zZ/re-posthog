@@ -1,6 +1,7 @@
 //! [`PersonStore`] in Postgres.
 
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::ops::Range;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -18,8 +19,10 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::results;
-use crate::text::{clean, clean_all, clean_time, is_illegal, is_long, size_all};
-use crate::work::{Outbox, PATIENT, Steps, Work, clean_change, clean_import, clickhouse_time};
+use crate::text::{clean, clean_all, clean_time, is_illegal, is_long, size_all, size_of};
+use crate::work::{
+    Outbox, PART_BYTES, PATIENT, Steps, Work, clean_change, clean_import, clickhouse_time,
+};
 
 const GROUP_TYPES: usize = 5;
 
@@ -33,6 +36,8 @@ pub struct PgPersons {
     /// event with a sixth type would look for it again.
     full: Cache<ProjectId, Arc<HashMap<String, u8>>>,
     pub(crate) steps: Steps,
+    /// See [`PART_BYTES`]. Tests have smaller ones.
+    part_bytes: usize,
 }
 
 impl PgPersons {
@@ -46,6 +51,7 @@ impl PgPersons {
                 .time_to_live(Duration::from_secs(60))
                 .build(),
             steps: Steps::default(),
+            part_bytes: PART_BYTES,
         }
     }
 
@@ -73,21 +79,20 @@ impl PersonStore for PgPersons {
         .fetch_optional(&mut *work.transaction)
         .await?;
         if let Some(stored) = stored {
-            return again(work, &stored, &changes).await;
+            return again(work, &stored, &changes, self.part_bytes).await;
         }
 
-        let mut ids = HashSet::new();
-        for change in &changes {
-            let source = change.merge.as_ref().filter(|_| change.process);
-            let source = source.map(|merge| &merge.source);
-            let source = source.filter(|source| !is_illegal(source));
-            let own = Some(&change.distinct_id).filter(|id| !is_long(id));
-            ids.extend(own.into_iter().chain(source).cloned());
+        let needs: Vec<_> = changes.iter().map(needs).collect();
+        let mut results = Vec::with_capacity(changes.len());
+        let mut parts = Parts::new(self.part_bytes);
+        while let Some(part) = parts.load(&mut work, &needs).await? {
+            results.extend(changes[part].iter().map(|change| work.apply(change)));
+            work.save().await?;
         }
-        work.load(ids, vec![], vec![]).await?;
-        let applied = changes.iter().map(|change| work.apply(change));
-        let results: Vec<_> = applied.collect();
-        work.save().await?;
+        if work.hidden > 0 {
+            let persons = work.hidden;
+            tracing::warn!(%team, persons, "too many large persons, so some events do not show theirs");
+        }
         let events = changes.iter().map(|change| change.event_uuid);
         let stored = results::encode(events, &results).map_err(ApiError::internal)?;
         work.steps.next(&mut work.transaction).await;
@@ -164,28 +169,37 @@ impl PersonStore for PgPersons {
         if changes.is_empty() {
             return Ok(());
         }
-        let mut work = self.begin(team).await?;
-        let mut groups = load_groups(&mut work, &changes).await?;
+        let mut by_group: BTreeMap<(u8, String), Vec<GroupChange>> = BTreeMap::new();
         for change in changes {
-            let known = groups.entry((change.type_index, change.key));
-            let group = known.or_insert_with(|| Group {
-                created_at: change.timestamp.min(Utc::now()),
-                properties: Properties::new(),
-                changed: true,
-            });
-            let news = change.set.into_iter();
-            let news = news.filter(|(key, value)| group.properties.get(key) != Some(value));
-            let news: Vec<_> = news.collect();
-            if news.is_empty() {
-                continue;
-            }
-            let mut properties = group.properties.clone();
-            properties.extend(news);
-            if size_all(&properties) <= MAX_PROPERTIES_BYTES {
-                (group.properties, group.changed) = (properties, true);
-            }
+            let key = (change.type_index, change.key.clone());
+            by_group.entry(key).or_default().push(change);
         }
-        save_groups(&mut work, groups).await?;
+        let mut work = self.begin(team).await?;
+        let sizes = group_sizes(&mut work, by_group.keys()).await?;
+        let mut left = by_group.into_iter().peekable();
+        let mut is_first = true;
+        while left.peek().is_some() {
+            if !std::mem::take(&mut is_first) {
+                work.next_part().await?;
+            }
+            let (mut part, mut total) = (vec![], 0);
+            while let Some((key, _)) = left.peek() {
+                total += sizes.get(key).copied().unwrap_or(0);
+                if !part.is_empty() && total > self.part_bytes {
+                    break;
+                }
+                part.extend(left.next());
+            }
+            let mut groups = load_groups(&mut work, part.iter().map(|(key, _)| key)).await?;
+            for (key, changes) in part {
+                let created_at = changes[0].timestamp.min(Utc::now());
+                let group = groups
+                    .entry(key)
+                    .or_insert_with(|| Group::new(created_at, Properties::new()));
+                group.set(changes.into_iter().map(|change| change.set));
+            }
+            save_groups(&mut work, groups).await?;
+        }
         work.commit().await
     }
 
@@ -279,11 +293,61 @@ impl PersonStore for PgPersons {
     }
 }
 
+/// The distinct ids whose persons a change needs.
+fn needs(change: &PersonChange) -> Vec<&str> {
+    let source = change.merge.as_ref().filter(|_| change.process);
+    let source = source.map(|merge| merge.source.as_str());
+    let source = source.filter(|source| !is_illegal(source));
+    let own = Some(change.distinct_id.as_str()).filter(|id| !is_long(id));
+    own.into_iter().chain(source).collect()
+}
+
+/// Goes through the changes of a call without having the properties of too many persons
+/// in memory. Each part begins with what the one before has saved.
+struct Parts {
+    most: usize,
+    done: usize,
+    /// How many changes to look at. After the first part about as many as will fit, or
+    /// the sizes of the last ones would be asked for again and again.
+    window: usize,
+}
+
+impl Parts {
+    fn new(most: usize) -> Self {
+        Self {
+            most,
+            done: 0,
+            window: usize::MAX,
+        }
+    }
+
+    /// `None` after the last one.
+    async fn load(
+        &mut self,
+        work: &mut Work,
+        needs: &[Vec<&str>],
+    ) -> Result<Option<Range<usize>>, ApiError> {
+        let start = self.done;
+        if start == needs.len() {
+            return Ok(None);
+        }
+        if start > 0 {
+            work.next_part().await?;
+        }
+        let end = start.saturating_add(self.window).min(needs.len());
+        let count = work.load_first(&needs[start..end], self.most).await?;
+        self.window = count.saturating_mul(2);
+        self.done += count;
+        Ok(Some(start..self.done))
+    }
+}
+
 /// The batch was applied before. Changes nothing.
 async fn again(
     mut work: Work,
     stored: &[u8],
     changes: &[PersonChange],
+    part_bytes: usize,
 ) -> Result<Vec<PersonResult>, ApiError> {
     let mut stored = results::decode(stored).map_err(ApiError::Internal)?;
     let known: Vec<_> = changes
@@ -294,16 +358,19 @@ async fn again(
         .iter()
         .zip(&known)
         .filter(|(_, known)| known.is_none());
-    let missing = missing.map(|(change, _)| change.distinct_id.clone());
-    let missing: HashSet<_> = missing.filter(|id| !is_long(id)).collect();
-    if !missing.is_empty() {
-        work.load(missing, vec![], vec![]).await?;
+    let missing: Vec<_> = missing.map(|(change, _)| change).collect();
+    let needs: Vec<_> = missing.iter().map(|change| needs(change)).collect();
+    let mut found = VecDeque::with_capacity(missing.len());
+    let mut parts = Parts::new(part_bytes);
+    while let Some(part) = parts.load(&mut work, &needs).await? {
+        found.extend(missing[part].iter().map(|change| work.as_it_is(change)));
     }
-    let results = known.into_iter().zip(changes);
-    let results = results.map(|(known, change)| known.unwrap_or_else(|| work.as_it_is(change)));
-    let results = results.collect();
     work.transaction.rollback().await?;
-    Ok(results)
+    let results = known
+        .into_iter()
+        .map(|known| known.or_else(|| found.pop_front()));
+    let results: Option<Vec<_>> = results.collect();
+    results.ok_or_else(|| ApiError::internal("wrong number of results"))
 }
 
 pub(crate) struct Group {
@@ -323,14 +390,64 @@ impl Group {
     }
 }
 
+impl Group {
+    /// One after the other. One that would make the group too large is left out.
+    fn set(&mut self, changes: impl Iterator<Item = Properties>) {
+        let mut size = size_all(&self.properties);
+        for set in changes {
+            let news = set.into_iter();
+            let news = news.filter(|(key, value)| self.properties.get(key) != Some(value));
+            let news: Vec<_> = news.collect();
+            let mut after = size;
+            for (key, value) in &news {
+                let old = self.properties.get(key);
+                after += size_of(key, value);
+                after -= old.map_or(0, |old| size_of(key, old));
+            }
+            if !news.is_empty() && after <= MAX_PROPERTIES_BYTES {
+                self.properties.extend(news);
+                (size, self.changed) = (after, true);
+            }
+        }
+    }
+}
+
 pub(crate) type Groups = BTreeMap<(u8, String), Group>;
+
+/// Bytes of the properties as text, of the groups that exist.
+async fn group_sizes(
+    work: &mut Work,
+    groups: impl Iterator<Item = &(u8, String)>,
+) -> Result<HashMap<(u8, String), usize>, ApiError> {
+    let (types, keys): (Vec<_>, Vec<_>) = groups
+        .map(|(index, key)| (i16::from(*index), key.as_str()))
+        .unzip();
+    if keys.len() == 1 {
+        return Ok(HashMap::new());
+    }
+    work.steps.next(&mut work.transaction).await;
+    let sizes: Vec<(i16, String, i64)> = sqlx::query_as(
+        "SELECT type_index, group_key, octet_length(properties::text)::bigint FROM groups
+         WHERE team_id = $1 AND (type_index, group_key) IN
+             (SELECT * FROM unnest($2::smallint[], $3::text[]))",
+    )
+    .bind(work.team)
+    .bind(types)
+    .bind(keys)
+    .fetch_all(&mut *work.transaction)
+    .await?;
+    let sizes = sizes.into_iter();
+    let sizes = sizes.map(|(index, key, size)| ((index as u8, key), size as usize));
+    Ok(sizes.collect())
+}
 
 pub(crate) async fn load_groups(
     work: &mut Work,
-    changes: &[GroupChange],
+    groups: impl Iterator<Item = &(u8, String)>,
 ) -> Result<Groups, ApiError> {
-    let types = changes.iter().map(|change| i16::from(change.type_index));
-    let keys = changes.iter().map(|change| change.key.as_str());
+    let (types, keys): (Vec<_>, Vec<_>) = groups
+        .map(|(index, key)| (i16::from(*index), key.as_str()))
+        .unzip();
     work.steps.next(&mut work.transaction).await;
     type Row = (i16, String, DateTime<Utc>, sqlx::types::Json<Properties>);
     let rows: Vec<Row> = sqlx::query_as(
@@ -339,8 +456,8 @@ pub(crate) async fn load_groups(
              (SELECT * FROM unnest($2::smallint[], $3::text[]))",
     )
     .bind(work.team)
-    .bind(types.collect::<Vec<_>>())
-    .bind(keys.collect::<Vec<_>>())
+    .bind(types)
+    .bind(keys)
     .fetch_all(&mut *work.transaction)
     .await?;
     let rows = rows.into_iter();
@@ -443,6 +560,14 @@ impl PgPersons {
             ..Steps::default()
         };
         store
+    }
+
+    /// Has the properties of about this many bytes in memory at a time.
+    pub(crate) fn with_parts_of(&self, part_bytes: usize) -> Self {
+        Self {
+            part_bytes,
+            ..self.clone()
+        }
     }
 
     pub(crate) fn counting(&self) -> (Self, std::sync::Arc<std::sync::atomic::AtomicUsize>) {
