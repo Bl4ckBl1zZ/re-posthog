@@ -1,9 +1,11 @@
 #!/usr/bin/env bash
 # Starts all attacks of a round, once, when the orchestrator says so. In Git Bash on the PC:
-#   bash tests/attack/gate/start.sh <final commit> <folder for the logs> [one | two]
+#   bash tests/attack/gate/start.sh <final commit> <folder for the logs> [one | two] [minutes of tests]
 # First it waits here for the files of `tools/round build`, since a VM that waits costs hours. Then one.sh and two.sh run
-# at the same time, each on a default VM of its own. Everything is of that commit, also the attacks.
+# at the same time, each on a default VM of its own. Everything is of that commit. Only
+# the attacks are those beside this script, so that they can be cut or mended without a new build.
 set -euo pipefail
+minutes=${4:-55}
 commit=$(git rev-parse --verify "$1^{commit}")
 mkdir -p "$2"
 logs=$(cd "$2" && pwd)
@@ -26,11 +28,14 @@ until are_there "$commit" "${files[@]}"; do
   sleep 20
 done
 
+attacks=$(cd "$(dirname "$0")/.." && pwd)
 source=$(mktemp -d)/source
 git worktree add -q --detach "$source" "$commit"
 trap 'git worktree remove --force "$source"' EXIT
 (
   cd "$source"
+  rm -rf tests/attack
+  cp -r "$attacks" tests/attack
   bash tools/round take "$old" analytics-amd64.tar.gz
   mv round.tmp/analytics-amd64.tar.gz round.tmp/old-analytics-amd64.tar.gz
   bash tools/round take "$commit" "${files[@]}"
@@ -39,7 +44,7 @@ say "the files are there and checked, asking for VMs"
 
 job() { # name lane:port
   local code=0
-  MSYS_NO_PATHCONV=1 wsl -d rewrite -e dev boat-run --size default "$2" "$(cygpath -m "$source")" -- timeout 58m bash "tests/attack/gate/$1.sh" < /dev/null > "$logs/$1.txt" 2>&1 || code=$?
+  MSYS_NO_PATHCONV=1 wsl -d rewrite -e dev boat-run --size default "$2" "$(cygpath -m "$source")" -- timeout "$((minutes + 3))m" bash "tests/attack/gate/$1.sh" "$minutes" < /dev/null > "$logs/$1.txt" 2>&1 || code=$?
   say "$1 has ended with $code, see $logs/$1.txt"
   return "$code"
 }
