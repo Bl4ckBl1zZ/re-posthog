@@ -214,9 +214,18 @@ async fn invites_wait_for_an_organisation_that_was_deleted() {
 /// A row in every table of ClickHouse, and in those of Postgres that the job empties
 /// itself.
 async fn fill(server: &Server, project: i64, team: i64) {
+    let clickhouse = &server.context.clickhouse;
+    let expiring = "SELECT table FROM system.columns WHERE database = currentDatabase()
+        AND name = 'expires_at'";
+    let expiring: Vec<Value> = clickhouse.statement(expiring).rows().await.unwrap();
     for table in tables(server).await {
-        let insert = format!("INSERT INTO `{table}` (team_id) VALUES ({team})");
-        let insert = server.context.clickhouse.statement(insert);
+        // Else the rows are long expired, and a server that another test runs at the same
+        // time removes them.
+        let insert = match expiring.iter().any(|row| row["table"] == table) {
+            true => format!("(team_id, expires_at) SELECT {team}, now() + INTERVAL 9 DAY"),
+            false => format!("(team_id) VALUES ({team})"),
+        };
+        let insert = clickhouse.statement(format!("INSERT INTO `{table}` {insert}"));
         insert.execute().await.unwrap();
     }
     let rows = "INSERT INTO persons (team_id, uuid, properties, version, created_at)
