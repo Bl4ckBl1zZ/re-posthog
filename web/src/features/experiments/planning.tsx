@@ -11,6 +11,7 @@ import { Panel } from '@/components/page'
 import { formatNumber, plural } from '@/lib/format'
 
 import { estimate, type Experiment, type Exposures, exposureSpec, type Metric, type MetricResult, metricSpec, type Plan, variantsOf } from './api'
+import { isOld } from './metric'
 import { isShare } from './results'
 
 /** What the server calls a metric when it plans, or null if it cannot. */
@@ -25,7 +26,7 @@ export function sizingOf(metric: Metric): Plan['metric_type'] | null {
 export function PlanningPanel({ experiment }: { experiment: Experiment }) {
   const { team } = useCurrentProject()
   const client = useQueryClient()
-  const metric = experiment.metrics.find((one) => sizingOf(one) !== null)
+  const metric = experiment.metrics.filter((one) => !isOld(one)).find((one) => sizingOf(one) !== null)
   const isRunning = experiment.start_date !== null
   const [effect, setEffect] = useState(String(experiment.running_time_calculation.minimum_detectable_effect ?? 10))
   const [value, setValue] = useState('')

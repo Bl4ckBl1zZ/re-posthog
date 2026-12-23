@@ -4,20 +4,21 @@ import { useState } from 'react'
 import { useQueryRun } from '@/api/query'
 import { useTeamId } from '@/app/session'
 import { Badge } from '@/components/badge'
+import { Banner } from '@/components/banner'
 import { Button, IconButton } from '@/components/button'
 import { Menu, MenuItem } from '@/components/menu'
 import { QueryView } from '@/components/query-view'
 import { type Column, DataTable } from '@/components/table'
 import { formatNumber } from '@/lib/format'
 
-import { type ComparedVariant, type Experiment, type Metric, type MetricResult, metricSpec, type VariantResult } from './api'
+import { type AnyMetric, type ComparedVariant, type Experiment, type Metric, type MetricResult, metricSpec, type VariantResult } from './api'
 import { History } from './history'
-import { metricName } from './metric'
+import { isOld, metricName } from './metric'
 import { changeOf, formatChance, formatChange, formatMetric, formatP, intervalOf, valueOf, verdict, whyNot } from './results'
 
 interface MetricCardProps {
   experiment: Experiment
-  metric: Metric
+  metric: AnyMetric
   shared: boolean
   onEdit: () => void
   onRemove: () => void
@@ -35,7 +36,7 @@ export function MetricCard({ experiment, metric, shared, onEdit, onRemove }: Met
         <Menu align="end" trigger={<IconButton label={`More for ${name}`} icon={<Ellipsis size={14} aria-hidden />} />}>
           {!shared && (
             <MenuItem icon={<Pencil size={14} aria-hidden />} onSelect={onEdit}>
-              Edit
+              {isOld(metric) ? 'Replace' : 'Edit'}
             </MenuItem>
           )}
           <MenuItem danger icon={<Trash2 size={14} aria-hidden />} onSelect={onRemove}>
@@ -43,7 +44,14 @@ export function MetricCard({ experiment, metric, shared, onEdit, onRemove }: Met
           </MenuItem>
         </Menu>
       </div>
-      {experiment.start_date === null ? (
+      {isOld(metric) ? (
+        <div className="p-4">
+          <Banner tone="warning">
+            This metric is from an older version of PostHog and cannot be calculated here.{' '}
+            {shared ? 'Replace it in the list of shared metrics.' : 'Replace it with a new one, which starts with the same events.'}
+          </Banner>
+        </div>
+      ) : experiment.start_date === null ? (
         <p className="px-4 py-3 text-muted">Results are here once the experiment runs.</p>
       ) : (
         <MetricResults experiment={experiment} metric={metric} />
@@ -83,6 +91,14 @@ export function MetricResults({ experiment, metric }: { experiment: Experiment; 
           </>
         )}
       </QueryView>
+      {metric.converted_from !== undefined && (
+        <p className="border-t border-line px-4 py-3 text-muted">
+          Converted from an older kind of metric. The numbers can differ from those PostHog showed before:{' '}
+          {metric.metric_type === 'funnel'
+            ? 'now they are a share of everybody who saw a variant, before of those who did the first step.'
+            : 'now all events of a person count from the first time they saw a variant, before only events that carried the variant.'}
+        </p>
+      )}
       {metric.uuid !== undefined && (
         <div className="border-t border-line">
           <Button size="sm" variant="ghost" aria-expanded={byDay} onClick={() => setByDay(!byDay)}>

@@ -288,7 +288,7 @@ impl Metric {
         };
         match object.get("kind").and_then(Value::as_str) {
             Some("ExperimentMetric") => {}
-            Some(old @ ("ExperimentTrendsQuery" | "ExperimentFunnelsQuery")) => {
+            Some(old) if is_legacy(value) => {
                 return Err(format!(
                     "legacy metric kind '{old}' is no longer supported. Use 'ExperimentMetric' instead."
                 ));
@@ -463,6 +463,16 @@ fn check_math(entity: &Entity) -> Result<(), String> {
     }
 }
 
+/// Where `migrate copy` keeps the definition of a metric that it had to convert. It says
+/// nothing about how the metric is calculated, and stays when somebody saves the metric.
+pub const CONVERTED_FROM: &str = "converted_from";
+
+/// A kind of metric that PostHog had first, and calculates no more either.
+pub fn is_legacy(metric: &Value) -> bool {
+    let kind = metric["kind"].as_str();
+    matches!(kind, Some("ExperimentTrendsQuery" | "ExperimentFunnelsQuery"))
+}
+
 /// The metric with what the experiment changes about a shared metric.
 pub fn with_link(query: &Value, metadata: &Value) -> Value {
     let mut query = query.clone();
@@ -476,8 +486,14 @@ pub fn with_link(query: &Value, metadata: &Value) -> Value {
     query
 }
 
-/// Checks a list of metrics, and gives an own id to each that has none.
-pub fn check_list(value: &Value, attr: &str, seen: &mut Vec<String>) -> Result<Value, ApiError> {
+/// Checks a list of metrics, and gives an own id to each that has none. What came from
+/// PostHog and cannot be calculated may stay as it is in `known`, so that others can change.
+pub fn check_list(
+    value: &Value,
+    known: &[&Value],
+    attr: &str,
+    seen: &mut Vec<String>,
+) -> Result<Value, ApiError> {
     let Some(list) = value.as_array() else {
         return Err(ApiError::invalid(attr, "Metrics must be a list"));
     };
@@ -486,9 +502,13 @@ pub fn check_list(value: &Value, attr: &str, seen: &mut Vec<String>) -> Result<V
     }
     let mut list = list.clone();
     for (index, metric) in list.iter_mut().enumerate() {
-        Metric::parse(metric).map_err(|error| {
-            ApiError::invalid(attr, format!("Invalid metric at index {index}: {error}"))
-        })?;
+        let mut known = known.iter().filter_map(|list| list.as_array()).flatten();
+        if let Err(error) = Metric::parse(metric)
+            && !known.any(|known| known == metric)
+        {
+            let detail = format!("Invalid metric at index {index}: {error}");
+            return Err(ApiError::invalid(attr, detail));
+        }
         let id = metric["uuid"].as_str().unwrap_or_default().to_owned();
         let id = match id.is_empty() || seen.contains(&id) {
             true => uuid::Uuid::new_v4().to_string(),

@@ -23,7 +23,7 @@ import {
   experimentQuery,
   healthQuery,
   keys,
-  type Metric,
+  type AnyMetric,
   type Role,
   sharedMetricsQuery,
   updateExperiment,
@@ -32,7 +32,7 @@ import {
 import { ExposuresPanel } from './exposures'
 import { Findings } from './findings'
 import { Lifecycle } from './lifecycle'
-import { metricName } from './metric'
+import { isOld, metricName } from './metric'
 import { MetricDialog } from './metric-dialog'
 import { MetricCard } from './metric-results'
 import { PlanningPanel } from './planning'
@@ -198,7 +198,7 @@ function Metrics({ role, title, experiment, onChanged }: MetricsProps) {
       setRemoving(null)
     },
   })
-  const setOwn = (metrics: Metric[]) => save.mutate(role === 'primary' ? { metrics } : { metrics_secondary: metrics })
+  const setOwn = (metrics: AnyMetric[]) => save.mutate(role === 'primary' ? { metrics } : { metrics_secondary: metrics })
   const setLinks = (next: { id: number; role: Role }[]) =>
     save.mutate({ saved_metrics_ids: next.map(({ id, role: type }) => ({ id, metadata: { type } })) })
   const linked = experiment.saved_metrics.map(({ saved_metric: id, metadata }) => ({ id, role: metadata.type }))
@@ -207,6 +207,7 @@ function Metrics({ role, title, experiment, onChanged }: MetricsProps) {
     save.reset()
     setEditing(next)
   }
+  const edited = typeof editing === 'number' ? (own[editing] ?? null) : null
   const isEmpty = own.length + links.length === 0
   return (
     <section aria-label={title} className="flex flex-col gap-3">
@@ -258,8 +259,8 @@ function Metrics({ role, title, experiment, onChanged }: MetricsProps) {
       <MetricDialog
         open={editing !== null}
         onOpenChange={(next) => !next && setEditing(null)}
-        title={editing === 'new' ? 'New metric' : 'Edit metric'}
-        metric={typeof editing === 'number' ? (own[editing] ?? null) : null}
+        title={edited === null ? 'New metric' : isOld(edited) ? 'Replace metric' : 'Edit metric'}
+        metric={edited}
         onSave={(metric) => setOwn(typeof editing === 'number' ? own.with(editing, metric) : [...own, metric])}
         pending={save.isPending}
         error={save.error}

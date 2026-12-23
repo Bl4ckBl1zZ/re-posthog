@@ -251,7 +251,8 @@ pub struct ExperimentView {
     pub created_by: Option<Value>,
     pub created_at: DateTime<Utc>,
     pub updated_at: DateTime<Utc>,
-    is_legacy: bool,
+    /// Has metrics of a kind that PostHog had first. They give no results.
+    pub is_legacy: bool,
     pub can_freeze_exposure: bool,
     pub user_access_level: String,
 }
@@ -293,7 +294,13 @@ pub async fn show(
             link["effective_query"] = crate::metric::with_link(&link["query"], &link["metadata"]);
             link
         });
-        let saved_metrics = saved.collect();
+        let saved_metrics: Vec<Value> = saved.collect();
+        let metrics = [&one.metrics, &one.metrics_secondary];
+        let mut metrics = metrics.into_iter().filter_map(Value::as_array).flatten();
+        let is_legacy = metrics.any(crate::metric::is_legacy)
+            || saved_metrics
+                .iter()
+                .any(|link| crate::metric::is_legacy(&link["query"]));
         let status = match one.state() {
             State::Draft => "draft",
             State::Running if !flag.active => "paused",
@@ -338,7 +345,7 @@ pub async fn show(
             created_by: one.created_by,
             created_at: one.created_at,
             updated_at: one.updated_at,
-            is_legacy: false,
+            is_legacy,
             can_freeze_exposure: status == "running"
                 && cannot_freeze(one.holdout_id, flag).is_none(),
             user_access_level: "editor".into(),
