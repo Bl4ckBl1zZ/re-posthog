@@ -59,6 +59,10 @@ const CLICKHOUSE: &[(&str, &str)] = &[
         include_str!("../../../migrations/clickhouse/0009_person_and_group_index.sql"),
     ),
     (
+        "0010_dollar_properties",
+        include_str!("../../../migrations/clickhouse/0010_dollar_properties.sql"),
+    ),
+    (
         "0011_new_exchange_rates",
         include_str!("../../../migrations/clickhouse/0011_new_exchange_rates.sql"),
     ),

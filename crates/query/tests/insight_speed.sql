@@ -1,6 +1,6 @@
 INSERT INTO events (team_id, uuid, event, distinct_id, timestamp, created_at, properties, elements_chain, person_id, person_created_at, person_properties, person_mode, group_0, session_id, historical_migration, version,
  p_current_url, p_pathname, p_host, p_referring_domain, p_browser, p_os, p_device_type, p_lib, p_geoip_country_code, p_geoip_city_name, p_utm_source, p_window_id, p_event_type, p_custom,
- p_prev_pageview_pathname, p_prev_pageview_duration, p_external_click_url, p_fbclid, p_gad_source, p_ad_ids)
+ p_prev_pageview_pathname, p_prev_pageview_duration, p_external_click_url, p_fbclid, p_gad_source, p_ad_ids, p_raw_user_agent, p_dollar)
 -- Sessions of 12 events, in the order of their time, so that a batch has few months.
 -- Some persons come often and most of them rarely.
 WITH intDiv(number, 12) AS session, number % 12 AS place,
@@ -27,6 +27,9 @@ SELECT {team:Int64}, reinterpretAsUUID(concat(reinterpretAsFixedString(h2), rein
  url, path, 'example.com', referrer, browser, os, device, 'web', country, concat('City ', toString(person % 300)), utm, window_id, if(name = '$autocapture', 'click', NULL),
  concat('{"distinct_id":"user-', toString(person), '"', if(utm IS NULL, '', concat(',"utm_source":"', ifNull(utm, ''), '"')),
   if(name = 'purchase', concat(',"price":', toString(h2 % 10000 / 100)), ''), ',"plan":"', plan, '","is_member":', if(person % 2 = 0, 'true', 'false'), '}'),
- NULL, NULL, NULL, NULL, NULL, ''
+ NULL, NULL, NULL, NULL, NULL, '',
+ concat('Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/', toString(100 + hs % 30), '.0.0.0 Safari/537.36'),
+ concat('{"$os_version":"', toString(person % 17), '","$browser_version":', toString(100 + hs % 30), ',"$screen_height":', toString(700 + person % 700), ',"$screen_width":', toString(1000 + person % 1500), ',"$viewport_height":', toString(600 + person % 700), ',"$viewport_width":', toString(900 + person % 1500),
+  ',"$lib_version":"1.300.1","$referrer":"', referrer, '","$geoip_latitude":', toString(person % 90), '.25,"$geoip_longitude":', toString(person % 180), '.75}')
 FROM numbers({from:UInt64}, {count:UInt64})
 SETTINGS insert_allow_materialized_columns = 1, max_partitions_per_insert_block = 0
