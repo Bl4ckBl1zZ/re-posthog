@@ -12,592 +12,14 @@ use http_body_util::BodyExt as _;
 use serde_json::{Value, json};
 use tower::ServiceExt as _;
 
+mod tools;
+
+use tools::{Does, TOOLS, Tool};
+
 const VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 const MAX_REQUEST: usize = 1024 * 1024;
 /// What an assistant can still read. The rest is cut, and the answer says so.
 const MAX_TEXT: usize = 100_000;
-
-struct Tool {
-    name: &'static str,
-    description: &'static str,
-    /// A key without it does not see the tool. Our API checks it again.
-    scope: &'static str,
-    method: Method,
-    /// `{…}` is filled in from the arguments. The others go into the query, or the body.
-    path: &'static str,
-    /// Name, JSON type, description. A `*` at the end of the name: required.
-    fields: &'static [(&'static str, &'static str, &'static str)],
-}
-
-const RANGE: [(&str, &str, &str); 2] = [
-    ("date_from", "string", "Such as -7d, dStart or 2026-12-01"),
-    ("date_to", "string", "As date_from. Now if left out"),
-];
-
-/// Names are PostHog's where it has the same tool.
-static TOOLS: &[Tool] = &[
-    Tool {
-        name: "projects-get",
-        description: "Projects that the API key can see. Their id is the project_id of the other tools.",
-        scope: "project:read",
-        method: Method::GET,
-        path: "/api/projects/",
-        fields: &[],
-    },
-    Tool {
-        name: "project-get",
-        description: "Settings of a project: time zone, token and others.",
-        scope: "project:read",
-        method: Method::GET,
-        path: "/api/environments/{project_id}/",
-        fields: &[],
-    },
-    Tool {
-        name: "execute-sql",
-        description: "Runs a query in HogQL: ClickHouse SQL over the tables events, persons, groups, sessions and cohort_people, with properties as properties.$browser or person.properties.email. Always filter events by timestamp, and limit rows.",
-        scope: "query:read",
-        method: Method::POST,
-        path: "/api/environments/{project_id}/query/",
-        fields: &[("query*", "string", "HogQL text")],
-    },
-    Tool {
-        name: "query-run",
-        description: "Runs a query node of any kind, such as the query of a saved insight.",
-        scope: "query:read",
-        method: Method::POST,
-        path: "/api/environments/{project_id}/query/",
-        fields: &[("query*", "object", "Query node with its kind")],
-    },
-    Tool {
-        name: "query-trends",
-        description: "Counts of events over time. Runs a TrendsQuery.",
-        scope: "query:read",
-        method: Method::POST,
-        path: "/api/environments/{project_id}/query/",
-        fields: &[(
-            "query*",
-            "object",
-            "Fields of a TrendsQuery: dateRange such as {\"date_from\":\"-7d\"}, properties, filterTestAccounts, series such as [{\"kind\":\"EventsNode\",\"event\":\"$pageview\",\"math\":\"dau\"}], interval, breakdownFilter, trendsFilter",
-        )],
-    },
-    Tool {
-        name: "query-funnel",
-        description: "How many people go from step to step. Runs a FunnelsQuery.",
-        scope: "query:read",
-        method: Method::POST,
-        path: "/api/environments/{project_id}/query/",
-        fields: &[(
-            "query*",
-            "object",
-            "Fields of a FunnelsQuery: dateRange such as {\"date_from\":\"-7d\"}, properties, filterTestAccounts, series, one entry per step, and funnelsFilter",
-        )],
-    },
-    Tool {
-        name: "query-retention",
-        description: "How many people come back. Runs a RetentionQuery.",
-        scope: "query:read",
-        method: Method::POST,
-        path: "/api/environments/{project_id}/query/",
-        fields: &[(
-            "query*",
-            "object",
-            "Fields of a RetentionQuery: dateRange such as {\"date_from\":\"-7d\"}, properties, filterTestAccounts, retentionFilter with targetEntity, returningEntity, period and totalIntervals",
-        )],
-    },
-    Tool {
-        name: "query-stickiness",
-        description: "On how many days people are active. Runs a StickinessQuery.",
-        scope: "query:read",
-        method: Method::POST,
-        path: "/api/environments/{project_id}/query/",
-        fields: &[(
-            "query*",
-            "object",
-            "Fields of a StickinessQuery: dateRange such as {\"date_from\":\"-7d\"}, properties, filterTestAccounts, series and interval",
-        )],
-    },
-    Tool {
-        name: "query-lifecycle",
-        description: "New, returning, resurrecting and dormant people. Runs a LifecycleQuery.",
-        scope: "query:read",
-        method: Method::POST,
-        path: "/api/environments/{project_id}/query/",
-        fields: &[(
-            "query*",
-            "object",
-            "Fields of a LifecycleQuery: dateRange such as {\"date_from\":\"-7d\"}, properties, filterTestAccounts, series with one entry, and interval",
-        )],
-    },
-    Tool {
-        name: "query-paths",
-        description: "Which pages people visit one after the other. Runs a PathsQuery.",
-        scope: "query:read",
-        method: Method::POST,
-        path: "/api/environments/{project_id}/query/",
-        fields: &[(
-            "query*",
-            "object",
-            "Fields of a PathsQuery: dateRange such as {\"date_from\":\"-7d\"}, properties, filterTestAccounts, pathsFilter",
-        )],
-    },
-    Tool {
-        name: "event-definitions-list",
-        description: "Names of the events of the project, with descriptions.",
-        scope: "event_definition:read",
-        method: Method::GET,
-        path: "/api/projects/{project_id}/event_definitions/",
-        fields: &[
-            ("search", "string", "Part of the name"),
-            ("limit", "integer", "Most rows"),
-            ("offset", "integer", "Rows to skip"),
-        ],
-    },
-    Tool {
-        name: "event-definition-update",
-        description: "Changes the description, the tags or the verified mark of an event.",
-        scope: "event_definition:write",
-        method: Method::PATCH,
-        path: "/api/projects/{project_id}/event_definitions/{id}/",
-        fields: &[
-            ("id*", "string", "Id from event-definitions-list"),
-            ("description", "string", "What the event means"),
-            ("tags", "array", "List of texts"),
-            ("verified", "boolean", "Whether it is the right one to use"),
-        ],
-    },
-    Tool {
-        name: "properties-list",
-        description: "Names and types of properties.",
-        scope: "property_definition:read",
-        method: Method::GET,
-        path: "/api/projects/{project_id}/property_definitions/",
-        fields: &[
-            ("type", "string", "event, person or group"),
-            ("search", "string", "Part of the name"),
-            ("limit", "integer", "Most rows"),
-            ("offset", "integer", "Rows to skip"),
-        ],
-    },
-    Tool {
-        name: "insights-list",
-        description: "Saved insights (charts).",
-        scope: "insight:read",
-        method: Method::GET,
-        path: "/api/projects/{project_id}/insights/",
-        fields: &[
-            ("search", "string", "Part of the name"),
-            ("limit", "integer", "Most rows"),
-            ("offset", "integer", "Rows to skip"),
-        ],
-    },
-    Tool {
-        name: "insight-get",
-        description: "One saved insight with its query and its last results.",
-        scope: "insight:read",
-        method: Method::GET,
-        path: "/api/projects/{project_id}/insights/{id}/",
-        fields: &[
-            ("id*", "string", "Id or short id"),
-            ("refresh", "string", "blocking for new results"),
-        ],
-    },
-    Tool {
-        name: "insight-create",
-        description: "Saves an insight. Try its query first.",
-        scope: "insight:write",
-        method: Method::POST,
-        path: "/api/projects/{project_id}/insights/",
-        fields: &[
-            ("name*", "string", "Title"),
-            ("description", "string", "What it shows"),
-            (
-                "query*",
-                "object",
-                "{\"kind\":\"InsightVizNode\",\"source\":<query node>}",
-            ),
-            ("dashboards", "array", "Ids of dashboards to put it on"),
-            ("tags", "array", "List of texts"),
-        ],
-    },
-    Tool {
-        name: "insight-update",
-        description: "Changes a saved insight.",
-        scope: "insight:write",
-        method: Method::PATCH,
-        path: "/api/projects/{project_id}/insights/{id}/",
-        fields: &[
-            ("id*", "string", "Id"),
-            ("name", "string", "Title"),
-            ("description", "string", "What it shows"),
-            ("query", "object", "Replaces the old one"),
-            ("dashboards", "array", "Ids of all dashboards it is on"),
-            ("tags", "array", "List of texts"),
-        ],
-    },
-    Tool {
-        name: "insight-delete",
-        description: "Deletes a saved insight. It can be restored in the web app.",
-        scope: "insight:write",
-        method: Method::PATCH,
-        path: "/api/projects/{project_id}/insights/{id}/",
-        fields: &[("id*", "string", "Id")],
-    },
-    Tool {
-        name: "dashboards-get-all",
-        description: "Dashboards, without their insights.",
-        scope: "dashboard:read",
-        method: Method::GET,
-        path: "/api/projects/{project_id}/dashboards/",
-        fields: &[
-            ("search", "string", "Part of the name"),
-            ("limit", "integer", "Most rows"),
-            ("offset", "integer", "Rows to skip"),
-        ],
-    },
-    Tool {
-        name: "dashboard-get",
-        description: "One dashboard with its insights and their last results.",
-        scope: "dashboard:read",
-        method: Method::GET,
-        path: "/api/projects/{project_id}/dashboards/{id}/",
-        fields: &[
-            ("id*", "integer", "Id"),
-            ("refresh", "string", "blocking for new results"),
-            ("basic", "boolean", "Leaves the results out"),
-        ],
-    },
-    Tool {
-        name: "dashboard-create",
-        description: "Adds an empty dashboard. Put insights on it with insight-create or insight-update.",
-        scope: "dashboard:write",
-        method: Method::POST,
-        path: "/api/projects/{project_id}/dashboards/",
-        fields: &[
-            ("name*", "string", "Title"),
-            ("description", "string", "What it is for"),
-            ("pinned", "boolean", "Shown first"),
-            ("tags", "array", "List of texts"),
-        ],
-    },
-    Tool {
-        name: "dashboard-update",
-        description: "Changes a dashboard.",
-        scope: "dashboard:write",
-        method: Method::PATCH,
-        path: "/api/projects/{project_id}/dashboards/{id}/",
-        fields: &[
-            ("id*", "integer", "Id"),
-            ("name", "string", "Title"),
-            ("description", "string", "What it is for"),
-            ("pinned", "boolean", "Shown first"),
-            ("tags", "array", "List of texts"),
-            ("filters", "object", "Filters for all its insights"),
-        ],
-    },
-    Tool {
-        name: "dashboard-delete",
-        description: "Deletes a dashboard. Its insights stay, and it can be restored in the web app.",
-        scope: "dashboard:write",
-        method: Method::PATCH,
-        path: "/api/projects/{project_id}/dashboards/{id}/",
-        fields: &[("id*", "integer", "Id")],
-    },
-    Tool {
-        name: "feature-flag-get-all",
-        description: "Feature flags.",
-        scope: "feature_flag:read",
-        method: Method::GET,
-        path: "/api/projects/{project_id}/feature_flags/",
-        fields: &[
-            ("search", "string", "Part of the key or name"),
-            ("active", "string", "true, false or STALE"),
-            ("limit", "integer", "Most rows"),
-            ("offset", "integer", "Rows to skip"),
-        ],
-    },
-    Tool {
-        name: "feature-flag-get-definition",
-        description: "One feature flag with its conditions.",
-        scope: "feature_flag:read",
-        method: Method::GET,
-        path: "/api/projects/{project_id}/feature_flags/{id}/",
-        fields: &[("id*", "integer", "Id of the flag, not its key")],
-    },
-    Tool {
-        name: "create-feature-flag",
-        description: "Adds a feature flag.",
-        scope: "feature_flag:write",
-        method: Method::POST,
-        path: "/api/projects/{project_id}/feature_flags/",
-        fields: &[
-            ("key*", "string", "What programs ask for"),
-            ("name", "string", "Description"),
-            ("active", "boolean", "Whether it is on"),
-            (
-                "filters*",
-                "object",
-                "{\"groups\":[{\"properties\":[],\"rollout_percentage\":100}]}",
-            ),
-            ("tags", "array", "List of texts"),
-        ],
-    },
-    Tool {
-        name: "update-feature-flag",
-        description: "Changes a feature flag. This changes what users see at once.",
-        scope: "feature_flag:write",
-        method: Method::PATCH,
-        path: "/api/projects/{project_id}/feature_flags/{id}/",
-        fields: &[
-            ("id*", "integer", "Id of the flag, not its key"),
-            ("key", "string", "What programs ask for"),
-            ("name", "string", "Description"),
-            ("active", "boolean", "Whether it is on"),
-            (
-                "filters",
-                "object",
-                "All conditions. They replace the old ones",
-            ),
-            ("tags", "array", "List of texts"),
-        ],
-    },
-    Tool {
-        name: "delete-feature-flag",
-        description: "Deletes a feature flag. Programs get no value for it any more.",
-        scope: "feature_flag:write",
-        method: Method::PATCH,
-        path: "/api/projects/{project_id}/feature_flags/{id}/",
-        fields: &[("id*", "integer", "Id of the flag, not its key")],
-    },
-    Tool {
-        name: "query-error-tracking-issues-list",
-        description: "Issues of error tracking, with how often they happen.",
-        scope: "error_tracking:read",
-        method: Method::POST,
-        path: "/api/projects/{project_id}/error_tracking/issues/query/",
-        fields: &[
-            ("search", "string", "Part of the name or description"),
-            (
-                "status",
-                "string",
-                "active, resolved or suppressed. All if left out",
-            ),
-            (
-                "order_by",
-                "string",
-                "last_seen, first_seen, occurrences, users or sessions",
-            ),
-            ("date_range", "object", "{\"date_from\":\"-7d\"}"),
-            ("limit", "integer", "Most rows"),
-            ("offset", "integer", "Rows to skip"),
-        ],
-    },
-    Tool {
-        name: "query-error-tracking-issue",
-        description: "One issue of error tracking.",
-        scope: "error_tracking:read",
-        method: Method::GET,
-        path: "/api/projects/{project_id}/error_tracking/issues/{id}/",
-        fields: &[("id*", "string", "Id of the issue")],
-    },
-    Tool {
-        name: "error-tracking-issues-partial-update",
-        description: "Changes the status or the name of an issue.",
-        scope: "error_tracking:write",
-        method: Method::PATCH,
-        path: "/api/projects/{project_id}/error_tracking/issues/{id}/",
-        fields: &[
-            ("id*", "string", "Id of the issue"),
-            ("status", "string", "active, resolved or suppressed"),
-            ("name", "string", "Title"),
-            ("description", "string", "More about it"),
-        ],
-    },
-    Tool {
-        name: "persons-list",
-        description: "People, newest first.",
-        scope: "person:read",
-        method: Method::GET,
-        path: "/api/projects/{project_id}/persons/",
-        fields: &[
-            (
-                "search",
-                "string",
-                "A whole distinct id, or part of the e-mail address or name",
-            ),
-            ("distinct_id", "string", "Exactly this one"),
-            ("email", "string", "Exactly this address"),
-            ("limit", "integer", "Most rows"),
-        ],
-    },
-    Tool {
-        name: "persons-retrieve",
-        description: "One person with all properties and distinct ids.",
-        scope: "person:read",
-        method: Method::GET,
-        path: "/api/projects/{project_id}/persons/{id}/",
-        fields: &[("id*", "string", "Uuid or number of the person")],
-    },
-    Tool {
-        name: "get-llm-total-costs-for-project",
-        description: "Cost, tokens, latency and errors of calls to AI models: in all, per day, model, user and tool.",
-        scope: "query:read",
-        method: Method::GET,
-        path: "/api/projects/{project_id}/ai/overview/",
-        fields: &[
-            RANGE[0],
-            RANGE[1],
-            ("model", "string", "Only this model"),
-            ("user", "string", "Only this distinct id"),
-        ],
-    },
-    Tool {
-        name: "query-llm-traces-list",
-        description: "Traces of AI calls.",
-        scope: "query:read",
-        method: Method::GET,
-        path: "/api/projects/{project_id}/ai/traces/",
-        fields: &[
-            RANGE[0],
-            RANGE[1],
-            ("model", "string", "Only with this model"),
-            ("user", "string", "Only of this distinct id"),
-            ("errors", "boolean", "Only with an error"),
-            ("search", "string", "Part of the name, or an id"),
-            ("sort", "string", "started, cost, latency or tokens"),
-            ("limit", "integer", "Most rows"),
-            ("offset", "integer", "Rows to skip"),
-        ],
-    },
-    Tool {
-        name: "query-llm-trace",
-        description: "One trace with all its events, without prompts and answers.",
-        scope: "query:read",
-        method: Method::GET,
-        path: "/api/projects/{project_id}/ai/traces/{id}/",
-        fields: &[("id*", "string", "Id of the trace")],
-    },
-    Tool {
-        name: "query-llm-event",
-        description: "One AI event with its prompt and answer.",
-        scope: "query:read",
-        method: Method::GET,
-        path: "/api/projects/{project_id}/ai/events/{id}/",
-        fields: &[("id*", "string", "Uuid of the event, from query-llm-trace")],
-    },
-    Tool {
-        name: "llma-prompt-list",
-        description: "Prompts that programs fetch, in their newest version.",
-        scope: "llm_prompt:read",
-        method: Method::GET,
-        path: "/api/projects/{project_id}/llm_prompts/",
-        fields: &[],
-    },
-    Tool {
-        name: "llma-prompt-get",
-        description: "One prompt.",
-        scope: "llm_prompt:read",
-        method: Method::GET,
-        path: "/api/projects/{project_id}/llm_prompts/name/{name}/",
-        fields: &[
-            ("name*", "string", "Name"),
-            ("version", "integer", "The newest if left out"),
-            (
-                "label",
-                "string",
-                "Such as production, instead of a version",
-            ),
-        ],
-    },
-    Tool {
-        name: "llma-prompt-create",
-        description: "Adds a prompt.",
-        scope: "llm_prompt:write",
-        method: Method::POST,
-        path: "/api/projects/{project_id}/llm_prompts/",
-        fields: &[
-            ("name*", "string", "Letters, digits, - and _"),
-            ("prompt*", "string", "The text"),
-            ("config", "object", "Model, temperature and the like"),
-            ("version_description", "string", "Note about the version"),
-        ],
-    },
-    Tool {
-        name: "llma-prompt-update",
-        description: "Publishes a new version of a prompt. Programs that fetch the newest one get it at once.",
-        scope: "llm_prompt:write",
-        method: Method::PATCH,
-        path: "/api/projects/{project_id}/llm_prompts/name/{name}/",
-        fields: &[
-            ("name*", "string", "Name"),
-            (
-                "base_version*",
-                "integer",
-                "The newest version, which you have read",
-            ),
-            ("prompt", "string", "The whole new text"),
-            (
-                "edits",
-                "array",
-                "[{\"old\":\"text that is there once\",\"new\":\"text\"}], instead of prompt",
-            ),
-            ("config", "object", "Replaces the old one"),
-            ("version_description", "string", "What has changed"),
-        ],
-    },
-    Tool {
-        name: "llma-prompt-label-set",
-        description: "Puts a label such as production on a version. Programs that fetch by label get this version.",
-        scope: "llm_prompt:write",
-        method: Method::PUT,
-        path: "/api/projects/{project_id}/llm_prompts/name/{name}/labels/{label}/",
-        fields: &[
-            ("name*", "string", "Name"),
-            ("label*", "string", "Lower case"),
-            ("version*", "integer", "Version"),
-        ],
-    },
-];
-
-impl Tool {
-    fn has_project(&self) -> bool {
-        self.path.contains("{project_id}")
-    }
-
-    fn describe(&self) -> Value {
-        let mut properties = serde_json::Map::new();
-        let mut required = vec![];
-        if self.has_project() {
-            let text = "From projects-get. Can be left out if the key sees one project only";
-            let about = json!({"type": "integer", "description": text});
-            properties.insert("project_id".into(), about);
-        }
-        for (name, kind, text) in self.fields {
-            let bare = name.trim_end_matches('*');
-            if bare != *name {
-                required.push(bare);
-            }
-            let mut about = json!({"type": kind, "description": text});
-            if *kind == "array" {
-                about["items"] = json!({});
-            }
-            properties.insert(bare.into(), about);
-        }
-        let only_reads = self.scope.ends_with(":read");
-        json!({
-            "name": self.name,
-            "description": self.description,
-            "inputSchema": {
-                "type": "object", "properties": properties, "required": required,
-                "additionalProperties": false,
-            },
-            "annotations": {
-                "readOnlyHint": only_reads,
-                "destructiveHint": self.method == Method::PATCH || self.method == Method::PUT,
-                "openWorldHint": false,
-            },
-        })
-    }
-}
 
 /// `api` has the endpoints that the tools call.
 pub fn router(api: Router) -> Router {
@@ -678,6 +100,13 @@ impl Caller {
             _ if status.is_success() => Ok(serde_json::from_slice(&body).ok()),
             _ => Err(status),
         }
+    }
+
+    /// What another address says that a tool needs first.
+    async fn json(&self, path: &str) -> Result<Value, String> {
+        let (status, body) = self.call(&Method::GET, path, None).await;
+        let text = answered(status, &body)?;
+        serde_json::from_str(&text).map_err(|error| error.to_string())
     }
 
     async fn projects(&self) -> (StatusCode, Vec<u8>) {
@@ -775,25 +204,18 @@ fn failed(id: &Value, code: i32, text: &str) -> Response {
     Json(json!({"jsonrpc": "2.0", "id": id, "error": error})).into_response()
 }
 
+type Arguments = serde_json::Map<String, Value>;
+
 /// The answer of the API as text. `Err` is told to the assistant, which can try again.
 async fn run(caller: &Caller, key: &Key, tool: &Tool, arguments: &Value) -> Result<String, String> {
     if !key.allows(tool.scope) {
         return Err(format!("The API key has no scope {}.", tool.scope));
     }
-    let empty = serde_json::Map::new();
-    let arguments = arguments.as_object().unwrap_or(&empty);
-    let known = |name: &str| {
-        let mut fields = tool.fields.iter();
-        (name == "project_id" && tool.has_project())
-            || fields.any(|field| field.0.trim_end_matches('*') == name)
-    };
-    if let Some(name) = arguments.keys().find(|name| !known(name)) {
-        return Err(format!("{} has no argument `{name}`.", tool.name));
-    }
     let mut path = tool.path.to_owned();
+    let mut arguments = named(tool, arguments)?;
     if tool.has_project() {
-        let project = match arguments.get("project_id") {
-            Some(id) => plain(id),
+        let project = match arguments.remove("project_id") {
+            Some(id) => plain(&id),
             None => match key.scoped_teams.as_deref() {
                 Some([only]) => only.to_string(),
                 _ => only_project(caller).await?,
@@ -801,75 +223,301 @@ async fn run(caller: &Caller, key: &Key, tool: &Tool, arguments: &Value) -> Resu
         };
         path = path.replace("{project_id}", &encoded(&project));
     }
-    let mut rest = serde_json::Map::new();
-    for (name, _, _) in tool.fields {
-        let bare = name.trim_end_matches('*');
-        let Some(value) = arguments.get(bare).filter(|value| !value.is_null()) else {
-            if bare != *name {
-                return Err(format!("{} needs the argument `{bare}`.", tool.name));
+    let detail = arguments.remove("detail");
+    match tool.does {
+        Does::Nothing | Does::Asks(_) | Does::Sql => {}
+        Does::Adds(name, value) => {
+            let value = serde_json::from_str(value).unwrap_or_default();
+            arguments.insert(name.into(), value);
+        }
+        Does::Costs => {
+            let days = arguments.remove("days").and_then(|days| days.as_u64());
+            let from = format!("-{}d", days.unwrap_or(6));
+            arguments.insert("date_from".into(), from.into());
+        }
+        Does::Flag => {
+            let wanted = plain(&arguments.remove("key").unwrap_or_default());
+            let list = format!("feature_flags/?key={}", encoded(&wanted));
+            let list = caller.json(&beside(&path, &list)).await?;
+            let mut rows = list["results"].as_array().into_iter().flatten();
+            // The filter knows no difference between upper and lower case.
+            let Some(flag) = rows.find(|flag| flag["key"] == *wanted) else {
+                return Ok(json!({"found": false, "key": wanted}).to_string());
+            };
+            arguments.insert("id".into(), flag["id"].clone());
+        }
+        Does::Event => {
+            let wanted = plain(&arguments.remove("eventName").unwrap_or_default());
+            let one = format!("event_definitions/by_name/?name={}", encoded(&wanted));
+            let one = caller.json(&beside(&path, &one)).await;
+            let one = one.map_err(|error| format!("There is no event {wanted}. {error}"))?;
+            arguments = data(arguments);
+            arguments.insert("id".into(), one["id"].clone());
+        }
+        Does::Property => {
+            let wanted = plain(&arguments.remove("propertyName").unwrap_or_default());
+            let kind = arguments.remove("type").unwrap_or_else(|| "event".into());
+            let mut list = format!(
+                "property_definitions/?limit=500&type={}&search={}",
+                encoded(&plain(&kind)),
+                encoded(&wanted)
+            );
+            if let Some(index) = arguments.remove("groupTypeIndex") {
+                list.push_str(&format!("&group_type_index={}", encoded(&plain(&index))));
             }
-            continue;
-        };
-        let place = format!("{{{bare}}}");
-        if path.contains(&place) {
-            path = path.replace(&place, &encoded(&plain(value)));
-        } else {
-            rest.insert(bare.into(), value.clone());
+            let list = caller.json(&beside(&path, &list)).await?;
+            let mut rows = list["results"].as_array().into_iter().flatten();
+            let one = rows.find(|row| row["name"] == *wanted);
+            let one = one.ok_or_else(|| format!("There is no property {wanted}."))?;
+            arguments = data(arguments);
+            arguments.insert("id".into(), one["id"].clone());
+        }
+        Does::Schema => {
+            path.push_str(&schema(caller, &path, &arguments["query"]).await?);
+            arguments.clear();
         }
     }
-    if path.ends_with("/query/") && path.starts_with("/api/environments/") {
-        add_kind(tool.name, &mut rest);
+    let places: Vec<_> = arguments.keys().cloned().collect();
+    for name in places {
+        let place = format!("{{{name}}}");
+        if path.contains(&place)
+            && let Some(value) = arguments.remove(&name)
+        {
+            path = path.replace(&place, &encoded(&plain(&value)));
+        }
     }
-    if tool.name.contains("delete") {
-        rest.insert("deleted".into(), true.into());
+    match tool.does {
+        Does::Asks(kind) => {
+            // Like the web app does for a new insight.
+            if !arguments.contains_key("filterTestAccounts")
+                && tool.names().any(|name| name.0 == "filterTestAccounts")
+                && leaves_out_tests(caller, &path).await
+            {
+                arguments.insert("filterTestAccounts".into(), true.into());
+            }
+            arguments.insert("kind".into(), kind.into());
+            arguments = Arguments::from_iter([("query".into(), arguments.into())]);
+        }
+        Does::Sql => {
+            arguments.insert("kind".into(), "HogQLQuery".into());
+            arguments = Arguments::from_iter([("query".into(), arguments.into())]);
+        }
+        _ => {}
     }
     let (status, body) = if tool.method == Method::GET {
-        for (n, (name, value)) in rest.iter().enumerate() {
-            path.push(if n == 0 { '?' } else { '&' });
+        for (name, value) in &arguments {
+            path.push(if path.contains('?') { '&' } else { '?' });
             path.push_str(&format!("{name}={}", encoded(&plain(value))));
         }
         caller.call(&tool.method, &path, None).await
     } else {
-        caller.call(&tool.method, &path, Some(&rest.into())).await
+        let body = arguments.into();
+        caller.call(&tool.method, &path, Some(&body)).await
     };
-    let text = String::from_utf8_lossy(&body);
-    if !status.is_success() {
-        let detail = serde_json::from_slice::<Value>(&body);
-        let detail = detail
-            .ok()
-            .and_then(|body| body["detail"].as_str().map(str::to_owned));
-        let detail = detail.unwrap_or_else(|| text.chars().take(500).collect());
-        let detail = match detail.as_str() {
-            "" => "This server has no such endpoint.",
-            text => text,
-        };
-        return Err(format!("{}: {detail}", status.as_u16()));
+    let text = answered(status, &body)?;
+    if let Some(detail) = detail
+        && detail != "full"
+    {
+        return Ok(cut(&without_content(&text)));
     }
-    Ok(match text.char_indices().nth(MAX_TEXT) {
-        Some((end, _)) => format!("{}\n\n[Cut here. Ask for less.]", &text[..end]),
-        None => text.into_owned(),
+    if matches!(tool.does, Does::Asks("TraceQuery" | "TracesQuery")) && text.len() > MAX_TEXT {
+        let note = "[Too long for detail full, so this is the summary. query-llm-event has the content of one event.]";
+        return Ok(format!("{note}\n\n{}", cut(&without_content(&text))));
+    }
+    Ok(match text.is_empty() {
+        true => "Done.".into(),
+        false => cut(&text),
     })
 }
 
-/// Makes the arguments of a query tool a query node.
-fn add_kind(tool: &str, body: &mut serde_json::Map<String, Value>) {
-    let kind = match tool {
-        "query-trends" => "TrendsQuery",
-        "query-funnel" => "FunnelsQuery",
-        "query-retention" => "RetentionQuery",
-        "query-stickiness" => "StickinessQuery",
-        "query-lifecycle" => "LifecycleQuery",
-        "query-paths" => "PathsQuery",
-        "execute-sql" => {
-            let text = body.remove("query").unwrap_or_default();
-            body.insert("query".into(), json!({"kind": "HogQLQuery", "query": text}));
-            return;
+/// The arguments under the names of our API. Assistants mix up `traceId` and `trace_id`.
+fn named(tool: &Tool, given: &Value) -> Result<Arguments, String> {
+    let mut arguments = Arguments::new();
+    let is_open = matches!(tool.does, Does::Asks(_));
+    for (name, value) in given.as_object().into_iter().flatten() {
+        if value.is_null() && !is_open {
+            continue;
         }
-        _ => return,
-    };
-    if let Some(Value::Object(node)) = body.get_mut("query") {
-        node.insert("kind".into(), kind.into());
+        let alike = |other: &str| other == name || snake(other) == snake(name);
+        let sent = match tool.names().find(|(given, _, _)| alike(given)) {
+            Some((_, sent, _)) => sent,
+            None if tool.has_project() && alike("project_id") => "project_id",
+            None if is_open => name.as_str(),
+            None => return Err(format!("{} has no argument `{name}`.", tool.name)),
+        };
+        arguments.insert(sent.into(), value.clone());
     }
+    for (given, sent, is_needed) in tool.names() {
+        if is_needed && arguments.get(sent).is_none_or(Value::is_null) {
+            return Err(format!("{} needs the argument `{given}`.", tool.name));
+        }
+    }
+    if let Some(direction) = arguments.get_mut("direction") {
+        *direction = plain(direction).to_lowercase().into();
+    }
+    Ok(arguments)
+}
+
+fn snake(name: &str) -> String {
+    let mut out = String::new();
+    for letter in name.chars() {
+        if letter.is_ascii_uppercase() {
+            out.push('_');
+        }
+        out.push(letter.to_ascii_lowercase());
+    }
+    out
+}
+
+/// What is in the argument `data`.
+fn data(mut arguments: Arguments) -> Arguments {
+    match arguments.remove("data") {
+        Some(Value::Object(data)) => data,
+        _ => Arguments::new(),
+    }
+}
+
+/// Another address of the same project.
+fn beside(path: &str, other: &str) -> String {
+    let project = path.split('/').nth(3).unwrap_or_default();
+    format!("/api/projects/{project}/{other}")
+}
+
+async fn leaves_out_tests(caller: &Caller, path: &str) -> bool {
+    let project = path.split('/').nth(3).unwrap_or_default();
+    let project = caller.json(&format!("/api/environments/{project}/")).await;
+    let name = "test_account_filters_default_checked";
+    project.is_ok_and(|project| project[name] == true || project["settings"][name] == true)
+}
+
+/// The rest of the address for `read-data-schema`.
+async fn schema(caller: &Caller, path: &str, query: &Value) -> Result<String, String> {
+    let text = |name: &str| match &query[name] {
+        Value::Null => Err(format!("This kind needs `{name}`.")),
+        value => Ok(encoded(&plain(value))),
+    };
+    let of_events = |names: Vec<Value>| {
+        let names = encoded(&Value::from(names).to_string());
+        format!(
+            "property_definitions/?type=event&event_names={names}&filter_by_event_names=true&limit=500"
+        )
+    };
+    let entity = async || {
+        let wanted = plain(&query["entity"]).to_lowercase();
+        let one = wanted.trim_end_matches('s');
+        if one == "person" {
+            return Ok(None);
+        }
+        let types = caller.json(&beside(path, "groups_types/")).await?;
+        let types = types.as_array().or_else(|| types["results"].as_array());
+        let mut types = types.into_iter().flatten();
+        let found = types.find(|kind| {
+            let name = kind["group_type"].as_str().unwrap_or_default();
+            name.to_lowercase().trim_end_matches('s') == one
+        });
+        let found = found.map(|kind| Some(kind["group_type_index"].to_string()));
+        found.ok_or_else(|| format!("There is no entity {wanted}. Use person or a group type."))
+    };
+    Ok(match query["kind"].as_str().unwrap_or_default() {
+        "events" => {
+            let limit = query["limit"].as_u64().unwrap_or(500);
+            let offset = query["offset"].as_u64().unwrap_or(0);
+            format!("event_definitions/?limit={limit}&offset={offset}")
+        }
+        "actions" => "actions/?limit=500".into(),
+        "event_properties" => {
+            text("event_name")?;
+            of_events(vec![query["event_name"].clone()])
+        }
+        "action_properties" => {
+            let action = format!("actions/{}/", text("action_id")?);
+            let action = caller.json(&beside(path, &action)).await?;
+            let steps = action["steps"].as_array().into_iter().flatten();
+            let events = steps.map(|step| step["event"].clone());
+            of_events(events.filter(Value::is_string).collect())
+        }
+        "entity_properties" => match entity().await? {
+            None => "property_definitions/?type=person&limit=500".into(),
+            Some(index) => {
+                format!("property_definitions/?type=group&group_type_index={index}&limit=500")
+            }
+        },
+        "event_property_values" => format!(
+            "events/values/?key={}&event_names={}",
+            text("property_name")?,
+            encoded(&json!([query["event_name"]]).to_string())
+        ),
+        "entity_property_values" => {
+            let key = text("property_name")?;
+            match entity().await? {
+                None => format!("persons/values/?key={key}"),
+                Some(index) => {
+                    format!("groups/property_values/?group_type_index={index}&key={key}")
+                }
+            }
+        }
+        _ => {
+            return Err("kind is events, event_properties, entity_properties, action_properties, event_property_values, entity_property_values or actions.".into());
+        }
+    })
+}
+
+/// Leaves out what people and models said.
+fn without_content(text: &str) -> String {
+    const CONTENT: [&str; 6] = [
+        "$ai_input",
+        "$ai_output",
+        "$ai_output_choices",
+        "$ai_input_state",
+        "$ai_output_state",
+        "$ai_tools",
+    ];
+    let Ok(mut answer) = serde_json::from_str::<Value>(text) else {
+        return text.to_owned();
+    };
+    let traces = answer["results"].as_array_mut().into_iter().flatten();
+    for trace in traces {
+        for state in ["inputState", "outputState"] {
+            if let Some(trace) = trace.as_object_mut() {
+                trace.remove(state);
+            }
+        }
+        for event in trace["events"].as_array_mut().into_iter().flatten() {
+            let Some(properties) = event["properties"].as_object_mut() else {
+                continue;
+            };
+            let left = CONTENT.iter();
+            let left: Vec<_> = left
+                .filter(|name| properties.remove(**name).is_some())
+                .collect();
+            if !left.is_empty() {
+                event["left_out"] = json!(left);
+            }
+        }
+    }
+    answer.to_string()
+}
+
+fn cut(text: &str) -> String {
+    match text.char_indices().nth(MAX_TEXT) {
+        Some((end, _)) => format!("{}\n\n[Cut here. Ask for less.]", &text[..end]),
+        None => text.to_owned(),
+    }
+}
+
+fn answered(status: StatusCode, body: &[u8]) -> Result<String, String> {
+    let text = String::from_utf8_lossy(body);
+    if status.is_success() {
+        return Ok(text.into_owned());
+    }
+    let detail = serde_json::from_slice::<Value>(body).ok();
+    let detail = detail.and_then(|body| body["detail"].as_str().map(str::to_owned));
+    let detail = detail.unwrap_or_else(|| text.chars().take(500).collect());
+    let detail = match detail.as_str() {
+        "" => "This server has no such endpoint.",
+        text => text,
+    };
+    Err(format!("{}: {detail}", status.as_u16()))
 }
 
 async fn only_project(caller: &Caller) -> Result<String, String> {
@@ -1013,7 +661,7 @@ mod tests {
             gone,
             r#"PATCH /api/projects/1/insights/a/ {"deleted":true}"#
         );
-        let trends = asked("query-trends", json!({"query": {"series": []}})).await;
+        let trends = asked("query-trends", json!({"series": []})).await;
         assert!(
             trends.ends_with(r#"{"query":{"kind":"TrendsQuery","series":[]}}"#),
             "{trends}"
@@ -1035,7 +683,7 @@ mod tests {
         let list = json!({"jsonrpc": "2.0", "id": 1, "method": "tools/list"});
         let (_, body) = send(Some("flags"), list).await;
         let tools = body["result"]["tools"].as_array().unwrap().clone();
-        assert_eq!(tools.len(), 5, "writing includes reading");
+        assert_eq!(tools.len(), 11, "writing includes reading");
         assert!(
             tools
                 .iter()

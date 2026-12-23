@@ -118,6 +118,195 @@ async fn until<T>(what: &str, mut check: impl AsyncFnMut() -> Option<T>) -> T {
     panic!("{what} did not happen")
 }
 
+/// Tools with PostHog's arguments, against the real endpoints.
+async fn the_tools(ann: &Person, key: &str, trace: &str) {
+    let ask = async |name: &str, arguments: Value| {
+        let (text, failed) = ann.tool(key, name, arguments).await;
+        assert!(!failed, "{name}: {text}");
+        serde_json::from_str::<Value>(&text).unwrap_or_else(|_| Value::from(text))
+    };
+    let refused = async |name: &str, arguments: Value, says: &str| {
+        let (text, failed) = ann.tool(key, name, arguments).await;
+        assert!(failed && text.contains(says), "{name}: {text}");
+    };
+    let week = json!({"date_from": "-7d"});
+    let series = json!([{"kind": "EventsNode", "event": "$ai_generation"}]);
+
+    // Queries, with their fields as arguments
+    let trends = json!({"series": series, "dateRange": week});
+    let answer = ask("query-trends", trends.clone()).await;
+    assert_eq!(answer["results"][0]["count"], 1.0, "{answer}");
+    let day = answer["results"][0]["days"].as_array().unwrap().last();
+    let mut source = trends.clone();
+    source["kind"] = "TrendsQuery".into();
+    let actors = json!({"source": source, "day": day, "series": 0});
+    let actors = ask("query-trends-actors", actors).await;
+    assert!(actors.to_string().contains("someone"), "{actors}");
+    let funnel = json!({"series": [series[0], series[0]], "date_range": week});
+    let answer = ask("query-funnel", funnel).await;
+    assert_eq!(answer["results"][0]["count"], 1, "{answer}");
+    let overview = json!({"properties": [], "dateRange": week});
+    assert!(ask("query-web-overview", overview).await["results"].is_array());
+    let filtered = json!({"query": "SELECT count() FROM events WHERE {filters}",
+        "filters": {"dateRange": week}});
+    assert!(ask("execute-sql", filtered).await["results"][0][0].as_i64() > Some(1));
+    refused("query-funnel", json!({}), "`series`").await;
+
+    // Traces
+    let traces = ask(
+        "query-llm-traces-list",
+        json!({"dateRange": week, "detail": "summary"}),
+    );
+    let traces = traces.await;
+    assert_eq!(traces["results"][0]["id"], trace, "{traces}");
+    let full = ask("query-llm-trace", json!({"traceId": trace})).await;
+    assert!(full.to_string().contains("What is up?"), "{full}");
+    let less = json!({"trace_id": trace, "detail": "summary"});
+    let less = ask("query-llm-trace", less).await.to_string();
+    assert!(
+        !less.contains("What is up?") && less.contains("gpt-4o-mini"),
+        "{less}"
+    );
+    let costs = ask("get-llm-total-costs-for-project", json!({"days": 3})).await;
+    assert!(costs.to_string().contains("0.00045"), "{costs}");
+
+    // What data there is. Definitions follow the events after a while.
+    let events = json!({"query": {"kind": "events"}});
+    until("the definitions", async || {
+        let list = ask("read-data-schema", events.clone()).await.to_string();
+        list.contains("$ai_generation").then_some(())
+    })
+    .await;
+    for (query, expected) in [
+        (
+            json!({"kind": "event_properties", "event_name": "$ai_generation"}),
+            "$ai_model",
+        ),
+        (
+            json!({"kind": "event_property_values", "event_name": "$ai_generation",
+            "property_name": "$ai_model"}),
+            "gpt-4o-mini",
+        ),
+        (
+            json!({"kind": "entity_properties", "entity": "person"}),
+            "results",
+        ),
+        (json!({"kind": "actions"}), "results"),
+    ] {
+        let answer = ask("read-data-schema", json!({"query": query})).await;
+        assert!(answer.to_string().contains(expected), "{query}: {answer}");
+    }
+    let planet = json!({"query": {"kind": "entity_properties", "entity": "planet"}});
+    refused("read-data-schema", planet, "planet").await;
+    refused("read-data-schema", json!({"query": {}}), "kind is events").await;
+    let change = json!({"eventName": "$ai_generation", "data": {"description": "A call"}});
+    ask("event-definition-update", change).await;
+    let event = ask(
+        "event-definition-get",
+        json!({"eventName": "$ai_generation"}),
+    )
+    .await;
+    assert_eq!(event["description"], "A call");
+    refused(
+        "event-definition-get",
+        json!({"eventName": "nothing"}),
+        "no event",
+    )
+    .await;
+    let change = json!({"propertyName": "$ai_model", "data": {"description": "Which model"}});
+    let property = ask("property-definition-update", change).await;
+    assert_eq!(property["description"], "Which model", "{property}");
+    let action = json!({"name": "Asked", "steps": [{"event": "$ai_generation"}]});
+    let action = ask("action-create", action).await["id"].clone();
+    let of_action = json!({"query": {"kind": "action_properties", "action_id": action}});
+    let of_action = ask("read-data-schema", of_action).await;
+    assert!(of_action.to_string().contains("$ai_model"), "{of_action}");
+    ask("action-delete", json!({"id": action})).await;
+    let note = json!({"content": "Release", "date_marker": "2026-01-01T00:00:00Z"});
+    let note = ask("annotation-create", note).await["id"].clone();
+    ask("annotation-delete", json!({"id": note})).await;
+
+    // Insights and dashboards
+    let dashboard = ask("dashboard-create", json!({"name": "AI"})).await["id"].clone();
+    let insight = json!({"name": "Calls", "dashboards": [dashboard],
+        "query": {"kind": "InsightVizNode", "source": source}});
+    let insight = ask("insight-create", insight).await;
+    let list = ask("insights-list", json!({"search": "Calls"})).await;
+    assert_eq!(list["count"], 1, "{list}");
+    for id in [&insight["id"], &insight["short_id"]] {
+        let run = ask("insight-query", json!({"insightId": id})).await;
+        assert_eq!(run["result"][0]["count"], 1.0, "{run}");
+    }
+    let renamed = json!({"id": insight["id"], "name": "All calls"});
+    assert_eq!(ask("insight-update", renamed).await["name"], "All calls");
+    let text = json!({"id": dashboard, "body": "# Notes"});
+    let text = ask("dashboard-create-tile", text).await["id"].clone();
+    let run = ask("dashboard-insights-run", json!({"id": dashboard})).await;
+    let tiles = run["tiles"].as_array().unwrap();
+    assert_eq!(tiles.len(), 2, "{run}");
+    let chart = tiles.iter().find(|tile| tile["id"] != text).unwrap();
+    assert_eq!(chart["insight"]["result"][0]["count"], 1.0, "{chart}");
+    let order = json!({"id": dashboard, "tile_order": [text, chart["id"]]});
+    ask("dashboard-reorder-tiles", order).await;
+    ask(
+        "dashboard-delete-tile",
+        json!({"id": dashboard, "tile_id": text}),
+    )
+    .await;
+    let left = ask("dashboard-get", json!({"id": dashboard, "basic": true})).await;
+    assert_eq!(left["tiles"].as_array().unwrap().len(), 1, "{left}");
+    ask("insight-delete", json!({"id": insight["id"]})).await;
+    ask("dashboard-delete", json!({"id": dashboard})).await;
+    refused("dashboard-get", json!({"id": dashboard}), "404").await;
+
+    // Flags, people, cohorts and prompts
+    let flag = ask(
+        "feature-flag-get-definition-by-key",
+        json!({"key": "from-mcp"}),
+    )
+    .await;
+    assert_eq!(flag["active"], false, "{flag}");
+    let missing = ask(
+        "feature-flag-get-definition-by-key",
+        json!({"key": "From-mcp"}),
+    )
+    .await;
+    assert_eq!(missing["found"], false);
+    let id = json!({"id": flag["id"]});
+    assert_eq!(ask("feature-flag-enable", id.clone()).await["active"], true);
+    assert_eq!(ask("feature-flag-disable", id).await["active"], false);
+    let person = ask("persons-list", json!({"distinct_id": "someone"})).await;
+    let person = person["results"][0]["id"].clone();
+    ask(
+        "persons-property-set",
+        json!({"id": person, "key": "plan", "value": "pro"}),
+    )
+    .await;
+    ask(
+        "persons-property-delete",
+        json!({"id": person, "unset": "plan"}),
+    )
+    .await;
+    let cohort = json!({"name": "Everybody", "is_static": true});
+    let cohort = ask("cohorts-create", cohort).await["id"].clone();
+    assert_eq!(
+        ask("cohorts-retrieve", json!({"id": cohort})).await["name"],
+        "Everybody"
+    );
+    let sessions = json!({"date_from": "-1d", "order_direction": "DESC"});
+    assert_eq!(
+        ask("query-session-recordings-list", sessions).await["results"],
+        json!([])
+    );
+    let label = json!({"prompt_name": "greeting", "label_name": "production", "version": 1});
+    ask("llma-prompt-label-set", label).await;
+    let got = json!({"prompt_name": "greeting", "label": "production"});
+    assert_eq!(ask("llma-prompt-get", got.clone()).await["prompt"], "Hello");
+    let label = json!({"prompt_name": "greeting", "label_name": "production"});
+    ask("llma-prompt-label-delete", label).await;
+    refused("llma-prompt-get", got, "404").await;
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn from_the_sdk_to_the_assistant() {
     let data = tempfile::tempdir().unwrap();
@@ -207,11 +396,13 @@ async fn from_the_sdk_to_the_assistant() {
         .await;
     assert!(failed && error.starts_with("400"), "{error}");
 
+    the_tools(&ann, &all, trace).await;
+
     // Only what the key may do.
     let flags = ann.key(&["feature_flag:read"]).await;
     let (_, list) = ann.mcp(&flags, "tools/list", json!({})).await;
     let tools = list["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 2, "{tools:?}");
+    assert_eq!(tools.len(), 4, "{tools:?}");
     let own = json!({"project_id": ann.project});
     let (text, failed) = ann.tool(&flags, "feature-flag-get-all", own.clone()).await;
     assert!(!failed && text.contains("from-mcp"), "{text}");

@@ -195,7 +195,7 @@ async fn a_list_of_traces() {
     );
     assert_eq!(
         (&calls["totalLatency"], &calls["totalCost"]),
-        (&json!(2.0), &json!(0.0))
+        (&json!(2.0), &json!(0))
     );
     assert_eq!(
         (&calls["errorCount"], &calls["isSupportTrace"]),
