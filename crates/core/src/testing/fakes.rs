@@ -348,7 +348,8 @@ pub async fn seed(context: &Context) {
     for statement in [
         "SELECT pg_advisory_xact_lock(7001)",
         "INSERT INTO organizations (id, name, slug) \
-         VALUES ('00000000-0000-0000-0000-000000000001', 'Test', 'test') ON CONFLICT DO NOTHING",
+         VALUES ('00000000-0000-0000-0000-000000000001', 'Test', 'zz-seeded-for-tests') \
+         ON CONFLICT (id) DO NOTHING",
         "INSERT INTO users (id, email) VALUES (1, 'user1@example.com') ON CONFLICT DO NOTHING",
         "INSERT INTO organization_members (organization_id, user_id, level) \
          VALUES ('00000000-0000-0000-0000-000000000001', 1, 15) ON CONFLICT DO NOTHING",
