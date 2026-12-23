@@ -136,6 +136,16 @@ const LEFT: &[(&str, &str)] = &[
         "groups of properties",
     ),
     (
+        "posthog_sessionrecordingviewed",
+        "who has seen which recording",
+    ),
+];
+
+/// Mapped tables that nobody misses: made again from the events, or technical.
+/// The same for tables that are newer than `postgres-columns.json`. Their names are from the
+/// schema of a real PostHog. They hold rules, which must not hide among unknown tables.
+const LEFT_NEWER: &[(&str, &str)] = &[
+    (
         "posthog_eventfilterconfig",
         "filters that drop events when they arrive. The new instance stores such events: stop \
          sending them, or drop them in front of it",
@@ -167,13 +177,8 @@ const LEFT: &[(&str, &str)] = &[
         "feature_flags_teamfeatureflagpolicyconfig",
         "rules for flags: tags that they need, and the hosts that may ask for them",
     ),
-    (
-        "posthog_sessionrecordingviewed",
-        "who has seen which recording",
-    ),
 ];
 
-/// Mapped tables that nobody misses: made again from the events, or technical.
 /// Who must agree to a change. Without it somebody can do alone what they must not.
 const APPROVALS: &str = "posthog_approvalpolicy";
 
@@ -201,7 +206,7 @@ fn fate(table: &str) -> Option<Fate> {
     {
         return Some(Fate::Product);
     }
-    if let Some((_, what)) = LEFT.iter().find(|(name, _)| *name == table) {
+    if let Some((_, what)) = { LEFT.iter().chain(LEFT_NEWER) }.find(|(name, _)| *name == table) {
         return Some(Fate::Left(what));
     }
     MADE_AGAIN.contains(&table).then_some(Fate::MadeAgain)
@@ -510,6 +515,18 @@ mod tests {
             assert!(CHECKED.iter().all(|(name, _)| name != table), "{table}");
             assert!(KNOWN.contains_key(*table), "{table}");
         }
+    }
+
+    #[test]
+    fn newer_tables_are_on_one_list() {
+        for (table, _) in LEFT_NEWER {
+            assert!(matches!(fate(table), Some(Fate::Left(_))), "{table}");
+            assert!(LEFT.iter().all(|(name, _)| name != table), "{table}");
+            // With a newer map it belongs to `LEFT`.
+            assert!(!KNOWN.contains_key(*table), "{table}");
+        }
+        // It has its own finding, and no other list may hide it.
+        assert_eq!(fate(APPROVALS), None);
     }
 
     /// `CHECKED` must not say that a check reads a table when none does.
