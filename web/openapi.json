@@ -27,6 +27,315 @@
         }
       }
     },
+    "/_preflight/": {
+      "get": {
+        "tags": [
+          "login"
+        ],
+        "summary": "What the login page needs to know.",
+        "operationId": "getPreflight",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Preflight"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/environments/{environment}/": {
+      "get": {
+        "tags": [
+          "environments"
+        ],
+        "operationId": "getEnvironment",
+        "parameters": [
+          {
+            "name": "environment",
+            "in": "path",
+            "description": "Id, or `@current`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Environment"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "environments"
+        ],
+        "summary": "Needs an admin of the organisation. The last environment of a project can only\ngo with the project. Captured events are not removed by this.",
+        "operationId": "deleteEnvironment",
+        "parameters": [
+          {
+            "name": "environment",
+            "in": "path",
+            "description": "Id, or `@current`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "environments"
+        ],
+        "summary": "Changes only what is sent. Needs an admin of the project.",
+        "operationId": "updateEnvironment",
+        "parameters": [
+          {
+            "name": "environment",
+            "in": "path",
+            "description": "Id, or `@current`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateEnvironment"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Environment"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/environments/{environment}/project_secret_api_keys/": {
+      "get": {
+        "tags": [
+          "api keys"
+        ],
+        "summary": "Secret keys of the environment that still work. Needs an admin of the project.",
+        "operationId": "listSecretKeys",
+        "parameters": [
+          {
+            "name": "environment",
+            "in": "path",
+            "description": "Id, or `@current`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/SecretKey"
+                  }
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "api keys"
+        ],
+        "summary": "A key for servers. It belongs to the environment and stays when its creator\nleaves. Needs an admin of the project with a session.",
+        "operationId": "createSecretKey",
+        "parameters": [
+          {
+            "name": "environment",
+            "in": "path",
+            "description": "Id, or `@current`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateSecretKey"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SecretKey"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/environments/{environment}/project_secret_api_keys/{key}/": {
+      "delete": {
+        "tags": [
+          "api keys"
+        ],
+        "summary": "The key stops working at once. Needs an admin of the project with a session.",
+        "operationId": "revokeSecretKey",
+        "parameters": [
+          {
+            "name": "environment",
+            "in": "path",
+            "description": "Id, or `@current`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "key",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/environments/{environment}/reset_token/": {
+      "patch": {
+        "tags": [
+          "environments"
+        ],
+        "summary": "Gives the environment a new token. SDKs with the old one stop working within\nseconds, and their events are lost. Needs an admin of the project.",
+        "operationId": "resetEnvironmentToken",
+        "parameters": [
+          {
+            "name": "environment",
+            "in": "path",
+            "description": "Id, or `@current`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Environment"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/instance/jobs": {
       "get": {
         "summary": "Newest first.",
@@ -261,30 +570,129 @@
         }
       }
     },
-    "/api/projects/{team_id}/feature_flags": {
-      "get": {
+    "/api/login/": {
+      "post": {
         "tags": [
-          "feature_flags"
+          "login"
         ],
-        "summary": "Lists the feature flags of a project.",
-        "operationId": "listFeatureFlags",
-        "parameters": [
-          {
-            "name": "team_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "format": "int64"
+        "summary": "Starts a session. Someone with a second factor gets 401 with the code\n`2fa_required` and a cookie that only works for `/api/login/token/`.",
+        "operationId": "login",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Login"
+              }
             }
           },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Success"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/login/token/": {
+      "post": {
+        "tags": [
+          "login"
+        ],
+        "summary": "Second step of the login.",
+        "operationId": "loginSecondFactor",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SecondFactor"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Success"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/logout/": {
+      "post": {
+        "tags": [
+          "login"
+        ],
+        "summary": "Ends the session. Also works without one.",
+        "operationId": "logout",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Success"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/organizations/": {
+      "get": {
+        "tags": [
+          "organizations"
+        ],
+        "summary": "The organisations of the caller.",
+        "operationId": "listOrganizations",
+        "parameters": [
           {
             "name": "limit",
             "in": "query",
+            "description": "Default 100, at most 500.",
             "required": false,
             "schema": {
               "type": "integer",
-              "format": "int64"
+              "minimum": 0
             }
           },
           {
@@ -293,104 +701,7 @@
             "required": false,
             "schema": {
               "type": "integer",
-              "format": "int64"
-            }
-          },
-          {
-            "name": "search",
-            "in": "query",
-            "description": "In the key or the name. Spaces, `-` and `_` are the same.",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "active",
-            "in": "query",
-            "description": "`true`, `false`, or `STALE`: enabled, 30 days old, and with one result for\neverybody.",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "archived",
-            "in": "query",
-            "description": "Without it, archived flags are left out.",
-            "required": false,
-            "schema": {
-              "type": "boolean"
-            }
-          },
-          {
-            "name": "deleted",
-            "in": "query",
-            "description": "Only deleted flags.",
-            "required": false,
-            "schema": {
-              "type": "boolean"
-            }
-          },
-          {
-            "name": "type",
-            "in": "query",
-            "description": "`boolean`, `multivariant`, `experiment` or `remote_config`.",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "created_by_id",
-            "in": "query",
-            "description": "Ids of users, with commas or as a JSON list.",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "ids",
-            "in": "query",
-            "description": "Ids of flags, with commas or as a JSON list.",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "key",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "evaluation_runtime",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "tags",
-            "in": "query",
-            "description": "Flags with one of these tags. A JSON list.",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "order",
-            "in": "query",
-            "description": "`key`, `name`, `active`, `version`, `created_at` or `updated_at`, with `-` for\nthe reverse order.",
-            "required": false,
-            "schema": {
-              "type": "string"
+              "minimum": 0
             }
           }
         ],
@@ -399,7 +710,16 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Page_FeatureFlag"
+                  "$ref": "#/components/schemas/Page_OrganizationBasic"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -408,26 +728,15 @@
       },
       "post": {
         "tags": [
-          "feature_flags"
+          "organizations"
         ],
-        "summary": "Creates a feature flag.",
-        "operationId": "createFeatureFlag",
-        "parameters": [
-          {
-            "name": "team_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "format": "int64"
-            }
-          }
-        ],
+        "summary": "Only for those who manage the instance, and with a session.",
+        "operationId": "createOrganization",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/FlagChange"
+                "$ref": "#/components/schemas/CreateOrganization"
               }
             }
           },
@@ -438,7 +747,16 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/FeatureFlag"
+                  "$ref": "#/components/schemas/Organization"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -446,18 +764,161 @@
         }
       }
     },
-    "/api/projects/{team_id}/feature_flags/activity": {
+    "/api/organizations/{organization}/": {
       "get": {
         "tags": [
-          "feature_flags"
+          "organizations"
         ],
-        "summary": "What happened to all feature flags.",
-        "operationId": "listFeatureFlagActivity",
+        "operationId": "getOrganization",
         "parameters": [
           {
-            "name": "team_id",
+            "name": "organization",
             "in": "path",
+            "description": "Id, or `@current`",
             "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Organization"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "organizations"
+        ],
+        "summary": "Deletes the organisation with its projects, settings and tokens. Needs an\nowner with a session. Captured events are not removed by this.",
+        "operationId": "deleteOrganization",
+        "parameters": [
+          {
+            "name": "organization",
+            "in": "path",
+            "description": "Id, or `@current`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "organizations"
+        ],
+        "summary": "Needs an admin, and a session to change `enforce_2fa`.",
+        "operationId": "updateOrganization",
+        "parameters": [
+          {
+            "name": "organization",
+            "in": "path",
+            "description": "Id, or `@current`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateOrganization"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Organization"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/organizations/{organization}/activity_log/": {
+      "get": {
+        "tags": [
+          "organizations"
+        ],
+        "summary": "What happened in the organisation. For admins, since it names private projects.",
+        "operationId": "listOrganizationActivity",
+        "parameters": [
+          {
+            "name": "organization",
+            "in": "path",
+            "description": "Id, or `@current`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "scope",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "item_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "description": "Only entries older than the one with this id.",
+            "required": false,
             "schema": {
               "type": "integer",
               "format": "int64"
@@ -466,17 +927,7 @@
           {
             "name": "limit",
             "in": "query",
-            "description": "Entries per page, at most 100.",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "format": "int64"
-            }
-          },
-          {
-            "name": "page",
-            "in": "query",
-            "description": "Starts at 1.",
+            "description": "Default 100, at most 500.",
             "required": false,
             "schema": {
               "type": "integer",
@@ -489,7 +940,16 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ActivityPage"
+                  "$ref": "#/components/schemas/ActivityList"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -497,38 +957,40 @@
         }
       }
     },
-    "/api/projects/{team_id}/feature_flags/evaluation_reasons": {
+    "/api/organizations/{organization}/invites/": {
       "get": {
         "tags": [
-          "feature_flags"
+          "organizations"
         ],
-        "summary": "What one person gets from every flag, and why.",
-        "operationId": "getFeatureFlagReasons",
+        "summary": "Needs an admin. Invites above the caller's level are left out.",
+        "operationId": "listInvites",
         "parameters": [
           {
-            "name": "team_id",
+            "name": "organization",
             "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "format": "int64"
-            }
-          },
-          {
-            "name": "distinct_id",
-            "in": "query",
+            "description": "Id, or `@current`",
             "required": true,
             "schema": {
               "type": "string"
             }
           },
           {
-            "name": "groups",
+            "name": "limit",
             "in": "query",
-            "description": "Keys of the groups by their type, as a JSON object.",
+            "description": "Default 100, at most 500.",
             "required": false,
             "schema": {
-              "type": "string"
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
             }
           }
         ],
@@ -537,398 +999,465 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "type": "object",
-                  "additionalProperties": {
-                    "$ref": "#/components/schemas/FlagReason"
+                  "$ref": "#/components/schemas/Page_Invite"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "organizations"
+        ],
+        "summary": "Needs an admin. Works for 3 days, and replaces an earlier invite for the same\naddress. Needs a session.",
+        "operationId": "createInvite",
+        "parameters": [
+          {
+            "name": "organization",
+            "in": "path",
+            "description": "Id, or `@current`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateInvite"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/NewInvite"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/organizations/{organization}/invites/{invite}/": {
+      "delete": {
+        "tags": [
+          "organizations"
+        ],
+        "summary": "Needs an admin. An invite above the caller's level is not found.",
+        "operationId": "deleteInvite",
+        "parameters": [
+          {
+            "name": "organization",
+            "in": "path",
+            "description": "Id, or `@current`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "invite",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/organizations/{organization}/members/": {
+      "get": {
+        "tags": [
+          "organizations"
+        ],
+        "summary": "Every member can see the others.",
+        "operationId": "listMembers",
+        "parameters": [
+          {
+            "name": "organization",
+            "in": "path",
+            "description": "Id, or `@current`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Default 100, at most 500.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_Member"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/organizations/{organization}/members/{user}/": {
+      "delete": {
+        "tags": [
+          "organizations"
+        ],
+        "summary": "Removes a member, or leaves with `@me`. Access ends at once, also for the\nuser's API keys, and invites that they sent stop working.",
+        "operationId": "removeMember",
+        "parameters": [
+          {
+            "name": "organization",
+            "in": "path",
+            "description": "Id, or `@current`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "user",
+            "in": "path",
+            "description": "Uuid, or `@me`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "organizations"
+        ],
+        "summary": "Needs an admin, with at least the level of the member. A key can only lower the\nlevel.",
+        "operationId": "updateMember",
+        "parameters": [
+          {
+            "name": "organization",
+            "in": "path",
+            "description": "Id, or `@current`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "user",
+            "in": "path",
+            "description": "Uuid, or `@me`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateMember"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Member"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/organizations/{organization}/members/{user}/password_reset/": {
+      "post": {
+        "tags": [
+          "organizations"
+        ],
+        "summary": "Lets a member set a new password. Sends a mail, or without a mail server\nreturns the link. Whoever has the link controls the account, so the caller\nneeds a session and, in every organisation of the member, to be an admin with\nat least the member's level. The link stops working when the caller loses these\nrights. Without the options the second factor and the API keys stay.",
+        "operationId": "resetMemberPassword",
+        "parameters": [
+          {
+            "name": "organization",
+            "in": "path",
+            "description": "Id, or `@current`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "user",
+            "in": "path",
+            "description": "Uuid",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/ResetOptions"
                   },
-                  "propertyNames": {
-                    "type": "string"
+                  {
+                    "type": "null"
+                  }
+                ]
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResetLink"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/organizations/{organization}/projects/": {
+      "get": {
+        "tags": [
+          "projects"
+        ],
+        "operationId": "listOrganizationProjects",
+        "parameters": [
+          {
+            "name": "organization",
+            "in": "path",
+            "description": "Id, or `@current`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Default 100, at most 500.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_Project"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Needs an admin. The project gets one environment with the same id.",
+        "operationId": "createOrganizationProject",
+        "parameters": [
+          {
+            "name": "organization",
+            "in": "path",
+            "description": "Id, or `@current`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateProject"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Project"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/personal_api_keys/": {
+      "get": {
+        "tags": [
+          "api keys"
+        ],
+        "summary": "The caller's own keys. Needs a session.",
+        "operationId": "listPersonalApiKeys",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/PersonalKey"
                   }
                 }
               }
             }
-          }
-        }
-      }
-    },
-    "/api/projects/{team_id}/feature_flags/user_blast_radius": {
-      "post": {
-        "tags": [
-          "feature_flags"
-        ],
-        "summary": "Counts whom a condition matches. Conditions on other flags are ignored.",
-        "operationId": "getFeatureFlagBlastRadius",
-        "parameters": [
-          {
-            "name": "team_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "format": "int64"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/BlastRadiusRequest"
-              }
-            }
           },
-          "required": true
-        },
-        "responses": {
-          "200": {
+          "4XX": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/BlastRadius"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/projects/{team_id}/feature_flags/{id}": {
-      "get": {
-        "tags": [
-          "feature_flags"
-        ],
-        "summary": "Returns a feature flag.",
-        "operationId": "getFeatureFlag",
-        "parameters": [
-          {
-            "name": "team_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "format": "int64"
-            }
-          },
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "format": "int64"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/FeatureFlag"
-                }
-              }
-            }
-          }
-        }
-      },
-      "delete": {
-        "tags": [
-          "feature_flags"
-        ],
-        "summary": "Not allowed, as in PostHog: a flag is deleted by changing `deleted`.",
-        "operationId": "deleteFeatureFlag",
-        "parameters": [
-          {
-            "name": "team_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "format": "int64"
-            }
-          },
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "format": "int64"
-            }
-          }
-        ],
-        "responses": {
-          "405": {}
-        }
-      },
-      "patch": {
-        "tags": [
-          "feature_flags"
-        ],
-        "summary": "Changes a feature flag. `deleted` deletes and restores it.",
-        "operationId": "updateFeatureFlag",
-        "parameters": [
-          {
-            "name": "team_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "format": "int64"
-            }
-          },
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "format": "int64"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/FlagChange"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/FeatureFlag"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/projects/{team_id}/feature_flags/{id}/activity": {
-      "get": {
-        "tags": [
-          "feature_flags"
-        ],
-        "summary": "What happened to a feature flag.",
-        "operationId": "getFeatureFlagActivity",
-        "parameters": [
-          {
-            "name": "team_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "format": "int64"
-            }
-          },
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "format": "int64"
-            }
-          },
-          {
-            "name": "limit",
-            "in": "query",
-            "description": "Entries per page, at most 100.",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "format": "int64"
-            }
-          },
-          {
-            "name": "page",
-            "in": "query",
-            "description": "Starts at 1.",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "format": "int64"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ActivityPage"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/projects/{team_id}/feature_flags/{id}/copy": {
-      "post": {
-        "tags": [
-          "feature_flags"
-        ],
-        "summary": "Copies a feature flag to other projects. One with the same key is replaced.",
-        "operationId": "copyFeatureFlag",
-        "parameters": [
-          {
-            "name": "team_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "format": "int64"
-            }
-          },
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "format": "int64"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/CopyRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/CopyResult"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/projects/{team_id}/feature_flags/{id}/test_evaluation": {
-      "post": {
-        "tags": [
-          "feature_flags"
-        ],
-        "summary": "What one person gets from a flag now, and why.",
-        "operationId": "testFeatureFlag",
-        "parameters": [
-          {
-            "name": "team_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "format": "int64"
-            }
-          },
-          {
-            "name": "id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "format": "int64"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/TestRequest"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/TestResult"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/projects/{team_id}/scheduled_changes": {
-      "get": {
-        "tags": [
-          "feature_flags"
-        ],
-        "summary": "Lists scheduled changes of flags.",
-        "operationId": "listScheduledChanges",
-        "parameters": [
-          {
-            "name": "team_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "format": "int64"
-            }
-          },
-          {
-            "name": "record_id",
-            "in": "query",
-            "description": "Only changes of this flag.",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "model_name",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "limit",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "format": "int64"
-            }
-          },
-          {
-            "name": "offset",
-            "in": "query",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "format": "int64"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Page_ScheduledChange"
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -937,26 +1466,15 @@
       },
       "post": {
         "tags": [
-          "feature_flags"
+          "api keys"
         ],
-        "summary": "Schedules a change of a flag.",
-        "operationId": "createScheduledChange",
-        "parameters": [
-          {
-            "name": "team_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "format": "int64"
-            }
-          }
-        ],
+        "summary": "The key acts as the user, within its limits, and never gets more than the user\nhas when it is used. Needs a session.",
+        "operationId": "createPersonalApiKey",
         "requestBody": {
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/NewScheduledChange"
+                "$ref": "#/components/schemas/CreatePersonalKey"
               }
             }
           },
@@ -967,7 +1485,16 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ScheduledChange"
+                  "$ref": "#/components/schemas/PersonalKey"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -975,30 +1502,21 @@
         }
       }
     },
-    "/api/projects/{team_id}/scheduled_changes/{id}": {
+    "/api/personal_api_keys/{id}/": {
       "get": {
         "tags": [
-          "feature_flags"
+          "api keys"
         ],
-        "summary": "Returns a scheduled change.",
-        "operationId": "getScheduledChange",
+        "summary": "`@current` is the key that the request is made with. Other ids need a session.",
+        "operationId": "getPersonalApiKey",
         "parameters": [
-          {
-            "name": "team_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "format": "int64"
-            }
-          },
           {
             "name": "id",
             "in": "path",
+            "description": "Id, or `@current`",
             "required": true,
             "schema": {
-              "type": "integer",
-              "format": "int64"
+              "type": "string"
             }
           }
         ],
@@ -1007,7 +1525,16 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ScheduledChange"
+                  "$ref": "#/components/schemas/PersonalKey"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -1016,57 +1543,46 @@
       },
       "delete": {
         "tags": [
-          "feature_flags"
+          "api keys"
         ],
-        "summary": "Cancels a scheduled change.",
-        "operationId": "deleteScheduledChange",
+        "summary": "The key stops working at once. Needs a session.",
+        "operationId": "deletePersonalApiKey",
         "parameters": [
-          {
-            "name": "team_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "format": "int64"
-            }
-          },
           {
             "name": "id",
             "in": "path",
             "required": true,
             "schema": {
-              "type": "integer",
-              "format": "int64"
+              "type": "string"
             }
           }
         ],
         "responses": {
-          "204": {}
+          "204": {},
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
         }
       },
       "patch": {
         "tags": [
-          "feature_flags"
+          "api keys"
         ],
-        "summary": "Changes a scheduled change that is not applied yet.",
-        "operationId": "updateScheduledChange",
+        "summary": "Changes only what is sent. Needs a session.",
+        "operationId": "updatePersonalApiKey",
         "parameters": [
-          {
-            "name": "team_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "format": "int64"
-            }
-          },
           {
             "name": "id",
             "in": "path",
             "required": true,
             "schema": {
-              "type": "integer",
-              "format": "int64"
+              "type": "string"
             }
           }
         ],
@@ -1074,7 +1590,7 @@
           "content": {
             "application/json": {
               "schema": {
-                "$ref": "#/components/schemas/ScheduledChangeEdit"
+                "$ref": "#/components/schemas/UpdatePersonalKey"
               }
             }
           },
@@ -1085,7 +1601,1355 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/ScheduledChange"
+                  "$ref": "#/components/schemas/PersonalKey"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/personal_api_keys/{id}/roll/": {
+      "post": {
+        "tags": [
+          "api keys"
+        ],
+        "summary": "Gives the key a new value. The old one stops working at once. Needs a session.",
+        "operationId": "rollPersonalApiKey",
+        "parameters": [
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonalKey"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/": {
+      "get": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Projects of all organisations that the caller can access.",
+        "operationId": "listProjects",
+        "parameters": [
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Default 100, at most 500.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_Project"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "In the current organisation. Needs an admin of it.",
+        "operationId": "createProject",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateProject"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Project"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{project}/": {
+      "get": {
+        "tags": [
+          "projects"
+        ],
+        "operationId": "getProject",
+        "parameters": [
+          {
+            "name": "project",
+            "in": "path",
+            "description": "Id, or `@current`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Project"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Deletes the project with its environments, settings and tokens. Needs an admin\nof the organisation. Captured events are not removed by this.",
+        "operationId": "deleteProject",
+        "parameters": [
+          {
+            "name": "project",
+            "in": "path",
+            "description": "Id, or `@current`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Needs an admin of the project, and a session to open a private one to everybody.",
+        "operationId": "updateProject",
+        "parameters": [
+          {
+            "name": "project",
+            "in": "path",
+            "description": "Id, or `@current`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateProject"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Project"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{project}/activity_log/": {
+      "get": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "What happened in the environments of the project.",
+        "operationId": "listProjectActivity",
+        "parameters": [
+          {
+            "name": "project",
+            "in": "path",
+            "description": "Id, or `@current`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "scope",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "item_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "description": "Only entries older than the one with this id.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Default 100, at most 500.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActivityList"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{project}/environments/": {
+      "get": {
+        "tags": [
+          "environments"
+        ],
+        "summary": "Those of the project that the credential may access.",
+        "operationId": "listEnvironments",
+        "parameters": [
+          {
+            "name": "project",
+            "in": "path",
+            "description": "Id, or `@current`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Default 100, at most 500.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_EnvironmentBasic"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "environments"
+        ],
+        "summary": "Needs an admin of the project.",
+        "operationId": "createEnvironment",
+        "parameters": [
+          {
+            "name": "project",
+            "in": "path",
+            "description": "Id, or `@current`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CreateEnvironment"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Environment"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{project}/members/": {
+      "get": {
+        "tags": [
+          "projects"
+        ],
+        "operationId": "listProjectMembers",
+        "parameters": [
+          {
+            "name": "project",
+            "in": "path",
+            "description": "Id, or `@current`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ProjectMembers"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{project}/members/{user}/": {
+      "put": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Adds a member of the organisation to the project, or changes them. Needs an\nadmin of the project with a session.",
+        "operationId": "putProjectMember",
+        "parameters": [
+          {
+            "name": "project",
+            "in": "path",
+            "description": "Id, or `@current`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "user",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PutProjectMember"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {},
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "projects"
+        ],
+        "summary": "Needs an admin of the project, or `user` is the caller.",
+        "operationId": "removeProjectMember",
+        "parameters": [
+          {
+            "name": "project",
+            "in": "path",
+            "description": "Id, or `@current`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "user",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/reset/": {
+      "post": {
+        "tags": [
+          "login"
+        ],
+        "summary": "Sends a link for a new password, if there is such a user. The answer is the\nsame for every address. Without a mail server an admin has to make the link.",
+        "operationId": "requestPasswordReset",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/RequestReset"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Success"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/reset/check/": {
+      "post": {
+        "tags": [
+          "login"
+        ],
+        "summary": "What a link for a new password will do. Does not use it up.",
+        "operationId": "checkPasswordReset",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CheckReset"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResetInfo"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/reset/complete/": {
+      "post": {
+        "tags": [
+          "login"
+        ],
+        "summary": "Sets a new password and ends all sessions of the user. The link works once. API keys\nand the second factor stay, unless the request or the admin who made the link says\notherwise.",
+        "operationId": "completePasswordReset",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CompleteReset"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ResetDone"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/signup/": {
+      "post": {
+        "tags": [
+          "login"
+        ],
+        "summary": "Creates a user with an organisation and a project, and sends a link to confirm the\naddress if there is a mail server. The first user also manages\nthe instance. After that it fails with 403, unless the server allows everyone\nto sign up: others need an invite.",
+        "operationId": "signUp",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SignUp"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Success"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/signup/{token}/": {
+      "get": {
+        "tags": [
+          "login"
+        ],
+        "summary": "Shows who an invite is for.",
+        "operationId": "getInvite",
+        "parameters": [
+          {
+            "name": "token",
+            "in": "path",
+            "description": "From the invite link",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InviteInfo"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "login"
+        ],
+        "summary": "Joins the organisation: with a new account, or with the account that is\nsigned in. An invite works once.",
+        "operationId": "acceptInvite",
+        "parameters": [
+          {
+            "name": "token",
+            "in": "path",
+            "description": "From the invite link",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AcceptInvite"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Success"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/users/{user}/": {
+      "get": {
+        "tags": [
+          "users"
+        ],
+        "summary": "The caller. With an API key it needs `user:read`, and the lists only have\nwhat the key may access.",
+        "operationId": "getUser",
+        "parameters": [
+          {
+            "name": "user",
+            "in": "path",
+            "description": "`@me`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/User"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "users"
+        ],
+        "summary": "Changes only what is sent. Needs a session.",
+        "operationId": "updateUser",
+        "parameters": [
+          {
+            "name": "user",
+            "in": "path",
+            "description": "`@me`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UpdateUser"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/User"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/users/{user}/login_sessions/": {
+      "get": {
+        "tags": [
+          "users"
+        ],
+        "summary": "Where the user is signed in.",
+        "operationId": "listSessions",
+        "parameters": [
+          {
+            "name": "user",
+            "in": "path",
+            "description": "`@me`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/Session"
+                  }
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/users/{user}/login_sessions/revoke_others/": {
+      "post": {
+        "tags": [
+          "users"
+        ],
+        "summary": "Signs out everywhere else.",
+        "operationId": "endOtherSessions",
+        "parameters": [
+          {
+            "name": "user",
+            "in": "path",
+            "description": "`@me`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Success"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/users/{user}/login_sessions/{session}/": {
+      "delete": {
+        "tags": [
+          "users"
+        ],
+        "summary": "Signs one browser out.",
+        "operationId": "endSession",
+        "parameters": [
+          {
+            "name": "user",
+            "in": "path",
+            "description": "`@me`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/users/{user}/request_email_verification/": {
+      "post": {
+        "tags": [
+          "users"
+        ],
+        "summary": "Sends a link that confirms the address. Does nothing if it is confirmed.",
+        "operationId": "requestEmailVerification",
+        "parameters": [
+          {
+            "name": "user",
+            "in": "path",
+            "description": "`@me`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Success"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/users/{user}/two_factor_backup_codes/": {
+      "post": {
+        "tags": [
+          "users"
+        ],
+        "summary": "Makes new backup codes. The old ones stop working.",
+        "operationId": "createBackupCodes",
+        "parameters": [
+          {
+            "name": "user",
+            "in": "path",
+            "description": "`@me`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmPassword"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackupCodes"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/users/{user}/two_factor_disable/": {
+      "post": {
+        "tags": [
+          "users"
+        ],
+        "summary": "Turns the second factor off, unless an organisation of the user requires it.",
+        "operationId": "disableTwoFactor",
+        "parameters": [
+          {
+            "name": "user",
+            "in": "path",
+            "description": "`@me`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmPassword"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Success"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/users/{user}/two_factor_start_setup/": {
+      "post": {
+        "tags": [
+          "users"
+        ],
+        "summary": "Makes a secret for an authenticator app. It counts once a code was sent to\n`two_factor_validate`. Needs a confirmed address, if the server can send mail.",
+        "operationId": "startTwoFactorSetup",
+        "parameters": [
+          {
+            "name": "user",
+            "in": "path",
+            "description": "`@me`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmPassword"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TwoFactorSetup"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/users/{user}/two_factor_status/": {
+      "get": {
+        "tags": [
+          "users"
+        ],
+        "operationId": "getTwoFactorStatus",
+        "parameters": [
+          {
+            "name": "user",
+            "in": "path",
+            "description": "`@me`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TwoFactorStatus"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/users/{user}/two_factor_validate/": {
+      "post": {
+        "tags": [
+          "users"
+        ],
+        "summary": "Turns the second factor on and ends all other sessions.",
+        "operationId": "finishTwoFactorSetup",
+        "parameters": [
+          {
+            "name": "user",
+            "in": "path",
+            "description": "`@me`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TotpCode"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BackupCodes"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/users/{user}/verify_email/": {
+      "post": {
+        "tags": [
+          "users"
+        ],
+        "summary": "Confirms the address. The user of the link has to be signed in.",
+        "operationId": "verifyEmail",
+        "parameters": [
+          {
+            "name": "user",
+            "in": "path",
+            "description": "`@me`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/VerifyEmail"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Success"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -1096,199 +2960,458 @@
   },
   "components": {
     "schemas": {
+      "AcceptInvite": {
+        "type": "object",
+        "properties": {
+          "name": {
+            "type": "string",
+            "description": "Only for a new account."
+          },
+          "password": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Needed for a new account. Someone who is signed in leaves it out."
+          }
+        }
+      },
       "Activity": {
         "type": "object",
         "required": [
           "id",
-          "activity",
+          "organization_id",
           "scope",
           "item_id",
+          "activity",
           "detail",
           "created_at"
         ],
         "properties": {
           "activity": {
-            "type": "string",
-            "description": "`created`, `updated`, `deleted` or `restored`."
+            "type": "string"
           },
           "created_at": {
             "type": "string",
             "format": "date-time"
           },
           "detail": {
-            "type": "object",
-            "description": "`name`, the flag's key, and the names of the changed fields in `changes`."
+            "type": "object"
           },
           "id": {
-            "type": "string"
+            "type": "integer",
+            "format": "int64"
           },
           "item_id": {
             "type": "string"
           },
+          "organization_id": {
+            "type": "string",
+            "format": "uuid"
+          },
           "scope": {
-            "type": "string"
+            "type": "string",
+            "description": "Kind of object, such as `Project`."
           },
-          "user": {
-            "type": [
-              "object",
-              "null"
-            ]
-          }
-        }
-      },
-      "ActivityPage": {
-        "type": "object",
-        "required": [
-          "results",
-          "total_count"
-        ],
-        "properties": {
-          "next": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "previous": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "results": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/Activity"
-            }
-          },
-          "total_count": {
-            "type": "integer",
-            "format": "int64"
-          }
-        }
-      },
-      "BlastRadius": {
-        "type": "object",
-        "required": [
-          "affected",
-          "total"
-        ],
-        "properties": {
-          "affected": {
-            "type": "integer",
-            "format": "int64",
-            "description": "How many match. An estimate in large projects."
-          },
-          "total": {
-            "type": "integer",
-            "format": "int64"
-          }
-        }
-      },
-      "BlastRadiusRequest": {
-        "type": "object",
-        "required": [
-          "condition"
-        ],
-        "properties": {
-          "condition": {
-            "type": "object",
-            "description": "A condition as in the `groups` of a flag. Only its `properties` count."
-          },
-          "group_type_index": {
+          "team_id": {
             "type": [
               "integer",
               "null"
             ],
-            "format": "int32",
-            "description": "Counts groups of this type instead of persons."
+            "format": "int64",
+            "description": "The environment."
+          },
+          "user": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/UserBasic",
+                "description": "Null if the user no longer belongs to the organisation."
+              },
+              {
+                "type": "null"
+              }
+            ]
           }
         }
       },
-      "Copied": {
+      "ActivityList": {
         "type": "object",
         "required": [
-          "id",
-          "key",
-          "name",
-          "active",
-          "team_id",
-          "updated_existing",
-          "flag_dependency_warnings"
+          "results"
         ],
         "properties": {
-          "active": {
-            "type": "boolean"
-          },
-          "flag_dependency_warnings": {
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Activity"
+            },
+            "description": "Newest first. Pass the last `id` as `before` for the next ones."
+          }
+        }
+      },
+      "BackupCodes": {
+        "type": "object",
+        "required": [
+          "backup_codes"
+        ],
+        "properties": {
+          "backup_codes": {
             "type": "array",
             "items": {
               "type": "string"
             },
-            "description": "Conditions on flags that the target does not have were left out, and the\ncopy is disabled."
+            "description": "Each works once in place of a code from the app. Shown only now."
+          }
+        }
+      },
+      "CheckReset": {
+        "type": "object",
+        "required": [
+          "token"
+        ],
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "From the link."
+          }
+        }
+      },
+      "CompleteReset": {
+        "type": "object",
+        "required": [
+          "token",
+          "password"
+        ],
+        "properties": {
+          "code": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Of the second factor, or a backup code. See `needs_code` of the check."
+          },
+          "leave_organizations": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "Ids of organisations to leave."
+          },
+          "password": {
+            "type": "string"
+          },
+          "remove_api_keys": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Removes the user's API keys. Has to be sent if the address was never confirmed\nand there are keys: only the user knows whether they are their own."
+          },
+          "token": {
+            "type": "string",
+            "description": "From the link."
+          }
+        }
+      },
+      "ConfirmPassword": {
+        "type": "object",
+        "required": [
+          "current_password"
+        ],
+        "properties": {
+          "current_password": {
+            "type": "string"
+          }
+        }
+      },
+      "CreateEnvironment": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "CreateInvite": {
+        "type": "object",
+        "required": [
+          "target_email"
+        ],
+        "properties": {
+          "level": {
+            "type": "integer",
+            "format": "int32",
+            "description": "1 member, 8 admin, 15 owner. Not above the caller's own. Default 1."
+          },
+          "send_email": {
+            "type": "boolean",
+            "description": "Default true. With false the answer has the link."
+          },
+          "target_email": {
+            "type": "string"
+          }
+        }
+      },
+      "CreateOrganization": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "CreatePersonalKey": {
+        "type": "object",
+        "required": [
+          "label",
+          "scopes"
+        ],
+        "properties": {
+          "expires_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "label": {
+            "type": "string"
+          },
+          "scoped_organizations": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "None or empty: no limit."
+          },
+          "scoped_teams": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "description": "Ids of environments. None or empty: no limit."
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "CreateProject": {
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "is_private": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "CreateSecretKey": {
+        "type": "object",
+        "required": [
+          "label"
+        ],
+        "properties": {
+          "label": {
+            "type": "string"
+          },
+          "scopes": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Default: `feature_flag:read`, for flag evaluation in server SDKs."
+          }
+        }
+      },
+      "Environment": {
+        "type": "object",
+        "description": "An environment, called team in PostHog. It has the token, and all events\nbelong to it.",
+        "required": [
+          "id",
+          "uuid",
+          "project_id",
+          "organization",
+          "effective_membership_level",
+          "name",
+          "api_token",
+          "timezone",
+          "week_start_day",
+          "anonymize_ips",
+          "person_properties_current",
+          "person_processing_opt_out",
+          "cookieless_enabled",
+          "session_recording_opt_in",
+          "replay_retention_days",
+          "test_account_filters",
+          "path_cleaning_filters",
+          "app_urls",
+          "ingested_event",
+          "settings",
+          "created_at"
+        ],
+        "properties": {
+          "anonymize_ips": {
+            "type": "boolean"
+          },
+          "api_token": {
+            "type": "string",
+            "description": "Public. SDKs send it with every event."
+          },
+          "app_urls": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "cookieless_enabled": {
+            "type": "boolean"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "drop_events_older_than_seconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "effective_membership_level": {
+            "type": "integer",
+            "format": "int32",
+            "description": "1 member, 8 admin, 15 owner. Admin for project admins as well."
           },
           "id": {
             "type": "integer",
             "format": "int64"
           },
-          "key": {
-            "type": "string"
+          "ingested_event": {
+            "type": "boolean",
+            "description": "It has received an event at some time. Cannot be changed here."
           },
           "name": {
             "type": "string"
           },
-          "team_id": {
+          "organization": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Id of the organisation."
+          },
+          "path_cleaning_filters": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "person_processing_opt_out": {
+            "type": "boolean"
+          },
+          "person_properties_current": {
+            "type": "boolean",
+            "description": "Person filters use current properties, not those as of the event."
+          },
+          "project_id": {
             "type": "integer",
             "format": "int64"
           },
-          "updated_existing": {
+          "replay_retention_days": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "session_recording_opt_in": {
             "type": "boolean",
-            "description": "There was a flag with this key, and it is replaced."
+            "description": "Record sessions."
+          },
+          "settings": {
+            "type": "object",
+            "description": "All other settings, with PostHog's names and values."
+          },
+          "test_account_filters": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "timezone": {
+            "type": "string",
+            "description": "IANA name."
+          },
+          "uuid": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "week_start_day": {
+            "type": "integer",
+            "format": "int32",
+            "description": "0 Sunday, 1 Monday."
           }
         }
       },
-      "CopyRequest": {
+      "EnvironmentBasic": {
         "type": "object",
         "required": [
-          "target_project_ids"
+          "id",
+          "uuid",
+          "project_id",
+          "organization",
+          "name",
+          "api_token",
+          "timezone"
         ],
         "properties": {
-          "copy_schedule": {
-            "type": "boolean",
-            "description": "Copies the changes that are scheduled, too."
+          "api_token": {
+            "type": "string",
+            "description": "Public. SDKs send it with every event."
           },
-          "disable_copied_flag": {
-            "type": "boolean",
-            "description": "The copy is disabled, whatever the flag is."
+          "id": {
+            "type": "integer",
+            "format": "int64"
           },
-          "target_project_ids": {
-            "type": "array",
-            "items": {
-              "type": "integer",
-              "format": "int64"
-            },
-            "description": "The projects to copy to, at most 50."
-          }
-        }
-      },
-      "CopyResult": {
-        "type": "object",
-        "required": [
-          "success",
-          "failed"
-        ],
-        "properties": {
-          "failed": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/NotCopied"
-            }
+          "name": {
+            "type": "string"
           },
-          "success": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/Copied"
-            }
+          "organization": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Id of the organisation."
+          },
+          "project_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "timezone": {
+            "type": "string"
+          },
+          "uuid": {
+            "type": "string",
+            "format": "uuid"
           }
         }
       },
@@ -1321,313 +3444,6 @@
           }
         }
       },
-      "FeatureFlag": {
-        "type": "object",
-        "description": "A feature flag, in the format of PostHog's API.",
-        "required": [
-          "id",
-          "name",
-          "key",
-          "filters",
-          "active",
-          "archived",
-          "deleted",
-          "version",
-          "created_at",
-          "updated_at",
-          "ensure_experience_continuity",
-          "evaluation_runtime",
-          "bucketing_identifier",
-          "evaluation_contexts",
-          "tags",
-          "is_remote_configuration",
-          "has_encrypted_payloads",
-          "status",
-          "can_edit",
-          "user_access_level",
-          "experiment_set",
-          "experiment_set_metadata",
-          "surveys",
-          "features",
-          "analytics_dashboards",
-          "has_enriched_analytics"
-        ],
-        "properties": {
-          "active": {
-            "type": "boolean"
-          },
-          "analytics_dashboards": {
-            "type": "array",
-            "items": {
-              "type": "object"
-            }
-          },
-          "archived": {
-            "type": "boolean"
-          },
-          "bucketing_identifier": {
-            "type": "string",
-            "description": "`distinct_id` or `device_id`."
-          },
-          "can_edit": {
-            "type": "boolean"
-          },
-          "created_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "created_by": {
-            "type": [
-              "object",
-              "null"
-            ]
-          },
-          "deleted": {
-            "type": "boolean"
-          },
-          "ensure_experience_continuity": {
-            "type": "boolean"
-          },
-          "evaluation_contexts": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "evaluation_runtime": {
-            "type": "string",
-            "description": "`all`, `client` or `server`."
-          },
-          "experiment_set": {
-            "type": "array",
-            "items": {
-              "type": "object"
-            }
-          },
-          "experiment_set_metadata": {
-            "type": "array",
-            "items": {
-              "type": "object"
-            }
-          },
-          "features": {
-            "type": "array",
-            "items": {
-              "type": "object"
-            }
-          },
-          "filters": {
-            "type": "object",
-            "description": "Conditions, variants and payloads. Encrypted payloads are never shown."
-          },
-          "has_encrypted_payloads": {
-            "type": "boolean"
-          },
-          "has_enriched_analytics": {
-            "type": "boolean"
-          },
-          "id": {
-            "type": "integer",
-            "format": "int64"
-          },
-          "is_remote_configuration": {
-            "type": "boolean"
-          },
-          "key": {
-            "type": "string"
-          },
-          "last_called_at": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "format": "date-time"
-          },
-          "last_modified_by": {
-            "type": [
-              "object",
-              "null"
-            ]
-          },
-          "name": {
-            "type": "string",
-            "description": "Description for people."
-          },
-          "status": {
-            "type": "string",
-            "description": "`ACTIVE`, `STALE`, `ARCHIVED` or `DELETED`."
-          },
-          "surveys": {
-            "type": "array",
-            "items": {
-              "type": "object"
-            }
-          },
-          "tags": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          },
-          "updated_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "usage_dashboard": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "int64"
-          },
-          "user_access_level": {
-            "type": "string"
-          },
-          "version": {
-            "type": "integer",
-            "format": "int32"
-          }
-        }
-      },
-      "FlagChange": {
-        "type": "object",
-        "description": "What to change. What is absent or null stays as it is.",
-        "properties": {
-          "active": {
-            "type": [
-              "boolean",
-              "null"
-            ],
-            "default": null
-          },
-          "archived": {
-            "type": [
-              "boolean",
-              "null"
-            ],
-            "default": null
-          },
-          "bucketing_identifier": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "`distinct_id` or `device_id`.",
-            "default": null
-          },
-          "deleted": {
-            "type": [
-              "boolean",
-              "null"
-            ],
-            "default": null
-          },
-          "ensure_experience_continuity": {
-            "type": [
-              "boolean",
-              "null"
-            ],
-            "default": null
-          },
-          "evaluation_contexts": {
-            "type": [
-              "array",
-              "null"
-            ],
-            "items": {
-              "type": "string"
-            },
-            "default": null
-          },
-          "evaluation_runtime": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "`all`, `client` or `server`.",
-            "default": null
-          },
-          "filters": {
-            "type": [
-              "object",
-              "null"
-            ],
-            "description": "The given top-level keys replace the stored ones."
-          },
-          "has_encrypted_payloads": {
-            "type": [
-              "boolean",
-              "null"
-            ],
-            "default": null
-          },
-          "is_remote_configuration": {
-            "type": [
-              "boolean",
-              "null"
-            ],
-            "default": null
-          },
-          "key": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Letters, digits, `-` and `_`.",
-            "default": null
-          },
-          "name": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Description for people.",
-            "default": null
-          },
-          "original_flag": {
-            "type": [
-              "object",
-              "null"
-            ],
-            "description": "The flag as it was before the edit."
-          },
-          "tags": {
-            "type": [
-              "array",
-              "null"
-            ],
-            "items": {
-              "type": "string"
-            },
-            "default": null
-          },
-          "version": {
-            "type": [
-              "integer",
-              "null"
-            ],
-            "format": "int32",
-            "description": "The version that was edited. With `original_flag`, a change that somebody\nelse made in between is not overwritten.",
-            "default": null
-          }
-        }
-      },
-      "FlagReason": {
-        "type": "object",
-        "required": [
-          "value",
-          "evaluation"
-        ],
-        "properties": {
-          "evaluation": {
-            "$ref": "#/components/schemas/Reason"
-          },
-          "value": {
-            "type": "object",
-            "description": "The variant, or whether the flag is on."
-          }
-        }
-      },
       "Health": {
         "type": "object",
         "required": [
@@ -1642,6 +3458,72 @@
           "web_version": {
             "type": "string",
             "description": "Changes when the embedded web app changes."
+          }
+        }
+      },
+      "Invite": {
+        "type": "object",
+        "required": [
+          "id",
+          "target_email",
+          "level",
+          "created_at",
+          "expires_at",
+          "is_expired"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "created_by": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/UserBasic"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "is_expired": {
+            "type": "boolean"
+          },
+          "level": {
+            "type": "integer",
+            "format": "int32",
+            "description": "1 member, 8 admin, 15 owner."
+          },
+          "target_email": {
+            "type": "string"
+          }
+        }
+      },
+      "InviteInfo": {
+        "type": "object",
+        "required": [
+          "organization_name",
+          "target_email",
+          "has_account"
+        ],
+        "properties": {
+          "has_account": {
+            "type": "boolean",
+            "description": "The invited person has an account: they sign in first, then accept."
+          },
+          "organization_name": {
+            "type": "string"
+          },
+          "target_email": {
+            "type": "string"
           }
         }
       },
@@ -1766,56 +3648,164 @@
           "failed"
         ]
       },
-      "NewScheduledChange": {
+      "Login": {
         "type": "object",
         "required": [
-          "record_id",
-          "model_name",
-          "payload",
-          "scheduled_at"
+          "email",
+          "password"
         ],
         "properties": {
-          "is_recurring": {
-            "type": "boolean",
-            "description": "Repeated changes are not supported."
-          },
-          "model_name": {
-            "type": "string",
-            "description": "`FeatureFlag`."
-          },
-          "payload": {
-            "type": "object",
-            "description": "`operation` is `update_status` (`value` is true or false),\n`add_release_condition` (`value.groups`) or `update_variants`\n(`value.variants` and `value.payloads`)."
-          },
-          "record_id": {
-            "type": "string",
-            "description": "The id of the flag, as text or as a number."
-          },
-          "scheduled_at": {
-            "type": "string",
-            "format": "date-time"
-          }
-        }
-      },
-      "NotCopied": {
-        "type": "object",
-        "required": [
-          "project_id",
-          "error_message"
-        ],
-        "properties": {
-          "error_message": {
+          "email": {
             "type": "string"
           },
-          "project_id": {
-            "type": "integer",
-            "format": "int64"
+          "password": {
+            "type": "string"
           }
         }
       },
-      "Page_FeatureFlag": {
+      "Member": {
         "type": "object",
-        "description": "One page of a list.",
+        "required": [
+          "id",
+          "user",
+          "level",
+          "joined_at",
+          "is_2fa_enabled"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "is_2fa_enabled": {
+            "type": "boolean"
+          },
+          "joined_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "level": {
+            "type": "integer",
+            "format": "int32",
+            "description": "1 member, 8 admin, 15 owner."
+          },
+          "user": {
+            "$ref": "#/components/schemas/UserBasic"
+          }
+        }
+      },
+      "NewInvite": {
+        "allOf": [
+          {
+            "$ref": "#/components/schemas/Invite"
+          },
+          {
+            "type": "object",
+            "required": [
+              "emailing_attempt_made"
+            ],
+            "properties": {
+              "emailing_attempt_made": {
+                "type": "boolean",
+                "description": "A mail server has accepted the mail."
+              },
+              "invite_link": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Only if no mail was sent on purpose, and only now. For the admin to pass on."
+              }
+            }
+          }
+        ]
+      },
+      "Organization": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "slug",
+          "created_at",
+          "membership_level",
+          "enforce_2fa",
+          "member_count",
+          "projects",
+          "teams"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "enforce_2fa": {
+            "type": "boolean",
+            "description": "Members without a second factor cannot access the organisation."
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "member_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "membership_level": {
+            "type": "integer",
+            "format": "int32",
+            "description": "1 member, 8 admin, 15 owner."
+          },
+          "name": {
+            "type": "string"
+          },
+          "projects": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Project"
+            },
+            "description": "Those that the caller can see."
+          },
+          "slug": {
+            "type": "string"
+          },
+          "teams": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EnvironmentBasic"
+            },
+            "description": "The environments of `projects`."
+          }
+        }
+      },
+      "OrganizationBasic": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "slug",
+          "membership_level"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "membership_level": {
+            "type": "integer",
+            "format": "int32",
+            "description": "1 member, 8 admin, 15 owner."
+          },
+          "name": {
+            "type": "string"
+          },
+          "slug": {
+            "type": "string"
+          }
+        }
+      },
+      "Page_EnvironmentBasic": {
+        "type": "object",
+        "description": "A list in PostHog's format.",
         "required": [
           "count",
           "results"
@@ -1823,14 +3813,14 @@
         "properties": {
           "count": {
             "type": "integer",
-            "format": "int64"
+            "description": "In the whole list.",
+            "minimum": 0
           },
           "next": {
             "type": [
               "string",
               "null"
-            ],
-            "description": "Address of the next page."
+            ]
           },
           "previous": {
             "type": [
@@ -1842,178 +3832,127 @@
             "type": "array",
             "items": {
               "type": "object",
-              "description": "A feature flag, in the format of PostHog's API.",
               "required": [
                 "id",
+                "uuid",
+                "project_id",
+                "organization",
                 "name",
-                "key",
-                "filters",
-                "active",
-                "archived",
-                "deleted",
-                "version",
-                "created_at",
-                "updated_at",
-                "ensure_experience_continuity",
-                "evaluation_runtime",
-                "bucketing_identifier",
-                "evaluation_contexts",
-                "tags",
-                "is_remote_configuration",
-                "has_encrypted_payloads",
-                "status",
-                "can_edit",
-                "user_access_level",
-                "experiment_set",
-                "experiment_set_metadata",
-                "surveys",
-                "features",
-                "analytics_dashboards",
-                "has_enriched_analytics"
+                "api_token",
+                "timezone"
               ],
               "properties": {
-                "active": {
-                  "type": "boolean"
-                },
-                "analytics_dashboards": {
-                  "type": "array",
-                  "items": {
-                    "type": "object"
-                  }
-                },
-                "archived": {
-                  "type": "boolean"
-                },
-                "bucketing_identifier": {
+                "api_token": {
                   "type": "string",
-                  "description": "`distinct_id` or `device_id`."
+                  "description": "Public. SDKs send it with every event."
                 },
-                "can_edit": {
-                  "type": "boolean"
+                "id": {
+                  "type": "integer",
+                  "format": "int64"
                 },
+                "name": {
+                  "type": "string"
+                },
+                "organization": {
+                  "type": "string",
+                  "format": "uuid",
+                  "description": "Id of the organisation."
+                },
+                "project_id": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "timezone": {
+                  "type": "string"
+                },
+                "uuid": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            }
+          }
+        }
+      },
+      "Page_Invite": {
+        "type": "object",
+        "description": "A list in PostHog's format.",
+        "required": [
+          "count",
+          "results"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "description": "In the whole list.",
+            "minimum": 0
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "previous": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "target_email",
+                "level",
+                "created_at",
+                "expires_at",
+                "is_expired"
+              ],
+              "properties": {
                 "created_at": {
                   "type": "string",
                   "format": "date-time"
                 },
                 "created_by": {
-                  "type": [
-                    "object",
-                    "null"
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/UserBasic"
+                    },
+                    {
+                      "type": "null"
+                    }
                   ]
                 },
-                "deleted": {
-                  "type": "boolean"
-                },
-                "ensure_experience_continuity": {
-                  "type": "boolean"
-                },
-                "evaluation_contexts": {
-                  "type": "array",
-                  "items": {
-                    "type": "string"
-                  }
-                },
-                "evaluation_runtime": {
+                "expires_at": {
                   "type": "string",
-                  "description": "`all`, `client` or `server`."
-                },
-                "experiment_set": {
-                  "type": "array",
-                  "items": {
-                    "type": "object"
-                  }
-                },
-                "experiment_set_metadata": {
-                  "type": "array",
-                  "items": {
-                    "type": "object"
-                  }
-                },
-                "features": {
-                  "type": "array",
-                  "items": {
-                    "type": "object"
-                  }
-                },
-                "filters": {
-                  "type": "object",
-                  "description": "Conditions, variants and payloads. Encrypted payloads are never shown."
-                },
-                "has_encrypted_payloads": {
-                  "type": "boolean"
-                },
-                "has_enriched_analytics": {
-                  "type": "boolean"
+                  "format": "date-time"
                 },
                 "id": {
-                  "type": "integer",
-                  "format": "int64"
+                  "type": "string",
+                  "format": "uuid"
                 },
-                "is_remote_configuration": {
+                "is_expired": {
                   "type": "boolean"
                 },
-                "key": {
-                  "type": "string"
-                },
-                "last_called_at": {
-                  "type": [
-                    "string",
-                    "null"
-                  ],
-                  "format": "date-time"
-                },
-                "last_modified_by": {
-                  "type": [
-                    "object",
-                    "null"
-                  ]
-                },
-                "name": {
-                  "type": "string",
-                  "description": "Description for people."
-                },
-                "status": {
-                  "type": "string",
-                  "description": "`ACTIVE`, `STALE`, `ARCHIVED` or `DELETED`."
-                },
-                "surveys": {
-                  "type": "array",
-                  "items": {
-                    "type": "object"
-                  }
-                },
-                "tags": {
-                  "type": "array",
-                  "items": {
-                    "type": "string"
-                  }
-                },
-                "updated_at": {
-                  "type": "string",
-                  "format": "date-time"
-                },
-                "usage_dashboard": {
-                  "type": [
-                    "integer",
-                    "null"
-                  ],
-                  "format": "int64"
-                },
-                "user_access_level": {
-                  "type": "string"
-                },
-                "version": {
+                "level": {
                   "type": "integer",
-                  "format": "int32"
+                  "format": "int32",
+                  "description": "1 member, 8 admin, 15 owner."
+                },
+                "target_email": {
+                  "type": "string"
                 }
               }
             }
           }
         }
       },
-      "Page_ScheduledChange": {
+      "Page_Member": {
         "type": "object",
-        "description": "One page of a list.",
+        "description": "A list in PostHog's format.",
         "required": [
           "count",
           "results"
@@ -2021,14 +3960,14 @@
         "properties": {
           "count": {
             "type": "integer",
-            "format": "int64"
+            "description": "In the whole list.",
+            "minimum": 0
           },
           "next": {
             "type": [
               "string",
               "null"
-            ],
-            "description": "Address of the next page."
+            ]
           },
           "previous": {
             "type": [
@@ -2040,250 +3979,1064 @@
             "type": "array",
             "items": {
               "type": "object",
-              "description": "A change that waits for its time, in the format of PostHog's API.",
               "required": [
                 "id",
-                "team_id",
-                "record_id",
-                "model_name",
-                "payload",
-                "scheduled_at",
-                "is_recurring"
+                "user",
+                "level",
+                "joined_at",
+                "is_2fa_enabled"
               ],
               "properties": {
-                "created_by": {
-                  "type": [
-                    "object",
-                    "null"
-                  ]
-                },
-                "executed_at": {
-                  "type": [
-                    "string",
-                    "null"
-                  ],
-                  "format": "date-time"
-                },
-                "failure_reason": {
-                  "type": [
-                    "string",
-                    "null"
-                  ],
-                  "description": "Why it could not be applied."
-                },
                 "id": {
-                  "type": "integer",
-                  "format": "int64"
+                  "type": "string",
+                  "format": "uuid"
                 },
-                "is_recurring": {
+                "is_2fa_enabled": {
                   "type": "boolean"
                 },
-                "model_name": {
-                  "type": "string",
-                  "description": "Always `FeatureFlag`."
-                },
-                "payload": {
-                  "type": "object",
-                  "description": "`operation` and `value`."
-                },
-                "record_id": {
-                  "type": "string",
-                  "description": "The id of the flag."
-                },
-                "scheduled_at": {
+                "joined_at": {
                   "type": "string",
                   "format": "date-time"
                 },
-                "team_id": {
+                "level": {
                   "type": "integer",
-                  "format": "int64"
+                  "format": "int32",
+                  "description": "1 member, 8 admin, 15 owner."
+                },
+                "user": {
+                  "$ref": "#/components/schemas/UserBasic"
                 }
               }
             }
           }
         }
       },
-      "Reason": {
+      "Page_OrganizationBasic": {
         "type": "object",
+        "description": "A list in PostHog's format.",
         "required": [
-          "reason"
+          "count",
+          "results"
         ],
         "properties": {
-          "condition_index": {
-            "type": [
-              "integer",
-              "null"
-            ],
+          "count": {
+            "type": "integer",
+            "description": "In the whole list.",
             "minimum": 0
           },
-          "description": {
+          "next": {
             "type": [
               "string",
               "null"
             ]
           },
-          "reason": {
-            "type": "string"
+          "previous": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "name",
+                "slug",
+                "membership_level"
+              ],
+              "properties": {
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "membership_level": {
+                  "type": "integer",
+                  "format": "int32",
+                  "description": "1 member, 8 admin, 15 owner."
+                },
+                "name": {
+                  "type": "string"
+                },
+                "slug": {
+                  "type": "string"
+                }
+              }
+            }
           }
         }
       },
-      "ScheduledChange": {
+      "Page_Project": {
         "type": "object",
-        "description": "A change that waits for its time, in the format of PostHog's API.",
+        "description": "A list in PostHog's format.",
         "required": [
-          "id",
-          "team_id",
-          "record_id",
-          "model_name",
-          "payload",
-          "scheduled_at",
-          "is_recurring"
+          "count",
+          "results"
         ],
         "properties": {
-          "created_by": {
+          "count": {
+            "type": "integer",
+            "description": "In the whole list.",
+            "minimum": 0
+          },
+          "next": {
             "type": [
-              "object",
+              "string",
               "null"
             ]
           },
-          "executed_at": {
+          "previous": {
             "type": [
               "string",
               "null"
-            ],
-            "format": "date-time"
+            ]
           },
-          "failure_reason": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Why it could not be applied."
-          },
-          "id": {
-            "type": "integer",
-            "format": "int64"
-          },
-          "is_recurring": {
-            "type": "boolean"
-          },
-          "model_name": {
-            "type": "string",
-            "description": "Always `FeatureFlag`."
-          },
-          "payload": {
-            "type": "object",
-            "description": "`operation` and `value`."
-          },
-          "record_id": {
-            "type": "string",
-            "description": "The id of the flag."
-          },
-          "scheduled_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "team_id": {
-            "type": "integer",
-            "format": "int64"
+          "results": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "organization_id",
+                "name",
+                "is_private",
+                "created_at",
+                "effective_membership_level",
+                "environments"
+              ],
+              "properties": {
+                "api_token": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Token of the first environment."
+                },
+                "created_at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "effective_membership_level": {
+                  "type": "integer",
+                  "format": "int32",
+                  "description": "1 member, 8 admin, 15 owner. Admin for project admins as well."
+                },
+                "environments": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/EnvironmentBasic"
+                  }
+                },
+                "id": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "is_private": {
+                  "type": "boolean",
+                  "description": "Only project members and admins of the organisation have access."
+                },
+                "name": {
+                  "type": "string"
+                },
+                "organization_id": {
+                  "type": "string",
+                  "format": "uuid"
+                }
+              }
+            }
           }
         }
       },
-      "ScheduledChangeEdit": {
+      "PersonalKey": {
         "type": "object",
+        "required": [
+          "id",
+          "label",
+          "mask_value",
+          "created_at",
+          "scopes"
+        ],
         "properties": {
-          "payload": {
-            "type": [
-              "object",
-              "null"
-            ]
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
           },
-          "scheduled_at": {
+          "expires_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "last_used_at": {
             "type": [
               "string",
               "null"
             ],
             "format": "date-time",
-            "default": null
+            "description": "Correct to the hour."
+          },
+          "mask_value": {
+            "type": "string"
+          },
+          "scoped_organizations": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "Null: every organisation of the user."
+          },
+          "scoped_teams": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "description": "Null: every environment of the user."
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "`*`, or a list such as `insight:read`."
+          },
+          "value": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The key itself, only in the answer that creates it."
           }
         }
       },
-      "TestRequest": {
-        "type": "object",
-        "properties": {
-          "distinct_id": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Either this or `person_id`."
-          },
-          "groups": {
-            "type": "object",
-            "description": "Keys of the groups by their type."
-          },
-          "person_id": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "format": "uuid",
-            "description": "UUID of a person."
-          },
-          "timestamp": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Not supported: only the present can be tested."
-          }
-        }
-      },
-      "TestResult": {
+      "Preflight": {
         "type": "object",
         "required": [
-          "flag_key",
-          "result",
-          "reason",
-          "person_properties",
-          "evaluation_distinct_id"
+          "initiated",
+          "can_sign_up",
+          "email_service_available"
         ],
         "properties": {
-          "condition_index": {
+          "can_sign_up": {
+            "type": "boolean",
+            "description": "Anyone may make an account. Otherwise only the first one works without an\ninvite."
+          },
+          "email_service_available": {
+            "type": "boolean",
+            "description": "False: links for invites and new passwords are shown to an admin."
+          },
+          "initiated": {
+            "type": "boolean",
+            "description": "False until there is a user. The first one manages the instance."
+          }
+        }
+      },
+      "Project": {
+        "type": "object",
+        "required": [
+          "id",
+          "organization_id",
+          "name",
+          "is_private",
+          "created_at",
+          "effective_membership_level",
+          "environments"
+        ],
+        "properties": {
+          "api_token": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Token of the first environment."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "effective_membership_level": {
+            "type": "integer",
+            "format": "int32",
+            "description": "1 member, 8 admin, 15 owner. Admin for project admins as well."
+          },
+          "environments": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/EnvironmentBasic"
+            }
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "is_private": {
+            "type": "boolean",
+            "description": "Only project members and admins of the organisation have access."
+          },
+          "name": {
+            "type": "string"
+          },
+          "organization_id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "ProjectMember": {
+        "type": "object",
+        "required": [
+          "user",
+          "is_admin"
+        ],
+        "properties": {
+          "is_admin": {
+            "type": "boolean"
+          },
+          "user": {
+            "$ref": "#/components/schemas/UserBasic"
+          }
+        }
+      },
+      "ProjectMembers": {
+        "type": "object",
+        "required": [
+          "results"
+        ],
+        "properties": {
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ProjectMember"
+            },
+            "description": "Those who were added to the project. Admins of the organisation have access\nwithout being listed, and everyone has if the project is not private."
+          }
+        }
+      },
+      "PutProjectMember": {
+        "type": "object",
+        "properties": {
+          "is_admin": {
+            "type": "boolean",
+            "description": "May change the project and its members."
+          }
+        }
+      },
+      "RequestReset": {
+        "type": "object",
+        "required": [
+          "email"
+        ],
+        "properties": {
+          "email": {
+            "type": "string"
+          }
+        }
+      },
+      "ResetDone": {
+        "type": "object",
+        "required": [
+          "success",
+          "removed_api_keys",
+          "removed_second_factor",
+          "left_organizations"
+        ],
+        "properties": {
+          "left_organizations": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "removed_api_keys": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "removed_second_factor": {
+            "type": "boolean"
+          },
+          "success": {
+            "type": "boolean"
+          }
+        }
+      },
+      "ResetInfo": {
+        "type": "object",
+        "required": [
+          "email",
+          "needs_code",
+          "is_email_verified",
+          "api_keys",
+          "organizations",
+          "removes_second_factor",
+          "removes_api_keys"
+        ],
+        "properties": {
+          "api_keys": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ResetKey"
+            },
+            "description": "If there are any, `remove_api_keys` is needed."
+          },
+          "email": {
+            "type": "string"
+          },
+          "is_email_verified": {
+            "type": "boolean",
+            "description": "False: nobody has shown yet that the address is theirs, so someone else may have\nprepared the account. Then the lists show what is there."
+          },
+          "needs_code": {
+            "type": "boolean",
+            "description": "`code` is needed: a code of the second factor, or a backup code."
+          },
+          "organizations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ResetOrganization"
+            },
+            "description": "For `leave_organizations`."
+          },
+          "removes_api_keys": {
+            "type": "boolean"
+          },
+          "removes_second_factor": {
+            "type": "boolean",
+            "description": "An admin has chosen to remove these with this link."
+          }
+        }
+      },
+      "ResetKey": {
+        "type": "object",
+        "required": [
+          "label",
+          "mask_value",
+          "created_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "label": {
+            "type": "string"
+          },
+          "last_used_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Correct to the hour."
+          },
+          "mask_value": {
+            "type": "string"
+          }
+        }
+      },
+      "ResetLink": {
+        "type": "object",
+        "properties": {
+          "link": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "For the admin to pass on. Null if it was sent by mail."
+          }
+        }
+      },
+      "ResetOptions": {
+        "type": "object",
+        "properties": {
+          "remove_api_keys": {
+            "type": "boolean",
+            "description": "For an account that someone else may have used."
+          },
+          "remove_second_factor": {
+            "type": "boolean",
+            "description": "For someone who lost their device and the backup codes."
+          }
+        }
+      },
+      "ResetOrganization": {
+        "type": "object",
+        "required": [
+          "id",
+          "name",
+          "joined_at"
+        ],
+        "properties": {
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "joined_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "SecondFactor": {
+        "type": "object",
+        "required": [
+          "token"
+        ],
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "Six digits from the app, or a backup code."
+          }
+        }
+      },
+      "SecretKey": {
+        "type": "object",
+        "required": [
+          "id",
+          "label",
+          "mask_value",
+          "scopes",
+          "created_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "label": {
+            "type": "string"
+          },
+          "last_used_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Correct to the hour."
+          },
+          "mask_value": {
+            "type": "string"
+          },
+          "scopes": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "value": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The key itself, only in the answer that creates it."
+          }
+        }
+      },
+      "Session": {
+        "type": "object",
+        "required": [
+          "id",
+          "user_agent",
+          "created_at",
+          "last_seen_at",
+          "expires_at",
+          "is_current"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "description": "The hash of a random token. It cannot be used to sign in."
+          },
+          "is_current": {
+            "type": "boolean"
+          },
+          "last_seen_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "Correct to a few minutes."
+          },
+          "user_agent": {
+            "type": "string"
+          }
+        }
+      },
+      "SignUp": {
+        "type": "object",
+        "required": [
+          "email",
+          "password",
+          "organization_name"
+        ],
+        "properties": {
+          "email": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "organization_name": {
+            "type": "string"
+          },
+          "password": {
+            "type": "string"
+          },
+          "project_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Default: `Default project`."
+          }
+        }
+      },
+      "Success": {
+        "type": "object",
+        "required": [
+          "success"
+        ],
+        "properties": {
+          "success": {
+            "type": "boolean"
+          }
+        }
+      },
+      "TotpCode": {
+        "type": "object",
+        "required": [
+          "token"
+        ],
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "Six digits from the app."
+          }
+        }
+      },
+      "TwoFactorSetup": {
+        "type": "object",
+        "required": [
+          "secret",
+          "otpauth_url"
+        ],
+        "properties": {
+          "otpauth_url": {
+            "type": "string",
+            "description": "To show as a QR code."
+          },
+          "secret": {
+            "type": "string",
+            "description": "To type into the app, in base32."
+          }
+        }
+      },
+      "TwoFactorStatus": {
+        "type": "object",
+        "required": [
+          "is_enabled",
+          "backup_codes_remaining"
+        ],
+        "properties": {
+          "backup_codes_remaining": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "is_enabled": {
+            "type": "boolean"
+          }
+        }
+      },
+      "UpdateEnvironment": {
+        "type": "object",
+        "properties": {
+          "anonymize_ips": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "app_urls": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "cookieless_enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "drop_events_older_than_seconds": {
             "type": [
               "integer",
               "null"
             ],
-            "minimum": 0
+            "format": "int64",
+            "description": "Null keeps old events."
           },
-          "evaluation_distinct_id": {
-            "type": "string"
-          },
-          "flag_key": {
-            "type": "string"
-          },
-          "payload": {
-            "type": [
-              "object",
-              "null"
-            ]
-          },
-          "person_properties": {
-            "type": "object",
-            "description": "The person's properties that the flag reads."
-          },
-          "reason": {
-            "type": "string"
-          },
-          "reason_description": {
+          "name": {
             "type": [
               "string",
               "null"
             ]
           },
-          "result": {
+          "path_cleaning_filters": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "object"
+            }
+          },
+          "person_processing_opt_out": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "person_properties_current": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "replay_retention_days": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "session_recording_opt_in": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "settings": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Merged into the settings. A null removes one, which is the same as its\ndefault."
+          },
+          "test_account_filters": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "object"
+            }
+          },
+          "timezone": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "week_start_day": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "0 Sunday, 1 Monday."
+          }
+        }
+      },
+      "UpdateMember": {
+        "type": "object",
+        "required": [
+          "level"
+        ],
+        "properties": {
+          "level": {
+            "type": "integer",
+            "format": "int32",
+            "description": "1 member, 8 admin, 15 owner. Not above the caller's own."
+          }
+        }
+      },
+      "UpdateOrganization": {
+        "type": "object",
+        "properties": {
+          "enforce_2fa": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Only someone with a second factor can turn this on."
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "UpdatePersonalKey": {
+        "type": "object",
+        "properties": {
+          "expires_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Null: does not expire."
+          },
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "scoped_organizations": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            },
+            "description": "Null or empty: no limit."
+          },
+          "scoped_teams": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "description": "Null or empty: no limit."
+          },
+          "scopes": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "UpdateProject": {
+        "type": "object",
+        "properties": {
+          "is_private": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "UpdateUser": {
+        "type": "object",
+        "properties": {
+          "current_password": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "password": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The new password. Needs `current_password`, and ends all other sessions."
+          },
+          "set_current_organization": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid"
+          },
+          "set_current_team": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Id of an environment."
+          },
+          "settings": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Merged into the settings. A null removes a setting."
+          }
+        }
+      },
+      "User": {
+        "type": "object",
+        "required": [
+          "id",
+          "uuid",
+          "distinct_id",
+          "email",
+          "name",
+          "is_email_verified",
+          "is_staff",
+          "has_password",
+          "is_2fa_enabled",
+          "date_joined",
+          "settings",
+          "organizations"
+        ],
+        "properties": {
+          "date_joined": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "distinct_id": {
+            "type": "string",
+            "format": "uuid",
+            "description": "Same as `uuid`."
+          },
+          "email": {
+            "type": "string"
+          },
+          "has_password": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "is_2fa_enabled": {
+            "type": "boolean"
+          },
+          "is_email_verified": {
+            "type": "boolean"
+          },
+          "is_staff": {
+            "type": "boolean",
+            "description": "Manages the instance: may create organisations."
+          },
+          "name": {
+            "type": "string"
+          },
+          "organization": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Organization",
+                "description": "The one opened last. Null without one, or if it asks for a second factor\nthat the user does not have yet."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "organizations": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/OrganizationBasic"
+            }
+          },
+          "settings": {
             "type": "object",
-            "description": "The variant, or whether the flag is on."
+            "description": "Kept for the web app."
+          },
+          "team": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/EnvironmentBasic",
+                "description": "The environment opened last."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "uuid": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "UserBasic": {
+        "type": "object",
+        "required": [
+          "uuid",
+          "name",
+          "email"
+        ],
+        "properties": {
+          "email": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "uuid": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "VerifyEmail": {
+        "type": "object",
+        "required": [
+          "token"
+        ],
+        "properties": {
+          "token": {
+            "type": "string",
+            "description": "From the link."
           }
         }
       }

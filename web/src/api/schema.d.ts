@@ -21,6 +21,102 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/_preflight/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** What the login page needs to know. */
+        get: operations["getPreflight"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/environments/{environment}/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getEnvironment"];
+        put?: never;
+        post?: never;
+        /**
+         * Needs an admin of the organisation. The last environment of a project can only
+         *     go with the project. Captured events are not removed by this.
+         */
+        delete: operations["deleteEnvironment"];
+        options?: never;
+        head?: never;
+        /** Changes only what is sent. Needs an admin of the project. */
+        patch: operations["updateEnvironment"];
+        trace?: never;
+    };
+    "/api/environments/{environment}/project_secret_api_keys/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Secret keys of the environment that still work. Needs an admin of the project. */
+        get: operations["listSecretKeys"];
+        put?: never;
+        /**
+         * A key for servers. It belongs to the environment and stays when its creator
+         *     leaves. Needs an admin of the project with a session.
+         */
+        post: operations["createSecretKey"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/environments/{environment}/project_secret_api_keys/{key}/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** The key stops working at once. Needs an admin of the project with a session. */
+        delete: operations["revokeSecretKey"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/environments/{environment}/reset_token/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /**
+         * Gives the environment a new token. SDKs with the old one stop working within
+         *     seconds, and their events are lost. Needs an admin of the project.
+         */
+        patch: operations["resetEnvironmentToken"];
+        trace?: never;
+    };
     "/api/instance/jobs": {
         parameters: {
             query?: never;
@@ -95,59 +191,7 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
-    "/api/projects/{team_id}/feature_flags": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Lists the feature flags of a project. */
-        get: operations["listFeatureFlags"];
-        put?: never;
-        /** Creates a feature flag. */
-        post: operations["createFeatureFlag"];
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/projects/{team_id}/feature_flags/activity": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** What happened to all feature flags. */
-        get: operations["listFeatureFlagActivity"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/projects/{team_id}/feature_flags/evaluation_reasons": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** What one person gets from every flag, and why. */
-        get: operations["getFeatureFlagReasons"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/projects/{team_id}/feature_flags/user_blast_radius": {
+    "/api/login/": {
         parameters: {
             query?: never;
             header?: never;
@@ -156,51 +200,18 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Counts whom a condition matches. Conditions on other flags are ignored. */
-        post: operations["getFeatureFlagBlastRadius"];
+        /**
+         * Starts a session. Someone with a second factor gets 401 with the code
+         *     `2fa_required` and a cookie that only works for `/api/login/token/`.
+         */
+        post: operations["login"];
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/api/projects/{team_id}/feature_flags/{id}": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** Returns a feature flag. */
-        get: operations["getFeatureFlag"];
-        put?: never;
-        post?: never;
-        /** Not allowed, as in PostHog: a flag is deleted by changing `deleted`. */
-        delete: operations["deleteFeatureFlag"];
-        options?: never;
-        head?: never;
-        /** Changes a feature flag. `deleted` deletes and restores it. */
-        patch: operations["updateFeatureFlag"];
-        trace?: never;
-    };
-    "/api/projects/{team_id}/feature_flags/{id}/activity": {
-        parameters: {
-            query?: never;
-            header?: never;
-            path?: never;
-            cookie?: never;
-        };
-        /** What happened to a feature flag. */
-        get: operations["getFeatureFlagActivity"];
-        put?: never;
-        post?: never;
-        delete?: never;
-        options?: never;
-        head?: never;
-        patch?: never;
-        trace?: never;
-    };
-    "/api/projects/{team_id}/feature_flags/{id}/copy": {
+    "/api/login/token/": {
         parameters: {
             query?: never;
             header?: never;
@@ -209,15 +220,15 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Copies a feature flag to other projects. One with the same key is replaced. */
-        post: operations["copyFeatureFlag"];
+        /** Second step of the login. */
+        post: operations["loginSecondFactor"];
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/api/projects/{team_id}/feature_flags/{id}/test_evaluation": {
+    "/api/logout/": {
         parameters: {
             query?: never;
             header?: never;
@@ -226,119 +237,812 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** What one person gets from a flag now, and why. */
-        post: operations["testFeatureFlag"];
+        /** Ends the session. Also works without one. */
+        post: operations["logout"];
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/api/projects/{team_id}/scheduled_changes": {
+    "/api/organizations/": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        /** Lists scheduled changes of flags. */
-        get: operations["listScheduledChanges"];
+        /** The organisations of the caller. */
+        get: operations["listOrganizations"];
         put?: never;
-        /** Schedules a change of a flag. */
-        post: operations["createScheduledChange"];
+        /** Only for those who manage the instance, and with a session. */
+        post: operations["createOrganization"];
         delete?: never;
         options?: never;
         head?: never;
         patch?: never;
         trace?: never;
     };
-    "/api/projects/{team_id}/scheduled_changes/{id}": {
+    "/api/organizations/{organization}/": {
         parameters: {
             query?: never;
             header?: never;
             path?: never;
             cookie?: never;
         };
-        /** Returns a scheduled change. */
-        get: operations["getScheduledChange"];
+        get: operations["getOrganization"];
         put?: never;
         post?: never;
-        /** Cancels a scheduled change. */
-        delete: operations["deleteScheduledChange"];
+        /**
+         * Deletes the organisation with its projects, settings and tokens. Needs an
+         *     owner with a session. Captured events are not removed by this.
+         */
+        delete: operations["deleteOrganization"];
         options?: never;
         head?: never;
-        /** Changes a scheduled change that is not applied yet. */
-        patch: operations["updateScheduledChange"];
+        /** Needs an admin, and a session to change `enforce_2fa`. */
+        patch: operations["updateOrganization"];
+        trace?: never;
+    };
+    "/api/organizations/{organization}/activity_log/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** What happened in the organisation. For admins, since it names private projects. */
+        get: operations["listOrganizationActivity"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/organizations/{organization}/invites/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Needs an admin. Invites above the caller's level are left out. */
+        get: operations["listInvites"];
+        put?: never;
+        /**
+         * Needs an admin. Works for 3 days, and replaces an earlier invite for the same
+         *     address. Needs a session.
+         */
+        post: operations["createInvite"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/organizations/{organization}/invites/{invite}/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Needs an admin. An invite above the caller's level is not found. */
+        delete: operations["deleteInvite"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/organizations/{organization}/members/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Every member can see the others. */
+        get: operations["listMembers"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/organizations/{organization}/members/{user}/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /**
+         * Removes a member, or leaves with `@me`. Access ends at once, also for the
+         *     user's API keys, and invites that they sent stop working.
+         */
+        delete: operations["removeMember"];
+        options?: never;
+        head?: never;
+        /**
+         * Needs an admin, with at least the level of the member. A key can only lower the
+         *     level.
+         */
+        patch: operations["updateMember"];
+        trace?: never;
+    };
+    "/api/organizations/{organization}/members/{user}/password_reset/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Lets a member set a new password. Sends a mail, or without a mail server
+         *     returns the link. Whoever has the link controls the account, so the caller
+         *     needs a session and, in every organisation of the member, to be an admin with
+         *     at least the member's level. The link stops working when the caller loses these
+         *     rights. Without the options the second factor and the API keys stay.
+         */
+        post: operations["resetMemberPassword"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/organizations/{organization}/projects/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listOrganizationProjects"];
+        put?: never;
+        /** Needs an admin. The project gets one environment with the same id. */
+        post: operations["createOrganizationProject"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/personal_api_keys/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The caller's own keys. Needs a session. */
+        get: operations["listPersonalApiKeys"];
+        put?: never;
+        /**
+         * The key acts as the user, within its limits, and never gets more than the user
+         *     has when it is used. Needs a session.
+         */
+        post: operations["createPersonalApiKey"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/personal_api_keys/{id}/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** `@current` is the key that the request is made with. Other ids need a session. */
+        get: operations["getPersonalApiKey"];
+        put?: never;
+        post?: never;
+        /** The key stops working at once. Needs a session. */
+        delete: operations["deletePersonalApiKey"];
+        options?: never;
+        head?: never;
+        /** Changes only what is sent. Needs a session. */
+        patch: operations["updatePersonalApiKey"];
+        trace?: never;
+    };
+    "/api/personal_api_keys/{id}/roll/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Gives the key a new value. The old one stops working at once. Needs a session. */
+        post: operations["rollPersonalApiKey"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Projects of all organisations that the caller can access. */
+        get: operations["listProjects"];
+        put?: never;
+        /** In the current organisation. Needs an admin of it. */
+        post: operations["createProject"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{project}/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getProject"];
+        put?: never;
+        post?: never;
+        /**
+         * Deletes the project with its environments, settings and tokens. Needs an admin
+         *     of the organisation. Captured events are not removed by this.
+         */
+        delete: operations["deleteProject"];
+        options?: never;
+        head?: never;
+        /** Needs an admin of the project, and a session to open a private one to everybody. */
+        patch: operations["updateProject"];
+        trace?: never;
+    };
+    "/api/projects/{project}/activity_log/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** What happened in the environments of the project. */
+        get: operations["listProjectActivity"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{project}/environments/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Those of the project that the credential may access. */
+        get: operations["listEnvironments"];
+        put?: never;
+        /** Needs an admin of the project. */
+        post: operations["createEnvironment"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{project}/members/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["listProjectMembers"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{project}/members/{user}/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        /**
+         * Adds a member of the organisation to the project, or changes them. Needs an
+         *     admin of the project with a session.
+         */
+        put: operations["putProjectMember"];
+        post?: never;
+        /** Needs an admin of the project, or `user` is the caller. */
+        delete: operations["removeProjectMember"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/reset/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Sends a link for a new password, if there is such a user. The answer is the
+         *     same for every address. Without a mail server an admin has to make the link.
+         */
+        post: operations["requestPasswordReset"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/reset/check/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** What a link for a new password will do. Does not use it up. */
+        post: operations["checkPasswordReset"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/reset/complete/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Sets a new password and ends all sessions of the user. The link works once. API keys
+         *     and the second factor stay, unless the request or the admin who made the link says
+         *     otherwise.
+         */
+        post: operations["completePasswordReset"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/signup/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Creates a user with an organisation and a project, and sends a link to confirm the
+         *     address if there is a mail server. The first user also manages
+         *     the instance. After that it fails with 403, unless the server allows everyone
+         *     to sign up: others need an invite.
+         */
+        post: operations["signUp"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/signup/{token}/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Shows who an invite is for. */
+        get: operations["getInvite"];
+        put?: never;
+        /**
+         * Joins the organisation: with a new account, or with the account that is
+         *     signed in. An invite works once.
+         */
+        post: operations["acceptInvite"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/users/{user}/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * The caller. With an API key it needs `user:read`, and the lists only have
+         *     what the key may access.
+         */
+        get: operations["getUser"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Changes only what is sent. Needs a session. */
+        patch: operations["updateUser"];
+        trace?: never;
+    };
+    "/api/users/{user}/login_sessions/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Where the user is signed in. */
+        get: operations["listSessions"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/users/{user}/login_sessions/revoke_others/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Signs out everywhere else. */
+        post: operations["endOtherSessions"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/users/{user}/login_sessions/{session}/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Signs one browser out. */
+        delete: operations["endSession"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/users/{user}/request_email_verification/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Sends a link that confirms the address. Does nothing if it is confirmed. */
+        post: operations["requestEmailVerification"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/users/{user}/two_factor_backup_codes/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Makes new backup codes. The old ones stop working. */
+        post: operations["createBackupCodes"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/users/{user}/two_factor_disable/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Turns the second factor off, unless an organisation of the user requires it. */
+        post: operations["disableTwoFactor"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/users/{user}/two_factor_start_setup/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Makes a secret for an authenticator app. It counts once a code was sent to
+         *     `two_factor_validate`. Needs a confirmed address, if the server can send mail.
+         */
+        post: operations["startTwoFactorSetup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/users/{user}/two_factor_status/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get: operations["getTwoFactorStatus"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/users/{user}/two_factor_validate/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Turns the second factor on and ends all other sessions. */
+        post: operations["finishTwoFactorSetup"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/users/{user}/verify_email/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Confirms the address. The user of the link has to be signed in. */
+        post: operations["verifyEmail"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
 }
 export type webhooks = Record<string, never>;
 export interface components {
     schemas: {
+        AcceptInvite: {
+            /** @description Only for a new account. */
+            name?: string;
+            /** @description Needed for a new account. Someone who is signed in leaves it out. */
+            password?: string | null;
+        };
         Activity: {
-            /** @description `created`, `updated`, `deleted` or `restored`. */
             activity: string;
             /** Format: date-time */
             created_at: string;
-            /** @description `name`, the flag's key, and the names of the changed fields in `changes`. */
             detail: Record<string, never>;
-            id: string;
-            item_id: string;
-            scope: string;
-            user?: Record<string, never> | null;
-        };
-        ActivityPage: {
-            next?: string | null;
-            previous?: string | null;
-            results: components["schemas"]["Activity"][];
-            /** Format: int64 */
-            total_count: number;
-        };
-        BlastRadius: {
-            /**
-             * Format: int64
-             * @description How many match. An estimate in large projects.
-             */
-            affected: number;
-            /** Format: int64 */
-            total: number;
-        };
-        BlastRadiusRequest: {
-            /** @description A condition as in the `groups` of a flag. Only its `properties` count. */
-            condition: Record<string, never>;
-            /**
-             * Format: int32
-             * @description Counts groups of this type instead of persons.
-             */
-            group_type_index?: number | null;
-        };
-        Copied: {
-            active: boolean;
-            /**
-             * @description Conditions on flags that the target does not have were left out, and the
-             *     copy is disabled.
-             */
-            flag_dependency_warnings: string[];
             /** Format: int64 */
             id: number;
-            key: string;
+            item_id: string;
+            /** Format: uuid */
+            organization_id: string;
+            /** @description Kind of object, such as `Project`. */
+            scope: string;
+            /**
+             * Format: int64
+             * @description The environment.
+             */
+            team_id?: number | null;
+            user?: components["schemas"]["UserBasic"] | null;
+        };
+        ActivityList: {
+            /** @description Newest first. Pass the last `id` as `before` for the next ones. */
+            results: components["schemas"]["Activity"][];
+        };
+        BackupCodes: {
+            /** @description Each works once in place of a code from the app. Shown only now. */
+            backup_codes: string[];
+        };
+        CheckReset: {
+            /** @description From the link. */
+            token: string;
+        };
+        CompleteReset: {
+            /** @description Of the second factor, or a backup code. See `needs_code` of the check. */
+            code?: string | null;
+            /** @description Ids of organisations to leave. */
+            leave_organizations?: string[];
+            password: string;
+            /**
+             * @description Removes the user's API keys. Has to be sent if the address was never confirmed
+             *     and there are keys: only the user knows whether they are their own.
+             */
+            remove_api_keys?: boolean | null;
+            /** @description From the link. */
+            token: string;
+        };
+        ConfirmPassword: {
+            current_password: string;
+        };
+        CreateEnvironment: {
             name: string;
+        };
+        CreateInvite: {
+            /**
+             * Format: int32
+             * @description 1 member, 8 admin, 15 owner. Not above the caller's own. Default 1.
+             */
+            level?: number;
+            /** @description Default true. With false the answer has the link. */
+            send_email?: boolean;
+            target_email: string;
+        };
+        CreateOrganization: {
+            name: string;
+        };
+        CreatePersonalKey: {
+            /** Format: date-time */
+            expires_at?: string | null;
+            label: string;
+            /** @description None or empty: no limit. */
+            scoped_organizations?: string[] | null;
+            /** @description Ids of environments. None or empty: no limit. */
+            scoped_teams?: number[] | null;
+            scopes: string[];
+        };
+        CreateProject: {
+            is_private?: boolean;
+            name: string;
+        };
+        CreateSecretKey: {
+            label: string;
+            /** @description Default: `feature_flag:read`, for flag evaluation in server SDKs. */
+            scopes?: string[] | null;
+        };
+        /**
+         * @description An environment, called team in PostHog. It has the token, and all events
+         *     belong to it.
+         */
+        Environment: {
+            anonymize_ips: boolean;
+            /** @description Public. SDKs send it with every event. */
+            api_token: string;
+            app_urls: string[];
+            cookieless_enabled: boolean;
+            /** Format: date-time */
+            created_at: string;
             /** Format: int64 */
-            team_id: number;
-            /** @description There was a flag with this key, and it is replaced. */
-            updated_existing: boolean;
+            drop_events_older_than_seconds?: number | null;
+            /**
+             * Format: int32
+             * @description 1 member, 8 admin, 15 owner. Admin for project admins as well.
+             */
+            effective_membership_level: number;
+            /** Format: int64 */
+            id: number;
+            /** @description It has received an event at some time. Cannot be changed here. */
+            ingested_event: boolean;
+            name: string;
+            /**
+             * Format: uuid
+             * @description Id of the organisation.
+             */
+            organization: string;
+            path_cleaning_filters: Record<string, never>[];
+            person_processing_opt_out: boolean;
+            /** @description Person filters use current properties, not those as of the event. */
+            person_properties_current: boolean;
+            /** Format: int64 */
+            project_id: number;
+            /** Format: int32 */
+            replay_retention_days: number;
+            /** @description Record sessions. */
+            session_recording_opt_in: boolean;
+            /** @description All other settings, with PostHog's names and values. */
+            settings: Record<string, never>;
+            test_account_filters: Record<string, never>[];
+            /** @description IANA name. */
+            timezone: string;
+            /** Format: uuid */
+            uuid: string;
+            /**
+             * Format: int32
+             * @description 0 Sunday, 1 Monday.
+             */
+            week_start_day: number;
         };
-        CopyRequest: {
-            /** @description Copies the changes that are scheduled, too. */
-            copy_schedule?: boolean;
-            /** @description The copy is disabled, whatever the flag is. */
-            disable_copied_flag?: boolean;
-            /** @description The projects to copy to, at most 50. */
-            target_project_ids: number[];
-        };
-        CopyResult: {
-            failed: components["schemas"]["NotCopied"][];
-            success: components["schemas"]["Copied"][];
+        EnvironmentBasic: {
+            /** @description Public. SDKs send it with every event. */
+            api_token: string;
+            /** Format: int64 */
+            id: number;
+            name: string;
+            /**
+             * Format: uuid
+             * @description Id of the organisation.
+             */
+            organization: string;
+            /** Format: int64 */
+            project_id: number;
+            timezone: string;
+            /** Format: uuid */
+            uuid: string;
         };
         ErrorBody: {
             /** @description The input field that caused the error. */
@@ -350,110 +1054,33 @@ export interface components {
             /** @description Kind of error, such as `validation_error`. */
             type: string;
         };
-        /** @description A feature flag, in the format of PostHog's API. */
-        FeatureFlag: {
-            active: boolean;
-            analytics_dashboards: Record<string, never>[];
-            archived: boolean;
-            /** @description `distinct_id` or `device_id`. */
-            bucketing_identifier: string;
-            can_edit: boolean;
-            /** Format: date-time */
-            created_at: string;
-            created_by?: Record<string, never> | null;
-            deleted: boolean;
-            ensure_experience_continuity: boolean;
-            evaluation_contexts: string[];
-            /** @description `all`, `client` or `server`. */
-            evaluation_runtime: string;
-            experiment_set: Record<string, never>[];
-            experiment_set_metadata: Record<string, never>[];
-            features: Record<string, never>[];
-            /** @description Conditions, variants and payloads. Encrypted payloads are never shown. */
-            filters: Record<string, never>;
-            has_encrypted_payloads: boolean;
-            has_enriched_analytics: boolean;
-            /** Format: int64 */
-            id: number;
-            is_remote_configuration: boolean;
-            key: string;
-            /** Format: date-time */
-            last_called_at?: string | null;
-            last_modified_by?: Record<string, never> | null;
-            /** @description Description for people. */
-            name: string;
-            /** @description `ACTIVE`, `STALE`, `ARCHIVED` or `DELETED`. */
-            status: string;
-            surveys: Record<string, never>[];
-            tags: string[];
-            /** Format: date-time */
-            updated_at: string;
-            /** Format: int64 */
-            usage_dashboard?: number | null;
-            user_access_level: string;
-            /** Format: int32 */
-            version: number;
-        };
-        /** @description What to change. What is absent or null stays as it is. */
-        FlagChange: {
-            /** @default null */
-            active: boolean | null;
-            /** @default null */
-            archived: boolean | null;
-            /**
-             * @description `distinct_id` or `device_id`.
-             * @default null
-             */
-            bucketing_identifier: string | null;
-            /** @default null */
-            deleted: boolean | null;
-            /** @default null */
-            ensure_experience_continuity: boolean | null;
-            /** @default null */
-            evaluation_contexts: string[] | null;
-            /**
-             * @description `all`, `client` or `server`.
-             * @default null
-             */
-            evaluation_runtime: string | null;
-            /** @description The given top-level keys replace the stored ones. */
-            filters?: Record<string, never> | null;
-            /** @default null */
-            has_encrypted_payloads: boolean | null;
-            /** @default null */
-            is_remote_configuration: boolean | null;
-            /**
-             * @description Letters, digits, `-` and `_`.
-             * @default null
-             */
-            key: string | null;
-            /**
-             * @description Description for people.
-             * @default null
-             */
-            name: string | null;
-            /** @description The flag as it was before the edit. */
-            original_flag?: Record<string, never> | null;
-            /** @default null */
-            tags: string[] | null;
-            /**
-             * Format: int32
-             * @description The version that was edited. With `original_flag`, a change that somebody
-             *     else made in between is not overwritten.
-             * @default null
-             */
-            version: number | null;
-        };
-        FlagReason: {
-            evaluation: components["schemas"]["Reason"];
-            /** @description The variant, or whether the flag is on. */
-            value: Record<string, never>;
-        };
         Health: {
             /** @description Version of the running server. */
             version: string;
             /** @description Changes when the embedded web app changes. */
             web_version: string;
+        };
+        Invite: {
+            /** Format: date-time */
+            created_at: string;
+            created_by?: components["schemas"]["UserBasic"] | null;
+            /** Format: date-time */
+            expires_at: string;
+            /** Format: uuid */
+            id: string;
+            is_expired: boolean;
+            /**
+             * Format: int32
+             * @description 1 member, 8 admin, 15 owner.
+             */
+            level: number;
+            target_email: string;
+        };
+        InviteInfo: {
+            /** @description The invited person has an account: they sign in first, then accept. */
+            has_account: boolean;
+            organization_name: string;
+            target_email: string;
         };
         /** @description The payload is left out, since it can contain customer data. */
         Job: {
@@ -503,164 +1130,462 @@ export interface components {
         };
         /** @enum {string} */
         JobState: "ready" | "running" | "done" | "failed";
-        NewScheduledChange: {
-            /** @description Repeated changes are not supported. */
-            is_recurring?: boolean;
-            /** @description `FeatureFlag`. */
-            model_name: string;
-            /**
-             * @description `operation` is `update_status` (`value` is true or false),
-             *     `add_release_condition` (`value.groups`) or `update_variants`
-             *     (`value.variants` and `value.payloads`).
-             */
-            payload: Record<string, never>;
-            /** @description The id of the flag, as text or as a number. */
-            record_id: string;
+        Login: {
+            email: string;
+            password: string;
+        };
+        Member: {
+            /** Format: uuid */
+            id: string;
+            is_2fa_enabled: boolean;
             /** Format: date-time */
-            scheduled_at: string;
+            joined_at: string;
+            /**
+             * Format: int32
+             * @description 1 member, 8 admin, 15 owner.
+             */
+            level: number;
+            user: components["schemas"]["UserBasic"];
         };
-        NotCopied: {
-            error_message: string;
-            /** Format: int64 */
-            project_id: number;
+        NewInvite: components["schemas"]["Invite"] & {
+            /** @description A mail server has accepted the mail. */
+            emailing_attempt_made: boolean;
+            /** @description Only if no mail was sent on purpose, and only now. For the admin to pass on. */
+            invite_link?: string | null;
         };
-        /** @description One page of a list. */
-        Page_FeatureFlag: {
+        Organization: {
+            /** Format: date-time */
+            created_at: string;
+            /** @description Members without a second factor cannot access the organisation. */
+            enforce_2fa: boolean;
+            /** Format: uuid */
+            id: string;
             /** Format: int64 */
+            member_count: number;
+            /**
+             * Format: int32
+             * @description 1 member, 8 admin, 15 owner.
+             */
+            membership_level: number;
+            name: string;
+            /** @description Those that the caller can see. */
+            projects: components["schemas"]["Project"][];
+            slug: string;
+            /** @description The environments of `projects`. */
+            teams: components["schemas"]["EnvironmentBasic"][];
+        };
+        OrganizationBasic: {
+            /** Format: uuid */
+            id: string;
+            /**
+             * Format: int32
+             * @description 1 member, 8 admin, 15 owner.
+             */
+            membership_level: number;
+            name: string;
+            slug: string;
+        };
+        /** @description A list in PostHog's format. */
+        Page_EnvironmentBasic: {
+            /** @description In the whole list. */
             count: number;
-            /** @description Address of the next page. */
             next?: string | null;
             previous?: string | null;
             results: {
-                active: boolean;
-                analytics_dashboards: Record<string, never>[];
-                archived: boolean;
-                /** @description `distinct_id` or `device_id`. */
-                bucketing_identifier: string;
-                can_edit: boolean;
+                /** @description Public. SDKs send it with every event. */
+                api_token: string;
+                /** Format: int64 */
+                id: number;
+                name: string;
+                /**
+                 * Format: uuid
+                 * @description Id of the organisation.
+                 */
+                organization: string;
+                /** Format: int64 */
+                project_id: number;
+                timezone: string;
+                /** Format: uuid */
+                uuid: string;
+            }[];
+        };
+        /** @description A list in PostHog's format. */
+        Page_Invite: {
+            /** @description In the whole list. */
+            count: number;
+            next?: string | null;
+            previous?: string | null;
+            results: {
                 /** Format: date-time */
                 created_at: string;
-                created_by?: Record<string, never> | null;
-                deleted: boolean;
-                ensure_experience_continuity: boolean;
-                evaluation_contexts: string[];
-                /** @description `all`, `client` or `server`. */
-                evaluation_runtime: string;
-                experiment_set: Record<string, never>[];
-                experiment_set_metadata: Record<string, never>[];
-                features: Record<string, never>[];
-                /** @description Conditions, variants and payloads. Encrypted payloads are never shown. */
-                filters: Record<string, never>;
-                has_encrypted_payloads: boolean;
-                has_enriched_analytics: boolean;
-                /** Format: int64 */
-                id: number;
-                is_remote_configuration: boolean;
-                key: string;
+                created_by?: components["schemas"]["UserBasic"] | null;
                 /** Format: date-time */
-                last_called_at?: string | null;
-                last_modified_by?: Record<string, never> | null;
-                /** @description Description for people. */
-                name: string;
-                /** @description `ACTIVE`, `STALE`, `ARCHIVED` or `DELETED`. */
-                status: string;
-                surveys: Record<string, never>[];
-                tags: string[];
-                /** Format: date-time */
-                updated_at: string;
-                /** Format: int64 */
-                usage_dashboard?: number | null;
-                user_access_level: string;
-                /** Format: int32 */
-                version: number;
+                expires_at: string;
+                /** Format: uuid */
+                id: string;
+                is_expired: boolean;
+                /**
+                 * Format: int32
+                 * @description 1 member, 8 admin, 15 owner.
+                 */
+                level: number;
+                target_email: string;
             }[];
         };
-        /** @description One page of a list. */
-        Page_ScheduledChange: {
-            /** Format: int64 */
+        /** @description A list in PostHog's format. */
+        Page_Member: {
+            /** @description In the whole list. */
             count: number;
-            /** @description Address of the next page. */
             next?: string | null;
             previous?: string | null;
             results: {
-                created_by?: Record<string, never> | null;
+                /** Format: uuid */
+                id: string;
+                is_2fa_enabled: boolean;
                 /** Format: date-time */
-                executed_at?: string | null;
-                /** @description Why it could not be applied. */
-                failure_reason?: string | null;
-                /** Format: int64 */
-                id: number;
-                is_recurring: boolean;
-                /** @description Always `FeatureFlag`. */
-                model_name: string;
-                /** @description `operation` and `value`. */
-                payload: Record<string, never>;
-                /** @description The id of the flag. */
-                record_id: string;
-                /** Format: date-time */
-                scheduled_at: string;
-                /** Format: int64 */
-                team_id: number;
+                joined_at: string;
+                /**
+                 * Format: int32
+                 * @description 1 member, 8 admin, 15 owner.
+                 */
+                level: number;
+                user: components["schemas"]["UserBasic"];
             }[];
         };
-        Reason: {
-            condition_index?: number | null;
-            description?: string | null;
-            reason: string;
+        /** @description A list in PostHog's format. */
+        Page_OrganizationBasic: {
+            /** @description In the whole list. */
+            count: number;
+            next?: string | null;
+            previous?: string | null;
+            results: {
+                /** Format: uuid */
+                id: string;
+                /**
+                 * Format: int32
+                 * @description 1 member, 8 admin, 15 owner.
+                 */
+                membership_level: number;
+                name: string;
+                slug: string;
+            }[];
         };
-        /** @description A change that waits for its time, in the format of PostHog's API. */
-        ScheduledChange: {
-            created_by?: Record<string, never> | null;
-            /** Format: date-time */
-            executed_at?: string | null;
-            /** @description Why it could not be applied. */
-            failure_reason?: string | null;
-            /** Format: int64 */
-            id: number;
-            is_recurring: boolean;
-            /** @description Always `FeatureFlag`. */
-            model_name: string;
-            /** @description `operation` and `value`. */
-            payload: Record<string, never>;
-            /** @description The id of the flag. */
-            record_id: string;
-            /** Format: date-time */
-            scheduled_at: string;
-            /** Format: int64 */
-            team_id: number;
+        /** @description A list in PostHog's format. */
+        Page_Project: {
+            /** @description In the whole list. */
+            count: number;
+            next?: string | null;
+            previous?: string | null;
+            results: {
+                /** @description Token of the first environment. */
+                api_token?: string | null;
+                /** Format: date-time */
+                created_at: string;
+                /**
+                 * Format: int32
+                 * @description 1 member, 8 admin, 15 owner. Admin for project admins as well.
+                 */
+                effective_membership_level: number;
+                environments: components["schemas"]["EnvironmentBasic"][];
+                /** Format: int64 */
+                id: number;
+                /** @description Only project members and admins of the organisation have access. */
+                is_private: boolean;
+                name: string;
+                /** Format: uuid */
+                organization_id: string;
+            }[];
         };
-        ScheduledChangeEdit: {
-            payload?: Record<string, never> | null;
+        PersonalKey: {
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            expires_at?: string | null;
+            id: string;
+            label: string;
             /**
              * Format: date-time
-             * @default null
+             * @description Correct to the hour.
              */
-            scheduled_at: string | null;
+            last_used_at?: string | null;
+            mask_value: string;
+            /** @description Null: every organisation of the user. */
+            scoped_organizations?: string[] | null;
+            /** @description Null: every environment of the user. */
+            scoped_teams?: number[] | null;
+            /** @description `*`, or a list such as `insight:read`. */
+            scopes: string[];
+            /** @description The key itself, only in the answer that creates it. */
+            value?: string | null;
         };
-        TestRequest: {
-            /** @description Either this or `person_id`. */
-            distinct_id?: string | null;
-            /** @description Keys of the groups by their type. */
-            groups?: Record<string, never>;
+        Preflight: {
+            /**
+             * @description Anyone may make an account. Otherwise only the first one works without an
+             *     invite.
+             */
+            can_sign_up: boolean;
+            /** @description False: links for invites and new passwords are shown to an admin. */
+            email_service_available: boolean;
+            /** @description False until there is a user. The first one manages the instance. */
+            initiated: boolean;
+        };
+        Project: {
+            /** @description Token of the first environment. */
+            api_token?: string | null;
+            /** Format: date-time */
+            created_at: string;
+            /**
+             * Format: int32
+             * @description 1 member, 8 admin, 15 owner. Admin for project admins as well.
+             */
+            effective_membership_level: number;
+            environments: components["schemas"]["EnvironmentBasic"][];
+            /** Format: int64 */
+            id: number;
+            /** @description Only project members and admins of the organisation have access. */
+            is_private: boolean;
+            name: string;
+            /** Format: uuid */
+            organization_id: string;
+        };
+        ProjectMember: {
+            is_admin: boolean;
+            user: components["schemas"]["UserBasic"];
+        };
+        ProjectMembers: {
+            /**
+             * @description Those who were added to the project. Admins of the organisation have access
+             *     without being listed, and everyone has if the project is not private.
+             */
+            results: components["schemas"]["ProjectMember"][];
+        };
+        PutProjectMember: {
+            /** @description May change the project and its members. */
+            is_admin?: boolean;
+        };
+        RequestReset: {
+            email: string;
+        };
+        ResetDone: {
+            left_organizations: number;
+            /** Format: int64 */
+            removed_api_keys: number;
+            removed_second_factor: boolean;
+            success: boolean;
+        };
+        ResetInfo: {
+            /** @description If there are any, `remove_api_keys` is needed. */
+            api_keys: components["schemas"]["ResetKey"][];
+            email: string;
+            /**
+             * @description False: nobody has shown yet that the address is theirs, so someone else may have
+             *     prepared the account. Then the lists show what is there.
+             */
+            is_email_verified: boolean;
+            /** @description `code` is needed: a code of the second factor, or a backup code. */
+            needs_code: boolean;
+            /** @description For `leave_organizations`. */
+            organizations: components["schemas"]["ResetOrganization"][];
+            removes_api_keys: boolean;
+            /** @description An admin has chosen to remove these with this link. */
+            removes_second_factor: boolean;
+        };
+        ResetKey: {
+            /** Format: date-time */
+            created_at: string;
+            label: string;
+            /**
+             * Format: date-time
+             * @description Correct to the hour.
+             */
+            last_used_at?: string | null;
+            mask_value: string;
+        };
+        ResetLink: {
+            /** @description For the admin to pass on. Null if it was sent by mail. */
+            link?: string | null;
+        };
+        ResetOptions: {
+            /** @description For an account that someone else may have used. */
+            remove_api_keys?: boolean;
+            /** @description For someone who lost their device and the backup codes. */
+            remove_second_factor?: boolean;
+        };
+        ResetOrganization: {
+            /** Format: uuid */
+            id: string;
+            /** Format: date-time */
+            joined_at: string;
+            name: string;
+        };
+        SecondFactor: {
+            /** @description Six digits from the app, or a backup code. */
+            token: string;
+        };
+        SecretKey: {
+            /** Format: date-time */
+            created_at: string;
+            /** Format: uuid */
+            id: string;
+            label: string;
+            /**
+             * Format: date-time
+             * @description Correct to the hour.
+             */
+            last_used_at?: string | null;
+            mask_value: string;
+            scopes: string[];
+            /** @description The key itself, only in the answer that creates it. */
+            value?: string | null;
+        };
+        Session: {
+            /** Format: date-time */
+            created_at: string;
+            /** Format: date-time */
+            expires_at: string;
+            /** @description The hash of a random token. It cannot be used to sign in. */
+            id: string;
+            is_current: boolean;
+            /**
+             * Format: date-time
+             * @description Correct to a few minutes.
+             */
+            last_seen_at: string;
+            user_agent: string;
+        };
+        SignUp: {
+            email: string;
+            name?: string;
+            organization_name: string;
+            password: string;
+            /** @description Default: `Default project`. */
+            project_name?: string | null;
+        };
+        Success: {
+            success: boolean;
+        };
+        TotpCode: {
+            /** @description Six digits from the app. */
+            token: string;
+        };
+        TwoFactorSetup: {
+            /** @description To show as a QR code. */
+            otpauth_url: string;
+            /** @description To type into the app, in base32. */
+            secret: string;
+        };
+        TwoFactorStatus: {
+            /** Format: int64 */
+            backup_codes_remaining: number;
+            is_enabled: boolean;
+        };
+        UpdateEnvironment: {
+            anonymize_ips?: boolean | null;
+            app_urls?: string[] | null;
+            cookieless_enabled?: boolean | null;
+            /**
+             * Format: int64
+             * @description Null keeps old events.
+             */
+            drop_events_older_than_seconds?: number | null;
+            name?: string | null;
+            path_cleaning_filters?: Record<string, never>[] | null;
+            person_processing_opt_out?: boolean | null;
+            person_properties_current?: boolean | null;
+            /** Format: int32 */
+            replay_retention_days?: number | null;
+            session_recording_opt_in?: boolean | null;
+            /**
+             * @description Merged into the settings. A null removes one, which is the same as its
+             *     default.
+             */
+            settings?: Record<string, never> | null;
+            test_account_filters?: Record<string, never>[] | null;
+            timezone?: string | null;
+            /**
+             * Format: int32
+             * @description 0 Sunday, 1 Monday.
+             */
+            week_start_day?: number | null;
+        };
+        UpdateMember: {
+            /**
+             * Format: int32
+             * @description 1 member, 8 admin, 15 owner. Not above the caller's own.
+             */
+            level: number;
+        };
+        UpdateOrganization: {
+            /** @description Only someone with a second factor can turn this on. */
+            enforce_2fa?: boolean | null;
+            name?: string | null;
+        };
+        UpdatePersonalKey: {
+            /**
+             * Format: date-time
+             * @description Null: does not expire.
+             */
+            expires_at?: string | null;
+            label?: string | null;
+            /** @description Null or empty: no limit. */
+            scoped_organizations?: string[] | null;
+            /** @description Null or empty: no limit. */
+            scoped_teams?: number[] | null;
+            scopes?: string[] | null;
+        };
+        UpdateProject: {
+            is_private?: boolean | null;
+            name?: string | null;
+        };
+        UpdateUser: {
+            current_password?: string | null;
+            name?: string | null;
+            /** @description The new password. Needs `current_password`, and ends all other sessions. */
+            password?: string | null;
+            /** Format: uuid */
+            set_current_organization?: string | null;
+            /**
+             * Format: int64
+             * @description Id of an environment.
+             */
+            set_current_team?: number | null;
+            /** @description Merged into the settings. A null removes a setting. */
+            settings?: Record<string, never> | null;
+        };
+        User: {
+            /** Format: date-time */
+            date_joined: string;
             /**
              * Format: uuid
-             * @description UUID of a person.
+             * @description Same as `uuid`.
              */
-            person_id?: string | null;
-            /** @description Not supported: only the present can be tested. */
-            timestamp?: string | null;
+            distinct_id: string;
+            email: string;
+            has_password: boolean;
+            /** Format: int64 */
+            id: number;
+            is_2fa_enabled: boolean;
+            is_email_verified: boolean;
+            /** @description Manages the instance: may create organisations. */
+            is_staff: boolean;
+            name: string;
+            organization?: components["schemas"]["Organization"] | null;
+            organizations: components["schemas"]["OrganizationBasic"][];
+            /** @description Kept for the web app. */
+            settings: Record<string, never>;
+            team?: components["schemas"]["EnvironmentBasic"] | null;
+            /** Format: uuid */
+            uuid: string;
         };
-        TestResult: {
-            condition_index?: number | null;
-            evaluation_distinct_id: string;
-            flag_key: string;
-            payload?: Record<string, never> | null;
-            /** @description The person's properties that the flag reads. */
-            person_properties: Record<string, never>;
-            reason: string;
-            reason_description?: string | null;
-            /** @description The variant, or whether the flag is on. */
-            result: Record<string, never>;
+        UserBasic: {
+            email: string;
+            name: string;
+            /** Format: uuid */
+            uuid: string;
+        };
+        VerifyEmail: {
+            /** @description From the link. */
+            token: string;
         };
     };
     responses: never;
@@ -686,6 +1611,240 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Health"];
+                };
+            };
+        };
+    };
+    getPreflight: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Preflight"];
+                };
+            };
+        };
+    };
+    getEnvironment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id, or `@current` */
+                environment: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Environment"];
+                };
+            };
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    deleteEnvironment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id, or `@current` */
+                environment: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    updateEnvironment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id, or `@current` */
+                environment: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateEnvironment"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Environment"];
+                };
+            };
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listSecretKeys: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id, or `@current` */
+                environment: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SecretKey"][];
+                };
+            };
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    createSecretKey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id, or `@current` */
+                environment: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateSecretKey"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SecretKey"];
+                };
+            };
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    revokeSecretKey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id, or `@current` */
+                environment: string;
+                key: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    resetEnvironmentToken: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id, or `@current` */
+                environment: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Environment"];
+                };
+            };
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
@@ -879,42 +2038,73 @@ export interface operations {
             };
         };
     };
-    listFeatureFlags: {
+    login: {
         parameters: {
-            query?: {
-                limit?: number;
-                offset?: number;
-                /** @description In the key or the name. Spaces, `-` and `_` are the same. */
-                search?: string;
-                /**
-                 * @description `true`, `false`, or `STALE`: enabled, 30 days old, and with one result for
-                 *     everybody.
-                 */
-                active?: string;
-                /** @description Without it, archived flags are left out. */
-                archived?: boolean;
-                /** @description Only deleted flags. */
-                deleted?: boolean;
-                /** @description `boolean`, `multivariant`, `experiment` or `remote_config`. */
-                type?: string;
-                /** @description Ids of users, with commas or as a JSON list. */
-                created_by_id?: string;
-                /** @description Ids of flags, with commas or as a JSON list. */
-                ids?: string;
-                key?: string;
-                evaluation_runtime?: string;
-                /** @description Flags with one of these tags. A JSON list. */
-                tags?: string;
-                /**
-                 * @description `key`, `name`, `active`, `version`, `created_at` or `updated_at`, with `-` for
-                 *     the reverse order.
-                 */
-                order?: string;
-            };
+            query?: never;
             header?: never;
-            path: {
-                team_id: number;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Login"];
             };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Success"];
+                };
+            };
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    loginSecondFactor: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SecondFactor"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Success"];
+                };
+            };
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    logout: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
             cookie?: never;
         };
         requestBody?: never;
@@ -924,23 +2114,60 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["Page_FeatureFlag"];
+                    "application/json": components["schemas"]["Success"];
+                };
+            };
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
     };
-    createFeatureFlag: {
+    listOrganizations: {
+        parameters: {
+            query?: {
+                /** @description Default 100, at most 500. */
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_OrganizationBasic"];
+                };
+            };
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    createOrganization: {
         parameters: {
             query?: never;
             header?: never;
-            path: {
-                team_id: number;
-            };
+            path?: never;
             cookie?: never;
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["FlagChange"];
+                "application/json": components["schemas"]["CreateOrganization"];
             };
         };
         responses: {
@@ -949,22 +2176,26 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["FeatureFlag"];
+                    "application/json": components["schemas"]["Organization"];
+                };
+            };
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
     };
-    listFeatureFlagActivity: {
+    getOrganization: {
         parameters: {
-            query?: {
-                /** @description Entries per page, at most 100. */
-                limit?: number;
-                /** @description Starts at 1. */
-                page?: number;
-            };
+            query?: never;
             header?: never;
             path: {
-                team_id: number;
+                /** @description Id, or `@current` */
+                organization: string;
             };
             cookie?: never;
         };
@@ -975,291 +2206,26 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ActivityPage"];
+                    "application/json": components["schemas"]["Organization"];
                 };
             };
-        };
-    };
-    getFeatureFlagReasons: {
-        parameters: {
-            query: {
-                distinct_id: string;
-                /** @description Keys of the groups by their type, as a JSON object. */
-                groups?: string;
-            };
-            header?: never;
-            path: {
-                team_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
+            "4XX": {
                 headers: {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": {
-                        [key: string]: components["schemas"]["FlagReason"];
-                    };
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
     };
-    getFeatureFlagBlastRadius: {
+    deleteOrganization: {
         parameters: {
             query?: never;
             header?: never;
             path: {
-                team_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["BlastRadiusRequest"];
-            };
-        };
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["BlastRadius"];
-                };
-            };
-        };
-    };
-    getFeatureFlag: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                team_id: number;
-                id: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["FeatureFlag"];
-                };
-            };
-        };
-    };
-    deleteFeatureFlag: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                team_id: number;
-                id: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            405: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content?: never;
-            };
-        };
-    };
-    updateFeatureFlag: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                team_id: number;
-                id: number;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["FlagChange"];
-            };
-        };
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["FeatureFlag"];
-                };
-            };
-        };
-    };
-    getFeatureFlagActivity: {
-        parameters: {
-            query?: {
-                /** @description Entries per page, at most 100. */
-                limit?: number;
-                /** @description Starts at 1. */
-                page?: number;
-            };
-            header?: never;
-            path: {
-                team_id: number;
-                id: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ActivityPage"];
-                };
-            };
-        };
-    };
-    copyFeatureFlag: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                team_id: number;
-                id: number;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["CopyRequest"];
-            };
-        };
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["CopyResult"];
-                };
-            };
-        };
-    };
-    testFeatureFlag: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                team_id: number;
-                id: number;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["TestRequest"];
-            };
-        };
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["TestResult"];
-                };
-            };
-        };
-    };
-    listScheduledChanges: {
-        parameters: {
-            query?: {
-                /** @description Only changes of this flag. */
-                record_id?: string;
-                model_name?: string;
-                limit?: number;
-                offset?: number;
-            };
-            header?: never;
-            path: {
-                team_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["Page_ScheduledChange"];
-                };
-            };
-        };
-    };
-    createScheduledChange: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                team_id: number;
-            };
-            cookie?: never;
-        };
-        requestBody: {
-            content: {
-                "application/json": components["schemas"]["NewScheduledChange"];
-            };
-        };
-        responses: {
-            201: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ScheduledChange"];
-                };
-            };
-        };
-    };
-    getScheduledChange: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                team_id: number;
-                id: number;
-            };
-            cookie?: never;
-        };
-        requestBody?: never;
-        responses: {
-            200: {
-                headers: {
-                    [name: string]: unknown;
-                };
-                content: {
-                    "application/json": components["schemas"]["ScheduledChange"];
-                };
-            };
-        };
-    };
-    deleteScheduledChange: {
-        parameters: {
-            query?: never;
-            header?: never;
-            path: {
-                team_id: number;
-                id: number;
+                /** @description Id, or `@current` */
+                organization: string;
             };
             cookie?: never;
         };
@@ -1271,21 +2237,29 @@ export interface operations {
                 };
                 content?: never;
             };
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
         };
     };
-    updateScheduledChange: {
+    updateOrganization: {
         parameters: {
             query?: never;
             header?: never;
             path: {
-                team_id: number;
-                id: number;
+                /** @description Id, or `@current` */
+                organization: string;
             };
             cookie?: never;
         };
         requestBody: {
             content: {
-                "application/json": components["schemas"]["ScheduledChangeEdit"];
+                "application/json": components["schemas"]["UpdateOrganization"];
             };
         };
         responses: {
@@ -1294,7 +2268,1452 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["ScheduledChange"];
+                    "application/json": components["schemas"]["Organization"];
+                };
+            };
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listOrganizationActivity: {
+        parameters: {
+            query?: {
+                scope?: string;
+                item_id?: string;
+                /** @description Only entries older than the one with this id. */
+                before?: number;
+                /** @description Default 100, at most 500. */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Id, or `@current` */
+                organization: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActivityList"];
+                };
+            };
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listInvites: {
+        parameters: {
+            query?: {
+                /** @description Default 100, at most 500. */
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Id, or `@current` */
+                organization: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_Invite"];
+                };
+            };
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    createInvite: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id, or `@current` */
+                organization: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateInvite"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["NewInvite"];
+                };
+            };
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    deleteInvite: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id, or `@current` */
+                organization: string;
+                invite: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listMembers: {
+        parameters: {
+            query?: {
+                /** @description Default 100, at most 500. */
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Id, or `@current` */
+                organization: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_Member"];
+                };
+            };
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    removeMember: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id, or `@current` */
+                organization: string;
+                /** @description Uuid, or `@me` */
+                user: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    updateMember: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id, or `@current` */
+                organization: string;
+                /** @description Uuid, or `@me` */
+                user: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateMember"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Member"];
+                };
+            };
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    resetMemberPassword: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id, or `@current` */
+                organization: string;
+                /** @description Uuid */
+                user: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: {
+            content: {
+                "application/json": components["schemas"]["ResetOptions"] | null;
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResetLink"];
+                };
+            };
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listOrganizationProjects: {
+        parameters: {
+            query?: {
+                /** @description Default 100, at most 500. */
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Id, or `@current` */
+                organization: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_Project"];
+                };
+            };
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    createOrganizationProject: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id, or `@current` */
+                organization: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateProject"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Project"];
+                };
+            };
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listPersonalApiKeys: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PersonalKey"][];
+                };
+            };
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    createPersonalApiKey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreatePersonalKey"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PersonalKey"];
+                };
+            };
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getPersonalApiKey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id, or `@current` */
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PersonalKey"];
+                };
+            };
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    deletePersonalApiKey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    updatePersonalApiKey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdatePersonalKey"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PersonalKey"];
+                };
+            };
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    rollPersonalApiKey: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["PersonalKey"];
+                };
+            };
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listProjects: {
+        parameters: {
+            query?: {
+                /** @description Default 100, at most 500. */
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_Project"];
+                };
+            };
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    createProject: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateProject"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Project"];
+                };
+            };
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getProject: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id, or `@current` */
+                project: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Project"];
+                };
+            };
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    deleteProject: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id, or `@current` */
+                project: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    updateProject: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id, or `@current` */
+                project: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateProject"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Project"];
+                };
+            };
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listProjectActivity: {
+        parameters: {
+            query?: {
+                scope?: string;
+                item_id?: string;
+                /** @description Only entries older than the one with this id. */
+                before?: number;
+                /** @description Default 100, at most 500. */
+                limit?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Id, or `@current` */
+                project: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ActivityList"];
+                };
+            };
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listEnvironments: {
+        parameters: {
+            query?: {
+                /** @description Default 100, at most 500. */
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path: {
+                /** @description Id, or `@current` */
+                project: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_EnvironmentBasic"];
+                };
+            };
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    createEnvironment: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id, or `@current` */
+                project: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CreateEnvironment"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Environment"];
+                };
+            };
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listProjectMembers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id, or `@current` */
+                project: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ProjectMembers"];
+                };
+            };
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    putProjectMember: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id, or `@current` */
+                project: string;
+                user: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PutProjectMember"];
+            };
+        };
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    removeProjectMember: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description Id, or `@current` */
+                project: string;
+                user: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    requestPasswordReset: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RequestReset"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Success"];
+                };
+            };
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    checkPasswordReset: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CheckReset"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResetInfo"];
+                };
+            };
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    completePasswordReset: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["CompleteReset"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ResetDone"];
+                };
+            };
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    signUp: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SignUp"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Success"];
+                };
+            };
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getInvite: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description From the invite link */
+                token: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["InviteInfo"];
+                };
+            };
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    acceptInvite: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description From the invite link */
+                token: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["AcceptInvite"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Success"];
+                };
+            };
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getUser: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description `@me` */
+                user: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["User"];
+                };
+            };
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    updateUser: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description `@me` */
+                user: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UpdateUser"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["User"];
+                };
+            };
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listSessions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description `@me` */
+                user: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Session"][];
+                };
+            };
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    endOtherSessions: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description `@me` */
+                user: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Success"];
+                };
+            };
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    endSession: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description `@me` */
+                user: string;
+                session: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    requestEmailVerification: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description `@me` */
+                user: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Success"];
+                };
+            };
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    createBackupCodes: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description `@me` */
+                user: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConfirmPassword"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupCodes"];
+                };
+            };
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    disableTwoFactor: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description `@me` */
+                user: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConfirmPassword"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Success"];
+                };
+            };
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    startTwoFactorSetup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description `@me` */
+                user: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConfirmPassword"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TwoFactorSetup"];
+                };
+            };
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getTwoFactorStatus: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description `@me` */
+                user: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TwoFactorStatus"];
+                };
+            };
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    finishTwoFactorSetup: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description `@me` */
+                user: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["TotpCode"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BackupCodes"];
+                };
+            };
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    verifyEmail: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description `@me` */
+                user: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["VerifyEmail"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Success"];
+                };
+            };
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };

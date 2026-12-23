@@ -1,0 +1,232 @@
+//! Transactions for everything that a signed-in user or a key changes.
+//!
+//! A request is checked before its transaction starts. Until then the password can be
+//! reset, the session ended or the member removed. So each change begins here: it
+//! locks, and then checks the session or key, and the rights, once more. After that
+//! nothing of it can change until the end of the transaction.
+//!
+//! Lock order, for every transaction in `accounts`. Whoever locks in another order can
+//! wait for someone who waits for them:
+//!
+//! 1. organisations, by id
+//! 2. projects, then environments
+//! 3. users
+//! 4. all other rows
+//!
+//! Foreign keys lock as well: an entry in the activity log holds its organisation, and
+//! deleting an environment changes the users who had it open. A `FOR KEY SHARE` on a
+//! user only stops `FOR UPDATE`, so it can come before projects and environments.
+
+use app_core::error::ApiError;
+use serde_json::Value;
+use sqlx::{PgConnection, Postgres, Transaction};
+use uuid::Uuid;
+
+use super::Accounts;
+use super::access::{Caller, Credential, OrganizationAccess, Reach};
+use super::activity::record_for_user;
+
+/// What happens to the organisation.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Hold {
+    /// Only its members must stay as they are.
+    Shared,
+    /// Its settings, members or invites change.
+    Changed,
+    Deleted,
+}
+
+pub async fn lock_organization(
+    db: &mut PgConnection,
+    id: Uuid,
+    hold: Hold,
+) -> Result<(), ApiError> {
+    let query = match hold {
+        Hold::Shared => "SELECT id FROM organizations WHERE id = $1 FOR SHARE",
+        Hold::Changed => "SELECT id FROM organizations WHERE id = $1 FOR NO KEY UPDATE",
+        Hold::Deleted => "SELECT id FROM organizations WHERE id = $1 FOR UPDATE",
+    };
+    let found: Option<Uuid> = sqlx::query_scalar(query)
+        .bind(id)
+        .fetch_optional(db)
+        .await?;
+    found.map(|_| ()).ok_or(ApiError::NotFound)
+}
+
+/// A change to the user's own account.
+pub struct Own {
+    pub db: Transaction<'static, Postgres>,
+    pub user_id: i64,
+    /// Of the user, when the change began. Only these can get entries in the log.
+    pub organizations: Vec<Uuid>,
+}
+
+impl Own {
+    pub async fn record(
+        &mut self,
+        scope: &str,
+        item: impl ToString,
+        action: &str,
+        detail: Value,
+    ) -> Result<(), sqlx::Error> {
+        let item = item.to_string();
+        let among = &self.organizations;
+        record_for_user(
+            &mut self.db,
+            self.user_id,
+            scope,
+            &item,
+            action,
+            detail,
+            among,
+        )
+        .await
+    }
+
+    /// Leaves out organisations that a key cannot reach.
+    pub fn only(&mut self, limit: Option<&[Uuid]>) {
+        if let Some(limit) = limit {
+            self.organizations.retain(|id| limit.contains(id));
+        }
+    }
+}
+
+impl Accounts {
+    /// Holds the account of a user, who may be not signed in. `leaving` are
+    /// organisations that they leave in the same transaction, `team` is an environment
+    /// that the change names.
+    pub async fn hold_user(
+        &self,
+        user_id: i64,
+        leaving: &[Uuid],
+        team: Option<i64>,
+    ) -> Result<Own, ApiError> {
+        let mut db = self.pool.begin().await?;
+        let all: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT organization_id FROM organization_members WHERE user_id = $1
+             ORDER BY organization_id",
+        )
+        .bind(user_id)
+        .fetch_all(&mut *db)
+        .await?;
+        let mut organizations = Vec::new();
+        for id in all {
+            let query = if leaving.contains(&id) {
+                "SELECT id FROM organizations WHERE id = $1 FOR NO KEY UPDATE"
+            } else {
+                "SELECT id FROM organizations WHERE id = $1 FOR KEY SHARE"
+            };
+            let found: Option<Uuid> = sqlx::query_scalar(query)
+                .bind(id)
+                .fetch_optional(&mut *db)
+                .await?;
+            organizations.extend(found);
+        }
+        if let Some(team) = team {
+            sqlx::query("SELECT 1 FROM teams WHERE id = $1 FOR KEY SHARE")
+                .bind(team)
+                .fetch_optional(&mut *db)
+                .await?
+                .ok_or(ApiError::NotFound)?;
+        }
+        lock_user(&mut db, user_id, true).await?;
+        Ok(Own {
+            db,
+            user_id,
+            organizations,
+        })
+    }
+
+    /// For the caller's password, second factor, keys, sessions and settings.
+    pub async fn change_own(
+        &self,
+        caller: &mut Caller,
+        team: Option<i64>,
+    ) -> Result<Own, ApiError> {
+        let mut own = self.hold_user(caller.user_id, &[], team).await?;
+        recheck(&mut own.db, caller).await?;
+        Ok(own)
+    }
+
+    /// For members, invites and settings of an organisation, and new projects.
+    pub async fn change_organization(
+        &self,
+        access: OrganizationAccess,
+        hold: Hold,
+    ) -> Result<(Transaction<'static, Postgres>, OrganizationAccess), ApiError> {
+        let mut db = self.pool.begin().await?;
+        lock_organization(&mut db, access.id, hold).await?;
+        let mut caller = access.caller;
+        hold_caller(&mut db, &mut caller, false).await?;
+        let (scope, min) = (access.scope, access.min);
+        let access = self.organization_as(&mut *db, caller, access.id, scope, min);
+        let access = access.await?;
+        Ok((db, access))
+    }
+
+    /// For a project and its environments.
+    pub async fn change_project(
+        &self,
+        reach: Reach,
+    ) -> Result<(Transaction<'static, Postgres>, Reach), ApiError> {
+        let mut db = self.pool.begin().await?;
+        lock_organization(&mut db, reach.organization_id, Hold::Shared).await?;
+        let mut caller = reach.caller;
+        hold_caller(&mut db, &mut caller, false).await?;
+        let (which, scope, min) = (reach.which, reach.scope, reach.min);
+        let reach = self.reach(&mut *db, caller, which, scope, min).await?;
+        Ok((db, reach))
+    }
+}
+
+/// `own`: the account itself changes. That waits for all others that hold the user.
+async fn lock_user(db: &mut PgConnection, user_id: i64, own: bool) -> Result<(), ApiError> {
+    let query = if own {
+        "SELECT id FROM users WHERE id = $1 AND is_active FOR UPDATE"
+    } else {
+        "SELECT id FROM users WHERE id = $1 AND is_active FOR KEY SHARE"
+    };
+    let found: Option<i64> = sqlx::query_scalar(query)
+        .bind(user_id)
+        .fetch_optional(db)
+        .await?;
+    found.map(|_| ()).ok_or(ApiError::NotAuthenticated)
+}
+
+/// Locks the caller and checks again that they are signed in. For `own` see `lock_user`.
+pub async fn hold_caller(
+    db: &mut PgConnection,
+    caller: &mut Caller,
+    own: bool,
+) -> Result<(), ApiError> {
+    lock_user(db, caller.user_id, own).await?;
+    recheck(db, caller).await
+}
+
+/// Whether the session or key still counts. A statement of its own: one that waited
+/// for a lock does not see what was changed in the meantime.
+async fn recheck(db: &mut PgConnection, caller: &mut Caller) -> Result<(), ApiError> {
+    let (session, key) = match &caller.credential {
+        Credential::Session(hash) => (Some(hash), None),
+        Credential::Key(key) => (None, Some(&key.secure_value)),
+    };
+    let row: Option<(bool, bool)> = sqlx::query_as(
+        "SELECT is_instance_admin,
+             EXISTS (SELECT 1 FROM totp_devices
+                 WHERE user_id = users.id AND confirmed_at IS NOT NULL)
+         FROM users WHERE id = $1 AND is_active AND (
+             EXISTS (SELECT 1 FROM sessions WHERE token_hash = $2 AND user_id = users.id
+                 AND verified_at IS NOT NULL AND expires_at > now())
+             OR EXISTS (SELECT 1 FROM personal_api_keys WHERE secure_value = $3
+                 AND user_id = users.id AND (expires_at IS NULL OR expires_at > now())))",
+    )
+    .bind(caller.user_id)
+    .bind(session)
+    .bind(key)
+    .fetch_optional(db)
+    .await?;
+    let (is_instance_admin, has_2fa) = row.ok_or(ApiError::NotAuthenticated)?;
+    caller.is_instance_admin = is_instance_admin;
+    caller.has_2fa = has_2fa;
+    Ok(())
+}

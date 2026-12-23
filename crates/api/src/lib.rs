@@ -6,7 +6,7 @@ use serde::Serialize;
 use utoipa::{OpenApi, ToSchema};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
-mod accounts;
+pub mod accounts;
 mod web;
 
 #[derive(OpenApi)]
@@ -66,4 +66,5 @@ pub fn router(context: Option<Context>) -> Router {
         .route("/_health/", get(health))
         .route("/api/openapi.json", get(move || async { Json(doc) }))
         .fallback(web::serve)
+        .layer(axum::middleware::from_fn(accounts::remember_peer))
 }
