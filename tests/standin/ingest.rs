@@ -75,7 +75,16 @@ pub async fn run(app: Shared) {
             .filter_map(|record| serde_json::from_slice(record).ok())
             .collect();
         // Decided once per batch, so that a repeated batch is the same.
-        let copies: Vec<_> = records.iter().map(|_| app.faults.copies()).collect();
+        let copies: Vec<_> = records
+            .iter()
+            .map(|record| {
+                let number = match record {
+                    Record::Event(event) => event.properties.get("lt_seq").and_then(Value::as_u64),
+                    Record::Replay(_) => None,
+                };
+                app.faults.copies(number)
+            })
+            .collect();
         let token = format!("{}-{next}", app.log.committed());
         while let Err(error) = process(&app, &records, &copies, &token, &mut known).await {
             eprintln!("standin: trying again: {error:#}");
@@ -143,6 +152,7 @@ async fn process(
     }
     let mut changes = Changes::default();
     let (mut events, mut replays) = (Vec::new(), Vec::new());
+    let mut near_midnight = HashMap::new();
     let mut transaction = sqlx::Connection::begin(&mut *connection).await?;
     for (record, copies) in records.iter().zip(copies) {
         match record {
@@ -150,13 +160,15 @@ async fn process(
                 let Some(Some(team)) = teams.get(event.token.as_str()) else {
                     continue;
                 };
-                let row = event_row(&mut transaction, *team, event, &mut changes, known).await?;
+                let first = first_time(app, *team, event, &mut near_midnight).await?;
+                let row =
+                    event_row(&mut transaction, *team, event, first, &mut changes, known).await?;
                 let Some(row) = row.filter(|_| *copies > 0) else {
                     continue;
                 };
                 if *copies > 1 {
                     let mut again = row.clone();
-                    again["timestamp"] = micros(event.timestamp + TimeDelta::days(1)).into();
+                    again["timestamp"] = micros(first + TimeDelta::days(1)).into();
                     events.push(again);
                 }
                 events.push(row);
@@ -186,11 +198,47 @@ async fn process(
     insert(app, "events", &events, token).await
 }
 
+/// The time that the event was first stored with. Sent again, its corrected time can be on
+/// the other side of midnight UTC, where the table would keep both.
+async fn first_time(
+    app: &Shared,
+    team: Team,
+    event: &Event,
+    of_batch: &mut HashMap<(i64, Uuid), DateTime<Utc>>,
+) -> Result<DateTime<Utc>> {
+    let near = TimeDelta::minutes(5);
+    if (event.timestamp - near).date_naive() == (event.timestamp + near).date_naive() {
+        return Ok(event.timestamp);
+    }
+    if let Some(first) = of_batch.get(&(team.id, event.uuid)) {
+        return Ok(*first);
+    }
+    let rows: Vec<Value> = app
+        .clickhouse
+        .statement(
+            "SELECT toString(toUnixTimestamp64Micro(timestamp)) AS at FROM events \
+             WHERE team_id = {team:Int64} AND uuid = {uuid:UUID} LIMIT 1",
+        )
+        .param("team", team.id)
+        .param("uuid", event.uuid)
+        .rows()
+        .await?;
+    let stored = rows
+        .first()
+        .and_then(|row| row["at"].as_str()?.parse().ok());
+    let first = stored
+        .and_then(DateTime::from_timestamp_micros)
+        .unwrap_or(event.timestamp);
+    of_batch.insert((team.id, event.uuid), first);
+    Ok(first)
+}
+
 /// docs/compat/sdk/events.md, "Order of processing". `None`: the event is dropped.
 async fn event_row(
     database: &mut PgConnection,
     team: Team,
     event: &Event,
+    timestamp: DateTime<Utc>,
     changes: &mut Changes,
     known: &mut Known,
 ) -> Result<Option<Value>> {
@@ -244,7 +292,7 @@ async fn event_row(
         "uuid": event.uuid,
         "event": event.event,
         "distinct_id": event.distinct_id,
-        "timestamp": micros(event.timestamp),
+        "timestamp": micros(timestamp),
         "created_at": micros(event.received_at),
         "properties": Value::Object(properties).to_string(),
         "elements_chain": chain,

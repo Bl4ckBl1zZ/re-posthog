@@ -42,6 +42,8 @@ struct Options {
     /// Capture requests handled at once. More are refused with 503.
     #[arg(long, env, default_value_t = 200)]
     max_open: usize,
+    /// `serve`, with which the product is started.
+    _command: Option<String>,
 }
 
 pub struct App {

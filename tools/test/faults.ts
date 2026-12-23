@@ -66,6 +66,8 @@ for (const [index, { suite, faults, finds, why }] of chosen.entries()) {
   const name = suite[0].split("/")[1] + (suite === overload ? " overload" : "");
   rows.push(`| ${right ? "ok" : "**WRONG**"} | ${name} | ${why} | ${finds ? "must fail" : "must pass"} | ${code === 0 ? "passed" : `failed: ${said.slice(0, 110)}`} | ${Math.round((Date.now() - begin) / 1000)} |`);
   console.log(rows.at(-1));
+  // All that comes back from a VM is the output.
+  if (!right) console.log(output.split("\n").slice(-60).map((line) => line.slice(0, 400)).join("\n"));
 }
 const table = ["| | Suite | Server | Wanted | Result | s |", "|---|---|---|---|---|---|", ...rows, ""].join("\n");
 writeFileSync(join(directory, "report.md"), table);

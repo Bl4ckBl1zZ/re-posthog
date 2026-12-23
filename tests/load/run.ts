@@ -17,7 +17,8 @@ interface Profile {
   /** Seconds until everything is visible. Recordings wait up to 30 for others. */
   settle: number;
   /** Refusing is part of the plan. */
-  mustShed?: boolean;
+  /** More than the server can do, until this second. It may refuse, or let requests wait. */
+  overloadEnds?: (seconds: number) => number;
   warmUp?: number;
 }
 
@@ -49,6 +50,9 @@ function bursts(seconds: number): Segment[] {
   return list;
 }
 
+/** Seconds. No answer may take longer, also under overload, and that long after it all is normal again. */
+const LONGEST_WAIT = 30;
+
 const PROFILES: Record<string, Profile> = {
   // Before each merge.
   quick: { minutes: 0.75, schedule: (s) => [flat(s * 0.6, 200), flat(s * 0.4, 500)], settle: 60 },
@@ -57,10 +61,10 @@ const PROFILES: Record<string, Profile> = {
   bursts: { minutes: 15, schedule: bursts, settle: 60 },
   overload: {
     minutes: 3,
-    schedule: (s) => [flat(s * 0.2, 200), { seconds: s * 0.2, from: 200, to: 20_000 }, flat(s * 0.4, 20_000), flat(s * 0.2, 200)],
-    options: { grace: 90, "max-open": 6000 },
+    schedule: (s) => [flat(s * 0.2, 200), { seconds: s * 0.2, from: 200, to: 20_000 }, flat(s * 0.4, 20_000), flat(60, 200)],
+    options: { grace: 90, "max-open": 6000, timeout: 2 * LONGEST_WAIT },
     settle: 300,
-    mustShed: true,
+    overloadEnds: (s) => s * 0.8,
   },
 };
 
@@ -97,15 +101,24 @@ try {
   await Stack.clean();
 }
 
-problems.push(...judge(load, checked, plan.mustShed));
+problems.push(...judge(load, checked, plan.overloadEnds !== undefined));
 const refused = Object.values(load.statuses).reduce((sum, all) => sum + (all["503"] ?? 0) + (all["429"] ?? 0), 0);
-if (plan.mustShed && refused === 0) problems.push("no request was refused, so the overload was not one: raise the rate");
-if (!plan.mustShed && refused > 0) problems.push(`${refused} requests were refused at a load that must fit`);
+if (plan.overloadEnds) {
+  // The generator leaves events out when too many requests are open.
+  if (refused === 0 && load.left_out_events === 0) problems.push("no request was refused or had to wait long, so the overload was not one: raise the rate");
+  const slowest = Math.max(...load.sent.map(([, ms]) => ms));
+  if (slowest > LONGEST_WAIT * 1000) problems.push(`a request waited ${(slowest / 1000).toFixed(1)} s, the limit is ${LONGEST_WAIT} s`);
+  const after = load.sent.slice(Math.ceil(plan.overloadEnds(seconds)) + LONGEST_WAIT);
+  const sum = (index: number) => after.reduce((all, second) => all + second[index], 0);
+  const late = Math.max(...after.map(([, ms]) => ms));
+  if (sum(0) < 100) problems.push(`only ${sum(0)} requests were sent after the overload, too few to see if the server works normally again`);
+  if (sum(2) > 0 || late > 2000) problems.push(`${LONGEST_WAIT} s after the overload ${sum(2)} of ${sum(0)} requests had no answer 200, and the slowest took ${(late / 1000).toFixed(1)} s`);
+} else if (refused > 0) problems.push(`${refused} requests were refused at a load that must fit`);
 if (load.flags_checked === 0 && profile !== "idle") problems.push("no flag was checked");
 if (usage.outOfMemoryKills > 0) problems.push(`${usage.outOfMemoryKills} processes were killed for lack of memory`);
 const { growth } = usage;
 // An overload has no steady state to compare. Its peak has a limit below.
-if (leaks(growth) && !plan.mustShed) {
+if (leaks(growth) && !plan.overloadEnds) {
   problems.push(`the app's memory grows steadily: ${growth.mb.toFixed(0)} MB in half the run, ${growth.mbPerHour.toFixed(0)} MB per hour`);
 }
 // The product's budgets, docs/architecture.md.
@@ -159,6 +172,8 @@ const lines = [
     return `| ${path} | ${answers} | ${cells.join(" | ")} |`;
   }),
   "",
+  ...Object.entries(Object.groupBy(load.unanswered, ([, , , why]) => why)).map(([why, all = []]) =>
+    `Without an answer: ${all.length} times "${why}", from ${round(Math.min(...all.map(([ms]) => ms)) / 1000)} to ${round(Math.max(...all.map(([ms]) => ms)) / 1000)} s.`),
   `Generator: ${round(load.generator.cpu_percent_of_one_core)} % of one CPU, ${round(load.generator.cpu_ms_per_1000_events)} ms CPU per 1,000 events, ${round(load.generator.peak_memory_mb)} MB. It runs outside the limits.`,
   "",
 ];

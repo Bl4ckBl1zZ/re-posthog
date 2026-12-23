@@ -535,7 +535,19 @@ async function unmount() {
 }
 
 async function mountAll() {
-  for (const service of SERVICES) await run("sudo", ["mount", "-o", "loop", imageOf(service), diskOf(service)]);
+  for (const service of SERVICES) {
+    // Past the page cache. Its memory for the image would count for the container that
+    // writes, which cannot free it there, and Postgres was killed for it.
+    const device = (await run("sudo", ["losetup", "--direct-io=on", "-f", "--show", imageOf(service)])).trim();
+    try {
+      await run("sudo", ["mount", device, diskOf(service)]);
+      const direct = readFileSync(`/sys/block/${device.replace("/dev/", "")}/loop/dio`, "utf8").trim();
+      if (direct !== "1") throw new Error(`the disk of ${service} does not write past the page cache`);
+    } finally {
+      // It is mounted, so the kernel waits with this until it is not.
+      await run("sudo", ["losetup", "-d", device]);
+    }
+  }
 }
 
 /** A place for results that the next sync does not delete. */

@@ -110,6 +110,8 @@ case $suite in
   faults)
     standin=1 build
     packages tests/sdk
+    packages tests/e2e
+    chromium tests/e2e playwright
     chromium tests/sdk playwright-core
     uv_tool
     tests/sdk/python/install
