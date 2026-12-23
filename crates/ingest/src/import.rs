@@ -92,5 +92,6 @@ async fn store(clickhouse: &ClickHouse, rows: Rows, run: &str) -> Result<(), cli
     let hash = Sha256::digest(&data);
     let hash: String = hash.iter().map(|byte| format!("{byte:02x}")).collect();
     let token = format!("import:{run}:{hash}");
-    rows::insert(clickhouse, data, &token, TIMEOUT).await
+    // All sessions are made again after a migration.
+    rows::insert(clickhouse, data, &token, TIMEOUT, true).await
 }

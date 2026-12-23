@@ -945,7 +945,8 @@ impl Consumer {
         // The same data until it works, whatever the error is: a part may be stored.
         until_done("clickhouse", self.options.retry, async |attempt| {
             let timeout = self.options.insert_timeout * (attempt + 1).min(10);
-            rows::insert(&self.context.clickhouse, data.clone(), token, timeout).await
+            let clickhouse = &self.context.clickhouse;
+            rows::insert(clickhouse, data.clone(), token, timeout, attempt > 0).await
         })
         .await;
     }

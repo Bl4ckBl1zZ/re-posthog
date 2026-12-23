@@ -1,6 +1,8 @@
 //! Rows of the events table in ClickHouse's binary format, which has no text to
 //! parse: such an insert cannot fail because of what an event holds.
 
+use std::time::Duration;
+
 use app_core::clickhouse::{self, ClickHouse};
 use app_core::ids::TeamId;
 use app_core::persons::PersonMode;
@@ -8,10 +10,23 @@ use bytes::Bytes;
 use chrono::{DateTime, Utc};
 use uuid::Uuid;
 
+use crate::retry::Cause as _;
+
 const INSERT: &str = "INSERT INTO events (team_id, uuid, event, distinct_id, timestamp, \
     created_at, properties, elements_chain, person_id, person_created_at, person_properties, \
     person_mode, group_0, group_1, group_2, group_3, group_4, session_id, historical_migration, \
     version) FORMAT RowBinary";
+
+/// Marks the sessions of the same rows, so that they are made again from the events: see
+/// `crates/persons/src/sessions.rs`. Until then, queries do not read the table of sessions.
+const MARK: &str = "INSERT INTO sessions_changed (day, team_id, session_key) \
+    SELECT DISTINCT toDate(timestamp), team_id, cityHash64(session_id) FROM input('\
+    team_id Int64, uuid UUID, event String, distinct_id String, \
+    timestamp DateTime64(6, \\'UTC\\'), created_at DateTime64(6, \\'UTC\\'), properties String, \
+    elements_chain String, person_id UUID, person_created_at DateTime64(3, \\'UTC\\'), \
+    person_properties String, person_mode Int8, group_0 String, group_1 String, group_2 String, \
+    group_3 String, group_4 String, session_id String, historical_migration Bool, \
+    version UInt64') WHERE session_id != '' FORMAT RowBinary";
 
 pub struct Row<'a> {
     pub team_id: TeamId,
@@ -110,19 +125,43 @@ fn limited(time: DateTime<Utc>) -> DateTime<Utc> {
 
 /// ClickHouse keeps the rows in one block, since they are fewer than its limits. So
 /// each month is stored completely or not at all, and the token covers each of them.
+///
+/// ClickHouse makes the sessions of the rows in the same insert. If that is what fails, a
+/// repeated insert does it. If it `is_repeated` and fails again, the events are stored
+/// without sessions, which are marked to be made later: sessions never hold up events. Only
+/// after that is the insert done, so a crash or an outage in between forgets nothing.
 pub async fn insert(
     clickhouse: &ClickHouse,
     rows: Bytes,
     token: &str,
-    timeout: std::time::Duration,
+    timeout: Duration,
+    is_repeated: bool,
 ) -> Result<(), clickhouse::Error> {
-    let mut insert = clickhouse.statement(INSERT);
-    for (name, value) in app_core::schema::INSERT_EVENTS {
-        insert = insert.setting(name, value);
+    let insert = async |without_sessions: u8| {
+        let mut insert = clickhouse.statement(INSERT);
+        for (name, value) in app_core::schema::INSERT_EVENTS {
+            insert = insert.setting(name, value);
+        }
+        insert
+            .setting("materialized_views_ignore_errors", without_sessions)
+            .setting("max_insert_threads", 1)
+            .timeout(timeout)
+            .insert(rows.clone(), Some(token))
+            .await
+    };
+    let Err(error) = insert(0).await else {
+        return Ok(());
+    };
+    if !is_repeated {
+        return Err(error);
     }
-    insert
-        .setting("max_insert_threads", 1)
-        .timeout(timeout)
-        .insert(rows, Some(token))
-        .await
+    insert(1).await?;
+    let mark = clickhouse.statement(MARK).timeout(timeout);
+    mark.insert(rows.clone(), None).await?;
+    let cause = error.reason();
+    tracing::warn!(
+        cause,
+        "events are stored without their sessions, which are made later"
+    );
+    Ok(())
 }

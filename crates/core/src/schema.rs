@@ -80,12 +80,11 @@ const CLICKHOUSE: &[(&str, &str)] = &[
     ),
 ];
 
-/// Settings for every insert into `events`. Sessions are made from the events, and are never
-/// a reason to lose these. A repeated insert gives them what the first one could not.
-pub const INSERT_EVENTS: [(&str, u8); 4] = [
+/// Settings for every insert into `events`. It also fails when the sessions of the events
+/// cannot be written, with the events stored or not: a repeated insert adds what is missing.
+pub const INSERT_EVENTS: [(&str, u8); 3] = [
     ("max_partitions_per_insert_block", 0),
     ("insert_deduplicate", 1),
-    ("materialized_views_ignore_errors", 1),
     ("deduplicate_blocks_in_dependent_materialized_views", 1),
 ];
 
@@ -564,7 +563,7 @@ mod tests {
 
     /// The ingestion repeats an insert when it got no answer.
     #[tokio::test]
-    async fn sessions_that_cannot_be_written_lose_no_events() {
+    async fn a_repeated_insert_adds_the_sessions_that_failed() {
         let home = context();
         let clickhouse = empty(&home).await;
         migrate_clickhouse(&home.postgres, &clickhouse)
@@ -586,9 +585,12 @@ mod tests {
             insert.insert(row.into(), Some(token)).await
         };
         run("RENAME TABLE sessions TO away").await;
-        insert("a").await.unwrap();
-        assert_eq!(run("SELECT count() FROM events").await, "1");
+        insert("a").await.unwrap_err();
         run("RENAME TABLE away TO sessions").await;
+        // An error with the first rows, when the events may be stored already.
+        run("ALTER TABLE sessions ADD CONSTRAINT never CHECK team_id != 1").await;
+        insert("a").await.unwrap_err();
+        run("ALTER TABLE sessions DROP CONSTRAINT never").await;
         insert("a").await.unwrap();
         assert_eq!(run("SELECT count() FROM events").await, "1");
         let sessions = run("SELECT count(), sum(length(pages)) FROM sessions").await;

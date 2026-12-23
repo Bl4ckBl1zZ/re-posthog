@@ -1270,3 +1270,65 @@ async fn late_repeats_collapse_in_the_table() {
     // The second one was let through, and took the place of the first.
     assert_eq!(exact, format!("2500\t{received}\n"));
 }
+
+/// Whatever is wrong with the table of sessions, events are stored, and the sessions that
+/// it misses are marked, also those of long ago.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sessions_that_cannot_be_written_are_marked() {
+    let world = world(|_| {}).await;
+    let database = format!("ingest_{}", uuid::Uuid::new_v4().simple());
+    let home = &world.context.clickhouse;
+    let create = home.statement(format!("CREATE DATABASE {database}"));
+    create.execute().await.unwrap();
+    let mut config = world.context.config.clickhouse.clone();
+    config.database = database.clone();
+    let clickhouse = app_core::clickhouse::ClickHouse::new(config).unwrap();
+    let migrated = app_core::schema::migrate_clickhouse(&world.context.postgres, &clickhouse);
+    migrated.await.unwrap();
+    let mut context = world.context.clone();
+    context.clickhouse = clickhouse.clone();
+    context.clickhouse_read = clickhouse.clone();
+    let run = async |sql: &str| {
+        let answer = clickhouse.statement(sql).execute().await.unwrap();
+        String::from_utf8_lossy(&answer).trim().to_owned()
+    };
+    let old = |n: u32, session: &str| {
+        let mut event = event(
+            &world.team,
+            "$pageview",
+            "p",
+            n,
+            &json!({"$session_id": session}),
+        );
+        event.timestamp -= chrono::Duration::days(10 * i64::from(n));
+        event
+    };
+    let marks = "SELECT count() FROM sessions_changed";
+
+    let events = [old(0, "a"), old(1, "b"), old(4, "c"), old(5, "")];
+    append(&*context.log, &events[..1]).await;
+    drain(&context, fast()).await;
+    assert_eq!(run(marks).await, "0");
+    assert_eq!(run("SELECT count() FROM sessions").await, "1");
+
+    run("RENAME TABLE sessions TO away").await;
+    append(&*context.log, &events[1..]).await;
+    drain(&context, fast()).await;
+    assert_eq!(stored(&context, &world.team).await.len(), 4);
+    let same = "SELECT
+        (SELECT arraySort(groupUniqArray((day, team_id, session_key))) FROM sessions_changed) =
+        (SELECT arraySort(groupUniqArray((toDate(timestamp), team_id, cityHash64(session_id))))
+             FROM events WHERE session_id IN ('b', 'c')) AND
+        (SELECT uniqExact(session_key) FROM sessions_changed) = 2";
+    assert_eq!(run(same).await, "1");
+
+    // And when it is there again, the next ones are written at once.
+    run("RENAME TABLE away TO sessions").await;
+    run("TRUNCATE TABLE sessions_changed").await;
+    append(&*context.log, &[old(6, "d")]).await;
+    drain(&context, fast()).await;
+    assert_eq!(run(marks).await, "0");
+    assert_eq!(run("SELECT count() FROM sessions").await, "2");
+    let drop = home.statement(format!("DROP DATABASE {database} SYNC"));
+    drop.execute().await.unwrap();
+}

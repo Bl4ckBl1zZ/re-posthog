@@ -477,9 +477,12 @@ three times in a row is a good sign:
 ## Sessions
 
 The ClickHouse table `sessions` makes queries about sessions fast. It is made from `events` and
-has nothing of its own. Every insert into `events` adds to it, a failure there never stops the
-insert, and a job compares the last three days with the events once a day. If it repairs
-something, the log says `sessions differed from their events and are made again`.
+has nothing of its own. Every insert into `events` adds to it. If that fails twice, the events are
+stored without it, their sessions are written down in `sessions_changed`, and the log says `events
+are stored without their sessions, which are made later`. A job makes them again within minutes,
+however old they are, and until then queries read the events. Another one compares the last three
+days with the events once a day. If it repairs something, the log says `sessions differed from
+their events and are made again`.
 
 After an update from a version without the table, and after a migration from PostHog, the server
 fills it in the background, day by day. Until that is done, queries read the events and are
