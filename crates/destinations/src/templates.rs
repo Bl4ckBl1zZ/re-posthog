@@ -39,6 +39,9 @@ pub struct Input {
     pub secret: bool,
     #[schema(value_type = Object)]
     pub default: Value,
+    /// Instead of `default` if only events of error tracking are sent, or null.
+    #[schema(value_type = Object)]
+    pub issue_default: Value,
     pub choices: &'static [&'static str],
 }
 
@@ -52,6 +55,25 @@ pub struct Template {
 
 const TEXT: &str = "{person.name} did {event.event}";
 
+/// What happened to an issue.
+macro_rules! issue {
+    () => {
+        "{event.event == '$error_tracking_issue_spiking' ? 'Many more errors than usual' : \
+         (event.event == '$error_tracking_issue_reopened' ? 'An error is back' : 'New error')}"
+    };
+}
+macro_rules! issue_link {
+    () => {
+        "{project.url}/error_tracking/{event.distinct_id}?fingerprint={event.properties.fingerprint}"
+    };
+}
+const ISSUE: &str = concat!(issue!(), ": {event.properties.name}");
+const ISSUE_TEXT: &str = concat!(
+    issue!(),
+    ": {event.properties.name}\n{event.properties.description}\n",
+    issue_link!()
+);
+
 fn input(key: &'static str, r#type: InputType, label: &'static str) -> Input {
     Input {
         key,
@@ -61,6 +83,7 @@ fn input(key: &'static str, r#type: InputType, label: &'static str) -> Input {
         required: false,
         secret: false,
         default: Value::Null,
+        issue_default: Value::Null,
         choices: &[],
     }
 }
@@ -83,6 +106,13 @@ impl Input {
     fn about(self, description: &'static str) -> Self {
         Self {
             description,
+            ..self
+        }
+    }
+
+    fn for_issues(self, default: &'static str) -> Self {
+        Self {
+            issue_default: default.into(),
             ..self
         }
     }
@@ -126,7 +156,10 @@ pub fn all() -> Vec<Template> {
     let chat = |about| {
         vec![
             hook(about),
-            input("text", Text, "Message").required().default(TEXT),
+            input("text", Text, "Message")
+                .required()
+                .default(TEXT)
+                .for_issues(ISSUE_TEXT),
         ]
     };
     vec![
@@ -145,7 +178,7 @@ pub fn all() -> Vec<Template> {
                     .secret()
                     .about(
                         "Signs each request as in standardwebhooks.com, with the headers \
-                         webhook-id, webhook-timestamp and webhook-signature.",
+                         webhook-timestamp and webhook-signature.",
                     ),
             ],
         },
@@ -157,7 +190,8 @@ pub fn all() -> Vec<Template> {
                 hook("From an app with incoming webhooks, for one channel."),
                 input("text", Text, "Message")
                     .required()
-                    .default("*{person.name}* did _{event.event}_"),
+                    .default("*{person.name}* did _{event.event}_")
+                    .for_issues(ISSUE_TEXT),
                 input("blocks", Json, "Blocks")
                     .about("Optional: a list of Slack's blocks, shown instead of the message."),
             ],
@@ -170,7 +204,8 @@ pub fn all() -> Vec<Template> {
                 hook("From the settings of the channel, under Integrations."),
                 input("text", Text, "Message")
                     .required()
-                    .default("**{person.name}** did {event.event}"),
+                    .default("**{person.name}** did {event.event}")
+                    .for_issues(ISSUE_TEXT),
             ],
         },
         Template {
@@ -189,10 +224,12 @@ pub fn all() -> Vec<Template> {
                     .about("Addresses with commas between them."),
                 input("subject", String, "Subject")
                     .required()
-                    .default("{event.event}"),
-                input("text", Text, "Text").required().default(
-                    "{person.name} did {event.event} at {event.timestamp}.\n\n{event.url}",
-                ),
+                    .default("{event.event}")
+                    .for_issues(ISSUE),
+                input("text", Text, "Text")
+                    .required()
+                    .default("{person.name} did {event.event} at {event.timestamp}.\n\n{event.url}")
+                    .for_issues(ISSUE_TEXT),
             ],
         },
         Template {
@@ -225,7 +262,10 @@ pub fn all() -> Vec<Template> {
                     .required()
                     .secret(),
                 input("chat_id", String, "Id of the chat").required(),
-                input("text", Text, "Message").required().default(TEXT),
+                input("text", Text, "Message")
+                    .required()
+                    .default(TEXT)
+                    .for_issues(ISSUE_TEXT),
             ],
         },
         Template {
@@ -234,8 +274,13 @@ pub fn all() -> Vec<Template> {
             description: "Sends a notification to phones.",
             inputs: vec![
                 address().about("With the topic, such as https://ntfy.sh/my-topic."),
-                input("title", String, "Title").default("{event.event}"),
-                input("text", Text, "Message").required().default(TEXT),
+                input("title", String, "Title")
+                    .default("{event.event}")
+                    .for_issues(ISSUE),
+                input("text", Text, "Message")
+                    .required()
+                    .default(TEXT)
+                    .for_issues(ISSUE_TEXT),
                 input("token", String, "Access token").secret(),
             ],
         },
@@ -273,6 +318,12 @@ fn escape_of(template: &str, key: &str) -> Option<Escape> {
 }
 
 impl Template {
+    /// The receiver can see by the header `webhook-id` that it has a message already. Chat
+    /// services and mail servers have nothing like that.
+    pub fn has_message_id(&self) -> bool {
+        ["webhook", "http"].contains(&self.id)
+    }
+
     /// Checks inputs from the form. The error is the input and what is wrong with it.
     /// Unknown ones are left out.
     pub fn check(
@@ -383,6 +434,9 @@ impl Template {
                     _ => (word("text"), word("content_type")),
                 };
                 headers.insert(0, ("Content-Type".into(), content_type));
+                // The same when it is sent again.
+                headers.retain(|(name, _)| !name.trim().eq_ignore_ascii_case("webhook-id"));
+                headers.push(("webhook-id".into(), id.into()));
                 let key = word("signing_secret");
                 if !key.is_empty() {
                     headers.extend(signature(&key, id, &body));
@@ -462,7 +516,7 @@ fn cut(text: &str, most: usize) -> String {
 }
 
 /// See standardwebhooks.com.
-fn signature(key: &str, id: &str, body: &str) -> [(String, String); 3] {
+fn signature(key: &str, id: &str, body: &str) -> [(String, String); 2] {
     let time = Utc::now().timestamp().to_string();
     let raw = key
         .strip_prefix("whsec_")
@@ -473,7 +527,6 @@ fn signature(key: &str, id: &str, body: &str) -> [(String, String); 3] {
     mac.update(format!("{id}.{time}.{body}").as_bytes());
     let signed = STANDARD.encode(mac.finalize().into_bytes());
     [
-        ("webhook-id".into(), id.into()),
         ("webhook-timestamp".into(), time),
         ("webhook-signature".into(), format!("v1,{signed}")),
     ]
@@ -519,6 +572,31 @@ mod tests {
                 "token": "t", "chat_id": "1"});
             message(template.id, secrets).unwrap();
         }
+    }
+
+    #[test]
+    fn texts_for_issues_work() {
+        let event = crate::internal::example("$error_tracking_issue_reopened");
+        let globals = json!({"event": {"event": event.event, "distinct_id": "i1",
+            "properties": event.properties}, "person": null,
+            "project": {"url": "https://a.example/project/1"}});
+        let mut texts = 0;
+        for template in all() {
+            for field in &template.inputs {
+                if field.issue_default.is_null() {
+                    continue;
+                }
+                texts += 1;
+                template::check(&field.issue_default).unwrap();
+                let escape = escape_of(template.id, field.key);
+                let text = template::render(&field.issue_default, &globals, escape).unwrap();
+                let text = text.as_str().unwrap();
+                assert!(text.starts_with("An error is back: TypeError"), "{text}");
+                let link = "https://a.example/project/1/error_tracking/i1?fingerprint=example";
+                assert_eq!(text.ends_with(link), field.key == "text", "{text}");
+            }
+        }
+        assert_eq!(texts, 9);
     }
 
     #[test]

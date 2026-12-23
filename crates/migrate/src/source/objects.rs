@@ -182,6 +182,13 @@ impl ReadOnlyStore {
     /// The size of an object, or `None` if this store does not have it.
     pub async fn size(&self, bucket: &str, key: &str) -> Result<Option<u64>, SourceError> {
         self.0.gate.wait().await?;
+        // Like an S3 server that does not have the bucket.
+        if let Some(root) = self.0.config.endpoint.strip_prefix("file://") {
+            let root = std::path::Path::new(root);
+            if root.is_dir() && !root.join(bucket).exists() {
+                return Ok(None);
+            }
+        }
         let client = self.client(bucket)?;
         let path = Path::parse(key).map_err(|_| self.unreachable("invalid key"))?;
         let request = async {

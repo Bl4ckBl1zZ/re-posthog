@@ -70,13 +70,19 @@ const OVERLAP: (Severity, &str) = (
     "were also recorded here. Only what happened before that was copied",
 );
 
-/// Recorded so lately that our own part may still wait in the log. Copied now, it would be
-/// there twice later.
-const RECENT: (Severity, &str) = (
+/// Stored there so lately that our own part may still wait in the log. Copied now, it would
+/// be there twice later.
+pub const RECENT: (Severity, &str) = (
     WARNING,
     "are too recent: their part that came here may not be stored yet. A later run copies them",
 );
-const RECENT_TIME: TimeDelta = TimeDelta::hours(1);
+/// Our own part is stored about a minute after it has arrived.
+const RECENT_TIME: TimeDelta = TimeDelta::minutes(15);
+/// Only while a migration is being finished, when all clients send here.
+const NEW: (Severity, &str) = (
+    INFO,
+    "have parts that began after the end of the migration had begun. They come here directly",
+);
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 struct DayCursor {
@@ -102,7 +108,6 @@ struct Session {
     distinct_id: String,
     /// Milliseconds.
     start: i64,
-    end: i64,
     urls: Vec<String>,
     is_equal: u8,
     url: String,
@@ -387,7 +392,6 @@ fn session_sql(index: &ChTable) -> String {
         "session_id AS id".to_owned(),
         "anyIf(distinct_id, distinct_id != '') AS distinct_id".to_owned(),
         "toUnixTimestamp64Milli(min(min_first_timestamp)) AS start".to_owned(),
-        "toUnixTimestamp64Milli(max(max_last_timestamp)) AS end".to_owned(),
         blocks.to_owned(),
         days.to_owned(),
         first("first_url", "url", ""),
@@ -417,6 +421,8 @@ struct Part {
     name: String,
     window: String,
     lines: Bytes,
+    /// When the source has stored it, in milliseconds, if its name says so.
+    stored: Option<i64>,
 }
 
 /// What reading a recording has given.
@@ -573,18 +579,25 @@ impl Copier<'_> {
                 tally.add(EXPIRED, &session.id);
                 continue;
             }
-            let content = self.read(team, &session).await?;
+            let mut content = self.read(team, &session).await?;
             *is_open |= content.is_open;
             let live = starts.get(&session.id);
-            let is_ours = |part: &Part| live.is_some_and(|live| live.contains_key(&part.window));
-            let recent = (Utc::now() - RECENT_TIME).timestamp_millis();
-            if self.history.target.mirror.is_some()
-                && session.end > recent
-                && !content.parts.iter().all(is_ours)
-            {
-                tally.add(RECENT, &session.id);
-                *is_open = true;
-                continue;
+            if self.history.target.mirror.is_some() {
+                let late = late(&content.parts, live);
+                let since = self.history.finishing.map(|time| time.timestamp_millis());
+                let is_new = |window: &str| {
+                    let first = late.get(window).copied();
+                    since.is_some_and(|since| first.is_some_and(|first| first > since))
+                };
+                if late.keys().any(|window| !is_new(window)) {
+                    tally.add(RECENT, &session.id);
+                    *is_open = true;
+                    continue;
+                }
+                if !late.is_empty() {
+                    tally.add(NEW, &session.id);
+                    content.parts.retain(|part| !is_new(&part.window));
+                }
             }
             for problem in content.problems {
                 tally.add(problem, &session.id);
@@ -846,10 +859,12 @@ impl Copier<'_> {
         while let Some(read) = reads.next().await {
             match read? {
                 (url, Ok(windows)) => {
+                    let stored = parse_url(&url).and_then(|(_, key, _)| stored(key));
                     let parts = windows.into_iter().map(|(window, lines)| Part {
                         name: format!("{url}#{window}"),
                         window,
                         lines,
+                        stored,
                     });
                     content.parts.extend(parts);
                 }
@@ -909,6 +924,7 @@ impl Copier<'_> {
                     name: format!("{path}#{window}"),
                     window,
                     lines: lines.into(),
+                    stored: None,
                 });
                 return Ok(Content {
                     parts: parts.collect(),
@@ -1052,6 +1068,39 @@ impl Windows {
         }
         is_good
     }
+}
+
+/// When an object of the format v2 was written: `.../30d/<milliseconds>-<random>`.
+fn stored(key: &str) -> Option<i64> {
+    let (time, _) = key.rsplit('/').next()?.split_once('-')?;
+    time.parse().ok()
+}
+
+/// Windows that are not here, but may still come: those that the source has stored only
+/// now. With the time of their first event.
+fn late(parts: &[Part], live: Option<&HashMap<String, i64>>) -> HashMap<String, i64> {
+    let now = Utc::now();
+    let recent = (now - RECENT_TIME).timestamp_millis();
+    let mut windows: HashMap<String, (i64, i64)> = HashMap::new();
+    for part in parts {
+        if live.is_some_and(|live| live.contains_key(&part.window)) {
+            continue;
+        }
+        let window = windows
+            .entry(part.window.clone())
+            .or_insert((i64::MAX, i64::MIN));
+        let lines = part.lines.split(|byte| *byte == b'\n');
+        for time in lines.filter_map(time_of) {
+            window.0 = window.0.min(time);
+            // The clock of a client can be wrong.
+            if part.stored.is_none() && time <= now.timestamp_millis() {
+                window.1 = window.1.max(time);
+            }
+        }
+        window.1 = window.1.max(part.stored.unwrap_or(i64::MIN));
+    }
+    let late = windows.into_iter().filter(|(_, (_, last))| *last > recent);
+    late.map(|(window, (first, _))| (window, first)).collect()
 }
 
 /// The time of an event, if it has one.

@@ -15,7 +15,7 @@ use uuid::Uuid;
 
 use super::deletes::Deletes;
 use super::events::{self, Filter, Pass, SourceEvent, columns, pages};
-use super::{History, HistoryError, Notes, Result, Tally};
+use super::{History, HistoryError, Notes, Result, Tally, ai};
 use crate::progress::{Progress as _, Severity, Unit, UnitId};
 use crate::report::Section;
 use crate::source::paging::{EventCursor, EventPages};
@@ -26,7 +26,7 @@ const PAGE: usize = 20_000;
 const TIMEOUT: Duration = Duration::from_secs(600);
 
 const MISSING: (Severity, &str) = (Severity::Blocker, "events of the source that are not here");
-const LATE: (Severity, &str) = (
+pub const LATE: (Severity, &str) = (
     Severity::Blocker,
     "events that have arrived at the source since the last copy. Run `migrate copy --events` again",
 );
@@ -96,6 +96,8 @@ pub async fn events(history: &History<'_>) -> Result<Section> {
     let mut notes = Notes::default();
     let mut totals = Vec::new();
     let mut differences = Vec::new();
+    let texts = ai::Source::new(history).await?;
+    let mut compared = Vec::new();
     for (team, here) in &history.teams.copied {
         let mut tally = Tally::default();
         let (mut there, mut look, mut names) = (0_u64, Look::default(), 0_usize);
@@ -151,6 +153,15 @@ pub async fn events(history: &History<'_>) -> Result<Section> {
             json!(look.left_out),
             json!(look.missing),
         ]);
+        let ai = texts.compare((*team, *here), &mut tally).await?;
+        if ai.events + ai.differ + ai.alone > 0 {
+            compared.push(vec![
+                json!(team),
+                json!(ai.events),
+                json!(ai.differ),
+                json!(ai.alone),
+            ]);
+        }
         let mut findings = tally.findings("events", &format!("environment {team}"));
         let twice = twice(history, *here).await?;
         if twice > 0 {
@@ -170,7 +181,11 @@ pub async fn events(history: &History<'_>) -> Result<Section> {
         };
         let id = UnitId::new(TEAMS, team.to_string());
         history.progress.save(&id, &unit, STEP, &findings).await?;
-        let result = if look.missing > 0 { "differs" } else { "fits" };
+        let result = if look.missing + ai.differ > 0 {
+            "differs"
+        } else {
+            "fits"
+        };
         history.say(&format!("environment {team}: {there} events, {result}"));
     }
     for team in &history.teams.missing {
@@ -202,6 +217,13 @@ pub async fn events(history: &History<'_>) -> Result<Section> {
         "missing here",
     ];
     section.table("Differences", &columns, differences);
+    let columns = [
+        "environment",
+        "events with texts",
+        "differ",
+        "without an event",
+    ];
+    section.table("Prompts and answers of AI events", &columns, compared);
     Ok(section)
 }
 

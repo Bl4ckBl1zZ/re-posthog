@@ -44,7 +44,11 @@ macro_rules! columns {
             crate::record::user_json!("feature_flags.created_by"),
             " AS created_by, ",
             "ARRAY(SELECT jsonb_build_object('id', e.id, 'name', e.name, 'stage', e.stage) ",
-            "FROM early_access_features e WHERE e.flag_id = feature_flags.id) AS features"
+            "FROM early_access_features e WHERE e.flag_id = feature_flags.id) AS features, ",
+            "(SELECT coalesce(jsonb_agg(jsonb_build_object('id', e.id, 'name', e.name, ",
+            "'running', e.start_date IS NOT NULL AND e.end_date IS NULL) ORDER BY e.id), '[]') ",
+            "FROM experiments e WHERE e.feature_flag_id = feature_flags.id ",
+            "AND e.deleted_at IS NULL) AS experiments"
         )
     };
 }
@@ -103,6 +107,8 @@ pub struct Record {
     pub created_by: Option<Value>,
     /// Early access features: `id`, `name` and `stage`.
     pub features: Vec<Value>,
+    /// Id, name and whether it is running.
+    pub experiments: Value,
 }
 
 /// A feature flag, in the format of PostHog's API.
@@ -139,10 +145,11 @@ pub struct FeatureFlag {
     pub status: String,
     pub can_edit: bool,
     pub user_access_level: String,
+    /// Ids of the experiments on this flag.
+    experiment_set: Vec<i64>,
+    /// Their ids and names.
     #[schema(value_type = Vec<Object>)]
-    experiment_set: [Value; 0],
-    #[schema(value_type = Vec<Object>)]
-    experiment_set_metadata: [Value; 0],
+    experiment_set_metadata: Vec<Value>,
     #[schema(value_type = Vec<Object>)]
     surveys: [Value; 0],
     /// Early access features: `id`, `name` and `stage`.
@@ -170,6 +177,20 @@ impl Record {
             .fetch_optional(postgres)
             .await?;
         found.ok_or(ApiError::NotFound)
+    }
+
+    pub async fn find_many(
+        db: &mut PgConnection,
+        team: TeamId,
+        ids: &[i64],
+    ) -> Result<Vec<Self>, ApiError> {
+        const FIND: &str = concat!(
+            "SELECT ",
+            columns!(),
+            " FROM feature_flags WHERE team_id = $1 AND id = ANY($2)"
+        );
+        let found = sqlx::query_as(FIND).bind(team).bind(ids);
+        Ok(found.fetch_all(db).await?)
     }
 
     /// The filters without secrets.
@@ -231,8 +252,29 @@ impl Record {
         flag.variants().is_empty() || (first.is_some() && results.all(|other| other == first))
     }
 
+    /// Experiments on this flag, with id, name and `running`.
+    fn experiments(&self) -> impl Iterator<Item = &Value> {
+        self.experiments.as_array().into_iter().flatten()
+    }
+
+    /// Running experiments, for messages.
+    pub fn running_experiments(&self) -> Option<String> {
+        let running = self.experiments().filter(|one| one["running"] == true);
+        let names = running.map(|one| format!("{} (ID: {})", one["name"], one["id"]));
+        let names: Vec<String> = names.collect();
+        (!names.is_empty()).then(|| names.join(", "))
+    }
+
     pub fn show(self, can_edit: bool) -> FeatureFlag {
         FeatureFlag {
+            experiment_set: self
+                .experiments()
+                .filter_map(|one| one["id"].as_i64())
+                .collect(),
+            experiment_set_metadata: self
+                .experiments()
+                .map(|one| json!({"id": one["id"], "name": one["name"]}))
+                .collect(),
             status: self.status().into(),
             broken: model::read_filters(&self.filters).is_none(),
             filters: self.visible_filters(),
@@ -255,8 +297,6 @@ impl Record {
             has_encrypted_payloads: self.has_encrypted_payloads,
             can_edit,
             user_access_level: if can_edit { "editor" } else { "viewer" }.into(),
-            experiment_set: [],
-            experiment_set_metadata: [],
             surveys: [],
             features: self.features,
             analytics_dashboards: [],
@@ -377,6 +417,17 @@ pub async fn activity(
     flag: Option<i64>,
     query: &ActivityQuery,
 ) -> Result<ActivityPage, ApiError> {
+    activity_of(context, team, SCOPE, flag, query).await
+}
+
+/// The same for another kind of object, by its name in the log.
+pub async fn activity_of(
+    context: &Context,
+    team: &Team,
+    scope: &str,
+    item: Option<i64>,
+    query: &ActivityQuery,
+) -> Result<ActivityPage, ApiError> {
     if !(1..=100).contains(&query.limit) {
         return Err(ApiError::invalid("limit", "Must be between 1 and 100."));
     }
@@ -403,8 +454,8 @@ pub async fn activity(
     let rows: Vec<Row> = sqlx::query_as(FIND)
         .bind(team.organization_id)
         .bind(team.id)
-        .bind(SCOPE)
-        .bind(flag.map(|id| id.to_string()))
+        .bind(scope)
+        .bind(item.map(|id| id.to_string()))
         .bind(query.limit)
         .bind((query.page - 1) * query.limit)
         .fetch_all(&context.postgres)

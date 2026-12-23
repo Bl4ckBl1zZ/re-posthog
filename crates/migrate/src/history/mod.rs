@@ -9,6 +9,7 @@
 //! before its position is saved, and storing it again changes nothing. The source is
 //! only read, within the limits of [`crate::source`].
 
+mod ai;
 mod deletes;
 mod events;
 mod offline;
@@ -86,6 +87,8 @@ struct History<'a> {
     postgres: PgPool,
     clickhouse: ClickHouse,
     teams: Teams,
+    /// Since when a migration is being finished.
+    finishing: Option<DateTime<Utc>>,
     say: &'a Say,
 }
 
@@ -93,14 +96,29 @@ struct History<'a> {
 pub enum Step {
     CopyEvents,
     CopyRecordings,
+    /// The same for the end of the migration, which has begun at that time.
+    LastRecordings(DateTime<Utc>),
     VerifyEvents,
+}
+
+/// Whether something was left out only because it may not have arrived here yet, so that
+/// the same steps can do better a little later.
+pub fn is_early(report: &Report) -> bool {
+    let mut findings = report.findings.iter();
+    findings.any(|found| found.accepted_at.is_none() && says_early(&found.finding.reason))
+}
+
+/// The same for the text of a finding.
+pub fn says_early(text: &str) -> bool {
+    let early = [recordings::RECENT.1, events::LOST_HERE.1, verify::LATE.1];
+    early.iter().any(|reason| text.contains(reason))
 }
 
 impl Step {
     pub fn name(self) -> &'static str {
         match self {
             Self::CopyEvents => events::STEP,
-            Self::CopyRecordings => recordings::STEP,
+            Self::CopyRecordings | Self::LastRecordings(_) => recordings::STEP,
             Self::VerifyEvents => verify::STEP,
         }
     }
@@ -128,11 +146,15 @@ pub async fn run(
         progress,
         postgres,
         teams,
+        finishing: match step {
+            Step::LastRecordings(since) => Some(since),
+            _ => None,
+        },
         say,
     };
     let section = match step {
         Step::CopyEvents => events::copy(&history).await,
-        Step::CopyRecordings => recordings::copy(&history).await,
+        Step::CopyRecordings | Step::LastRecordings(_) => recordings::copy(&history).await,
         Step::VerifyEvents => verify::events(&history).await,
     };
     let mut section = section?;

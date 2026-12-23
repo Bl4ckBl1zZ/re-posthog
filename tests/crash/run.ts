@@ -165,7 +165,7 @@ const JUMPS: [string, number][] = [
   ["3 days behind", -3 * DAY], ["2 days ahead", 2 * DAY],
 ];
 
-const wait = () => sleep(outage * between(0.7, 1) * 1000);
+const wait = () => sleep(outage * (asked ? 1 : between(0.7, 1)) * 1000);
 
 async function away(...services: Service[]) {
   for (const service of services) await stack.kill(service);
@@ -176,7 +176,7 @@ async function away(...services: Service[]) {
 async function full(...services: Service[]) {
   await during(`no disk space for ${services.join(", ")}`, !services.includes("app"), async () => {
     for (const service of services) await stack.fillDisk(service);
-    await sleep(outage * between(0.5, 1) * 1000);
+    await sleep(outage * (asked ? 1 : between(0.5, 1)) * 1000);
     await stack.freeDisks();
   });
   await recover();
@@ -268,7 +268,7 @@ try {
     problems.push(`after ${notes.at(-1)?.what}: ${error instanceof Error ? error.message : error}`);
   }
   load = await loading;
-  if (isUp) checked = await check(stack, accounts, team, directory, seed, quick ? 90 : 600, chosen.includes(CLOCK) ? 3 * DAY : 0);
+  if (isUp) checked = await check(stack, accounts, team, directory, seed, quick && !asked ? 90 : 600, chosen.includes(CLOCK) ? 3 * DAY : 0);
   for (const service of SERVICES) writeFileSync(join(directory, `${service}.log`), await stack.logs(service, 5000));
 } finally {
   await Stack.clean();

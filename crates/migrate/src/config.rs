@@ -40,6 +40,8 @@ Settings, from the environment or a file given with --config (the environment wi
   MIGRATE_MAX_MERGES [20]             pause while ClickHouse runs more merges than this
   MIGRATE_MIN_FREE_MEMORY_MB [3072]   pause while the ClickHouse machine has less memory left
   MIGRATE_MAX_PAUSE_MINUTES [15]      give up after pausing this long
+  MIGRATE_WAIT_SECONDS [120]          at the end, between two looks for data that has not
+                                      arrived here yet
   MIGRATE_COPY_MB_PER_SECOND [15]     speed limit for reading
 
 Logins that can read everything and write nothing:
@@ -114,6 +116,8 @@ pub struct Limits {
     pub max_load: f64,
     pub max_merges: u64,
     pub max_pause: Duration,
+    /// Between two looks for data that has not arrived at the new instance yet.
+    pub wait: Duration,
     pub bytes_per_second: u64,
 }
 
@@ -130,6 +134,7 @@ impl Default for Limits {
             max_load: 1.0,
             max_merges: 20,
             max_pause: Duration::from_secs(15 * 60),
+            wait: Duration::from_secs(120),
             bytes_per_second: 15 << 20,
         }
     }
@@ -423,6 +428,11 @@ impl Config {
                     default.max_pause.as_secs() / 60,
                 )?,
             ),
+            wait: Duration::from_secs(
+                settings
+                    .number("MIGRATE_WAIT_SECONDS", default.wait.as_secs())?
+                    .max(1),
+            ),
             bytes_per_second: megabytes("MIGRATE_COPY_MB_PER_SECOND", default.bytes_per_second)?,
         };
         Ok(Self {
@@ -471,6 +481,7 @@ impl Config {
             "MIGRATE_QUERY_SECONDS",
             "MIGRATE_COUNT_SECONDS",
             "MIGRATE_LISTING_SECONDS",
+            "MIGRATE_WAIT_SECONDS",
             "MIGRATE_COPY_",
         ];
         let ours = self.settings.ours.iter();

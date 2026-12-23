@@ -1,0 +1,40 @@
+//! Experiments: which variant of a feature flag does better.
+//!
+//! An experiment has a flag that gives people their variants, and metrics. The queries
+//! count what the people of each variant did ([`query`]), and [`statistics`] says how
+//! certain a difference is.
+
+mod change;
+mod distributions;
+mod holdouts;
+mod http;
+mod metric;
+mod query;
+mod record;
+mod results;
+mod shared_metrics;
+pub mod statistics;
+
+use std::sync::Arc;
+
+use app_core::context::Context;
+use app_core::jobs::JobHandler;
+use tokio_util::sync::CancellationToken;
+use utoipa_axum::router::OpenApiRouter;
+
+/// All HTTP endpoints of this module. Results come from the endpoint for queries.
+pub fn routes() -> OpenApiRouter<Context> {
+    results::register();
+    http::routes()
+}
+
+/// Handlers for the background jobs of this module.
+pub fn jobs() -> Vec<Arc<dyn JobHandler>> {
+    vec![]
+}
+
+/// Background work, until `stop`.
+pub async fn run(_context: Context, stop: CancellationToken) -> anyhow::Result<()> {
+    stop.cancelled().await;
+    Ok(())
+}

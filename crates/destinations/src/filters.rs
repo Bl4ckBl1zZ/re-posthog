@@ -254,6 +254,12 @@ impl Filter {
         self.choices.is_empty() || self.choices.iter().any(fits)
     }
 
+    /// Whether somebody chose this event itself, and not just all events.
+    pub fn is_named(&self, name: &str) -> bool {
+        let mut choices = self.choices.iter();
+        choices.any(|choice| choice.name.as_deref() == Some(name))
+    }
+
     pub fn matches(&self, event: &Event, members: &Members) -> bool {
         let settings = settings();
         let fits = |choice: &Choice| {

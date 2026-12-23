@@ -297,6 +297,65 @@ async fn run_history(
     Ok(history::run(config, target, source, progress, step, say).await?)
 }
 
+/// Copies recordings until those from before now are complete. Their last parts may still
+/// be on their way to this instance.
+async fn last_recordings(
+    config: &Config,
+    source: &Source,
+    target: &TargetProgress,
+    say: &Say,
+    cancel: &CancellationToken,
+) -> Result<(), CliError> {
+    let step = Step::LastRecordings(chrono::Utc::now());
+    loop {
+        let report = run_history(step, config, source, target, say).await?;
+        if !history::is_early(&report) {
+            return Ok(());
+        }
+        let text = "some recordings are not complete yet, which can take 15 minutes after their \
+                    last event. The copy is repeated until they are";
+        wait(config, say, cancel, text).await?;
+    }
+}
+
+/// Copies and compares the events that have arrived there since the last copy, again while
+/// some are missing that may only be late.
+async fn last_events(
+    config: &Config,
+    source: &Source,
+    target: &TargetProgress,
+    say: &Say,
+    cancel: &CancellationToken,
+) -> Result<(), CliError> {
+    /// Then it is reported.
+    const LONGEST: std::time::Duration = std::time::Duration::from_secs(30 * 60);
+    let start = std::time::Instant::now();
+    loop {
+        let copied = run_history(Step::CopyEvents, config, source, target, say).await?;
+        let compared = run_history(Step::VerifyEvents, config, source, target, say).await?;
+        let is_early = [&copied, &compared].map(history::is_early).contains(&true);
+        if !is_early || start.elapsed() > LONGEST {
+            return Ok(());
+        }
+        let text = "some of the latest events are not here yet. The copy is repeated";
+        wait(config, say, cancel, text).await?;
+    }
+}
+
+async fn wait(
+    config: &Config,
+    say: &Say,
+    cancel: &CancellationToken,
+    text: &str,
+) -> Result<(), CliError> {
+    let time = config.limits.wait;
+    say(&format!("{text} in {} seconds", time.as_secs()));
+    tokio::select! {
+        () = cancel.cancelled() => Err(CheckError::Source(SourceError::Cancelled).into()),
+        () = tokio::time::sleep(time) => Ok(()),
+    }
+}
+
 const NEED_TARGET: &str =
     "there is no target: set DATABASE_URL and the other settings of the new instance";
 
@@ -381,15 +440,20 @@ async fn work(
         } => {
             let target = target.ok_or(CliError::Usage(NEED_TARGET))?;
             let mut open = cutover::open(&target, without_history).await?;
+            if finish && !without_history {
+                // Looked at again below.
+                open.retain(|one| !history::says_early(one));
+            }
             if finish && open.is_empty() {
-                let source = connect(config, say, cancel).await?;
+                let source = connect(config, say, cancel.clone()).await?;
+                // The recordings first, since they can take a while.
+                if !without_history {
+                    last_recordings(config, &source, &target, say, &cancel).await?;
+                }
                 copy::run(config, &source, &target, say).await?;
                 verify::run(config, &source, &target, say).await?;
                 if !without_history {
-                    // What has arrived there since the last copy.
-                    for step in [Step::CopyEvents, Step::VerifyEvents, Step::CopyRecordings] {
-                        run_history(step, config, &source, &target, say).await?;
-                    }
+                    last_events(config, &source, &target, say, &cancel).await?;
                 }
                 // The last copy can have found something new.
                 open = cutover::open(&target, without_history).await?;

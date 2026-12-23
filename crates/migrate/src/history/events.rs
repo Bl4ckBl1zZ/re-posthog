@@ -6,6 +6,7 @@
 //! was. Copied events have version 0, so an event that came here directly stays.
 
 use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
 use std::time::Duration;
 
 use app_core::ids::TeamId;
@@ -17,12 +18,14 @@ use serde_json::json;
 use uuid::Uuid;
 
 use super::deletes::{Deletes, Facts};
-use super::{History, HistoryError, Notes, Result, Tally, copied_table, from_micros, overrides};
+use super::{
+    History, HistoryError, Notes, Result, Tally, ai, copied_table, from_micros, overrides,
+};
 use crate::progress::{Progress as _, Severity, Unit, UnitId};
 use crate::report::Section;
 use crate::schema::ChTable;
 use crate::source::SourceError;
-use crate::source::paging::{EventCursor, EventPages, Hexed, LateDay};
+use crate::source::paging::{EventCursor, EventPage, EventPages, Hexed, LateDay};
 
 pub const STEP: &str = "copy events";
 /// One unit per day: `<environment>/<day>`.
@@ -39,7 +42,7 @@ const UUIDS: usize = 1000;
 
 const GONE: (Severity, &str) = (Severity::Info, "left out: deleted at the source");
 const FORWARDED: (Severity, &str) = (Severity::Info, "left out: we have sent them there");
-const LOST_HERE: (Severity, &str) = (
+pub const LOST_HERE: (Severity, &str) = (
     Severity::Blocker,
     "we have sent them there, but they are not here. They were not copied, since somebody may \
      have deleted them here. If they are only late here, the next run finds them",
@@ -207,6 +210,15 @@ pub fn columns(table: &ChTable, has_mirror: bool, whole: bool) -> String {
 }
 
 impl SourceEvent {
+    /// To look something up.
+    pub fn only_key(uuid: Uuid, timestamp: i64) -> Self {
+        Self {
+            uuid,
+            timestamp,
+            ..Self::from_hex(&Hexed::new())
+        }
+    }
+
     /// An event with bytes that are not UTF-8.
     pub fn from_hex(columns: &Hexed) -> Self {
         let text = |name: &str| {
@@ -405,10 +417,14 @@ pub async fn copy(history: &History<'_>) -> Result<Section> {
     }
     let done = history.progress.units(DAYS).await?;
     for (name, unit) in &done {
-        // Our own events can have arrived here after those that we sent there.
+        // Our own events can have arrived here after those that we sent there, and a store
+        // can answer again.
         let cursor = unit.cursor.clone();
         let cursor = cursor.and_then(|cursor| serde_json::from_value::<DayCursor>(cursor).ok());
-        let is_open = cursor.is_some_and(|cursor| cursor.tally.0.contains_key(LOST_HERE.1));
+        let is_open = cursor.is_some_and(|cursor| {
+            let reasons = [LOST_HERE.1, ai::UNREAD.1];
+            reasons.iter().any(|why| cursor.tally.0.contains_key(*why))
+        });
         let Some((team, day)) = name.split_once('/').filter(|_| is_open) else {
             continue;
         };
@@ -427,6 +443,8 @@ pub async fn copy(history: &History<'_>) -> Result<Section> {
         history,
         deletes: &deletes,
     };
+    let texts = ai::Source::new(history).await?;
+    let size = AtomicUsize::new(PAGE);
     for (team, days) in days {
         let count = days.iter().map(|day| day.events).sum::<u64>();
         let count = i64::try_from(count).unwrap_or(i64::MAX);
@@ -436,7 +454,17 @@ pub async fn copy(history: &History<'_>) -> Result<Section> {
         for day in &days {
             let name = format!("{team}/{}", day.day);
             let old = done.get(&name).cloned();
-            copy_day(&filter, &pages, (team, here), &day.day, &pass, old).await?;
+            copy_day(
+                &filter,
+                &pages,
+                &size,
+                &texts,
+                (team, here),
+                &day.day,
+                &pass,
+                old,
+            )
+            .await?;
         }
         sqlx::query("UPDATE teams SET ingested_event = true WHERE id = $1 AND NOT ingested_event")
             .bind(here)
@@ -447,7 +475,6 @@ pub async fn copy(history: &History<'_>) -> Result<Section> {
     let merged = overrides::copy(history).await?;
     let deletes = Deletes::load(history, pass.deletes_since()).await?;
     deletes.apply(history).await?;
-    left_behind(history, &mut notes).await?;
     history.save_notes("events_notes", STEP, &notes).await?;
     pass.save(history, true).await?;
 
@@ -464,37 +491,18 @@ pub async fn copy(history: &History<'_>) -> Result<Section> {
     Ok(section)
 }
 
-/// What is not in the table of events.
-async fn left_behind(history: &History<'_>, notes: &mut Notes) -> Result<()> {
-    let Some(table) = history.schema.clickhouse.data("ai_events") else {
-        return Ok(());
-    };
-    let count = i64::try_from(table.rows.unwrap_or_default()).unwrap_or(i64::MAX);
-    if count > 0 {
-        notes.found.push(crate::progress::Finding {
-            severity: Severity::Warning,
-            entity: "events".into(),
-            item: "AI".into(),
-            reason: "texts of AI events, which the source keeps in a table of their own. The \
-                     events were copied without them"
-                .into(),
-            count,
-            ids: None,
-        });
-    }
-    Ok(())
-}
-
+#[allow(clippy::too_many_arguments)]
 async fn copy_day(
     filter: &Filter<'_>,
     pages: &EventPages,
+    size: &AtomicUsize,
+    texts: &ai::Source<'_>,
     (team, here): (i64, TeamId),
     day: &str,
     pass: &Pass,
     old: Option<Unit>,
 ) -> Result<()> {
     let history = filter.history;
-    let id = UnitId::new(DAYS, format!("{team}/{day}"));
     let mut unit = old.unwrap_or_default();
     let cursor = unit.cursor.take();
     let cursor = cursor.and_then(|cursor| serde_json::from_value::<DayCursor>(cursor).ok());
@@ -514,51 +522,131 @@ async fn copy_day(
             }
         }
     };
-    loop {
+    let read = async |after: EventCursor| {
         let source = &history.source.clickhouse;
-        let page = pages.page::<SourceEvent>(source, team, day, &cursor.after);
-        let page = page.await?;
-        let mut events = page.rows;
-        for event in &page.unreadable {
-            let event = SourceEvent::from_hex(&event.columns);
-            cursor.tally.add(NOT_TEXT, event.uuid);
-            events.push(event);
-        }
-        unit.read += i64::try_from(events.len()).unwrap_or_default();
-        let reasons = filter.reasons((team, here), day, &events).await?;
-        let mut wanted = Vec::with_capacity(events.len());
-        for (event, reason) in events.into_iter().zip(reasons) {
-            if let Some(reason) = reason {
-                unit.skipped += 1;
-                cursor.tally.add(reason, event.uuid);
+        let mut pages = pages.clone();
+        pages.size = size.load(Relaxed);
+        let page = pages.page::<SourceEvent>(source, team, day, &after).await;
+        if let Ok(page) = &page {
+            // Events so large that the page had to be read again with fewer. One is left
+            // for the next page.
+            let read = page.rows.len() + page.unreadable.len() + page.older_versions + 1;
+            let next = if page.next.is_some() && read < pages.size {
+                read
             } else {
-                unit.written += 1;
-                wanted.push(event);
+                pages.size + pages.size / 32
+            };
+            size.store(next.clamp(100, PAGE), Relaxed);
+        }
+        page
+    };
+    let mut page = read(cursor.after.clone()).await?;
+    loop {
+        // The next page is read while this one is stored.
+        let next = page.next.clone();
+        let next = async {
+            match next {
+                Some(after) => read(after).await.map(Some),
+                None => Ok(None),
             }
-        }
-        let persons = persons(history, team, &wanted).await?;
-        let wanted = wanted.into_iter();
-        let wanted: Vec<OldEvent> = wanted.map(|event| event.into_old(here, &persons)).collect();
-        let run = format!("{}:{}", history.config.source_name, pass.number);
-        for uuid in import(&history.clickhouse, &wanted, &run).await? {
-            cursor.tally.add(NOT_JSON, uuid);
-        }
-        let is_last = page.next.is_none();
-        cursor.after = page.next.unwrap_or_default();
-        unit.cursor = Some(json!(cursor));
-        unit.completed_at = is_last.then(Utc::now);
-        let findings = cursor
-            .tally
-            .findings("events", &format!("environment {team}"));
-        history.progress.save(&id, &unit, STEP, &findings).await?;
-        if is_last {
+        };
+        let stored = store_page(
+            filter,
+            texts,
+            (team, here),
+            day,
+            pass,
+            page,
+            &mut unit,
+            &mut cursor,
+        );
+        let (stored, next) = tokio::join!(stored, next);
+        stored?;
+        let Some(next) = next? else {
             let (written, skipped) = (unit.written, unit.skipped);
             history.say(&format!(
                 "environment {team}, {day}: {written} events copied, {skipped} left out"
             ));
             return Ok(());
+        };
+        page = next;
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn store_page(
+    filter: &Filter<'_>,
+    texts: &ai::Source<'_>,
+    (team, here): (i64, TeamId),
+    day: &str,
+    pass: &Pass,
+    page: EventPage<SourceEvent>,
+    unit: &mut Unit,
+    cursor: &mut DayCursor,
+) -> Result<()> {
+    let history = filter.history;
+    let id = UnitId::new(DAYS, format!("{team}/{day}"));
+    let mut events = page.rows;
+    for event in &page.unreadable {
+        let event = SourceEvent::from_hex(&event.columns);
+        cursor.tally.add(NOT_TEXT, event.uuid);
+        events.push(event);
+    }
+    unit.read += i64::try_from(events.len()).unwrap_or_default();
+    let reasons = filter.reasons((team, here), day, &events).await?;
+    let mut wanted = Vec::with_capacity(events.len());
+    // AI events whose texts are elsewhere.
+    let mut split = Vec::new();
+    for (event, reason) in events.into_iter().zip(reasons) {
+        if let Some(reason) = reason {
+            unit.skipped += 1;
+            cursor.tally.add(reason, event.uuid);
+        } else {
+            unit.written += 1;
+            if texts.is_split(&event) {
+                split.push(event);
+            } else {
+                wanted.push(event);
+            }
         }
     }
+    store(history, (team, here), wanted, pass, &mut cursor.tally).await?;
+    let mut size = ai::AT_ONCE;
+    while !split.is_empty() {
+        let (count, lacks) = texts.fill((team, here), day, &mut split, &mut size).await?;
+        for (reason, uuid) in lacks {
+            cursor.tally.add(reason, uuid);
+        }
+        let rest = split.split_off(count);
+        store(history, (team, here), split, pass, &mut cursor.tally).await?;
+        split = rest;
+    }
+    let is_last = page.next.is_none();
+    cursor.after = page.next.unwrap_or_default();
+    unit.cursor = Some(json!(cursor));
+    unit.completed_at = is_last.then(Utc::now);
+    let findings = cursor
+        .tally
+        .findings("events", &format!("environment {team}"));
+    history.progress.save(&id, unit, STEP, &findings).await?;
+    Ok(())
+}
+
+async fn store(
+    history: &History<'_>,
+    (team, here): (i64, TeamId),
+    events: Vec<SourceEvent>,
+    pass: &Pass,
+    tally: &mut Tally,
+) -> Result<()> {
+    let persons = persons(history, team, &events).await?;
+    let events = events.into_iter();
+    let events: Vec<OldEvent> = events.map(|event| event.into_old(here, &persons)).collect();
+    let run = format!("{}:{}", history.config.source_name, pass.number);
+    for uuid in import(&history.clickhouse, &events, &run).await? {
+        tally.add(NOT_JSON, uuid);
+    }
+    Ok(())
 }
 
 /// Persons of events from before the source noted them.

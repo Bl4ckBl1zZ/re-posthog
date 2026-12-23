@@ -13,6 +13,7 @@ mod editor;
 pub mod engine;
 mod events_query;
 pub mod execute;
+pub mod extra;
 pub mod filters;
 pub mod hogql;
 mod http;

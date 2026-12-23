@@ -176,7 +176,7 @@ impl Notice {
             }
             text += &part;
         }
-        cut(text, room) + &end
+        cut(text, room) + end.as_str()
     }
 
     pub fn body(&self, channel: &str) -> Value {

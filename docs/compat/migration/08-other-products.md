@@ -7,7 +7,7 @@ These are in use at the source. Error tracking is v2 and AI, logs and traces are
 | Product | Main data | Kept for | Can be read again from `events`? | Copy needed? |
 | --- | --- | --- | --- | --- |
 | Error tracking | `$exception` rows in `events`; issues in Postgres; symbol sets in object storage | As events | Yes | Yes: events with the v1 copy, the rest in v2 |
-| AI | `ai_events`, with a light copy in `events` | **30 days** by default, 365 at most | Only without prompts and answers | Yes, and early |
+| AI | `ai_events`, with a light copy in `events` | **30 days** by default, 365 at most | Only without prompts and answers | Yes, and early: `copy --events` brings both |
 | Logs | `logs34`, older `logs32` | **14 days** by default | No | Only if sending to both takes less time than the retention |
 | Traces | `trace_spans` | **14 days** by default | No | Same |
 | Metrics | `metrics4_*` | Per row expiry | No | Same. Not named by the user, but uses the same intake |
@@ -15,7 +15,7 @@ These are in use at the source. Error tracking is v2 and AI, logs and traces are
 What this means for the plan:
 
 1. **Turn on sending to both sides for logs and traces when v3 can store them, then wait one retention period.** After 14 days (or the team's longer setting) both sides hold the same, and no copy is needed. That is simpler and safer than a copy, since these tables have no key that identifies a row in both.
-2. **AI content older than 30 days is already gone.** To keep more, either raise the retention at the source or copy `ai_events` to an archive now, before v3 exists. We only need `uuid` and the six heavy columns. This is a decision for the user; `check` reports what expires and when.
+2. **AI content older than 30 days is already gone.** The first `copy --events` keeps what is there on that day, so do not wait with it.
 3. Traffic can be moved **per product**, since each has its own paths (8.6). The new edge can take `/i/v1/logs`, `/i/v1/traces` and AI events and pass them to the old instance only, while analytics run on the new one. So v1 can go live before v3, but the old instance has to stay up, and its interface is still needed for those products.
 
 ## 8.2 AI
@@ -48,12 +48,15 @@ Object: bucket `ai-blobs` (hobby), key `aio/<team_id>/sha256/<hex>`. The pointer
 
 ### Copy method
 
-1. The v1 copy of `events` brings all `$ai_*` events without heavy parts. Keep them, and mark them as "content not migrated".
-2. Copy `ai_events` by (team_id, trace_id, timestamp, uuid) in pages by bytes: one row can be 12 MB, and up to 48 MB by setting. Use `max_block_size = 64` and 64 MB pages. Restrict each pass to one `drop_date` month, oldest first, since that is the next to expire.
-3. Join by (team_id, uuid): build the full event again by adding the heavy columns to the JSON of the `events` row. `$ai_input = input` and so on, as raw JSON, not as a quoted string.
-4. Collect the pointers with a search for `phaiblob://v1/sha256/` in the six columns and copy each blob once per team, and check its hash.
-5. Rows in `ai_events` with no partner in `events` (or the other way round) are counted. The first kind can be built from `ai_events` alone, without groups and person properties.
-6. Verify: rows per team, day and event, sums of `input_tokens`, `output_tokens` and `total_cost_usd`, number of traces, and the sum of the lengths of each heavy column.
+`migrate copy --events` does this (`crates/migrate/src/history/ai.rs`):
+
+1. For each `$ai_*` event without heavy parts it looks up the row of `ai_events` by trace, then by uuid only, and adds the heavy columns to the end of the properties, as raw JSON. The rest of the properties stays as it is, byte by byte.
+2. Pointers are replaced by the file, so that the text is the one the client has sent: `data:<mime>;base64,...`, or only the base64 where the type stands next to it. The bucket is `AI_BLOB_S3_BUCKET` of the source (default `ai-blobs`), and all configured stores are searched. If a file is in none of them, the pointer stays and there is a warning.
+3. Texts that have expired at the source are a warning with their number. If a day is copied again later, texts that an earlier copy brought here stay, also when the source no longer has them. **So make the first copy early**: it keeps what would expire until the cutover.
+4. Rows of `ai_events` without an event are counted, not copied: somebody may have deleted the event.
+5. `migrate verify --events` compares the texts of each event that the source still has, and files by their hash.
+
+New events need nothing: they come here with all texts, and the mirror sends them on complete, unless one is larger than the old instance accepts: then it is only here.
 
 ### Postgres
 

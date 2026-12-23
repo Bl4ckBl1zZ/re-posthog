@@ -28,6 +28,7 @@ use crate::editor::{
     self, AutocompleteRequest, SchemaTable, Suggestion, ValidateRequest, Validation,
 };
 use crate::engine::{self, QueryError};
+use crate::extra;
 use crate::work::aside;
 
 const READ: Scope = Scope::read("query");
@@ -143,6 +144,11 @@ async fn run(
     Json(body): Json<QueryBody>,
 ) -> Result<Response, ApiError> {
     let access = context.auth.team(&headers, team, READ).await?;
+    let kind = body.query.get("kind").and_then(Value::as_str);
+    if let Some(node) = kind.and_then(extra::find) {
+        let answer = node.run(&context, &headers, &access, &body.query).await?;
+        return Ok(Json(answer).into_response());
+    }
     let again = match &body.refresh {
         Some(Value::Bool(again)) => *again,
         Some(Value::String(mode)) => mode.contains("force"),

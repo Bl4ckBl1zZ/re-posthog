@@ -14,6 +14,9 @@ use crate::config::Limits;
 /// How long one look at the load counts.
 const FRESH: Duration = Duration::from_secs(5);
 
+/// Unused time that can be made up for.
+const CREDIT: Duration = Duration::from_secs(10);
+
 /// Every request to the source passes through this. Cheap to clone.
 #[derive(Clone)]
 pub struct Gate(Arc<Inner>);
@@ -153,7 +156,10 @@ impl Gate {
         let now = Instant::now();
         let until = {
             let mut state = self.state();
-            let until = state.bytes_until.map_or(now, |at| at.max(now)) + cost;
+            // Time that went by since the last request counts, so that the limit is the
+            // speed that is reached.
+            let earliest = now.checked_sub(CREDIT).unwrap_or(now);
+            let until = state.bytes_until.map_or(now, |at| at.max(earliest)) + cost;
             state.bytes_until = Some(until);
             until
         };
