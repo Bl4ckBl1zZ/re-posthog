@@ -11,6 +11,7 @@ test('list, flag and its parts', async ({ page, checkPage }) => {
   await checkPage('flag')
   await page.getByRole('tab', { name: 'Usage' }).click()
   await expect(page.getByRole('cell', { name: 'short' })).toBeVisible()
+  await expect(page.locator('canvas').first()).toBeVisible()
   await checkPage('flag-usage')
   for (const tab of ['Schedule', 'Code']) {
     await page.getByRole('tab', { name: tab }).click()

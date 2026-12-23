@@ -134,7 +134,7 @@ function Overview({ flag, teamId }: { flag: FeatureFlag; teamId: number }) {
               {isEnrolled(flag.filters) && <li>People who joined early access. They come first.</li>}
               {conditions.map((condition, index) => (
                 <li key={index} className="flex flex-col gap-0.5">
-                  <span className="wrap-anywhere">{describeCondition(condition, `all ${audience}`)}</span>
+                  <span className="wrap-anywhere first-letter:uppercase inline-block">{describeCondition(condition, `all ${audience}`)}</span>
                   {condition.description && <span className="text-muted">{condition.description}</span>}
                   <Reach teamId={teamId} condition={condition} groupType={condition.aggregation_group_type_index ?? groupType} />
                 </li>

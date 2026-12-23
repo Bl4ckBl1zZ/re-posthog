@@ -101,6 +101,7 @@ export function FlagsPage() {
       belowOnPhone: true,
       cell: (flag) => (
         <span className="flex flex-wrap gap-1">
+          {flag.tags.length === 0 && '–'}
           {flag.tags.map((tag) => (
             <Button key={tag} size="sm" variant="ghost" onClick={() => setSearch({ tag })}>
               {tag}
