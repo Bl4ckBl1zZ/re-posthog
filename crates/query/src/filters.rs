@@ -481,7 +481,7 @@ pub(crate) fn element(key: &str, operator: &str, value: &Value, rules: &Rules) -
     }
 }
 
-fn escape_regex(text: &str) -> String {
+pub(crate) fn escape_regex(text: &str) -> String {
     let mut out = String::new();
     for c in text.chars() {
         if !c.is_alphanumeric() && c != '_' && c.is_ascii() {

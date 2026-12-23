@@ -1,7 +1,7 @@
 //! Runs queries for a team: loads what the compiler needs to know, limits how many
 //! run at once, and keeps recent results.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -254,6 +254,33 @@ impl Engine {
         let compile = move || Ok::<_, QueryError>(compile(&query, &environment, &options)?);
         let compiled = aside(compile).await?;
         self.answer(target, compiled, run.limits, run.max_age).await
+    }
+
+    /// The distinct ids of persons, at most `limit` for each. Those that were not made by
+    /// an SDK come first.
+    pub(crate) async fn distinct_ids(
+        &self,
+        target: &Target,
+        persons: &[uuid::Uuid],
+        limit: i64,
+    ) -> Result<HashMap<String, Vec<String>>, ApiError> {
+        let rows = sqlx::query_as::<_, (uuid::Uuid, String)>(
+            "SELECT p.uuid, d.distinct_id FROM persons p CROSS JOIN LATERAL ( \
+                 SELECT distinct_id FROM person_distinct_ids \
+                 WHERE team_id = p.team_id AND person_id = p.id \
+                 ORDER BY distinct_id ~ '^[0-9a-f]{8,}-[0-9a-f-]{20,}$', distinct_id LIMIT $3 \
+             ) d WHERE p.team_id = $1 AND p.uuid = ANY($2)",
+        )
+        .bind(target.team.id)
+        .bind(persons)
+        .bind(limit)
+        .fetch_all(&self.postgres)
+        .await?;
+        let mut all: HashMap<String, Vec<String>> = HashMap::new();
+        for (person, id) in rows {
+            all.entry(person.to_string()).or_default().push(id);
+        }
+        Ok(all)
     }
 
     async fn answer(
@@ -662,6 +689,13 @@ impl QueryEngine for Engine {
         let insight = Insight::new(self, &target, max_age);
         match kind {
             "TrendsQuery" => insight.trends(&laid_over(node, &request)?).await,
+            "RetentionQuery" => insight.retention(&laid_over(node, &request)?).await,
+            "PathsQuery" => insight.paths(&laid_over(node, &request)?).await,
+            "LifecycleQuery" => insight.lifecycle(&laid_over(node, &request)?).await,
+            "StickinessQuery" => insight.stickiness(&laid_over(node, &request)?).await,
+            "ActorsQuery" | "InsightActorsQuery" | "StickinessActorsQuery" => {
+                insight.actors(node).await
+            }
             "HogQLQuery" => self.hogql(&target, node, &request).await,
             "EventsQuery" => self.events(&target, node).await,
             _ => Err(ApiError::invalid(

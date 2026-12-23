@@ -17,11 +17,17 @@ use crate::hogql::ast::{CompareOp, Expr, Query};
 use crate::hogql::build::*;
 use crate::hogql::{Error, Options};
 
+mod actors;
 #[allow(dead_code, reason = "The persons behind a data point need the rest.")]
 mod breakdown;
 mod formula;
+mod lifecycle;
 mod nodes;
+mod paths;
+mod places;
 mod range;
+mod retention;
+mod stickiness;
 mod trends;
 
 use nodes::Node;
@@ -95,6 +101,29 @@ fn resolved(range: &Range) -> Value {
     let zone = range.clock.timezone;
     let text = |time| crate::execute::write_time(time, zone);
     json!({"date_from": text(range.start()), "date_to": text(range.end())})
+}
+
+impl Insight<'_> {
+    pub async fn retention(&self, node: &Value) -> Result<QueryResponse, ApiError> {
+        retention::run(self, node).await
+    }
+
+    pub async fn paths(&self, node: &Value) -> Result<QueryResponse, ApiError> {
+        paths::run(self, node).await
+    }
+
+    pub async fn lifecycle(&self, node: &Value) -> Result<QueryResponse, ApiError> {
+        lifecycle::run(self, node).await
+    }
+
+    pub async fn stickiness(&self, node: &Value) -> Result<QueryResponse, ApiError> {
+        stickiness::run(self, node).await
+    }
+
+    /// The persons or groups behind a number.
+    pub async fn actors(&self, node: &Value) -> Result<QueryResponse, ApiError> {
+        actors::run(self, node).await
+    }
 }
 
 impl<'a> Insight<'a> {
