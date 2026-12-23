@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use app_core::context::Context;
 use app_core::error::ApiError;
+use app_core::event::without_nul;
 use app_core::ids::TeamId;
 use app_core::jobs::{JobError, JobHandler, NewJob};
 use app_core::query::{Freshness, QueryRequest};
@@ -353,6 +354,9 @@ async fn check(context: &Context, id: Uuid) -> Result<(), JobError> {
         let metadata = metadata.get_or_insert_with(|| json!({}));
         metadata["breaches"] = json!(outcome.breaches);
     }
+    // Labels come from events. Refused by Postgres, the alert would never fire.
+    let metadata = metadata.map(without_nul);
+    let error = error.map(|message| json!({"code": "invalid_configuration", "message": message}));
     let check: Uuid = sqlx::query_scalar(
         "INSERT INTO alert_checks (alert_id, created_at, calculated_value, state, condition,
              error, interval, anomaly_scores, triggered_points, triggered_dates,
@@ -364,11 +368,11 @@ async fn check(context: &Context, id: Uuid) -> Result<(), JobError> {
     .bind(outcome.value)
     .bind(state)
     .bind(&alert.condition)
-    .bind(error.map(|message| json!({"code": "invalid_configuration", "message": message})))
+    .bind(error.map(without_nul))
     .bind(&outcome.interval)
     .bind(outcome.scores.as_ref().map(|scores| json!(scores)))
     .bind(index.map(|index| json!([index])))
-    .bind(date.flatten().map(|date| json!([date])))
+    .bind(date.flatten().map(|date| without_nul(json!([date]))))
     .bind(metadata)
     .fetch_one(&mut *db)
     .await

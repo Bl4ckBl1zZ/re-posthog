@@ -599,6 +599,9 @@ async fn shapes_of_queries() {
         ("SELECT a = b, a != b FROM (SELECT arrayJoin([(1, 1), (1, 2), (NULL, 1), (NULL, NULL)]) AS t, t.1 AS a, t.2 AS b)", "[[1,0],[0,1],[0,1],[1,0]]"),
         ("SELECT length(range(3)), 1 IN (1, 2), 3 NOT IN (1, 2), 1 IN [1], 5 BETWEEN 1 AND 9, (1, 2) IN ((1, 2), (3, 4))", "[[3,1,1,1,1,1]]"),
         ("SELECT dateDiff('day', toDate('2024-01-01'), toDate('2024-02-01')), formatDateTime(toDateTime('2024-01-02'), '%Y/%m')", r#"[[31,"2024/01"]]"#),
+        ("SELECT number FROM numbers(3)", "[[0],[1],[2]]"),
+        ("SELECT n.number FROM numbers(5, 2) AS n", "[[5],[6]]"),
+        ("SELECT trimRight('/a/?#', '/?#'), trimLeft('  a')", "[[\"/a\",\"a\"]]"),
         ("SELECT number, number AS n FROM (SELECT arrayJoin(range(3)) AS number) ORDER BY n DESC", "[[2,2],[1,1],[0,0]]"),
     ]).await;
 }

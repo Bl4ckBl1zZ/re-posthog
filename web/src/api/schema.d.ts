@@ -455,7 +455,7 @@ export interface paths {
         put?: never;
         /**
          * Needs an admin, or `members_can_invite`, and a session. Works for 3 days, and replaces
-         *     an earlier invite for the same address.
+         *     an earlier invite for the same address. Members only replace their own.
          */
         post: operations["createInvite"];
         delete?: never;
@@ -5468,7 +5468,10 @@ export interface components {
              * @description 1 member, 8 admin, 15 owner. Not above the caller's own. Default 1.
              */
             level?: number;
-            /** @description Default true. With false the answer has the link. */
+            /**
+             * @description Default true. With false the answer has the link. Not possible if the organisation
+             *     has `allowed_domains`, as only the mail shows that the address is theirs.
+             */
             send_email?: boolean;
             target_email: string;
         };
@@ -7080,9 +7083,12 @@ export interface components {
         /** @enum {string} */
         Order: "last_seen" | "first_seen" | "occurrences" | "users" | "sessions";
         Organization: {
-            /** @description Without it no link works for people without an account. */
+            /** @description Without it no link works for people without an account. Pages of surveys do. */
             allow_publicly_shared_resources: boolean;
-            /** @description Only people with an address of these domains get in. Empty: everybody can. */
+            /**
+             * @description Only people with an address of these domains get in. Empty: everybody can. With a mail
+             *     server, invites then only go out by mail. Without one nobody proves an address.
+             */
             allowed_domains: string[];
             /** Format: date-time */
             created_at: string;

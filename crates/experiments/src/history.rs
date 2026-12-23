@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 
 use app_core::context::Context;
 use app_core::error::ApiError;
+use app_core::event::without_nul;
 use app_core::ids::TeamId;
 use app_core::jobs::{JobError, JobHandler, NewJob};
 use async_trait::async_trait;
@@ -135,9 +136,10 @@ async fn calculate(
                     result.remove(name);
                 }
             }
-            Ok(result)
+            // Breakdowns have values of events.
+            Ok(without_nul(result))
         }
-        Err(ApiError::Invalid { detail, .. }) => Err(detail),
+        Err(ApiError::Invalid { detail, .. }) => Err(detail.replace('\0', "\u{fffd}")),
         Err(error) => return Err(error),
     };
     sqlx::query(
@@ -189,6 +191,8 @@ impl Daily {
         if whole < first {
             return Ok(());
         }
+        // One metric that fails does not hold up the others.
+        let mut failed = None;
         for (id, definition) in subject.metrics(&context.postgres).await? {
             let fingerprint = subject.fingerprint(&definition);
             let is_done: bool = sqlx::query_scalar(
@@ -204,10 +208,13 @@ impl Daily {
             .await?;
             if !is_done {
                 let metric = (id.as_str(), &definition);
-                calculate(context, &mut subject, metric, &fingerprint, whole).await?;
+                let done = calculate(context, &mut subject, metric, &fingerprint, whole).await;
+                if let Err(error) = done {
+                    failed = Some(error);
+                }
             }
         }
-        Ok(())
+        failed.map_or(Ok(()), Err)
     }
 }
 

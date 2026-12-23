@@ -485,12 +485,151 @@ async fn events_and_people_of_a_group() {
         json!([["elsewhere", "g1"], ["moved", "g1"]])
     );
     assert_eq!(ask(events, json!({"key": "nobody"})).await, json!([]));
+    // The version of an event that counts was at noon.
+    let mut early = of("again", "g3", "late", 3, 1);
+    let mut noon = of("again", "g3", "late", 3, 2);
+    noon["uuid"] = early["uuid"].clone();
+    early["timestamp"] = json!("2024-04-01 08:00:00");
+    noon["timestamp"] = json!("2024-04-01 12:00:00");
+    insert(&context.clickhouse, "events", &[early, noon]).await;
+    for (time, found) in [
+        ("timestamp < '2024-04-01 10:00:00'", json!([])),
+        ("timestamp > '2024-04-01 10:00:00'", json!([["again"]])),
+        (
+            "'2024-04-01 12:00:00' <= timestamp AND timestamp <= '2024-04-01 12:00:00'",
+            json!([["again"]]),
+        ),
+    ] {
+        for who in [
+            "$group_0 = {key}".to_owned(),
+            format!("person_id = '{}'", person(3)),
+        ] {
+            let query = format!("SELECT event FROM events WHERE {who} AND {time}");
+            assert_eq!(ask(&query, json!({"key": "late"})).await, found, "{query}");
+        }
+    }
     let names = "SELECT toString(id), properties.email, properties.name FROM persons
         WHERE id IN {ids} ORDER BY id LIMIT 500";
     assert_eq!(
         ask(names, json!({"ids": [person(1), person(77)]})).await,
         json!([[person(1), "one@example.com", null]])
     );
+}
+
+/// Asks the same in a way that cannot use the shortcut for one group or person: with an
+/// expression in place of the column. Random events, some of them long before the time
+/// that is asked for, some sent again later with another time, person or group.
+#[tokio::test]
+async fn the_shortcut_for_a_group_or_person_changes_no_result() {
+    let (context, engine, team) = setup(|_| {}).await;
+    let mut state = 20_261_223_u64;
+    let mut random = move |below: u64| {
+        state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (state >> 33) % below
+    };
+    let groups = ["", "acme", "acme gmbh", "globex"];
+    let mut events = Vec::new();
+    for _ in 0..600 {
+        let id = random(24);
+        let day = 1 + random(28);
+        let mut row = event(
+            team.id,
+            ["a", "b"][random(2) as usize],
+            &format!("d{id}"),
+            &format!("2024-05-{day:02} {:02}:30:00", random(24)),
+            json!({}),
+        );
+        row["person_id"] = json!(person(200 + u128::from(id / 2)));
+        row["group_0"] = json!(groups[random(4) as usize]);
+        if random(4) == 0 {
+            // The same event, so of the same day.
+            let mut again = row.clone();
+            again["version"] = json!(2);
+            again["timestamp"] = json!(format!("2024-05-{day:02} {:02}:45:00", random(24)));
+            again["group_0"] = json!(groups[random(4) as usize]);
+            again["person_id"] = json!(person(200 + u128::from(random(12))));
+            events.push(again);
+        }
+        events.push(row);
+    }
+    // In several parts, in which the versions of an event are apart.
+    for part in events.chunks(150) {
+        insert(&context.clickhouse, "events", part).await;
+    }
+    // Merged: the events of these ids belong to another person than they say. The last
+    // one was taken back.
+    let overrides: Vec<Value> = [
+        (1, 205, 0),
+        (4, 205, 0),
+        (9, 211, 0),
+        (11, 200, 0),
+        (13, 201, 1),
+    ]
+    .iter()
+    .map(|(id, into, is_deleted)| {
+        json!({"team_id": team.id, "distinct_id": format!("d{id}"), "person_id": person(*into),
+                "version": 1, "is_deleted": is_deleted})
+    })
+    .collect();
+    insert(&context.clickhouse, "person_overrides", &overrides).await;
+    // Renamed: the second version has another name.
+    let names: Vec<Value> = [(1, "Acme"), (2, "Acme Inc")]
+        .iter()
+        .map(|(version, name)| {
+            json!({"team_id": team.id, "type_index": 0, "group_key": "acme",
+                "properties": json!({"name": name}).to_string(),
+                "created_at": "2024-01-01 00:00:00", "version": version, "is_deleted": 0})
+        })
+        .collect();
+    insert(&context.clickhouse, "groups", &names).await;
+
+    let whole = "timestamp > '2024-04-01'";
+    let times = [
+        whole,
+        "timestamp >= '2024-05-20'",
+        "timestamp > '2024-05-10 12:00:00' AND timestamp < '2024-05-12 18:00:00'",
+        "timestamp < '2024-05-03'",
+        "timestamp > '2024-06-01'",
+    ];
+    let mut whose: Vec<(String, String)> = groups
+        .iter()
+        .chain(&["nobody"])
+        .map(|key| {
+            let fast = format!("$group_0 = '{key}'");
+            (fast, format!("concat($group_0, '') = '{key}'"))
+        })
+        .collect();
+    whose.extend((200..212).map(|who| {
+        let fast = format!("person_id = '{}'", person(who));
+        (fast, format!("toString(person_id) = '{}'", person(who)))
+    }));
+    let mut found = 0;
+    for (fast, slow) in &whose {
+        for time in times {
+            for (select, end) in [
+                (
+                    "event, distinct_id, timestamp, uuid, person_id, $group_0",
+                    "ORDER BY timestamp, uuid LIMIT 1000",
+                ),
+                (
+                    "toString(person_id) AS person, max(timestamp) AS last, count() AS events",
+                    "GROUP BY person ORDER BY last DESC, person LIMIT 500",
+                ),
+            ] {
+                let ask = async |condition: &str| {
+                    let query =
+                        format!("SELECT {select} FROM events WHERE {condition} AND {time} {end}");
+                    engine.run(team.id, hogql(&query)).await.unwrap().results
+                };
+                let (fast_answer, slow_answer) = tokio::join!(ask(fast), ask(slow));
+                assert_eq!(fast_answer, slow_answer, "{fast} AND {time}: {select}");
+                found += fast_answer.as_array().unwrap().len();
+            }
+        }
+    }
+    assert!(found > 1000, "{found} rows compare too little");
 }
 
 /// The newest days are read first, which must not change what a page has.

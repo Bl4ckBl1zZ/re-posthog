@@ -157,6 +157,7 @@ All of these give an error that says so, with its position:
 - Tags such as `<a href={properties.$current_url}>Open</a>` give a list, `["__hx_tag", "a", "href", ...]`.
   The web app draws `a`, `b`, `strong`, `em`, `i`, `Sparkline` and `RecordingButton`, and shows the content
   of the others. Links open only if they are `https`, `http` or `mailto`.
+- `numbers(n)` and `numbers(first, n)` are the only table functions.
 - `{% %}` templates do not exist.
 - `modifiers` are ignored.
 - `NULL LIKE NULL` is false when neither side is a constant.
@@ -204,7 +205,8 @@ endpoint, with the fields and results of PostHog. The code is in `crates/query/s
   `events` and only repeats what these say: see `crates/persons/src/sessions.rs`. Columns that
   it does not have, such as `$pageview_count`, are made from the events.
 - The bounce rate of a page is that of the sessions that began there. It is empty for a
-  page where none did. PostHog shows 0 there if the time on page is asked for too.
+  page where none did, but 0 if the time on page is asked for too, and so is a time that
+  nobody knows. All of this as in PostHog.
 - Referrer, UTM values, click ids and exit click of a session are those of its first or last
   event, as in PostHog. If that event has none, the session has none. URLs are the first and
   the last there is.

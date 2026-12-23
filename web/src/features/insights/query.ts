@@ -331,7 +331,8 @@ export function runnable(query: InsightQuery): InsightQuery | null {
 
 /** What still has to be chosen before the query can run, in words. */
 export function whatIsMissing(query: InsightQuery): string | null {
-  const { kind, series = [] } = query
+  const { kind } = query
+  const series = query.series ?? []
   if (kind === 'RetentionQuery' || kind === 'PathsQuery') return null
   if (series.length === 0) return 'Add an event or action.'
   if (kind === 'FunnelsQuery' && series.length < 2) return 'Add at least two steps.'

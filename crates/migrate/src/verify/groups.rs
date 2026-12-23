@@ -9,7 +9,7 @@ use uuid::Uuid;
 
 use super::teams;
 use crate::check::Ctx;
-use crate::copy::{CopyError, Old};
+use crate::copy::{CopyError, Sent};
 use crate::progress::TargetProgress;
 use crate::report::{Found, Section};
 
@@ -170,8 +170,8 @@ pub async fn compare(
             type Row = (i16, String, String);
             let read = |rows: Vec<Row>| -> HashMap<Key, Map<String, Value>> {
                 let rows = rows.into_iter().map(|(kind, key, text)| {
-                    let row = Old::read(&text).map(|(row, _)| row.0);
-                    ((kind, key), row.unwrap_or_default())
+                    let sent = Sent::read(&text).unwrap_or_default();
+                    ((kind, key), sent.properties)
                 });
                 rows.collect()
             };

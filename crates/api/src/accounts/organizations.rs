@@ -55,9 +55,10 @@ pub struct Organization {
     members_can_use_personal_api_keys: bool,
     /// Without it members see themselves, and those who are listed in the same project.
     members_can_see_org_members: bool,
-    /// Without it no link works for people without an account.
+    /// Without it no link works for people without an account. Pages of surveys do.
     allow_publicly_shared_resources: bool,
-    /// Only people with an address of these domains get in. Empty: everybody can.
+    /// Only people with an address of these domains get in. Empty: everybody can. With a mail
+    /// server, invites then only go out by mail. Without one nobody proves an address.
     allowed_domains: Vec<String>,
     member_count: i64,
     /// Those that the caller can see.
@@ -890,13 +891,14 @@ pub struct CreateInvite {
     /// 1 member, 8 admin, 15 owner. Not above the caller's own. Default 1.
     #[serde(default = "member")]
     level: i16,
-    /// Default true. With false the answer has the link.
+    /// Default true. With false the answer has the link. Not possible if the organisation
+    /// has `allowed_domains`, as only the mail shows that the address is theirs.
     #[serde(default = "yes")]
     send_email: bool,
 }
 
 /// Needs an admin, or `members_can_invite`, and a session. Works for 3 days, and replaces
-/// an earlier invite for the same address.
+/// an earlier invite for the same address. Members only replace their own.
 #[utoipa::path(post, path = "/api/organizations/{organization}/invites/",
     operation_id = "createInvite", tag = "organizations",
     params(("organization" = String, Path, description = "Id, or `@current`")),
@@ -920,14 +922,22 @@ pub async fn create_invite(
 
     let (mut db, access) = accounts.change_organization(access, Hold::Changed).await?;
     let (caller, own) = (access.caller.user_id, access.level);
-    may_invite(&mut *db, &access).await?;
+    let by = may_invite(&mut *db, &access).await?;
     let level = level_input(input.level, own)?;
-    let fits = "SELECT address_allowed($2, allowed_domains) FROM organizations WHERE id = $1";
-    let fits = sqlx::query_scalar(fits).bind(access.id).bind(&email);
-    let fits: bool = fits.fetch_one(&mut *db).await?;
+    let fits = "SELECT address_allowed($2, allowed_domains), allowed_domains IS NOT NULL
+         FROM organizations WHERE id = $1";
+    let fits = sqlx::query_as(fits).bind(access.id).bind(&email);
+    let (fits, is_limited): (bool, bool) = fits.fetch_one(&mut *db).await?;
     if !fits {
         let detail = "This organization only lets in people with an address of its own domains.";
         return Err(ApiError::invalid("target_email", detail));
+    }
+    // Whoever has the link can sign up with the address. So the mail is the only proof that
+    // it is theirs, and without a mail server there is none.
+    if is_limited && mailer.is_none() && accounts.mailer.is_some() {
+        let detail = "This organization only lets in people with an address of its own domains, \
+                      so the invitation has to go to that address by e-mail.";
+        return Err(ApiError::invalid("send_email", detail));
     }
     let is_member: bool = sqlx::query_scalar(
         "SELECT EXISTS (SELECT 1 FROM organization_members m JOIN users u ON u.id = m.user_id
@@ -946,13 +956,30 @@ pub async fn create_invite(
     }
     sqlx::query(
         "DELETE FROM organization_invites
-         WHERE organization_id = $1 AND lower(email) = lower($2) AND level <= $3",
+         WHERE organization_id = $1 AND lower(email) = lower($2) AND level <= $3
+             AND ($4::bigint IS NULL OR created_by = $4)",
     )
     .bind(access.id)
     .bind(&email)
     .bind(own as i16)
+    .bind(by)
     .execute(&mut *db)
     .await?;
+    if by.is_some() {
+        let is_invited: bool = sqlx::query_scalar(
+            "SELECT EXISTS (SELECT 1 FROM organization_invites
+                 WHERE organization_id = $1 AND lower(email) = lower($2) AND expires_at > now())",
+        )
+        .bind(access.id)
+        .bind(&email)
+        .fetch_one(&mut *db)
+        .await?;
+        if is_invited {
+            return Err(ApiError::Conflict(
+                "Somebody else has already invited this person.".into(),
+            ));
+        }
+    }
     let token = random_token(if mailer.is_some() { MAILED } else { "l" });
     let id: Uuid = sqlx::query_scalar(
         "INSERT INTO organization_invites

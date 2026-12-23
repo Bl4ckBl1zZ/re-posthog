@@ -682,9 +682,11 @@ impl TableUse {
         groups.collect()
     }
 
-    /// Limits what is read, when the query wants only this person or group.
-    pub(crate) fn limit_to(&mut self, only: Only) {
+    /// Limits what is read, when the query wants only this person or group, and only
+    /// events of this time.
+    pub(crate) fn limit_to(&mut self, only: Only, bounds: &[(&'static str, Sql)]) {
         self.only = Some(only);
+        self.bounds = bounds.to_vec();
     }
 
     /// Limits what is read, when the query filters on a time column.
@@ -1166,11 +1168,19 @@ impl TableUse {
         let team = env.team;
         let more: Vec<&str> = std::mem::take(&mut self.more).into_iter().collect();
         let only = self.only.take();
+        let found_in = match only {
+            Some(_) => std::mem::take(&mut self.bounds),
+            None => vec![],
+        };
         let scan = |table| {
             Source::Table(Scan {
                 only: match table {
                     Table::Events => only.clone(),
                     _ => None,
+                },
+                bounds: match table {
+                    Table::Events => found_in.clone(),
+                    _ => vec![],
                 },
                 more: match table {
                     Table::Events | Table::Persons => more.clone(),
@@ -1363,6 +1373,7 @@ pub(crate) fn cohort_members(env: &Environment, cohort: &Cohort) -> Query {
             table: Table::CohortMembers,
             more: vec![],
             only: None,
+            bounds: vec![],
             team: env.team,
             name: ROW,
         })),

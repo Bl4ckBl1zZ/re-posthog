@@ -9,6 +9,7 @@ use std::time::Duration;
 
 use app_core::context::Context;
 use app_core::error::ApiError;
+use app_core::event::without_nul;
 use app_core::ids::TeamId;
 use app_core::jobs::{JobError, JobHandler, NewJob};
 use app_core::mail::Fate;
@@ -83,9 +84,10 @@ pub async fn put(
     .bind(to.user)
     .bind(to.destination)
     .bind(&to.sealed_url)
-    .bind(&notice.subject)
+    // Labels come from events, which can have what Postgres refuses.
+    .bind(notice.subject.replace('\0', "\u{fffd}"))
     .bind(if has_way {
-        notice.body(&to.channel)
+        without_nul(notice.body(&to.channel))
     } else {
         json!({})
     })

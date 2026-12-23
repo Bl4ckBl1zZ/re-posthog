@@ -298,7 +298,7 @@ impl Deletes {
                 ("uuid", "UUID", "true", events),
                 ("uuid", "UUID", arrived, of_team(&self.listed)),
             ] {
-                for part in keys.chunks(PER_QUERY) {
+                for part in super::fitting(&keys, PER_QUERY, |(key, _)| key) {
                     remove(history, *here, column, kind, condition, part).await?;
                 }
             }

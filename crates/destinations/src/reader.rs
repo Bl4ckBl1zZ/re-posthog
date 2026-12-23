@@ -24,7 +24,7 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::events::{self, EventRef};
+use crate::events::{self, Event, EventRef, Loaded};
 use crate::filters::{self, Filter, FilterError};
 use crate::internal;
 use crate::store::{deliver_job, switch_off};
@@ -256,10 +256,36 @@ async fn enqueue(
     context: &Context,
     team: TeamId,
     active: &[Active],
-    mut refs: Vec<EventRef>,
+    refs: Vec<EventRef>,
 ) -> Result<Vec<EventRef>, ApiError> {
-    let stored = events::load(&context.clickhouse, team, &refs).await;
-    let stored = stored.map_err(filters::unavailable)?;
+    let mut seen = HashSet::new();
+    let mut missing = vec![];
+    let mut waiting = refs;
+    while !waiting.is_empty() {
+        let rest = waiting.split_off(waiting.len().min(events::AT_ONCE));
+        let loaded = events::load(&context.clickhouse, team, &waiting).await;
+        let Loaded { events, left } = loaded.map_err(filters::unavailable)?;
+        add(context, team, active, &waiting, &events, &mut seen).await?;
+        waiting.retain(|event| !events.contains_key(&event.uuid));
+        let (large, gone): (Vec<_>, Vec<_>) = waiting
+            .into_iter()
+            .partition(|event| left.contains(&event.uuid));
+        missing.extend(gone);
+        waiting = large;
+        waiting.extend(rest);
+    }
+    Ok(missing)
+}
+
+/// Makes the deliveries of the events that are loaded.
+async fn add(
+    context: &Context,
+    team: TeamId,
+    active: &[Active],
+    refs: &[EventRef],
+    stored: &HashMap<Uuid, Event>,
+    seen: &mut HashSet<Uuid>,
+) -> Result<(), ApiError> {
     let mut cohorts = HashSet::new();
     active
         .iter()
@@ -270,7 +296,6 @@ async fn enqueue(
     let mut destinations = vec![];
     let (mut uuids, mut names, mut times) = (vec![], vec![], vec![]);
     let mut woken = BTreeSet::new();
-    let mut seen = HashSet::new();
     for event in refs.iter().filter_map(|it| stored.get(&it.uuid)) {
         if !seen.insert(event.uuid) {
             continue;
@@ -311,8 +336,7 @@ async fn enqueue(
         transaction.commit().await?;
         COUNTERS.matched.fetch_add(added.rows_affected(), Relaxed);
     }
-    refs.retain(|event| !stored.contains_key(&event.uuid));
-    Ok(refs)
+    Ok(())
 }
 
 /// Events that ingestion had set aside, or that the reader could not work on.

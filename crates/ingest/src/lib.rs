@@ -33,7 +33,7 @@ use utoipa_axum::router::OpenApiRouter;
 pub use consumer::{Consumer, Options};
 pub use geoip::MaxMind;
 pub use metrics::{Lag, Metrics, Mirror, metrics};
-pub use mirror::{MirrorOptions, run as run_mirror};
+pub use mirror::{MirrorOptions, StoredEvent, run as run_mirror};
 
 /// All HTTP endpoints of this module.
 pub fn routes() -> OpenApiRouter<Context> {

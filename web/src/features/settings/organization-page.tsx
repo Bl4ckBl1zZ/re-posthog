@@ -142,7 +142,7 @@ function RightsPanel() {
           {toggle(
             'members_can_see_org_members',
             'See all members',
-            'Without this they see themselves, and who is listed in a private project with them.',
+            'Without this they see themselves, and who is listed in a private project with them. Whoever may invite people still learns if an address belongs to a member.',
           )}
           {toggle(
             'members_can_use_personal_api_keys',
@@ -153,12 +153,12 @@ function RightsPanel() {
           {toggle(
             'allow_publicly_shared_resources',
             'Links for people without an account',
-            'For everybody, also administrators. Turning this off closes all links to dashboards, insights and recordings. They open again when you turn it on.',
+            'For everybody, also administrators. Turning this off closes all links to dashboards, insights and recordings. They open again when you turn it on. Pages of surveys stay open.',
           )}
           <Field
             label="Only let in these e-mail domains"
             name="allowed_domains"
-            hint="One in each line, such as example.com. Members with another address lose access at once, also owners. Empty means that every address may join."
+            hint="One in each line, such as example.com. Members with another address lose access at once, also owners. Empty means that every address may join. Invitations then only go out by e-mail: on a server that cannot send any, nobody has to prove that an address is theirs."
           >
             <TextArea
               rows={3}

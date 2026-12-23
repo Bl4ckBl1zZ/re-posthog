@@ -1,80 +1,23 @@
-//! The queries of the insight editor on the whole server. The web tests check that the editor
-//! sends what is in `fixtures/insights/editor-queries.json`.
-#![allow(clippy::unwrap_used)]
+//! The queries of the insight editor. The web tests check that the editor sends what is in
+//! `fixtures/insights/editor-queries.json`.
 
 use std::time::Duration;
 
-use app_core::config::Config;
-use reqwest::Client;
 use serde_json::{Value, json};
-use tokio::net::TcpListener;
-use tokio_util::sync::CancellationToken;
 
-const QUERIES: &str = include_str!("../../../fixtures/insights/editor-queries.json");
+use crate::server::Server;
 
-struct Browser {
-    http: Client,
-    url: String,
-    cookie: String,
-}
-
-impl Browser {
-    async fn send(&self, method: &str, path: &str, body: Value) -> (u16, Value) {
-        let url = format!("{}{path}", self.url);
-        let request = self.http.request(method.parse().unwrap(), url);
-        let request = request
-            .header("cookie", &self.cookie)
-            .header("origin", &self.url);
-        let request = if body.is_null() {
-            request
-        } else {
-            request.json(&body)
-        };
-        let answer = request.send().await.unwrap();
-        let status = answer.status().as_u16();
-        (status, answer.json().await.unwrap_or(Value::Null))
-    }
-}
+const QUERIES: &str = include_str!("../../../../fixtures/insights/editor-queries.json");
 
 #[tokio::test(flavor = "multi_thread")]
 async fn queries_of_the_editor_work() {
-    let data = tempfile::tempdir().unwrap();
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let url = format!("http://{}", listener.local_addr().unwrap());
-    let config = Config::read(|name| match name {
-        "PUBLIC_URL" => Some(url.clone()),
-        "DATA_DIR" | "LOG_NAME" => Some(data.path().to_str().unwrap().into()),
-        "SECRET_KEY" => Some("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".into()),
-        "SIGNUP_ENABLED" | "ALLOW_PRIVATE_NETWORK" => Some("true".into()),
-        _ => std::env::var(name).ok(),
-    });
-    let stop = CancellationToken::new();
-    let run = app_api::server::run(config.unwrap(), listener, stop.clone());
-    let server = tokio::spawn(run);
-    let http = Client::new();
-    for _ in 0..300 {
-        let ready = http.get(format!("{url}/_ready")).send().await;
-        if ready.is_ok_and(|answer| answer.status().is_success()) {
-            break;
-        }
-        tokio::time::sleep(Duration::from_millis(200)).await;
-    }
-
-    // Or this person gets the id of the one that other tests expect.
-    app_core::testing::seed(&app_core::testing::context()).await;
-    let person = uuid::Uuid::new_v4().simple().to_string();
-    let signup = json!({"email": format!("{person}@example.com"), "organization_name": "Test",
-        "password": "correct horse battery staple 42"});
-    let request = http.post(format!("{url}/api/signup/"));
-    let answer = request.header("origin", &url).json(&signup).send().await;
-    let answer = answer.unwrap();
-    assert_eq!(answer.status(), 201);
-    let cookies = answer.headers().get_all("set-cookie").iter();
-    let cookies = cookies.filter_map(|cookie| cookie.to_str().ok()?.split(';').next());
-    let cookie = cookies.collect::<Vec<_>>().join("; ");
-    let browser = Browser { http, url, cookie };
-    let projects = browser.send("GET", "/api/projects/", Value::Null).await.1;
-    let project = &projects["results"][0];
+    let server = Server::start().await;
+    let Server {
+        browser,
+        project,
+        person,
+        ..
+    } = &server;
     let team = &project["id"];
 
     let now = chrono::Utc::now();
@@ -246,7 +189,5 @@ async fn queries_of_the_editor_work() {
         "{opened}"
     );
 
-    stop.cancel();
-    let ended = tokio::time::timeout(Duration::from_secs(30), server).await;
-    ended.unwrap().unwrap().unwrap();
+    server.stop().await;
 }

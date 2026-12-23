@@ -1,7 +1,7 @@
-//! The whole move from a PostHog with made-up data, as `docs/migration.md` tells it, in five
+//! The whole move from a PostHog with made-up data, as `docs/migration.md` tells it, in six
 //! steps: `copy` (check and first copy), `mirror`, `history` (with changes there and a second
-//! copy), `ask` (verify with insights and flags over HTTP) and `finish` (cutover, events
-//! after it, and the way back). Prints the time and the memory of each command.
+//! copy), `ask` (verify with insights and flags over HTTP), `finish` (cutover, events
+//! after it) and `back` (whole_move/back.rs: clients that go back and come again). Prints the time and the memory of each command.
 //!
 //! With `REFERENCE_CREDENTIALS` it moves the reference PostHog. Each step saves its result in
 //! `$LANE_DIR/whole_move` and is left out the next time, so it goes on after a stop:
@@ -10,11 +10,12 @@
 //! old server take its place: `dry_run`.
 #![allow(clippy::unwrap_used)]
 
+#[path = "whole_move/back.rs"]
+mod back;
 #[path = "../../migrate/tests/common/mod.rs"]
 mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::io::Read as _;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -108,7 +109,7 @@ const EXPECTED_DRY: Expected = &[
     ),
 ];
 
-const STEPS: [&str; 5] = ["copy", "mirror", "history", "ask", "finish"];
+const STEPS: [&str; 6] = ["copy", "mirror", "history", "ask", "finish", "back"];
 
 fn client(url: &str, database: &str, user: &str, password: &str) -> ClickHouse {
     ClickHouse::new(clickhouse::Config {
@@ -249,6 +250,8 @@ struct World {
     ours: ClickHouse,
     target: PgPool,
     dir: PathBuf,
+    /// In all events that our server forwards. Another one for each move.
+    marker: String,
     /// Of this step.
     blockers: Mutex<BTreeSet<String>>,
     /// The step that runs.
@@ -292,7 +295,7 @@ impl World {
         let name = if is_real {
             NAME.to_owned()
         } else {
-            format!("{NAME}_dry")
+            format!("{NAME}_dry_{}", lane("CLICKHOUSE_DATABASE"))
         };
         let dir = PathBuf::from(lane("LANE_DIR")).join(&name);
         let is_fresh = !is_real || std::env::var("WHOLE_MOVE_FRESH").is_ok();
@@ -313,6 +316,11 @@ impl World {
             sql.execute(&admin).await.unwrap();
         }
         std::fs::create_dir_all(dir.join("data")).unwrap();
+        let marker = dir.join("marker");
+        if !marker.exists() {
+            std::fs::write(&marker, format!("whole-move-{}", Uuid::now_v7().simple())).unwrap();
+        }
+        let marker = std::fs::read_to_string(marker).unwrap();
         let database = format!("{base}?options=-csearch_path%3D{name}");
         let target = PgPool::connect(&database).await.unwrap();
         let ours = our_clickhouse(&name);
@@ -361,6 +369,7 @@ impl World {
             ours,
             target,
             dir,
+            marker,
             blockers: Mutex::default(),
             now: Mutex::default(),
         }
@@ -372,7 +381,7 @@ impl World {
         let mut settings: BTreeMap<String, String> = self.environment.iter().cloned().collect();
         if is_mirrored {
             settings.insert("MIRROR_URL".into(), self.old_url.clone());
-            settings.insert("MIRROR_MARKER".into(), "whole-move-1".into());
+            settings.insert("MIRROR_MARKER".into(), self.marker.clone());
         }
         let config = Config::read(|name| settings.get(name).cloned()).unwrap();
         let stop = CancellationToken::new();
@@ -444,7 +453,8 @@ impl World {
             "mirror" => self.mirror().await,
             "history" => self.history().await,
             "ask" => self.ask().await,
-            _ => self.finish().await,
+            "finish" => self.finish().await,
+            _ => self.back().await,
         };
         let seconds = start.elapsed().as_secs();
         println!("STEP {name} done in {seconds} s: {more}");
@@ -732,7 +742,8 @@ impl World {
         // Without the mirror they are only here. The guide says so.
         let server = self.server(false).await;
         let kept = Uuid::now_v7();
-        send(&server.url, &self.token, &after(kept)).await;
+        let only_here = after(kept);
+        send(&server.url, &self.token, &only_here).await;
         let here = format!(
             "SELECT uniqExact(uuid) AS count FROM events \
              WHERE JSONExtractString(properties, 'run') IN ('{forwarded}', '{kept}')"
@@ -745,8 +756,9 @@ impl World {
         server.stop().await;
         let (code, out, _) = command(&self.environment, &["rollback"]).await;
         println!("{out}");
-        assert_eq!(code, 0);
-        assert!(out.contains("if they were forwarded"));
+        assert_eq!(code, 3, "something is only here");
+        let kept = only_here[0]["uuid"].as_str().unwrap();
+        assert!(out.contains(": 1 events") && out.contains(kept), "{out}");
         json!({"rounds": rounds})
     }
 }
@@ -775,6 +787,11 @@ async fn real() {
     let source = source.map(|(name, value)| (format!("MIGRATE_SOURCE_{name}"), value));
     let world = World::open(true, source.to_vec(), (of("base_url"), of("token"))).await;
     let wanted = std::env::var("WHOLE_MOVE").unwrap_or_else(|_| STEPS.join(","));
+    let unknown = wanted.split(',').find(|one| !STEPS.contains(one));
+    assert!(
+        unknown.is_none(),
+        "WHOLE_MOVE: no step {unknown:?}, only {STEPS:?}"
+    );
     for step in STEPS {
         if wanted.split(',').any(|one| one == step) {
             world.step(step).await;
@@ -788,19 +805,86 @@ struct StandIn {
     postgres: PgPool,
     clickhouse: String,
     database: String,
+    /// A store for recordings.
+    store: PathBuf,
 }
 
-async fn take(State(old): State<StandIn>, body: axum::body::Bytes) -> Json<Value> {
-    let mut text = String::new();
-    if body.starts_with(&[0x1f, 0x8b]) {
-        let mut reader = flate2::read::GzDecoder::new(&body[..]);
-        reader.read_to_string(&mut text).unwrap();
-    } else {
-        text = String::from_utf8(body.to_vec()).unwrap();
+impl StandIn {
+    async fn insert(&self, table: &str, rows: String) {
+        let insert = Client::new()
+            .post(&self.clickhouse)
+            .query(&[
+                ("database", self.database.as_str()),
+                ("query", &format!("INSERT INTO {table} FORMAT JSONEachRow")),
+            ])
+            .header("x-clickhouse-user", &self.database)
+            .header("x-clickhouse-key", common::PASSWORD)
+            .body(rows);
+        let answer = insert.send().await.unwrap();
+        assert!(
+            answer.status().is_success(),
+            "{}",
+            answer.text().await.unwrap()
+        );
     }
-    let body: Value = serde_json::from_str(&text).unwrap();
+}
+
+fn read_json(body: &[u8]) -> Value {
+    if body.starts_with(&[0x1f, 0x8b]) {
+        serde_json::from_reader(flate2::read::GzDecoder::new(body)).unwrap()
+    } else {
+        serde_json::from_slice(body).unwrap()
+    }
+}
+
+/// Stores each part of a recording as an object of its own.
+async fn take_recording(State(old): State<StandIn>, body: axum::body::Bytes) -> Json<Value> {
+    let body = read_json(&body);
+    let list = body.as_array().cloned().unwrap_or_else(|| vec![body]);
     let mut rows = String::new();
-    for event in body["batch"].as_array().into_iter().flatten() {
+    for event in list {
+        let of = |name: &str| event["properties"][name].as_str().unwrap().to_owned();
+        let data = event["properties"]["$snapshot_data"].as_array().unwrap();
+        let mut text = String::new();
+        let mut times = Vec::new();
+        for snapshot in data {
+            text += &format!("{}\n", json!([of("$window_id"), snapshot]));
+            times.push(snapshot["timestamp"].as_i64().unwrap());
+        }
+        let block = snap::raw::Encoder::new().compress_vec(text.as_bytes());
+        let block = block.unwrap();
+        let random = &Uuid::new_v4().simple().to_string()[..16];
+        let millis = chrono::Utc::now().timestamp_millis();
+        let name = format!("session_recordings/30d/{millis}-{random}");
+        std::fs::write(old.store.join("posthog").join(&name), &block).unwrap();
+        let time = |millis: Option<&i64>| {
+            let time = chrono::DateTime::from_timestamp_millis(*millis.unwrap()).unwrap();
+            time.format("%Y-%m-%d %H:%M:%S%.6f").to_string()
+        };
+        let (first, last) = (time(times.iter().min()), time(times.iter().max()));
+        let row = json!({
+            "session_id": of("$session_id"), "team_id": 1, "distinct_id": of("distinct_id"),
+            "min_first_timestamp": first, "max_last_timestamp": last,
+            "block_first_timestamps": [first], "block_last_timestamps": [last],
+            "block_urls": [format!("s3://posthog/{name}?range=bytes=0-{}", block.len() - 1)],
+            "event_count": data.len(), "retention_period_days": 30,
+            "_timestamp": chrono::Utc::now().format("%Y-%m-%d %H:%M:%S").to_string(),
+        });
+        rows += &format!("{row}\n");
+    }
+    old.insert("sharded_session_replay_events", rows).await;
+    Json(json!({"status": 1}))
+}
+
+/// Two requests must not make the same person.
+static ONE: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+async fn take(State(old): State<StandIn>, body: axum::body::Bytes) -> Json<Value> {
+    let body = read_json(&body);
+    let mut rows = String::new();
+    let _one = ONE.lock().await;
+    let list = body.as_array().or(body["batch"].as_array());
+    for event in list.into_iter().flatten() {
         let id = &event["distinct_id"];
         let id = id.as_str().or(event["properties"]["distinct_id"].as_str());
         let id = id.unwrap();
@@ -826,6 +910,25 @@ async fn take(State(old): State<StandIn>, body: axum::body::Bytes) -> Json<Value
         .fetch_one(&old.postgres)
         .await
         .unwrap();
+        if let Some(anonymous) = event["properties"]["$anon_distinct_id"].as_str() {
+            // The person of the other id is gone, as after a merge.
+            let before: Option<i64> = sqlx::query_scalar(
+                "SELECT person_id::bigint FROM posthog_persondistinctid \
+                 WHERE team_id = 1 AND distinct_id = $1",
+            )
+            .bind(anonymous)
+            .fetch_optional(&old.postgres)
+            .await
+            .unwrap();
+            let merge = "UPDATE posthog_persondistinctid d SET person_id = p.id \
+                         FROM posthog_person p WHERE p.team_id = 1 AND p.uuid = $1 \
+                         AND d.team_id = 1 AND d.person_id = $2";
+            let merge = sqlx::query(merge).bind(person).bind(before);
+            merge.execute(&old.postgres).await.unwrap();
+            let gone = "DELETE FROM posthog_person WHERE id = $1 AND uuid <> $2";
+            let gone = sqlx::query(gone).bind(before).bind(person);
+            gone.execute(&old.postgres).await.unwrap();
+        }
         let now = chrono::Utc::now()
             .format("%Y-%m-%d %H:%M:%S%.6f")
             .to_string();
@@ -840,28 +943,17 @@ async fn take(State(old): State<StandIn>, body: axum::body::Bytes) -> Json<Value
         });
         rows += &format!("{row}\n");
     }
-    let insert = Client::new()
-        .post(&old.clickhouse)
-        .query(&[
-            ("database", old.database.as_str()),
-            ("query", "INSERT INTO sharded_events FORMAT JSONEachRow"),
-        ])
-        .header("x-clickhouse-user", &old.database)
-        .header("x-clickhouse-key", common::PASSWORD)
-        .body(rows);
-    let answer = insert.send().await.unwrap();
-    assert!(
-        answer.status().is_success(),
-        "{}",
-        answer.text().await.unwrap()
-    );
+    old.insert("sharded_events", rows).await;
     Json(json!({"status": "Ok"}))
 }
 
 #[tokio::test(flavor = "multi_thread")]
 async fn dry_run() {
     let fixture = common::Fixture::real("whole_move").await;
+    let store = tempfile::tempdir().unwrap();
+    std::fs::create_dir_all(store.path().join("posthog/session_recordings/30d")).unwrap();
     let old = StandIn {
+        store: store.path().to_owned(),
         postgres: fixture.postgres.clone(),
         clickhouse: fixture.get("MIGRATE_SOURCE_CLICKHOUSE_URL").to_owned(),
         database: fixture.name.clone(),
@@ -869,6 +961,8 @@ async fn dry_run() {
     let app = Router::new()
         .route("/_preflight/", get(async || Json(json!({"django": true}))))
         .route("/batch/", post(take))
+        .route("/e/", post(take))
+        .route("/s/", post(take_recording))
         .route(
             "/api/environments/{team}/query/",
             post(async || Json(json!({"results": []}))),
@@ -887,10 +981,18 @@ async fn dry_run() {
                scoped_organizations = NULL, secure_value = \
                'sha256$' || encode(sha256('phx_made_up'), 'hex') WHERE id = 'key-sha256'";
     fixture.sql(key).await;
+    let record = "UPDATE posthog_team SET session_recording_opt_in = true";
+    fixture.sql(record).await;
 
     let mut source = fixture.environment.clone();
     source.retain(|(name, _)| name.starts_with("MIGRATE_SOURCE_"));
     source.push(("MIGRATE_SOURCE_API_KEY".into(), "phx_made_up".into()));
+    for (name, value) in [
+        ("NAME", "third".to_owned()),
+        ("ENDPOINT", format!("file://{}", store.path().display())),
+    ] {
+        source.push((format!("MIGRATE_SOURCE_STORE_3_{name}"), value));
+    }
     let token = "phc_FixtureProjectTokenOne".to_owned();
     let world = World::open(false, source, (url, token)).await;
     for step in STEPS {

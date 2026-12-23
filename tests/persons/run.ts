@@ -3,7 +3,7 @@
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { app, finish, quick } from "../../tools/test/lib/options.ts";
+import { app, finish, only, quick } from "../../tools/test/lib/options.ts";
 import { Sampler } from "../../tools/test/lib/sampler.ts";
 import { seedAccounts, seedFlags, LOAD_FLAGS } from "../../tools/test/lib/seed.ts";
 import { results, SERVICES, Stack, until } from "../../tools/test/lib/stack.ts";
@@ -70,6 +70,8 @@ try {
   const measured: Record<string, { times: number[]; note: string }> = {};
   /** `check` says what is wrong with an answer. */
   const measure = async (name: string, times: number, make: (round: number) => Promise<Answer>, check?: (body: any) => string | undefined) => {
+    // `--only group:` measures just the pages with that in their name.
+    if (only && !name.includes(only)) return;
     const entry = (measured[name] = { times: [] as number[], note: "" });
     for (let round = 0; round < times; round++) {
       try {
@@ -162,56 +164,58 @@ try {
   say(`\n## Pages, with ${RATE} events a second\n`);
   await pages(8);
 
-  say("\n## Changes\n\n| | median ms | most ms | |\n|---|---|---|---|");
-  const targets = await Promise.all(Array.from({ length: 40 }, (_, n) => uuidOf(some(n + 100))));
-  await measure("set a property", 8, (n) => call("POST", `/persons/${targets[n]}/update_property/`, { key: "note", value: n }));
-  await measure("merge", 8, (n) => call("POST", `/persons/${targets[n]}/merge/`, { ids: [targets[n + 8]] }),
-    (body) => (body.distinct_ids.length >= 4 ? undefined : `${body.distinct_ids.length} ids`));
-  await measure("split", 8, (n) => call("POST", `/persons/${targets[n]}/split/`, { distinct_ids_to_split: [`user-${some(n + 108)}`] }));
-  await measure("delete with events", 8, (n) => call("DELETE", `/persons/${targets[n + 16]}/?delete_events=true`));
-  await measure("delete 1,000 with events", 2, (n) => call("POST", "/persons/bulk_delete/", {
-    distinct_ids: Array.from({ length: 1000 }, (_, index) => `user-${some(n * 1000 + index + 500)}`), delete_events: true }));
+  if (!only) {
+    say("\n## Changes\n\n| | median ms | most ms | |\n|---|---|---|---|");
+    const targets = await Promise.all(Array.from({ length: 40 }, (_, n) => uuidOf(some(n + 100))));
+    await measure("set a property", 8, (n) => call("POST", `/persons/${targets[n]}/update_property/`, { key: "note", value: n }));
+    await measure("merge", 8, (n) => call("POST", `/persons/${targets[n]}/merge/`, { ids: [targets[n + 8]] }),
+      (body) => (body.distinct_ids.length >= 4 ? undefined : `${body.distinct_ids.length} ids`));
+    await measure("split", 8, (n) => call("POST", `/persons/${targets[n]}/split/`, { distinct_ids_to_split: [`user-${some(n + 108)}`] }));
+    await measure("delete with events", 8, (n) => call("DELETE", `/persons/${targets[n + 16]}/?delete_events=true`));
+    await measure("delete 1,000 with events", 2, (n) => call("POST", "/persons/bulk_delete/", {
+      distinct_ids: Array.from({ length: 1000 }, (_, index) => `user-${some(n * 1000 + index + 500)}`), delete_events: true }));
 
-  say("\n## Jobs, with the same events\n");
-  const job = async (kind: string, minutes: number) => {
-    const from = Date.now();
-    await stack.sql(`INSERT INTO jobs (kind) VALUES ('${kind}') ON CONFLICT DO NOTHING;`);
-    await done(kind, minutes);
-    say(`- ${kind}: ${((Date.now() - from) / 1000).toFixed(0)} s`);
-  };
-  const done = async (kind: string, minutes: number) => {
-    const state = async () => stack.sql(`SELECT count(*) FILTER (WHERE state IN ('ready', 'running')), count(*) FILTER (WHERE attempt > 1 OR state = 'failed'),
-      coalesce(max(last_error), '') FROM jobs WHERE kind = '${kind}' AND created_at > to_timestamp(${start / 1000});`);
-    await until(`${kind} is done`, minutes * 60, async () => (await state()).startsWith("0|"));
-    const [, failures, error] = (await state()).trim().split("|");
-    if (failures !== "0") problems.push(`${kind} was tried again: ${error}`);
-  };
-  const deleting = Date.now();
-  await done("persons.delete_events", 10);
-  say(`- events of ${2016} deleted persons: ${((Date.now() - deleting) / 1000).toFixed(0)} s after the last request`);
-  const left = await stack.analytics(`SELECT count() FROM events WHERE team_id = ${team.id} AND distinct_id = 'user-${some(500)}' AND NOT has(JSONExtractKeys(properties), 'live')`);
-  if (left.trim() !== "0") problems.push(`${left.trim()} events of a deleted person are left`);
-  const overrides = () => stack.analytics("SELECT count() FROM person_overrides FINAL WHERE version = 1700000000000000");
-  const before = Number(await overrides());
-  const all = Number(await stack.analytics("SELECT count() FROM person_overrides FINAL"));
-  // Pages must not suffer from a job either.
-  const during = (async () => {
-    await sleep(2000);
-    for (let round = 0; round < 10; round++) {
-      const list = await call("GET", "/persons/");
-      const events = await run({ kind: "EventsQuery", select: ["uuid", "event", "timestamp"], orderBy: ["timestamp DESC"], after: "-30d", limit: 100, personId: targets[30] });
-      const slow = Math.max(list.ms, events.ms);
-      if (slow > MOST_MS) problems.push(`during the fold: list ${list.ms.toFixed(0)} ms, events ${events.ms.toFixed(0)} ms`);
-      await sleep(1000);
-    }
-  })();
-  await job("persons.fold_overrides", 20);
-  await during;
-  const folded = before - Number(await overrides());
-  say(`- folded ${folded} of ${before} overrides`);
-  // One run takes 200,000, also of those from the traffic.
-  if (folded < Math.min(all, 200_000) - (all - before)) problems.push("the fold left overrides behind");
-  await job("persons.purge_deleted_events", 20);
+    say("\n## Jobs, with the same events\n");
+    const job = async (kind: string, minutes: number) => {
+      const from = Date.now();
+      await stack.sql(`INSERT INTO jobs (kind) VALUES ('${kind}') ON CONFLICT DO NOTHING;`);
+      await done(kind, minutes);
+      say(`- ${kind}: ${((Date.now() - from) / 1000).toFixed(0)} s`);
+    };
+    const done = async (kind: string, minutes: number) => {
+      const state = async () => stack.sql(`SELECT count(*) FILTER (WHERE state IN ('ready', 'running')), count(*) FILTER (WHERE attempt > 1 OR state = 'failed'),
+        coalesce(max(last_error), '') FROM jobs WHERE kind = '${kind}' AND created_at > to_timestamp(${start / 1000});`);
+      await until(`${kind} is done`, minutes * 60, async () => (await state()).startsWith("0|"));
+      const [, failures, error] = (await state()).trim().split("|");
+      if (failures !== "0") problems.push(`${kind} was tried again: ${error}`);
+    };
+    const deleting = Date.now();
+    await done("persons.delete_events", 10);
+    say(`- events of ${2016} deleted persons: ${((Date.now() - deleting) / 1000).toFixed(0)} s after the last request`);
+    const left = await stack.analytics(`SELECT count() FROM events WHERE team_id = ${team.id} AND distinct_id = 'user-${some(500)}' AND NOT has(JSONExtractKeys(properties), 'live')`);
+    if (left.trim() !== "0") problems.push(`${left.trim()} events of a deleted person are left`);
+    const overrides = () => stack.analytics("SELECT count() FROM person_overrides FINAL WHERE version = 1700000000000000");
+    const before = Number(await overrides());
+    const all = Number(await stack.analytics("SELECT count() FROM person_overrides FINAL"));
+    // Pages must not suffer from a job either.
+    const during = (async () => {
+      await sleep(2000);
+      for (let round = 0; round < 10; round++) {
+        const list = await call("GET", "/persons/");
+        const events = await run({ kind: "EventsQuery", select: ["uuid", "event", "timestamp"], orderBy: ["timestamp DESC"], after: "-30d", limit: 100, personId: targets[30] });
+        const slow = Math.max(list.ms, events.ms);
+        if (slow > MOST_MS) problems.push(`during the fold: list ${list.ms.toFixed(0)} ms, events ${events.ms.toFixed(0)} ms`);
+        await sleep(1000);
+      }
+    })();
+    await job("persons.fold_overrides", 20);
+    await during;
+    const folded = before - Number(await overrides());
+    say(`- folded ${folded} of ${before} overrides`);
+    // One run takes 200,000, also of those from the traffic.
+    if (folded < Math.min(all, 200_000) - (all - before)) problems.push("the fold left overrides behind");
+    await job("persons.purge_deleted_events", 20);
+  }
 
   await traffic.stop();
   const seconds = (Date.now() - start) / 1000;

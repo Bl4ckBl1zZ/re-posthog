@@ -191,7 +191,7 @@ async fn deliver(context: &Context, id: Uuid, stop: &CancellationToken) -> Resul
         && in_a_row < PAUSED_AFTER
         && paused.is_none()
     {
-        let due: Vec<Delivery> = sqlx::query_as(
+        let mut due: Vec<Delivery> = sqlx::query_as(
             "SELECT id, event_uuid, event, event_timestamp, event_data, attempts,
                  attempts > 0 AND error IS NULL AS is_interrupted
              FROM destination_deliveries
@@ -215,7 +215,9 @@ async fn deliver(context: &Context, id: Uuid, stop: &CancellationToken) -> Resul
             })
             .collect();
         let events = events::load(&context.clickhouse, destination.team_id, &refs).await;
-        let mut events = events.map_err(unavailable)?;
+        let events::Loaded { mut events, left } = events.map_err(unavailable)?;
+        // Large ones come in the next round, when these are done.
+        due.retain(|delivery| !left.contains(&delivery.event_uuid));
         for delivery in &due {
             let Some(data) = delivery.event_data.clone() else {
                 continue;

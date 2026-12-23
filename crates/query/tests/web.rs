@@ -421,14 +421,15 @@ async fn pages() {
         answer.results,
         json!([
             // s1 stayed and s2 left. s1 was there for 30 seconds.
-            ["/home", [2, 1], [2, 1], [30.0, null], [0.5, 1.0], 0.5],
-            ["/pricing", [1, 0], [1, 0], [null, null], [null, null], 0.25],
+            // What nobody knows is 0, as in PostHog.
+            ["/home", [2, 1], [2, 1], [30.0, 0.0], [0.5, 1.0], 0.5],
+            ["/pricing", [1, 0], [1, 0], [0.0, 0.0], [0.0, 0.0], 0.25],
             [
                 "/user/<id>",
                 [1, 0],
                 [1, 0],
-                [20.0, null],
-                [0.0, null],
+                [20.0, 0.0],
+                [0.0, 0.0],
                 0.25
             ],
         ])
