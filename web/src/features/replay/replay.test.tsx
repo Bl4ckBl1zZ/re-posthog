@@ -67,6 +67,52 @@ test('a playlist can lose a recording and be deleted', async () => {
   await screen.findByText('No playlists yet')
 })
 
+test('a recording is shared with a link, and with another one', async () => {
+  const { user, world } = renderApp(`${base}/session-0`)
+  await user.click(await screen.findByRole('button', { name: 'Share' }))
+  await user.click(await screen.findByRole('switch', { name: 'Share with a link' }))
+  await screen.findByText(/\/shared\/link-session-0$/)
+  // As after a move from PostHog.
+  const sharing = replay(world).sharing
+  expect(sharing.get('session-0')).toMatchObject({ enabled: true })
+  await user.click(screen.getByRole('button', { name: 'Make a new link' }))
+  await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Make a new link' }))
+  await screen.findByText(/\/shared\/link-session-0-new$/)
+  await user.click(screen.getByRole('switch', { name: 'Share with a link' }))
+  await waitFor(() => expect(sharing.get('session-0')).toMatchObject({ enabled: false }))
+  expect(screen.queryByText(/\/shared\//)).toBeNull()
+})
+
+const link = { enabled: true, access_token: 'abc', created_at: null, password_required: false }
+
+test('a shared recording opens without an account and asks for nothing else', async () => {
+  const { user, world } = renderApp('/shared/abc', (prepared) => {
+    prepared.signedIn = false
+    replay(prepared).sharing.set('session-0', link)
+  })
+  expect(await screen.findByRole('heading', { name: 'Session recording' })).toBeTruthy()
+  await user.click(await screen.findByRole('tab', { name: /Network/ }))
+  expect(screen.queryByText(/anna0/)).toBeNull()
+  expect(screen.queryByRole('tab', { name: 'Person' })).toBeNull()
+  for (const { path } of world.requests) expect(path).toMatch(/^\/api\/(shared\/abc\/|shared_recordings\/abc)/)
+})
+
+test('a shared recording with a password asks for it', async () => {
+  const { user } = renderApp('/shared/abc', (prepared) => {
+    prepared.signedIn = false
+    replay(prepared).sharing.set('session-0', { ...link, password_required: true })
+    replay(prepared).locked.add('abc')
+  })
+  await user.type(await screen.findByLabelText('Password'), 'wrong')
+  await user.click(screen.getByRole('button', { name: 'Open' }))
+  await screen.findByText('This password is not right.')
+  await user.clear(screen.getByLabelText('Password'))
+  await user.type(screen.getByLabelText('Password'), 'open sesame')
+  await user.click(screen.getByRole('button', { name: 'Open' }))
+  expect(await screen.findByRole('heading', { name: 'Session recording' })).toBeTruthy()
+  sessionStorage.clear()
+})
+
 test('a fault of the server is shown', async () => {
   renderApp(base, (world) => {
     world.intercept = ({ path }) =>
@@ -98,5 +144,9 @@ test('settings send only what was changed, and keep what they do not know', asyn
       session_recording_masking_config: { maskAllInputs: false, blockSelector: '.b' },
       recording_domains: ['https://a.example'],
     },
+  })
+  const replayConfig = { record_canvas: false, other: 1 }
+  expect(toBody({ canvas: true }, { settings: { session_replay_config: replayConfig } })).toEqual({
+    settings: { session_replay_config: { record_canvas: true, other: 1 } },
   })
 })

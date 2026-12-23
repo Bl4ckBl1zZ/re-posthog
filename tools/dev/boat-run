@@ -146,7 +146,7 @@ used_seconds() {
   for line in "${lines[@]}"; do
     read -r id seconds <<<"$line"
     if [[ $seconds == - ]]; then
-      read -r seconds running < <(boat usage "$id" | jq -r '"\(.seconds * (.billingMultiplier // 1) | floor) \(.running)"') ||
+      read -r seconds running < <(boat usage "$id" | jq -r '"\(.seconds | floor) \(.running)"') ||
         fail "cannot read the hours of $id"
       # Its time was over and it is gone: this number is final.
       if [[ $running == false && -z ${STATE[$id]:-} && $seconds =~ ^[0-9]+$ ]]; then
@@ -549,7 +549,7 @@ if [[ $mode == stop ]]; then
   for id in "${VMS[@]}"; do
     if ! lock_vm "$id"; then say "keeping $id, a job runs: $(holder "$id")"; continue; fi
     if [[ -n $waiting ]] && usable "$id" && ! too_full "$id"; then say "keeping $id, a job waits: $waiting"; continue; fi
-    seconds=$(boat usage "$id" | jq -e '.seconds * (.billingMultiplier // 1) | floor') || fail "cannot read the hours of $id"
+    seconds=$(boat usage "$id" | jq -e '.seconds | floor') || fail "cannot read the hours of $id"
     boat delete --yes "$id" >/dev/null || fail "could not delete $id"
     list_vms || fail "cannot check that $id is gone. Check with --status"
     [[ -z ${STATE[$id]:-} ]] || fail "$id is still listed as '${STATE[$id]}'. Check again with --status"

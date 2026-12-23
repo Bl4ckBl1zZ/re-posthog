@@ -1,4 +1,4 @@
-import { LoaderCircle, Maximize, Minimize, Pause, Play, RotateCcw, SkipForward } from 'lucide-react'
+import { ImageOff, Images, LoaderCircle, Maximize, Minimize, Pause, Play, RotateCcw, SkipForward } from 'lucide-react'
 import { type ReactNode, type RefObject, useEffect, useRef, useState } from 'react'
 
 import { Button, IconButton } from '@/components/button'
@@ -7,6 +7,7 @@ import { cx } from '@/lib/cx'
 
 import { formatClock } from '../format'
 import type { PlayerController, PlayerState } from './controller'
+import { setOutside, useOutside } from './outside'
 import { type Marker, Timeline } from './timeline'
 
 const SPEEDS = [0.5, 1, 1.5, 2, 4, 8, 16]
@@ -28,6 +29,7 @@ const isTyping = (target: EventTarget | null) =>
 export function Player({ controller, state, screen, start, end, markers }: PlayerProps) {
   const root = useRef<HTMLElement>(null)
   const isFull = useFullScreen()
+  const outside = useOutside()
   const toggleFull = () => {
     if (document.fullscreenElement) void document.exitFullscreen()
     else void root.current?.requestFullscreen().catch(() => undefined)
@@ -76,6 +78,11 @@ export function Player({ controller, state, screen, start, end, markers }: Playe
           >
             {skips ? 'Skips inactivity' : 'Shows inactivity'}
           </Button>
+          <IconButton
+            label={outside ? 'Block pictures and fonts from other servers' : 'Load pictures and fonts from other servers'}
+            icon={outside ? <Images size={16} aria-hidden /> : <ImageOff size={16} aria-hidden />}
+            onClick={() => setOutside(!outside)}
+          />
           {/* A native one, since popups of the page are not visible in full screen. */}
           <select
             aria-label="Speed"

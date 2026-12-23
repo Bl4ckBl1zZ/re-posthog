@@ -9,21 +9,22 @@ reviews, everything straight to master. Rules for agents: [docs/work/RULES.md](d
 Every area of v1, v2 and v3 is on master. All 1,371 server tests pass together at b61a3dd3
 (2026-12-23, 07:26). The user wants to hear "ready to replace PostHog" only after all of:
 
-| Before the switch-over | Who | State 2026-12-23, 11:10 |
+| Before the switch-over | Who | State 2026-12-23, 12:30 |
 |---|---|---|
 | Disk log: random model, 75 min | A1 | 3,444,000 cases, 0 failed (b74d19ab) |
 | 21 disturbances on the shipped settings | H2 | passed: 86,700 events, 867 recordings, none missing or doubled |
 | 10-minute outages: Postgres, ClickHouse, both | A1 | passed: 3 x 183,900 events, 0 missing, 0 doubled |
 | Clock jumps, random kills with more seeds | A1 | passed: 67,500 events with clock jumps, 1,008,000 events with 301 kills and power cuts (7 seeds), 0 missing, 0 doubled; `crash --quick` once more on the final commit |
 | Broken disk, wrong or missing log, full disk with real images | P1 | passed on b74d19ab; local release build is open |
-| Whole move and rollback with the real PostHog | G1, A3, H1 | passed 09:39 with synthetic data: 20 of 20 insights and 800 flag results equal, cutover without an unexpected blocker, rollback command run (clients were not really pointed back) |
-| Compare with the 4th snapshot (1,800 questions) | H1 | 1 of 1,807 insight questions differs (154 this morning), E1's fix is queued; 1,331 plainly equal, 428 by a rule (60 of them really another answer, 49 of those recounted from raw events), 47 refused by PostHog. Events, persons, groups: 0 of 10,485 differ. SQL questions: next session |
+| Whole move and rollback with the real PostHog | G1, A3, H1 | passed 09:39 with synthetic data: 20 of 20 insights and 800 flag results equal, cutover without an unexpected blocker, rollback command run (clients were not really pointed back) Passed again as one clean run at 12:27: copy, mirror, A3's mirror test, history, questions, flags, `cutover --finish` (26 s) and the way back (107 s); once more on the final commit. |
+| Compare with the 4th snapshot (1,800 questions) | H1 | 1 of 1,807 insight questions differs (154 this morning), E1's fix is queued; 1,331 plainly equal, 428 by a rule (60 of them really another answer, 49 of those recounted from raw events), 47 refused by PostHog. Events, persons, groups: 0 of 10,485 differ. SQL questions: next session Since 12:20 no question differs unexplained, put together from two runs; one full run on master and the SQL questions are open. |
 | Browser tests on the stack of deploy/compose.yml | H2 | 55 of 55; experiments to be added |
 | Speed at 90 million events, 5 people with 20 tiles | N1, E1, N3, N5 | one command, over an hour; needs a VM or a quiet PC |
-| Resources: full length, 15 million events | D1 | script ready |
+| Resources: full length, 15 million events | D1 | script ready ; on the PC 500 events/s for 10 minutes: 435 MB in all, 184 MB idle, 300,000 of 300,000 stored once; 15 million on a VM queued |
 | Soak, 6 hours | C2 | 3-minute trial |
-| Security review | N9 (all), C1 (second reader), C2 (outgoing) | two high findings fixed (memory of the AI intake); attack suite queued |
-| Deleting whole projects | B1, C1 | on master; test of the whole way queued |
+| Full server run on master | orchestrator | cc369885: 1,522 of 1,525 passed, clippy clean; two of the three fixed since (d829b0dd, b822a303), the third (`hostile_ids_and_sizes_do_not_stop_the_copy`) with A3; 35 skipped ones with N2 |
+| Security review | N9 (all), C1 (second reader), C2 (outgoing) | two high findings fixed (memory of the AI intake); attack suite queued Two more high findings in error tracking (C1, 12:18): fixes written, not on master. |
+| Deleting whole projects | B1, C1 | on master; test of the whole way queued Passed: neighbours with similar ids keep everything (b822a303); S3 run open. |
 | Logs: copy from PostHog, SQL, alerts | N8 | running |
 | Gaps of experiments, surveys, recordings pages | N2, N6, R1 | running |
 | docs/differences.md, currency rates to today | N7 | running |

@@ -22,7 +22,7 @@ use wiremock::matchers::path;
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::process::{Item, Outcome, Processor};
-use crate::symbols::{HERMES_MAP, PROGUARD, pack, pack_as};
+use crate::symbols::{DSYM, ELF, HERMES_MAP, PROGUARD, pack, pack_as};
 
 const SCRIPT: &str = "function vendor(){} function app(){}";
 const MAP: &str = r#"{"version":3,"file":"bundle.js","sources":["vendor.js","src/app.js"],
@@ -564,6 +564,132 @@ async fn an_app_with_react_native() {
     );
 }
 
+/// As `posthog-cli` packs a program with its source.
+fn program(data: &[u8]) -> Vec<u8> {
+    use std::io::Write as _;
+    let mut archive = zip::ZipWriter::new(std::io::Cursor::new(vec![]));
+    let options = zip::write::SimpleFileOptions::default();
+    let manifest = json!({"version": 1, "files": {"/src/shop/shop.c": "__source/0",
+        "/src/other.c": "__source/missing"}});
+    for (name, data) in [
+        ("dwarf", data),
+        ("__source/manifest.json", manifest.to_string().as_bytes()),
+        ("__source/0", include_bytes!("../tests/symbols/shop.c")),
+    ] {
+        archive.start_file(name, options).unwrap();
+        archive.write_all(data).unwrap();
+    }
+    archive.finish().unwrap().into_inner()
+}
+
+#[tokio::test]
+async fn an_app_for_ios() {
+    let s = setup().await;
+    let archive = program(include_bytes!("../tests/symbols/shop.macho"));
+    // Old versions of posthog-cli did not pack the archive.
+    for (id, file) in [
+        (
+            "4C4C4435-5555-3144-A1BD-6E8AEB8DBC48",
+            pack_as(DSYM, &archive).unwrap(),
+        ),
+        ("0C4C4435-5555-3144-A1BD-6E8AEB8DBC48", archive),
+    ] {
+        s.upload(id, file, id).await;
+        let event = |base: u64| {
+            let address = |offset: u64| format!("0x{:x}", base + offset);
+            let frame = |offset: u64| {
+                json!({"platform": "apple", "module": "Shop", "in_app": true,
+                    "instruction_addr": address(offset), "image_addr": address(0)})
+            };
+            json!({"$lib": "posthog-ios", "$debug_images": [{"debug_id": id, "type": "macho",
+                    "image_addr": address(0), "image_size": 0x8000, "arch": "arm64"}],
+                "$exception_list": [{"type": "EXC_ARITHMETIC", "value": "x", "stacktrace":
+                    {"type": "raw", "frames": [frame(0x364), frame(0x340), frame(0x7000),
+                        {"platform": "apple", "module": "UIKitCore", "in_app": true,
+                            "instruction_addr": "0x19000100", "image_addr": "0x19000000"}]}}]})
+        };
+        let done = s.process(&event(0x1_0000_0000), Utc::now()).await.unwrap();
+        let frames = &done["$exception_list"][0]["stacktrace"]["frames"];
+        let frames = frames.as_array().unwrap();
+        let shown: Vec<_> = frames
+            .iter()
+            .map(|frame| (frame["resolved_name"].clone(), frame["line"].clone()))
+            .collect();
+        let expected = json!([
+            ["shop", 17],
+            ["cart", 10],
+            ["price", 5],
+            [null, null],
+            [null, null]
+        ]);
+        assert_eq!(json!(shown), expected, "{frames:#?}");
+        assert_eq!(frames[1]["source"], "shop.c");
+        assert_eq!(frames[1]["lang"], "c");
+        assert_eq!(
+            frames[3]["resolve_failure"],
+            "The symbols do not have this address"
+        );
+        assert_eq!(frames[4]["in_app"], false);
+        let ids = json!({"raw_ids": [frames[2]["raw_id"]]});
+        let code = s.ask(Method::POST, "stack_frames/batch_get", ids).await;
+        let line = &code["results"][0]["context"]["line"]["line"];
+        assert_eq!(line, "  total = total / item;");
+        // In the next run it is at another place in memory, and the same issue.
+        let next = s.process(&event(0x2_0000_0000), Utc::now()).await.unwrap();
+        assert_eq!(next["$exception_issue_id"], done["$exception_issue_id"]);
+        let again = &next["$exception_list"][0]["stacktrace"]["frames"];
+        assert_eq!(again[2]["raw_id"], frames[2]["raw_id"]);
+    }
+}
+
+#[tokio::test]
+async fn native_code() {
+    let s = setup().await;
+    let file = program(include_bytes!("../tests/symbols/shop.elf"));
+    s.upload("elf", pack_as(ELF, &file).unwrap(), "elf").await;
+    s.upload("bad", pack_as(ELF, b"PK no archive").unwrap(), "bad")
+        .await;
+    let names = async |image: &str, address: &str| {
+        let sent = |name: &str, inline: bool| {
+            json!({"platform": "native", "lang": "rust", "function": name, "inline": inline,
+                "instruction_addr": address, "image_addr": "0x5000", "lineno": 1})
+        };
+        let event = json!({"$debug_images": [{"debug_id": image, "image_addr": "0x5000"}],
+            "$exception_list": [{"type": "Panic", "value": "x", "stacktrace": {"type": "raw",
+                "frames": [sent("sent", false), sent("part", true),
+                    {"platform": "native", "function": "bare"}]}}]});
+        let done = s.process(&event, Utc::now()).await.unwrap();
+        let frames = done["$exception_list"][0]["stacktrace"]["frames"].clone();
+        let frames = frames.as_array().unwrap().iter();
+        let names = frames.map(|frame| frame["resolved_name"].as_str().unwrap().to_owned());
+        names.collect::<Vec<_>>()
+    };
+    // The symbols name both functions, so the parts from the SDK are not needed.
+    assert_eq!(names("elf", "0x63ef").await, ["cart", "price", "bare"]);
+    // They name only one here.
+    assert_eq!(names("elf", "0x6412").await, ["shop", "part", "bare"]);
+    let failure = async || -> Option<String> {
+        sqlx::query_scalar(
+            "SELECT failure_reason FROM error_symbol_sets WHERE team_id = $1 AND ref = 'bad'",
+        )
+        .bind(s.team.id)
+        .fetch_one(&s.context.postgres)
+        .await
+        .unwrap()
+    };
+    assert_eq!(failure().await, None);
+    for (image, address) in [("elf", "0xffff"), ("bad", "0x63ef"), ("none", "0x63ef")] {
+        assert_eq!(
+            names(image, address).await,
+            ["sent", "part", "bare"],
+            "{image}"
+        );
+    }
+    // It is not read with each exception.
+    assert!(failure().await.unwrap().contains("cannot be read"));
+    assert_eq!(names("bad", "0x63ef").await, ["sent", "part", "bare"]);
+}
+
 #[tokio::test]
 async fn uploads_that_conflict() {
     let s = setup().await;
@@ -1031,6 +1157,119 @@ async fn stored_maps_are_read_once_and_not_all_together() {
     let frames = frames.as_array().unwrap();
     let resolved = frames.iter().filter(|frame| frame["resolved"] == true);
     assert_eq!(resolved.count(), 3, "{:?}", frames[3]["resolve_failure"]);
+}
+
+#[tokio::test]
+async fn rules_for_severity_and_tags() {
+    let s = setup().await;
+    let issue_of = async |event: Value| {
+        let event = s.capture(event, 1, Utc::now()).await.unwrap();
+        let id = event["$exception_issue_id"].as_str().unwrap().to_owned();
+        s.ask(Method::GET, &format!("issues/{id}"), Value::Null)
+            .await
+    };
+    let early = issue_of(error("Payment", "early")).await;
+    assert_eq!(early["tags"], json!([]));
+
+    let filter = filters("$exception_types", "Payment");
+    let severe = json!({"filters": filter, "severity": "critical"});
+    let rule = s.ask(Method::POST, "rules/severity_rules", severe).await;
+    assert_eq!(rule["severity"], "critical");
+    let tag = json!({"filters": filter, "tag": " billing "});
+    let rule = s.ask(Method::POST, "rules/tag_rules", tag).await;
+    assert_eq!(rule["tag"], "billing");
+    let mut leveled = error("Payment", "new");
+    leveled["$exception_fingerprint"] = "new".into();
+    leveled["$exception_level"] = "info".into();
+    let new = issue_of(leveled.clone()).await;
+    assert_eq!(new["severity"], "critical");
+    assert_eq!(new["tags"], json!(["billing"]));
+    // The app knows better.
+    leveled["$exception_fingerprint"] = "own".into();
+    leveled["$issue_severity"] = "low".into();
+    assert_eq!(issue_of(leveled).await["severity"], "low");
+    // An old issue gets the tag with its next exception, but no severity.
+    let next = issue_of(error("Payment", "early")).await;
+    assert_eq!(next["id"], early["id"]);
+    assert_eq!(next["severity"], Value::Null);
+    assert_eq!(next["tags"], json!(["billing"]));
+    let other = issue_of(error("Other", "x")).await;
+    assert_eq!(other["tags"], json!([]));
+
+    let bulk = async |action: &str, ids: Value, tag: &str| {
+        let body = json!({"action": action, "ids": ids, "tag": tag});
+        s.ask(Method::POST, "issues/bulk", body).await;
+    };
+    // What a person took away stays away, also with a server that has just started.
+    bulk("remove_tag", json!([early["id"]]), "billing").await;
+    let body = error("Payment", "early");
+    let item = Item {
+        uuid: Uuid::now_v7(),
+        timestamp: Utc::now(),
+        is_historical: false,
+        properties: body.to_string(),
+    };
+    let fresh = Processor::new(s.context.clone());
+    fresh.process(s.team.id, &[item]).await.unwrap();
+    assert_eq!(issue_of(error("Payment", "early")).await["tags"], json!([]));
+    bulk("add_tag", json!([early["id"], other["id"]]), "later").await;
+    let names = s.ask(Method::GET, "tags", Value::Null).await;
+    assert_eq!(names["results"], json!(["billing", "later"]));
+    assert_eq!(s.issues(json!({"tag": "later"})).await.len(), 2);
+    assert_eq!(s.issues(json!({"tag": "billing"})).await.len(), 2);
+    assert_eq!(s.issues(json!({"tag": "none"})).await.len(), 0);
+
+    // Merged issues bring theirs, but not what was taken away.
+    let merge = format!("issues/{}/merge", early["id"].as_str().unwrap());
+    bulk("add_tag", json!([new["id"]]), "third").await;
+    let merged = json!({"ids": [new["id"], other["id"]]});
+    let merged = s.ask(Method::POST, &merge, merged).await;
+    assert_eq!(merged["tags"], json!(["later", "third"]));
+    let split = format!("issues/{}/split", early["id"].as_str().unwrap());
+    let part = json!({"fingerprints": [merged["fingerprints"][0]["fingerprint"]]});
+    let split = s.ask(Method::POST, &split, part).await;
+    let split = split["new_issue_ids"][0].as_str().unwrap().to_owned();
+    let split = s
+        .ask(Method::GET, &format!("issues/{split}"), Value::Null)
+        .await;
+    assert_eq!(split["tags"], json!(["later", "third"]));
+
+    let any = filters("a", "b");
+    for (kind, wrong) in [
+        ("severity_rules", json!({ "filters": any })),
+        ("severity_rules", json!({"filters": any, "severity": "bad"})),
+        (
+            "severity_rules",
+            json!({"filters": any, "severity": "low", "tag": "x"}),
+        ),
+        ("tag_rules", json!({ "filters": any })),
+        ("tag_rules", json!({"filters": any, "tag": " "})),
+        ("tag_rules", json!({"filters": any, "tag": "\0"})),
+        ("tag_rules", json!({"filters": any, "tag": "x".repeat(129)})),
+        ("grouping_rules", json!({"filters": any, "tag": "x"})),
+    ] {
+        s.refused(&format!("rules/{kind}"), wrong).await;
+    }
+    s.refused(
+        "issues/bulk",
+        json!({"action": "add_tag", "ids": [early["id"]]}),
+    )
+    .await;
+
+    // Not for another project.
+    let own = s.other.id.0.to_string();
+    let answer = s.request(Method::GET, "tags", &own, Value::Null).await;
+    assert_eq!(answer.status, 404);
+    let foreign = Request::post(format!("/api/projects/{own}/error_tracking/issues/bulk"))
+        .header(header::AUTHORIZATION, format!("Test {own}"))
+        .header(header::CONTENT_TYPE, "application/json");
+    let body = json!({"action": "add_tag", "ids": [early["id"]], "tag": "foreign"});
+    let answer = s
+        .send(foreign.body(Body::from(body.to_string())).unwrap())
+        .await;
+    assert_eq!(answer.status, 200);
+    let names = s.ask(Method::GET, "tags", Value::Null).await;
+    assert_eq!(names["results"], json!(["billing", "later", "third"]));
 }
 
 #[tokio::test]

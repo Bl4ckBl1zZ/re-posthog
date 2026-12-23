@@ -6,6 +6,7 @@ import collections
 import datetime
 
 import definitions
+import sql_questions
 from compare import MISSING, has_error
 import wide
 from traffic import FULL, SENT, Barrier, fingerprint, selected, traffic_of
@@ -124,6 +125,13 @@ def _named(where, section, body):
     if section in ("wide", "random", "web", "experiments"):   # with random options, nothing can be right
         for name in sorted(wide.names(section) ^ body.keys()):
             yield f"{where}/{name}", *(("an answer", MISSING) if name not in body else (MISSING, "not in wide.py"))
+        return
+    if section == "sql":
+        for name in sorted(sql_questions.questions().keys() ^ body.keys()):
+            yield f"{where}/{name}", *(("an answer", MISSING) if name not in body else (MISSING, "not in sql_questions.json"))
+        for name, question in sql_questions.questions().items():
+            if body.get(name, {}).get("rows") == [] and not question.get("empty"):
+                yield f"{where}/{name}", "rows", []
         return
     names = {"queries": definitions.query_names, "insights": definitions.insight_names, "dashboards": definitions.dashboard_names,
              "more": definitions.more_names, "zone": definitions.zone_names}[section]()

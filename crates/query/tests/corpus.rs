@@ -512,6 +512,48 @@ async fn sessions_and_replays() {
             r#"[["s1","2024-03-01T09:00:00Z","2024-03-01T09:00:30Z",5,2,2,"https://example.com/"]]"#),
         ("SELECT count() FROM session_replay_events WHERE start_time > '2024-03-01 09:00:05'", "[[0]]"),
         ("SELECT count() FROM events e JOIN session_replay_events r ON r.session_id = e.$session_id", "[[2]]"),
+        ("SELECT session_id, argMinMerge(first_url) AS first_url, argMinMerge(r.snapshot_source) = 'web' FROM raw_session_replay_events r GROUP BY session_id",
+            r#"[["s1","https://example.com/",1]]"#),
+    ]).await;
+}
+
+/// What PostHog's own documentation tells people to write.
+#[tokio::test]
+async fn bots_issues_and_calls_of_models() {
+    let context = common::context().await;
+    let mut env = Environment::new(testing::new_team(&context).await.id);
+    let (old, new) = (person(7).to_string(), person(8).to_string());
+    let time = "2024-03-01 09:00:00";
+    let google = "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)";
+    let rows = [
+        (
+            "$pageview",
+            json!({"$raw_user_agent": google, "$lib": "web"}),
+        ),
+        ("$exception", json!({"$exception_issue_id": old})),
+        ("$exception", json!({"$exception_issue_id": new})),
+        (
+            "$ai_generation",
+            json!({"$ai_trace_id": "t1", "$ai_model": "m", "$ai_input": [{"role": "user"}],
+                "$ai_input_tokens": 12, "$ai_is_error": true}),
+        ),
+    ];
+    let rows = rows.map(|(name, properties)| event(env.team, name, "u1", time, properties));
+    insert(&context.clickhouse, "events", &rows).await;
+    env.merged_issues = vec![(old, new.clone())];
+    let merged = format!(r#"[["{new}",2]]"#);
+    let agent = format!(
+        "SELECT isLikelyBot('{google}'), getBotName('{google}'), getTrafficType('curl/8.1', '1.2.3.4'), \
+         getBotType('Mozilla/5.0 (Macintosh)'), getTrafficCategory('')"
+    );
+    check(&context, &env, &[
+        ("SELECT $virt_is_bot, $virt_bot_name, $virt_bot_operator FROM events WHERE $virt_traffic_type != 'Regular' AND event = '$pageview'",
+            r#"[[true,"Googlebot","Google"]]"#),
+        (&agent, r#"[[true,"Googlebot","Automation","","no_user_agent"]]"#),
+        ("SELECT issue_id, count() FROM events WHERE issue_id IS NOT NULL GROUP BY issue_id", &merged),
+        ("SELECT a.trace_id, a.model, a.input, a.input_tokens, a.output, a.is_error FROM posthog.ai_events AS a \
+            WHERE a.trace_id IN (SELECT properties.$ai_trace_id FROM events) ORDER BY a.timestamp",
+            r#"[["t1","m","[{\"role\":\"user\"}]",12,null,true]]"#),
     ]).await;
 }
 

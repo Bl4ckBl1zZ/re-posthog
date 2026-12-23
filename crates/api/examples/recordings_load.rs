@@ -10,6 +10,7 @@ use std::io::Write as _;
 use std::process::{Child, Command};
 use std::time::{Duration, Instant};
 
+use app_core::clickhouse::ClickHouse;
 use app_core::config::Config;
 use bytes::Bytes;
 use futures::StreamExt as _;
@@ -290,6 +291,7 @@ async fn measure(count: usize) {
         team,
     };
     println!("idle: {} MiB", server.memory("VmRSS"));
+    let before = tables().await;
 
     // As in real life, many recordings are going on at the same time.
     let ids: Vec<Uuid> = (0..count).map(|_| Uuid::now_v7()).collect();
@@ -370,6 +372,10 @@ async fn measure(count: usize) {
     );
     tokio::time::sleep(Duration::from_secs(5)).await;
     println!("5 s later: {} MiB", server.memory("VmRSS"));
+    for (name, size) in tables().await {
+        let added = size - before.get(&name).copied().unwrap_or(0);
+        println!("{:.2} MB more in {name}", added as f64 / 1e6);
+    }
 
     let lists = [
         ("list", ""),
@@ -453,6 +459,31 @@ async fn long_recording(api: &Api, server: &Server, token: &str) {
             api.time(server, part, &paths, parallel).await;
         }
     }
+}
+
+/// Bytes of each ClickHouse table about recordings.
+async fn tables() -> std::collections::BTreeMap<String, i64> {
+    #[derive(serde::Deserialize)]
+    struct Row {
+        name: String,
+        size: i64,
+    }
+    let config = Config::read(|name| match name {
+        "PUBLIC_URL" => Some("http://127.0.0.1".into()),
+        "DATA_DIR" => Some("unused".into()),
+        "SECRET_KEY" => Some("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=".into()),
+        _ => std::env::var(name).ok(),
+    });
+    let clickhouse = ClickHouse::new(config.unwrap().clickhouse).unwrap();
+    let rows = clickhouse
+        .statement(
+            "SELECT table AS name, toInt64(sum(bytes_on_disk)) AS size FROM system.parts \
+             WHERE active AND database = currentDatabase() \
+             AND (table LIKE '%replay%' OR table LIKE '%recording%') GROUP BY table",
+        )
+        .setting("output_format_json_quote_64bit_integers", 0);
+    let rows: Vec<Row> = rows.rows().await.unwrap();
+    rows.into_iter().map(|row| (row.name, row.size)).collect()
 }
 
 /// Number and size of the files.

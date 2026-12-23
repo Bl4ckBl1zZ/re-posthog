@@ -2,7 +2,7 @@ import { queryOptions } from '@tanstack/react-query'
 
 import type { QueryAnswer } from '@/api/query'
 import type { PropertyFilter } from '@/components/property-filter'
-import { ApiError, environmentPath, projectPath, request, send } from '@/api/request'
+import { ApiError, environmentPath, projectPath, request, send, sendRequest } from '@/api/request'
 
 import { type Filters, resolveDate } from './filters'
 
@@ -101,36 +101,97 @@ export interface Block {
   is_missing: boolean
 }
 
+type GetPage<Item> = (after: string | null) => Promise<{ results: Item[]; next: string | null }>
+
+/** All pages, up to `most` items. */
+async function allPages<Item>(get: GetPage<Item>, most = Infinity): Promise<Item[]> {
+  const items: Item[] = []
+  let after: string | null = null
+  do {
+    const page: Awaited<ReturnType<GetPage<Item>>> = await get(after)
+    items.push(...page.results)
+    after = page.next
+  } while (after !== null && items.length < most)
+  return items
+}
+
+/** The player plans with this list. A new one would start it again. */
+const KEEP = { staleTime: Infinity, gcTime: 0 }
+
 export const blocksQuery = (teamId: number, id: string) =>
   queryOptions({
     queryKey: ['recording-blocks', teamId, id],
-    queryFn: async ({ signal }) => {
-      const blocks: Block[] = []
-      let after: string | null = null
-      do {
-        const page: { results: Block[]; next: string | null } = await request('GET', recordingPath(teamId, id, '/blocks'), {
-          query: { after },
-          signal,
-        })
-        blocks.push(...page.results)
-        after = page.next
-      } while (after !== null)
-      return blocks
-    },
-    // The player plans with this list. A new one would start it again.
-    staleTime: Infinity,
-    gcTime: 0,
+    queryFn: ({ signal }) =>
+      allPages((after) =>
+        request<{ results: Block[]; next: string | null }>('GET', recordingPath(teamId, id, '/blocks'), { query: { after }, signal }),
+      ),
+    ...KEEP,
   })
 
-/** One line for each event. Milliseconds; without a limit, from the first or to the last. */
-export async function getSnapshots(
-  teamId: number,
-  id: string,
-  range: { start: number | null; end: number | null },
-  signal: AbortSignal,
-): Promise<string> {
-  const response = await send('GET', recordingPath(teamId, id, '/snapshots'), { query: range, signal })
+/** Milliseconds. Without a limit, from the first or to the last event. */
+export interface Range {
+  start: number | null
+  end: number | null
+}
+
+/** One line for each event. */
+export async function getSnapshots(teamId: number, id: string, range: Range, signal: AbortSignal): Promise<string> {
+  const response = await send('GET', recordingPath(teamId, id, '/snapshots'), { query: { ...range }, signal })
   return response.text()
+}
+
+// --- Links for people without an account ---------------------------------------------------
+
+export interface Sharing {
+  enabled: boolean
+  access_token: string | null
+  created_at: string | null
+  /** From PostHog. */
+  password_required: boolean
+}
+
+export const sharingQuery = (teamId: number, id: string) =>
+  queryOptions({
+    queryKey: ['recording-sharing', teamId, id],
+    queryFn: ({ signal }) => request<Sharing>('GET', recordingPath(teamId, id, '/sharing'), { signal }),
+  })
+export const shareRecording = (teamId: number, id: string, enabled: boolean) =>
+  request<Sharing>('PATCH', recordingPath(teamId, id, '/sharing'), { body: { enabled } })
+export const renewRecordingLink = (teamId: number, id: string) =>
+  request<Sharing>('POST', recordingPath(teamId, id, '/sharing/refresh'))
+
+export type SharedRecording = Pick<
+  Recording,
+  'start_time' | 'end_time' | 'recording_duration' | 'active_seconds' | 'snapshot_source'
+>
+
+/** Who is signed in here does not matter, so the server is not told. */
+function sendShared(token: string, pass: string | null, rest: string, query: Record<string, string | number | null>, signal: AbortSignal) {
+  const url = new URL(`/api/shared_recordings/${encodeURIComponent(token)}${rest}`, window.location.origin)
+  for (const [name, value] of Object.entries(query)) if (value !== null) url.searchParams.set(name, String(value))
+  const headers = pass === null ? {} : { Authorization: `Bearer ${pass}` }
+  return sendRequest(new Request(url, { headers, signal, credentials: 'omit' }))
+}
+
+export const sharedRecordingQuery = (token: string, pass: string | null) =>
+  queryOptions({
+    queryKey: ['shared-recording', token, pass],
+    queryFn: async ({ signal }) => (await (await sendShared(token, pass, '', {}, signal)).json()) as SharedRecording,
+  })
+
+export const sharedBlocksQuery = (token: string, pass: string | null) =>
+  queryOptions({
+    queryKey: ['shared-recording', token, pass, 'blocks'],
+    queryFn: ({ signal }) =>
+      allPages(
+        async (after) =>
+          (await (await sendShared(token, pass, '/blocks', { after }, signal)).json()) as { results: Block[]; next: string | null },
+      ),
+    ...KEEP,
+  })
+
+export async function getSharedSnapshots(token: string, pass: string | null, range: Range, signal: AbortSignal): Promise<string> {
+  return (await sendShared(token, pass, '/snapshots', { ...range }, signal)).text()
 }
 
 // --- What the session is linked with -------------------------------------------------------
@@ -154,32 +215,50 @@ const hogql = async <Row>(teamId: number, query: string, values: Record<string, 
 }
 
 const DAY = 86_400_000
-/** Enough for any real session, and what the list can still show. */
-export const MAX_EVENTS = 5000
+/** What the lists still show without getting slow. */
+export const MAX_ENTRIES = 20_000
 
-export const sessionEventsQuery = (teamId: number, recording: Pick<Recording, 'id' | 'start_time' | 'end_time'>) =>
+export const sessionEventsQuery = (teamId: number, recording: Pick<Recording, 'id'>) =>
   queryOptions({
     queryKey: ['session-events', teamId, recording.id],
     queryFn: async ({ signal }) => {
-      type Row = [uuid: string, event: string, time: number | string, url: string | null, text: string | null]
-      const rows = await hogql<Row>(
-        teamId,
-        `SELECT toString(uuid), event, toUnixTimestamp64Milli(timestamp),
-           coalesce(properties.$current_url, properties.$screen_name, ''),
-           coalesce(properties.$el_text, properties.$exception_message, '')
-         FROM events
-         WHERE $session_id = {session} AND timestamp >= toDateTime({from}) AND timestamp <= toDateTime({to})
-         ORDER BY timestamp LIMIT ${MAX_EVENTS}`,
-        {
-          session: recording.id,
-          from: new Date(Date.parse(recording.start_time) - DAY).toISOString(),
-          to: new Date(Date.parse(recording.end_time) + DAY).toISOString(),
-        },
-        signal,
+      type Row = Omit<SessionEvent, 'time'> & { timestamp: string }
+      const rows = await allPages(
+        (after) =>
+          request<{ results: Row[]; next: string | null }>('GET', recordingPath(teamId, recording.id, '/events'), {
+            query: { after },
+            signal,
+          }),
+        MAX_ENTRIES,
       )
-      return rows.map(
-        ([uuid, event, time, url, text]): SessionEvent => ({ uuid, event, time: Number(time), url: url ?? '', text: text ?? '' }),
+      return rows.map(({ timestamp, ...row }): SessionEvent => ({ ...row, time: Date.parse(timestamp) }))
+    },
+    retry: false,
+    refetchOnWindowFocus: false,
+  })
+
+export interface ConsoleMessage {
+  /** Milliseconds. */
+  time: number
+  level: 'info' | 'warn' | 'error'
+  message: string
+}
+
+/** Of the whole recording, also of what the player has not loaded yet. */
+export const consoleQuery = (teamId: number, id: string, search: string) =>
+  queryOptions({
+    queryKey: ['recording-console', teamId, id, search],
+    queryFn: async ({ signal }) => {
+      type Row = Omit<ConsoleMessage, 'time'> & { timestamp: string }
+      const rows = await allPages(
+        (after) =>
+          request<{ results: Row[]; next: string | null }>('GET', recordingPath(teamId, id, '/console'), {
+            query: { search, after },
+            signal,
+          }),
+        MAX_ENTRIES,
       )
+      return rows.map(({ timestamp, ...row }): ConsoleMessage => ({ ...row, time: Date.parse(timestamp) }))
     },
     retry: false,
     refetchOnWindowFocus: false,
@@ -289,6 +368,7 @@ export interface RecordingOptions {
   session_recording_minimum_duration_milliseconds?: number | null
   session_recording_network_payload_capture_config?: { recordHeaders?: boolean; recordBody?: boolean } | null
   session_recording_masking_config?: { maskAllInputs?: boolean; maskTextSelector?: string } | null
+  session_replay_config?: { record_canvas?: boolean } | null
   recording_domains?: string[] | null
 }
 

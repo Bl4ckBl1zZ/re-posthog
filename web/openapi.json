@@ -9254,7 +9254,9 @@
               "enum": [
                 "grouping_rules",
                 "suppression_rules",
-                "assignment_rules"
+                "assignment_rules",
+                "severity_rules",
+                "tag_rules"
               ]
             }
           }
@@ -9323,7 +9325,9 @@
               "enum": [
                 "grouping_rules",
                 "suppression_rules",
-                "assignment_rules"
+                "assignment_rules",
+                "severity_rules",
+                "tag_rules"
               ]
             }
           }
@@ -9413,7 +9417,9 @@
               "enum": [
                 "grouping_rules",
                 "suppression_rules",
-                "assignment_rules"
+                "assignment_rules",
+                "severity_rules",
+                "tag_rules"
               ]
             }
           }
@@ -9503,7 +9509,9 @@
               "enum": [
                 "grouping_rules",
                 "suppression_rules",
-                "assignment_rules"
+                "assignment_rules",
+                "severity_rules",
+                "tag_rules"
               ]
             }
           },
@@ -9573,7 +9581,9 @@
               "enum": [
                 "grouping_rules",
                 "suppression_rules",
-                "assignment_rules"
+                "assignment_rules",
+                "severity_rules",
+                "tag_rules"
               ]
             }
           },
@@ -10346,6 +10356,64 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Download"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/error_tracking/tags": {
+      "get": {
+        "tags": [
+          "error_tracking"
+        ],
+        "summary": "Lists the tags that issues have or that rules give.",
+        "operationId": "listErrorTags",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TagList"
                 }
               }
             }
@@ -24999,7 +25067,7 @@
       },
       "BulkChange": {
         "type": "object",
-        "description": "One of `status`, `severity` and `assignee`, as `action` says.",
+        "description": "One of `status`, `severity`, `assignee` and `tag`, as `action` says.",
         "required": [
           "action",
           "ids"
@@ -25007,7 +25075,7 @@
         "properties": {
           "action": {
             "type": "string",
-            "description": "`set_status`, `set_severity` or `assign`"
+            "description": "`set_status`, `set_severity`, `assign`, `add_tag` or `remove_tag`"
           },
           "assignee": {
             "oneOf": [
@@ -25045,6 +25113,12 @@
               {
                 "type": "null"
               }
+            ]
+          },
+          "tag": {
+            "type": [
+              "string",
+              "null"
             ]
           }
         }
@@ -26876,6 +26950,24 @@
             "type": "number",
             "format": "double",
             "description": "Of suppression: the part that is dropped, from 0 to 1."
+          },
+          "severity": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Severity",
+                "description": "Of severity rules."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tag": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Of tag rules."
           }
         }
       },
@@ -29141,7 +29233,8 @@
           "name",
           "description",
           "status",
-          "first_seen"
+          "first_seen",
+          "tags"
         ],
         "properties": {
           "assignee": {
@@ -29188,6 +29281,12 @@
           },
           "status": {
             "$ref": "#/components/schemas/Status"
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         }
       },
@@ -29659,6 +29758,14 @@
                 "type": "null"
               }
             ],
+            "default": null
+          },
+          "tag": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "None: all of them.",
             "default": null
           }
         }
@@ -34523,7 +34630,7 @@
           },
           "password_required": {
             "type": "boolean",
-            "description": "The link has a password from PostHog, and does not open. Renew it."
+            "description": "The link has a password from PostHog. A new link has none."
           }
         }
       },
@@ -35012,6 +35119,22 @@
               "null"
             ],
             "format": "double"
+          },
+          "severity": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Severity"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tag": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -37212,6 +37335,20 @@
           "remove",
           "set"
         ]
+      },
+      "TagList": {
+        "type": "object",
+        "required": [
+          "results"
+        ],
+        "properties": {
+          "results": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
       },
       "Tagged": {
         "type": "object",

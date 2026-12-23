@@ -15,8 +15,8 @@ when it is solved. No row for what works as in PostHog.
 | Heatmap data is not stored | No page shows it | A warning `heatmap_not_stored` under "Ingestion warnings"; other events are fine | Turn heatmaps off in the SDK |
 | Events are not changed when they arrive: no transformations, plugins or apps. Only the place of the address is added | Not built | Events arrive as the SDK sent them, with what a transformation would have removed | Change or drop them in `before_send` of the SDK |
 | The place of an address needs a file (`GEOIP_DATABASE`) | Its licence | No countries and no world map without it | Set it, see [configuration.md](configuration.md) |
-| SQL has no `system.*`, `posthog.*`, `person_distinct_ids`, `raw_cohort_people`, `log_entries`, `heatmaps` and warehouse tables | They belong to parts that do not exist, or could show more than the project | An error with the position | `events`, `persons`, `sessions`, `groups`, `cohort_people` |
-| SQL functions that do not exist: `matchesInsight`, `getTrafficType`, `isLikelyBot`, `embedText`, `languageCodeToName`, `explainCSPReport`, `tumble`, `hop`, edit distances, `geo*`, `h3*`, `bitmap*`; also `{% %}` templates and the `$virt_` columns of persons | Not built, or they ignore the time limit | An error that names the function | [hogql.md](hogql.md#differences-from-posthog) |
+| SQL has no `system.*`, `raw_cohort_people`, `person_distinct_ids`, `log_entries`, `heatmaps` and warehouse tables | They belong to parts that do not exist, or could show more than the project | An error with the position | `events`, `persons`, `sessions`, `groups`, `cohort_people` |
+| SQL functions that do not exist: `matchesInsight`, `embedText`, `languageCodeToName`, `explainCSPReport`, `tumble`, `hop`, edit distances, `geo*`, `h3*`, `bitmap*`; also `{% %}` templates and the `$virt_` columns of persons | Not built, or they ignore the time limit | An error that names the function | [hogql.md](hogql.md#differences-from-posthog) |
 | A subquery in SQL cannot use columns of the query around it | Not built | An error | A join |
 | Exchange rates from 2025 on are others: ECB each working day, and U.S. Treasury each quarter for rare currencies. They end with the day of the release | PostHog pays a service, and a server here never downloads anything | Converted sums differ a little, for rare currencies more. The page says up to which day there are rates | Update to a newer version, [insights.md](insights.md#currencies) |
 | Insights cannot use tables of a data warehouse | No data warehouse | Such a series is an error | Send the data as events |
@@ -38,8 +38,13 @@ when it is solved. No row for what works as in PostHog.
 | Metrics of old experiments count in another way after a move. Funnels are measured against everybody exposed and not against the first step; trends count all events of a person after the first exposure and not those that carried the variant. The time window of an old funnel goes, its order stays | PostHog calculates the old forms no more, and converts them in the same way | Other numbers than PostHog showed before, with a note at each metric. Some cannot be converted and have no numbers | [migration.md](migration.md#metrics-of-old-experiments) |
 | Experiments: no breakdown of metrics and no quantile metrics | Not built | An error when saving | One metric for each value, with a filter |
 | Surveys: no summaries of answers by AI | Not built | They are missing in the results | Export the answers as CSV |
-| Error tracking reads source maps, Hermes maps and ProGuard mappings: no iOS (dSYM) and native symbols, and no bundles of Java sources | Not built | Frames without names, with the reason | Send readable names from the app |
-| Error tracking has no rules for severity, no tags, tickets elsewhere, or summaries by AI | Not built | They are missing on the issue | A destination on "issue created" |
+| Large symbols of iOS, macOS and native code need more memory than the app has by default | They are read in the container of the app, in at most 60 % of its memory | "The symbols cannot be read, or there is too little memory for them" at the frames | A larger `APP_MEMORY`, see [operations.md](operations.md) |
+| No bundles of Java and Kotlin sources | Not built | Class, method and line are readable with the ProGuard mapping, but no lines of code are next to them | - |
+| `posthog-cli login` does not work | It needs a login page for programs, which is not built | The browser shows "not found" | Set `POSTHOG_CLI_HOST`, `POSTHOG_CLI_PROJECT_ID` and `POSTHOG_CLI_API_KEY` |
+| Issues are assigned to people, not to roles | There are no roles, see Accounts | - | A tag for each group, by a rule |
+| Tags of issues have no colours, and none are given by an AI question | Simple | Rules for tags look at properties only | - |
+| Rules for tags look at each exception | PostHog looks at new issues, and once a day at the others | An issue gets its tag earlier | - |
+| Issues have no links to tickets elsewhere and no summaries by AI | Not built | They are missing on the issue | A destination on "issue created" |
 | Recordings: no comments and no summaries by AI | Not built | They are missing in the player | Playlists |
 | AI observability: no evaluations, data sets, clusters or playground | Not built | Those pages do not exist | [ai.md](ai.md) |
 | Web analytics has no saved filters | Not built | They are missing on the page | A bookmark: the address has the filters |
@@ -71,7 +76,8 @@ when it is solved. No row for what works as in PostHog.
 | Some addresses of PostHog's REST API do not exist, such as `?format=csv`, `persons/funnel/` and a key in the address | Rarely used, or not safe | 404, or 401 for the key | [rest-api.md](compat/rest-api.md) |
 | `event_retention_months` is not taken over | Its default would delete events that nobody chose to delete | Events stay | `event_retention_days` |
 | Text from JSON has its escapes resolved | A user wants the text | `a"b` where PostHog shows `a\"b` | - |
-| `raw_events`, `raw_sessions` and the like are the tables without `raw_`; a recording is one row | No wrong double counting | `argMinMerge(first_url)` fails | The column alone |
+| `raw_events`, `raw_sessions` and the like are the tables without `raw_`; a recording is one row | No wrong double counting | `Merge` functions fail, except `argMinMerge` of `first_url` and `snapshot_source` | The column alone |
+| Recordings have no `person` in SQL | They only know a distinct id | An error that says so | Join `events` on `$session_id` |
 | `modifiers` and `samplingFactor` are ignored | Not needed for speed | Exact numbers where PostHog estimates | - |
 | With smoothing, the values of a breakdown that get a line of their own are chosen before the averages are rounded down | Exact rounding would need one more step over all values | Only if averages are small: a value with 1.9 on each of three days (shown as 1, 1, 1) comes before one with 1, 2, 2 | A higher limit of values |
 | A wrong date in a filter is an error | PostHog takes the current time, and nobody sees it | An error | Correct the date |

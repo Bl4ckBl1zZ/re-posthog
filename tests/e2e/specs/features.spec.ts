@@ -114,7 +114,10 @@ test("a recording plays @slow", async ({ page, data, shot }) => {
   await expect(recorded.getByText("Beans of the month")).toBeVisible();
   await page.getByRole("button", { name: "Play", exact: true }).click();
   await expect(recorded.getByText("Sold out")).toBeVisible({ timeout: 15_000 });
-  await shot("replay", { phone: false });
+  await shot("replay");
+  await page.goto(`/project/${data.team.id}/replay`);
+  await expect(page.getByRole("link", { name: /ann/ }).first()).toBeVisible();
+  await shot("replay-list");
 });
 
 test("an error becomes an issue that can be resolved", async ({ page, data, shot }) => {

@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query'
+import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { useMemo, useState } from 'react'
 
 import { Badge } from '@/components/badge'
@@ -9,8 +9,9 @@ import { Select } from '@/components/select'
 import { EmptyState, ErrorState, LoadingState } from '@/components/states'
 import { Tabs } from '@/components/tabs'
 import { formatCompact, formatDateTime } from '@/lib/format'
+import { useSettled } from '@/lib/use-settled'
 
-import { eventPropertiesQuery, MAX_EVENTS, personQuery, type Recording, type SessionEvent, sessionEventsQuery } from '../api'
+import { consoleQuery, eventPropertiesQuery, MAX_ENTRIES, personQuery, type Recording, type SessionEvent, sessionEventsQuery } from '../api'
 import { shortUrl } from '../format'
 import type { PlayerState } from './controller'
 import { LogList } from './log-list'
@@ -27,13 +28,12 @@ interface SideProps {
 
 type TabName = 'events' | 'console' | 'network' | 'person'
 
+const PARTLY = <p className="mb-2 text-xs text-muted">Only of what is loaded so far.</p>
+
 export function Side(props: SideProps) {
   const { state } = props
   const [tab, setTab] = useState<TabName>('events')
-  const lines = useMemo(() => consoleLines(state.items), [state.items])
-  const requests = useMemo(() => networkRequests(state.items), [state.items])
-  const list = { time: state.time, start: props.start, isPlaying: state.isPlaying, onSeek: props.onSeek }
-  const partly = !state.isComplete && <p className="mb-2 text-xs text-muted">Only of what is loaded so far.</p>
+  const recorded = useRecorded(props)
   return (
     <div className="min-w-0 rounded-lg border border-line bg-surface px-3 pb-3">
       <Tabs<TabName>
@@ -44,29 +44,79 @@ export function Side(props: SideProps) {
           { value: 'events', label: 'Events', content: <Events {...props} /> },
           {
             value: 'console',
-            label: <Count label="Console" count={lines.filter(({ level }) => level === 'error').length} />,
-            content: (
-              <>
-                {partly}
-                <Console lines={lines} {...list} />
-              </>
-            ),
+            label: recorded.consoleLabel,
+            content: state.isComplete ? recorded.console : <WholeConsole {...props} />,
           },
-          {
-            value: 'network',
-            label: <Count label="Network" count={requests.filter(isFailed).length} />,
-            content: (
-              <>
-                {partly}
-                <Network requests={requests} {...list} />
-              </>
-            ),
-          },
+          { value: 'network', label: recorded.networkLabel, content: recorded.network },
           { value: 'person', label: 'Person', content: <Person {...props} /> },
         ]}
       />
     </div>
   )
+}
+
+/** For people without an account: only what is in the recording itself. */
+export function SharedSide(props: Pick<SideProps, 'state' | 'start' | 'onSeek'>) {
+  const [tab, setTab] = useState<'console' | 'network'>('console')
+  const recorded = useRecorded(props)
+  return (
+    <div className="min-w-0 rounded-lg border border-line bg-surface px-3 pb-3">
+      <Tabs<typeof tab>
+        label="What happened"
+        value={tab}
+        onChange={setTab}
+        tabs={[
+          { value: 'console', label: recorded.consoleLabel, content: recorded.console },
+          { value: 'network', label: recorded.networkLabel, content: recorded.network },
+        ]}
+      />
+    </div>
+  )
+}
+
+/** What the player has loaded of the console and the network. */
+function useRecorded({ state, start, onSeek }: Pick<SideProps, 'state' | 'start' | 'onSeek'>) {
+  const lines = useMemo(() => consoleLines(state.items), [state.items])
+  const requests = useMemo(() => networkRequests(state.items), [state.items])
+  const list = { time: state.time, start, isPlaying: state.isPlaying, onSeek }
+  return {
+    consoleLabel: <Count label="Console" count={lines.filter(({ level }) => level === 'error').length} />,
+    console: (
+      <>
+        {!state.isComplete && PARTLY}
+        <Console lines={lines} {...list} />
+      </>
+    ),
+    networkLabel: <Count label="Network" count={requests.filter(isFailed).length} />,
+    network: (
+      <>
+        {!state.isComplete && PARTLY}
+        <Network requests={requests} {...list} />
+      </>
+    ),
+  }
+}
+
+/** The server has the messages of parts that the player has not loaded, but not where they came from. */
+function WholeConsole({ teamId, recording, state, start, onSeek }: SideProps) {
+  const [search, setSearch] = useState('')
+  const found = useQuery({ ...consoleQuery(teamId, recording.id, useSettled(search.trim())), placeholderData: keepPreviousData })
+  const lines = useMemo(
+    () => (found.data ?? []).map(({ time, level, message }, id): ConsoleLine => ({ id, time, level, text: message, trace: [] })),
+    [found.data],
+  )
+  if (found.isPending) return <LoadingState label="Loading messages…" />
+  if (found.isError) return <ErrorState error={found.error} onRetry={() => void found.refetch()} />
+  return (
+    <>
+      <OnlyFirst count={lines.length} what="messages" />
+      <Console lines={lines} time={state.time} start={start} isPlaying={state.isPlaying} onSeek={onSeek} onSearch={setSearch} />
+    </>
+  )
+}
+
+function OnlyFirst({ count, what }: { count: number; what: string }) {
+  return count >= MAX_ENTRIES && <Banner>{`Only the first ${formatCompact(count)} ${what} are here.`}</Banner>
 }
 
 function Count({ label, count }: { label: string; count: number }) {
@@ -103,7 +153,7 @@ function Events({ teamId, recording, state, start, onSeek }: SideProps) {
   if (events.isError) return <ErrorState error={events.error} onRetry={() => void events.refetch()} />
   return (
     <>
-      {events.data.length === MAX_EVENTS && <Banner>Only the first {formatCompact(MAX_EVENTS)} events are here.</Banner>}
+      <OnlyFirst count={events.data.length} what="events" />
       <LogList
         label="Events"
         entries={events.data}
@@ -149,7 +199,7 @@ const LEVELS = [
 ] as const
 const lineText = ({ text }: ConsoleLine) => text
 
-function Console({ lines, ...list }: ListProps & { lines: ConsoleLine[] }) {
+function Console({ lines, ...list }: ListProps & { lines: ConsoleLine[]; onSearch?: (text: string) => void }) {
   const [level, setLevel] = useState<(typeof LEVELS)[number]['value']>('all')
   const shown = useMemo(
     () => lines.filter((line) => level === 'all' || line.level === 'error' || line.level === level),

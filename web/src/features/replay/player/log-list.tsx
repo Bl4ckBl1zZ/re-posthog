@@ -22,13 +22,19 @@ interface LogListProps<Entry> {
   empty: string
   /** Next to the search. */
   filter?: ReactNode
+  /** If the server searches too. */
+  onSearch?: (text: string) => void
 }
 
 /** What happened, in order. It follows the player, and each entry leads to its time. */
 export function LogList<Entry>(props: LogListProps<Entry>) {
-  const { label, entries, timeOf, textOf, row, details, time, start, isPlaying, onSeek, empty, filter } = props
+  const { label, entries, timeOf, textOf, row, details, time, start, isPlaying, onSeek, empty, filter, onSearch } = props
   const [search, setSearch] = useState('')
   const [open, setOpen] = useState<Entry | null>(null)
+  const change = (next: string) => {
+    setSearch(next)
+    onSearch?.(next)
+  }
   const scroller = useRef<HTMLDivElement>(null)
   const text = search.trim().toLowerCase()
   const shown = useMemo(
@@ -49,7 +55,7 @@ export function LogList<Entry>(props: LogListProps<Entry>) {
   return (
     <div className="flex flex-col gap-2">
       <div className="flex gap-2">
-        <Input aria-label={`Search in ${label.toLowerCase()}`} placeholder="Search" value={search} onValueChange={setSearch} />
+        <Input aria-label={`Search in ${label.toLowerCase()}`} placeholder="Search" value={search} onValueChange={change} />
         {filter}
       </div>
       {shown.length === 0 ? (

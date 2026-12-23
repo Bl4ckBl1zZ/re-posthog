@@ -13,12 +13,14 @@ import { toast } from '@/components/toast'
 import { copyText } from '@/lib/clipboard'
 import { formatDateTime, plural } from '@/lib/format'
 
-import { type Block, blocksQuery, type Recording, recordingQuery, sessionEventsQuery } from './api'
+import { type Block, blocksQuery, getSnapshots, type Recording, recordingQuery, sessionEventsQuery } from './api'
 import { formatClock } from './format'
-import { consoleLines } from './player/logs'
+import { errorMarkers } from './player/logs'
+import { Notices } from './player/notices'
 import { Player } from './player/player'
 import { Side } from './player/side'
 import { AddToPlaylist, DeleteRecording } from './recording-actions'
+import { ShareRecording } from './sharing'
 import { usePlayer } from './use-player'
 
 const route = getRouteApi('/signed-in/project/$teamId/replay/$sessionId')
@@ -70,19 +72,22 @@ function Loaded({ recording, blocks }: { recording: Recording; blocks: Block[] }
   const navigate = route.useNavigate()
   const absolute = at === undefined ? NaN : Date.parse(at)
   const from = Number.isNaN(absolute) ? Date.parse(recording.start_time) + (t ?? 0) * 1000 : absolute
-  const { controller, state, screen, start, end } = usePlayer(team.id, recording, blocks, from)
+  const { controller, state, screen, start, end } = usePlayer(
+    (range, signal) => getSnapshots(team.id, recording.id, range, signal),
+    recording,
+    blocks,
+    from,
+  )
   const events = useQuery(sessionEventsQuery(team.id, recording))
   const markers = useMemo(
     () => [
       ...(events.data ?? []).map(({ time, event }) => ({ time, isError: event === '$exception' })),
-      ...consoleLines(state.items)
-        .filter(({ level }) => level === 'error')
-        .map(({ time }) => ({ time, isError: true })),
+      ...errorMarkers(state.items),
     ],
     [events.data, state.items],
   )
-  const share = async () => {
-    const seconds = Math.floor((state.time - Date.parse(recording.start_time)) / 1000)
+  const seconds = Math.max(0, Math.floor((state.time - Date.parse(recording.start_time)) / 1000))
+  const copyLink = async () => {
     const url = new URL(window.location.pathname, window.location.origin)
     if (seconds > 0) url.searchParams.set('t', String(seconds))
     await copyText(url.href).then(
@@ -90,7 +95,6 @@ function Loaded({ recording, blocks }: { recording: Recording; blocks: Block[] }
       (reason: Error) => toast.error('Could not copy the link', reason.message),
     )
   }
-  const missing = blocks.filter(({ is_missing }) => is_missing).length
   return (
     <>
       <PageHeader
@@ -99,9 +103,10 @@ function Loaded({ recording, blocks }: { recording: Recording; blocks: Block[] }
         description={`${formatDateTime(recording.start_time, team.timezone)} · ${plural(recording.click_count, 'click')} · ${plural(recording.console_error_count, 'console error')}`}
         actions={
           <>
-            <Button icon={<Link2 size={14} aria-hidden />} onClick={() => void share()}>
+            <Button icon={<Link2 size={14} aria-hidden />} onClick={() => void copyLink()}>
               Copy link at this time
             </Button>
+            <ShareRecording sessionId={recording.id} seconds={seconds} />
             <AddToPlaylist sessionId={recording.id} />
             <DeleteRecording
               sessionId={recording.id}
@@ -110,13 +115,9 @@ function Loaded({ recording, blocks }: { recording: Recording; blocks: Block[] }
           </>
         }
       />
-      <div className="mb-3 flex flex-col gap-2 empty:hidden">
+      <Notices state={state} blocks={blocks}>
         {recording.ongoing && <Banner>This session may still go on. Load the page again to see more of it.</Banner>}
-        {missing > 0 && <Banner tone="warning">Some parts of this recording are lost and are left out.</Banner>}
-        {state.damaged > 0 && (
-          <Banner tone="warning">{plural(state.damaged, 'part')} of what was loaded could not be read and is left out.</Banner>
-        )}
-      </div>
+      </Notices>
       <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_24rem]">
         <Player controller={controller} state={state} screen={screen} start={start} end={end} markers={markers} />
         <Side

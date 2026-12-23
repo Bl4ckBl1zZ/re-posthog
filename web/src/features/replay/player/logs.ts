@@ -58,6 +58,12 @@ export function consoleLines(items: readonly Item[]): ConsoleLine[] {
   }))
 }
 
+/** For the timeline. */
+export const errorMarkers = (items: readonly Item[]) =>
+  consoleLines(items)
+    .filter(({ level }) => level === 'error')
+    .map(({ time }) => ({ time, isError: true }))
+
 const DETAILS = ['requestHeaders', 'requestBody', 'responseHeaders', 'responseBody', 'error'] as const
 
 export function networkRequests(items: readonly Item[]): NetworkRequest[] {
