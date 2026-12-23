@@ -32,12 +32,46 @@ const MAX_LENGTH: usize = 1024;
 
 /// The most used ones of 8 characters and more, in lower case.
 const COMMON: [&str; 40] = [
-    "password", "password1", "password12", "password123", "password1234", "passw0rd", "p@ssw0rd",
-    "p@ssword", "12345678", "123456789", "1234567890", "12345678910", "123123123", "987654321",
-    "0987654321", "qwertyui", "qwertyuiop", "qwerty123", "qwerty1234", "1q2w3e4r", "1q2w3e4r5t",
-    "1qaz2wsx", "q1w2e3r4", "asdfghjkl", "zaq12wsx", "abcd1234", "abc12345", "a1b2c3d4",
-    "iloveyou", "sunshine", "princess", "football", "baseball", "superman", "trustno1", "letmein1",
-    "welcome1", "changeme", "admin123", "administrator",
+    "password",
+    "password1",
+    "password12",
+    "password123",
+    "password1234",
+    "passw0rd",
+    "p@ssw0rd",
+    "p@ssword",
+    "12345678",
+    "123456789",
+    "1234567890",
+    "12345678910",
+    "123123123",
+    "987654321",
+    "0987654321",
+    "qwertyui",
+    "qwertyuiop",
+    "qwerty123",
+    "qwerty1234",
+    "1q2w3e4r",
+    "1q2w3e4r5t",
+    "1qaz2wsx",
+    "q1w2e3r4",
+    "asdfghjkl",
+    "zaq12wsx",
+    "abcd1234",
+    "abc12345",
+    "a1b2c3d4",
+    "iloveyou",
+    "sunshine",
+    "princess",
+    "football",
+    "baseball",
+    "superman",
+    "trustno1",
+    "letmein1",
+    "welcome1",
+    "changeme",
+    "admin123",
+    "administrator",
 ];
 
 /// Only what everybody tries first. Logins are limited as well.
@@ -341,7 +375,14 @@ mod tests {
 
     #[test]
     fn weak_passwords_are_refused() {
-        for password in ["", "1234567", "ME@example.com", "Password", "aaaaaaaaab", &"x".repeat(2000)] {
+        for password in [
+            "",
+            "1234567",
+            "ME@example.com",
+            "Password",
+            "aaaaaaaaab",
+            &"x".repeat(2000),
+        ] {
             assert!(validate("password", password, "me@example.com").is_err());
         }
         assert!(validate("password", "long enough", "me@example.com").is_ok());

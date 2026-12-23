@@ -380,9 +380,8 @@ pub fn build<'a>(
             properties.set_raw("$os", name);
         }
     }
-    // Group events belong to a group and leave the person alone.
     let reads_person = process && only_reads(event);
-    let changes_person = process && !reads_person && event.event != "$groupidentify";
+    let changes_person = process && !reads_person;
     if changes_person {
         copy_to_person(&properties, &mut set, &mut set_once, is_server);
         for (key, object) in [("$set", &set), ("$set_once", &set_once)] {
@@ -1048,8 +1047,11 @@ mod tests {
         let group = built.group.as_ref().unwrap();
         assert_eq!((group.type_index, group.key.as_str()), (0, "acme"));
         assert_eq!(Value::from(group.set.clone()), json!({"size": 5}));
-        assert!(change(&built).process && change(&built).set.is_empty());
-        assert_eq!(stored(&built).get("$set"), None);
+        // The person gets what is in `$set`, as with any other event.
+        assert!(change(&built).process);
+        assert_eq!(change(&built).set.get("a"), Some(&json!(1)));
+        assert_eq!(change(&built).set.get("size"), None);
+        assert_eq!(stored(&built)["$set"]["a"], 1);
 
         let empty = self::built("$groupidentify", &properties(json!(null)));
         assert!(empty.group.unwrap().set.is_empty());

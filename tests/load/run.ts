@@ -14,7 +14,7 @@ interface Profile {
   schedule: (seconds: number) => Segment[];
   options?: Record<string, string | number>;
   env?: Record<string, string>;
-  /** Seconds until everything is visible. */
+  /** Seconds until everything is visible. Recordings wait up to 30 for others. */
   settle: number;
   /** Refusing is part of the plan. */
   mustShed?: boolean;
@@ -51,10 +51,10 @@ function bursts(seconds: number): Segment[] {
 
 const PROFILES: Record<string, Profile> = {
   // Before each merge.
-  quick: { minutes: 0.75, schedule: (s) => [flat(s * 0.6, 200), flat(s * 0.4, 500)], settle: 30 },
-  idle: { minutes: 10, schedule: () => [flat(1, 1)], settle: 30, warmUp: 60 },
-  month: { minutes: 60, schedule: day, settle: 30 },
-  bursts: { minutes: 15, schedule: bursts, settle: 30 },
+  quick: { minutes: 0.75, schedule: (s) => [flat(s * 0.6, 200), flat(s * 0.4, 500)], settle: 60 },
+  idle: { minutes: 10, schedule: () => [flat(1, 1)], settle: 60, warmUp: 60 },
+  month: { minutes: 60, schedule: day, settle: 60 },
+  bursts: { minutes: 15, schedule: bursts, settle: 60 },
   overload: {
     minutes: 3,
     schedule: (s) => [flat(s * 0.2, 200), { seconds: s * 0.2, from: 200, to: 20_000 }, flat(s * 0.4, 20_000), flat(s * 0.2, 200)],

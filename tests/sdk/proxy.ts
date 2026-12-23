@@ -169,7 +169,7 @@ export class Proxy {
       accepted = events.map((event) => event.id);
     }
     const snapshots = new Map<string, number>();
-    if (posted && REPLAY.test(path) && answer.status === 200) {
+    if (posted && REPLAY.test(path) && (answer.status === 200 || (answer.status === 204 && beacon))) {
       for (const event of [unpack(body)].flat()) {
         const { $session_id: session, $snapshot_data: data } = event.properties;
         snapshots.set(session, (snapshots.get(session) ?? 0) + [data].flat().length);
