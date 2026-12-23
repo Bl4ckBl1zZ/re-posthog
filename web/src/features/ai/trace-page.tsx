@@ -8,6 +8,7 @@ import { CodeBlock } from '@/components/code-block'
 import { PageHeader, Panel } from '@/components/page'
 import { EmptyState, ErrorState, LoadingState } from '@/components/states'
 import { cx } from '@/lib/cx'
+import { PersonName } from '@/features/persons/person-name'
 import { formatDateTime, plural } from '@/lib/format'
 
 import { eventQuery, eventsQuery, type TraceDetail, type TraceEvent, traceQuery } from './api'
@@ -39,7 +40,7 @@ export function TracePage() {
             Traces
           </Link>
         }
-        description={data && <Summary detail={data} timezone={team.timezone} />}
+        description={data && <Summary teamId={team.id} detail={data} timezone={team.timezone} />}
       />
       {trace.error && <ErrorState error={trace.error} onRetry={() => void trace.refetch()} />}
       {trace.isPending && <LoadingState />}
@@ -48,16 +49,15 @@ export function TracePage() {
   )
 }
 
-function Summary({ detail: { trace }, timezone }: { detail: TraceDetail; timezone: string }) {
+function Summary({ teamId, detail: { trace }, timezone }: { teamId: number; detail: TraceDetail; timezone: string }) {
   const parts = [
     formatDateTime(trace.started_at, timezone),
     formatCost(trace.cost),
     `${formatTokens(trace.input_tokens)} → ${formatTokens(trace.output_tokens)} tokens`,
     formatSeconds(trace.latency),
     plural(trace.generations, 'call'),
-    trace.distinct_id,
   ]
-  return <span className="tabular-nums wrap-anywhere">{parts.join(' · ')}</span>
+  return <span className="tabular-nums wrap-anywhere">{parts.join(' · ')} · <PersonName teamId={teamId} distinctId={trace.distinct_id} /></span>
 }
 
 function Detail({ teamId, timezone, detail, picked }: { teamId: number; timezone: string; detail: TraceDetail; picked: string | undefined }) {

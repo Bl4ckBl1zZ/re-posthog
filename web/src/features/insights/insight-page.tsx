@@ -28,12 +28,12 @@ import { SharingDialog } from '@/features/dashboards/sharing-dialog'
 import { RatesNote } from '@/features/sql/rates-note'
 import { useSettled } from '@/lib/use-settled'
 
-import type { Actors } from './actors'
 import { createInsight, type Insight, type InsightChanges, insightQuery, markViewed, updateInsight } from './api'
 import { Correlation } from './correlation'
 import { DashboardsDialog, DetailsDialog, HistoryPanel } from './dialogs'
 import { QueryEditor, QueryToolbar } from './editor'
 import { InsightResult } from './insight-result'
+import { useKeptActors } from './kept-actors'
 import { LOSS_TEXT, LossBanner } from './loss'
 import { LostLooks } from './lost-looks'
 import { PersonsPanel } from './persons-panel'
@@ -120,7 +120,7 @@ function InsightEditor({ insight, type, q, dashboard }: InsightEditorProps) {
   const settledDraft = useSettled(draft)
   const settled = settledDraft ?? start
   useEffect(() => {
-    void navigate({ to: '.', search: (before) => ({ ...before, q: settledDraft ?? undefined }), replace: true })
+    void navigate({ to: '.', search: (before) => ({ ...before, q: settledDraft ?? undefined }), state: true, replace: true })
   }, [navigate, settledDraft])
 
   const spec = isInsightQuery(settled) ? runnable(settled) : settled
@@ -131,7 +131,7 @@ function InsightEditor({ insight, type, q, dashboard }: InsightEditorProps) {
   const isOfDraft = !run.isOutdated && isInsightQuery(source) && same(runnable(source), spec)
   const lines = useAlertLines(teamId, insight && { id: insight.id, query: withSource(stored, settled) })
   const notes = useNotes(teamId, settled, { insight: insight?.id ?? null, dashboards: insight?.dashboards ?? [] })
-  const [actors, setActors] = useState<Actors | null>(null)
+  const [actors, setActors] = useKeptActors('insight')
   const [open, setOpen] = useState<Open>(null)
   const close = () => setOpen(null)
 

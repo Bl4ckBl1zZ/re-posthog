@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react'
+import { useEffect, useMemo } from 'react'
 
 import { useIsFetching, useQueryClient } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
@@ -16,6 +16,7 @@ import { useAlertLines } from '@/features/alerts/lines'
 import { useNotes } from '@/features/annotations/on-charts'
 import type { Actors } from '@/features/insights/actors'
 import { InsightResult } from '@/features/insights/insight-result'
+import { useKeptActors } from '@/features/insights/kept-actors'
 import { LossMark } from '@/features/insights/loss'
 import { PersonsPanel } from '@/features/insights/persons-panel'
 
@@ -39,7 +40,7 @@ export function InsightTile({ tile, spec, dashboardId, isStoredFor, actions, mov
   const { team } = useCurrentProject()
   const { ref, seen } = useWasSeen()
   const run = useQueryRun(team.id, seen ? spec : null)
-  const [actors, setActors] = useState<Actors | null>(null)
+  const [actors, setActors] = useKeptActors(`tile ${tile.id}`)
   const { insight } = tile
   const query = drawnQuery(insight.query, spec.filtersOverride)
   const lines = useAlertLines(team.id, seen ? { id: insight.id, query } : null)

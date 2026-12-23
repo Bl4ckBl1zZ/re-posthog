@@ -16,6 +16,7 @@ import { Switch } from '@/components/switch'
 import { type Column, DataTable, type Sort } from '@/components/table'
 import { Tabs } from '@/components/tabs'
 import { TimeAgo } from '@/components/time'
+import { PersonName } from '@/features/persons/person-name'
 import { formatCompact, formatDateTime, formatNumber, plural } from '@/lib/format'
 
 import {
@@ -85,7 +86,7 @@ export function AiPage() {
       content: <EventsTab key={key} teamId={team.id} timezone={team.timezone} filters={filters} errors={search.errors} onChange={change} />,
     },
     { value: 'sessions', label: 'Sessions', content: <SessionsTab key={key} teamId={team.id} filters={filters} onPick={(id) => pick({ search: id })} /> },
-    { value: 'users', label: 'Users', content: <UsersTab {...table} onPick={(user) => pick({ user })} /> },
+    { value: 'users', label: 'Users', content: <UsersTab {...table} teamId={team.id} onPick={(user) => pick({ user })} /> },
     { value: 'errors', label: 'Errors', content: <ErrorsTab {...table} teamId={team.id} /> },
     { value: 'tools', label: 'Tools', content: <ToolsTab {...table} /> },
     {
@@ -118,7 +119,7 @@ export function AiPage() {
         {search.model !== undefined && (
           <Button onClick={() => change({ model: undefined })}>Model: {search.model} ✕</Button>
         )}
-        {search.user !== undefined && <Button onClick={() => change({ user: undefined })}>User: {search.user} ✕</Button>}
+        {search.user !== undefined && <Button onClick={() => change({ user: undefined })}>User: <PersonName teamId={team.id} distinctId={search.user} /> ✕</Button>}
       </div>
       <Tabs label="Views" tabs={tabs} value={view} onChange={(next) => change({ view: next === 'overview' ? undefined : next })} />
     </>
@@ -360,7 +361,7 @@ function TracesTab({
         </span>
       ),
     },
-    { id: 'user', header: 'User', belowOnPhone: true, cell: (row) => <span className="font-mono text-xs wrap-anywhere">{row.distinct_id}</span> },
+    { id: 'user', header: 'User', belowOnPhone: true, cell: (row) => <PersonName teamId={teamId} distinctId={row.distinct_id} /> },
     { id: 'models', header: 'Models', belowOnPhone: true, cell: (row) => row.models.join(', ') },
     { id: 'cost', header: 'Cost', align: right, cell: (row) => formatCost(row.cost), sortValue: (row) => row.cost },
     { id: 'tokens', header: 'Tokens', align: right, belowOnPhone: true, cell: (row) => formatCompact(row.input_tokens + row.output_tokens), sortValue: (row) => row.input_tokens + row.output_tokens },
@@ -421,7 +422,7 @@ function EventsTab({
     id: 'user',
     header: 'User',
     belowOnPhone: true,
-    cell: (row) => <span className="font-mono text-xs wrap-anywhere">{row.distinct_id}</span>,
+    cell: (row) => <PersonName teamId={teamId} distinctId={row.distinct_id} />,
   }
   const columns: Column<EventRow>[] = feedback
     ? [{ id: 'text', header: 'Feedback', cell: (row) => <span className="wrap-anywhere">{row.text || 'Without a text'}</span> }, user, time]
@@ -463,7 +464,7 @@ function EventsTab({
 function SessionsTab({ teamId, filters, onPick }: { teamId: number; filters: Filters; onPick: (id: string) => void }) {
   const columns: Column<Session>[] = [
     { id: 'id', header: 'Session', cell: (row) => <PickButton onClick={() => onPick(row.id)}>{row.id}</PickButton> },
-    { id: 'user', header: 'User', belowOnPhone: true, cell: (row) => <span className="font-mono text-xs wrap-anywhere">{row.distinct_id}</span> },
+    { id: 'user', header: 'User', belowOnPhone: true, cell: (row) => <PersonName teamId={teamId} distinctId={row.distinct_id} /> },
     { id: 'traces', header: 'Traces', align: right, belowOnPhone: true, cell: (row) => formatNumber(row.traces) },
     { id: 'calls', header: 'Calls', align: right, belowOnPhone: true, cell: (row) => formatNumber(row.generations) },
     { id: 'errors', header: 'Errors', align: right, belowOnPhone: true, cell: (row) => formatNumber(row.errors) },
@@ -481,9 +482,9 @@ function PickButton({ children, onClick }: { children: ReactNode; onClick: () =>
   )
 }
 
-function UsersTab({ data, error, onRetry, onPick }: FromOverview & { onPick: (user: string) => void }) {
+function UsersTab({ data, error, onRetry, teamId, onPick }: FromOverview & { teamId: number; onPick: (user: string) => void }) {
   const columns: Column<UserUse>[] = [
-    { id: 'user', header: 'User', cell: (row) => <PickButton onClick={() => onPick(row.distinct_id)}>{row.distinct_id}</PickButton>, sortValue: (row) => row.distinct_id },
+    { id: 'user', header: 'User', cell: (row) => <PickButton onClick={() => onPick(row.distinct_id)}><PersonName teamId={teamId} distinctId={row.distinct_id} /></PickButton>, sortValue: (row) => row.distinct_id },
     { id: 'cost', header: 'Cost', align: right, cell: (row) => formatCost(row.cost), sortValue: (row) => row.cost },
     { id: 'traces', header: 'Traces', align: right, belowOnPhone: true, cell: (row) => formatNumber(row.traces), sortValue: (row) => row.traces },
     { id: 'calls', header: 'Calls', align: right, belowOnPhone: true, cell: (row) => formatNumber(row.generations), sortValue: (row) => row.generations },

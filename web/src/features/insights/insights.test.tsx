@@ -406,3 +406,20 @@ test('annotations are on the chart until somebody switches them off', async () =
   await waitFor(() => expect(screen.queryByRole('button', { name: /^Note,/ })).toBeNull())
   expect(sent(world, 'POST', '/api/environments/1/query/')).toHaveLength(before)
 })
+
+test('Back from a person shows the list of people again, and a closed list stays closed', async () => {
+  const { user, router } = renderApp('/project/1/insights/insight2')
+  const list = () => screen.findByRole('dialog', { name: /Got lost/ })
+  await user.click(await screen.findByRole('button', { name: 'What goes with success or failure?' }))
+  await user.click(await screen.findByRole('button', { name: '260, got lost, payment failed' }))
+  const address = router.state.location.href
+  await user.click(await within(await list()).findByRole('link', { name: 'ada@example.com' }))
+  await waitFor(() => expect(router.state.location.pathname).toContain('/persons/'))
+  router.history.back()
+  expect(await within(await list()).findByRole('link', { name: 'ada@example.com' })).toBeTruthy()
+  // Opening it neither changed the address nor needs one more Back.
+  expect(router.state.location.href).toBe(address)
+  await user.click(within(await list()).getByRole('button', { name: 'Close' }))
+  await waitFor(() => expect(screen.queryByRole('dialog', { name: /Got lost/ })).toBeNull())
+  expect(router.state.location.state.people).toBeUndefined()
+}, 20_000)
