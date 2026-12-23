@@ -26,9 +26,27 @@ const say = (line: string) => {
   appendFileSync(join(directory, "report.md"), `${line}\n`);
 };
 const began = Date.now();
+/** Seconds that are left until a job may take no longer, so that the checks at the end still fit in
+ * the hour that a VM lives. */
+const left = (minute: number) => minute * 60 - (Date.now() - began) / 1000;
 const clock = () => `${((Date.now() - began) / 1000).toFixed(0)} s`;
 
 const stack = await Stack.start({ ...app, diskGb: 30 });
+async function lookAtJobs() {
+  const [all, turn, changes, running, newest] = await Promise.all([
+    stack.sql(`SELECT 'job ' || id || ' ' || kind || ' ' || state || ', attempt ' || attempt || ', asked ' || extract(epoch FROM now() - created_at)::int || ' s ago, runs again in ' ||
+      greatest(0, extract(epoch FROM run_at - now())::int) || ' s, last error: ' || coalesce(last_error, '-') FROM jobs WHERE kind LIKE 'persons.%' AND (state IN ('ready', 'running') AND (run_at <= now() OR kind = 'persons.delete_events' OR attempt > 0)
+      OR finished_at > now() - INTERVAL '31 seconds') ORDER BY id LIMIT 14;`),
+    stack.sql(`SELECT 'turn: ' || CASE WHEN l.granted THEN 'held' ELSE 'wanted' END || ' by ' || l.pid || ' for ' || extract(epoch FROM now() - a.backend_start)::int || ' s, last statement ' ||
+      extract(epoch FROM now() - a.query_start)::int || ' s ago: ' || left(regexp_replace(a.query, '\\s+', ' ', 'g'), 90) FROM pg_locks l JOIN pg_stat_activity a USING (pid) WHERE l.locktype = 'advisory'
+      UNION ALL SELECT 'asks for its turn: ' || pid || ' for ' || extract(epoch FROM now() - backend_start)::int || ' s' FROM pg_stat_activity
+      WHERE query LIKE 'SELECT pg_try_advisory_lock%' AND pid NOT IN (SELECT pid FROM pg_locks WHERE locktype = 'advisory');`),
+    stack.analytics("SELECT concat('change of ', table, ', ', toString(dateDiff('second', create_time, now())), ' s, parts left ', toString(parts_to_do), ', ', latest_fail_reason, ' ', substring(replaceRegexpAll(command, '\\\\s+', ' '), 1, 110)) FROM system.mutations WHERE NOT is_done LIMIT 5"),
+    stack.analytics("SELECT concat('runs ', toString(round(elapsed, 1)), ' s, ', toString(read_rows), ' of ', toString(total_rows_approx), ' rows: ', substring(replaceRegexpAll(query, '\\\\s+', ' '), 1, 110)) FROM system.processes WHERE elapsed > 2 AND query NOT LIKE '%system.processes%' LIMIT 5"),
+    stack.analytics("SELECT concat('newest event ', toString(dateDiff('second', max(timestamp), now())), ' s old, parts of events ', (SELECT toString(count()) FROM system.parts WHERE active AND table = 'events')) FROM events WHERE timestamp > now() - INTERVAL 1 HOUR AND timestamp <= now()"),
+  ].map((answer) => answer.catch((error) => `cannot look: ${String(error).slice(0, 200)}`)));
+  console.log([`[${clock()}]`, ...[newest, all, turn, changes, running].flatMap((text) => text.trim().split("\n")).filter(Boolean)].join("\n    ").slice(0, 3500));
+}
 try {
   const accounts = await seedAccounts(stack, ["Large", "Second", "Third", "Fourth"]);
   const [team] = accounts.teams;
@@ -155,10 +173,18 @@ try {
       await sleep(3000);
     }
   })();
+  // What the jobs do, every 30 s: all that comes back from a VM is the output.
+  const jobs = (async () => {
+    while (sampling) {
+      for (let second = 0; second < 30 && sampling; second++) await sleep(1000);
+      if (sampling) await lookAtJobs();
+    }
+  })();
   const sampler = new Sampler(stack, directory, 1);
   await sampler.begin();
   const traffic = new Traffic(stack.directUrl, team, SIZE.persons);
   traffic.start(RATE);
+  let [afterDeletes, sentBefore] = [Date.now(), 0];
   const start = Date.now();
   await sleep(10_000);
   say(`\n## Pages, with ${RATE} events a second\n`);
@@ -175,6 +201,7 @@ try {
     await measure("delete 1,000 with events", 2, (n) => call("POST", "/persons/bulk_delete/", {
       distinct_ids: Array.from({ length: 1000 }, (_, index) => `user-${some(n * 1000 + index + 500)}`), delete_events: true }));
 
+    [afterDeletes, sentBefore] = [Date.now(), traffic.sent];
     say("\n## Jobs, with the same events\n");
     const job = async (kind: string, minutes: number) => {
       const from = Date.now();
@@ -190,10 +217,20 @@ try {
       if (failures !== "0") problems.push(`${kind} was tried again: ${error}`);
     };
     const deleting = Date.now();
-    await done("persons.delete_events", 10);
-    say(`- events of ${2016} deleted persons: ${((Date.now() - deleting) / 1000).toFixed(0)} s after the last request`);
-    const left = await stack.analytics(`SELECT count() FROM events WHERE team_id = ${team.id} AND distinct_id = 'user-${some(500)}' AND NOT has(JSONExtractKeys(properties), 'live')`);
-    if (left.trim() !== "0") problems.push(`${left.trim()} events of a deleted person are left`);
+    const took = () => ((Date.now() - deleting) / 1000).toFixed(0);
+    // Slow is a finding, but stuck or lost would be worse: so it goes on to the real end.
+    const isDone = await done("persons.delete_events", 10).then(() => true, async (error) => {
+      problems.push(String(error));
+      return done("persons.delete_events", Math.max(0, left(37)) / 60).then(() => true, () => false);
+    });
+    if (!isDone) problems.push(`persons.delete_events was still not done ${took()} s after the last request`);
+    say(`- events of ${2016} deleted persons: ${isDone ? "" : "NOT done "}${took()} s after the last request`);
+    const gone = Array.from({ length: 2 }, (_, n) => Array.from({ length: 1000 }, (_, index) => `'user-${some(n * 1000 + index + 500)}'`)).flat().join(",");
+    const old = await stack.analytics(`SELECT count(), uniqExact(distinct_id) FROM events WHERE team_id = ${team.id} AND distinct_id IN (${gone}) AND NOT has(JSONExtractKeys(properties), 'live')`);
+    say(`- of the 2,000 deleted at once, events from before are left: ${old.trim().replace("\t", " of persons: ")}`);
+    if (isDone && !old.startsWith("0\t")) problems.push(`events of deleted persons are left: ${old.trim()}`);
+    const rest = await stack.analytics(`SELECT count() FROM events WHERE team_id = ${team.id} AND distinct_id = 'user-${some(500)}' AND NOT has(JSONExtractKeys(properties), 'live')`);
+    if (isDone && rest.trim() !== "0") problems.push(`${rest.trim()} events of a deleted person are left`);
     const overrides = () => stack.analytics("SELECT count() FROM person_overrides FINAL WHERE version = 1700000000000000");
     const before = Number(await overrides());
     const all = Number(await stack.analytics("SELECT count() FROM person_overrides FINAL"));
@@ -208,29 +245,38 @@ try {
         await sleep(1000);
       }
     })();
-    await job("persons.fold_overrides", 20);
+    const inTime = (kind: string, minute: number) => job(kind, Math.min(20, Math.max(0.5, left(minute) / 60))).then(() => true, (error) => (problems.push(String(error)), false));
+    const isFolded = await inTime("persons.fold_overrides", 43);
     await during;
     const folded = before - Number(await overrides());
     say(`- folded ${folded} of ${before} overrides`);
     // One run takes 200,000, also of those from the traffic.
-    if (folded < Math.min(all, 200_000) - (all - before)) problems.push("the fold left overrides behind");
-    await job("persons.purge_deleted_events", 20);
+    if (isFolded && folded < Math.min(all, 200_000) - (all - before)) problems.push("the fold left overrides behind");
+    await inTime("persons.purge_deleted_events", 46);
   }
 
   await traffic.stop();
   const seconds = (Date.now() - start) / 1000;
   const usage = await sampler.end();
   const drained = Date.now();
-  await until("the outbox is empty", 60, async () => (await outbox()).startsWith("0 "));
+  await until("the outbox is empty", 60, async () => (await outbox()).startsWith("0 ")).catch((error) => problems.push(String(error)));
   const drain = (Date.now() - drained) / 1000;
-  sampling = false;
-  await watch;
+  say(`outbox empty after ${drain.toFixed(1)} s, at ${clock()}`);
   // Only those of visitors without a person: some of the others were deleted above.
-  const seen = async () => stack.analytics(`SELECT count() = uniqExact(uuid), count() FROM events FINAL WHERE team_id = ${team.id}
+  let sampleOf = "";
+  const seen = async () => sampleOf = await stack.analytics(`SELECT count() = uniqExact(uuid), count() FROM events FINAL WHERE team_id = ${team.id}
     AND position(properties, '"counted":true') > 0 AND timestamp > now() - INTERVAL 2 HOUR`);
   const wanted = `1\t${traffic.counted}`;
-  await until(`all ${traffic.counted} events are stored`, 120, async () => (await seen()).trim() === wanted);
-  say(`\n## Traffic\n\n- ${traffic.sent} events in ${seconds.toFixed(0)} s, ${(traffic.sent / seconds).toFixed(0)} a second, ${traffic.refused} refused; all stored`);
+  const storing = Date.now();
+  await until(`all ${traffic.counted} events are stored`, Math.max(120, left(50)), async () => (await seen()).trim() === wanted)
+    .catch((error) => problems.push(`${error}; there are: ${JSON.stringify(sampleOf)}`));
+  // The others too, but a deletion takes those from before it of its persons.
+  const live = await stack.analytics(`SELECT uniqExact(uuid), countIf(timestamp > fromUnixTimestamp64Milli(${afterDeletes})) FROM events FINAL
+    WHERE team_id = ${team.id} AND timestamp > fromUnixTimestamp64Milli(${start - 60_000}) AND has(JSONExtractKeys(properties), 'live')`);
+  say(`- stored of all ${traffic.sent} accepted events: ${live.trim().replace("\t", ", of these sent after the last deletion: ")} (accepted after it: about ${traffic.sent - sentBefore}); ${((Date.now() - storing) / 1000).toFixed(0)} s after the outbox`);
+  sampling = false;
+  await Promise.all([watch, jobs]);
+  say(`\n## Traffic\n\n- ${traffic.sent} events in ${seconds.toFixed(0)} s, ${(traffic.sent / seconds).toFixed(0)} a second, ${traffic.refused} refused`);
   say(`- outbox: at most ${mostRows} rows and ${mostLag} s behind; empty ${drain.toFixed(1)} s after the traffic`);
   for (const service of SERVICES) {
     const use = usage.services[service];
@@ -244,6 +290,11 @@ try {
 } catch (error) {
   problems.push(String(error));
   console.log(`processes killed for lack of memory: ${stack.outOfMemoryKills()}`);
+  // Which job waits, and for what: all that comes back from a VM is the output.
+  const look = (name: string, answer: Promise<string>) => answer.catch(String).then((text) => console.log(`--- ${name}\n${text.trim()}`));
+  await lookAtJobs();
+  await look("warnings of the app without those of slow statements", stack.logs("app", 5000).then((text) =>
+    text.split("\n").filter((line) => /WARN|ERROR/.test(line) && !line.includes("slow statement")).slice(-40).map((line) => line.slice(0, 400)).join("\n")));
   for (const service of SERVICES) console.log(`--- ${service}\n${(await stack.logs(service, 40)).slice(-4000)}`);
 } finally {
   for (const service of SERVICES) writeFileSync(join(directory, `${service}.log`), await stack.logs(service, 2000));
