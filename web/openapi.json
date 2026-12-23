@@ -336,6 +336,192 @@
         }
       }
     },
+    "/api/environments/{team_id}/query/": {
+      "post": {
+        "summary": "Runs a query.",
+        "operationId": "runQuery",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/QueryBody"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/QueryBodyResponse"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/environments/{team_id}/query/autocomplete/": {
+      "post": {
+        "summary": "What can be written at a place in a HogQL text.",
+        "operationId": "autocompleteQuery",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AutocompleteRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Suggestions"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/environments/{team_id}/query/validate/": {
+      "post": {
+        "summary": "Checks a HogQL text without running it.",
+        "operationId": "validateQuery",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ValidateRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Validation"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/instance/jobs": {
       "get": {
         "summary": "Newest first.",
@@ -2173,6 +2359,3076 @@
         }
       }
     },
+    "/api/projects/{team_id}/feature_flags": {
+      "get": {
+        "tags": [
+          "feature_flags"
+        ],
+        "summary": "Lists the feature flags of a project.",
+        "operationId": "listFeatureFlags",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "description": "In the key or the name. Spaces, `-` and `_` are the same.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "active",
+            "in": "query",
+            "description": "`true`, `false`, or `STALE`: enabled, 30 days old, and with one result for\neverybody.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "archived",
+            "in": "query",
+            "description": "Without it, archived flags are left out.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "deleted",
+            "in": "query",
+            "description": "Only deleted flags.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "type",
+            "in": "query",
+            "description": "`boolean`, `multivariant`, `experiment` or `remote_config`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "created_by_id",
+            "in": "query",
+            "description": "Ids of users, with commas or as a JSON list.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "ids",
+            "in": "query",
+            "description": "Ids of flags, with commas or as a JSON list.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "key",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "evaluation_runtime",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "tags",
+            "in": "query",
+            "description": "Flags with one of these tags. A JSON list.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "description": "`key`, `name`, `active`, `version`, `created_at` or `updated_at`, with `-` for\nthe reverse order.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_FeatureFlag"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "feature_flags"
+        ],
+        "summary": "Creates a feature flag.",
+        "operationId": "createFeatureFlag",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FlagChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeatureFlag"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/feature_flags/activity": {
+      "get": {
+        "tags": [
+          "feature_flags"
+        ],
+        "summary": "What happened to all feature flags.",
+        "operationId": "listFeatureFlagActivity",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Entries per page, at most 100.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "description": "Starts at 1.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActivityPage"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/feature_flags/evaluation_reasons": {
+      "get": {
+        "tags": [
+          "feature_flags"
+        ],
+        "summary": "What one person gets from every flag, and why.",
+        "operationId": "getFeatureFlagReasons",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "distinct_id",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "groups",
+            "in": "query",
+            "description": "Keys of the groups by their type, as a JSON object.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "$ref": "#/components/schemas/FlagReason"
+                  },
+                  "propertyNames": {
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/feature_flags/user_blast_radius": {
+      "post": {
+        "tags": [
+          "feature_flags"
+        ],
+        "summary": "Counts whom a condition matches. Conditions on other flags are ignored.",
+        "operationId": "getFeatureFlagBlastRadius",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BlastRadiusRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BlastRadius"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/feature_flags/{id}": {
+      "get": {
+        "tags": [
+          "feature_flags"
+        ],
+        "summary": "Returns a feature flag.",
+        "operationId": "getFeatureFlag",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeatureFlag"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "feature_flags"
+        ],
+        "summary": "Not allowed, as in PostHog: a flag is deleted by changing `deleted`.",
+        "operationId": "deleteFeatureFlag",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "405": {}
+        }
+      },
+      "patch": {
+        "tags": [
+          "feature_flags"
+        ],
+        "summary": "Changes a feature flag. `deleted` deletes and restores it.",
+        "operationId": "updateFeatureFlag",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/FlagChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/FeatureFlag"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/feature_flags/{id}/activity": {
+      "get": {
+        "tags": [
+          "feature_flags"
+        ],
+        "summary": "What happened to a feature flag.",
+        "operationId": "getFeatureFlagActivity",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "Entries per page, at most 100.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "page",
+            "in": "query",
+            "description": "Starts at 1.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ActivityPage"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/feature_flags/{id}/copy": {
+      "post": {
+        "tags": [
+          "feature_flags"
+        ],
+        "summary": "Copies a feature flag to other projects. One with the same key is replaced.",
+        "operationId": "copyFeatureFlag",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CopyRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CopyResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/feature_flags/{id}/test_evaluation": {
+      "post": {
+        "tags": [
+          "feature_flags"
+        ],
+        "summary": "What one person gets from a flag now, and why.",
+        "operationId": "testFeatureFlag",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/TestRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TestResult"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/groups": {
+      "get": {
+        "summary": "The groups of one type, by key.",
+        "operationId": "listGroups",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "group_type_index",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "maximum": 4,
+              "minimum": 0
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "description": "A part of the key or of the property `name`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "group_key",
+            "in": "query",
+            "description": "A part of the key.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "1 to 1,000; 100 if not given. Large groups can make a page shorter.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "From the address in `next`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/GroupPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The search took too long",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/groups/find": {
+      "get": {
+        "summary": "One group.",
+        "operationId": "getGroup",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "group_type_index",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "maximum": 4,
+              "minimum": 0
+            }
+          },
+          {
+            "name": "group_key",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Group"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/groups_types": {
+      "get": {
+        "summary": "All group types. The environments of a project share them.",
+        "operationId": "listGroupTypes",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/GroupType"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/groups_types/update_metadata": {
+      "patch": {
+        "summary": "Changes how group types are called in the app. All or none.",
+        "operationId": "renameGroupTypes",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/components/schemas/GroupTypeNames"
+                }
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/GroupType"
+                  }
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/persons": {
+      "get": {
+        "summary": "Newest first.",
+        "operationId": "listPersons",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "description": "Finds a whole distinct id or uuid, or a part of the e-mail address or name.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "distinct_id",
+            "in": "query",
+            "description": "Exactly this one.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "email",
+            "in": "query",
+            "description": "Exactly this address, in the property `email`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "1 to 1,000; 100 if not given. Large persons can make a page shorter.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "cursor",
+            "in": "query",
+            "description": "From the address in `next`.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PersonPage"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The search took too long",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/persons/bulk_delete": {
+      "post": {
+        "summary": "Deletes many persons at once. Unknown ones are ignored.",
+        "operationId": "deletePersons",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkDeletion"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkDeletionResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Try again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/persons/{id}": {
+      "get": {
+        "summary": "One person, by uuid or id.",
+        "operationId": "getPerson",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Uuid or id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Person"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "summary": "Deletes a person. Its distinct ids can come back later with a new one.",
+        "operationId": "deletePerson",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Uuid or id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "delete_events",
+            "in": "query",
+            "description": "Also delete the events up to now, in the background",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "description": "The person is gone"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Try again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "summary": "Sets properties. The answer already has them.",
+        "operationId": "updatePerson",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Uuid or id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PersonUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Person"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Try again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/persons/{id}/delete_property": {
+      "post": {
+        "summary": "Removes properties. Keys that the person does not have are ignored.",
+        "operationId": "deletePersonProperty",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Uuid or id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PropertyDeletion"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Person"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Try again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/persons/{id}/split": {
+      "post": {
+        "summary": "Undoes merges: distinct ids get persons of their own, without properties. Their\nevents move with them.",
+        "operationId": "splitPerson",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Uuid or id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PersonSplit"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Success"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Try again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/persons/{id}/update_property": {
+      "post": {
+        "summary": "Sets one property or several.",
+        "operationId": "updatePersonProperty",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "description": "Uuid or id",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PropertyUpdate"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Person"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "Try again",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/scheduled_changes": {
+      "get": {
+        "tags": [
+          "feature_flags"
+        ],
+        "summary": "Lists scheduled changes of flags.",
+        "operationId": "listScheduledChanges",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "record_id",
+            "in": "query",
+            "description": "Only changes of this flag.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "model_name",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_ScheduledChange"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "feature_flags"
+        ],
+        "summary": "Schedules a change of a flag.",
+        "operationId": "createScheduledChange",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewScheduledChange"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScheduledChange"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/scheduled_changes/{id}": {
+      "get": {
+        "tags": [
+          "feature_flags"
+        ],
+        "summary": "Returns a scheduled change.",
+        "operationId": "getScheduledChange",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScheduledChange"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "feature_flags"
+        ],
+        "summary": "Cancels a scheduled change.",
+        "operationId": "deleteScheduledChange",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "204": {}
+        }
+      },
+      "patch": {
+        "tags": [
+          "feature_flags"
+        ],
+        "summary": "Changes a scheduled change that is not applied yet.",
+        "operationId": "updateScheduledChange",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ScheduledChangeEdit"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ScheduledChange"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/session_recordings": {
+      "get": {
+        "tags": [
+          "session_recordings"
+        ],
+        "summary": "Lists recordings.",
+        "description": "Pages stay in order while new recordings arrive. A page can have fewer results than\n`limit` although there are more: only `next` tells.",
+        "operationId": "listRecordings",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "date_from",
+            "in": "query",
+            "description": "Recordings that start at this time or later: ISO 8601, a day, or relative such\nas `-7d`, `-24h`. 3 days ago if missing, `all` for no limit.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "date_to",
+            "in": "query",
+            "description": "Recordings that start before this time.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "duration_min",
+            "in": "query",
+            "description": "Seconds.",
+            "required": false,
+            "schema": {
+              "type": "number",
+              "format": "double"
+            }
+          },
+          {
+            "name": "duration_max",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "number",
+              "format": "double"
+            }
+          },
+          {
+            "name": "active_seconds_min",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "number",
+              "format": "double"
+            }
+          },
+          {
+            "name": "active_seconds_max",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "number",
+              "format": "double"
+            }
+          },
+          {
+            "name": "person_id",
+            "in": "query",
+            "description": "All recordings of a person, also from before it was identified.",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "distinct_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "url",
+            "in": "query",
+            "description": "Part of a page address, with upper and lower case.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "console_errors_min",
+            "in": "query",
+            "description": "At least this many console errors.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "console_text",
+            "in": "query",
+            "description": "Text in a console message, in any case.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "events",
+            "in": "query",
+            "description": "JSON list of event names. The session has all of them.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session_ids",
+            "in": "query",
+            "description": "JSON list of recordings to choose from. Then there is no default for\n`date_from`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "order",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "start_time",
+                "duration",
+                "active_seconds",
+                "click_count",
+                "keypress_count",
+                "mouse_activity_count",
+                "console_error_count"
+              ]
+            }
+          },
+          {
+            "name": "direction",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "asc",
+                "desc"
+              ]
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "1 to 100, 50 if missing.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "`next` of the page before.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordingList"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/session_recordings/bulk_delete": {
+      "post": {
+        "tags": [
+          "session_recordings"
+        ],
+        "summary": "Deletes several recordings for good.",
+        "description": "Nobody can open them any more, at once. Their data is erased from storage within 7 days.\nBackups keep them until they expire.",
+        "operationId": "deleteRecordings",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BulkDelete"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BulkDeleted"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/session_recordings/playlists": {
+      "get": {
+        "tags": [
+          "session_recordings"
+        ],
+        "summary": "Lists the playlists, the newest first.",
+        "operationId": "listRecordingPlaylists",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlaylistList"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "session_recordings"
+        ],
+        "summary": "Makes a playlist.",
+        "operationId": "createRecordingPlaylist",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlaylistInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Playlist"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/session_recordings/playlists/{short_id}": {
+      "get": {
+        "tags": [
+          "session_recordings"
+        ],
+        "summary": "One playlist.",
+        "operationId": "getRecordingPlaylist",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "short_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Playlist"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "session_recordings"
+        ],
+        "summary": "Deletes a playlist. Its recordings stay until they expire.",
+        "operationId": "deleteRecordingPlaylist",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "short_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "session_recordings"
+        ],
+        "summary": "Changes a playlist.",
+        "operationId": "updateRecordingPlaylist",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "short_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PlaylistInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Playlist"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/session_recordings/playlists/{short_id}/recordings": {
+      "get": {
+        "tags": [
+          "session_recordings"
+        ],
+        "summary": "The recordings in a playlist.",
+        "operationId": "listPlaylistRecordings",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "short_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/PlaylistRecordings"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/session_recordings/playlists/{short_id}/recordings/{session_id}": {
+      "put": {
+        "tags": [
+          "session_recordings"
+        ],
+        "summary": "Adds a recording to a playlist, so that it does not expire. Doing it again is fine.",
+        "operationId": "addRecordingToPlaylist",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "short_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "session_recordings"
+        ],
+        "summary": "Takes a recording out of a playlist. If its time is over, it is deleted soon.",
+        "operationId": "removeRecordingFromPlaylist",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "short_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/session_recordings/{session_id}": {
+      "get": {
+        "tags": [
+          "session_recordings"
+        ],
+        "summary": "One recording with its figures.",
+        "operationId": "getRecording",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Recording"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "session_recordings"
+        ],
+        "summary": "Deletes a recording for good.",
+        "description": "Nobody can open it any more, at once. Its data is erased from storage within 7 days.\nBackups keep it until they expire.",
+        "operationId": "deleteRecording",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/session_recordings/{session_id}/blocks": {
+      "get": {
+        "tags": [
+          "session_recordings"
+        ],
+        "summary": "The blocks of a recording, to plan what to load.",
+        "operationId": "listRecordingBlocks",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "1 to 10,000, which is also the default.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "`next` of the page before.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BlockList"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/session_recordings/{session_id}/snapshots": {
+      "get": {
+        "tags": [
+          "session_recordings"
+        ],
+        "summary": "The events of a recording, or of the blocks that start in a time range.",
+        "description": "One line for each event: `[\"<window id>\", <rrweb event>]`. Sort them by `timestamp`:\nblocks can overlap. Some events hold parts that the SDK compressed (`cv`). To load a\nrecording in pieces, use ranges that share their borders: each block is in one of\nthem. Blocks whose file is lost are left out; the list of blocks names them.",
+        "operationId": "getRecordingSnapshots",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "start",
+            "in": "query",
+            "description": "Only blocks whose first event is at this time or later, in milliseconds.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "end",
+            "in": "query",
+            "description": "Only blocks whose first event is before this time.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/x-ndjson": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/reset/": {
       "post": {
         "tags": [
@@ -2256,7 +5512,7 @@
         "tags": [
           "login"
         ],
-        "summary": "Sets a new password and ends all sessions of the user. The link works once. API keys\nand the second factor stay, unless the request or the admin who made the link says\notherwise.",
+        "summary": "Sets a new password and ends all sessions of the user, and the invites and links for\na new password that they made for others. The link works once. API keys\nand the second factor stay, unless the request or the admin who made the link says\notherwise.",
         "operationId": "completePasswordReset",
         "requestBody": {
           "content": {
@@ -2956,1012 +6212,6 @@
           }
         }
       }
-    },
-    "/api/projects/{team_id}/groups": {
-      "get": {
-        "summary": "The groups of one type, by key.",
-        "operationId": "listGroups",
-        "parameters": [
-          {
-            "name": "team_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "format": "int64"
-            }
-          },
-          {
-            "name": "group_type_index",
-            "in": "query",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "format": "int32",
-              "maximum": 4,
-              "minimum": 0
-            }
-          },
-          {
-            "name": "search",
-            "in": "query",
-            "description": "A part of the key or of the property `name`.",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "group_key",
-            "in": "query",
-            "description": "A part of the key.",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "limit",
-            "in": "query",
-            "description": "1 to 1,000; 100 if not given.",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "format": "int64"
-            }
-          },
-          {
-            "name": "cursor",
-            "in": "query",
-            "description": "From the address in `next`.",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/GroupPage"
-                }
-              }
-            }
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "The search took too long",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/projects/{team_id}/groups/find": {
-      "get": {
-        "summary": "One group.",
-        "operationId": "getGroup",
-        "parameters": [
-          {
-            "name": "team_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "format": "int64"
-            }
-          },
-          {
-            "name": "group_type_index",
-            "in": "query",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "format": "int32",
-              "maximum": 4,
-              "minimum": 0
-            }
-          },
-          {
-            "name": "group_key",
-            "in": "query",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Group"
-                }
-              }
-            }
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/projects/{team_id}/groups_types": {
-      "get": {
-        "summary": "All group types. The environments of a project share them.",
-        "operationId": "listGroupTypes",
-        "parameters": [
-          {
-            "name": "team_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "format": "int64"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/GroupType"
-                  }
-                }
-              }
-            }
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/projects/{team_id}/groups_types/update_metadata": {
-      "patch": {
-        "summary": "Changes how group types are called in the app. All or none.",
-        "operationId": "renameGroupTypes",
-        "parameters": [
-          {
-            "name": "team_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "format": "int64"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "array",
-                "items": {
-                  "$ref": "#/components/schemas/GroupTypeNames"
-                }
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/GroupType"
-                  }
-                }
-              }
-            }
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/projects/{team_id}/persons": {
-      "get": {
-        "summary": "Newest first.",
-        "operationId": "listPersons",
-        "parameters": [
-          {
-            "name": "team_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "format": "int64"
-            }
-          },
-          {
-            "name": "search",
-            "in": "query",
-            "description": "Finds a whole distinct id or uuid, or a part of the e-mail address or name.",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "distinct_id",
-            "in": "query",
-            "description": "Exactly this one.",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "email",
-            "in": "query",
-            "description": "Exactly this address, in the property `email`.",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "limit",
-            "in": "query",
-            "description": "1 to 1,000; 100 if not given.",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "format": "int64"
-            }
-          },
-          {
-            "name": "cursor",
-            "in": "query",
-            "description": "From the address in `next`.",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "format": "int64"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/PersonPage"
-                }
-              }
-            }
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "The search took too long",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/projects/{team_id}/persons/bulk_delete": {
-      "post": {
-        "summary": "Deletes many persons at once. Unknown ones are ignored.",
-        "operationId": "deletePersons",
-        "parameters": [
-          {
-            "name": "team_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "format": "int64"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/BulkDeletion"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "202": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/BulkDeletionResult"
-                }
-              }
-            }
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/projects/{team_id}/persons/{id}": {
-      "get": {
-        "summary": "One person, by uuid or id.",
-        "operationId": "getPerson",
-        "parameters": [
-          {
-            "name": "team_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "format": "int64"
-            }
-          },
-          {
-            "name": "id",
-            "in": "path",
-            "description": "Uuid or id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Person"
-                }
-              }
-            }
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          }
-        }
-      },
-      "delete": {
-        "summary": "Deletes a person. Its distinct ids can come back later with a new one.",
-        "operationId": "deletePerson",
-        "parameters": [
-          {
-            "name": "team_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "format": "int64"
-            }
-          },
-          {
-            "name": "id",
-            "in": "path",
-            "description": "Uuid or id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "delete_events",
-            "in": "query",
-            "description": "Also delete the events up to now, in the background",
-            "required": false,
-            "schema": {
-              "type": "boolean"
-            }
-          }
-        ],
-        "responses": {
-          "202": {
-            "description": "The person is gone"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          }
-        }
-      },
-      "patch": {
-        "summary": "Sets properties. The answer already has them.",
-        "operationId": "updatePerson",
-        "parameters": [
-          {
-            "name": "team_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "format": "int64"
-            }
-          },
-          {
-            "name": "id",
-            "in": "path",
-            "description": "Uuid or id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/PersonUpdate"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Person"
-                }
-              }
-            }
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/projects/{team_id}/persons/{id}/delete_property": {
-      "post": {
-        "summary": "Removes properties. Keys that the person does not have are ignored.",
-        "operationId": "deletePersonProperty",
-        "parameters": [
-          {
-            "name": "team_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "format": "int64"
-            }
-          },
-          {
-            "name": "id",
-            "in": "path",
-            "description": "Uuid or id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/PropertyDeletion"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Person"
-                }
-              }
-            }
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/projects/{team_id}/persons/{id}/split": {
-      "post": {
-        "summary": "Undoes merges: distinct ids get persons of their own, without properties. Their\nevents move with them.",
-        "operationId": "splitPerson",
-        "parameters": [
-          {
-            "name": "team_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "format": "int64"
-            }
-          },
-          {
-            "name": "id",
-            "in": "path",
-            "description": "Uuid or id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/PersonSplit"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "201": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Success"
-                }
-              }
-            }
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/projects/{team_id}/persons/{id}/update_property": {
-      "post": {
-        "summary": "Sets one property or several.",
-        "operationId": "updatePersonProperty",
-        "parameters": [
-          {
-            "name": "team_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "format": "int64"
-            }
-          },
-          {
-            "name": "id",
-            "in": "path",
-            "description": "Uuid or id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/PropertyUpdate"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Person"
-                }
-              }
-            }
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          }
-        }
-      }
     }
   },
   "components": {
@@ -4055,6 +6305,54 @@
           }
         }
       },
+      "ActivityPage": {
+        "type": "object",
+        "required": [
+          "results",
+          "total_count"
+        ],
+        "properties": {
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "previous": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Activity"
+            }
+          },
+          "total_count": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "AutocompleteRequest": {
+        "type": "object",
+        "required": [
+          "query",
+          "position"
+        ],
+        "properties": {
+          "position": {
+            "type": "integer",
+            "description": "Place of the cursor, in UTF-16 units.",
+            "minimum": 0
+          },
+          "query": {
+            "type": "string"
+          }
+        }
+      },
       "BackupCodes": {
         "type": "object",
         "required": [
@@ -4067,6 +6365,189 @@
               "type": "string"
             },
             "description": "Each works once in place of a code from the app. Shown only now."
+          }
+        }
+      },
+      "BlastRadius": {
+        "type": "object",
+        "required": [
+          "affected",
+          "total"
+        ],
+        "properties": {
+          "affected": {
+            "type": "integer",
+            "format": "int64",
+            "description": "How many match. An estimate in large projects."
+          },
+          "total": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "BlastRadiusRequest": {
+        "type": "object",
+        "required": [
+          "condition"
+        ],
+        "properties": {
+          "condition": {
+            "type": "object",
+            "description": "A condition as in the `groups` of a flag. Only its `properties` count."
+          },
+          "group_type_index": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Counts groups of this type instead of persons."
+          }
+        }
+      },
+      "BlockInfo": {
+        "type": "object",
+        "description": "Events of one window that were uploaded together.",
+        "required": [
+          "id",
+          "window_id",
+          "first_timestamp",
+          "last_timestamp",
+          "event_count",
+          "size",
+          "is_missing"
+        ],
+        "properties": {
+          "event_count": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          },
+          "first_timestamp": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "is_missing": {
+            "type": "boolean",
+            "description": "The file with these events is lost. `/snapshots` leaves them out."
+          },
+          "last_timestamp": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Compressed size in bytes.",
+            "minimum": 0
+          },
+          "window_id": {
+            "type": "string"
+          }
+        }
+      },
+      "BlockList": {
+        "type": "object",
+        "required": [
+          "results"
+        ],
+        "properties": {
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass it as `after` for the next page."
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/BlockInfo"
+            },
+            "description": "By the time of their first event. Blocks can overlap."
+          }
+        }
+      },
+      "BulkDelete": {
+        "type": "object",
+        "required": [
+          "session_recording_ids"
+        ],
+        "properties": {
+          "session_recording_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "1 to 1000."
+          }
+        }
+      },
+      "BulkDeleted": {
+        "type": "object",
+        "required": [
+          "deleted_count"
+        ],
+        "properties": {
+          "deleted_count": {
+            "type": "integer",
+            "description": "Ids that do not exist are left out.",
+            "minimum": 0
+          }
+        }
+      },
+      "BulkDeletion": {
+        "type": "object",
+        "description": "Either `ids` or `distinct_ids`, at most 1,000.",
+        "properties": {
+          "delete_events": {
+            "type": "boolean",
+            "description": "Also delete the events up to now, in the background."
+          },
+          "distinct_ids": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "ids": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Uuids or ids of persons."
+          }
+        }
+      },
+      "BulkDeletionResult": {
+        "type": "object",
+        "required": [
+          "persons_found",
+          "persons_deleted",
+          "events_queued_for_deletion"
+        ],
+        "properties": {
+          "events_queued_for_deletion": {
+            "type": "boolean"
+          },
+          "persons_deleted": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "persons_found": {
+            "type": "integer",
+            "minimum": 0
           }
         }
       },
@@ -4102,7 +6583,7 @@
               "type": "string",
               "format": "uuid"
             },
-            "description": "Ids of organisations to leave."
+            "description": "Ids of organisations to leave. One without other members and events is deleted.\nFails with 409 if the user is the only owner of any other."
           },
           "password": {
             "type": "string"
@@ -4128,6 +6609,93 @@
         "properties": {
           "current_password": {
             "type": "string"
+          }
+        }
+      },
+      "Copied": {
+        "type": "object",
+        "required": [
+          "id",
+          "key",
+          "name",
+          "active",
+          "team_id",
+          "updated_existing",
+          "flag_dependency_warnings"
+        ],
+        "properties": {
+          "active": {
+            "type": "boolean"
+          },
+          "flag_dependency_warnings": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Conditions on flags that the target does not have were left out, and the\ncopy is disabled."
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "key": {
+            "type": "string"
+          },
+          "name": {
+            "type": "string"
+          },
+          "team_id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "updated_existing": {
+            "type": "boolean",
+            "description": "There was a flag with this key, and it is replaced."
+          }
+        }
+      },
+      "CopyRequest": {
+        "type": "object",
+        "required": [
+          "target_project_ids"
+        ],
+        "properties": {
+          "copy_schedule": {
+            "type": "boolean",
+            "description": "Copies the changes that are scheduled, too."
+          },
+          "disable_copied_flag": {
+            "type": "boolean",
+            "description": "The copy is disabled, whatever the flag is."
+          },
+          "target_project_ids": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "description": "The projects to copy to, at most 50."
+          }
+        }
+      },
+      "CopyResult": {
+        "type": "object",
+        "required": [
+          "success",
+          "failed"
+        ],
+        "properties": {
+          "failed": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/NotCopied"
+            }
+          },
+          "success": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Copied"
+            }
           }
         }
       },
@@ -4450,6 +7018,424 @@
           }
         }
       },
+      "FeatureFlag": {
+        "type": "object",
+        "description": "A feature flag, in the format of PostHog's API.",
+        "required": [
+          "id",
+          "name",
+          "key",
+          "filters",
+          "active",
+          "archived",
+          "deleted",
+          "version",
+          "created_at",
+          "updated_at",
+          "ensure_experience_continuity",
+          "evaluation_runtime",
+          "bucketing_identifier",
+          "evaluation_contexts",
+          "tags",
+          "is_remote_configuration",
+          "has_encrypted_payloads",
+          "status",
+          "can_edit",
+          "user_access_level",
+          "experiment_set",
+          "experiment_set_metadata",
+          "surveys",
+          "features",
+          "analytics_dashboards",
+          "has_enriched_analytics"
+        ],
+        "properties": {
+          "active": {
+            "type": "boolean"
+          },
+          "analytics_dashboards": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "archived": {
+            "type": "boolean"
+          },
+          "bucketing_identifier": {
+            "type": "string",
+            "description": "`distinct_id` or `device_id`."
+          },
+          "can_edit": {
+            "type": "boolean"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "created_by": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "deleted": {
+            "type": "boolean"
+          },
+          "ensure_experience_continuity": {
+            "type": "boolean"
+          },
+          "evaluation_contexts": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "evaluation_runtime": {
+            "type": "string",
+            "description": "`all`, `client` or `server`."
+          },
+          "experiment_set": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "experiment_set_metadata": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "features": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "filters": {
+            "type": "object",
+            "description": "Conditions, variants and payloads. Encrypted payloads are never shown."
+          },
+          "has_encrypted_payloads": {
+            "type": "boolean"
+          },
+          "has_enriched_analytics": {
+            "type": "boolean"
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "is_remote_configuration": {
+            "type": "boolean"
+          },
+          "key": {
+            "type": "string"
+          },
+          "last_called_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "last_modified_by": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string",
+            "description": "Description for people."
+          },
+          "status": {
+            "type": "string",
+            "description": "`ACTIVE`, `STALE`, `ARCHIVED` or `DELETED`."
+          },
+          "surveys": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "tags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "usage_dashboard": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "user_access_level": {
+            "type": "string"
+          },
+          "version": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
+      "FlagChange": {
+        "type": "object",
+        "description": "What to change. What is absent or null stays as it is.",
+        "properties": {
+          "active": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "default": null
+          },
+          "archived": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "default": null
+          },
+          "bucketing_identifier": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`distinct_id` or `device_id`.",
+            "default": null
+          },
+          "deleted": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "default": null
+          },
+          "ensure_experience_continuity": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "default": null
+          },
+          "evaluation_contexts": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "default": null
+          },
+          "evaluation_runtime": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`all`, `client` or `server`.",
+            "default": null
+          },
+          "filters": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "The given top-level keys replace the stored ones."
+          },
+          "has_encrypted_payloads": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "default": null
+          },
+          "is_remote_configuration": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "default": null
+          },
+          "key": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Letters, digits, `-` and `_`.",
+            "default": null
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Description for people.",
+            "default": null
+          },
+          "original_flag": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "The flag as it was before the edit."
+          },
+          "tags": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "default": null
+          },
+          "version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "The version that was edited. With `original_flag`, a change that somebody\nelse made in between is not overwritten.",
+            "default": null
+          }
+        }
+      },
+      "FlagReason": {
+        "type": "object",
+        "required": [
+          "value",
+          "evaluation"
+        ],
+        "properties": {
+          "evaluation": {
+            "$ref": "#/components/schemas/Reason"
+          },
+          "value": {
+            "type": "object",
+            "description": "The variant, or whether the flag is on."
+          }
+        }
+      },
+      "Group": {
+        "type": "object",
+        "required": [
+          "group_type_index",
+          "group_key",
+          "group_properties",
+          "created_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "group_key": {
+            "type": "string"
+          },
+          "group_properties": {
+            "type": "object",
+            "additionalProperties": {},
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "group_type_index": {
+            "type": "integer",
+            "format": "int32"
+          }
+        }
+      },
+      "GroupPage": {
+        "type": "object",
+        "required": [
+          "results"
+        ],
+        "properties": {
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Address of the next page. Null on the last one."
+          },
+          "previous": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Always null: pages only go forward."
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Group"
+            }
+          }
+        }
+      },
+      "GroupType": {
+        "type": "object",
+        "required": [
+          "group_type",
+          "group_type_index"
+        ],
+        "properties": {
+          "group_type": {
+            "type": "string",
+            "description": "As the SDK sends it."
+          },
+          "group_type_index": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "name_plural": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name_singular": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "GroupTypeNames": {
+        "type": "object",
+        "required": [
+          "group_type_index"
+        ],
+        "properties": {
+          "group_type_index": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "name_plural": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name_singular": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Null removes the name. Left out, it stays."
+          }
+        }
+      },
       "Health": {
         "type": "object",
         "required": [
@@ -4654,6 +7640,19 @@
           "failed"
         ]
       },
+      "Keys": {
+        "oneOf": [
+          {
+            "type": "string"
+          },
+          {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        ]
+      },
       "Login": {
         "type": "object",
         "required": [
@@ -4725,6 +7724,53 @@
             }
           }
         ]
+      },
+      "NewScheduledChange": {
+        "type": "object",
+        "required": [
+          "record_id",
+          "model_name",
+          "payload",
+          "scheduled_at"
+        ],
+        "properties": {
+          "is_recurring": {
+            "type": "boolean",
+            "description": "Repeated changes are not supported."
+          },
+          "model_name": {
+            "type": "string",
+            "description": "`FeatureFlag`."
+          },
+          "payload": {
+            "type": "object",
+            "description": "`operation` is `update_status` (`value` is true or false),\n`add_release_condition` (`value.groups`) or `update_variants`\n(`value.variants` and `value.payloads`)."
+          },
+          "record_id": {
+            "type": "string",
+            "description": "The id of the flag, as text or as a number."
+          },
+          "scheduled_at": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "NotCopied": {
+        "type": "object",
+        "required": [
+          "project_id",
+          "error_message"
+        ],
+        "properties": {
+          "error_message": {
+            "type": "string"
+          },
+          "project_id": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
       },
       "Organization": {
         "type": "object",
@@ -4874,6 +7920,204 @@
                 "uuid": {
                   "type": "string",
                   "format": "uuid"
+                }
+              }
+            }
+          }
+        }
+      },
+      "Page_FeatureFlag": {
+        "type": "object",
+        "description": "One page of a list.",
+        "required": [
+          "count",
+          "results"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Address of the next page."
+          },
+          "previous": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "A feature flag, in the format of PostHog's API.",
+              "required": [
+                "id",
+                "name",
+                "key",
+                "filters",
+                "active",
+                "archived",
+                "deleted",
+                "version",
+                "created_at",
+                "updated_at",
+                "ensure_experience_continuity",
+                "evaluation_runtime",
+                "bucketing_identifier",
+                "evaluation_contexts",
+                "tags",
+                "is_remote_configuration",
+                "has_encrypted_payloads",
+                "status",
+                "can_edit",
+                "user_access_level",
+                "experiment_set",
+                "experiment_set_metadata",
+                "surveys",
+                "features",
+                "analytics_dashboards",
+                "has_enriched_analytics"
+              ],
+              "properties": {
+                "active": {
+                  "type": "boolean"
+                },
+                "analytics_dashboards": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                },
+                "archived": {
+                  "type": "boolean"
+                },
+                "bucketing_identifier": {
+                  "type": "string",
+                  "description": "`distinct_id` or `device_id`."
+                },
+                "can_edit": {
+                  "type": "boolean"
+                },
+                "created_at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "created_by": {
+                  "type": [
+                    "object",
+                    "null"
+                  ]
+                },
+                "deleted": {
+                  "type": "boolean"
+                },
+                "ensure_experience_continuity": {
+                  "type": "boolean"
+                },
+                "evaluation_contexts": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "evaluation_runtime": {
+                  "type": "string",
+                  "description": "`all`, `client` or `server`."
+                },
+                "experiment_set": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                },
+                "experiment_set_metadata": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                },
+                "features": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                },
+                "filters": {
+                  "type": "object",
+                  "description": "Conditions, variants and payloads. Encrypted payloads are never shown."
+                },
+                "has_encrypted_payloads": {
+                  "type": "boolean"
+                },
+                "has_enriched_analytics": {
+                  "type": "boolean"
+                },
+                "id": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "is_remote_configuration": {
+                  "type": "boolean"
+                },
+                "key": {
+                  "type": "string"
+                },
+                "last_called_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time"
+                },
+                "last_modified_by": {
+                  "type": [
+                    "object",
+                    "null"
+                  ]
+                },
+                "name": {
+                  "type": "string",
+                  "description": "Description for people."
+                },
+                "status": {
+                  "type": "string",
+                  "description": "`ACTIVE`, `STALE`, `ARCHIVED` or `DELETED`."
+                },
+                "surveys": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                },
+                "tags": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "updated_at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "usage_dashboard": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int64"
+                },
+                "user_access_level": {
+                  "type": "string"
+                },
+                "version": {
+                  "type": "integer",
+                  "format": "int32"
                 }
               }
             }
@@ -5154,6 +8398,212 @@
           }
         }
       },
+      "Page_ScheduledChange": {
+        "type": "object",
+        "description": "One page of a list.",
+        "required": [
+          "count",
+          "results"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Address of the next page."
+          },
+          "previous": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "A change that waits for its time, in the format of PostHog's API.",
+              "required": [
+                "id",
+                "team_id",
+                "record_id",
+                "model_name",
+                "payload",
+                "scheduled_at",
+                "is_recurring"
+              ],
+              "properties": {
+                "created_by": {
+                  "type": [
+                    "object",
+                    "null"
+                  ]
+                },
+                "executed_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time"
+                },
+                "failure_reason": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Why it could not be applied."
+                },
+                "id": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "is_recurring": {
+                  "type": "boolean"
+                },
+                "model_name": {
+                  "type": "string",
+                  "description": "Always `FeatureFlag`."
+                },
+                "payload": {
+                  "type": "object",
+                  "description": "`operation` and `value`."
+                },
+                "record_id": {
+                  "type": "string",
+                  "description": "The id of the flag."
+                },
+                "scheduled_at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "team_id": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              }
+            }
+          }
+        }
+      },
+      "Person": {
+        "type": "object",
+        "required": [
+          "id",
+          "uuid",
+          "name",
+          "distinct_ids",
+          "properties",
+          "is_identified",
+          "created_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "distinct_ids": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "The first ones: up to 10 in a list, and 2,500 for one person."
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "is_identified": {
+            "type": "boolean"
+          },
+          "name": {
+            "type": "string",
+            "description": "E-mail address, name or user name, or else a distinct id."
+          },
+          "properties": {
+            "type": "object",
+            "additionalProperties": {},
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "uuid": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "PersonPage": {
+        "type": "object",
+        "required": [
+          "results"
+        ],
+        "properties": {
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Address of the next page. Null on the last one."
+          },
+          "previous": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Always null: pages only go forward."
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Person"
+            }
+          }
+        }
+      },
+      "PersonSplit": {
+        "type": "object",
+        "description": "Give one of the two, or none to keep only one distinct id.",
+        "properties": {
+          "distinct_ids_to_split": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Gives only these persons of their own. One call splits off at most 10,000."
+          },
+          "main_distinct_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Keeps this one, and gives all others persons of their own."
+          }
+        }
+      },
+      "PersonUpdate": {
+        "type": "object",
+        "required": [
+          "properties"
+        ],
+        "properties": {
+          "properties": {
+            "type": "object",
+            "description": "Only these are set. The others stay.",
+            "additionalProperties": {},
+            "propertyNames": {
+              "type": "string"
+            }
+          }
+        }
+      },
       "PersonalKey": {
         "type": "object",
         "required": [
@@ -5230,6 +8680,106 @@
           }
         }
       },
+      "Playlist": {
+        "type": "object",
+        "required": [
+          "short_id",
+          "name",
+          "description",
+          "filters",
+          "recording_count",
+          "created_at"
+        ],
+        "properties": {
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "created_by": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/UserId"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "description": {
+            "type": "string"
+          },
+          "filters": {
+            "type": "object",
+            "description": "Filters of the web app, kept as they are."
+          },
+          "name": {
+            "type": "string"
+          },
+          "recording_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "short_id": {
+            "type": "string",
+            "description": "Used in addresses."
+          }
+        }
+      },
+      "PlaylistInput": {
+        "type": "object",
+        "description": "What is missing stays as it is, or is empty for a new playlist.",
+        "properties": {
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "filters": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          }
+        }
+      },
+      "PlaylistList": {
+        "type": "object",
+        "required": [
+          "results"
+        ],
+        "properties": {
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Playlist"
+            }
+          }
+        }
+      },
+      "PlaylistRecordings": {
+        "type": "object",
+        "required": [
+          "results"
+        ],
+        "properties": {
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Recording"
+            },
+            "description": "From the newest to the oldest."
+          }
+        }
+      },
       "Preflight": {
         "type": "object",
         "required": [
@@ -5249,6 +8799,34 @@
           "initiated": {
             "type": "boolean",
             "description": "False until there is a user. The first one manages the instance."
+          }
+        }
+      },
+      "Problem": {
+        "type": "object",
+        "required": [
+          "message",
+          "start",
+          "end"
+        ],
+        "properties": {
+          "end": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "message": {
+            "type": "string"
+          },
+          "start": {
+            "type": "integer",
+            "description": "Position in UTF-16 units, as JavaScript counts. Both 0: the whole text.",
+            "minimum": 0
+          },
+          "suggestion": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
@@ -5333,12 +8911,297 @@
           }
         }
       },
+      "PropertyDeletion": {
+        "type": "object",
+        "required": [
+          "$unset"
+        ],
+        "properties": {
+          "$unset": {
+            "$ref": "#/components/schemas/Keys",
+            "description": "The key, or several."
+          }
+        }
+      },
+      "PropertyUpdate": {
+        "type": "object",
+        "description": "Either `key` and `value`, or `properties`.",
+        "properties": {
+          "key": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "properties": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "additionalProperties": {},
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "value": {
+            "description": "Any JSON value."
+          }
+        }
+      },
       "PutProjectMember": {
         "type": "object",
         "properties": {
           "is_admin": {
             "type": "boolean",
             "description": "May change the project and its members."
+          }
+        }
+      },
+      "QueryBody": {
+        "type": "object",
+        "description": "As in PostHog, with more names for the same than we need.",
+        "required": [
+          "query"
+        ],
+        "properties": {
+          "filters_override": {},
+          "query": {
+            "description": "A query node in PostHog's format, with its `kind`."
+          },
+          "refresh": {
+            "description": "`true` or a word with `force` runs the query again. Everything else allows a\nrecent result."
+          },
+          "variables_override": {}
+        }
+      },
+      "QueryBodyResponse": {
+        "type": "object",
+        "required": [
+          "results",
+          "hasMore",
+          "is_cached",
+          "last_refresh",
+          "timezone"
+        ],
+        "properties": {
+          "columns": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "hasMore": {
+            "type": "boolean"
+          },
+          "is_cached": {
+            "type": "boolean"
+          },
+          "last_refresh": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "results": {
+            "description": "Rows, for HogQL and events."
+          },
+          "timezone": {
+            "type": "string"
+          },
+          "types": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "array",
+              "items": false,
+              "prefixItems": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "string"
+                }
+              ]
+            },
+            "description": "Name and ClickHouse type of each column."
+          }
+        }
+      },
+      "Reason": {
+        "type": "object",
+        "required": [
+          "reason"
+        ],
+        "properties": {
+          "condition_index": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": "string"
+          }
+        }
+      },
+      "Recording": {
+        "type": "object",
+        "description": "Figures of one recording.",
+        "required": [
+          "id",
+          "distinct_id",
+          "start_time",
+          "end_time",
+          "recording_duration",
+          "active_seconds",
+          "inactive_seconds",
+          "click_count",
+          "keypress_count",
+          "mouse_activity_count",
+          "console_log_count",
+          "console_warn_count",
+          "console_error_count",
+          "event_count",
+          "block_count",
+          "size",
+          "snapshot_source",
+          "ongoing",
+          "expires_at"
+        ],
+        "properties": {
+          "active_seconds": {
+            "type": "number",
+            "format": "double"
+          },
+          "block_count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Number of blocks.",
+            "minimum": 0
+          },
+          "click_count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "console_error_count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "console_log_count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "console_warn_count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "distinct_id": {
+            "type": "string",
+            "description": "The last one, after the user was identified."
+          },
+          "end_time": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "event_count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "expires_at": {
+            "type": "string",
+            "format": "date-time",
+            "description": "When it is deleted, unless it is in a playlist."
+          },
+          "id": {
+            "type": "string",
+            "description": "The session id."
+          },
+          "inactive_seconds": {
+            "type": "number",
+            "format": "double"
+          },
+          "keypress_count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "mouse_activity_count": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "ongoing": {
+            "type": "boolean",
+            "description": "More may come."
+          },
+          "person_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "Uuid of the person that the distinct id belongs to now."
+          },
+          "recording_duration": {
+            "type": "number",
+            "format": "double",
+            "description": "Seconds."
+          },
+          "size": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Compressed size in bytes.",
+            "minimum": 0
+          },
+          "snapshot_source": {
+            "type": "string",
+            "description": "`web` or `mobile`."
+          },
+          "start_time": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "start_url": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        }
+      },
+      "RecordingList": {
+        "type": "object",
+        "required": [
+          "results"
+        ],
+        "properties": {
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass it as `after` for the next page."
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Recording"
+            }
           }
         }
       },
@@ -5359,11 +9222,17 @@
           "success",
           "removed_api_keys",
           "removed_second_factor",
-          "left_organizations"
+          "left_organizations",
+          "deleted_organizations"
         ],
         "properties": {
+          "deleted_organizations": {
+            "type": "integer",
+            "minimum": 0
+          },
           "left_organizations": {
             "type": "integer",
+            "description": "Those that were deleted count as well.",
             "minimum": 0
           },
           "removed_api_keys": {
@@ -5395,15 +9264,14 @@
             "type": "array",
             "items": {
               "$ref": "#/components/schemas/ResetKey"
-            },
-            "description": "If there are any, `remove_api_keys` is needed."
+            }
           },
           "email": {
             "type": "string"
           },
           "is_email_verified": {
             "type": "boolean",
-            "description": "False: nobody has shown yet that the address is theirs, so someone else may have\nprepared the account. Then the lists show what is there."
+            "description": "False: nobody has shown yet that the address is theirs, so someone else may have\nprepared the account. Then `remove_api_keys` is needed if there are any keys."
           },
           "needs_code": {
             "type": "boolean",
@@ -5414,7 +9282,7 @@
             "items": {
               "$ref": "#/components/schemas/ResetOrganization"
             },
-            "description": "For `leave_organizations`."
+            "description": "For `leave_organizations`. Empty if the address is confirmed."
           },
           "removes_api_keys": {
             "type": "boolean"
@@ -5496,6 +9364,87 @@
           },
           "name": {
             "type": "string"
+          }
+        }
+      },
+      "ScheduledChange": {
+        "type": "object",
+        "description": "A change that waits for its time, in the format of PostHog's API.",
+        "required": [
+          "id",
+          "team_id",
+          "record_id",
+          "model_name",
+          "payload",
+          "scheduled_at",
+          "is_recurring"
+        ],
+        "properties": {
+          "created_by": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "executed_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "failure_reason": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why it could not be applied."
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "is_recurring": {
+            "type": "boolean"
+          },
+          "model_name": {
+            "type": "string",
+            "description": "Always `FeatureFlag`."
+          },
+          "payload": {
+            "type": "object",
+            "description": "`operation` and `value`."
+          },
+          "record_id": {
+            "type": "string",
+            "description": "The id of the flag."
+          },
+          "scheduled_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "team_id": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
+      "ScheduledChangeEdit": {
+        "type": "object",
+        "properties": {
+          "payload": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "scheduled_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "default": null
           }
         }
       },
@@ -5631,6 +9580,144 @@
         "properties": {
           "success": {
             "type": "boolean"
+          }
+        }
+      },
+      "Suggestion": {
+        "type": "object",
+        "required": [
+          "label",
+          "insert",
+          "kind",
+          "detail",
+          "start",
+          "end"
+        ],
+        "properties": {
+          "detail": {
+            "type": "string"
+          },
+          "end": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "insert": {
+            "type": "string",
+            "description": "What to write instead of the text between `start` and `end`."
+          },
+          "kind": {
+            "$ref": "#/components/schemas/SuggestionKind"
+          },
+          "label": {
+            "type": "string"
+          },
+          "start": {
+            "type": "integer",
+            "minimum": 0
+          }
+        }
+      },
+      "SuggestionKind": {
+        "type": "string",
+        "enum": [
+          "table",
+          "column",
+          "property",
+          "function",
+          "event",
+          "keyword"
+        ]
+      },
+      "Suggestions": {
+        "type": "object",
+        "required": [
+          "suggestions"
+        ],
+        "properties": {
+          "suggestions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Suggestion"
+            }
+          }
+        }
+      },
+      "TestRequest": {
+        "type": "object",
+        "properties": {
+          "distinct_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Either this or `person_id`."
+          },
+          "groups": {
+            "type": "object",
+            "description": "Keys of the groups by their type."
+          },
+          "person_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "uuid",
+            "description": "UUID of a person."
+          },
+          "timestamp": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Not supported: only the present can be tested."
+          }
+        }
+      },
+      "TestResult": {
+        "type": "object",
+        "required": [
+          "flag_key",
+          "result",
+          "reason",
+          "person_properties",
+          "evaluation_distinct_id"
+        ],
+        "properties": {
+          "condition_index": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "evaluation_distinct_id": {
+            "type": "string"
+          },
+          "flag_key": {
+            "type": "string"
+          },
+          "payload": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "person_properties": {
+            "type": "object",
+            "description": "The person's properties that the flag reads."
+          },
+          "reason": {
+            "type": "string"
+          },
+          "reason_description": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "result": {
+            "type": "object",
+            "description": "The variant, or whether the flag is on."
           }
         }
       },
@@ -6034,6 +10121,57 @@
           }
         }
       },
+      "UserId": {
+        "type": "integer",
+        "format": "int64"
+      },
+      "ValidateRequest": {
+        "type": "object",
+        "required": [
+          "query"
+        ],
+        "properties": {
+          "expression": {
+            "type": "boolean",
+            "description": "The text is one expression about events, not a whole query."
+          },
+          "filters": {
+            "description": "As in a `HogQLQuery`."
+          },
+          "query": {
+            "type": "string",
+            "description": "The HogQL text."
+          },
+          "variables": {}
+        }
+      },
+      "Validation": {
+        "type": "object",
+        "required": [
+          "valid",
+          "errors",
+          "columns"
+        ],
+        "properties": {
+          "columns": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Names of the columns of the result."
+          },
+          "errors": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Problem"
+            },
+            "description": "The first thing that is wrong."
+          },
+          "valid": {
+            "type": "boolean"
+          }
+        }
+      },
       "VerifyEmail": {
         "type": "object",
         "required": [
@@ -6043,331 +10181,6 @@
           "token": {
             "type": "string",
             "description": "From the link."
-          }
-        }
-      },
-      "BulkDeletion": {
-        "type": "object",
-        "description": "Either `ids` or `distinct_ids`, at most 1,000.",
-        "properties": {
-          "delete_events": {
-            "type": "boolean",
-            "description": "Also delete the events up to now, in the background."
-          },
-          "distinct_ids": {
-            "type": [
-              "array",
-              "null"
-            ],
-            "items": {
-              "type": "string"
-            }
-          },
-          "ids": {
-            "type": [
-              "array",
-              "null"
-            ],
-            "items": {
-              "type": "string"
-            },
-            "description": "Uuids or ids of persons."
-          }
-        }
-      },
-      "BulkDeletionResult": {
-        "type": "object",
-        "required": [
-          "persons_found",
-          "persons_deleted",
-          "events_queued_for_deletion"
-        ],
-        "properties": {
-          "events_queued_for_deletion": {
-            "type": "boolean"
-          },
-          "persons_deleted": {
-            "type": "integer",
-            "minimum": 0
-          },
-          "persons_found": {
-            "type": "integer",
-            "minimum": 0
-          }
-        }
-      },
-      "Group": {
-        "type": "object",
-        "required": [
-          "group_type_index",
-          "group_key",
-          "group_properties",
-          "created_at"
-        ],
-        "properties": {
-          "created_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "group_key": {
-            "type": "string"
-          },
-          "group_properties": {
-            "type": "object",
-            "additionalProperties": {},
-            "propertyNames": {
-              "type": "string"
-            }
-          },
-          "group_type_index": {
-            "type": "integer",
-            "format": "int32"
-          }
-        }
-      },
-      "GroupPage": {
-        "type": "object",
-        "required": [
-          "results"
-        ],
-        "properties": {
-          "next": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Address of the next page. Null on the last one."
-          },
-          "previous": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Always null: pages only go forward."
-          },
-          "results": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/Group"
-            }
-          }
-        }
-      },
-      "GroupType": {
-        "type": "object",
-        "required": [
-          "group_type",
-          "group_type_index"
-        ],
-        "properties": {
-          "group_type": {
-            "type": "string",
-            "description": "As the SDK sends it."
-          },
-          "group_type_index": {
-            "type": "integer",
-            "format": "int32"
-          },
-          "name_plural": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "name_singular": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        }
-      },
-      "GroupTypeNames": {
-        "type": "object",
-        "required": [
-          "group_type_index"
-        ],
-        "properties": {
-          "group_type_index": {
-            "type": "integer",
-            "format": "int32"
-          },
-          "name_plural": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "name_singular": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Null removes the name. Left out, it stays."
-          }
-        }
-      },
-      "Keys": {
-        "oneOf": [
-          {
-            "type": "string"
-          },
-          {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          }
-        ]
-      },
-      "Person": {
-        "type": "object",
-        "required": [
-          "id",
-          "uuid",
-          "name",
-          "distinct_ids",
-          "properties",
-          "is_identified",
-          "created_at"
-        ],
-        "properties": {
-          "created_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "distinct_ids": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "description": "The first ones: up to 10 in a list, and 2,500 for one person."
-          },
-          "id": {
-            "type": "integer",
-            "format": "int64"
-          },
-          "is_identified": {
-            "type": "boolean"
-          },
-          "name": {
-            "type": "string",
-            "description": "E-mail address, name or user name, or else a distinct id."
-          },
-          "properties": {
-            "type": "object",
-            "additionalProperties": {},
-            "propertyNames": {
-              "type": "string"
-            }
-          },
-          "uuid": {
-            "type": "string",
-            "format": "uuid"
-          }
-        }
-      },
-      "PersonPage": {
-        "type": "object",
-        "required": [
-          "results"
-        ],
-        "properties": {
-          "next": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Address of the next page. Null on the last one."
-          },
-          "previous": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Always null: pages only go forward."
-          },
-          "results": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/Person"
-            }
-          }
-        }
-      },
-      "PersonSplit": {
-        "type": "object",
-        "description": "Give one of the two, or none to keep only one distinct id.",
-        "properties": {
-          "distinct_ids_to_split": {
-            "type": [
-              "array",
-              "null"
-            ],
-            "items": {
-              "type": "string"
-            },
-            "description": "Gives only these persons of their own."
-          },
-          "main_distinct_id": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Keeps this one, and gives all others persons of their own."
-          }
-        }
-      },
-      "PersonUpdate": {
-        "type": "object",
-        "required": [
-          "properties"
-        ],
-        "properties": {
-          "properties": {
-            "type": "object",
-            "description": "Only these are set. The others stay.",
-            "additionalProperties": {},
-            "propertyNames": {
-              "type": "string"
-            }
-          }
-        }
-      },
-      "PropertyDeletion": {
-        "type": "object",
-        "required": [
-          "$unset"
-        ],
-        "properties": {
-          "$unset": {
-            "$ref": "#/components/schemas/Keys",
-            "description": "The key, or several."
-          }
-        }
-      },
-      "PropertyUpdate": {
-        "type": "object",
-        "description": "Either `key` and `value`, or `properties`.",
-        "properties": {
-          "key": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "properties": {
-            "type": [
-              "object",
-              "null"
-            ],
-            "additionalProperties": {},
-            "propertyNames": {
-              "type": "string"
-            }
-          },
-          "value": {
-            "description": "Any JSON value."
           }
         }
       }
