@@ -1,18 +1,28 @@
 #!/usr/bin/env bash
 # Speed of insights over 90 million events, in a ClickHouse with the configuration, the
-# 2 CPUs and the 2 GB of the real one. Needs 25 GB of disk. Inside a lane:
-#   insight-speed fill      # about 10 minutes on 8 cores; EVENTS=5000000 for less
-#   insight-speed measure   # RANGES=7,30  ONLY=retention
-#   insight-speed load      # five people with dashboards while events come in
-#   insight-speed dashboards # fill, and then load. EVENTS=3000000 is for a PC: 3 GB of memory
-#   insight-speed web       # web analytics; RANGES, ONLY, and MINUTES=5 to stop early
-#   insight-speed web-page  # all queries of its overview at once; RANGES, MINUTES
-#   insight-speed all       # all of these, each with a limit, in about an hour
+# 2 CPUs and the 2 GB of the real one. The events are filled once, into a volume that all
+# lanes use. After that each part is a job of its own, and can be repeated without filling:
+#   insight-speed fill       # goes on where it stopped. EVENTS=1000000 is another volume
+#   insight-speed trends     # each part takes 15 minutes at most:
+#   insight-speed funnels    #   RANGES=7,30 for less than 7,30,180 days, ONLY="by browser",
+#   insight-speed retention  #   MINUTES=5: nothing new begins after that
+#   insight-speed paths      # with lifecycle, stickiness and persons
+#   insight-speed sessions   # insights by session, and by the time in it
+#   insight-speed web        # web analytics, and all queries of its overview at once
+#   insight-speed long       # 20 insights with and without a query over the whole JSON
+#   insight-speed load       # five people with dashboards of 20 tiles while events come in
+#   insight-speed cohorts    # tools/test/cohort-speed
+#   insight-speed all        # all of them, one after the other
+#   insight-speed merge      # after a migration with new columns: stores them for all events
 #   insight-speed sql "SELECT 1"
-#   insight-speed clean
+#   insight-speed stop       # if a part was killed; clean: deletes the events too
+# One part at a time: it takes the volume, and another one says who has it. Run it in a slot:
+# `dev run --mem 6` for fill (4 CPUs, 5 GB for ClickHouse), and --mem 4 for the parts. On a VM
+# with 8 cores and 16 GB: CPUS=8 MEMORY=12g INSERTS=7 MERGES=4 insight-speed fill
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-name=insight-speed-$LANE
+export EVENTS=${EVENTS:-90000000}
+name=insight-speed-$EVENTS
 port=$((LANE_PORT_FIRST + 60))
 state=$LANE_DIR/insight-speed
 export CLICKHOUSE_URL=http://127.0.0.1:$port CLICKHOUSE_USER=analytics CLICKHOUSE_PASSWORD=speed CLICKHOUSE_DATABASE=analytics
@@ -27,75 +37,126 @@ for name in ("clickhouse-server", "clickhouse-users"):
     open(f"{sys.argv[2]}/{name}.xml", "w").write(re.sub(r"^      ", "", block, flags=re.M))
 P
 }
-ready() { for _ in $(seq 60); do curl -sf "http://127.0.0.1:$port/ping" >/dev/null && return; sleep 1; done; docker logs --tail 20 "$name"; exit 1; }
-sql() { docker exec "$name" clickhouse-client --user analytics --password speed -d analytics -q "$1"; }
-size() { docker update --cpus "$1" --memory "$2" --memory-swap "$2" "$name" >/dev/null; docker restart "$name" >/dev/null; ready; }
+ready() { for _ in $(seq 120); do curl -sf "http://127.0.0.1:$port/ping" >/dev/null && return; sleep 1; done; docker logs --tail 20 "$name"; exit 1; }
+sql() { docker exec "$name" clickhouse-client --user analytics --password speed -d analytics --receive_timeout 3000 -q "$1" </dev/null; }
+is_running() { [[ $(docker inspect -f '{{.State.Running}}' "$name" 2>/dev/null) == true ]]; }
+# The container has the volume as long as it exists, so its name is the lock.
+start() { # start <cpus> <memory>
+  is_running || docker rm "$name" >/dev/null 2>&1 || true
+  config
+  if ! docker run -d --name "$name" --label job=rewrite --label "lane=$LANE" --cpus "$1" --memory "$2" --memory-swap "$2" \
+    --ulimit nofile=262144:262144 --stop-timeout 60 \
+    -e CLICKHOUSE_DB=analytics -e CLICKHOUSE_USER=analytics -e CLICKHOUSE_PASSWORD=speed -e CLICKHOUSE_READ_PASSWORD=speed \
+    -e CLICKHOUSE_SKIP_USER_SETUP=1 -p "127.0.0.1:$port:8123" -v "$name:/var/lib/clickhouse" \
+    -v "$state/clickhouse-server.xml:/etc/clickhouse-server/config.d/analytics.xml:ro" \
+    -v "$state/clickhouse-users.xml:/etc/clickhouse-server/users.d/analytics.xml:ro" "$image" >/dev/null 2>"$state/error"; then
+    is_running || { cat "$state/error"; exit 1; }
+    echo "lane $(docker inspect -f '{{index .Config.Labels "lane"}}' "$name") uses the events since $(docker inspect -f '{{.State.StartedAt}}' "$name")"
+    exit 4
+  fi
+  trap 'docker stop "$name" >/dev/null 2>&1; docker rm "$name" >/dev/null 2>&1 || true' EXIT
+  trap 'exit 130' INT TERM
+  ready
+}
 # Times over a table that is not full mean nothing.
 full() {
   local stored
   stored=$(sql "SELECT count() FROM events WHERE team_id = 900001")
-  ((stored >= ${EVENTS:-90000000})) || { echo "only $stored of ${EVENTS:-90000000} events are there"; exit 1; }
+  ((stored >= EVENTS)) || { echo "only $stored of $EVENTS events are there"; exit 1; }
 }
 # Funnels and paths are walked in Rust: a debug build would make them look slow.
 # Without the slow linking of a real release.
 export CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+# Before ClickHouse starts, so that both do not need their memory at the same time.
+build() { cargo test -q --release -p app-query --test insight_speed --test web_speed --no-run; }
 timed() { cargo test -q --release -p app-query --test "${2:-insight_speed}" -- --ignored --exact --nocapture "$1"; }
+part() { # for one part: the limits of deploy/compose.yml
+  docker volume inspect "$name" >/dev/null 2>&1 || { echo "there are no $EVENTS events: fill first"; exit 1; }
+  build
+  start 2 2g
+  full
+  echo "== $1, $(date +%H:%M), $(git rev-parse --short HEAD 2>/dev/null || echo "no commit")"
+}
+insights() { # insights <words that a name has> <words that it does not have>
+  RANGES=${RANGES:-7,30,180} MINUTES=${MINUTES:-12} KIND=$1 SKIP=$2 timed measure
+}
+merge() {
+  # As after a day: older months are one part, and this one has several.
+  local now month merges=()
+  now=$(date -u +%Y%m)
+  for month in $(sql "SELECT DISTINCT partition FROM system.parts WHERE table = 'events' AND active AND partition != '$now' ORDER BY 1"); do
+    while (($(jobs -rp | wc -l) > ${MERGES:-1})); do sleep 1; done
+    sql "OPTIMIZE TABLE events PARTITION $month FINAL" &
+    merges+=($!)
+  done
+  for month in "${merges[@]}"; do wait "$month"; done
+  for table in persons person_overrides groups; do sql "OPTIMIZE TABLE $table FINAL"; done
+}
 image=$(grep -o 'clickhouse/clickhouse-server:[^ ]*' deploy/compose.yml | head -1)
 
 case ${1:-} in
 fill)
+  # What 90 million events need, with a month twice while it is merged.
+  need=$((3 + EVENTS / 4000000))
   free=$(df --output=avail -BG / | tail -1 | tr -dc 0-9)
-  # Few events need little, and leave room for others on this computer.
-  export INSERTS=8 BLOCK=500000
-  cores=$(nproc) memory=14g disk=25
-  if ((${EVENTS:-90000000} <= 10000000)); then cores=4 memory=2500m disk=6 INSERTS=1 BLOCK=100000; fi
-  ((free >= disk)) || { echo "only $free GB of disk are free"; exit 3; }
-  docker rm -fv "$name" >/dev/null 2>&1 || true
-  config
-  docker run -d --name "$name" --label job=rewrite --cpus "$cores" --memory "$memory" --memory-swap "$memory" --ulimit nofile=262144:262144 \
-    -e CLICKHOUSE_DB=analytics -e CLICKHOUSE_USER=analytics -e CLICKHOUSE_PASSWORD=speed -e CLICKHOUSE_READ_PASSWORD=speed \
-    -e CLICKHOUSE_SKIP_USER_SETUP=1 -p "127.0.0.1:$port:8123" \
-    -v "$state/clickhouse-server.xml:/etc/clickhouse-server/config.d/analytics.xml:ro" \
-    -v "$state/clickhouse-users.xml:/etc/clickhouse-server/users.d/analytics.xml:ro" "$image" >/dev/null
-  ready
-  timed fill
+  ((free >= need)) || { echo "only $free GB of disk are free, it needs $need"; exit 3; }
+  build
+  docker volume create --label job=rewrite "$name" >/dev/null
+  start "${CPUS:-4}" "${MEMORY:-5g}"
+  # What ClickHouse holds itself. The files that Linux keeps in memory come on top, up to the limit.
+  echo 0 >"$state/peak"
+  while sleep 3; do
+    now=$(docker exec "$name" awk '$1 == "anon" {print int($2 / 1048576)}' /sys/fs/cgroup/memory.stat 2>/dev/null) || break
+    ((now <= $(<"$state/peak"))) || echo "$now" >"$state/peak"
+  done &
+  INSERTS=${INSERTS:-3} timed fill
   full
-  echo "filled after $SECONDS s"
-  # As after a day: older months are one part, and this one has several.
-  now=$(date -u +%Y%m)
-  sql "SELECT DISTINCT partition FROM system.parts WHERE table = 'events' AND active AND partition != '$now'" |
-    xargs -P 4 -I{} docker exec "$name" clickhouse-client --user analytics --password speed -d analytics \
-      --receive_timeout 3000 -q "OPTIMIZE TABLE events PARTITION {} FINAL"
-  for table in persons person_overrides groups; do sql "OPTIMIZE TABLE $table FINAL"; done
-  echo "merged after $SECONDS s"
+  echo "events in one insert, median and longest ms, and MB at most:"
+  sql "SYSTEM FLUSH LOGS query_log"
+  sql "SELECT count(), quantile(0.5)(query_duration_ms), max(query_duration_ms), intDiv(max(memory_usage), 1000000) FROM system.query_log WHERE type = 'QueryFinish' AND query LIKE 'INSERT INTO events (team_id%'"
+  echo "filled after $SECONDS s, ClickHouse held $(<"$state/peak") MB at most"
+  merge
+  # Normally a job of the server says this, when the sessions of all older events are there.
+  if [[ $(sql "EXISTS TABLE sessions_ready") == 1 ]]; then
+    sql "TRUNCATE TABLE sessions_ready"
+    sql "INSERT INTO sessions_ready VALUES (now64(6, 'UTC'))"
+    sql "OPTIMIZE TABLE sessions FINAL"
+    echo "sessions: $(sql "SELECT sum(rows), formatReadableSize(sum(bytes_on_disk)) FROM system.parts WHERE active AND table = 'sessions'")"
+  fi
+  echo "merged after $SECONDS s, ClickHouse held $(<"$state/peak") MB at most"
   sql "SELECT partition, count(), sum(rows), formatReadableSize(sum(bytes_on_disk)) FROM system.parts WHERE active AND table = 'events' GROUP BY 1 ORDER BY 1"
   sql "SELECT name, formatReadableSize(sum(column_data_compressed_bytes)) FROM (SELECT column AS name, column_data_compressed_bytes FROM system.parts_columns WHERE active AND table = 'events') GROUP BY 1 ORDER BY sum(column_data_compressed_bytes) DESC LIMIT 12"
-  size 2 2g
+  echo "all tables: $(sql "SELECT formatReadableSize(sum(bytes_on_disk)) FROM system.parts WHERE active")"
   ;;
-measure) ready; full; timed measure ;;
-load) ready; full; timed load ;;
+merge) start "${CPUS:-4}" "${MEMORY:-5g}"; merge ;;
+trends) part "$1"; insights trends session ;;
+funnels) part "$1"; insights funnel "" ;;
+retention) part "$1"; insights retention session,persons ;;
+paths) part "$1"; insights lifecycle,stickiness,paths,persons session ;;
+sessions) part "$1"; insights session "" ;;
+web)
+  part "$1"
+  RANGES=${RANGES:-7,30} MINUTES=${MINUTES:-6} timed measure web_speed
+  RANGES=${RANGES:-7,30} MINUTES=2 timed web_page web_speed
+  ;;
+long) part "$1"; timed long ;;
+load) part "$1"; timeout 14m cargo test -q --release -p app-query --test insight_speed -- --ignored --exact --nocapture load ;;
+cohorts)
+  cargo test -q --release -p app-cohorts --test speed --no-run
+  start 2 2g
+  full
+  timeout --kill-after=60 14m tools/test/cohort-speed || echo "cohorts ended with $?"
+  docker rm -fv "cohort-speed-$LANE" >/dev/null 2>&1 || true
+  ;;
 dashboards) tools/test/insight-speed fill && tools/test/insight-speed load ;;
-web) ready; full; timed measure web_speed ;;
-web-page) ready; full; timed web_page web_speed ;;
 all)
-  part() { # part <minutes> <words...>: what does not finish is cut off, and the next one goes on
-    echo "== ${*:2}, at $((SECONDS / 60)) min"
-    timeout "$1m" env RANGES="${RANGES:-7,30,180}" tools/test/insight-speed "${@:2}" || echo "== ${*:2} ended with $?"
-  }
   tools/test/insight-speed fill
-  # What is slow first: it is the reason for all this.
-  RANGES=30,180 part 13 measure
-  RANGES=7 part 3 measure
-  RANGES=7,30 MINUTES=3 part 5 web
-  RANGES=7,30 MINUTES=1 part 2 web-page
-  part 12 load
-  # Last, since it adds rows of its own and takes them away again.
-  echo "== cohorts, at $((SECONDS / 60)) min"
-  timeout --kill-after=60 15m tools/test/cohort-speed || echo "== cohorts ended with $?"
-  docker rm -fv "cohort-speed-$LANE" 2>/dev/null || true
+  for one in trends funnels retention paths sessions web long load cohorts; do
+    tools/test/insight-speed "$one" || echo "== $one ended with $?"
+  done
   ;;
-restart) config; size 2 2g ;;
-sql) sql "$2" ;;
-clean) docker rm -fv "$name"; rm -rf "$state" ;;
-*) sed -n 2,13p "$0"; exit 2 ;;
+sql) if is_running; then sql "$2"; else start 2 2g; sql "$2"; fi ;;
+stop) docker stop "$name"; docker rm "$name" ;;
+clean) docker rm -f "$name" >/dev/null 2>&1 || true; docker volume rm "$name"; rm -rf "$state" ;;
+*) sed -n 2,23p "$0"; exit 2 ;;
 esac

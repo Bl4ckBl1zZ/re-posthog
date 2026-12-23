@@ -45,7 +45,8 @@ Days and weeks are those of the project: its time zone and its first day of the 
 ## Speed
 
 `tools/test/insight-speed` fills a ClickHouse that has the limits of the real one with 90
-million events, and measures all insights over 7, 30 and 180 days.
+million events, once, and then measures all insights over 7, 30 and 180 days in parts that can
+be repeated: see the first lines of the file.
 
 ## Many at the same time
 
