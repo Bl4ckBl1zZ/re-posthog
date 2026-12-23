@@ -258,17 +258,17 @@ impl Section {
     }
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Report {
     /// Version of this format.
     pub format: u32,
-    pub tool: &'static str,
+    pub tool: String,
     pub step: String,
     pub source: String,
     pub started_at: DateTime<Utc>,
     pub finished_at: DateTime<Utc>,
     pub paused_seconds: u64,
-    pub result: &'static str,
+    pub result: String,
     pub exit_code: u8,
     /// What a copy would leave out, over all sections.
     pub skipped: Vec<Skipped>,
@@ -321,13 +321,13 @@ impl Report {
         };
         Self {
             format: 1,
-            tool: env!("CARGO_PKG_VERSION"),
+            tool: env!("CARGO_PKG_VERSION").into(),
             step: step.into(),
             source: source.into(),
             started_at,
             finished_at: Utc::now(),
             paused_seconds: 0,
-            result,
+            result: result.into(),
             exit_code,
             skipped: skipped.collect(),
             findings,

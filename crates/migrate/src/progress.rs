@@ -239,7 +239,7 @@ fn by_key(step: &str, findings: &[Finding]) -> BTreeMap<String, (Finding, Extent
     out
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct StoredFinding {
     pub id: i64,
     pub step: String,

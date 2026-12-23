@@ -58,6 +58,11 @@ uuid.workspace = true
 [target.'cfg(unix)'.dependencies]
 rustix.workspace = true
 
+[build-dependencies]
+proc-macro2 = "1"
+serde_json.workspace = true
+syn = { version = "2", default-features = false, features = ["parsing"] }
+
 [dev-dependencies]
 app-core = { workspace = true, features = ["testing"] }
 http-body-util.workspace = true

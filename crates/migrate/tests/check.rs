@@ -651,6 +651,15 @@ async fn the_source_is_never_taken_for_the_target() {
 #[tokio::test(flavor = "multi_thread")]
 async fn the_tables_of_a_real_posthog() {
     let fixture = Fixture::real("real_tables").await;
+    fixture
+        .sql(
+            "INSERT INTO posthog_experiment (id, name, filters, start_date, end_date, created_at, \
+               updated_at, archived, type, feature_flag_id, team_id, only_count_matured_users) \
+             SELECT n, 'x', '{}', now(), CASE n WHEN 902 THEN now() END, now(), now(), false, \
+               CASE n WHEN 903 THEN 'product' ELSE 'web' END, 1, 1, false \
+             FROM generate_series(901, 903) n",
+        )
+        .await;
     let report = fixture.check().await;
     let found = findings(&report);
     let about = |found: &&String| {
@@ -658,4 +667,176 @@ async fn the_tables_of_a_real_posthog() {
     };
     let odd: Vec<&String> = found.iter().filter(about).collect();
     assert!(odd.is_empty(), "{odd:#?}");
+    expect(
+        &found,
+        &[&[
+            "warning experiments [web]",
+            "change pages without code",
+            "(1)",
+        ]],
+    );
+    // Also what there is none of.
+    let seen = table(&report, "others", "What visitors of your apps can notice");
+    assert_eq!(seen.len(), 6, "{seen:?}");
+    assert!(
+        seen.contains(&json!(["running web experiments without code", 1])),
+        "{seen:?}"
+    );
+}
+
+fn counts(report: &Value) -> String {
+    let report = serde_json::from_value(report.clone()).unwrap();
+    app_migrate::counts::text(&report)
+}
+
+/// All that people have typed at the source, and all addresses and keys.
+const TYPED: &str = "SELECT DISTINCT text FROM (
+    SELECT name FROM posthog_organization UNION ALL SELECT name FROM posthog_project
+    UNION ALL SELECT name FROM posthog_team UNION ALL SELECT api_token FROM posthog_team
+    UNION ALL SELECT email FROM posthog_user UNION ALL SELECT first_name FROM posthog_user
+    UNION ALL SELECT key FROM posthog_featureflag UNION ALL SELECT name FROM posthog_featureflag
+    UNION ALL SELECT name FROM posthog_cohort UNION ALL SELECT name FROM posthog_dashboard
+    UNION ALL SELECT name FROM posthog_dashboarditem UNION ALL SELECT name FROM posthog_action
+    UNION ALL SELECT name FROM posthog_eventdefinition
+    UNION ALL SELECT name FROM posthog_propertydefinition WHERE name !~ '^\\$'
+    UNION ALL SELECT label FROM posthog_personalapikey
+    UNION ALL SELECT distinct_id FROM posthog_persondistinctid
+    UNION ALL SELECT uuid::text FROM posthog_person
+    UNION ALL SELECT id::text FROM posthog_organization
+) typed (text) WHERE length(text) > 5
+    -- These cohorts have words of ours as names.
+    AND text NOT IN ('current', 'oldest', 'groups', 'Member')";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_counts_name_nobody_and_nothing() {
+    let fixture = Fixture::new("counts").await;
+    let run = fixture.run(&["check", "--format", "json"]).await;
+    let report = run.report();
+    let file = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(file.path(), &run.out).unwrap();
+    let path = file.path().to_str().unwrap();
+
+    let full = fixture.run(&["report", path]).await;
+    assert_eq!(full.code, 0, "{}", full.said);
+    assert!(full.out.contains("STOP: solve or accept these"));
+    let shown = fixture.run(&["report", path, "--counts"]).await;
+    assert_eq!((shown.code, &shown.out), (0, &counts(&report)));
+
+    let typed: Vec<String> = sqlx::query_scalar(TYPED)
+        .fetch_all(&fixture.postgres)
+        .await
+        .unwrap();
+    assert!(typed.len() > 50, "{}", typed.len());
+    let told: Vec<&String> = typed
+        .iter()
+        .filter(|text| shown.out.contains(*text))
+        .collect();
+    assert_eq!(told, Vec::<&String>::new(), "{}", shown.out);
+
+    // And it still says what it is about.
+    // The facts and tables below can be a list of ids.
+    let findings = shown.out.split("\n== ").next().unwrap();
+    let empty: Vec<&str> = findings
+        .lines()
+        .filter(|line| line.ends_with(": …"))
+        .collect();
+    assert_eq!(empty, Vec::<&str>::new(), "{}", shown.out);
+    for text in [
+        "roles give access",
+        "cannot be converted",
+        "in none of the stores",
+    ] {
+        assert!(shown.out.contains(text), "{text}\n{}", shown.out);
+    }
+}
+
+/// The texts of this table are not in our source, but in a file for the page.
+#[test]
+fn lost_looks_are_named_in_the_counts() {
+    let looks: Value = serde_json::from_str(include_str!(
+        "../../../web/src/features/insights/lost-looks.json"
+    ))
+    .unwrap();
+    let rows = looks.as_object().unwrap().iter().flat_map(|(owner, keys)| {
+        let keys = keys.as_object().unwrap().iter();
+        keys.map(move |(key, look)| (look["what"].clone(), json!(format!("{owner}.{key}"))))
+    });
+    let rows: Vec<Value> = rows
+        .map(|(what, key)| json!(["insights", what, key, 3, "41, 42"]))
+        .collect();
+    let report = json!({
+        "format": 1, "tool": "", "step": "check", "source": "",
+        "started_at": "2026-10-13T10:00:00Z", "finished_at": "2026-10-13T10:00:09Z",
+        "paused_seconds": 0, "result": "warnings", "exit_code": 3, "skipped": [], "findings": [],
+        "sections": [{
+            "id": "x", "title": "Insights and dashboards", "seconds": 0.1, "skipped": [],
+            "findings": [], "facts": [], "unanswered": [],
+            "tables": [{"title": "Lost looks and settings", "columns": ["what"], "rows": rows,
+                "more": 0}],
+        }],
+    });
+    let shown = counts(&report);
+    assert!(
+        !rows.is_empty() && shown.contains("Lost looks and settings"),
+        "{shown}"
+    );
+    for row in &rows {
+        let line = format!(
+            "insights | {} | {} | 3 | …",
+            row[1].as_str().unwrap(),
+            row[2].as_str().unwrap()
+        );
+        assert!(shown.contains(&line), "{line} is not in\n{shown}");
+    }
+}
+
+#[test]
+fn whatever_stands_in_a_report_is_hidden_in_the_counts() {
+    let secrets = [
+        "Jane Doe",
+        "jane@acme.test",
+        "10.2.3.4",
+        "phc_acmeacme",
+        "acme-pricing",
+        "relation \"acme\" does not exist",
+        "SELECT acme",
+    ];
+    for secret in secrets {
+        let finding = json!({
+            "id": 7, "step": "check", "severity": "warning", "entity": "tables", "item": secret,
+            "reason": format!("there are {secret} or more; the rest was not looked at"),
+            "count": 3, "accepted_at": null,
+        });
+        let report = json!({
+            "format": 1, "tool": secret, "step": "check", "source": secret,
+            "started_at": "2026-10-13T10:00:00Z", "finished_at": "2026-10-13T10:00:09Z",
+            "paused_seconds": 0, "result": "blocked", "exit_code": 4,
+            "skipped": [{"entity": secret, "reason": secret, "count": 1}],
+            "findings": [finding],
+            "sections": [{
+                "id": "x", "title": secret, "seconds": 0.1, "skipped": [], "findings": [],
+                "facts": [[secret, secret], ["flags", 12], [secret, [secret]], ["users", {"a": secret}],
+                    ["ClickHouse version", "24.8.1.2"], ["disk space needed, about", "12.3 GB"]],
+                "tables": [{"title": secret, "columns": [secret], "rows": [[secret], [5]], "more": 0}],
+                "unanswered": [{"question": secret, "problem": secret}],
+            }],
+        });
+        let shown = counts(&report);
+        for part in secret
+            .split([' ', '"'])
+            .filter(|part| !["", "does", "not", "SELECT"].contains(part))
+        {
+            assert!(!shown.contains(part), "{part} of {secret} in\n{shown}");
+        }
+        for text in [
+            "BLOCKED",
+            "3  tables [",
+            "or more; the rest was not looked at",
+            "flags: 12",
+            "24.8.1.2",
+            "12.3 GB",
+        ] {
+            assert!(shown.contains(text), "{text} is not in\n{shown}");
+        }
+    }
 }

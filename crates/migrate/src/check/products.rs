@@ -398,6 +398,70 @@ pub async fn others(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckErr
     }
     let columns = ["what", "live rows", "last change"];
     section.table("Not in the new instance", &columns, rows);
+    visible(ctx, section).await
+}
+
+/// What visitors of the apps would notice themselves, also if there is none of it: what, table,
+/// columns that it needs, condition.
+const VISIBLE: &[(&str, &str, &[&str], &str)] = &[
+    (
+        "active flags in version 2 (rules)",
+        "posthog_featureflag",
+        &["filters"],
+        "active AND NOT coalesce(deleted, false) AND filters->>'version' = '2'",
+    ),
+    (
+        RUNNING,
+        "posthog_experiment",
+        &["type"],
+        "type = 'web' AND start_date IS NOT NULL AND end_date IS NULL AND NOT coalesce(deleted, false)",
+    ),
+    (
+        "active site apps and site destinations",
+        "posthog_hogfunction",
+        &["type"],
+        "type IN ('site_app', 'site_destination') AND enabled AND NOT deleted",
+    ),
+    (
+        "active transformations",
+        "posthog_hogfunction",
+        &["type"],
+        "type = 'transformation' AND enabled AND NOT deleted",
+    ),
+    (
+        "active plugins",
+        "posthog_pluginconfig",
+        &["enabled"],
+        "enabled",
+    ),
+    ("product tours", "product_tours_producttour", &[], "true"),
+];
+
+const RUNNING: &str = "running web experiments without code";
+
+async fn visible(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckError> {
+    let mut rows = Vec::new();
+    for (what, table, columns, live) in VISIBLE {
+        let is_there = ctx.has_table(table);
+        if !is_there || !columns.iter().all(|column| ctx.schema.has(table, column)) {
+            rows.push(vec![json!(what), json!(0)]);
+            continue;
+        }
+        let sql = format!("SELECT count(*) FROM {table} WHERE {live}");
+        let count: Result<(i64,), _> = ctx.pg(table, sql).one().await;
+        let Some((count,)) = answer(section, what, count)? else {
+            continue;
+        };
+        rows.push(vec![json!(what), json!(count)]);
+        // The others have findings of their own.
+        if *what == RUNNING {
+            let reason = "are running and change pages without code. That stops with the switch: visitors \
+                          see the page as it is. Build the variant into the page with the flag, or end them";
+            section.warn("experiments", "web", reason, count);
+        }
+    }
+    let columns = ["what", "number"];
+    section.table("What visitors of your apps can notice", &columns, rows);
     Ok(())
 }
 

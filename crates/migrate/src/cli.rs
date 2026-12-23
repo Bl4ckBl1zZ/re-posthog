@@ -10,6 +10,7 @@ use tokio_util::sync::CancellationToken;
 use crate::check::{self, CheckError};
 use crate::config::{Config, ConfigError, HELP};
 use crate::copy::{self, CopyError};
+use crate::counts;
 use crate::cutover;
 use crate::history::{self, HistoryError, Step};
 use crate::progress::{MemoryProgress, Progress, ProgressError, TargetProgress};
@@ -139,6 +140,16 @@ enum Command {
     /// Gives up the way back after the cutover: forgets at once which people were deleted here,
     /// which otherwise happens after 30 days, and which values the copy has replaced here.
     Close,
+    /// Prints a report that was saved with `--format json`. Connects to nothing.
+    Report {
+        /// The saved report [what comes on standard input]
+        #[arg(value_name = "FILE")]
+        file: Option<PathBuf>,
+        /// Only counts and kinds, to show it to others: no names, ids, addresses, keys or
+        /// texts of the source.
+        #[arg(long)]
+        counts: bool,
+    },
     /// Lists findings with their numbers.
     Findings,
     /// Accepts findings, so that they no longer stop the migration.
@@ -269,6 +280,15 @@ pub async fn run(
             return exit::USAGE;
         }
     };
+    if let Command::Report { file, counts } = &arguments.command {
+        return match show(file.as_deref(), *counts, out) {
+            Ok(()) => exit::CLEAN,
+            Err(error) => {
+                say(&format!("error: {error}"));
+                error.code()
+            }
+        };
+    }
     let config = Config::load(
         environment,
         arguments.config.as_deref(),
@@ -293,6 +313,30 @@ pub async fn run(
         }
     }
 }
+
+fn show(
+    file: Option<&std::path::Path>,
+    counts: bool,
+    out: &mut (dyn Write + Send),
+) -> Result<(), CliError> {
+    let saved = match file {
+        Some(file) => std::fs::read_to_string(file),
+        None => std::io::read_to_string(std::io::stdin()),
+    };
+    // What serde says can have a part of the report.
+    let report: Report = saved
+        .ok()
+        .and_then(|saved| serde_json::from_str(&saved).ok())
+        .ok_or(CliError::Usage(NO_REPORT))?;
+    let text = if counts {
+        counts::text(&report)
+    } else {
+        report.to_text()
+    };
+    Ok(out.write_all(text.as_bytes())?)
+}
+
+const NO_REPORT: &str = "this is not a report that was saved with --format json";
 
 async fn execute(
     command: Command,
@@ -719,6 +763,7 @@ async fn work(
             )?;
             Ok(exit::CLEAN)
         }
+        Command::Report { .. } => Ok(exit::CLEAN),
         Command::Findings => {
             let target = target.ok_or(CliError::Usage(NEED_TARGET))?;
             for finding in target.findings().await? {
