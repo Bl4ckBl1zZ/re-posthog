@@ -115,15 +115,16 @@ test("a subscription made on an insight sends its numbers, by hand and as planne
   await dialog.getByLabel("Webhook address").fill(`${hook.url}/report`);
   await dialog.getByRole("button", { name: "Create subscription" }).click();
   await expect(page.getByText("Subscription created")).toBeVisible();
-  await expect.poll(() => hook.received.length, { timeout: 30_000 }).toBe(1);
-  expect(hook.received[0].path).toBe("/report");
-  expect(hook.received[0].body).toContain("Refunds of the week");
-  expect(hook.received[0].body).toMatch(/\b3\b/);
+  await expect.poll(async () => (await hook.received()).length, { timeout: 30_000 }).toBe(1);
+  const [first] = await hook.received();
+  expect(first.path).toBe("/report");
+  expect(first.body).toContain("Refunds of the week");
+  expect(first.body).toMatch(/\b3\b/);
 
   // Its time comes.
   await data.sql(`UPDATE subscriptions SET next_delivery_date = now() - interval '1 minute' WHERE team_id = ${data.team.id};`);
-  await expect.poll(() => hook.received.length, { timeout: 90_000 }).toBe(2);
-  expect(hook.received[1].path).toBe("/report");
+  await expect.poll(async () => (await hook.received()).length, { timeout: 90_000 }).toBe(2);
+  expect((await hook.received())[1].path).toBe("/report");
 
   await page.getByRole("button", { name: "Alerts and subscriptions" }).click();
   await page.getByRole("menuitem", { name: "Its subscriptions" }).click();
