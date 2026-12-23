@@ -157,6 +157,30 @@ pub(crate) async fn delete(
     if persons.is_empty() {
         return Ok(0);
     }
+    let requested_at = work.now;
+    let uuids = remove(&mut work, persons, delete_events).await?;
+    let count = uuids.len();
+    for uuid in uuids {
+        let detail = json!({"delete_events": delete_events});
+        record(&mut work, access, uuid, "deleted", detail).await?;
+    }
+    if delete_events {
+        let request = Request { team, requested_at };
+        let job = erase::job(&request).map_err(ApiError::internal)?;
+        context.jobs.enqueue_in(&mut work.transaction, job).await?;
+    }
+    work.commit().await?;
+    Ok(count)
+}
+
+/// Removes persons that the caller has locked, with everything that belongs to them, and
+/// notes that they were deleted at `work.now`. Returns their uuids.
+pub(crate) async fn remove(
+    work: &mut Work,
+    persons: Vec<(i64, Uuid)>,
+    delete_events: bool,
+) -> Result<Vec<Uuid>, ApiError> {
+    let team = work.team;
     let (ids, uuids): (Vec<_>, Vec<_>) = persons.into_iter().unzip();
     let owned: Vec<(i64, String)> = sqlx::query_as(
         "DELETE FROM person_distinct_ids WHERE team_id = $1 AND person_id = ANY($2)
@@ -205,7 +229,7 @@ pub(crate) async fn delete(
         .bind(&ids)
         .execute(&mut *work.transaction)
         .await?;
-    forget_results(&mut work, &gone.into_iter().collect()).await?;
+    forget_results(work, &gone.into_iter().collect()).await?;
 
     // The same ids can come back with another person, which must not be hidden by
     // what ClickHouse knows from now.
@@ -218,18 +242,7 @@ pub(crate) async fn delete(
         outbox.add("override", row);
     }
     work.enqueue(outbox).await?;
-    let count = uuids.len();
-    for uuid in uuids {
-        let detail = json!({"delete_events": delete_events});
-        record(&mut work, access, uuid, "deleted", detail).await?;
-    }
-    if delete_events {
-        let request = Request { team, requested_at };
-        let job = erase::job(&request).map_err(ApiError::internal)?;
-        context.jobs.enqueue_in(&mut work.transaction, job).await?;
-    }
-    work.commit().await?;
-    Ok(count)
+    Ok(uuids)
 }
 
 /// The results of the last batch have the properties of its persons.

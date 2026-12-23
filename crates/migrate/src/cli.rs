@@ -65,16 +65,31 @@ enum Command {
         /// Recordings, out of the object stores, instead of the app data.
         #[arg(long)]
         recordings: bool,
+        /// Also delete persons here that are gone at the source if they are more than a
+        /// fifth of all. Without this it stops there, since that looks like a mistake.
+        #[arg(long)]
+        allow_many_deletes: bool,
         /// What to print.
         #[arg(long, value_enum, default_value_t = Format::Text)]
         format: Format,
     },
-    /// Compares the copy with the source: rows, a sample of persons, the results of flags for
-    /// them, and saved insights.
+    /// Compares the copy with the source: rows, every person, the results of flags for a sample
+    /// of them, and saved insights with their numbers, if there is a key for the old server.
     Verify {
         /// The history of events instead: by environment, day and name.
         #[arg(long)]
         events: bool,
+        /// First day for the numbers of insights, such as 2026-01-31. Events of these days must
+        /// be here [30 days before the last one]
+        #[arg(long, value_name = "DATE")]
+        from: Option<chrono::NaiveDate>,
+        /// Last day [two days ago]
+        #[arg(long, value_name = "DATE")]
+        to: Option<chrono::NaiveDate>,
+        /// Also ask the old server for the flags of 50 persons of each environment. It makes no
+        /// events there.
+        #[arg(long)]
+        old_flags: bool,
         /// What to print.
         #[arg(long, value_enum, default_value_t = Format::Text)]
         format: Format,
@@ -401,6 +416,7 @@ async fn work(
             events,
             recordings,
             format,
+            ..
         } if events || recordings => {
             let target = target.ok_or(CliError::Usage(NEED_TARGET))?;
             let source = connect(config, say, cancel).await?;
@@ -415,6 +431,7 @@ async fn work(
         Command::Verify {
             events: true,
             format,
+            ..
         } => {
             let target = target.ok_or(CliError::Usage(NEED_TARGET))?;
             let source = connect(config, say, cancel).await?;
@@ -422,16 +439,37 @@ async fn work(
             let report = run_history(step, config, &source, &target, say).await?;
             print(&report, format, out)
         }
-        Command::Copy { format, .. } => {
+        Command::Copy {
+            allow_many_deletes,
+            format,
+            ..
+        } => {
             let target = target.ok_or(CliError::Usage(NEED_TARGET))?;
             let source = connect(config, say, cancel).await?;
-            let report = copy::run(config, &source, &target, say).await?;
+            let options = copy::Options {
+                many_deletes: allow_many_deletes,
+            };
+            let report = copy::run(config, &source, &target, options, say).await?;
             print(&report, format, out)
         }
-        Command::Verify { format, .. } => {
+        Command::Verify {
+            from,
+            to,
+            old_flags,
+            format,
+            ..
+        } => {
+            if from.zip(to).is_some_and(|(from, to)| from > to) {
+                return Err(CliError::Usage("--from is after --to"));
+            }
+            let options = verify::Options {
+                from,
+                to,
+                old_flags,
+            };
             let target = target.ok_or(CliError::Usage(NEED_TARGET))?;
             let source = connect(config, say, cancel).await?;
-            let report = verify::run(config, &source, &target, say).await?;
+            let report = verify::run(config, &source, &target, &options, say).await?;
             print(&report, format, out)
         }
         Command::Cutover {
@@ -450,11 +488,11 @@ async fn work(
                 if !without_history {
                     last_recordings(config, &source, &target, say, &cancel).await?;
                 }
-                copy::run(config, &source, &target, say).await?;
-                verify::run(config, &source, &target, say).await?;
+                copy::run(config, &source, &target, copy::Options::default(), say).await?;
                 if !without_history {
                     last_events(config, &source, &target, say, &cancel).await?;
                 }
+                verify::run(config, &source, &target, &verify::Options::default(), say).await?;
                 // The last copy can have found something new.
                 open = cutover::open(&target, without_history).await?;
                 if open.is_empty() {

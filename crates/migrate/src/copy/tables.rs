@@ -1209,10 +1209,18 @@ fn flag(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
     }
     let team = old.number("team_id").and_then(|id| cx.env.teams.get(&id));
     if team.is_some_and(|team| cx.env.environments(team.project) > 1) {
-        let reason = "belong to a project with more than one environment. At the source they work \
-                      in all of them, here only in the one they were copied to. Make them in the \
-                      others if they are needed there";
-        cx.notes.add(Blocker, "", reason, &id);
+        let severity = if old.is("is_remote_configuration") {
+            Warning
+        } else {
+            Info
+        };
+        // `/flags` there reads the flags of the environment of the token, and saving a flag
+        // moves it to the main environment. Copies elsewhere would switch features on.
+        let reason = "belong to a project with more than one environment. The SDKs get them only \
+                      with the token of the environment that has them, at the source and here. \
+                      Payloads of remote config are given to all its environments there, here \
+                      only to that one";
+        cx.notes.add(severity, "", reason, &id);
     }
     let contexts = cx.side(
         "posthog_featureflagevaluationcontext",

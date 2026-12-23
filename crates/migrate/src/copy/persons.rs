@@ -4,13 +4,15 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 
 use app_core::ids::TeamId;
-use app_core::persons::{GroupChange, ImportedPerson, PersonStore as _};
+use app_core::persons::ImportedPerson;
 use app_persons::PgPersons;
+use app_persons::sync::{GroupKey, Revision, fingerprint};
 use chrono::{DateTime, Utc};
 use serde::Deserialize;
-use serde_json::Value;
+use serde_json::{Map, Value};
 use uuid::Uuid;
 
+use super::gone;
 use super::row::Old;
 use super::write::{Notes, Sums};
 use super::{Copy, CopyError};
@@ -25,7 +27,7 @@ pub const OVERRIDES: &str = "flag_hash_key_overrides";
 const HUGE: &str = "hold a number above 1e308, which is text at the new instance";
 
 /// Without what the database says: that can hold data.
-fn stored<T>(result: Result<T, app_core::error::ApiError>) -> Result<T, CopyError> {
+pub fn stored<T>(result: Result<T, app_core::error::ApiError>) -> Result<T, CopyError> {
     result.map_err(|_| CopyError::Stop("the target could not store persons or groups".into()))
 }
 
@@ -34,7 +36,7 @@ fn moment(row: &Old, name: &str) -> DateTime<Utc> {
 }
 
 /// Ids of the environments that were copied.
-async fn teams(copy: &Copy<'_>) -> Result<BTreeSet<i64>, CopyError> {
+pub async fn teams(copy: &Copy<'_>) -> Result<BTreeSet<i64>, CopyError> {
     let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM teams")
         .fetch_all(copy.pool())
         .await?;
@@ -88,7 +90,7 @@ pub async fn persons(copy: &Copy<'_>) -> Result<(), CopyError> {
     let Some(mut at) = copy.start(PERSONS).await? else {
         return Ok(());
     };
-    loop {
+    while !copy.all_pages(&at) {
         let page = pages.page(&copy.ctx.source.persons, at.after()).await?;
         let mut notes = Notes::default();
         let mut sums = Sums {
@@ -157,11 +159,13 @@ pub async fn persons(copy: &Copy<'_>) -> Result<(), CopyError> {
             }
             rounds[last.2].entry(team).or_default().push(person);
         }
-        for round in rounds {
+        for (number, round) in rounds.into_iter().enumerate() {
             for (team, persons) in round {
                 let count = persons.len() as i64;
-                let report = stored(store.import(TeamId(team), persons).await)?;
-                let skipped = i64::try_from(report.skipped).unwrap_or(0).min(count);
+                let is_first = number == 0;
+                let skipped =
+                    gone::store_persons(copy, &store, team, persons, is_first, &mut notes).await?;
+                let skipped = skipped.min(count);
                 if skipped > 0 {
                     let reason = "persons were deleted at the new instance, and stay deleted";
                     notes.count(Info, "", reason, skipped);
@@ -171,12 +175,14 @@ pub async fn persons(copy: &Copy<'_>) -> Result<(), CopyError> {
         }
         sums.skipped = sums.read - sums.written;
         // Importing a page again changes nothing, so it can be saved after that.
-        if !copy.save(&mut at, page.next, sums, notes).await? {
-            break;
-        }
+        copy.save(&mut at, page.next, sums, notes).await?;
     }
-    copy.end(PERSONS).await
+    let mut notes = Notes::default();
+    gone::persons(copy, &store, &teams, &mut notes).await?;
+    copy.end_with(PERSONS, notes).await
 }
+
+type Group = (GroupKey, Map<String, Value>);
 
 pub async fn groups(copy: &Copy<'_>) -> Result<(), CopyError> {
     let store = PgPersons::new(copy.pool().clone());
@@ -194,7 +200,7 @@ pub async fn groups(copy: &Copy<'_>) -> Result<(), CopyError> {
             read: page.rows.len() as i64,
             ..Sums::default()
         };
-        let mut changes: BTreeMap<i64, Vec<GroupChange>> = BTreeMap::new();
+        let mut changes: BTreeMap<i64, Vec<Group>> = BTreeMap::new();
         for (id, text) in Copy::texts(&page)? {
             let Some((row, huge)) = Old::read(&text) else {
                 let reason = "have properties that this program cannot read. They were not copied";
@@ -216,16 +222,17 @@ pub async fn groups(copy: &Copy<'_>) -> Result<(), CopyError> {
                 Value::Object(properties) => properties.clone(),
                 _ => serde_json::Map::new(),
             };
-            changes.entry(team).or_default().push(GroupChange {
+            let key = GroupKey {
                 type_index,
                 key: row.any_text(&["group_key"]).to_owned(),
-                set,
-                timestamp: moment(&row, "created_at"),
-            });
+                created_at: moment(&row, "created_at"),
+            };
+            changes.entry(team).or_default().push((key, set));
         }
         for (team, changes) in changes {
-            sums.written += changes.len() as i64;
-            stored(store.apply_groups(TeamId(team), changes).await)?;
+            let count = changes.len();
+            let missing = store_groups(copy, &store, team, changes, &mut notes).await?;
+            sums.written += (count - missing) as i64;
         }
         sums.skipped = sums.read - sums.written;
         if !copy.save(&mut at, page.next, sums, notes).await? {
@@ -235,7 +242,69 @@ pub async fn groups(copy: &Copy<'_>) -> Result<(), CopyError> {
     copy.end(GROUPS).await
 }
 
-/// `uuids` and `teams` are parallel. Locks the persons, so that a merge at the same time
+/// Returns how many could not be stored.
+async fn store_groups(
+    copy: &Copy<'_>,
+    store: &PgPersons,
+    team: i64,
+    groups: Vec<Group>,
+    notes: &mut Notes,
+) -> Result<usize, CopyError> {
+    let types: Vec<i16> = groups
+        .iter()
+        .map(|(key, _)| key.type_index.into())
+        .collect();
+    let keys: Vec<String> = groups.iter().map(|(key, _)| key.key.clone()).collect();
+    let known: Vec<(i16, String, Vec<u8>)> = sqlx::query_as(
+        "SELECT type_index, group_key, hashes FROM migration_groups \
+         WHERE source = $1 AND team_id = $2 AND (type_index, group_key) IN \
+             (SELECT * FROM unnest($3::smallint[], $4::text[]))",
+    )
+    .bind(copy.target.source())
+    .bind(team)
+    .bind(&types)
+    .bind(&keys)
+    .fetch_all(copy.pool())
+    .await?;
+    let known: HashMap<(i16, String), Vec<u8>> = { known }
+        .into_iter()
+        .map(|(index, key, hashes)| ((index, key), hashes))
+        .collect();
+    let hashes: Vec<Vec<u8>> = groups.iter().map(|(_, set)| fingerprint(set)).collect();
+    let place = |key: &GroupKey| (i16::from(key.type_index), key.key.clone());
+    let revisions = groups.into_iter().map(|(key, now)| Revision {
+        // What came with events since the start of the mirror is newer than a first copy.
+        was: known.get(&place(&key)).cloned().unwrap_or_default(),
+        key,
+        now,
+    });
+    let revised = stored(store.revise_groups(TeamId(team), revisions.collect()).await)?;
+    for key in &revised.missing {
+        let reason = "have a key or properties that are too large. They were not copied";
+        notes.add(Blocker, "", reason, format!("type {}", key.type_index));
+    }
+    let both = { revised.conflicts.iter() }.filter(|key| known.contains_key(&place(key)));
+    let both = both.count() as i64;
+    if both > 0 {
+        notes.count(Info, "", gone::BOTH, both);
+    }
+    sqlx::query(
+        "INSERT INTO migration_groups (source, team_id, type_index, group_key, hashes) \
+         SELECT $1, $2, * FROM unnest($3::smallint[], $4::text[], $5::bytea[]) \
+         ON CONFLICT (source, team_id, type_index, group_key) DO UPDATE SET hashes = excluded.hashes",
+    )
+    .bind(copy.target.source())
+    .bind(team)
+    .bind(types)
+    .bind(keys)
+    .bind(hashes)
+    .execute(copy.pool())
+    .await?;
+    Ok(revised.missing.len())
+}
+
+/// `uuids` and `teams` are parallel. Members that were copied before are not added again:
+/// if they are not here, somebody has removed them here. Locks the persons, so that a merge at the same time
 /// cannot lose a member.
 const ADD_MEMBERS: &str = "WITH wanted AS (\
          SELECT DISTINCT w.team_id, w.uuid FROM unnest($2::bigint[], $3::uuid[]) w (team_id, uuid)), \
@@ -245,13 +314,44 @@ const ADD_MEMBERS: &str = "WITH wanted AS (\
          UNION \
          SELECT w.team_id, w.uuid, m.person_id FROM wanted w \
          JOIN merged_persons m ON m.team_id = w.team_id AND m.uuid = w.uuid), \
+     fresh AS (\
+         SELECT team_id, id FROM found f WHERE NOT EXISTS (\
+             SELECT 1 FROM migration_members r WHERE r.source = $4 AND r.cohort_id = $1 \
+             AND r.team_id = f.team_id AND r.person_uuid = f.uuid)), \
      locked AS (\
          SELECT p.team_id, p.uuid FROM persons p \
-         WHERE (p.team_id, p.id) IN (SELECT team_id, id FROM found) ORDER BY p.id FOR KEY SHARE), \
+         WHERE (p.team_id, p.id) IN (SELECT team_id, id FROM fresh) ORDER BY p.id FOR KEY SHARE), \
      added AS (\
          INSERT INTO static_cohort_members (cohort_id, team_id, person_uuid) \
-         SELECT $1, team_id, uuid FROM locked ON CONFLICT DO NOTHING) \
+         SELECT $1, team_id, uuid FROM locked ON CONFLICT DO NOTHING), \
+     noted AS (\
+         INSERT INTO migration_members (source, cohort_id, team_id, person_uuid, run) \
+         SELECT DISTINCT $4, $1, team_id, uuid, $5 FROM found \
+         ON CONFLICT (source, cohort_id, team_id, person_uuid) DO UPDATE SET run = excluded.run) \
      SELECT count(*) FROM (SELECT DISTINCT team_id, uuid FROM found) f";
+
+/// Members of the cohort that this run has not seen: they were removed at the source. One
+/// stays if another member there is the same person here.
+const REMOVE_MEMBERS: &str = "WITH old AS (\
+         DELETE FROM migration_members WHERE source = $1 AND cohort_id = $2 AND run <> $3 \
+         RETURNING team_id, person_uuid), \
+     person AS (\
+         SELECT p.team_id, p.id, p.uuid FROM old o \
+         JOIN persons p ON p.team_id = o.team_id AND p.uuid = o.person_uuid \
+         UNION \
+         SELECT p.team_id, p.id, p.uuid FROM old o \
+         JOIN merged_persons m ON m.team_id = o.team_id AND m.uuid = o.person_uuid \
+         JOIN persons p ON p.team_id = m.team_id AND p.id = m.person_id), \
+     removed AS (\
+         DELETE FROM static_cohort_members c USING person p \
+         WHERE c.cohort_id = $2 AND c.team_id = p.team_id AND c.person_uuid = p.uuid \
+         AND NOT EXISTS (\
+             SELECT 1 FROM migration_members r WHERE r.source = $1 AND r.cohort_id = $2 \
+             AND r.team_id = p.team_id AND r.run = $3 AND (r.person_uuid = p.uuid OR r.person_uuid \
+                 IN (SELECT m.uuid FROM merged_persons m \
+                     WHERE m.team_id = p.team_id AND m.person_id = p.id))) \
+         RETURNING 1) \
+     SELECT count(*) FROM removed";
 
 /// Members are in both databases of the source, and each of them can lack some.
 pub async fn static_members(copy: &Copy<'_>) -> Result<(), CopyError> {
@@ -346,6 +446,8 @@ pub async fn static_members(copy: &Copy<'_>) -> Result<(), CopyError> {
                     .bind(cohort)
                     .bind(teams)
                     .bind(uuids)
+                    .bind(copy.target.source())
+                    .bind(&copy.run)
                     .fetch_one(copy.pool())
                     .await?;
                 sums.read += unique.len() as i64;
@@ -356,6 +458,20 @@ pub async fn static_members(copy: &Copy<'_>) -> Result<(), CopyError> {
                 let reason = "members of static cohorts are persons that were deleted or do not \
                               exist. They were not copied";
                 notes.count(Info, &format!("cohort {cohort}"), reason, sums.skipped);
+            }
+            // Only now all members in both databases are known.
+            if store == 1 {
+                let removed: i64 = sqlx::query_scalar(REMOVE_MEMBERS)
+                    .bind(copy.target.source())
+                    .bind(cohort)
+                    .bind(&copy.run)
+                    .fetch_one(copy.pool())
+                    .await?;
+                if removed > 0 {
+                    let reason = "members of static cohorts were removed at the source since the \
+                                  last copy, and now here too";
+                    notes.count(Info, &format!("cohort {cohort}"), reason, removed);
+                }
             }
             let next = vec![cohort.to_string(), store.to_string()];
             copy.save(&mut at, Some(next), sums, notes).await?;

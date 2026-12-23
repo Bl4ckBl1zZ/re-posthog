@@ -2,6 +2,8 @@
 //!
 //! - [`tables`]: which table goes where. [`write`]: writes a page and keeps edits.
 //! - [`access`]: private projects. [`persons`]: what goes through the store of persons.
+//! - [`gone`]: persons that changed or went away at the source since the last copy.
+//! - [`deletions`]: what the source has promised to delete.
 //! - [`media`]: files in text cards.
 //!
 //! Each page is one unit in `migration_units`, saved with its rows, so a run that was
@@ -12,10 +14,12 @@
 mod access;
 mod alerts;
 mod batch_exports;
+mod deletions;
 mod destinations;
 mod early_access;
 mod env;
 mod errors;
+mod gone;
 mod media;
 pub mod paused;
 mod persons;
@@ -98,7 +102,7 @@ pub fn entities() -> Vec<String> {
     let all = of(ACCOUNTS)
         .chain([PROJECT_MEMBERS.entity])
         .chain(of(THINGS))
-        .chain([persons::GROUPS, persons::PERSONS])
+        .chain([persons::GROUPS, deletions::ENTITY, persons::PERSONS])
         .chain(tables::product().map(|spec| spec.target.entity))
         .chain([persons::MEMBERS, persons::OVERRIDES, tables::MEDIA.entity])
         .chain([symbols::SYMBOLS.entity]);
@@ -167,8 +171,16 @@ impl At {
     }
 }
 
+/// What the person at the terminal has allowed.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Options {
+    /// Delete persons that are gone at the source, even if that is a large part of all.
+    pub many_deletes: bool,
+}
+
 pub struct Copy<'a> {
     pub ctx: &'a Ctx<'a>,
+    options: Options,
     env: Env,
     target: &'a TargetProgress,
     run: String,
@@ -180,6 +192,7 @@ pub async fn run(
     config: &Config,
     source: &Source,
     target: &TargetProgress,
+    options: Options,
     say: &Say,
 ) -> Result<Report, CopyError> {
     checked(target).await?;
@@ -217,6 +230,7 @@ pub async fn run(
     };
     let copy = Copy {
         ctx: &ctx,
+        options,
         env,
         target,
         run,
@@ -325,6 +339,8 @@ impl Copy<'_> {
         }
         (self.say)("groups and persons");
         persons::groups(self).await?;
+        // First, so that somebody who was deleted and came back is copied as a new person.
+        deletions::copy(self).await?;
         persons::persons(self).await?;
         for spec in tables::product() {
             self.table(spec).await?;

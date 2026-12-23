@@ -49,7 +49,7 @@ impl PgPersons {
         }
     }
 
-    async fn begin(&self, team: TeamId) -> Result<Work, ApiError> {
+    pub(crate) async fn begin(&self, team: TeamId) -> Result<Work, ApiError> {
         Work::begin(&self.pool, team, self.steps.clone(), PATIENT).await
     }
 }
@@ -310,6 +310,17 @@ pub(crate) struct Group {
     created_at: DateTime<Utc>,
     pub(crate) properties: Properties,
     pub(crate) changed: bool,
+}
+
+impl Group {
+    /// One that has to be written.
+    pub(crate) fn new(created_at: DateTime<Utc>, properties: Properties) -> Self {
+        Self {
+            created_at,
+            properties,
+            changed: true,
+        }
+    }
 }
 
 pub(crate) type Groups = BTreeMap<(u8, String), Group>;
