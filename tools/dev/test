@@ -439,7 +439,7 @@ fake_boat() {
 #!/usr/bin/env bash
 B=$(dirname "$0")
 shift 2   # --no-update --json
-echo "$*" | head -1 | cut -c1-60 >>"$B/log"
+echo "$*" | head -1 | cut -c1-300 >>"$B/log"
 case $1 in
   list)
     n=$(cat "$B/bad-list" 2>/dev/null || echo 0)
@@ -455,7 +455,7 @@ case $1 in
     n=$(grep -c '^new' "$B/log")
     if ((n > 1)) && grep -q '^bx_new ' "$B/vms-v2"; then id=bx_new$n; fi
     sleep 0.3
-    "$B/up.sh" "$id" 3600 idle "$3" "$(sed 's/.* --label \([^ ]*\).*/\1/' <<<"$*")" "$(sed 's/.* --name \([^ ]*\).*/\1/' <<<"$*")"
+    "$B/up.sh" "$id" 3600 idle "$3" "$(sed 's/.* --label \(job=[^ ]*\).*/\1/' <<<"$*")" "$(sed 's/.* --name \([^ ]*\).*/\1/' <<<"$*")"
     if [[ -e $B/slow-new ]]; then sleep 2; fi
     if [[ -e $B/cut-new ]]; then exit 1; fi
     echo "{\"event\":\"created\",\"id\":\"$id\"}" ;;
@@ -463,6 +463,9 @@ case $1 in
     was=$(cat "$B/up/$2")
     "$B/up.sh" "$2" 3600 idle "$(jq -r .type <<<"$was")" "$(jq -r .labels.job <<<"$was")" ;;
   delete) rm -- "${B:?}/up/${3:?}" ;;
+  snapshot)
+    [[ ! -e $B/bad-save ]] || exit 1
+    echo '{"event":"saved"}' ;;
   exec)
     if [[ -e $B/dead-$2 ]]; then exit 1; fi
     V=$B/vm-$2
@@ -489,9 +492,11 @@ case $1 in
       if [[ -e $B/bad-setup ]]; then script='exit 1'; else script="touch $V/ready"; fi
     fi
     if [[ $script == num=* && -e $B/slow-start ]]; then touch "$B/starting"; sleep 2; fi
+    # Saving a build would touch the databases of this machine.
+    if [[ $script == *home.tar.zst*shared\ down* ]]; then echo packed >>"$B/built"; script=true; fi
     file=$(mktemp "$B/script.XXXXXX")
     unit=$(basename "$B")$(cat "$B/unit")-${2#bx_}
-    sed "s#df -m --output=avail /#cat $B/room-$2#g; s#/tmp/#$V/#g; s#/run/boat-job#$V/job#g; s#/opt/rewrite/ready#$V/ready#g
+    sed "s#df -m --output=avail /#cat $B/room-$2#g; s#/tmp/#$V/#g; s#/run/boat-job#$V/job#g; s#/opt/rewrite#$V#g; s#/home/dev/lanes#$V/lanes#g
       s#boat-job\.scope#$unit.scope#g; s#--unit=boat-job#--unit=$unit#g
       s#PATH=/usr/local/bin#PATH=$V/bin:/usr/local/bin#g" <<<"$script" >"$file"
     if [[ $script == num=* && -e $B/old-source ]]; then echo old | sudo -n tee "$V/src.tar.xz" >/dev/null; fi
@@ -518,17 +523,21 @@ if [[ ! -d $B/vm-\$1 ]]; then
   cat >"$B/vm-\$1/bin/dev" <<DEV
 #!/usr/bin/env bash
 case \\\$1 in
-  lane-env) echo "export LANE=x"; echo "export LANE_DIR=$B/vm-\$1/lane" ;;
+  lane-env) echo "export LANE=x"; echo "export LANE_DIR=$B/vm-\$1/lane"
+    echo "export PATH=$B/vm-\$1/bin:\\\$PATH" ;;
   lane-db) if [[ -e $B/slow-db ]]; then exec sleep 67.$run_id; fi ;;
 esac
 DEV
-  chmod 755 "$B/vm-\$1/bin/dev"
+  cp "$B/tool" "$B/vm-\$1/bin/cargo"; cp "$B/tool" "$B/vm-\$1/bin/pnpm"
+  chmod 755 "$B/vm-\$1/bin/"*
   echo 50000 >"$B/room-\$1"
 fi
 echo "{\"id\":\"\$1\",\"name\":\"\${6:-other}\",\"state\":\"\${3:-idle}\",\"type\":\"\${4:-large}\",\"labels\":{\"job\":\"\$(sed s/job=// <<<"\${5:-rewrite}")\"},\"archiveAfter\":\"\$(date -u -d "+\$2 seconds" +%FT%TZ)\"}" >"$B/new-\$1"
 mv "$B/new-\$1" "$B/up/\$1"
 END
   echo "-zz-test-$run_id" >"$B/unit"
+  # shellcheck disable=SC2016
+  printf '#!/bin/sh\necho "$(basename "$0") $1" >>%s\n' "$B/built" >"$B/tool"
   chmod 755 "$tmp" "$B/boat" "$B/up.sh"
 }
 # A VM of ours that is set up.
@@ -816,6 +825,19 @@ t_boat_sizes() {
   equal "boat-run: and nothing is left" "$(ls "$B/up")" ""
   unset BOAT_RUN_TEST_OWN
 
+  # The limits come from a file too, for jobs that wait already.
+  echo "2 1" >"$B/max"
+  equal "boat-run: \$DIR/max sets the places" "$(boat_code --start --vms 2) $(boat_code --size small --start --vms 2) $(listed)" "3 3 large rewrite small rewrite-sized"
+  equal "boat-run: new VMs have the labels of the usage report" "$(grep -c '^new .*--label tracked=1 --label task=re-posthog' "$B/log")" "$(grep -c '^new' "$B/log")"
+  rm -- "${B:?}/max"
+  boat_run --stop --all 2>/dev/null
+
+  # A free VM that is too full is deleted, not kept beside a job that waits.
+  boat_vm bx_f; echo 100 >"$B/room-bx_f"
+  equal "boat-run: a full VM without a job makes room for a new one" \
+    "$(BOAT_RUN_TEST_CREATE=1 BOAT_RUN_TEST_IDLE=0 boat_code zz-t:21900 "$tree" -- true) $(grep -c 'deleted the large VM bx_f' "$B/out")" "0 1"
+  boat_clean
+
   # Three large ones, the most there may be.
   echo "bx_old 0" >"$B/vms-v2"
   boat_vm bx_1; boat_vm bx_2; boat_vm bx_3
@@ -865,6 +887,61 @@ t_boat_sizes() {
   equal "boat-run: --usage of one day" "$(boat_run --usage 2026-12-22 | tail -1 | cut -c1-28)" "VM hours of these jobs: 0.00"
   equal "boat-run: and says what it used" \
     "$(grep -Ec 'used [0-9.]+ of [0-9]+ cores on average, all of them [0-9]+ % of the time; at most [0-9]+ of [0-9]+ MB of memory, [0-9]+ GB of disk$' "$B/out")" 1
+  boat_clean
+}
+
+# What the user's report of all VMs gets from us.
+t_boat_track() {
+  local B log want
+  fake_boat boattrack
+  log=$B/usage/log.jsonl
+  printf 'bx_run -\nbx_old 7200\nbx_job 1800\npending-1-2 60\n' >"$B/vms-v2"
+  echo "2026-12-23T01:00:00 a small 100 0 60 1.0 10 2000 30000 0 bx_job ended
+2026-12-23T01:00:00 b small 300 0 160 0.2 50 1000 40000 1 bx_job ended
+2026-12-23T01:00:00 c small 300 0 160 - - - - - bx_job lost" >"$B/jobs.log"
+  cat >"$B/usage-boat" <<'END'
+#!/bin/sh
+case $4 in bx_old) type=large ;; *) type=small ;; esac
+echo "{\"sandboxType\":\"$type\",\"since\":\"2026-12-22T20:00:00.203Z\",\"seconds\":5}"
+END
+  chmod 755 "$B/usage-boat"
+  "$here/boat-track" "$B" "$B/usage-boat" "$log"
+  "$here/boat-track" "$B" "$B/usage-boat" "$log"
+  want='new bx_run small 2026-12-22T20:00:00.000Z null null,new bx_old large 2026-12-22T20:00:00.000Z null null'
+  want+=',delete bx_old large 2026-12-22T21:00:00.000Z 0.072 null,new bx_job small 2026-12-22T20:00:00.000Z null null'
+  want+=',delete bx_job small 2026-12-22T21:00:00.000Z 0.018 [2,0.4,40,2000,3910,40000,1]'
+  equal "boat-track: each VM once, with cost and use" \
+    "$(jq -r '"\(.event) \(.id) \(.type) \(.at) \(.dollars) \(if .used then [.used[]] else null end)"' "$log" | paste -sd,)" "$want"
+  sed -i 's/bx_run -/bx_run 100/' "$B/vms-v2"
+  "$here/boat-track" "$B" "$B/usage-boat" "$log"
+  equal "boat-track: and its end when it comes" "$(tail -n +6 "$log" | jq -r '"\(.event) \(.id) \(.dollars)"')" "delete bx_run 0.001"
+}
+
+# The saved VM that new ones start from.
+t_boat_base() {
+  local B tree
+  boat_repo boatbs
+  fake_boat boatbase
+  mkdir "$tree/web"; echo x >"$tree/web/keep"
+  (cd "$tree" && win_git add -A && win_git -c user.name=t -c user.email=t@example.com commit -qm one && win_git update-ref refs/remotes/origin/master HEAD)
+  boat_vm bx_a
+  echo new >"$tree/new"
+  equal "boat-run: --base saves only the source of master" "$(boat_code --base "$tree") $(grep -c 'only the source of master' "$B/out") $(grep -Ec '^(new|exec)' "$B/log")" "3 1 0"
+  rm -- "${tree:?}/new"
+  touch "$B/bad-save"
+  equal "boat-run: --base that cannot save keeps the old one" "$(BOAT_RUN_TEST_CREATE=1 boat_code --base "$tree") $(cat "$B/base" 2>/dev/null) $(ls "$B/up")" "3  bx_a"
+  rm -- "${B:?}/bad-save" "${B:?}/built"; : >"$B/log"
+  equal "boat-run: --base builds master on a new VM, saves it and deletes it" \
+    "$(BOAT_RUN_TEST_CREATE=1 boat_code --base "$tree") $(xargs <"$B/built") $(cut -d' ' -f1 "$B/base" | grep -Ec '^rewrite-base-[12]$') $(ls "$B/up")" \
+    "0 cargo nextest cargo clippy pnpm install packed 1 bx_a"
+  equal "boat-run: that VM can be saved" "$(grep '^new' "$B/log" | grep -c no-snapshots) $(grep -c '^snapshot .* --exact' "$B/log")" "0 1"
+  boat_run --stop --all 2>/dev/null; : >"$B/log"
+  equal "boat-run: new VMs start from it, and cannot be saved" \
+    "$(boat_code --size small --start) $(grep '^new' "$B/log" | grep -c -- "--no-snapshots --from $(cut -d' ' -f1 "$B/base")")" "0 1"
+  boat_run --stop --all 2>/dev/null; : >"$B/log"
+  sed -i 's/ [^ ]*$/ othertools/' "$B/base"
+  equal "boat-run: but not with other tools than ours" "$(boat_code --size small --start) $(grep '^new' "$B/log" | grep -c -- '--from')" "0 0"
+  boat_run --stop --all 2>/dev/null
   boat_clean
 }
 
@@ -1181,7 +1258,7 @@ t_boat_hidden() {
 }
 
 # Each can be run alone too: dev test boat_choice
-t_boat() { t_boat_limits & t_boat_jobs & t_boat_cancel & t_boat_choice & t_boat_sizes & t_boat_parallel & t_boat_dead & t_boat_pending & t_boat_flaky & t_boat_disk & t_boat_first & t_boat_room & t_boat_hidden & wait; }
+t_boat() { t_boat_limits & t_boat_jobs & t_boat_cancel & t_boat_choice & t_boat_sizes & t_boat_track & t_boat_base & t_boat_parallel & t_boat_dead & t_boat_pending & t_boat_flaky & t_boat_disk & t_boat_first & t_boat_room & t_boat_hidden & wait; }
 
 t_static() {
   local out

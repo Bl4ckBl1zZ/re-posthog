@@ -24,7 +24,12 @@ mkdir -p /opt/rewrite
 ln -sfn "$here" /opt/rewrite/dev
 ln -sf /opt/rewrite/dev/dev /usr/local/bin/dev
 
-databases() { as_dev dev shared up 2>&1 | grep -vE 'Pull|Extract|Download|Wait|Verif' || true; as_dev dev shared status; }
+databases() {
+  as_dev dev shared up 2>&1 | grep -vE 'Pull|Extract|Download|Wait|Verif' || true
+  # A slow first start counts as unhealthy for some seconds.
+  for _ in {1..30}; do if as_dev dev shared status >/dev/null; then break; fi; sleep 2; done
+  as_dev dev shared status
+}
 packages() {
   apt-get update -qq
   apt-get install -y -qq --no-upgrade build-essential pkg-config libssl-dev clang lld mold \
