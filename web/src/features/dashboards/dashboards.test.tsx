@@ -241,3 +241,61 @@ test('an insight is drawn with the interval of its dashboard', () => {
   const paths = { kind: 'PathsQuery' }
   expect(drawnQuery(paths, { interval: 'week' })).toBe(paths)
 })
+
+test('groups open and close, get names, and become tabs', async () => {
+  const { user, world } = renderApp('/project/1/dashboard/1')
+  await user.click(await screen.findByRole('button', { name: /^Options of \*\*Shop/ }))
+  await user.click(await screen.findByRole('menuitemradio', { name: 'New group…' }))
+  await user.type(await screen.findByLabelText('Name'), 'Sales')
+  await user.click(screen.getByRole('button', { name: 'Add group' }))
+  const section = await screen.findByRole('region', { name: 'Sales' })
+  expect(within(section).getByRole('link', { name: 'handbook' })).toBeTruthy()
+  await user.click(within(section).getByRole('button', { name: 'Sales' }))
+  expect(within(section).queryByRole('link', { name: 'handbook' })).toBeNull()
+  expect(within(section).getByText('1 tile')).toBeTruthy()
+
+  await user.click(within(section).getByRole('button', { name: 'Options of group Sales' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'Rename group' }))
+  const name = await screen.findByLabelText('Name')
+  await user.clear(name)
+  await user.type(name, 'Shop')
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  await screen.findByRole('region', { name: 'Shop' })
+
+  await user.click(screen.getByRole('button', { name: 'More' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'Show groups as tabs' }))
+  expect((await screen.findAllByRole('tab')).map((tab) => tab.textContent)).toEqual(['Shop', 'Other tiles'])
+  expect(screen.queryByRole('heading', { name: 'Daily visitors' })).toBeNull()
+  await user.click(screen.getByRole('tab', { name: 'Other tiles' }))
+  await heading('Daily visitors', 2)
+
+  await user.click(screen.getByRole('tab', { name: 'Shop' }))
+  await user.click(await screen.findByRole('button', { name: 'Options of group Shop' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'Dissolve group' }))
+  await waitFor(() => expect(screen.queryByRole('tab')).toBeNull())
+  expect(dashboards(world).items[0]?.tiles[0]?.group_key).toBeNull()
+})
+
+test('buttons only lead to addresses that cannot run anything, and widgets say what they are', async () => {
+  const { user } = renderApp('/project/1/dashboard/2', (world) => {
+    const tile = { layouts: {}, color: null, text: null, insight: null }
+    const [, marketing] = dashboards(world).items
+    marketing?.tiles.push(
+      { ...tile, id: 1, button_tile: { url: 'javascript:alert(1)', text: 'Bad' } },
+      { ...tile, id: 2, button_tile: { url: '//example.com', text: 'Elsewhere' } },
+      { ...tile, id: 3, widget: { widget_type: 'session_replay_list', name: '', description: '' } },
+      { ...tile, id: 4, widget: { widget_type: 'constructor', name: '', description: '' } },
+    )
+  })
+  expect((await screen.findByText('Bad')).closest('a')?.hasAttribute('href')).toBe(false)
+  expect(screen.getByText('Elsewhere').closest('a')?.hasAttribute('href')).toBe(false)
+  expect(screen.getByRole('link', { name: 'Open Recent recordings' }).getAttribute('href')).toBe('/project/1/replay')
+  await heading('Widget', 2)
+
+  await user.click(screen.getByRole('button', { name: 'Add' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'Button' }))
+  await user.type(await screen.findByLabelText('Text'), 'Shop')
+  await user.type(screen.getByLabelText('Address'), 'https://example.com/shop')
+  await user.click(screen.getByRole('button', { name: 'Add button' }))
+  expect((await screen.findByRole('link', { name: 'Shop' })).getAttribute('href')).toBe('https://example.com/shop')
+})

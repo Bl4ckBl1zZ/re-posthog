@@ -566,6 +566,145 @@ async fn templates_and_variables() {
 }
 
 #[tokio::test]
+async fn buttons_widgets_and_groups() {
+    let api = Api::start().await;
+    let button = json!({"url": "/insights/new", "text": " New ", "style": "secondary"});
+    let widget = json!({"widget_type": "session_replay_list", "name": "Replays",
+        "config": {"secret_filter": "customer-7"}});
+    let made = json!({"name": "Board", "group_display": "tabs",
+        "groups": {"sales": {"title": "Sales", "color": "green"}},
+        "tiles": [{"button_tile": button, "group_key": "sales"}, {"widget": widget}]});
+    let board = api.ok("POST", "dashboards/", made).await;
+    let path = format!("dashboards/{}/", board["id"]);
+    let tile = |board: &Value, key: &str| {
+        let tiles = board["tiles"].as_array().unwrap();
+        tiles
+            .iter()
+            .find(|tile| tile[key].is_object())
+            .unwrap()
+            .clone()
+    };
+    let old = tile(&board, "button_tile");
+    assert_eq!(old["button_tile"]["text"], "New");
+    assert_eq!(old["button_tile"]["placement"], "left");
+    assert_eq!(old["group_key"], "sales");
+    assert_eq!(
+        board["customization"]["groups"]["sales"]["collapsed"],
+        false
+    );
+
+    // Changes keep what is not in them.
+    let shown = tile(&board, "widget");
+    let change = json!({"group_display": "sections", "tiles": [
+        {"id": old["id"], "button_tile": {"url": "https://example.com", "text": "Go"}},
+        {"id": shown["id"], "widget": {"name": "Videos"}, "group_key": "sales"}]});
+    let board = api.ok("PATCH", &path, change).await;
+    assert_eq!(board["customization"]["group_display"], "sections");
+    assert_eq!(board["customization"]["groups"]["sales"]["title"], "Sales");
+    let (button, widget) = (tile(&board, "button_tile"), tile(&board, "widget"));
+    assert_eq!(button["button_tile"]["url"], "https://example.com");
+    assert_eq!(button["group_key"], "sales");
+    assert_eq!(widget["widget"]["name"], "Videos");
+    assert_eq!(widget["widget"]["config"]["secret_filter"], "customer-7");
+    assert_eq!(widget["group_key"], "sales");
+
+    for bad in [
+        json!({"tiles": [{"button_tile": {"url": "javascript:alert(1)", "text": "x"}}]}),
+        json!({"tiles": [{"button_tile": {"url": "//example.com", "text": "x"}}]}),
+        json!({"tiles": [{"button_tile": {"url": "/x", "text": " "}}]}),
+        json!({"tiles": [{"widget": {"widget_type": "unknown"}}]}),
+        json!({"tiles": [{"text": {"body": "x"}, "button_tile": {"url": "/x", "text": "x"}}]}),
+        json!({"tiles": [{"id": button["id"], "group_key": 5}]}),
+        json!({"groups": {"a": {"color": "pink"}}}),
+        json!({"group_display": "list"}),
+    ] {
+        assert_eq!(api.call("PATCH", &path, bad.clone()).await.0, 400, "{bad}");
+    }
+
+    // A copy has all of it, a tile on another dashboard has no group.
+    let copy = json!({"use_dashboard": board["id"]});
+    let copy = api.ok("POST", "dashboards/", copy).await;
+    assert_eq!(copy["customization"], board["customization"]);
+    assert_eq!(tile(&copy, "widget")["group_key"], "sales");
+    let other = api
+        .ok("POST", "dashboards/", json!({"name": "Other"}))
+        .await;
+    let moved = json!({"tile": {"id": button["id"]}, "to_dashboard": other["id"]});
+    let left = api.ok("PATCH", &format!("{path}move_tile/"), moved).await;
+    assert_eq!(left["tiles"].as_array().unwrap().len(), 1);
+    let other = api
+        .ok("GET", &format!("dashboards/{}/", other["id"]), Value::Null)
+        .await;
+    assert_eq!(tile(&other, "button_tile")["group_key"], Value::Null);
+
+    // Through a template.
+    let template = json!({"template_name": "Kept", "customization": board["customization"],
+        "tiles": [{"type": "BUTTON", "button_tile": button["button_tile"], "group_key": "sales"},
+            {"type": "WIDGET", "widget": widget["widget"]}, {"type": "TEXT", "body": "x"}]});
+    api.ok("POST", "dashboard_templates/", template).await;
+    let from = json!({"use_template": "Kept"});
+    let from = api.ok("POST", "dashboards/", from).await;
+    assert_eq!(from["tiles"].as_array().unwrap().len(), 3);
+    assert_eq!(tile(&from, "button_tile")["group_key"], "sales");
+    assert_eq!(from["customization"], board["customization"]);
+
+    // A link shows them, but not the settings of a widget.
+    let on = api
+        .ok(
+            "PATCH",
+            &format!("{path}sharing/"),
+            json!({"enabled": true}),
+        )
+        .await;
+    let link = format!("/api/shared/{}/", on["access_token"].as_str().unwrap());
+    let shown = api.send(None, "GET", &link, Value::Null).await.1;
+    let widget = &shown["dashboard"]["tiles"][0]["widget"];
+    assert_eq!(widget["name"], "Videos");
+    assert!(!shown.to_string().contains("customer-7"), "{shown}");
+}
+
+#[tokio::test]
+async fn several_dashboards_are_deleted() {
+    let api = Api::start().await;
+    let insight = api.insight("Only here").await;
+    let kept = api.insight("On two").await;
+    let board = async |name: &str, insights: Vec<&Value>| {
+        let tiles: Vec<_> = insights
+            .iter()
+            .map(|i| json!({"insight": i["id"]}))
+            .collect();
+        let body = json!({"name": name, "tiles": tiles});
+        api.ok("POST", "dashboards/", body).await["id"].clone()
+    };
+    let first = board("First", vec![&insight, &kept]).await;
+    let second = board("Second", vec![]).await;
+    let third = board("Third", vec![&kept]).await;
+    let ids = json!({"ids": [first, second, first, 999_999_999], "delete_insights": true});
+    let done = api.ok("POST", "dashboards/bulk_delete/", ids).await;
+    assert_eq!(done["deleted"], json!([first, second]));
+    assert_eq!(done["skipped"][0]["id"], 999_999_999);
+    let all = api.ok("GET", "dashboards/", Value::Null).await;
+    assert_eq!(all["count"], 1);
+    assert_eq!(all["results"][0]["id"], third);
+    let gone = format!("insights/{}/", insight["id"]);
+    assert_eq!(api.call("GET", &gone, Value::Null).await.0, 404);
+    let there = format!("insights/{}/", kept["id"]);
+    assert_eq!(api.call("GET", &there, Value::Null).await.0, 200);
+    let many: Vec<i64> = (1..=101).collect();
+    for bad in [json!({}), json!({"ids": []}), json!({"ids": many})] {
+        let status = api.call("POST", "dashboards/bulk_delete/", bad).await.0;
+        assert_eq!(status, 400);
+    }
+    // Not those of others.
+    let path = format!("/api/projects/{}/dashboards/bulk_delete/", api.foreign.id);
+    let auth = format!("Test {}", api.foreign.id);
+    let foreign = api
+        .send(Some(&auth), "POST", &path, json!({"ids": [third]}))
+        .await;
+    assert_eq!(foreign.1["deleted"], json!([]));
+}
+
+#[tokio::test]
 async fn shared_links() {
     let api = Api::start().await;
     let insight = api.insight("Secret plan").await;
@@ -793,6 +932,27 @@ async fn search_and_home() {
         .ok("GET", "search/?q=plan&entities=cohort", Value::Null)
         .await;
     assert_eq!(one["counts"], json!({"cohort": 1}));
+
+    // Things of other modules.
+    for sql in [
+        "INSERT INTO recording_playlists (team_id, short_id, name) VALUES ($1, 'pl1', 'Lost carts')",
+        "INSERT INTO early_access_features (team_id, name, stage) VALUES ($1, 'New cart', 'beta')",
+        "WITH flag AS (INSERT INTO feature_flags (team_id, key) VALUES ($1, 'exp-1') RETURNING id)
+         INSERT INTO experiments (team_id, feature_flag_id, name) SELECT $1, id, 'Short cart' FROM flag",
+        "INSERT INTO error_issues (id, team_id, name, description)
+         VALUES (gen_random_uuid(), $1, 'TypeError', 'cart is undefined')",
+        "INSERT INTO ai_prompts (team_id, name, version, prompt, description)
+         VALUES ($1, 'cart-help', 1, '\"a\"', 'x'), ($1, 'cart-help', 2, '\"b\"', NULL)",
+    ] {
+        let insert = sqlx::query(sql).bind(api.team.id);
+        insert.execute(&api.context.postgres).await.unwrap();
+    }
+    let found = api.ok("GET", "search/?q=cart", Value::Null).await;
+    let ids = found["results"].as_array().unwrap().iter();
+    let ids: Vec<_> = ids.map(|row| (&row["type"], &row["result_id"])).collect();
+    assert_eq!(ids.len(), 5, "{found}");
+    assert!(ids.contains(&(&json!("prompt"), &json!("cart-help"))));
+    assert!(ids.contains(&(&json!("session_recording_playlist"), &json!("pl1"))));
 
     api.ok(
         "PATCH",

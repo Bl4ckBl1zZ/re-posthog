@@ -161,7 +161,7 @@ static OWN: LazyLock<Vec<Value>> = LazyLock::new(|| {
 const STORED: &str = concat!(
     "SELECT jsonb_build_object('id', t.id, 'template_name', t.name, ",
     "'dashboard_description', t.description, 'dashboard_filters', t.filters, 'tags', t.tags, ",
-    "'variables', t.variables, 'tiles', t.tiles, 'scope', 'team', 'created_at', t.created_at, ",
+    "'variables', t.variables, 'tiles', t.tiles, 'scope', 'team', 'customization', t.customization, 'created_at', t.created_at, ",
     "'created_by', ",
     user_json!("t.created_by"),
     ") FROM dashboard_templates t WHERE t.team_id = $1 AND ($2::text IS NULL OR t.name = $2 ",
@@ -262,8 +262,9 @@ async fn create(
     };
     let id: Uuid = sqlx::query_scalar(
         "INSERT INTO dashboard_templates
-            (team_id, name, description, tags, filters, variables, tiles, created_by)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8) RETURNING id",
+            (team_id, name, description, tags, filters, variables, tiles, created_by,
+             customization)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9) RETURNING id",
     )
     .bind(access.owner)
     .bind(name)
@@ -276,6 +277,7 @@ async fn create(
     .bind(list("variables")?)
     .bind(list("tiles")?)
     .bind(access.user)
+    .bind(body.object("customization")?.unwrap_or(json!({})))
     .fetch_one(&context.postgres)
     .await?;
     let template = find(&context.postgres, &access, &id.to_string()).await?;

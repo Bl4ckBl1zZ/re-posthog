@@ -12,6 +12,7 @@ import { Field, TextArea, TextField } from '@/components/field'
 import { Form } from '@/components/form'
 import { Badge } from '@/components/badge'
 import { RadioGroup } from '@/components/radio-group'
+import { Select } from '@/components/select'
 import { EmptyState, ErrorState, LoadingState } from '@/components/states'
 import { Switch } from '@/components/switch'
 import { useSettled } from '@/lib/use-settled'
@@ -27,6 +28,7 @@ import {
   type InsightSummary,
   type NewDashboard,
   templatesQuery,
+  type TileButton,
 } from './api'
 import { insightName, kindOf } from './names'
 
@@ -206,6 +208,85 @@ export function TextDialog({ body, isNew, pending, error, onSave, open, onClose 
           <Button onClick={onClose}>Cancel</Button>
           <Button type="submit" variant="primary" loading={pending}>
             {isNew ? 'Add text' : 'Save'}
+          </Button>
+        </DialogActions>
+      </Form>
+    </Dialog>
+  )
+}
+
+interface ButtonDialogProps extends OpenProps {
+  /** `null` for a new one. */
+  button: TileButton | null
+  pending: boolean
+  error: Error | null
+  onSave: (button: TileButton) => void
+}
+
+export function ButtonDialog({ button, pending, error, onSave, open, onClose }: ButtonDialogProps) {
+  const [placement, setPlacement] = useState(button?.placement ?? 'left')
+  const [style, setStyle] = useState(button?.style ?? 'primary')
+  return (
+    <Dialog open={open} onOpenChange={(next) => !next && onClose()} title={button ? 'Edit button' : 'Add button'}>
+      <Form<{ text: string; url: string }> error={error} onSubmit={({ text, url }) => onSave({ text, url, placement, style })}>
+        <TextField label="Text" name="text" required maxLength={200} defaultValue={button?.text ?? ''} />
+        <TextField
+          label="Address"
+          name="url"
+          required
+          maxLength={2000}
+          defaultValue={button?.url ?? ''}
+          placeholder="https://…"
+          hint="A web address, or a path of this site that starts with /."
+        />
+        <Field label="Look">
+          <Select
+            value={style}
+            onChange={setStyle}
+            options={[
+              { value: 'primary', label: 'Filled' },
+              { value: 'secondary', label: 'Outlined' },
+            ]}
+          />
+        </Field>
+        <Field label="Side">
+          <Select
+            value={placement}
+            onChange={setPlacement}
+            options={[
+              { value: 'left', label: 'Left' },
+              { value: 'right', label: 'Right' },
+            ]}
+          />
+        </Field>
+        <DialogActions>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button type="submit" variant="primary" loading={pending}>
+            {button ? 'Save' : 'Add button'}
+          </Button>
+        </DialogActions>
+      </Form>
+    </Dialog>
+  )
+}
+
+interface GroupDialogProps extends OpenProps {
+  /** `null` for a new one. */
+  title: string | null
+  pending: boolean
+  error: Error | null
+  onSave: (title: string) => void
+}
+
+export function GroupDialog({ title, pending, error, onSave, open, onClose }: GroupDialogProps) {
+  return (
+    <Dialog open={open} onOpenChange={(next) => !next && onClose()} title={title === null ? 'New group' : 'Rename group'}>
+      <Form<{ title: string }> error={error} onSubmit={({ title: next }) => onSave(next.trim())}>
+        <TextField label="Name" name="title" required maxLength={200} defaultValue={title ?? ''} />
+        <DialogActions>
+          <Button onClick={onClose}>Cancel</Button>
+          <Button type="submit" variant="primary" loading={pending}>
+            {title === null ? 'Add group' : 'Save'}
           </Button>
         </DialogActions>
       </Form>

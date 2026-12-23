@@ -433,15 +433,6 @@ async fn dashboards(
     const TILES: &str = "posthog_dashboardtile";
     let gone = ctx.count(TILES, "deleted").await?;
     section.skip("dashboard tiles", "deleted at the source", gone.rows);
-    for (column, what) in [("widget_id", "widgets"), ("button_tile_id", "buttons")] {
-        if ctx.schema.has(TILES, column) {
-            let condition = format!("{column} IS NOT NULL AND NOT coalesce(deleted, false)");
-            let count = ctx.found(TILES, &condition).await?;
-            let reason = "dashboard tiles of a kind that the new instance does not have";
-            section.warn("dashboards", what, reason, count);
-            section.skip("dashboard tiles", what, count.count);
-        }
-    }
     if ctx.schema.has("posthog_dashboard", "is_shared") {
         let count = ctx
             .found("posthog_dashboard", "is_shared AND share_token IS NOT NULL")

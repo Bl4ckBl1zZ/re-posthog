@@ -173,3 +173,56 @@ test("the home page and the search", async ({ page, data, shot }) => {
   await expect(heading(page, "Visitors")).toBeVisible();
   expect(failed).toEqual([]);
 });
+
+test("groups, buttons and widgets of a dashboard", async ({ page, data, browser, baseURL, shot }) => {
+  await data.shop(12);
+  const team = data.team.id;
+  const { insights } = await make(page, team);
+  const at = (x: number, y: number, w: number, h: number) => ({ sm: { x, y, w, h } });
+  const board = await send(page, team, "POST", "dashboards/", {
+    name: "In groups",
+    groups: { traffic: { title: "Traffic", color: "green" }, money: { title: "Money", collapsed: true } },
+    tiles: [
+      { button_tile: { url: "https://example.com/handbook", text: "Handbook" }, layouts: at(0, 0, 4, 1) },
+      { insight: insights[0]?.id, group_key: "traffic", layouts: at(0, 1, 6, 4) },
+      { insight: insights[2]?.id, group_key: "traffic", layouts: at(6, 1, 6, 4) },
+      { insight: insights[1]?.id, group_key: "money", layouts: at(0, 5, 6, 3) },
+      { widget: { widget_type: "session_replay_list", name: "" }, layouts: at(0, 8, 6, 3) },
+    ],
+  });
+  const failed = failuresOf(page);
+  await page.goto(`/project/${team}/dashboard/${board.id}`);
+  await expect(page.getByRole("link", { name: "Handbook" })).toHaveAttribute("href", "https://example.com/handbook");
+  const traffic = page.getByRole("region", { name: "Traffic" });
+  await expect(traffic.getByRole("cell", { name: "Firefox" })).toBeVisible();
+  await expect(heading(page, "Buyers", 2)).toHaveCount(0);
+  await page.getByRole("button", { name: /^Money/ }).click();
+  await expect(heading(page, "Buyers", 2)).toBeVisible();
+  await shot("dashboard-groups");
+
+  // A tile that gets taller moves the groups below it.
+  await page.getByRole("button", { name: "Arrange" }).click();
+  await page.getByRole("button", { name: "Options of Visitors" }).click();
+  await page.getByRole("menuitem", { name: "Taller" }).click();
+  await page.getByRole("button", { name: "Save layout" }).click();
+  await expect(page.getByRole("button", { name: "Arrange" })).toBeVisible();
+  const saved = await (await page.request.get(`/api/projects/${team}/dashboards/${board.id}/?basic=true`)).json();
+  expect(saved.tiles.find((tile: any) => tile.insight?.name === "Buyers").layouts.sm.y).toBe(6);
+
+  await page.getByRole("button", { name: "More" }).click();
+  await page.getByRole("menuitem", { name: "Show groups as tabs" }).click();
+  await expect(page.getByRole("tab")).toHaveText(["Traffic", "Money", "Other tiles"]);
+  await page.getByRole("tab", { name: "Money" }).click();
+  await expect(heading(page, "Buyers", 2)).toBeVisible();
+  await expect(heading(page, "Visitors", 2)).toHaveCount(0);
+  await shot("dashboard-tabs");
+  expect(failed).toEqual([]);
+
+  const { access_token } = await send(page, team, "PATCH", `dashboards/${board.id}/sharing/`, { enabled: true });
+  const visitor = await (await browser.newContext({ baseURL })).newPage();
+  await visitor.goto(`/shared/${access_token}`);
+  await visitor.getByRole("tab", { name: "Other tiles" }).click();
+  await expect(visitor.getByRole("link", { name: "Handbook" })).toBeVisible();
+  await expect(visitor.getByText("This is only shown to people with an account.")).toBeVisible();
+  await visitor.context().close();
+});

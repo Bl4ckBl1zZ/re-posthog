@@ -292,6 +292,8 @@ pub const COPIED: &[&str] = &[
     "posthog_dashboarditem",
     "posthog_dashboardtile",
     "posthog_text",
+    "posthog_buttontile",
+    "posthog_dashboardwidget",
     "posthog_insightvariable",
     "posthog_sharingconfiguration",
     "posthog_sharepassword",

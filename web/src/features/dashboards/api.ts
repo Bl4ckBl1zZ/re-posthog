@@ -59,6 +59,21 @@ export interface TileInsight extends InsightAnswer {
   query: QueryNode
 }
 
+export interface TileButton {
+  /** A web address, or a path of this site. */
+  url: string
+  text: string
+  placement?: 'left' | 'right'
+  style?: 'primary' | 'secondary'
+}
+
+/** One of PostHog's lists on a dashboard. Its settings are kept, but not used yet. */
+export interface TileWidget {
+  widget_type: string
+  name: string
+  description: string
+}
+
 export interface Tile {
   id: number
   layouts: Layouts
@@ -67,6 +82,22 @@ export interface Tile {
   filters_overrides?: DashboardFilters
   text: { body: string } | null
   insight: TileInsight | null
+  button_tile?: TileButton | null
+  widget?: TileWidget | null
+  /** Tiles with the same key belong together. */
+  group_key?: string | null
+}
+
+export interface TileGroup {
+  title?: string
+  /** Closed for those who open the dashboard. */
+  collapsed?: boolean
+  color?: string | null
+}
+
+export interface Customization {
+  group_display?: string
+  groups?: Record<string, TileGroup>
 }
 
 export interface DashboardSummary {
@@ -84,10 +115,11 @@ export interface DashboardSummary {
 export interface Dashboard extends DashboardSummary {
   filters: DashboardFilters
   variables: VariableValues
+  customization?: Customization
   tiles: Tile[]
 }
 
-/** What `PATCH` takes for a tile. Without an id it is a new one, with a text or an insight. */
+/** What `PATCH` takes for a tile. Without an id it is a new one, with one content. */
 export interface TileChange {
   id?: number
   layouts?: Layouts
@@ -96,12 +128,21 @@ export interface TileChange {
   filters_overrides?: DashboardFilters
   text?: { body: string }
   insight?: number
+  button_tile?: TileButton
+  group_key?: string | null
   deleted?: true
 }
 
 export type DashboardChange = Partial<
   Pick<Dashboard, 'name' | 'description' | 'pinned' | 'tags' | 'filters' | 'variables'>
-> & { tiles?: TileChange[]; deleted?: boolean; delete_insights?: boolean }
+> & {
+  tiles?: TileChange[]
+  /** Replaces all groups. */
+  groups?: Record<string, TileGroup>
+  group_display?: 'sections' | 'tabs'
+  deleted?: boolean
+  delete_insights?: boolean
+}
 
 const path = (teamId: number, rest = '') => projectPath(teamId, `dashboards/${rest}`)
 
@@ -171,11 +212,16 @@ export const saveTemplate = (teamId: number, dashboard: Dashboard, name: string)
       dashboard_filters: dashboard.filters,
       tags: dashboard.tags,
       variables: [],
-      tiles: dashboard.tiles.map(({ insight, text, layouts, color }) =>
-        insight
-          ? { type: 'INSIGHT', name: insight.name, description: insight.description, query: insight.query, layouts, color }
-          : { type: 'TEXT', body: text?.body ?? '', layouts, color },
-      ),
+      customization: dashboard.customization ?? {},
+      tiles: dashboard.tiles.map(({ insight, text, button_tile, widget, layouts, color, group_key = null }) => {
+        const common = { layouts, color, group_key }
+        if (insight) {
+          return { type: 'INSIGHT', name: insight.name, description: insight.description, query: insight.query, ...common }
+        }
+        if (button_tile) return { type: 'BUTTON', button_tile, ...common }
+        if (widget) return { type: 'WIDGET', widget, ...common }
+        return { type: 'TEXT', body: text?.body ?? '', ...common }
+      }),
     },
   })
 
@@ -293,7 +339,7 @@ export type SharedObject =
       settings: Record<string, unknown>
       timezone: string
       week_starts_monday: boolean
-      dashboard?: { id: number; name: string; description: string; tiles: Tile[] }
+      dashboard?: { id: number; name: string; description: string; customization?: Customization; tiles: Tile[] }
       insight?: TileInsight
     }
 

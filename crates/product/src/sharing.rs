@@ -37,8 +37,9 @@ const MAX_WRONG: u32 = 10;
 const MAX_WRONG_TOGETHER: u32 = 1000;
 
 static HASHER: LazyLock<Hasher> = LazyLock::new(|| Hasher::new(2));
+type Tries = Cache<(String, Option<IpAddr>), Arc<AtomicU32>>;
 /// Wrong passwords in the last minutes, by link and address. Without an address: all.
-static WRONG: LazyLock<Cache<(String, Option<IpAddr>), Arc<AtomicU32>>> = LazyLock::new(|| {
+static WRONG: LazyLock<Tries> = LazyLock::new(|| {
     Cache::builder()
         .max_capacity(100_000)
         .time_to_live(Duration::from_secs(300))
@@ -578,6 +579,11 @@ async fn open(
             .map(|tile| {
                 json!({"id": tile["id"], "layouts": tile["layouts"], "color": tile["color"],
                 "show_description": tile["show_description"], "text": tile["text"],
+                "button_tile": tile["button_tile"], "group_key": tile["group_key"],
+                // Its settings can have filters and ids.
+                "widget": tile["widget"].is_object().then(|| json!({
+                    "widget_type": tile["widget"]["widget_type"], "name": tile["widget"]["name"],
+                    "description": tile["widget"]["description"]})),
                 "insight": if tile["insight"].is_object() {
                     let filters = tile_filters(&dashboard["filters"], &tile["filters_overrides"]);
                     public_insight(&tile["insight"], filters.as_ref())
@@ -588,6 +594,7 @@ async fn open(
         let tiles: Vec<_> = tiles.collect();
         shown["dashboard"] = json!({"id": id, "name": dashboard["name"],
             "description": dashboard["description"],
+            "customization": dashboard["customization"],
             "tiles": tiles});
     } else if let Some(id) = link.insight_id {
         let id = id.to_string();
@@ -658,7 +665,7 @@ async fn count_try(
     let key = (token.to_owned(), address);
     let tries = WRONG.get_with(key, async { Arc::default() }).await;
     let count = |tries: u32| (tries < most).then_some(tries + 1);
-    match tries.fetch_update(Ordering::Relaxed, Ordering::Relaxed, count) {
+    match tries.try_update(Ordering::Relaxed, Ordering::Relaxed, count) {
         Ok(_) => Ok(tries),
         Err(_) => Err(ApiError::TooManyRequests),
     }

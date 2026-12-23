@@ -8,12 +8,14 @@ import {
   LayoutTemplate,
   Maximize,
   Minimize,
+  MousePointerClick,
   Move,
   Pencil,
   Pin,
   PinOff,
   Plus,
   RefreshCw,
+  Rows3,
   Share2,
   Trash2,
   Type,
@@ -38,6 +40,7 @@ import { UnsavedGuard } from '@/components/unsaved-guard'
 import { cx } from '@/lib/cx'
 
 import {
+  type Box,
   copyTile,
   type Dashboard,
   type DashboardChange,
@@ -54,13 +57,14 @@ import {
   updateDashboard,
   type VariableValues,
 } from './api'
-import { AddInsightDialog, DetailsDialog, DuplicateDialog, PickDashboardDialog, TextDialog } from './dialogs'
+import { AddInsightDialog, ButtonDialog, DetailsDialog, DuplicateDialog, GroupDialog, PickDashboardDialog, TextDialog } from './dialogs'
 import { completeFilters, DatesPicker, FiltersPicker, VariablesBar } from './filter-bar'
-import { TileGrid } from './grid'
+import { type GroupAction, GroupedGrid } from './grouped-grid'
+import { type Band, bandsOf, groupOf, showsTabs, stack } from './groups'
 import { InsightTile, useRefreshAll } from './insight-tile'
 import { placeTiles, type Placed } from './layout'
 import { SharingDialog } from './sharing-dialog'
-import { TextTile } from './tile'
+import { PlainTile } from './plain-tile'
 import { TileMenu, type TileMenuAction } from './tile-menu'
 
 const same = (a: unknown, b: unknown) => JSON.stringify(a) === JSON.stringify(b)
@@ -85,7 +89,9 @@ const REFRESH = [
 
 type Open =
   | { what: 'insight' | 'share' | 'details' | 'duplicate' | 'delete' }
-  | { what: 'text'; tile: Tile | null }
+  | { what: 'text' | 'button'; tile: Tile | null }
+  | { what: 'group'; tile: Tile }
+  | { what: 'rename'; group: string }
   | { what: 'move' | 'copy' | 'remove'; tile: Tile }
 
 /** Filters and variables: what the address says, or what is saved. */
@@ -194,28 +200,48 @@ export function DashboardView({ dashboard }: { dashboard: Dashboard }) {
     overrides.refresh,
   )
 
-  const placed = useMemo(() => placeTiles(tiles), [tiles])
+  const { customization } = dashboard
+  const tabs = showsTabs(customization)
+  // Groups take the whole width, so the places are those that people see.
+  const placed = useMemo(() => stack(bandsOf(placeTiles(tiles), tiles, tabs)), [tiles, tabs])
   const shown = places ? [...places, ...placed.filter(({ id }) => !places.some((place) => place.id === id))] : placed
   const present = shown.filter(({ id }) => tiles.some((tile) => tile.id === id))
-  const moved = places
-    ? present.filter((place) => !same(place, placed.find(({ id }) => id === place.id))).map(({ id, x, y, w, h }) => ({ id, x, y, w, h }))
-    : []
+  const bands = bandsOf(present, tiles, tabs)
+  const boxOf = ({ x, y, w, h }: Box): Box => ({ x, y, w, h })
+  const isMoved = places !== null && present.some((place) => !same(boxOf(place), boxOf(placed.find(({ id }) => id === place.id) ?? place)))
+  const byId = new Map(tiles.map((tile) => [tile.id, tile]))
+  // One group that gets larger moves those below it, which may have been stored in another way.
+  const moved = isMoved ? present.filter(({ id, ...place }) => !same(boxOf(place), byId.get(id)?.layouts.sm)) : []
   const arranging = places !== null
   const finish = () => {
     if (moved.length === 0) return setPlaces(null)
-    const byId = new Map(tiles.map((tile) => [tile.id, tile.layouts]))
-    save({ tiles: moved.map(({ id, ...sm }) => ({ id, layouts: { ...byId.get(id), sm } })) }, () => setPlaces(null))
+    const changes = moved.map(({ id, ...place }) => ({ id, layouts: { ...byId.get(id)?.layouts, sm: boxOf(place) } }))
+    save({ tiles: changes }, () => setPlaces(null))
   }
 
   const full = overrides.full === true
   useFullScreen(full, () => overrides.set({ full: undefined }))
 
   const act = (tile: Tile, action: TileMenuAction) => {
-    if (action.do === 'edit') return setOpen({ what: 'text', tile })
+    if (action.do === 'edit') return setOpen({ what: tile.button_tile ? 'button' : 'text', tile })
     if (action.do === 'change') return saveTile({ id: tile.id, ...action.change })
-    if (action.do === 'place') return setPlaces(action.places(present))
+    if (action.do === 'place') {
+      // Only among those that stand together: the others are in another group.
+      const change = (band: Band) => (band.places.some(({ id }) => id === tile.id) ? { ...band, places: action.places(band.places) } : band)
+      return setPlaces(stack(bands.map(change)))
+    }
     setOpen({ what: action.do, tile })
   }
+
+  const groups = customization?.groups ?? {}
+  const changeGroup = (key: string, action: GroupAction) => {
+    if (action.do === 'rename') return setOpen({ what: 'rename', group: key })
+    if (action.do === 'change') return save({ groups: { ...groups, [key]: { ...groups[key], ...action.change } } })
+    const { [key]: _, ...others } = groups
+    save({ groups: others, tiles: tiles.filter(({ group_key }) => group_key === key).map(({ id }) => ({ id, group_key: null })) })
+  }
+  /** For the tile that is added with a dialog, and those that are changed with it. */
+  const openTile = open !== null && 'tile' in open ? open.tile : null
 
   const actions = (
     <>
@@ -255,6 +281,11 @@ export function DashboardView({ dashboard }: { dashboard: Dashboard }) {
             <MenuItem icon={<Copy size={14} aria-hidden />} onSelect={() => setOpen({ what: 'duplicate' })}>
               Duplicate
             </MenuItem>
+            {bands.some(({ group }) => group !== null) && (
+              <MenuItem icon={<Rows3 size={14} aria-hidden />} onSelect={() => save({ group_display: tabs ? 'sections' : 'tabs' })}>
+                {tabs ? 'Show groups below each other' : 'Show groups as tabs'}
+              </MenuItem>
+            )}
             <MenuItem icon={<LayoutTemplate size={14} aria-hidden />} onSelect={() => template.mutate()}>
               Save as a template
             </MenuItem>
@@ -291,6 +322,9 @@ export function DashboardView({ dashboard }: { dashboard: Dashboard }) {
                 </MenuItem>
                 <MenuItem icon={<Type size={14} aria-hidden />} onSelect={() => setOpen({ what: 'text', tile: null })}>
                   Text
+                </MenuItem>
+                <MenuItem icon={<MousePointerClick size={14} aria-hidden />} onSelect={() => setOpen({ what: 'button', tile: null })}>
+                  Button
                 </MenuItem>
               </Menu>
             </>
@@ -352,11 +386,17 @@ export function DashboardView({ dashboard }: { dashboard: Dashboard }) {
           Put insights and texts next to each other here.
         </EmptyState>
       ) : (
-        <TileGrid places={present} editing={arranging} onChange={setPlaces}>
+        <GroupedGrid
+          bands={bands}
+          customization={customization}
+          editing={arranging}
+          onChange={setPlaces}
+          onGroup={arranging || full ? undefined : changeGroup}
+        >
           {(id) => {
-            const tile = tiles.find((item) => item.id === id)
+            const tile = byId.get(id)
             if (!tile) return null
-            const menu = full ? undefined : <TileMenu tile={tile} arranging={arranging} onAction={(action) => act(tile, action)} />
+            const menu = full ? undefined : <TileMenu tile={tile} customization={customization} arranging={arranging} onAction={(action) => act(tile, action)} />
             const spec = specs.get(id)
             const { insight } = tile
             return insight && spec ? (
@@ -368,10 +408,10 @@ export function DashboardView({ dashboard }: { dashboard: Dashboard }) {
                 movable={arranging}
               />
             ) : (
-              <TextTile body={tile.text?.body ?? ''} color={tile.color} actions={menu} movable={arranging} />
+              <PlainTile tile={tile} teamId={teamId} actions={menu} movable={arranging} />
             )
           }}
-        </TileGrid>
+        </GroupedGrid>
       )}
 
       <AddInsightDialog
@@ -392,6 +432,33 @@ export function DashboardView({ dashboard }: { dashboard: Dashboard }) {
         onSave={(body) => {
           const id = open?.what === 'text' ? open.tile?.id : undefined
           saveTile({ ...(id !== undefined && { id }), text: { body } }, close)
+        }}
+      />
+      <ButtonDialog
+        key={open?.what === 'button' ? `button ${openTile?.id ?? 'new'}` : 'button'}
+        open={open?.what === 'button'}
+        onClose={close}
+        button={openTile?.button_tile ?? null}
+        pending={change.isPending}
+        error={change.error}
+        onSave={(button_tile) => saveTile({ ...(openTile && { id: openTile.id }), button_tile }, close)}
+      />
+      <GroupDialog
+        key={open?.what === 'group' || open?.what === 'rename' ? open.what : 'no group'}
+        open={open?.what === 'group' || open?.what === 'rename'}
+        onClose={close}
+        title={open?.what === 'rename' ? groupOf(customization, open.group).title : null}
+        pending={change.isPending}
+        error={change.error}
+        onSave={(title) => {
+          const key = open?.what === 'rename' ? open.group : `group-${Date.now().toString(36)}`
+          save(
+            {
+              groups: { ...groups, [key]: { ...groups[key], title } },
+              ...(open?.what === 'group' && { tiles: [{ id: open.tile.id, group_key: key }] }),
+            },
+            close,
+          )
         }}
       />
       <DetailsDialog
@@ -436,7 +503,7 @@ export function DashboardView({ dashboard }: { dashboard: Dashboard }) {
       >
         {open?.what === 'remove' && open.tile.insight
           ? 'The insight itself stays, and you can add it again.'
-          : 'The text is lost.'}
+          : `The ${open?.what === 'remove' && open.tile.text ? 'text' : 'tile'} is lost.`}
       </ConfirmDialog>
       <DeleteDialog
         open={open?.what === 'delete'}

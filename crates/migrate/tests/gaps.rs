@@ -498,7 +498,6 @@ async fn tables_that_nothing_copies_are_named() {
     fixture
         .sql(
             &("CREATE TABLE posthog_revokedteamsecrettoken (id int); INSERT INTO posthog_revokedteamsecrettoken VALUES (1); \
-               CREATE TABLE posthog_buttontile (id int); INSERT INTO posthog_buttontile VALUES (1); \
                CREATE TABLE posthog_filesystem (id int); INSERT INTO posthog_filesystem VALUES (1); \
                CREATE TABLE posthog_datacolortheme (id int); INSERT INTO posthog_datacolortheme VALUES (1); \
                CREATE TABLE fork_project_access (id int); INSERT INTO fork_project_access VALUES (1); \
@@ -510,7 +509,6 @@ async fn tables_that_nothing_copies_are_named() {
     let report = fixture.check().await;
     for table in [
         "posthog_revokedteamsecrettoken",
-        "posthog_buttontile",
         "posthog_filesystem",
         "posthog_datacolortheme",
     ] {

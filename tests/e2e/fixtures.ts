@@ -81,7 +81,12 @@ export class Data {
         if (user % 4 === 0) events.push({ event: "order completed", distinct_id, timestamp: at(5), properties: { ...common, total: 5 + (user % 10) } });
       }
     }
-    return this.capture(events);
+    const stored = await this.capture(events);
+    // The properties of persons are stored a moment after the events. A page that asks before
+    // keeps an answer without them.
+    const named = "SELECT uniq(distinct_id) FROM events WHERE person.properties.name IS NOT NULL";
+    await expect.poll(async () => Number((await this.api.query(this.team, named))[0]?.[0]), { timeout: 30_000 }).toBe(users);
+    return stored;
   }
 
   flags = (flags: Flag[]) => seedFlags({ sql }, this.team, flags);

@@ -17,7 +17,13 @@ export const TILE_COLORS = [
 /** Names that PostHog had before. */
 const OTHER_COLORS: Record<string, string> = { blue: 'border-l-accent', yellow: 'border-l-warning' }
 
-function edgeOf(color: string | null): string {
+/** Colours of groups, by PostHog's names. */
+export const GROUP_COLORS = ['blue', 'purple', 'green', 'yellow', 'orange', 'red'].map((value) => ({
+  value,
+  label: value.charAt(0).toUpperCase() + value.slice(1),
+}))
+
+export function edgeOf(color: string | null): string {
   if (!color) return ''
   return TILE_COLORS.find(({ value }) => value === color)?.edge ?? OTHER_COLORS[color] ?? ''
 }
