@@ -824,7 +824,8 @@ impl TableUse {
             self.more.insert("p_ad_ids");
             let list = func("splitByChar", [Sql::Text(","), row("p_ad_ids")]);
             let found = func("groupUniqArrayArray", [list]);
-            let one = shared.name('x');
+            // The same each time, or the column would be there twice.
+            let one = Name::Fixed("ad_id");
             let is_found = func("has", [found, Sql::Name(one)]);
             let all = Sql::Array(AD_IDS.map(Sql::Text).into());
             let known = func(
@@ -849,7 +850,7 @@ impl TableUse {
                 fbclid: first(property("fbclid")),
                 gad_source: first(property("gad_source")),
             };
-            return channel_type(shared, &entry);
+            return channel_type(shared, entry);
         }
         if let Some(name) = name.strip_prefix("$entry_") {
             return match name {

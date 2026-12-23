@@ -1196,7 +1196,7 @@ impl Compiler<'_> {
             fbclid,
             gad_source,
         };
-        let channel = channel_type(&mut self.shared, &entry);
+        let channel = channel_type(&mut self.shared, entry);
         Ok(Typed::new(channel, Type::new(Base::String)))
     }
 

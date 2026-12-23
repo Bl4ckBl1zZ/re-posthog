@@ -610,6 +610,25 @@ async fn channels() {
     for (index, (properties, expected)) in cases.iter().enumerate() {
         assert_eq!(found[index][0], *expected, "{properties}");
     }
+    // Twice in one query it is one column.
+    let node = json!({"kind": "HogQLQuery", "query": "SELECT $channel_type, $ad_ids, count() FROM sessions \
+        WHERE $start_timestamp > '2024-06-01' AND $start_timestamp < '2024-06-02' AND $ad_ids IS NOT NULL \
+        GROUP BY $channel_type, $ad_ids ORDER BY $channel_type, $ad_ids"});
+    let request = QueryRequest {
+        query: node,
+        filters_override: None,
+        variables_override: None,
+        freshness: Freshness::CacheAllowed,
+    };
+    let found = site.engine.run(site.team.id, request).await.unwrap();
+    assert_eq!(
+        found.results,
+        json!([
+            ["Organic Social", "fbclid", 1],
+            ["Paid Search", "gad_source", 1],
+            ["Unknown", "gclid", 1],
+        ])
+    );
 }
 
 #[tokio::test]
