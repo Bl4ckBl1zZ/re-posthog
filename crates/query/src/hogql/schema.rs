@@ -774,6 +774,26 @@ impl TableUse {
         span: Span,
     ) -> Result<(Sql, Type)> {
         let (sql, kind) = self.read(shared, path, span)?;
+        Ok((self.made_column(shared, path, sql), kind))
+    }
+
+    /// An attribute without the question whether it is there: a missing one is empty.
+    pub(crate) fn stored_attribute(
+        &mut self,
+        shared: &mut Shared,
+        path: &[Key],
+        span: Span,
+    ) -> Result<Sql> {
+        let (sql, _) = self.read(shared, path, span)?;
+        // `if(mapContains(...), arrayElement(...), NULL)`
+        let sql = match sql {
+            Sql::Call(mut call) if call.args.len() == 3 => call.args.swap_remove(1),
+            sql => sql,
+        };
+        Ok(self.made_column(shared, path, sql))
+    }
+
+    fn made_column(&mut self, shared: &mut Shared, path: &[Key], sql: Sql) -> Sql {
         let text = format!("{sql:?}");
         let name = match self.known.get(&text) {
             Some(name) => *name,
@@ -799,7 +819,7 @@ impl TableUse {
                 name
             }
         };
-        Ok((Sql::Column(self.name, name), kind))
+        Sql::Column(self.name, name)
     }
 
     /// The generated name of a time column, if the query uses it.

@@ -63,6 +63,8 @@ GROUP BY service_name ORDER BY errors DESC
 ```
 
 A name with dots needs the brackets. Attributes are text, and NULL if one is missing.
+Only the column of the table itself knows that: `a['x']` of a subquery and `attributes[body]` give an
+empty text instead.
 As in PostHog, an API key with `query:read` can read logs and spans by SQL without `logs:read`.
 
 ## Columns, patterns and CSV

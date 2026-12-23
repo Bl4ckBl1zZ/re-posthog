@@ -74,6 +74,92 @@ async fn logs_and_spans() {
     assert!(row.contains(&attributes), "{all}");
 }
 
+/// With a dot and in brackets: what a row does not have is NULL, and not an empty text.
+#[tokio::test]
+async fn missing_keys_are_null() {
+    let context = context().await;
+    let team = testing::new_team(&context).await;
+    let own = json!({"it.is": "x", "none": ""});
+    let common = json!({"team_id": team.id.0, "uuid": person(1), "service_name": "shop",
+        "timestamp": "2026-12-01 10:00:00", "observed_timestamp": "2026-12-01 10:00:00",
+        "attributes": own, "resource_attributes": own, "expires_at": "2099-01-01 00:00:00"});
+    let line = with(common.clone(), json!({"body": "nothing"}));
+    insert(&context.clickhouse, "logs", &[line]).await;
+    let span = with(
+        common,
+        json!({"name": "nothing", "events": "[]", "links": "[]"}),
+    );
+    insert(&context.clickhouse, "trace_spans", &[span]).await;
+    let row = event(team.id, "a", "d", "2026-12-01 10:00:00", own.clone());
+    insert(&context.clickhouse, "events", &[row]).await;
+
+    let env = Environment::new(team.id);
+    let places = [
+        ("logs", "attributes"),
+        ("logs", "resource_attributes"),
+        ("trace_spans", "attributes"),
+        ("trace_spans", "resource_attributes"),
+        ("events", "properties"),
+    ];
+    // For each key the value, and which conditions find the row.
+    let conditions = [
+        "= ''",
+        "!= ''",
+        "IS NULL",
+        "IS NOT NULL",
+        "IN ('')",
+        "NOT IN ('')",
+        "LIKE '%'",
+        "= 'x'",
+        "IN ('x', 'y')",
+        "IN ('x', '')",
+    ];
+    let keys = [
+        ("it.is", json!("x"), [0, 1, 0, 1, 0, 1, 1, 1, 1, 1]),
+        ("none", json!(""), [1, 0, 0, 1, 1, 0, 1, 0, 0, 1]),
+        ("nobody has it", Value::Null, [0, 1, 1, 0, 0, 1, 0, 0, 0, 0]),
+    ];
+    for (table, column) in places {
+        for (key, value, found) in &keys {
+            for name in [
+                format!("{column}.`{key}`"),
+                format!("{column}['{key}']"),
+                format!("l.{column}.`{key}`"),
+                format!("l.{column}['{key}']"),
+            ] {
+                let there = i32::from(!value.is_null());
+                let hogql =
+                    format!("SELECT any({name}), count({name}), uniq({name}) FROM {table} l");
+                let expected = json!([[value, there, there]]).to_string();
+                assert_eq!(rows(&context, &env, &hogql).await, expected, "{hogql}");
+                let hogql = format!("SELECT {name} FROM {table} l");
+                let expected = json!([[value]]).to_string();
+                assert_eq!(rows(&context, &env, &hogql).await, expected, "{hogql}");
+                for (condition, found) in conditions.iter().zip(found) {
+                    let hogql = format!("SELECT count() FROM {table} l WHERE {name} {condition}");
+                    let expected = json!([[found]]).to_string();
+                    assert_eq!(rows(&context, &env, &hogql).await, expected, "{hogql}");
+                }
+            }
+        }
+    }
+    // As in PostHog, only the column of the table itself knows what is missing.
+    for (hogql, expected) in [
+        ("SELECT attributes[body] FROM logs", r#"[[""]]"#),
+        (
+            "SELECT a['nothing'], a['it.is'] FROM (SELECT attributes AS a FROM logs)",
+            r#"[["","x"]]"#,
+        ),
+        (
+            "SELECT l.attributes['nothing'], s.attributes['it.is'] FROM logs l \
+             JOIN trace_spans s ON l.trace_id = s.trace_id",
+            r#"[[null,"x"]]"#,
+        ),
+    ] {
+        assert_eq!(rows(&context, &env, hogql).await, expected, "{hogql}");
+    }
+}
+
 /// By the first visit of the person and not by that of the session.
 #[tokio::test]
 async fn where_a_person_came_from() {

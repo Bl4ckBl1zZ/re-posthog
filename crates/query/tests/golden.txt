@@ -90,3 +90,11 @@ SELECT event FROM events WHERE person_id = '0197c5a0-0000-7000-8000-000000000001
 => SELECT t0.c1 AS c2 FROM (SELECT r.event AS c1, if(notEmpty(o.distinct_id), o.person_id, r.person_id) AS c3 FROM (SELECT * FROM events FINAL WHERE team_id = 7) AS r LEFT JOIN (SELECT r.distinct_id AS distinct_id, r.person_id AS person_id FROM (SELECT * FROM person_overrides FINAL WHERE team_id = 7) AS r WHERE (r.is_deleted = 0)) AS o ON (o.distinct_id = r.distinct_id)) AS t0 WHERE ((t0.c3 = {p0:UUID}) OR (t0.c1 = {p1:String})) LIMIT 101
 => Text("0197c5a0-0000-7000-8000-000000000001"), Text("x")
 
+SELECT attributes['a'], count() FROM logs WHERE attributes['a'] = 'x' AND resource_attributes.b IN ('x', 'y') GROUP BY 1
+=> SELECT t0.c1 AS c2, count() AS c3 FROM (SELECT if(mapContains(r.attributes, {p0:String}), arrayElement(r.attributes, {p0:String}), NULL) AS c1, arrayElement(r.attributes, {p0:String}) AS c4, arrayElement(r.resource_attributes, {p1:String}) AS c5 FROM (SELECT * FROM logs WHERE team_id = 7) AS r WHERE (r.expires_at > now())) AS t0 WHERE ((t0.c4 = {p2:String}) AND (t0.c5 IN {p3:Array(String)})) GROUP BY c2 LIMIT 101
+=> Text("a"), Text("b"), Text("x"), List(["x", "y"])
+
+SELECT count() FROM trace_spans l WHERE l.attributes['a'] = '' AND l.attributes['a'] != 'x'
+=> SELECT count() AS c1 FROM (SELECT if(mapContains(r.attributes, {p0:String}), arrayElement(r.attributes, {p0:String}), NULL) AS c2 FROM (SELECT * FROM trace_spans WHERE team_id = 7) AS r WHERE (r.expires_at > now())) AS t0 WHERE (ifNull((t0.c2 = {p1:String}), false) AND ifNull((t0.c2 != {p2:String}), true)) LIMIT 101
+=> Text("a"), Text(""), Text("x")
+

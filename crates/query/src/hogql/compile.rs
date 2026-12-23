@@ -1439,7 +1439,8 @@ impl Compiler<'_> {
             ExprKind::Constant(Constant::Int(index)) => Some(Key::Index(*index)),
             _ => None,
         };
-        // `properties['a']` is `properties.a`, and is read inside the table.
+        // `properties['a']` is `properties.a`, and is read inside the table. So are the
+        // attributes of logs and spans, where a missing one is NULL and not an empty text.
         let mut path = Vec::new();
         let mut inner = base;
         let mut keys: Vec<Key> = key.iter().cloned().collect();
@@ -1452,7 +1453,7 @@ impl Compiler<'_> {
             inner = base;
         }
         if let (Some(_), ExprKind::Field(chain)) = (&key, &inner.kind)
-            && let Some(table) = self.json_table(chain)
+            && let Some(table) = self.keyed_table(chain)
         {
             path.extend(chain[table.1..].iter().cloned().map(Key::Name));
             path.extend(keys.into_iter().rev());
@@ -1474,9 +1475,9 @@ impl Compiler<'_> {
         }
     }
 
-    /// If the field is inside a JSON column of a table: the table, and where the
-    /// column begins in the chain.
-    fn json_table(&mut self, chain: &[String]) -> Option<(usize, usize)> {
+    /// If the field is inside a JSON column of a table, or is the attributes of a log or
+    /// span: the table, and where the column begins in the chain.
+    fn keyed_table(&mut self, chain: &[String]) -> Option<(usize, usize)> {
         let hidden = |name: &str| {
             self.lambdas.iter().any(|(other, _)| other == name)
                 || self
@@ -1502,9 +1503,67 @@ impl Compiler<'_> {
                 (index, 0)
             }
         };
-        let table = matches!(scope.bindings.get(index), Some(Binding::Table(..)));
-        let json = chain[start..].iter().any(|name| name == "properties");
-        (table && json).then_some((index, start))
+        let Some(Binding::Table(_, table)) = scope.bindings.get(index) else {
+            return None;
+        };
+        let column = &chain[start..];
+        let keyed = match table.view {
+            View::Logs | View::Spans => {
+                matches!(column, [name] if name == "attributes" || name == "resource_attributes")
+            }
+            _ => column.iter().any(|name| name == "properties"),
+        };
+        keyed.then_some((index, start))
+    }
+
+    /// An attribute of a log or span as it is stored, where a missing one is empty, if
+    /// `WHERE` looks for these texts. The rows are the same, since none of the texts is
+    /// empty, and ClickHouse can use the index of the values.
+    fn stored_attribute(&mut self, expr: &Expr, texts: &[Expr]) -> Result<Option<Typed>> {
+        let looked_for =
+            |one: &Expr| matches!(text(one), Some(Constant::String(text)) if !text.is_empty());
+        let in_where = self.aggregates == Aggregates::Refused("WHERE");
+        if !in_where || self.scope().in_join || !texts.iter().all(looked_for) {
+            return Ok(None);
+        }
+        let (chain, key) = match &expr.kind {
+            ExprKind::Field(chain) => match chain.split_last() {
+                Some((key, chain)) => (chain, key),
+                None => return Ok(None),
+            },
+            ExprKind::Index { base, index } => match (&base.kind, &index.kind) {
+                (ExprKind::Field(chain), ExprKind::Constant(Constant::String(key))) => {
+                    (chain.as_slice(), key)
+                }
+                _ => return Ok(None),
+            },
+            _ => return Ok(None),
+        };
+        // These names come before those of columns.
+        let hidden = |name: &String| {
+            let mut bindings = self
+                .scopes
+                .last()
+                .into_iter()
+                .flat_map(|scope| &scope.bindings);
+            self.lambdas.iter().any(|(other, _)| other == name)
+                || chain.len() == 1 && bindings.any(|binding| binding.alias() == Some(name))
+        };
+        if chain.first().is_none_or(hidden) {
+            return Ok(None);
+        }
+        let Some((index, start)) = self.keyed_table(chain) else {
+            return Ok(None);
+        };
+        let scope = self.scopes.last_mut();
+        match scope.and_then(|scope| scope.bindings.get_mut(index)) {
+            Some(Binding::Table(_, table)) if matches!(table.view, View::Logs | View::Spans) => {
+                let path = [&chain[start], key].map(|name| Key::Name(name.clone()));
+                let value = table.stored_attribute(&mut self.shared, &path, expr.span)?;
+                Ok(Some(Typed::new(value, Type::new(Base::String))))
+            }
+            _ => Ok(None),
+        }
     }
 
     /// Something that is true or false. Text such as `'true'` is not.
@@ -1581,7 +1640,18 @@ impl Compiler<'_> {
             CompareOp::In | CompareOp::NotIn => self.is_in(op, left, right),
             CompareOp::InCohort | CompareOp::NotInCohort => self.in_cohort(op, left, right),
             _ => {
-                let left = self.operand(left)?;
+                let stored = match op {
+                    CompareOp::Eq => self.stored_attribute(left, std::slice::from_ref(right))?,
+                    _ => None,
+                };
+                let left = match stored {
+                    Some(value) => Operand {
+                        value,
+                        constant: None,
+                        span: left.span,
+                    },
+                    None => self.operand(left)?,
+                };
                 let right = self.operand(right)?;
                 self.compare_values(op, left, right)
             }
@@ -1784,7 +1854,14 @@ impl Compiler<'_> {
             _ => None,
         };
         let tuple = matches!(left.kind, ExprKind::Tuple(_));
-        let mut left = self.raw(left)?;
+        let stored = match items {
+            Some(items) if op == CompareOp::In => self.stored_attribute(left, items)?,
+            _ => None,
+        };
+        let mut left = match stored {
+            Some(stored) => stored,
+            None => self.raw(left)?,
+        };
         let constants = items.and_then(|items| {
             let constants = items.iter().map(|item| Some((text(item)?, item.span)));
             constants.collect::<Option<Vec<_>>>()
