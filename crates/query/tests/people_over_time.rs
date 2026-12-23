@@ -777,6 +777,41 @@ async fn lifecycle_without_an_interval() {
     assert_eq!(server.results(query).await, json!([]));
 }
 
+/// More equal edges than are read at first: the names decide which ones are shown.
+#[tokio::test]
+async fn paths_with_thousands_of_equal_edges() {
+    let pages: Vec<(u128, String, Value)> = (0..5100)
+        .flat_map(|who: u128| {
+            let page = |minute, url: String| {
+                (
+                    who,
+                    format!("2024-05-01 10:0{minute}:00"),
+                    json!({"$current_url": url}),
+                )
+            };
+            [
+                page(0, format!("/from-{who:04}")),
+                page(1, format!("/to-{who:04}")),
+            ]
+        })
+        .collect();
+    let events: Vec<_> = pages
+        .iter()
+        .map(|(who, time, about)| (*who, A, time.as_str(), about.clone()))
+        .collect();
+    let server = server(|_| {}, &events).await;
+    let query = json!({"kind": "PathsQuery", "pathsFilter": {"edgeLimit": 3},
+        "dateRange": {"date_from": "2024-05-01", "date_to": "2024-05-02"}});
+    let results = server.results(query).await;
+    let sources: Vec<_> = results
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|edge| &edge["source"])
+        .collect();
+    assert_eq!(sources, ["1_/from-0000", "1_/from-0001", "1_/from-0002"]);
+}
+
 #[tokio::test]
 async fn paths_begin_with_the_whole_day() {
     let server = server(|_| {}, &walks()).await;
