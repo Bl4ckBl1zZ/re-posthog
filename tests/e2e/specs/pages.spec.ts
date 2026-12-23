@@ -23,7 +23,7 @@ const test = base.extend<{ look: (name: string, path: string) => Promise<void> }
     });
     await use(async (name, path) => {
       where = name;
-      for (const { name: view, colorScheme, ...size } of VIEWS) {
+      const open = async ({ name: view, colorScheme, ...size }: (typeof VIEWS)[number]) => {
         await page.setViewportSize(size);
         await page.emulateMedia({ colorScheme });
         await page.goto(path);
@@ -34,6 +34,16 @@ const test = base.extend<{ look: (name: string, path: string) => Promise<void> }
         if (wide > 0) problems.push(`${name}: ${wide} px too wide (${view})`);
         if ((await page.getByText(/went wrong|not found/i).count()) > 0) problems.push(`${name}: shows an error (${view})`);
         await shot(`page-${name}-${view}`, { sizes: false });
+      };
+      for (const view of VIEWS) {
+        const before = problems.length;
+        await open(view);
+        // Containers that start on this computer change its network, and Chromium then drops what is
+        // under way. That is not the fault of the page: look again. What stays is told.
+        for (let again = 0; again < 3 && problems.slice(before).some((problem) => problem.includes("ERR_NETWORK_CHANGED")); again++) {
+          problems.length = before;
+          await open(view);
+        }
       }
     });
     expect(problems).toEqual([]);
