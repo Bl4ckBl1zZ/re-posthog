@@ -1155,6 +1155,23 @@ async fn live_events_only_for_readers() {
     assert!(reader.is_empty());
 }
 
+/// The install page of a new project waits for this.
+#[tokio::test]
+async fn a_team_knows_that_events_arrive() {
+    let world = world(|_| {}).await;
+    let has_events = async || -> bool {
+        sqlx::query_scalar("SELECT ingested_event FROM teams WHERE id = $1")
+            .bind(world.team.id)
+            .fetch_one(&world.context.postgres)
+            .await
+            .unwrap()
+    };
+    assert!(!has_events().await);
+    append(&*world.context.log, &[event(&world.team, "e", "d", 0, &json!({}))]).await;
+    drain(&world.context, fast()).await;
+    assert!(has_events().await);
+}
+
 /// The first answer got lost, and the corrected time of the repeat is after midnight.
 #[tokio::test]
 async fn a_repeat_across_midnight_is_one_event() {

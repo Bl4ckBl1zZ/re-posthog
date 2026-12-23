@@ -332,6 +332,7 @@ impl Consumer {
                 .text("$group_type")
                 .and_then(|kind| *types.get(&kind)?);
             let definitions = &mut self.definitions;
+            definitions.arrived(team.id);
             let mut built = rules::build(captured, properties, &around, |properties| {
                 let (name, at) = (rules::event_name(captured), captured.received_at);
                 definitions.add(team.project_id, name, group, at, properties);
