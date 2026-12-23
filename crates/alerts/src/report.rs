@@ -187,6 +187,7 @@ mod tests {
             has_more: false,
             is_cached: false,
             calculated_at: chrono::Utc::now(),
+            more: Default::default(),
         };
         table(
             &json!({"kind": "InsightVizNode", "source": {"kind": kind}}),

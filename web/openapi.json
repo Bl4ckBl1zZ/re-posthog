@@ -756,6 +756,41 @@
         }
       }
     },
+    "/api/instance/status": {
+      "get": {
+        "summary": "Versions, sizes, and how far everything is behind.",
+        "operationId": "getInstanceStatus",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/InstanceStatus"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/login/": {
       "post": {
         "tags": [
@@ -1919,6 +1954,1213 @@
             }
           },
           "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/alerts/": {
+      "get": {
+        "tags": [
+          "alerts"
+        ],
+        "operationId": "listAlerts",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "insight",
+            "in": "query",
+            "description": "Only alerts on the insight with this id.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "insight_id",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_AlertConfiguration"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "alerts"
+        ],
+        "operationId": "createAlert",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AlertInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlertConfiguration"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/alerts/simulate/": {
+      "post": {
+        "tags": [
+          "alerts"
+        ],
+        "summary": "Which values of an insight these settings find unusual. Saves nothing.",
+        "operationId": "simulateAlert",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Simulation"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SimulationResult"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/alerts/{id}/": {
+      "get": {
+        "tags": [
+          "alerts"
+        ],
+        "summary": "With the latest checks.",
+        "operationId": "getAlert",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          {
+            "name": "checks_date_from",
+            "in": "query",
+            "description": "A time, or how long ago, such as `-24h` or `-7d`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "checks_date_to",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "checks_limit",
+            "in": "query",
+            "description": "5 if not given, or 500 with a date. At most 500.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "checks_offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlertConfiguration"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "delete": {
+        "tags": [
+          "alerts"
+        ],
+        "summary": "Also deletes its history.",
+        "operationId": "deleteAlert",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "204": {},
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "alerts"
+        ],
+        "operationId": "updateAlert",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AlertInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlertConfiguration"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/alerts/{id}/destinations/": {
+      "get": {
+        "tags": [
+          "alerts"
+        ],
+        "operationId": "listAlertDestinations",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AlertDestination"
+                  }
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "alerts"
+        ],
+        "operationId": "createAlertDestination",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewAlertDestination"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlertDestinationId"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/alerts/{id}/destinations/delete/": {
+      "post": {
+        "tags": [
+          "alerts"
+        ],
+        "operationId": "deleteAlertDestinations",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/DeleteAlertDestinations"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {},
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/alerts/{id}/destinations/webhook/": {
+      "post": {
+        "tags": [
+          "alerts"
+        ],
+        "summary": "The same under PostHog's path for addresses.",
+        "operationId": "createAlertWebhook",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NewAlertDestination"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlertDestinationId"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/alerts/{id}/test-delivery/": {
+      "post": {
+        "tags": [
+          "alerts"
+        ],
+        "summary": "Sends a message to everyone who would get one.",
+        "operationId": "testAlert",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/AlertTest"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "Nobody gets this alert",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "503": {
+            "description": "The server cannot send e-mail",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/subscriptions/": {
+      "get": {
+        "tags": [
+          "subscriptions"
+        ],
+        "summary": "Those that are not deleted, the newest first.",
+        "operationId": "listSubscriptions",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "insight",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "dashboard",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "target_type",
+            "in": "query",
+            "description": "`email` or `slack`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_Subscription"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "post": {
+        "tags": [
+          "subscriptions"
+        ],
+        "operationId": "createSubscription",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SubscriptionInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Subscription"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/subscriptions/{id}/": {
+      "get": {
+        "tags": [
+          "subscriptions"
+        ],
+        "operationId": "getSubscription",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Subscription"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "subscriptions"
+        ],
+        "summary": "To delete one, set `deleted`.",
+        "operationId": "updateSubscription",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SubscriptionInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Subscription"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/subscriptions/{id}/deliveries/": {
+      "get": {
+        "tags": [
+          "subscriptions"
+        ],
+        "summary": "What was sent, the latest first.",
+        "operationId": "listSubscriptionDeliveries",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_SubscriptionDelivery"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{project_id}/subscriptions/{id}/test-delivery/": {
+      "post": {
+        "tags": [
+          "subscriptions"
+        ],
+        "summary": "Sends a report now. The regular ones do not change.",
+        "operationId": "testSubscription",
+        "parameters": [
+          {
+            "name": "project_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "202": {},
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "It is paused, or one is on its way",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "429": {
             "content": {
               "application/json": {
                 "schema": {
@@ -6551,6 +7793,459 @@
           }
         }
       },
+      "AlertCheck": {
+        "type": "object",
+        "required": [
+          "id",
+          "created_at",
+          "state",
+          "targets_notified",
+          "deliveries"
+        ],
+        "properties": {
+          "anomaly_scores": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "number",
+              "format": "double"
+            }
+          },
+          "calculated_value": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "deliveries": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "description": "Each with `channel`, `target`, `status`, `at`, `error` and `display_label`. Unlike in\nPostHog, those that failed are here too."
+          },
+          "error": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "interval": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "notification_sent_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "state": {
+            "type": "string"
+          },
+          "targets_notified": {
+            "type": "boolean",
+            "description": "Whether anybody got a message about it."
+          },
+          "triggered_dates": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "triggered_metadata": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "triggered_points": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        }
+      },
+      "AlertConfiguration": {
+        "type": "object",
+        "description": "An alert, in the format of PostHog's API.",
+        "required": [
+          "id",
+          "created_at",
+          "insight",
+          "insight_short_id",
+          "insight_display_name",
+          "destination_count",
+          "name",
+          "subscribed_users",
+          "condition",
+          "state",
+          "enabled",
+          "evaluation_delay_intervals",
+          "calculation_interval",
+          "skip_weekend",
+          "checks"
+        ],
+        "properties": {
+          "calculation_interval": {
+            "type": "string"
+          },
+          "checks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/AlertCheck"
+            },
+            "description": "The latest first. Only for a single alert."
+          },
+          "checks_total": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "condition": {
+            "type": "object"
+          },
+          "config": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "created_by": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "destination_count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "detector_config": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "evaluation_delay_intervals": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "insight": {
+            "type": "object"
+          },
+          "insight_display_name": {
+            "type": "string"
+          },
+          "insight_short_id": {
+            "type": "string"
+          },
+          "last_checked_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "last_notified_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "last_value": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double"
+          },
+          "name": {
+            "type": "string"
+          },
+          "next_check_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "schedule_restriction": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "schedule_start_time": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "skip_weekend": {
+            "type": "boolean"
+          },
+          "snoozed_until": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "state": {
+            "type": "string",
+            "description": "`Firing`, `Not firing`, `Errored` or `Snoozed`."
+          },
+          "subscribed_users": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "threshold": {
+            "type": [
+              "object",
+              "null"
+            ]
+          }
+        }
+      },
+      "AlertDestination": {
+        "type": "object",
+        "description": "The address is a password for the channel, so it is not shown again.",
+        "required": [
+          "id",
+          "type",
+          "enabled",
+          "hears_firing",
+          "message_customized",
+          "hog_function_ids",
+          "webhook_url"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          },
+          "hears_firing": {
+            "type": "boolean"
+          },
+          "hog_function_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "message_customized": {
+            "type": "boolean"
+          },
+          "type": {
+            "type": "string",
+            "description": "`slack`, `discord`, `teams` or `webhook`."
+          },
+          "webhook_url": {
+            "type": "string",
+            "description": "Only the scheme and the host."
+          }
+        }
+      },
+      "AlertDestinationId": {
+        "type": "object",
+        "required": [
+          "id",
+          "hog_function_ids"
+        ],
+        "properties": {
+          "hog_function_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "AlertInput": {
+        "type": "object",
+        "description": "A new alert, or a change of one. What is absent stays as it is.",
+        "properties": {
+          "calculation_interval": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`real_time`, `every_15_minutes`, `hourly`, `daily`, `weekly` or `monthly`.",
+            "default": null
+          },
+          "condition": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "`{\"type\": \"absolute_value\" | \"relative_increase\" | \"relative_decrease\"}`"
+          },
+          "config": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "`TrendsAlertConfig`, `HogQLAlertConfig` or `FunnelsAlertConfig`, by its `type`."
+          },
+          "detector_config": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Finds unusual values instead of comparing with limits: `{\"type\": \"zscore\" | \"mad\" |\n\"iqr\", \"threshold\", \"window\", \"preprocessing\": {\"diffs_n\"}}`."
+          },
+          "enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "default": null
+          },
+          "evaluation_delay_intervals": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Complete periods to leave out, 0 to 100.",
+            "default": null
+          },
+          "insight": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Id of the insight. Needed for a new alert.",
+            "default": null
+          },
+          "name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "schedule_restriction": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Quiet times: `{\"blocked_windows\": [{\"start\": \"22:00\", \"end\": \"07:00\"}]}`"
+          },
+          "schedule_start_time": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`HH:MM` in the time zone of the project.",
+            "default": null
+          },
+          "skip_weekend": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "default": null
+          },
+          "snoozed_until": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "A time, or how long from now, such as `2h`, `1d` or `1w`. Null ends it.",
+            "default": null
+          },
+          "subscribed_users": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {},
+            "description": "Ids or UUIDs of users who get an e-mail. Needed for a new alert, but can be empty.",
+            "default": null
+          },
+          "threshold": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "`{\"configuration\": {\"type\": \"absolute\" | \"percentage\", \"bounds\": {\"lower\", \"upper\"}}}`"
+          }
+        }
+      },
+      "AlertTest": {
+        "type": "object",
+        "required": [
+          "destination_count",
+          "email_recipient_count",
+          "failed_delivery_channels"
+        ],
+        "properties": {
+          "destination_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "email_recipient_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "failed_delivery_channels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        }
+      },
       "AutocompleteRequest": {
         "type": "object",
         "required": [
@@ -7035,6 +8730,65 @@
               "type": "string"
             },
             "description": "Default: `feature_flag:read`, for flag evaluation in server SDKs."
+          }
+        }
+      },
+      "DatabaseStatus": {
+        "type": "object",
+        "properties": {
+          "size_bytes": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "version": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Null if it does not answer."
+          }
+        }
+      },
+      "DeleteAlertDestinations": {
+        "type": "object",
+        "required": [
+          "destination_ids"
+        ],
+        "properties": {
+          "destination_ids": {
+            "type": "array",
+            "items": {
+              "type": "string",
+              "format": "uuid"
+            }
+          }
+        }
+      },
+      "Disk": {
+        "type": "object",
+        "required": [
+          "name",
+          "free_bytes",
+          "total_bytes"
+        ],
+        "properties": {
+          "free_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string",
+            "description": "`data` for the directory of the server, or the name in ClickHouse."
+          },
+          "total_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
           }
         }
       },
@@ -7792,6 +9546,86 @@
           }
         }
       },
+      "InstanceStatus": {
+        "type": "object",
+        "required": [
+          "version",
+          "web_version",
+          "postgres",
+          "clickhouse",
+          "log",
+          "ingestion",
+          "persons",
+          "disks",
+          "tables",
+          "can_send_mail",
+          "files_in"
+        ],
+        "properties": {
+          "can_send_mail": {
+            "type": "boolean"
+          },
+          "clickhouse": {
+            "$ref": "#/components/schemas/DatabaseStatus"
+          },
+          "disks": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Disk"
+            }
+          },
+          "files_in": {
+            "type": "string",
+            "description": "Where files are kept: `disk` or `s3`."
+          },
+          "ingestion": {
+            "$ref": "#/components/schemas/Metrics"
+          },
+          "log": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LogStatus"
+            },
+            "description": "The log on disk that events and recordings wait in."
+          },
+          "log_failure": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why the log refuses everything until the server is started again."
+          },
+          "persons": {
+            "$ref": "#/components/schemas/PersonStatus"
+          },
+          "postgres": {
+            "$ref": "#/components/schemas/DatabaseStatus"
+          },
+          "recordings": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/RecordingStatus"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "tables": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Table"
+            },
+            "description": "The largest tables of both databases."
+          },
+          "version": {
+            "type": "string"
+          },
+          "web_version": {
+            "type": "string"
+          }
+        }
+      },
       "Invite": {
         "type": "object",
         "required": [
@@ -7992,6 +9826,107 @@
           }
         ]
       },
+      "Lag": {
+        "type": "object",
+        "required": [
+          "records",
+          "seconds"
+        ],
+        "properties": {
+          "records": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "seconds": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Age of the oldest record that waits, or 0 if none does.",
+            "minimum": 0
+          }
+        }
+      },
+      "LogConsumer": {
+        "type": "object",
+        "required": [
+          "name",
+          "lag_records",
+          "lag_seconds"
+        ],
+        "properties": {
+          "lag_records": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "lag_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "name": {
+            "type": "string"
+          }
+        }
+      },
+      "LogStatus": {
+        "type": "object",
+        "required": [
+          "stream",
+          "level",
+          "size_bytes",
+          "waiting_bytes",
+          "room_bytes",
+          "consumers",
+          "problems"
+        ],
+        "properties": {
+          "consumers": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/LogConsumer"
+            }
+          },
+          "level": {
+            "type": "string",
+            "description": "`ok`, `warning`, `critical` or `full`."
+          },
+          "oldest_seconds": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "minimum": 0
+          },
+          "problems": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "room_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "size_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "stream": {
+            "type": "string",
+            "description": "`events` or `replay`."
+          },
+          "waiting_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Not yet read by everyone who has to.",
+            "minimum": 0
+          }
+        }
+      },
       "Login": {
         "type": "object",
         "required": [
@@ -8035,6 +9970,172 @@
           },
           "user": {
             "$ref": "#/components/schemas/UserBasic"
+          }
+        }
+      },
+      "Metrics": {
+        "type": "object",
+        "required": [
+          "events_stored",
+          "events_skipped",
+          "events_parked",
+          "parked_files_damaged",
+          "stopped",
+          "records_lost",
+          "batches",
+          "last_batch_events",
+          "last_batch_bytes",
+          "last_batch_ms",
+          "errors",
+          "ingest"
+        ],
+        "properties": {
+          "batches": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "errors": {
+            "type": "object",
+            "description": "Failed attempts by step. Each is tried again.",
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "events_parked": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Events set aside on disk because their project keeps failing, while others work.\nThey are stored as soon as it works again.",
+            "minimum": 0
+          },
+          "events_skipped": {
+            "type": "object",
+            "description": "By reason. `duplicate` is normal: SDKs send again when they get no answer.",
+            "additionalProperties": {
+              "type": "integer",
+              "format": "int64",
+              "minimum": 0
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          },
+          "events_stored": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "ingest": {
+            "$ref": "#/components/schemas/Lag"
+          },
+          "last_batch_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Size of the insert.",
+            "minimum": 0
+          },
+          "last_batch_events": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "last_batch_ms": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "mirror_events": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Mirror"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "mirror_replay": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Mirror"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "parked_files_damaged": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Files with such events that cannot be read any more, for example because the disk\nlost data. They are kept in `ingest/parked` with the ending `damaged`.",
+            "minimum": 0
+          },
+          "records_lost": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "stopped": {
+            "type": "object",
+            "description": "What does not go on until somebody does something, by part: `ingest`,\n`mirror_events` or `mirror_replay`, with the reason.",
+            "additionalProperties": {
+              "type": "string"
+            },
+            "propertyNames": {
+              "type": "string"
+            }
+          }
+        }
+      },
+      "Mirror": {
+        "type": "object",
+        "required": [
+          "backlog",
+          "sent",
+          "refused",
+          "given_up"
+        ],
+        "properties": {
+          "backlog": {
+            "$ref": "#/components/schemas/Lag"
+          },
+          "given_up": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Left out because the old instance was away for too long.",
+            "minimum": 0
+          },
+          "refused": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Not taken by the old instance, and not sent again.",
+            "minimum": 0
+          },
+          "sent": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
+      "NewAlertDestination": {
+        "type": "object",
+        "required": [
+          "type",
+          "webhook_url"
+        ],
+        "properties": {
+          "type": {
+            "type": "string",
+            "description": "`slack`, `discord`, `teams` or `webhook`."
+          },
+          "webhook_url": {
+            "type": "string"
           }
         }
       },
@@ -8191,6 +10292,194 @@
           },
           "slug": {
             "type": "string"
+          }
+        }
+      },
+      "Page_AlertConfiguration": {
+        "type": "object",
+        "description": "One page of a list.",
+        "required": [
+          "count",
+          "results"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Address of the next page."
+          },
+          "previous": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "An alert, in the format of PostHog's API.",
+              "required": [
+                "id",
+                "created_at",
+                "insight",
+                "insight_short_id",
+                "insight_display_name",
+                "destination_count",
+                "name",
+                "subscribed_users",
+                "condition",
+                "state",
+                "enabled",
+                "evaluation_delay_intervals",
+                "calculation_interval",
+                "skip_weekend",
+                "checks"
+              ],
+              "properties": {
+                "calculation_interval": {
+                  "type": "string"
+                },
+                "checks": {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/AlertCheck"
+                  },
+                  "description": "The latest first. Only for a single alert."
+                },
+                "checks_total": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int64"
+                },
+                "condition": {
+                  "type": "object"
+                },
+                "config": {
+                  "type": [
+                    "object",
+                    "null"
+                  ]
+                },
+                "created_at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "created_by": {
+                  "type": [
+                    "object",
+                    "null"
+                  ]
+                },
+                "destination_count": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "detector_config": {
+                  "type": [
+                    "object",
+                    "null"
+                  ]
+                },
+                "enabled": {
+                  "type": "boolean"
+                },
+                "evaluation_delay_intervals": {
+                  "type": "integer",
+                  "format": "int32"
+                },
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "insight": {
+                  "type": "object"
+                },
+                "insight_display_name": {
+                  "type": "string"
+                },
+                "insight_short_id": {
+                  "type": "string"
+                },
+                "last_checked_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time"
+                },
+                "last_notified_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time"
+                },
+                "last_value": {
+                  "type": [
+                    "number",
+                    "null"
+                  ],
+                  "format": "double"
+                },
+                "name": {
+                  "type": "string"
+                },
+                "next_check_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time"
+                },
+                "schedule_restriction": {
+                  "type": [
+                    "object",
+                    "null"
+                  ]
+                },
+                "schedule_start_time": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "skip_weekend": {
+                  "type": "boolean"
+                },
+                "snoozed_until": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time"
+                },
+                "state": {
+                  "type": "string",
+                  "description": "`Firing`, `Not firing`, `Errored` or `Snoozed`."
+                },
+                "subscribed_users": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
+                },
+                "threshold": {
+                  "type": [
+                    "object",
+                    "null"
+                  ]
+                }
+              }
+            }
           }
         }
       },
@@ -8922,6 +11211,297 @@
           }
         }
       },
+      "Page_Subscription": {
+        "type": "object",
+        "description": "One page of a list.",
+        "required": [
+          "count",
+          "results"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Address of the next page."
+          },
+          "previous": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "description": "A subscription, in the format of PostHog's API.",
+              "required": [
+                "id",
+                "resource_type",
+                "dashboard_export_insights",
+                "target_type",
+                "target_value",
+                "frequency",
+                "interval",
+                "start_date",
+                "summary",
+                "enabled",
+                "deleted",
+                "created_at"
+              ],
+              "properties": {
+                "bysetpos": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int32"
+                },
+                "byweekday": {
+                  "type": [
+                    "array",
+                    "null"
+                  ],
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "count": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int32"
+                },
+                "created_at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "created_by": {
+                  "type": [
+                    "object",
+                    "null"
+                  ]
+                },
+                "dashboard": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int64"
+                },
+                "dashboard_export_insights": {
+                  "type": "array",
+                  "items": {
+                    "type": "integer",
+                    "format": "int64"
+                  }
+                },
+                "deleted": {
+                  "type": "boolean"
+                },
+                "enabled": {
+                  "type": "boolean"
+                },
+                "frequency": {
+                  "type": "string"
+                },
+                "id": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "insight": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int64"
+                },
+                "insight_short_id": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "integration_id": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int64"
+                },
+                "interval": {
+                  "type": "integer",
+                  "format": "int32"
+                },
+                "next_delivery_date": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time",
+                  "description": "Null if there is no other one."
+                },
+                "resource_name": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "resource_type": {
+                  "type": "string",
+                  "description": "`insight` or `dashboard`."
+                },
+                "start_date": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "summary": {
+                  "type": "string",
+                  "description": "Such as `sent every week on monday`."
+                },
+                "target_type": {
+                  "type": "string"
+                },
+                "target_value": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "until_date": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time"
+                }
+              }
+            }
+          }
+        }
+      },
+      "Page_SubscriptionDelivery": {
+        "type": "object",
+        "description": "One page of a list.",
+        "required": [
+          "count",
+          "results"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Address of the next page."
+          },
+          "previous": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "subscription",
+                "idempotency_key",
+                "trigger_type",
+                "target_type",
+                "target_value",
+                "status",
+                "content_snapshot",
+                "recipient_results",
+                "created_at",
+                "last_updated_at"
+              ],
+              "properties": {
+                "content_snapshot": {
+                  "type": "object",
+                  "description": "Which insights were in it, without their results."
+                },
+                "created_at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "error": {
+                  "type": [
+                    "object",
+                    "null"
+                  ]
+                },
+                "finished_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time"
+                },
+                "id": {
+                  "type": "string",
+                  "format": "uuid"
+                },
+                "idempotency_key": {
+                  "type": "string"
+                },
+                "last_updated_at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "recipient_results": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  },
+                  "description": "Each with `recipient`, `status` and `error`."
+                },
+                "scheduled_at": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "format": "date-time"
+                },
+                "status": {
+                  "type": "string",
+                  "description": "`starting`, `completed`, `failed` or `skipped`."
+                },
+                "subscription": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "target_type": {
+                  "type": "string"
+                },
+                "target_value": {
+                  "type": "string"
+                },
+                "trigger_type": {
+                  "type": "string",
+                  "description": "`scheduled`, `manual` or `subscription_update`."
+                }
+              }
+            }
+          }
+        }
+      },
       "Person": {
         "type": "object",
         "required": [
@@ -9017,6 +11597,32 @@
               "null"
             ],
             "description": "Keeps this one, and gives all others persons of their own."
+          }
+        }
+      },
+      "PersonStatus": {
+        "type": "object",
+        "description": "Changes of persons that ClickHouse does not have yet.",
+        "required": [
+          "waiting_rows",
+          "lag_seconds",
+          "failures"
+        ],
+        "properties": {
+          "failures": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "lag_seconds": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "waiting_rows": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
           }
         }
       },
@@ -9640,6 +12246,36 @@
           }
         }
       },
+      "RecordingStatus": {
+        "type": "object",
+        "required": [
+          "lag_records",
+          "lag_seconds",
+          "stored_bytes",
+          "errors"
+        ],
+        "properties": {
+          "errors": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "lag_records": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "lag_seconds": {
+            "type": "number",
+            "format": "double"
+          },
+          "stored_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          }
+        }
+      },
       "RequestReset": {
         "type": "object",
         "required": [
@@ -10007,6 +12643,471 @@
           }
         }
       },
+      "Simulation": {
+        "type": "object",
+        "required": [
+          "insight",
+          "detector_config"
+        ],
+        "properties": {
+          "date_from": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Such as `-90d`. If absent, twice the time that the settings need."
+          },
+          "detector_config": {
+            "type": "object"
+          },
+          "insight": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Id of the insight."
+          },
+          "series_index": {
+            "type": "integer",
+            "format": "int32",
+            "minimum": 0
+          }
+        }
+      },
+      "SimulationResult": {
+        "type": "object",
+        "required": [
+          "data",
+          "dates",
+          "scores",
+          "triggered_indices",
+          "triggered_dates",
+          "total_points",
+          "anomaly_count"
+        ],
+        "properties": {
+          "anomaly_count": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "data": {
+            "type": "array",
+            "items": {
+              "type": "number",
+              "format": "double"
+            }
+          },
+          "dates": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "interval": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "scores": {
+            "type": "array",
+            "items": {
+              "type": [
+                "number",
+                "null"
+              ],
+              "format": "double"
+            },
+            "description": "Null where there are not enough values before."
+          },
+          "total_points": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "triggered_dates": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "triggered_indices": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "minimum": 0
+            }
+          }
+        }
+      },
+      "Subscription": {
+        "type": "object",
+        "description": "A subscription, in the format of PostHog's API.",
+        "required": [
+          "id",
+          "resource_type",
+          "dashboard_export_insights",
+          "target_type",
+          "target_value",
+          "frequency",
+          "interval",
+          "start_date",
+          "summary",
+          "enabled",
+          "deleted",
+          "created_at"
+        ],
+        "properties": {
+          "bysetpos": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "byweekday": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            }
+          },
+          "count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "created_by": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "dashboard": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "dashboard_export_insights": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          "deleted": {
+            "type": "boolean"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "frequency": {
+            "type": "string"
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "insight": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "insight_short_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "integration_id": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64"
+          },
+          "interval": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "next_delivery_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "Null if there is no other one."
+          },
+          "resource_name": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "resource_type": {
+            "type": "string",
+            "description": "`insight` or `dashboard`."
+          },
+          "start_date": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "summary": {
+            "type": "string",
+            "description": "Such as `sent every week on monday`."
+          },
+          "target_type": {
+            "type": "string"
+          },
+          "target_value": {
+            "type": "string"
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "until_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          }
+        }
+      },
+      "SubscriptionDelivery": {
+        "type": "object",
+        "required": [
+          "id",
+          "subscription",
+          "idempotency_key",
+          "trigger_type",
+          "target_type",
+          "target_value",
+          "status",
+          "content_snapshot",
+          "recipient_results",
+          "created_at",
+          "last_updated_at"
+        ],
+        "properties": {
+          "content_snapshot": {
+            "type": "object",
+            "description": "Which insights were in it, without their results."
+          },
+          "created_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "error": {
+            "type": [
+              "object",
+              "null"
+            ]
+          },
+          "finished_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "id": {
+            "type": "string",
+            "format": "uuid"
+          },
+          "idempotency_key": {
+            "type": "string"
+          },
+          "last_updated_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "recipient_results": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            },
+            "description": "Each with `recipient`, `status` and `error`."
+          },
+          "scheduled_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "status": {
+            "type": "string",
+            "description": "`starting`, `completed`, `failed` or `skipped`."
+          },
+          "subscription": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "target_type": {
+            "type": "string"
+          },
+          "target_value": {
+            "type": "string"
+          },
+          "trigger_type": {
+            "type": "string",
+            "description": "`scheduled`, `manual` or `subscription_update`."
+          }
+        }
+      },
+      "SubscriptionInput": {
+        "type": "object",
+        "description": "A new subscription, or a change of one. What is absent stays as it is.",
+        "properties": {
+          "bysetpos": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "With weekdays and `monthly`: 1 is the first of them in the month, -1 the last.",
+            "default": null
+          },
+          "byweekday": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "default": null
+          },
+          "count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "default": null
+          },
+          "dashboard": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "default": null
+          },
+          "dashboard_export_insights": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "description": "Up to 6 insights of the dashboard. Without any, the first ones are sent.",
+            "default": null
+          },
+          "deleted": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "default": null
+          },
+          "enabled": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "default": null
+          },
+          "frequency": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`daily`, `weekly`, `monthly` or `yearly`.",
+            "default": null
+          },
+          "insight": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Id of the insight, or give a `dashboard`.",
+            "default": null
+          },
+          "interval": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "default": null
+          },
+          "send_test_now": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Sends one now as well. If absent: for a new one, and when what is sent or where to\nwas changed.",
+            "default": null
+          },
+          "start_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "The first date. Its time is that of all others, in UTC.",
+            "default": null
+          },
+          "target_type": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`email` or `slack`.",
+            "default": null
+          },
+          "target_value": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Addresses with commas between them, or the address of a Slack webhook. Of that, only\nthe host is ever shown again.",
+            "default": null
+          },
+          "title": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "default": null
+          },
+          "until_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "default": null
+          }
+        }
+      },
       "Success": {
         "type": "object",
         "required": [
@@ -10074,6 +13175,33 @@
             "items": {
               "$ref": "#/components/schemas/Suggestion"
             }
+          }
+        }
+      },
+      "Table": {
+        "type": "object",
+        "required": [
+          "name",
+          "rows",
+          "size_bytes"
+        ],
+        "properties": {
+          "database": {
+            "type": "string",
+            "description": "`postgres` or `clickhouse`."
+          },
+          "name": {
+            "type": "string"
+          },
+          "rows": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
+          },
+          "size_bytes": {
+            "type": "integer",
+            "format": "int64",
+            "minimum": 0
           }
         }
       },

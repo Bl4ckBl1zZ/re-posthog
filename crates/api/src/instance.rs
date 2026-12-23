@@ -177,7 +177,7 @@ async fn databases(context: &Context) -> Databases {
         let version = soon(version.timeout(PATIENCE).execute()).await;
         let tables: Vec<Table> = clickhouse_rows(
             context,
-            "SELECT 'clickhouse' AS database, table AS name, sum(rows) AS rows,
+            "SELECT table AS name, sum(rows) AS rows,
                  sum(bytes_on_disk) AS size_bytes
              FROM system.parts WHERE active AND database = currentDatabase()
              GROUP BY table ORDER BY size_bytes DESC",
@@ -204,7 +204,14 @@ async fn databases(context: &Context) -> Databases {
             .then(|| clickhouse_tables.iter().map(|table| table.size_bytes).sum()),
         version: version.map(|text| String::from_utf8_lossy(&text).trim().to_owned()),
     };
-    let mut tables: Vec<_> = clickhouse_tables.into_iter().take(10).collect();
+    let mut tables: Vec<_> = clickhouse_tables
+        .into_iter()
+        .take(10)
+        .map(|table| Table {
+            database: "clickhouse".into(),
+            ..table
+        })
+        .collect();
     tables.extend(postgres_tables.into_iter().map(|(name, rows, size)| Table {
         database: "postgres".into(),
         name,

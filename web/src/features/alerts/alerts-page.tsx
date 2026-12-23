@@ -73,7 +73,8 @@ export function AlertsPage() {
     query,
   )
   const show = (next: { alert?: string; subscription?: number }) =>
-    void navigate({ search: { tab, insight, dashboard, ...next } })
+    // The dialog for a new one, which keeps people on the page, is only just closing.
+    void navigate({ search: { tab, insight, dashboard, ...next }, ignoreBlocker: true })
   const close = () => show({})
   const openAlert = alerts.rows?.find(({ id }) => id === alert)
   const openSubscription = subscriptions.rows?.find(({ id }) => id === subscription)

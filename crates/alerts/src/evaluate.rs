@@ -772,6 +772,7 @@ mod tests {
             has_more: false,
             is_cached: false,
             calculated_at: chrono::Utc::now(),
+            more: Default::default(),
         }
     }
 
@@ -1004,7 +1005,8 @@ mod tests {
         assert_eq!(outcome.triggered, Some((40, Some("2026-12-41".into()))));
         assert_eq!(outcome.breaches.len(), 1);
         let scored = case.plan().unwrap().scores(&result).unwrap();
-        assert_eq!(scored[0].triggered, [40]);
+        // As in PostHog, also those that are as far away as the furthest before them.
+        assert_eq!(scored[0].triggered, [33, 36, 40]);
         assert_eq!(scored[0].scores.len(), 41);
     }
 
