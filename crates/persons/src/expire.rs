@@ -5,6 +5,7 @@ use std::time::Duration;
 use app_core::context::Context;
 use app_core::ids::TeamId;
 use app_core::jobs::{JobError, JobHandler};
+use app_core::migration;
 use async_trait::async_trait;
 use chrono::{DateTime, Days, Utc};
 use serde_json::Value;
@@ -78,7 +79,15 @@ pub(crate) async fn expire(
         }
         let alone = match &mut alone {
             Some(alone) => alone,
-            none => none.insert(Alone::wait(context, stop).await?),
+            none => {
+                let alone = none.insert(Alone::wait(context, stop).await?);
+                // Only with the lock is the answer true until the end. The migration
+                // compares what it copied, and the job runs again tomorrow.
+                if migration::is_open(&context.postgres).await? {
+                    return Ok(());
+                }
+                alone
+            }
         };
         let delete = format!("DELETE FROM events WHERE {old}");
         alone

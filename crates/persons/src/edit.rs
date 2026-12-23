@@ -7,9 +7,11 @@ use app_core::auth::TeamAccess;
 use app_core::context::Context;
 use app_core::error::ApiError;
 use app_core::ids::TeamId;
+use app_core::migration;
 use app_core::persons::{
     GroupChange, MAX_PROPERTIES_BYTES, Merge, MergeKind, PersonChange, Properties, person_uuid,
 };
+use app_core::secrets::Secrets;
 use chrono::{DateTime, Utc};
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -161,6 +163,9 @@ pub(crate) async fn delete(
     }
     let requested_at = work.now;
     let uuids = remove(&mut work, persons, delete_events).await?;
+    if delete_events {
+        remember_erased(&mut work, &context.secrets, &uuids).await?;
+    }
     let count = uuids.len();
     for uuid in uuids {
         let detail = json!({"delete_events": delete_events});
@@ -173,6 +178,41 @@ pub(crate) async fn delete(
     }
     work.commit().await?;
     Ok(count)
+}
+
+/// For the copy of a migration that is under way: it must not bring the events of these
+/// deleted persons back.
+async fn remember_erased(
+    work: &mut Work,
+    secrets: &Secrets,
+    persons: &[Uuid],
+) -> Result<(), ApiError> {
+    if !migration::is_open(&mut *work.transaction).await? {
+        return Ok(());
+    }
+    let ids: Vec<String> = sqlx::query_scalar(
+        "SELECT DISTINCT unnest(distinct_ids) FROM person_deletions
+         WHERE team_id = $1 AND person_uuid = ANY($2) AND requested_at = $3",
+    )
+    .bind(work.team)
+    .bind(persons)
+    .bind(work.now)
+    .fetch_all(&mut *work.transaction)
+    .await?;
+    let hashes = ids.iter().map(|id| secrets.erased_id_hash(work.team, id));
+    let hashes: Vec<Vec<u8>> = hashes.map(Vec::from).collect();
+    sqlx::query(
+        "INSERT INTO erased_distinct_ids AS known (team_id, id_hash, erased_at)
+         SELECT $1, id_hash, $3 FROM unnest($2::bytea[]) AS id_hash
+         ON CONFLICT (team_id, id_hash) DO UPDATE
+         SET erased_at = greatest(known.erased_at, excluded.erased_at)",
+    )
+    .bind(work.team)
+    .bind(hashes)
+    .bind(work.now)
+    .execute(&mut *work.transaction)
+    .await?;
+    Ok(())
 }
 
 /// Removes persons that the caller has locked, with everything that belongs to them, and
