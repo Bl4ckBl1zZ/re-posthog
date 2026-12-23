@@ -26,6 +26,7 @@ todo = "deny"
 [workspace.dependencies]
 app-capture = { path = "crates/capture" }
 app-core = { path = "crates/core" }
+app-definitions = { path = "crates/definitions" }
 app-flags = { path = "crates/flags" }
 app-ingest = { path = "crates/ingest" }
 app-jobs = { path = "crates/jobs" }

@@ -17,6 +17,7 @@ path = "src/main.rs"
 [dependencies]
 app-core.workspace = true
 app-capture.workspace = true
+app-definitions.workspace = true
 app-flags.workspace = true
 app-ingest.workspace = true
 app-jobs.workspace = true

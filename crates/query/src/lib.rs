@@ -7,6 +7,7 @@ use app_core::jobs::JobHandler;
 use tokio_util::sync::CancellationToken;
 use utoipa_axum::router::OpenApiRouter;
 
+mod actions;
 pub mod dates;
 mod editor;
 pub mod engine;
@@ -16,6 +17,7 @@ pub mod filters;
 pub mod hogql;
 mod http;
 mod queue;
+mod selector;
 mod work;
 
 /// All HTTP endpoints of this module.
