@@ -343,7 +343,7 @@ path = "persons/*/properties/$viewport_width"
 sent = true
 reason = "The same as $current_url: stored only together with another change."
 
-# Exactly these answers of ours, each counted again. See `ours` in compare.py.
+# Exactly these answers of ours, see `ours` in compare.py. The reason says which were counted again.
 
 [[accept]]
 path = "people/trends quarter/people"
