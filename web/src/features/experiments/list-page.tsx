@@ -104,7 +104,7 @@ function List({ archived }: { archived: boolean }) {
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap gap-2">
         <div className="w-full sm:w-64">
-          <Input type="search" aria-label="Search experiments" placeholder="Name or key of the flag" value={text} onValueChange={setText} />
+          <Input type="search" aria-label="Search experiments" placeholder="Search by name or flag key" value={text} onValueChange={setText} />
         </div>
         <Select
           inline

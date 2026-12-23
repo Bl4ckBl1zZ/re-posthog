@@ -55,7 +55,7 @@ export function PropertyDefinitionsPage() {
       <DefinitionsHeader />
       <div className="mb-3 flex flex-wrap gap-2">
         <div className="w-full sm:w-72">
-          <Input type="search" aria-label="Search properties" placeholder="Search" value={text} onValueChange={setText} />
+          <Input type="search" aria-label="Search properties" placeholder="Search properties" value={text} onValueChange={setText} />
         </div>
         <Select
           inline

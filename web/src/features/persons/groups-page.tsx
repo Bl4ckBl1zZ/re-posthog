@@ -104,7 +104,7 @@ function GroupList({ index, title }: { index: number; title: string }) {
   return (
     <>
       <div className="mb-3 w-full sm:w-96">
-        <Input type="search" aria-label="Search groups" placeholder="Name or key" value={text} onValueChange={setText} />
+        <Input type="search" aria-label="Search groups" placeholder="Search by name or key" value={text} onValueChange={setText} />
       </div>
       <div className="rounded-lg border border-line bg-surface">
         <DataTable

@@ -121,7 +121,7 @@ export function InsightsPage() {
       />
       <div className="flex flex-wrap items-center gap-2 pb-3">
         <div className="w-full sm:w-64">
-          <Input type="search" aria-label="Search insights" placeholder="Search" value={text} onValueChange={setText} />
+          <Input type="search" aria-label="Search insights" placeholder="Search insights" value={text} onValueChange={setText} />
         </div>
         <Select
           inline

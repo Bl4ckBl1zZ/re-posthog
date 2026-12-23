@@ -63,7 +63,7 @@ export function EventDefinitionsPage() {
       <DefinitionsHeader />
       <div className="mb-3 flex flex-wrap gap-2">
         <div className="w-full sm:w-72">
-          <Input type="search" aria-label="Search events" placeholder="Search" value={text} onValueChange={setText} />
+          <Input type="search" aria-label="Search events" placeholder="Search events" value={text} onValueChange={setText} />
         </div>
         <Select
           inline
