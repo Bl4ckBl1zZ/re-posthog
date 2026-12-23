@@ -260,13 +260,13 @@ More in [operations.md](operations.md#memory-and-cpu).
   requests](operations.md#large-and-slow-requests).
 - **A large join in SQL** by somebody who is signed in can end after 60 s without an answer.
 
-**Speed with much data**, with 2 CPUs and 2 GB for ClickHouse and 90 million events in 180 days. Each was measured once. The first four rows are from
-`1107cf16`, on a machine that lost 10 % of its CPU time to others, so the times are rough.
+**Speed with much data**, with 2 CPUs and 2 GB for ClickHouse and 90 million events in 180 days. The first four rows are from `1107cf16`. The dashboards were
+measured twice, all else once. The machines lost CPU time to others, so the times are rough.
 
 | What | Measured |
 |---|---|
-| One person opens a dashboard of 20 tiles | None failed, but the last tile came after **325 s**. **OPEN, preliminary:** earlier versions took 35 to 122 s on other machines. The cause is not known, and it is measured again |
-| Five people who each open another dashboard of 20 tiles | **1 of 100 tiles failed**, as it took too long, and none the second time. The last one came after 560 s, then after 219 s. In an earlier version 20 and 49 of 100 failed. New events were stored all the time, the slowest insert took 3.8 s |
+| One person opens a dashboard of 20 tiles, or five people the same one | None failed. For one person the last tile came after 53 s in one run and **325 s** in the other. Most likely the slower machine had less CPU to give, which is not proven. Then five people had the same one after 13 and 39 s |
+| Five people who each open another dashboard of 20 tiles, over up to 90 days | All was there after about **10 minutes**, and **1 of 100 tiles failed in each run**. It was the same one, which takes 10 s alone and here passed its limit of 120 s for lack of CPU. It can be loaded again: the second time none failed. In an earlier version 20 and 49 of 100 failed. New events were stored all the time, the slowest insert took 7.7 s |
 | Web analytics | No question failed. The whole page was there after 12 s for 7 days and 34 s for 30 days. More than 30 days was not measured |
 | Lists of the newest events, and people by event, in SQL | Newest events within 0.3 s. People by event 6 s. **Counting people exactly over all events took 21 s and 699 of 700 MB: it can fail** |
 | Charts of sessions over 180 days, earlier version | Trend by session 55 s. Retention by session 139 s and 696 of 700 MB: **it can fail** |
@@ -351,7 +351,6 @@ The copy takes about 3.3 minutes for each million events, measured up to 6 milli
 - [ ] **OPEN** The attacks on v0.1.0, with the three high findings that were fixed last
 - [ ] **OPEN** The end of the security review that still runs
 - [ ] **OPEN** A complete run of the test of persons under load that passes
-- [ ] **OPEN** Why a dashboard over 90 million events took 325 s for one person
 - [ ] **OPEN** The end of the 6-hour run
 - [ ] **OPEN, a condition:** a first run on a real ARM server. The [early check](move-early-check.md) can give it, if that server is
       ARM. It shows that the program runs there, not yet the whole stack with its databases and proxy
