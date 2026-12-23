@@ -46,7 +46,7 @@ def deploy(stack):
 
 match sys.argv[1:]:
     case ["signup"]:
-        call("/api/auth/sign-up/email", {"email": "someone@example.com", "password": "correct horse battery 42", "name": "Some", "lastName": "One"})
+        call("/api/auth/sign-up/email", {"email": "someone@example.com", "password": "Correct horse battery 42!", "name": "Some", "lastName": "One"})
         project = do("project.create", name="test", description="")
         state["environment"] = project["environment"]["environmentId"]
     case ["create", name, url, tag, env, host]:
