@@ -1,22 +1,23 @@
 # Report on v0.1.0
 
-**Draft of 2026-12-23. Version 0.1.0 is not published yet.** What the program does, what was tested, and what is not
+**Draft of 2026-12-23. There is no version 0.1.0 yet, and nothing here is ready to be installed.** What the program does, what was tested, and what is not
 known. It is for somebody who wants to decide whether to use it.
 
 Most tests ran on commit `1107cf16`. Unless a line names another one, results are from it.
 **OPEN** marks what has no result yet. All data in the tests was made up.
 
-The published version will be a newer build. It adds the fix of the open security finding, some small corrections and frozen
-migrations. The results below stay those of `1107cf16`; those of the new build are in [The final build](#the-final-build).
+The last candidate was `7b5c74ca`. It will not become v0.1.0, since serious security findings came up after it was built. **OPEN:** the commit of v0.1.0. The
+results of the candidate are in [The candidate 7b5c74ca](#the-candidate-7b5c74ca), all others stay those of `1107cf16`.
 
 ## In short
 
 - The features of all three stages of the [plan](../PLAN.md) are built, with the gaps below.
 - In the tests that stopped programs, cut the power, filled disks or sent too much, no acknowledged event was lost or stored twice.
 - It stays within its budget of memory and CPU.
-- **Wait for v0.1.1 before you send real traffic.** Version 0.1.0 has [open points](#planned-for-v011-open-in-v010) through which a stranger can disturb it.
-- **Three serious security findings in `1107cf16`** are fixed in v0.1.0: a stranger or a member could use up the memory of the server, and a member
-  could end the app. **OPEN:** the attacks on v0.1.0 that show it.
+- **Do not install it yet. A stranger can probably end the app** with small uploads that take many times their size in memory. One such way is fixed, and
+  [four are open](#small-uploads-that-grow-in-memory). That the running app really ends has not been shown yet.
+- Three other serious findings in `1107cf16` were fixed after it: a stranger or a member could use up the memory of the server, and a member could end
+  the app. **OPEN:** the attacks that show that the fixes hold.
 - Of the server tests, **one failed again when repeated**: large results took a little more memory than its limit, which was then raised. Six others failed first and passed when repeated.
   Parts of the attack suite failed on 4 CPUs. The test of changes to persons under load failed too.
 - Install, backup, restore and update passed on x86. **On ARM it was only tried under emulation, and mostly in an earlier version.**
@@ -94,8 +95,27 @@ Done on 22 and 23 December by agents that also built parts of the program, not b
 from reading code. **It was never done as a whole on `1107cf16`:** they read the code of that time, not every line, and later
 single changes. On `1107cf16` only the attack suite ran.
 
-**Three high findings are open in `1107cf16`**, and fixed after it, so in v0.1.0. All other critical and high ones that the reviewers know of
-are fixed there. "Critical" and "high" are their own ratings:
+#### Small uploads that grow in memory
+
+**The review described here did not find these.** They came up only on the evening of 23 December, after the candidate was built. In all of them a stranger with the
+public token sends little, and the server needs many times as much memory to work on it. The app has 768 MB. As the events are already stored, the
+work can start again after a restart.
+
+| Where | Memory | State |
+|---|---|---|
+| Suggested values of logs | Not known here | Fixed after the candidate, on `master` (`debc1b5f`) |
+| Properties of persons and groups | 1,122 MB for two copies of eight events, measured | **OPEN**, being fixed |
+| Names of new properties | 438 MB for one batch, measured | **OPEN**, being fixed |
+| Destinations, only if one is switched on | About 1,420 MB for one round of 500 events | **OPEN**, being fixed |
+| Lists of persons and groups | Only calculated | **OPEN**, being measured |
+
+These numbers were reported by those who work on it, and are not checked for this page. **OPEN:** an attack on the running app, and the list of all
+places that were searched for the same fault.
+
+#### All other findings
+
+**Three more high findings are open in `1107cf16`**, and fixed after it, so in the candidate. All other critical and high ones that the reviewers know of
+are fixed in `1107cf16`. "Critical" and "high" are their own ratings:
 
 | Where | Found | Fixed in |
 |---|---|---|
@@ -107,7 +127,7 @@ are fixed there. "Critical" and "high" are their own ratings:
 | Accounts | 6 high, in three checks: logins, resets of passwords, rights of keys | `e7446655`, `b9cbe1de`, `7e4df05e` |
 | Copy from PostHog | 3 high: odd or hostile data of the source | `53869793` |
 
-Fixed after `1107cf16`, so only in v0.1.0:
+Fixed after `1107cf16`, so only in the candidate and later:
 
 - High: a stranger with the public token could send survey answers or recordings with very long texts, and the server could run out of memory when a member
   opened the page. Now each request has a limit (`7b5c74ca`). Lists show the first 20,000 characters of an answer, and the export has all of it. An
@@ -115,9 +135,9 @@ Fixed after `1107cf16`, so only in v0.1.0:
   calculated, not seen. **OPEN:** there is no measurement after the fix yet.
 - High if people of other owners have projects on the server, otherwise medium: a member could use up the memory of the server with rules for exceptions,
   logs or traces. The patterns of all rules of a project now share a limit (`eb456773`, `0cd70517`). Rules over it do nothing, and the
-  data is stored. The move names such rules. Its author measured 714 MB for stored rules before and 1 MB after. **OPEN:** the same on v0.1.0.
+  data is stored. The move names such rules. Its author measured 714 MB for stored rules before and 1 MB after. **OPEN:** the same on the running app.
 - High if not all members are trusted, otherwise medium: a member who may change exports could end the app with a storage server of their own that sends an
-  endless answer. Now at most 64 KB of an answer are read (`2c71dcaa`). Fixed and tested; the attack on the final build follows.
+  endless answer. Now at most 64 KB of an answer are read (`2c71dcaa`). Fixed and tested; the attack on the running app follows.
 - Medium, found by reading: members of many projects could have the server prepare large patterns of feature flags all at the same time, up to 128 MB for
   each project. Now two are prepared at a time (`bf2ff41a`). A change to flags with such patterns can show later when several wait; until then
   the flags before the change answer. All other flags do not wait.
@@ -192,9 +212,10 @@ events are missing or doubled is only checked at the end.
 It will not say everything about the release. 86 commits lie between `96e1db1b` and `1107cf16`, also in how events are
 stored and tried again. It also does not show the log on disk being trimmed, which happens after 48 hours or at 8 GiB.
 
-## The final build
+## The candidate 7b5c74ca
 
-**Version 0.1.0 is commit `7b5c74ca`**, on the branch `release-v0.1.0`. This page on `master` is newer than the copy in that branch. Later fixes go into v0.1.1.
+**This is not v0.1.0, and its files must not be installed.** The branch `release-v0.1.0` is still at this commit and will move on. The results here count only for it.
+**OPEN:** the same tests on the commit that becomes v0.1.0.
 
 What differs from `1107cf16`:
 
@@ -205,20 +226,13 @@ What differs from `1107cf16`:
 
 The parts that take in and store events (`crates/capture`, `crates/ingest`), the web app and the way in which the images are built did not change.
 
-The files:
-
-| File | Size | SHA-256 |
-|---|---|---|
-| `analytics-arm64.tar.gz` | 107,381,747 bytes | `16cd131517fede5f166d2d78c0da90b6eab440a9a6a0ce7205a02681475a97a1` |
-| `analytics-amd64.tar.gz` | 109,602,657 bytes | `df0289fe678b06a606ac7f24ffc431a8ad8c8290aa4ebd16fc14c028e78a27c6` |
-
 What ran on it:
 
 | Suite | Result |
 |---|---|
 | Kills, power cuts, full disks and databases away | **OPEN** |
 | Bursts | **OPEN** |
-| Browser tests | **106 of 107 passed, 1 failed,** not repeated: a CSV file of persons broke off while it was downloaded. **OPEN:** the cause. The code that sends this file changed after `1107cf16` (`09362f73`), where the test had passed |
+| Browser tests | **106 of 107 passed, 1 failed,** not repeated: a CSV file of persons broke off while it was downloaded. **OPEN:** the cause; it is being repeated 40 times. The code that sends this file changed after `1107cf16` (`09362f73`), where the test had passed |
 | Real SDKs | **OPEN** |
 | Server tests | **OPEN.** On `409ad064`, which lacks only the last fix, 1,061 of 1,061 passed in the parts that ran |
 | Attacks | **OPEN** |
@@ -229,7 +243,7 @@ What ran on it:
 
 The part of the attack suite in which SDKs catch up is not repeated. It needs a large machine. On `1107cf16` it passed with 8 CPUs, and failed twice
 with 4. After that the rules changed that decide which logs, spans and exceptions are stored (`eb456773`, `0cd70517`), but not the parts that take
-in and store events.
+in and store events. **OPEN:** the fixes that still come will change those too, so it must be decided again if this part is repeated.
 
 ## Memory and CPU
 
@@ -327,11 +341,11 @@ It passed 13 of 13 times on another machine. The cause is not found.
 minutes. If ClickHouse's disk dies in the moment of a write, the events of about a second can be missing until they are
 [processed again](operations.md#memory-and-cpu).
 
-## Planned for v0.1.1, open in v0.1.0
+## Known and open beside that
 
-**v0.1.1 is recommended before real traffic.**
+Planned for v0.1.1 so far. **OPEN:** which of them v0.1.0 will already have.
 
-| What can happen in v0.1.0 | Who can cause it | How sure |
+| What can happen in the candidate | Who can cause it | How sure |
 |---|---|---|
 | Several pages with very long recordings, survey answers or AI traces, opened at the same time, can come near the memory limit of the app, 768 MB | A stranger sends the data, members open the pages | Calculated, not measured |
 | The list of events beside a recording is not shown if their texts are very long. The recording itself plays | A stranger, for a recording they send | Found by reading |
@@ -363,12 +377,13 @@ The copy takes about 3.3 minutes for each million events, measured up to 6 milli
 
 ## Open before the release
 
-- [ ] **OPEN** The attacks on v0.1.0, with the three high findings that were fixed last
+- [ ] **OPEN** The fixes for [small uploads that grow in memory](#small-uploads-that-grow-in-memory), and the search for more of them
+- [ ] **OPEN** The commit of v0.1.0, its files, and all tests on it
+- [ ] **OPEN** The attacks on it, with all high findings that were fixed last
 - [ ] **OPEN** A complete run of the test of persons under load that passes
 - [ ] **OPEN** The end of the 6-hour run
 - [ ] **OPEN, a condition:** a first run on a real ARM server. The [early check](move-early-check.md) can give it, if that server is
       ARM. It shows that the program runs there, not yet the whole stack with its databases and proxy
-- [ ] **OPEN** Why the export of persons broke off in a browser test of v0.1.0
-- [ ] **OPEN** The tests of v0.1.0 that did not run yet or still run: [The final build](#the-final-build)
+- [ ] **OPEN** Why the export of persons broke off in a browser test of the candidate. The test is being repeated 40 times
 - [ ] **OPEN** Clean-up: the rented machines and the saved one, containers, volumes and folders of the tests on the development
       machine, worktrees and branches. Volumes without a label of this project have an unknown owner and must stay
