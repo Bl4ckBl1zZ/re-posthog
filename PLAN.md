@@ -14,7 +14,7 @@ Every area of v1, v2 and v3 is on master. All 1,371 server tests pass together a
 | Disk log: random model, 75 min | A1 | 3,444,000 cases, 0 failed (b74d19ab) |
 | 21 disturbances on the shipped settings | H2 | passed: 86,700 events, 867 recordings, none missing or doubled |
 | 10-minute outages: Postgres, ClickHouse, both | A1 | passed: 3 x 183,900 events, 0 missing, 0 doubled |
-| Clock jumps, random kills with more seeds | A1 | clocks 3 of 3; kills 3 of 5 (432,000 events, 0 missing, 0 doubled), 2 broke off and are repeated |
+| Clock jumps, random kills with more seeds | A1 | passed: 67,500 events with clock jumps, 1,008,000 events with 301 kills and power cuts (7 seeds), 0 missing, 0 doubled; `crash --quick` once more on the final commit |
 | Broken disk, wrong or missing log, full disk with real images | P1 | passed on b74d19ab; local release build is open |
 | Whole move and rollback with the real PostHog | G1, A3, H1 | passed 09:39 with synthetic data: 20 of 20 insights and 800 flag results equal, cutover without an unexpected blocker, rollback command run (clients were not really pointed back) |
 | Compare with the 4th snapshot (1,800 questions) | H1 | 1 of 1,807 insight questions differs (154 this morning), E1's fix is queued; 1,331 plainly equal, 428 by a rule (60 of them really another answer, 49 of those recounted from raw events), 47 refused by PostHog. Events, persons, groups: 0 of 10,485 differ. SQL questions: next session |
