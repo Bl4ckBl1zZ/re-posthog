@@ -354,7 +354,8 @@ try {
   await stack.settle();
   begin = Date.now();
   // Longer than SDKs try, so that the run shows what the server does with everything.
-  const options = { attempts: 100_000, "max-delay-ms": 2000, grace: 90, resend: 0.02, "others-per-event": standin ? 0 : 0.01, ...(scripts && { scripts }) };
+  // About 75 requests a second wait while the app has no disk space, up to two minutes.
+  const options = { attempts: 100_000, "max-delay-ms": quick ? 2000 : 5000, "max-open": 20_000, grace: 90, resend: 0.02, "others-per-event": standin ? 0 : 0.01, ...(scripts && { scripts }) };
   const loading = generate(stack, team, directory, seed, [{ seconds: duration, from: RATE, to: RATE }], options);
   loading.catch(() => {});
   await sleep(3000);
