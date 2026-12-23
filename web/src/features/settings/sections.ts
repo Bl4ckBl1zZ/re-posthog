@@ -13,7 +13,7 @@ export const SECTIONS: Section[] = [
     group: 'Project',
     label: 'Project settings',
     to: '/project/$teamId/settings/project',
-    keywords: 'name time zone week ip urls environments staging delete',
+    keywords: 'name time zone week ip cookieless cookies privacy urls environments staging delete',
   },
   {
     group: 'Project',

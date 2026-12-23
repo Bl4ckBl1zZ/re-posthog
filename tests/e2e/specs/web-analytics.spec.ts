@@ -141,3 +141,46 @@ test("live, web vitals and session attribution", async ({ page, data, shot }) =>
   await shot("web-attribution");
   expect(faults).toEqual([]);
 });
+
+test("the list of sessions has their pages and people, and opens their events", async ({ page, data, shot }) => {
+  test.setTimeout(90_000);
+  const faults = faultsOf(page);
+  await visits(data);
+  // More than fit on one page, all from the same second.
+  const at = new Date(Date.now() - 3 * DAY);
+  await data.capture(
+    Array.from({ length: 120 }, (_, index) => ({
+      event: "$pageview",
+      distinct_id: `many-${index}`,
+      timestamp: at,
+      properties: { $session_id: sessionId(at, index), $current_url: `https://shop.example.test/many/${index}`, $browser: "Firefox" },
+    })),
+  );
+  await page.goto(`/project/${data.team.id}/web`);
+  await page.getByRole("link", { name: "Sessions", exact: true }).click();
+  const first = row(page, "Sessions", /shop\.example\.test\/orders\/18/);
+  await expect(first).toContainText("Direct");
+  const ann = row(page, "Sessions", "Organic Search");
+  await expect(ann).toContainText("shop.example.test/orders/17");
+  await expect(ann).toContainText("1m");
+  await expect(ann).toContainText("No");
+  await expect(row(page, "Sessions", "Email")).toContainText("Yes");
+  // The session of the week before is not in it.
+  await expect(row(page, "Sessions", "Organic Search")).toHaveCount(1);
+  await shot("web-sessions");
+  await page.getByRole("button", { name: /more/i }).click();
+  await expect(table(page, "Sessions").getByRole("row", { name: /\/many\/\d+/ })).toHaveCount(120);
+
+  // A filter on events, from the address as everywhere in web analytics.
+  const filters = JSON.stringify([{ type: "event", key: "$browser", operator: "exact", value: ["Safari"] }]);
+  await page.goto(`/project/${data.team.id}/web/sessions?filters=${encodeURIComponent(filters)}`);
+  await expect(row(page, "Sessions", "Email")).toBeVisible();
+  await expect(table(page, "Sessions").getByRole("row")).toHaveCount(3);
+
+  await page.goto(`/project/${data.team.id}/web/sessions`);
+  await row(page, "Sessions", "Organic Search").getByRole("link").first().click();
+  await expect(page).toHaveURL(/activity\/explore/);
+  await expect(page.getByText("signed up").first()).toBeVisible();
+  await expect(page.getByText("/many/")).toHaveCount(0);
+  expect(faults).toEqual([]);
+});

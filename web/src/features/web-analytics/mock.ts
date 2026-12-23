@@ -93,6 +93,18 @@ const HOGQL: Record<string, () => unknown[]> = {
   online: () => [[17]],
   hours: () => [1, 2, 3, 4, 5].flatMap((weekday) => [9, 10, 11, 14, 15, 20].map((hour) => [weekday, hour, weekday * 7 + hour])),
   vitals: () => [[180, 2900, 0.31, 1500]],
+  sessions: () => {
+    const session = (index: number, ...values: unknown[]) => {
+      const start = midnight() - index * 5_400_000
+      const id = `0197c5a0-0000-7000-8000-00000000000${index}`
+      return [id, iso(start), iso(start + 95_000), ...values, `0000000${index}-0000-4000-8000-000000000000`]
+    }
+    return [
+      session(1, 95, 4, 'https://example.com/pricing', 'https://example.com/signup', 'Organic Search', false),
+      session(2, 0, 1, 'https://example.com/blog/a-very-long-title-that-somebody-has-written', 'https://example.com/', 'Direct', true),
+    ]
+  },
+  'session persons': () => [['00000001-0000-4000-8000-000000000000', 'ann@example.com']],
   'live minutes': () => {
     const now = Math.floor(Date.now() / 60_000) * 60_000
     return Array.from({ length: 25 }, (_, i) => [iso(now - i * 60_000), 3 + (i % 5), 9 + (i % 7)])

@@ -115,6 +115,7 @@ function DataPanel({ settings, disabled }: { settings: EnvironmentSettings; disa
         timezone: settings.timezone,
         week_start_day: settings.week_start_day,
         anonymize_ips: settings.anonymize_ips,
+        cookieless_enabled: settings.cookieless_enabled,
         app_urls: toLines(settings.app_urls),
       }}
       toChange={({ app_urls, ...rest }) => ({ ...rest, ...(app_urls !== undefined && { app_urls: fromLines(app_urls) }) })}
@@ -164,6 +165,13 @@ function DataPanel({ settings, disabled }: { settings: EnvironmentSettings; disa
             hint="Applies to new events. Addresses that are already stored stay."
             checked={values.anonymize_ips}
             onChange={(anonymize_ips) => edit({ anonymize_ips })}
+            disabled={disabled}
+          />
+          <Switch
+            label="Count visitors without cookies"
+            hint="For posthog-js with cookieless_mode. A visitor is recognised for a day, by a hash of address, browser and site. The address is not stored, so these events have no country. While this is off, they are dropped."
+            checked={values.cookieless_enabled}
+            onChange={(cookieless_enabled) => edit({ cookieless_enabled })}
             disabled={disabled}
           />
         </>

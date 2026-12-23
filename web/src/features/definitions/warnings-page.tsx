@@ -1,4 +1,5 @@
 import { queryOptions, useQuery } from '@tanstack/react-query'
+import { Link } from '@tanstack/react-router'
 import { CircleCheck } from 'lucide-react'
 
 import { projectPath, request } from '@/api/request'
@@ -9,6 +10,7 @@ import { LinkButton } from '@/components/button'
 import { CodeBlock } from '@/components/code-block'
 import { EmptyState, ErrorState, LoadingState } from '@/components/states'
 import { TimeAgo } from '@/components/time'
+import { TEXT_LINK } from '@/features/auth/layout'
 import { plural } from '@/lib/format'
 
 import { DefinitionsHeader } from './header'
@@ -61,7 +63,7 @@ export function IngestionWarningsPage() {
 
 function Warning({ teamId, warning }: { teamId: number; warning: IngestionWarning }) {
   const { type, count, last_seen_at, per_day, sample } = warning
-  const { title, effect, about, advice } = explain(type)
+  const { title, effect, about, advice, page } = explain(type)
   const { label, tone } = EFFECTS[effect]
   const { uuid, timestamp } = sample
   // Dropped events are nowhere to be found.
@@ -77,7 +79,12 @@ function Warning({ teamId, warning }: { teamId: number; warning: IngestionWarnin
           <p className="max-w-2xl">{about}</p>
           <p className="mt-1 max-w-2xl">
             <span className="font-medium">What to do: </span>
-            {advice}
+            {advice}{' '}
+            {page && (
+              <Link to={page} params={{ teamId }} className={TEXT_LINK}>
+                Open the settings
+              </Link>
+            )}
           </p>
         </div>
         <div className="flex flex-col gap-1 sm:items-end">

@@ -26,6 +26,14 @@ test('saves only what was changed, so nothing of a colleague is undone', async (
   expect(team?.timezone).toBe('Asia/Tokyo')
 })
 
+test('turns on counting visitors without cookies', async () => {
+  const { user, world } = renderApp(settings('project'))
+  await user.click(await screen.findByRole('switch', { name: /without cookies/ }))
+  await user.click(screen.getByRole('button', { name: 'Save changes' }))
+  await screen.findByText('Project settings saved')
+  expect(sent(world, 'PATCH', PROJECT)).toEqual([{ cookieless_enabled: true }])
+})
+
 test('sends each setting as the server expects it', async () => {
   const { user, world } = renderApp(settings('project'))
   await pick(user, 'Weeks start on', 'Monday')

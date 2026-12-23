@@ -38,6 +38,7 @@ export type EnvironmentSettings = Pick<
   | 'timezone'
   | 'week_start_day'
   | 'anonymize_ips'
+  | 'cookieless_enabled'
   | 'app_urls'
   | 'ingested_event'
   | 'drop_events_older_than_seconds'

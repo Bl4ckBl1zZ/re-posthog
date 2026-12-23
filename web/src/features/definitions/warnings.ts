@@ -1,3 +1,5 @@
+import type { ProjectPath } from '@/app/nav'
+
 /** What a kind of warning means, and what someone can do about it. */
 export interface Explanation {
   title: string
@@ -5,6 +7,8 @@ export interface Explanation {
   effect: 'dropped' | 'changed' | 'merge'
   about: string
   advice: string
+  /** Where it can be done. */
+  page?: ProjectPath
 }
 
 export const EFFECTS = {
@@ -122,7 +126,8 @@ const EXPLANATIONS: Record<string, Explanation> = {
     title: 'Cookieless tracking is off',
     effect: 'dropped',
     about: 'The SDK works without cookies, but the project does not allow it.',
-    advice: 'Turn on cookieless tracking in the settings of the project.',
+    advice: 'Turn on “Count visitors without cookies” in the project settings, or remove cookieless_mode from the settings of the SDK.',
+    page: '/project/$teamId/settings/project',
   },
   cookieless_missing_user_agent: cookieless('browser'),
   cookieless_missing_ip: cookieless('address'),

@@ -10,7 +10,7 @@ export const nav: FeatureNav = {
       label: 'Web analytics',
       to: '/project/$teamId/web',
       icon: Globe,
-      keywords: 'visitors pages referrers utm bounce rate web vitals live users channels',
+      keywords: 'visitors pages referrers utm bounce rate web vitals live users channels sessions visits',
     },
   ],
 }

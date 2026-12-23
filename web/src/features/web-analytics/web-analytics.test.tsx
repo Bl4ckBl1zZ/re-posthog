@@ -8,6 +8,7 @@ import type { World } from '@/testing/world'
 
 import { intervalOf } from './api'
 import { showValue } from './breakdowns'
+import { sessionsQuery } from './sessions'
 
 beforeEach(() => {
   // Everything is in sight. The one of the test page never says so.
@@ -125,6 +126,26 @@ test('shows who is there now', async () => {
   expect(await screen.findByText(/17 online in the last 5 minutes/)).toBeTruthy()
   const countries = await screen.findByRole('table', { name: 'Countries' })
   expect(await within(countries).findByRole('cell', { name: 'Germany' })).toBeTruthy()
+})
+
+test('lists sessions with the filters of the page', async () => {
+  const { seen, prepare } = record('HogQLQuery')
+  const filters = [{ type: 'event', key: '$browser', operator: 'exact', value: ['Chrome'] }]
+  renderApp(`/project/1/web/sessions?filters=${encodeURIComponent(JSON.stringify(filters))}`, prepare)
+  const sessions = await screen.findByRole('table', { name: 'Sessions' })
+  const first = await within(sessions).findByRole('row', { name: /ann@example\.com.*example\.com\/pricing.*Organic Search.*4.*No/ })
+  expect(within(first).getByRole('link', { name: 'ann@example.com' }).getAttribute('href')).toContain('/persons/00000001-')
+  expect(within(sessions).getByRole('link', { name: 'Anonymous 00000002' })).toBeTruthy()
+  const query = seen.find(({ tags }) => (tags as { name?: string }).name === 'sessions')
+  expect(query?.query).toContain('session_id IN (SELECT $session_id FROM events')
+  expect(query?.filters).toMatchObject({ properties: filters, dateRange: { date_from: '-7d' } })
+})
+
+test('a page of sessions begins behind the last one', () => {
+  const query = sessionsQuery({}, { start: '2026-01-01T00:00:00Z', id: "a'b" })
+  expect(query.query).not.toContain('SELECT $session_id FROM events')
+  expect(query.query).not.toContain("a'b")
+  expect(query).toMatchObject({ values: { start: '2026-01-01T00:00:00Z', id: "a'b" } })
 })
 
 test('groups sessions by what is ticked', async () => {

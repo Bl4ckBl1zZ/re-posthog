@@ -88,6 +88,7 @@ export const mock: MockFeature = (world) => {
     return {
       week_start_day: 0,
       anonymize_ips: false,
+      cookieless_enabled: false,
       drop_events_older_than_seconds: null,
       event_retention_days: null,
       session_recording_opt_in: false,

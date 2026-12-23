@@ -10,6 +10,7 @@ import { useWebState } from './use-search'
 const PAGES = [
   { label: 'Overview', to: '/project/$teamId/web' },
   { label: 'Live', to: '/project/$teamId/web/live' },
+  { label: 'Sessions', to: '/project/$teamId/web/sessions' },
   { label: 'Web vitals', to: '/project/$teamId/web/web-vitals' },
   { label: 'Session attribution', to: '/project/$teamId/web/session-attribution-explorer' },
 ] as const

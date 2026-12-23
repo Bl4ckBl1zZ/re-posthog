@@ -29,13 +29,19 @@ const vitals = createRoute({
   component: lazyRouteComponent(() => import('./vitals-page'), 'VitalsPage'),
 })
 
+const sessions = createRoute({
+  getParentRoute: () => layout,
+  path: 'sessions',
+  component: lazyRouteComponent(() => import('./sessions-page'), 'SessionsPage'),
+})
+
 const attribution = createRoute({
   getParentRoute: () => layout,
   path: 'session-attribution-explorer',
   component: lazyRouteComponent(() => import('./attribution-page'), 'AttributionPage'),
 })
 
-export const routes = [layout.addChildren([overview, live, vitals, attribution])] as const
+export const routes = [layout.addChildren([overview, live, sessions, vitals, attribution])] as const
 
 declare module '@/app/routes' {
   interface FeatureRoutes {
