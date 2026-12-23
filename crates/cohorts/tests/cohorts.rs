@@ -573,6 +573,23 @@ async fn static_members() {
     api.refused("POST", "cohorts", query("SELECT nothing FROM events"))
         .await;
 
+    // The properties of a page have a limit. Everybody is still listed.
+    sqlx::query(
+        "UPDATE persons SET properties = properties || jsonb_build_object('long', repeat('x', 5000000))
+         WHERE team_id = $1 AND uuid = ANY($2)",
+    )
+    .bind(api.team.id)
+    .bind(vec![api.persons["ann"], api.persons["cat"]])
+    .execute(&api.context.postgres)
+    .await
+    .unwrap();
+    let page = api.get(&format!("cohorts/{id}/persons")).await;
+    let shown = page["results"].as_array().unwrap();
+    let too_large = json!({"$too_large_to_show": true});
+    let large = |person: &&Value| person["properties"] == too_large;
+    assert_eq!((shown.len(), shown.iter().filter(large).count()), (2, 1));
+    assert!(shown[0]["properties"]["long"].is_string());
+
     // Members belong to one environment.
     let path = format!("/api/projects/{}/cohorts/{id}/persons", api.sibling.id);
     let kind = "application/json";

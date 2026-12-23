@@ -6,6 +6,7 @@ use app_core::activity::{self, Entry};
 use app_core::auth::{Scope, TeamAccess};
 use app_core::context::Context;
 use app_core::error::{ApiError, ErrorBody};
+use app_core::event::read_properties;
 use app_core::http::{Input, Page, PageQuery, Params, QueryOf, contains_pattern};
 use app_core::ids::{ProjectId, TeamId};
 use app_core::json::Document;
@@ -20,7 +21,8 @@ use axum::http::{HeaderMap, StatusCode, header};
 use bytes::Bytes;
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::value::{RawValue, to_raw_value};
+use serde_json::{Map, Value, json};
 use sqlx::PgConnection;
 use tokio::sync::Semaphore;
 use utoipa::{IntoParams, ToSchema};
@@ -976,16 +978,21 @@ pub struct Member {
     /// Up to 10 of them.
     distinct_ids: Vec<String>,
     #[schema(value_type = Object)]
-    properties: Value,
+    properties: Box<RawValue>,
     is_identified: bool,
     created_at: DateTime<Utc>,
 }
 
+/// Of the properties of a page, as text. One person can have 640 KB. Those that do not fit
+/// are shown without them.
+const MAX_PAGE_BYTES: i64 = 8 * 1024 * 1024;
+
 #[derive(sqlx::FromRow)]
 struct PersonRow {
     uuid: Uuid,
-    #[sqlx(try_from = "Document")]
-    properties: Value,
+    /// Read one after the other: small values take many times the memory of their text.
+    /// `None`: there is no place for them.
+    properties: Option<sqlx::types::Json<Box<RawValue>>>,
     is_identified: bool,
     created_at: DateTime<Utc>,
     distinct_ids: Vec<String>,
@@ -1027,26 +1034,31 @@ pub async fn persons(
     let (offset, limit) = (page.offset, page.limit);
     let ids = member_ids(&context, &access, &cohort, Uuid::nil(), offset, limit).await?;
     let rows: Vec<PersonRow> = sqlx::query_as(
-        "SELECT uuid, properties, is_identified, created_at, ARRAY(
+        "SELECT uuid, CASE WHEN sum(octet_length(properties::text)) OVER (ORDER BY uuid) <= $3
+                 THEN properties END AS properties, is_identified, created_at, ARRAY(
              SELECT distinct_id FROM person_distinct_ids d
              WHERE d.team_id = $1 AND d.person_id = persons.id LIMIT 10) AS distinct_ids
          FROM persons WHERE team_id = $1 AND uuid = ANY($2) ORDER BY uuid",
     )
     .bind(access.team.id)
     .bind(ids)
+    .bind(MAX_PAGE_BYTES)
     .fetch_all(&context.postgres)
     .await?;
     let names = access.team.person_names();
     let rows = rows.into_iter().map(|row| {
-        let name = row.properties.as_object();
-        let name = name.and_then(|properties| name_of(&names, properties));
+        let properties = match row.properties {
+            Some(sqlx::types::Json(text)) => read_properties(&text),
+            None => Map::from_iter([("$too_large_to_show".to_owned(), true.into())]),
+        };
+        let name = name_of(&names, &properties);
         let name = name.or_else(|| row.distinct_ids.first().cloned());
         Member {
             id: row.uuid,
             uuid: row.uuid,
             name: name.unwrap_or_else(|| row.uuid.to_string()),
             distinct_ids: row.distinct_ids,
-            properties: row.properties,
+            properties: to_raw_value(&properties).unwrap_or_default(),
             is_identified: row.is_identified,
             created_at: row.created_at,
         }
