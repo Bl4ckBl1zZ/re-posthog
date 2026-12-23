@@ -2,6 +2,7 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { describe, expect, test } from 'vitest'
 
 import { dashboards } from '@/features/dashboards/mock'
+import { LOSS_TEXT } from '@/features/insights/loss'
 import { fail, page } from '@/testing/mock'
 import { renderApp } from '@/testing/render'
 import { sent, type World } from '@/testing/world'
@@ -58,10 +59,13 @@ test('says at the field what is missing', async () => {
 })
 
 test('shows the history, snoozes and wakes up', async () => {
-  const { user, world } = renderApp(`/project/1/alerts?alert=${FIRST}`)
+  const { user, world } = renderApp(`/project/1/alerts?alert=${FIRST}`, (prepared) => {
+    for (const { insight } of alerts(prepared).items) insight.import_loss = []
+  })
   const panel = within(await screen.findByRole('dialog', { name: 'Too few views' }))
   expect(await panel.findByText(/is less than lower threshold/)).toBeTruthy()
   expect(panel.getByText('Email: robin@example.com')).toBeTruthy()
+  expect(panel.getByText(LOSS_TEXT)).toBeTruthy()
   await user.click(panel.getByRole('button', { name: 'Snooze' }))
   await user.click(await screen.findByRole('menuitem', { name: 'For 4 hours' }))
   await user.click(await panel.findByRole('button', { name: 'Wake up' }))

@@ -2,21 +2,24 @@
 //! goes deeper with every nesting of the code, and anybody can name a script to read: one that
 //! is made for it ends the process, and that must not be the server.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::io::{Cursor, Read as _, Write as _};
 use std::process::{ExitCode, Stdio};
 use std::time::Duration;
 
 use rustix::process::{Resource, Rlimit, setrlimit};
 use serde::Deserialize;
+use symbolic::common::Name;
 use symbolic::debuginfo::Archive;
 use symbolic::sourcemapcache::SourceMapCacheWriter;
 use symbolic::symcache::SymCacheConverter;
+use symbolic::symcache::transform::{Function, Transformer};
+use symbolic_demangle::{Demangle as _, DemangleOptions};
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::process::Command;
 use zip::ZipArchive;
 
-use crate::symbols::{Quick, script_and_map, unpack};
+use crate::symbols::{FULL_NAME, Quick, rust_name, script_and_map, unpack};
 
 /// What the program is started with to be the reader.
 pub const COMMAND: &str = "read-source-map";
@@ -80,6 +83,43 @@ struct Manifest {
     files: BTreeMap<String, String>,
 }
 
+/// Makes the names of functions readable. Not in the server, as reading a name of C++ takes
+/// twice as long for every three bytes that somebody adds with bad intentions.
+#[derive(Default)]
+struct Readable(HashMap<String, String>);
+
+/// Names that are remembered, as many functions are in others again and again.
+const MAX_KNOWN: usize = 50_000;
+
+impl Readable {
+    /// None if it is readable, or cannot be made so.
+    fn read(&mut self, name: &str) -> Option<String> {
+        if let Some(known) = self.0.get(name) {
+            return Some(known.clone());
+        }
+        let readable = rust_name(name).or_else(|| {
+            // Has a limit for the length of the result.
+            let name = Name::from(name);
+            let short = name.demangle(DemangleOptions::name_only())?;
+            let full = name.demangle(DemangleOptions::complete())?;
+            Some(format!("{short}{FULL_NAME}{full}"))
+        })?;
+        if self.0.len() < MAX_KNOWN {
+            self.0.insert(name.to_owned(), readable.clone());
+        }
+        Some(readable)
+    }
+}
+
+impl Transformer for Readable {
+    fn transform_function<'f>(&'f mut self, mut function: Function<'f>) -> Function<'f> {
+        if let Some(name) = self.read(&function.name) {
+            function.name = name.into();
+        }
+        function
+    }
+}
+
 /// An archive with a program, or the part of it that has the symbols.
 fn program(file: Vec<u8>, data: &mut Vec<u8>) -> Option<()> {
     // Older versions of `posthog-cli` uploaded the archive as it is.
@@ -113,6 +153,7 @@ fn program(file: Vec<u8>, data: &mut Vec<u8>) -> Option<()> {
     // A file for several processors: exceptions come from phones, not from simulators.
     objects.sort_by_key(|object| !object.arch().name().starts_with("arm64"));
     let mut converter = SymCacheConverter::new();
+    converter.add_transformer(Readable::default());
     converter.process_object(objects.first()?).ok()?;
     let sources = serde_json::to_vec(&sources).ok()?;
     Quick::start(data, Quick::PROGRAM, &sources).ok()?;
@@ -227,6 +268,17 @@ mod tests {
         if std::env::var_os(COMMAND).is_some() {
             std::process::exit(i32::from(answer().is_none()));
         }
+    }
+
+    #[test]
+    fn names_of_functions() {
+        let mut names = Readable::default();
+        for _ in 0..2 {
+            let name = names.read("_ZN4shop4cartEi");
+            assert_eq!(name.unwrap(), "shop::cart\nshop::cart(int)");
+        }
+        assert_eq!(names.read("_RNvC1a1b").unwrap(), "a::b");
+        assert_eq!(names.read("cart"), None);
     }
 
     #[tokio::test]

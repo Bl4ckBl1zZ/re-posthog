@@ -358,6 +358,7 @@ pub fn inspect(query: &mut Value, path: &str, cleaned: bool, notes: &mut Notes) 
             {
                 plain_counts(series, &join(path, "series"), notes);
             }
+            other_spellings(query, &kind, path, notes);
             check(query, &kind, path, cleaned, notes);
             unsupported_parts(query, &kind, path, notes);
         }
@@ -372,6 +373,65 @@ pub fn inspect(query: &mut Value, path: &str, cleaned: bool, notes: &mut Notes) 
             let message = format!("{} is not a kind of query that we know", quoted(&kind));
             notes.block(&join(path, "kind"), message);
         }
+    }
+}
+
+/// Forms that PostHog refuses and that can mean only one thing. Programs that write queries
+/// make them, and here they work.
+fn other_spellings(query: &mut Value, kind: &str, path: &str, notes: &mut Notes) {
+    let (filter, definition) = match kind {
+        "RetentionQuery" => ("retentionFilter", "RetentionFilter"),
+        "PathsQuery" => ("pathsFilter", "PathsFilter"),
+        _ => return,
+    };
+    let path = join(path, filter);
+    if query[filter].is_null() {
+        query[filter] = json!({});
+        notes.changed(&path, "missing, the usual settings");
+    }
+    let Value::Object(map) = &mut query[filter] else {
+        return;
+    };
+    let known = &super::nodes::definition(definition)["properties"];
+    let keys: Vec<String> = map.keys().cloned().collect();
+    for key in keys {
+        let name = super::nodes::camel(&key);
+        if name == key || !known[&key].is_null() || known[&name].is_null() {
+            continue;
+        }
+        let Some(value) = map.remove(&key) else {
+            continue;
+        };
+        let message = match map.contains_key(&name) {
+            true => format!("the old name of `{name}`, which is there too and decides"),
+            false => format!("the old name of `{name}`"),
+        };
+        notes.changed(&join(&path, &key), message);
+        map.entry(name).or_insert(value);
+    }
+    for key in ["targetEntity", "returningEntity"] {
+        let Some(Value::Object(entity)) = map.get_mut(key) else {
+            continue;
+        };
+        let kind = entity.get("kind").and_then(Value::as_str);
+        let (kind, id) = match kind {
+            Some("EventsNode") => ("events", "event"),
+            Some("ActionsNode") => ("actions", "id"),
+            _ => continue,
+        };
+        if entity.contains_key("type") {
+            continue;
+        }
+        let path = join(&path, key);
+        entity.remove("kind");
+        entity.insert("type".into(), kind.into());
+        if let Some(id) = entity.remove(id) {
+            entity.insert("id".into(), id);
+        }
+        if entity.remove("math").is_some() {
+            notes.changed(&join(&path, "math"), "left out, retention has none");
+        }
+        notes.changed(&path, "a series, now the form of retention");
     }
 }
 

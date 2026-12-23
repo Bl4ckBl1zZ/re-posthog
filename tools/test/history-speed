@@ -1,19 +1,60 @@
 #!/usr/bin/env bash
 # Time, memory and load of `migrate copy --events` and `--recordings` with a large made-up
 # history. The source and the target are ClickHouse servers of their own, the target with
-# the configuration, the 2 CPUs and the 2 GB of the real one. Inside a lane:
+# the configuration, the 2 CPUs and the 2 GB of the real one. The program runs in a container
+# with 512 MB, and is ended if it needs more. Inside a lane:
 #   EVENTS=60000000 RECORDINGS=50000 history-speed
+# With PART_MINUTES=50 it ends after so long, and the same command goes on where it was: the
+# data stays in two volumes and a folder until all is done. `history-speed clean` removes them.
 # SLOW=240 is how many seconds the copy runs with the default speed limit before it is
-# interrupted. The rest has no limit. Needs 1 GB of disk per million events. OLD_CPUS and
-# OLD_MEMORY make the source smaller on a machine that others use too.
+# interrupted. The rest has no limit. Needs 1 GB of disk per million events, and fails at
+# MOST_DISK_MB=60000. OLD_CPUS and OLD_MEMORY make the source smaller on a machine that others
+# use too: with 2g everything together needs less than 6 GB.
 set -euo pipefail
 cd "$(dirname "$0")/../.."
-old=rewrite-$LANE-source-ch new=history-speed-$LANE port=$((LANE_PORT_FIRST + 61))
+old=rewrite-$LANE-source-ch new=history-speed-$LANE app=history-speed-$LANE-app
+port=$((LANE_PORT_FIRST + 61))
 state=$LANE_DIR/history-speed
+clean() {
+  docker rm -fv "$app" "$old" "$new" "rewrite-$LANE-source-pg" >/dev/null 2>&1 || true
+  docker volume rm "history-speed-$LANE-old" "history-speed-$LANE-new" >/dev/null 2>&1 || true
+  rm -rf "$state"
+}
+if [[ ${1:-} == clean ]]; then clean; exit; fi
+finish() {
+  local code=$?
+  docker rm -fv "$app" >/dev/null 2>&1 || true
+  if [[ -z ${PART_MINUTES:-} || -e $state/finished ]]; then
+    clean
+    echo "all data of the run is removed"
+  else
+    # They write what they have in memory.
+    docker stop -t 60 "$old" "$new" "rewrite-$LANE-source-pg" >/dev/null 2>&1 || true
+    docker rm -fv "$old" "$new" "rewrite-$LANE-source-pg" >/dev/null 2>&1 || true
+    echo "the data stays for the next part"
+  fi
+  exit "$code"
+}
+trap finish EXIT
+[[ -n ${PART_MINUTES:-} ]] || clean
+docker rm -fv "$app" "$old" "$new" >/dev/null 2>&1 || true
 mkdir -p "$state"
-trap 'docker rm -fv "$old" "$new" >/dev/null 2>&1; rm -rf "$state"' EXIT
-docker rm -fv "$old" "$new" >/dev/null 2>&1 || true
 echo "$(nproc) cores, $(free -g | awk '/Mem/ {print $2}') GB of memory, $(df --output=avail -BG / | tail -1) of disk free"
+# All parts use the same programs.
+if [[ ! -x $state/analytics || ! -x $state/measure ]]; then
+  # The path of the program, from what cargo says.
+  built() {
+    ALLOW_MISSING_WEB_APP=1 cargo "$@" --locked --message-format json-render-diagnostics |
+      python3 -I -c 'import json, sys
+paths = [json.loads(line).get("executable") for line in sys.stdin if line.startswith("{")]
+print([path for path in paths if path][-1])'
+  }
+  program=$(built build --release -p app-api --bin analytics)
+  measure=$(built test --no-run -p app-migrate --test history_speed)
+  cp "$program" "$state/analytics"
+  cp "$measure" "$state/measure"
+  echo "built after $SECONDS s"
+fi
 python3 -I - deploy/compose.yml "$state" <<'P'
 import re, sys
 text = open(sys.argv[1]).read()
@@ -22,19 +63,31 @@ for name in ("clickhouse-server", "clickhouse-users"):
     open(f"{sys.argv[2]}/{name}.xml", "w").write(re.sub(r"^      ", "", block, flags=re.M))
 P
 image=$(grep -o 'clickhouse/clickhouse-server:[^ ]*' deploy/compose.yml | head -1)
+# Any system with the C library that the program needs.
+app_image=$(grep -o 'postgres:[^ ]*trixie@[^ ]*' deploy/compose.yml | head -1)
 source_image=$(grep -o 'clickhouse/clickhouse-server@sha256:[0-9a-f]*' crates/migrate/tests/common/mod.rs)
 labels=(--label job=rewrite --label "lane=$LANE" --ulimit nofile=262144:262144)
-docker run -d --name "$old" "${labels[@]}" --cpus "${OLD_CPUS:-$(nproc)}" --memory "${OLD_MEMORY:-10g}" -p "127.0.0.1:$((LANE_PORT_FIRST + 1)):8123" \
+for volume in old new; do
+  docker volume create --label job=rewrite --label "lane=$LANE" "history-speed-$LANE-$volume" >/dev/null
+done
+memory=${OLD_MEMORY:-10g}
+docker run -d --name "$old" "${labels[@]}" --cpus "${OLD_CPUS:-$(nproc)}" --memory "$memory" --memory-swap "$memory" -p "127.0.0.1:$((LANE_PORT_FIRST + 1)):8123" \
+  -v "history-speed-$LANE-old:/var/lib/clickhouse" \
   -e CLICKHOUSE_USER=posthog -e CLICKHOUSE_PASSWORD=fixtures-password -e CLICKHOUSE_DEFAULT_ACCESS_MANAGEMENT=1 "$source_image" >/dev/null
 docker run -d --name "$new" "${labels[@]}" --cpus 2 --memory 2g --memory-swap 2g -p "127.0.0.1:$port:8123" \
+  -v "history-speed-$LANE-new:/var/lib/clickhouse" \
   -e CLICKHOUSE_DB=analytics -e CLICKHOUSE_USER=analytics -e CLICKHOUSE_PASSWORD=speed -e CLICKHOUSE_READ_PASSWORD=speed \
   -e CLICKHOUSE_SKIP_USER_SETUP=1 \
   -v "$state/clickhouse-server.xml:/etc/clickhouse-server/config.d/analytics.xml:ro" \
   -v "$state/clickhouse-users.xml:/etc/clickhouse-server/users.d/analytics.xml:ro" "$image" >/dev/null
-ALLOW_MISSING_WEB_APP=1 cargo build -q --locked --release -p app-api --bin analytics
-bin=$(cargo metadata --format-version 1 --no-deps | python3 -c 'import json,sys; print(json.load(sys.stdin)["target_directory"])')/release/analytics
-[[ -x $bin ]] || bin=$(find "$(dirname "$(dirname "$bin")")" -name analytics -type f -perm -u+x -path '*release*' | head -1)
-echo "built after $SECONDS s"
-ANALYTICS=$bin OLD=$old NEW=$new STATE=$state \
+# With much data they need longer than the test waits.
+for name in "$old" "$new"; do
+  until docker exec "$name" sh -c 'grep -q clickhouse /proc/1/comm && wget -q -O /dev/null http://127.0.0.1:8123/ping' 2>/dev/null; do
+    [[ $(docker inspect -f '{{.State.Running}}' "$name") == true ]] || { docker logs --tail 20 "$name"; exit 1; }
+    sleep 1
+  done
+done
+echo "servers ready after $SECONDS s"
+ANALYTICS=$state/analytics OLD=$old NEW=$new APP=$app STATE=$state APP_IMAGE=$app_image USER_ID=$(id -u):$(id -g) \
   CLICKHOUSE_URL=http://127.0.0.1:$port CLICKHOUSE_USER=analytics CLICKHOUSE_PASSWORD=speed CLICKHOUSE_DATABASE=analytics \
-  cargo test -q --locked -p app-migrate --test history_speed -- --ignored --exact --nocapture measure
+  "$state/measure" --ignored --exact --nocapture measure

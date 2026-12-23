@@ -8,7 +8,7 @@ export const STATUSES = ['active', 'resolved', 'suppressed'] as const
 export type Status = (typeof STATUSES)[number]
 export const SEVERITIES = ['critical', 'high', 'medium', 'low'] as const
 export type Severity = (typeof SEVERITIES)[number]
-export const ORDERS = ['last_seen', 'first_seen', 'occurrences', 'users', 'sessions'] as const
+export const ORDERS = ['last_seen', 'first_seen', 'occurrences', 'users', 'sessions', 'severity'] as const
 export type Order = (typeof ORDERS)[number]
 
 /** `id` is the `user_id` of a member. */

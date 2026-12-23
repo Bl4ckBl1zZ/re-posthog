@@ -5,7 +5,7 @@
 //! expired or was deleted. `store.rs` explains why no crash loses or repeats data, and
 //! `files.rs` how data leaves the files, which matters for backups too.
 //!
-//! The tests need the lane's databases and an S3 store: `crates/replay/tools/s3.sh`.
+//! The tests need the lane's databases and an S3 store, which nextest starts.
 
 mod api;
 pub mod blob;

@@ -77,6 +77,8 @@ pub struct Conversion {
     pub value: Value,
     pub outcome: Outcome,
     pub notes: Vec<Note>,
+    /// Those of the notes that change the result: why it is not `Ready`.
+    pub lost: Vec<Note>,
 }
 
 /// Without `value`, which can hold customer data.
@@ -94,6 +96,7 @@ impl fmt::Debug for Conversion {
 struct Notes {
     list: Vec<Note>,
     seen: HashSet<Note>,
+    lost: Vec<Note>,
     blocked: bool,
     failed: bool,
 }
@@ -126,12 +129,18 @@ impl Notes {
     /// Kept, and the whole object must not be calculated because of it.
     fn block(&mut self, path: &str, message: impl Into<String>) {
         self.blocked = true;
-        self.add(NoteKind::Unsupported, path, message);
+        self.lose(path, message.into());
     }
 
     fn fail(&mut self, path: &str, message: impl Into<String>) {
         self.failed = true;
+        self.lose(path, message.into());
+    }
+
+    fn lose(&mut self, path: &str, message: String) {
+        let known = self.list.len();
         self.add(NoteKind::Unsupported, path, message);
+        self.lost.extend(self.list.get(known).cloned());
     }
 
     fn finish(self, value: Value, original: impl FnOnce() -> Value) -> Conversion {
@@ -146,6 +155,7 @@ impl Notes {
             value,
             outcome,
             notes: self.list,
+            lost: self.lost,
         }
     }
 }

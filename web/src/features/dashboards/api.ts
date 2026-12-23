@@ -3,6 +3,7 @@ import { queryOptions } from '@tanstack/react-query'
 import type { QueryAnswer, QueryNode, QuerySpec } from '@/api/query'
 import { type Page, projectPath, request, sendRequest } from '@/api/request'
 import type { PropertyFilter } from '@/components/property-filter'
+import type { ImportLoss } from '@/features/insights/loss'
 
 export interface Person {
   id: number
@@ -57,6 +58,7 @@ export interface TileInsight extends InsightAnswer {
   name: string
   description: string
   query: QueryNode
+  import_loss?: ImportLoss
 }
 
 export interface TileButton {
@@ -112,6 +114,7 @@ export interface DashboardSummary {
   created_at: string
   created_by: Person | null
   last_accessed_at: string | null
+  deleted_at?: string | null
 }
 
 export interface Dashboard extends DashboardSummary {
@@ -131,6 +134,7 @@ export interface TileChange {
   text?: { body: string }
   insight?: number
   button_tile?: TileButton
+  widget?: TileWidget
   group_key?: string | null
   deleted?: true
 }
@@ -155,6 +159,14 @@ export const dashboardsQuery = (teamId: number, search = '') =>
     queryKey: [...dashboardsKey(teamId), 'list', search],
     queryFn: ({ signal }) =>
       request<Page<DashboardSummary>>('GET', path(teamId), { query: { search, limit: 500 }, signal }),
+  })
+
+/** Those of the last 24 hours, the last one first. */
+export const deletedDashboardsQuery = (teamId: number) =>
+  queryOptions({
+    queryKey: [...dashboardsKey(teamId), 'deleted'],
+    queryFn: ({ signal }) =>
+      request<Page<DashboardSummary>>('GET', path(teamId), { query: { deleted: true, limit: 500 }, signal }),
   })
 
 /** With the last known results, so that the page is not empty while new ones are calculated. */
@@ -193,6 +205,11 @@ export async function deleteDashboards(teamId: number, ids: readonly number[], d
     all.skipped.push(...skipped)
   }
   return all
+}
+
+/** With the insights that were deleted with them. */
+export async function restoreDashboards(teamId: number, ids: readonly number[]) {
+  for (const id of ids) await updateDashboard(teamId, id, { deleted: false })
 }
 
 export const moveTile = (teamId: number, from: number, tile: number, to: number) =>

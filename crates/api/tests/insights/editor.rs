@@ -24,7 +24,7 @@ async fn queries_of_the_editor_work() {
     let event = |name: &str, path: &str, seconds: i64| {
         let at = now - chrono::Duration::seconds(seconds);
         json!({"event": name, "distinct_id": person, "uuid": uuid::Uuid::now_v7(),
-            "timestamp": at.to_rfc3339(), "properties": {"$browser": "Firefox",
+            "timestamp": at.to_rfc3339(), "properties": {"$browser": "Firefox", "amount": 5,
             "$current_url": format!("https://example.com{path}"),
             "$geoip_country_code": "DE", "$set": {"email": "ada@example.com"}}})
     };
@@ -110,6 +110,43 @@ async fn queries_of_the_editor_work() {
         .iter()
         .map(|row| row["values"][0]["count"].as_i64().unwrap());
     assert_eq!(sizes.sum::<i64>(), 1, "{}", shown("retention"));
+    let counts = |name: &str| -> Vec<Option<i64>> {
+        let steps = answers[name].as_array().unwrap().iter();
+        steps.map(|step| step["count"].as_i64()).collect()
+    };
+    assert_eq!(
+        counts("funnel_of_values"),
+        [Some(1); 2],
+        "{}",
+        shown("funnel_of_values")
+    );
+    // The last step is any event: the second page, before the order, already completes it.
+    assert_eq!(
+        counts("funnel_optional"),
+        [Some(1), Some(0), Some(1)],
+        "{}",
+        shown("funnel_optional")
+    );
+    // Day 0, day 1, days 2 to 4 and days 5 to 11.
+    let periods = |name: &str| answers[name][0]["values"].as_array().unwrap().len();
+    assert_eq!(
+        periods("retention_cumulative"),
+        4,
+        "{}",
+        shown("retention_cumulative")
+    );
+    assert_eq!(
+        periods("retention_rolling"),
+        8,
+        "{}",
+        shown("retention_rolling")
+    );
+    let sums = answers["retention_sum"].as_array().unwrap().iter();
+    let sums = sums.filter_map(|row| row["values"][0]["aggregation_value"].as_f64());
+    assert_eq!(sums.sum::<f64>(), 10.0, "{}", shown("retention_sum"));
+    for name in ["paths_clean", "paths_between"] {
+        assert!(answers[name][0]["source"].is_string(), "{}", shown(name));
+    }
     let way = &answers["paths"][0];
     assert!(
         way["source"].as_str().unwrap().starts_with("1_"),

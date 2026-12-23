@@ -18,7 +18,7 @@ use utoipa_axum::routes;
 use crate::http::{
     Access, Body, HistoryQuery, Params, QueryOf, Window, access, add, contains, history, log,
 };
-use crate::insights::{complete, insert, insight_json, merge, order_by};
+use crate::insights::{complete, insert, insight_json, keep_loss, merge, order_by};
 use crate::results::{Question, Refresh, answer, tile_filters};
 use crate::{templates, tiles};
 
@@ -59,7 +59,8 @@ macro_rules! dashboard_json {
             "'pinned', d.pinned, 'filters', d.filters, 'persisted_filters', d.filters, ",
             "'variables', d.variables, 'persisted_variables', d.variables, 'tags', d.tags, ",
             "'customization', d.customization, ",
-            "'deleted', d.deleted_at IS NOT NULL, 'created_at', d.created_at, ",
+            "'deleted', d.deleted_at IS NOT NULL, 'deleted_at', d.deleted_at, ",
+            "'created_at', d.created_at, ",
             "'last_accessed_at', d.last_accessed_at, 'updated_at', d.updated_at, 'created_by', ",
             crate::http::user_json!("d.created_by"),
             ", 'is_shared', EXISTS (SELECT FROM shared_links l WHERE l.dashboard_id = d.id ",
@@ -81,6 +82,8 @@ struct ListQuery {
     pinned: Option<bool>,
     /// Id of a user.
     created_by: Option<i64>,
+    /// Those that were deleted in the last 24 hours, the last one first, instead of the others.
+    deleted: Option<bool>,
     /// `name`, `created_at`, `last_accessed_at` or `pinned`, with `-` for the reverse.
     order: Option<String>,
 }
@@ -106,13 +109,19 @@ async fn list(
 ) -> Result<Json<Value>, ApiError> {
     let access = access(&context, &headers, team, READ).await?;
     let window = Window::new(query.limit, query.offset)?;
+    let gone = query.deleted == Some(true);
     let order = match query.order.as_deref() {
+        None | Some("") if gone => "d.deleted_at DESC".into(),
         None | Some("") => "d.pinned DESC, lower(d.name)".into(),
         order => order_by(order, &ORDERS, "name")?,
     };
+    let shown = match gone {
+        true => "d.deleted_at > now() - interval '24 hours'",
+        false => "d.deleted_at IS NULL",
+    };
     let sql = format!(
         "SELECT {}, count(*) OVER () FROM dashboards d
-         WHERE d.team_id = $1 AND d.deleted_at IS NULL
+         WHERE d.team_id = $1 AND {shown}
             AND ($2::text IS NULL OR d.name ILIKE $2 OR d.description ILIKE $2
                 OR EXISTS (SELECT FROM unnest(d.tags) tag WHERE tag ILIKE $2))
             AND ($3::boolean IS NULL OR d.pinned = $3)
@@ -137,6 +146,16 @@ async fn list(
     let count = rows.first().map_or(window.offset, |(_, count)| *count);
     let results = rows.into_iter().map(|(dashboard, _)| dashboard).collect();
     Ok(Json(window.page(&context, &uri, count, results)))
+}
+
+/// In filters that lost a part in the move from PostHog: which one.
+const LOSS: &str = "import_loss";
+
+/// Filters that somebody saves are what they want.
+fn without_loss(mut filters: Option<Value>) -> Option<Value> {
+    let map = filters.as_mut().and_then(Value::as_object_mut);
+    map.map(|map| map.remove(LOSS));
+    filters
 }
 
 /// A dashboard with its tiles, without results.
@@ -173,6 +192,12 @@ pub async fn find(postgres: &PgPool, owner: TeamId, id: i64) -> Result<Value, Ap
     for tile in &mut tiles {
         if tile["insight"].is_object() {
             tile["insight"] = complete(tile["insight"].take());
+            // Its numbers are also wrong if the filters around it lost something.
+            let around = tile_filters(&dashboard["filters"], &tile["filters_overrides"]);
+            let lost = around.and_then(|mut filters| Some(filters.get_mut(LOSS)?.take()));
+            if let Some(lost) = lost.filter(|_| tile["insight"][LOSS].is_null()) {
+                tile["insight"][LOSS] = lost;
+            }
         }
     }
     dashboard["tiles"] = tiles.into();
@@ -369,11 +394,11 @@ async fn duplicate(
                 .filter_map(|tag| tag.as_str().map(str::to_owned))
                 .collect();
             let texts = (text("name"), text("description"), &tags[..]);
-            insight = Some(
-                insert(&mut transaction, access, texts, &of["query"])
-                    .await?
-                    .0,
-            );
+            let (copy, _) = insert(&mut transaction, access, texts, &of["query"]).await?;
+            if let Some(from) = insight {
+                keep_loss(&mut transaction, access.owner, (from, copy)).await?;
+            }
+            insight = Some(copy);
         }
         copy_row(
             &mut transaction,
@@ -550,6 +575,7 @@ async fn change_tiles(
         let has_color = tile.get("color").is_some();
         let color = tile["color"].as_str();
         let (layouts, overrides) = (object("layouts")?, object("filters_overrides")?);
+        let overrides = without_loss(overrides);
         let show_description = tile["show_description"].as_bool();
         let button = tiles::button(&tile["button_tile"])?;
         let widget = tiles::widget(&tile["widget"], tile["id"].is_null())?;
@@ -646,6 +672,20 @@ async fn change(context: &Context, access: &Access, id: i64, body: &Body) -> Res
     let restore = deleted == Some(false);
     let (old_name, was_deleted) = lock(&mut transaction, access.owner, id, restore).await?;
     let name = body.text("name", 400)?;
+    if restore && was_deleted {
+        // The insights that went with it, or with another one that they are on too. Those have
+        // the time of that deletion. What somebody deleted by itself stays deleted.
+        sqlx::query(
+            "UPDATE insights i SET deleted_at = NULL FROM dashboard_tiles t
+             WHERE t.dashboard_id = $1 AND t.insight_id = i.id
+                AND EXISTS (SELECT FROM dashboard_tiles o JOIN dashboards d
+                    ON d.id = o.dashboard_id
+                    WHERE o.insight_id = i.id AND d.deleted_at = i.deleted_at)",
+        )
+        .bind(id)
+        .execute(&mut *transaction)
+        .await?;
+    }
     sqlx::query(
         "UPDATE dashboards SET name = coalesce($2, name), description = coalesce($3, description),
             pinned = coalesce($4, pinned), filters = coalesce($5, filters),
@@ -659,7 +699,7 @@ async fn change(context: &Context, access: &Access, id: i64, body: &Body) -> Res
     .bind(name.as_deref().map(str::trim))
     .bind(body.text("description", 10_000)?)
     .bind(body.flag("pinned")?)
-    .bind(body.object("filters")?)
+    .bind(without_loss(body.object("filters")?))
     .bind(body.object("variables")?)
     .bind(body.tags()?)
     .bind(deleted)

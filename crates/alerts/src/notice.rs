@@ -17,6 +17,8 @@ pub struct Table {
 pub struct Section {
     pub title: String,
     pub link: String,
+    /// Why the numbers can be wrong.
+    pub warning: Option<String>,
     pub table: Option<Table>,
     pub note: Option<String>,
 }
@@ -102,6 +104,9 @@ impl Notice {
         let mut text = self.lines.join("\n");
         for section in &self.sections {
             text += &format!("\n\n{}\n{}\n", section.title, section.link);
+            if let Some(warning) = &section.warning {
+                text += &format!("{warning}\n");
+            }
             if let Some(table) = &section.table {
                 text += &format!("\n{}\n", table.text());
             }
@@ -123,6 +128,9 @@ impl Notice {
         for section in &self.sections {
             let (title, link) = (html(&section.title), html(&section.link));
             body += &format!("<h2 style=\"font-size:16px\"><a href=\"{link}\">{title}</a></h2>");
+            if let Some(warning) = &section.warning {
+                body += &format!("<p><strong>{}</strong></p>", html(warning));
+            }
             if let Some(table) = &section.table {
                 body += &table.html();
             }
@@ -154,7 +162,10 @@ impl Notice {
             text += &format!("\n\n{}", escape(line));
         }
         for section in &self.sections {
-            let title = format!("\n\n{}", link(&section.title, &section.link));
+            let mut title = format!("\n\n{}", link(&section.title, &section.link));
+            if let Some(warning) = &section.warning {
+                title += &format!("\n\n{}", escape(warning));
+            }
             let mut part = title.clone();
             if let Some(note) = &section.note {
                 part += &format!("\n\n{}", escape(note));
@@ -224,6 +235,7 @@ mod tests {
                 link: "https://a.example/1?a=1&b=2".into(),
                 table: Some(table),
                 note: None,
+                warning: None,
             }],
             link: ("Open".into(), "https://a.example".into()),
             footer: Some(("Unsubscribe".into(), "https://a.example/u".into())),

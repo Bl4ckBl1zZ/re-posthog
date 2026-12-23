@@ -7137,7 +7137,7 @@ export interface components {
             volume_buckets: components["schemas"]["Bucket"][];
         };
         /** @enum {string} */
-        Order: "last_seen" | "first_seen" | "occurrences" | "users" | "sessions";
+        Order: "last_seen" | "first_seen" | "occurrences" | "users" | "sessions" | "severity";
         Organization: {
             /** @description Without it no link works for people without an account. Pages of surveys do. */
             allow_publicly_shared_resources: boolean;
@@ -14003,6 +14003,8 @@ export interface operations {
                 pinned?: boolean;
                 /** @description Id of a user. */
                 created_by?: number;
+                /** @description Those that were deleted in the last 24 hours, the last one first, instead of the others. */
+                deleted?: boolean;
                 /** @description `name`, `created_at`, `last_accessed_at` or `pinned`, with `-` for the reverse. */
                 order?: string;
             };

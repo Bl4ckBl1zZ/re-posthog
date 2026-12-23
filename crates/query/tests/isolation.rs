@@ -51,6 +51,7 @@ fn the_id_of_the_team_is_only_a_constant() {
         "SELECT (SELECT team_id FROM groups LIMIT 1)",
         "SELECT 1 FROM events e JOIN persons p ON e.team_id = p.team_id",
         "SELECT team_id FROM (SELECT team_id FROM cohort_people)",
+        "SELECT *, s.team_id FROM logs JOIN posthog.trace_spans s ON logs.trace_id = s.trace_id",
     ] {
         let query = parse_query(hogql).unwrap();
         let compiled = compile(&query, &env, &Options::default()).unwrap();
@@ -73,8 +74,11 @@ fn assert_filtered(sql: &str, hogql: &str) {
             "@ AS ",
         );
     }
-    // Parts of sessions, which the query joins itself.
-    rest = rest.replace("(SELECT * FROM sessions WHERE team_id = 1) AS ", "@ AS ");
+    // Parts of sessions, which the query joins itself, and tables without versions.
+    for table in ["sessions", "logs", "trace_spans"] {
+        let scan = format!("(SELECT * FROM {table} WHERE team_id = 1) AS ");
+        rest = rest.replace(&scan, "@ AS ");
+    }
     assert!(!rest.contains("team_id"), "{hogql}\n{sql}");
     assert!(!rest.contains("system"), "{hogql}\n{sql}");
     for keyword in [" FROM ", " JOIN "] {
@@ -292,9 +296,18 @@ async fn data_of_another_team_changes_nothing() {
     );
     fill(&context.clickhouse, own, "own", 1).await;
     let env = environment(own);
-    let queries: Vec<String> = (1..=400u64)
+    // `ANY JOIN` gives any one of the rows that match. Which one depends on how ClickHouse
+    // has stored them, and that changes while others write. So these queries run as they
+    // are, and with usual joins they must give the same rows.
+    let mut queries: Vec<String> = (1..=400u64)
         .map(|seed| Random(seed * 104_729).query())
         .collect();
+    let as_written = queries.len();
+    let any = queries.iter().filter(|q| q.contains("LEFT ANY JOIN"));
+    let usual: Vec<_> = any
+        .map(|query| query.replace("LEFT ANY JOIN", "LEFT JOIN"))
+        .collect();
+    queries.extend(usual);
     let results = || {
         let (context, env) = (&context, &env);
         let run = queries.iter().map(move |hogql| async move {
@@ -324,7 +337,8 @@ async fn data_of_another_team_changes_nothing() {
         stream::iter(run).buffered(6).collect::<Vec<_>>()
     };
     let before = results().await;
-    let failed = queries.iter().zip(&before);
+    // ClickHouse refuses some of the changed ones, whose key is a constant.
+    let failed = queries.iter().zip(&before).take(as_written);
     let failed =
         failed.filter(|(_, rows)| rows.first().is_some_and(|row| row.starts_with("error: ")));
     let failed: Vec<_> = failed
@@ -340,7 +354,9 @@ async fn data_of_another_team_changes_nothing() {
     assert!(filled > 200, "only {filled} queries found rows");
     fill(&context.clickhouse, other, "OTHER", 3).await;
     for ((before, after), hogql) in before.iter().zip(results().await).zip(&queries) {
-        assert_eq!(*before, after, "{hogql}");
+        if !hogql.contains("LEFT ANY JOIN") {
+            assert_eq!(*before, after, "{hogql}");
+        }
         assert!(!after.iter().any(|row| row.contains("OTHER")), "{hogql}");
     }
     // The other team does have data that these queries find.

@@ -4,6 +4,7 @@ import { type Pages, usePages } from '@/api/pages'
 import type { QueryNode } from '@/api/query'
 import { type Page, projectPath, request } from '@/api/request'
 
+import type { ImportLoss } from './loss'
 import type { InsightType } from './query'
 
 export interface Person {
@@ -29,8 +30,7 @@ export interface Insight {
   last_modified_by: Person | null
   last_viewed_at: string | null
   dashboards: number[]
-  /** `kept_only` and `failed` if the copy from PostHog could not read the whole query. */
-  import_outcome?: string | null
+  import_loss?: ImportLoss
 }
 
 export interface InsightChanges {
@@ -41,6 +41,8 @@ export interface InsightChanges {
   deleted?: boolean
   tags?: string[]
   dashboards?: number[]
+  /** `null`: somebody has checked the insight, so the note is no longer needed. */
+  import_loss?: null
 }
 
 export interface InsightFilter {
@@ -76,7 +78,7 @@ export const insightQuery = (teamId: number, shortId: string) =>
     queryFn: ({ signal }) => request<Insight>('GET', path(teamId, `${encodeURIComponent(shortId)}/`), { signal }),
   })
 
-export const createInsight = (teamId: number, body: InsightChanges & { query: QueryNode }) =>
+export const createInsight = (teamId: number, body: InsightChanges & { query: QueryNode; copy_of?: number }) =>
   request<Insight>('POST', path(teamId), { body: { ...body, saved: true } })
 
 export const updateInsight = (teamId: number, shortId: string, body: InsightChanges) =>

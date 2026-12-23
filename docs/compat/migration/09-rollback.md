@@ -39,15 +39,18 @@ Going back is easy while the mirror is on and the old host is up. With the mirro
 
 ## 9.5 Rehearsed with clients
 
-The step `back` of `crates/api/tests/whole_move.rs` (dry run, with a small stand-in for PostHog, December 2026). Clients send in the form of posthog-js and posthog-node, with their retries, about 25 events a second and one recording without a break, to one address that is switched: old, new, old. It answers 502 for 0.5 s at the first switch and for 1.5 s on the way back.
+The step `back` of `crates/api/tests/whole_move.rs`, December 2026: against a real PostHog, and as a dry run with a small stand-in for it. Clients send in the form of posthog-js and posthog-node, with their retries, about 25 events a second and one recording without a break, to one address that is switched: old, new, old.
 
-| | |
-| --- | --- |
-| Without the mirror | 41 events and 1 recording are only here. `rollback` lists exactly these, `--send-events` brings the 41 back |
-| There and back with the mirror | 1,377 events accepted, 1,377 at the old instance, 0 missing, 0 doubled |
-| The recording over both switches | 112 of 112 snapshots, none doubled |
-| While the address is switched | 29 requests got 502. 13 were taken at another try. posthog-node gave up 15 events on the way back, posthog-js none |
-| Second cutover, with traffic | 34 s |
-| The next copy after that | All 1,372 events once. The 5 events of a person who was deleted here stay away |
+| | Real PostHog | Dry run |
+| --- | --- | --- |
+| How the address was switched | With a gap of 0.5 s and of 1.5 s | Both servers answered for 5 s |
+| Failed requests by the switches | 31, all 502 | **0** |
+| Events that a client gave up | 15 | 0 by the switches, 15 in a pause of 1.5 s made on purpose afterwards |
+| Events there and back, with the mirror | 1,269 accepted, 1,269 at the old instance, 0 missing, 0 doubled | 1,408 of 1,408, 0 doubled |
+| Snapshots of the recording | 103 of 103 | 115 of 115 |
+| Without the mirror, by `--send-events` | 40 of 40 | 40 of 40 |
+| Here after the next copy | 1,264 of 1,264. The 5 of a person who was deleted here stay away | 1,403 of 1,403, and the same 5 |
+
+The gap came only from the proxy of the test: neither the cutover nor the rollback stops a server. posthog-node tries four times within 0.7 s and then drops the events, so a gap that is longer loses them for good.
 
 `cutover --finish` waits only for events that were forwarded before it began. Before December 2026 it waited for all of them, so with steady traffic it did not end.

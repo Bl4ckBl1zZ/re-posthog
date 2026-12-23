@@ -78,13 +78,17 @@ doubled. It leaves out what was deleted here. Know before you start:
 
 ### While the address is switched
 
+**No request needs to fail.** The old and the new server both run and both take events, so it does
+not matter which of them a client reaches. `migrate` stops neither. Change the target in the proxy
+or in DNS while both run, and turn nothing off until no client uses the old address any more. If
+there is a pause all the same:
+
 | Client | What it does while nobody answers, or with a 5xx |
 |---|---|
 | posthog-js | Tries again after 3, 6, 12 … seconds, up to ten times. The page must stay open |
 | posthog-node | Tries four times within about a second, and then **loses these events** |
 
-So let the proxy change its target without a pause: a reload of nginx, Caddy or Traefik does that.
-If there must be a pause, answer 503 with `Retry-After: 30`, which the server SDKs respect.
+A reload of nginx, Caddy or Traefik makes no pause, a restart does. If there must be one, answer 503 with `Retry-After: 30`, which the server SDKs respect.
 
 ### Coming here again
 

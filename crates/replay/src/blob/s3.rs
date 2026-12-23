@@ -169,7 +169,7 @@ mod tests {
         }
     }
 
-    /// Needs `tools/s3.sh`, which starts a store. It has only this bucket.
+    /// Needs `tools/s3.sh`, which nextest runs before it. The store has only this bucket.
     #[tokio::test]
     async fn meets_the_contract() {
         let store = store("http://127.0.0.1:22710".into());

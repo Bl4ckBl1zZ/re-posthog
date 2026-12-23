@@ -740,6 +740,32 @@ async fn several_dashboards_are_deleted() {
     assert_eq!(api.call("GET", &gone, Value::Null).await.0, 404);
     let there = format!("insights/{}/", kept["id"]);
     assert_eq!(api.call("GET", &there, Value::Null).await.0, 200);
+    // For a day they are in a list of their own, and come back with their insights.
+    let recent = api.ok("GET", "dashboards/?deleted=true", Value::Null).await;
+    assert_eq!(names(&recent), ["Second", "First"]);
+    assert!(recent["results"][0]["deleted_at"].is_string());
+    api.ok("DELETE", &there, Value::Null).await;
+    let path = format!("dashboards/{first}/");
+    let back = api.ok("PATCH", &path, json!({"deleted": false})).await;
+    let tiles = back["tiles"].as_array().unwrap();
+    // One was deleted by itself, and that has nothing to do with the dashboard.
+    assert_eq!(tiles.len(), 1);
+    assert_eq!(tiles[0]["insight"]["name"], "Only here");
+    assert_eq!(api.call("GET", &gone, Value::Null).await.0, 200);
+    assert_eq!(api.call("GET", &there, Value::Null).await.0, 404);
+    api.ok("PATCH", &there, json!({"deleted": false})).await;
+    // An insight that two had goes with the last of them, and comes back with any.
+    let fourth = board("Fourth", vec![&insight]).await;
+    let ids = json!({"ids": [first, fourth], "delete_insights": true});
+    api.ok("POST", "dashboards/bulk_delete/", ids).await;
+    assert_eq!(api.call("GET", &gone, Value::Null).await.0, 404);
+    let back = api.ok("PATCH", &path, json!({"deleted": false})).await;
+    assert_eq!(back["tiles"].as_array().unwrap().len(), 2);
+    let old = "UPDATE dashboards SET deleted_at = now() - interval '25 hours' WHERE id = $1";
+    let old = sqlx::query(old).bind(second.as_i64());
+    old.execute(&api.context.postgres).await.unwrap();
+    let recent = api.ok("GET", "dashboards/?deleted=true", Value::Null).await;
+    assert_eq!(names(&recent), ["Fourth"]);
     let many: Vec<i64> = (1..=101).collect();
     for bad in [json!({}), json!({"ids": []}), json!({"ids": many})] {
         let status = api.call("POST", "dashboards/bulk_delete/", bad).await.0;
@@ -1372,26 +1398,65 @@ async fn an_organisation_can_turn_links_off() {
     api.ok("PATCH", &path, json!({"enabled": false})).await;
 }
 
-/// What the copy from PostHog could not read is said until someone changes the query.
+/// What the copy from PostHog could not read is said until someone has checked it.
 #[tokio::test]
 async fn copied_in_part() {
     let api = Api::start().await;
     let query = json!({"kind": "InsightVizNode", "source": {"kind": "TrendsQuery", "series": []}});
     let made = api.ok("POST", "insights/", json!({"query": query})).await;
-    assert_eq!(made["import_outcome"], Value::Null);
+    assert_eq!(made["import_loss"], Value::Null);
+    let lost = json!([{"path": "properties[0]", "message": "missing"}]);
     sqlx::query("UPDATE insights SET imported_filters = $2 WHERE id = $1")
         .bind(made["id"].as_i64())
-        .bind(json!({"outcome": "kept_only", "query": query}))
+        .bind(json!({"outcome": "kept_only", "lost": lost, "query": query}))
         .execute(&api.context.postgres)
         .await
         .unwrap();
     let one = format!("insights/{}/", made["short_id"].as_str().unwrap());
-    for (change, outcome) in [
-        (json!({"name": "Visits"}), "kept_only"),
-        (json!({"query": query}), "edited"),
+    for (body, loss) in [
+        (json!({"query": query, "copy_of": made["id"]}), &lost),
+        (json!({"query": query}), &Value::Null),
+    ] {
+        let copy = api.ok("POST", "insights/", body).await;
+        assert_eq!(&copy["import_loss"], loss);
+    }
+    let board = api
+        .ok("POST", "dashboards/", json!({"name": "Board"}))
+        .await;
+    let on_board = json!({"dashboards": [board["id"]]});
+    api.ok("PATCH", &one, on_board).await;
+    let body = json!({"use_dashboard": board["id"], "duplicate_tiles": true});
+    let copy = api.ok("POST", "dashboards/", body).await;
+    for board in [&board, &copy] {
+        let path = format!("dashboards/{}/", board["id"]);
+        let opened = api.ok("GET", &path, Value::Null).await;
+        assert_eq!(opened["tiles"][0]["insight"]["import_loss"], lost);
+    }
+    // A dashboard can have lost a part of its own filters, for all its tiles.
+    let whole = api.ok("POST", "insights/", json!({"query": query})).await;
+    let body = json!({"name": "Two", "filters": {"date_from": "-7d", "import_loss": lost}});
+    let two = api.ok("POST", "dashboards/", body).await;
+    let two = format!("dashboards/{}/", two["id"]);
+    let tiles = json!({"tiles": [{"insight": whole["id"]}]});
+    let opened = api.ok("PATCH", &two, tiles).await;
+    assert_eq!(opened["tiles"][0]["insight"]["import_loss"], lost);
+    let filters = json!({"filters": {"date_from": "-7d", "import_loss": lost}});
+    let opened = api.ok("PATCH", &two, filters).await;
+    assert_eq!(opened["tiles"][0]["insight"]["import_loss"], Value::Null);
+    // Visitors of a link learn that something is missing, and not what.
+    let path = format!("dashboards/{}/sharing/", board["id"]);
+    let on = api.ok("PATCH", &path, json!({"enabled": true})).await;
+    let link = format!("/api/shared/{}/", on["access_token"].as_str().unwrap());
+    let (_, shown) = api.send(None, "GET", &link, Value::Null).await;
+    let tile = &shown["dashboard"]["tiles"][0];
+    assert_eq!(tile["insight"]["import_loss"], json!([]));
+    // Other colours are no answer to the note.
+    for (change, loss) in [
+        (json!({"query": query}), &lost),
+        (json!({"import_loss": null}), &Value::Null),
     ] {
         api.ok("PATCH", &one, change).await;
         let opened = api.ok("GET", &one, Value::Null).await;
-        assert_eq!(opened["import_outcome"], outcome);
+        assert_eq!(&opened["import_loss"], loss);
     }
 }

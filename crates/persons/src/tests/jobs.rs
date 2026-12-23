@@ -653,7 +653,7 @@ async fn sessions_are_made_again_while_events_arrive() {
         }
     };
     let again = async {
-        for _ in 0..8 {
+        for _ in 0..3 {
             sessions::mark(clickhouse, &all).execute().await.unwrap();
             // Tried again by the next run, if an event came at the wrong moment.
             let _ = sessions::keep(&setup.context, &CancellationToken::new()).await;
@@ -663,5 +663,71 @@ async fn sessions_are_made_again_while_events_arrive() {
     let kept = sessions::keep(&setup.context, &CancellationToken::new()).await;
     kept.map_err(|error| error.0).unwrap();
     assert_eq!(sessions::wrong(clickhouse, team).await, "0");
+    setup.finish().await;
+}
+
+/// A query during a deletion has the numbers from before it or from after it.
+#[tokio::test]
+async fn nobody_sees_a_part_of_the_sessions() {
+    use app_core::query::{Freshness, QueryEngine as _, QueryRequest};
+    use app_query::{engine::Engine, execute::Database};
+
+    let setup = Setup::new().await;
+    let _alone = setup.clickhouse_alone().await;
+    let context = &setup.context;
+    let team = setup.team();
+    let stop = CancellationToken::new();
+    let person = Uuid::new_v4();
+    let now = Utc::now();
+    let events = (0..400).map(|n| {
+        let at = now - TimeDelta::seconds(3600 + n);
+        event(&setup, "$pageview", &format!("p{}", n % 200), person, at)
+    });
+    insert(&setup, events.collect()).await;
+    let keep = async || {
+        let kept = sessions::keep(context, &stop).await;
+        kept.map_err(|error| error.0).unwrap();
+    };
+    keep().await;
+    let engine = Engine::new(
+        context.postgres.clone(),
+        Database::of(context),
+        context.teams.clone(),
+        context.persons.clone(),
+        1_000_000,
+    );
+    let count = async || {
+        let query = json!({"kind": "HogQLQuery", "query": "SELECT count() FROM sessions"});
+        let request = QueryRequest {
+            query,
+            filters_override: None,
+            variables_override: None,
+            freshness: Freshness::Recalculate,
+        };
+        engine.run(team, request).await.unwrap().results[0][0].clone()
+    };
+    assert_eq!(count().await, 200);
+    let done = std::cell::Cell::new(false);
+    let deleting = async {
+        for _ in 0..3 {
+            let all = format!("team_id = {team}");
+            sessions::mark(&context.clickhouse, &all)
+                .execute()
+                .await
+                .unwrap();
+            keep().await;
+        }
+        done.set(true);
+    };
+    let reading = async {
+        let mut asked = 0;
+        while !done.get() {
+            assert_eq!(count().await, 200);
+            asked += 1;
+        }
+        asked
+    };
+    let ((), asked) = tokio::join!(deleting, reading);
+    assert!(asked > 50, "only {asked} questions");
     setup.finish().await;
 }

@@ -388,7 +388,7 @@ fn unreadable_settings_block() {
         (
             "FUNNELS",
             "breakdowns",
-            json!([{"property": "a"}, {"property": "b"}]),
+            json!([{"property": "a"}, {"property": "b"}, {"property": "c"}, {"property": "d"}]),
         ),
         ("RETENTION", "retention_type", json!("x")),
         ("RETENTION", "period", json!("eon")),

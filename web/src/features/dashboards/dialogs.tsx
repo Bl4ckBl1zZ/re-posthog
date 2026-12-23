@@ -15,6 +15,9 @@ import { RadioGroup } from '@/components/radio-group'
 import { Select } from '@/components/select'
 import { EmptyState, ErrorState, LoadingState } from '@/components/states'
 import { Switch } from '@/components/switch'
+import { DataTable } from '@/components/table'
+import { TimeAgo } from '@/components/time'
+import { toast } from '@/components/toast'
 import { useSettled } from '@/lib/use-settled'
 
 import {
@@ -22,11 +25,13 @@ import {
   type Dashboard,
   dashboardsKey,
   dashboardsQuery,
+  deletedDashboardsQuery,
   type DashboardSummary,
   type DashboardTemplate,
   insightsQuery,
   type InsightSummary,
   type NewDashboard,
+  restoreDashboards,
   templatesQuery,
   type TileButton,
 } from './api'
@@ -245,7 +250,7 @@ export function DeleteDialog({ open, onClose, dashboards, pending, error, onConf
             {dashboards.length > names.length && ` and ${dashboards.length - names.length} more`}
           </p>
         )}
-        <p>Links to {isOne ? 'it' : 'them'} stop working, and {isOne ? 'its' : 'their'} texts are gone.</p>
+        <p>Links to {isOne ? 'it' : 'them'} stop working. For 24 hours you can bring {isOne ? 'it' : 'them'} back in the list of dashboards.</p>
         <Select
           aria-label={isOne ? 'Insights on it' : 'Insights on them'}
           value={withInsights}
@@ -257,6 +262,64 @@ export function DeleteDialog({ open, onClose, dashboards, pending, error, onConf
         />
       </div>
     </ConfirmDialog>
+  )
+}
+
+/** After a deletion: a way back at once, and the lists as they are now. */
+export function useRestore() {
+  const teamId = useTeamId()
+  const client = useQueryClient()
+  const restore = useMutation({
+    mutationFn: (ids: readonly number[]) => restoreDashboards(teamId, ids),
+    onSuccess: (_, ids) => void toast.success(ids.length === 1 ? 'The dashboard is back' : `${ids.length} dashboards are back`),
+    onError: (error) => void toast.error('This could not be brought back', error.message),
+    onSettled: () =>
+      Promise.all([client.invalidateQueries({ queryKey: dashboardsKey(teamId) }), client.invalidateQueries({ queryKey: ['insights', teamId] })]),
+  })
+  return restore
+}
+
+export function DeletedDialog({ open, onClose }: OpenProps) {
+  const teamId = useTeamId()
+  const deleted = useQuery({ ...deletedDashboardsQuery(teamId), enabled: open })
+  const restore = useRestore()
+  return (
+    <Dialog
+      open={open}
+      onOpenChange={(next) => !next && onClose()}
+      title="Deleted dashboards"
+      description="Those of the last 24 hours. Insights that were deleted with one come back too."
+    >
+      <DataTable
+        label="Deleted dashboards"
+        rows={deleted.data?.results}
+        rowKey={({ id }) => id}
+        error={deleted.error}
+        onRetry={() => void deleted.refetch()}
+        empty={<EmptyState title="Nothing was deleted">Not in the last 24 hours.</EmptyState>}
+        columns={[
+          { id: 'name', header: 'Name', cell: ({ name }) => <span className="font-medium wrap-anywhere">{name || 'Untitled'}</span> },
+          { id: 'deleted_at', header: 'Deleted', cell: ({ deleted_at }) => <TimeAgo value={deleted_at ?? null} /> },
+          {
+            id: 'restore',
+            header: 'Actions',
+            hideHeader: true,
+            align: 'right',
+            cell: ({ id, name }) => (
+              <Button
+                size="sm"
+                aria-label={`Bring back ${name || 'Untitled'}`}
+                loading={restore.isPending && restore.variables[0] === id}
+                disabled={restore.isPending}
+                onClick={() => restore.mutate([id])}
+              >
+                Bring back
+              </Button>
+            ),
+          },
+        ]}
+      />
+    </Dialog>
   )
 }
 

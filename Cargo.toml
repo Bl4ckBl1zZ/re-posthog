@@ -96,6 +96,7 @@ regex-syntax = { version = "=0.8.11", default-features = false }
 proguard = "=5.9.0"
 reqwest = { version = "0.13.5", default-features = false, features = ["http2", "json", "query", "rustls", "stream"] }
 rust-embed = { version = "8.14.0", features = ["deterministic-timestamps", "mime-guess"] }
+rustc-demangle = "0.1.28"
 rustix = { version = "1.1.7", features = ["fs", "process"] }
 scrypt = "0.12.0"
 semver = "1.0.28"
@@ -111,7 +112,8 @@ subtle = "2.6.1"
 sourcemap = "9.3.2"
 symbolic = { version = "13.9", default-features = false, features = ["debuginfo", "sourcemapcache", "symcache"] }
 # Without Swift, which needs a compiler for C++. PostHog leaves these names as they are too.
-symbolic-demangle = { version = "13.9", default-features = false, features = ["cpp", "msvc", "rust"] }
+# Without `msvc`: what it writes has no limit, and a short name can ask for gigabytes.
+symbolic-demangle = { version = "13.9", default-features = false, features = ["cpp"] }
 tempfile = "3.27.0"
 thiserror = "2.0.21"
 tikv-jemallocator = "0.6"

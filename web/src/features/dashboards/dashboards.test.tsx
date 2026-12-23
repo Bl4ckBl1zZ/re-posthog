@@ -1,6 +1,7 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, expect, test, vi } from 'vitest'
 
+import { LOSS_TEXT } from '@/features/insights/loss'
 import { renderApp } from '@/testing/render'
 import { sent, type World } from '@/testing/world'
 
@@ -75,6 +76,31 @@ test('shows tiles with results, and texts', async () => {
   expect(link.getAttribute('href')).toBe('https://example.com/handbook')
 })
 
+test('each number of an insight that lost a part says so', async () => {
+  const lose = (world: World) => {
+    for (const tile of dashboards(world).items.flatMap(({ tiles }) => tiles)) {
+      if (tile.insight?.name === 'Plans') tile.insight = { ...tile.insight, import_loss: [] }
+    }
+  }
+  for (const [address, prepare] of [
+    ['/project/1/dashboard/1', lose],
+    ['/project/1/home', lose],
+    [
+      '/shared/abc',
+      (world: World) => {
+        lose(world)
+        world.signedIn = false
+        share(world, 'dashboards/1')
+      },
+    ],
+  ] as const) {
+    renderApp(address, prepare)
+    await screen.findByRole('table', { name: 'Plans' })
+    expect(await screen.findAllByText(LOSS_TEXT)).toHaveLength(1)
+    cleanup()
+  }
+})
+
 test('filters of the address go to every tile and are saved only when asked', async () => {
   const filters = encodeURIComponent(JSON.stringify({ date_from: '-30d' }))
   const { user, world, router } = renderApp(`/project/1/dashboard/1?filters=${filters}`)
@@ -144,6 +170,26 @@ test('moves a tile, removes one and deletes the dashboard', async () => {
   await user.click(await screen.findByRole('menuitem', { name: 'Delete' }))
   await user.click(await screen.findByRole('button', { name: 'Delete dashboard' }))
   await waitFor(() => expect(router.state.location.pathname).toBe('/project/1/dashboard'))
+  // The page of it is gone, and its way back still works.
+  await user.click(await screen.findByRole('button', { name: 'Undo' }))
+  await screen.findByText('The dashboard is back')
+  await screen.findByRole('link', { name: 'Shop overview' })
+  expect(sent(world, 'PATCH', PATCHED).at(-1)).toEqual({ deleted: false })
+})
+
+test('a deleted dashboard is brought back from the list of the last day', async () => {
+  const { user, world } = renderApp('/project/1/dashboard', (prepared) => {
+    const state = dashboards(prepared)
+    state.deleted = state.items.splice(1, 1).map((item) => ({ ...item, deleted_at: new Date().toISOString() }))
+  })
+  await screen.findByRole('link', { name: 'Shop overview' })
+  expect(screen.queryByRole('link', { name: 'Marketing' })).toBeNull()
+  await user.click(screen.getByRole('button', { name: 'Recently deleted' }))
+  await user.click(await screen.findByRole('button', { name: 'Bring back Marketing' }))
+  await screen.findByText('Nothing was deleted')
+  await user.click(screen.getByRole('button', { name: 'Close' }))
+  await screen.findByRole('link', { name: 'Marketing' })
+  expect(sent(world, 'PATCH', '/api/projects/1/dashboards/2/')).toEqual([{ deleted: false }])
 })
 
 test('shares with a link and warns before the last password goes', async () => {
@@ -321,7 +367,7 @@ test('several dashboards are chosen and deleted, after a question about their in
   // Somebody else is faster.
   dashboards(world).items = dashboards(world).items.filter(({ id }) => id !== 2)
   await user.click(within(dialog).getByRole('button', { name: 'Delete 2 dashboards' }))
-  await screen.findByText('1 dashboard had already been deleted.')
+  await screen.findByText('Dashboard deleted. 1 dashboard had already been deleted')
   await screen.findByText('No dashboards yet')
   expect(sent(world, 'POST', '/api/projects/1/dashboards/bulk_delete/')).toEqual([{ ids: [1, 2], delete_insights: true }])
 })

@@ -23,8 +23,9 @@ function field(value: string | number | null): string {
   return /[",\r\n]/.test(safe) ? `"${safe.replaceAll('"', '""')}"` : safe
 }
 
-export function toCsv({ columns, rows }: TableData): string {
-  return [columns.map(field), ...rows.map((row) => row.map(({ raw }) => field(raw)))]
+/** `caution` is a last line of its own. */
+export function toCsv({ columns, rows }: TableData, caution: string | null = null): string {
+  return [columns.map(field), ...rows.map((row) => row.map(({ raw }) => field(raw))), ...(caution === null ? [] : [[field(caution)]])]
     .map((fields) => fields.join(','))
     .join('\r\n')
 }

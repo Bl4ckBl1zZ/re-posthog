@@ -96,12 +96,21 @@ export function Goals({ goals, onChange }: { goals: GoalLine[]; onChange: (goals
   )
 }
 
-/** Whether persons or a kind of group go through a funnel. */
-export function AggregationSetting({ teamId, query, onChange }: EditorProps) {
+interface AggregationSettingProps extends EditorProps {
+  /** Other choices, such as sessions, and which of them is chosen. */
+  others?: { value: string; label: string }[]
+  other?: string | undefined
+  onOther?: (value: string | undefined) => void
+}
+
+/** Whether persons, a kind of group or something else is counted. */
+export function AggregationSetting({ teamId, query, onChange, others = [], other, onOther }: AggregationSettingProps) {
   const groups = useGroupTypes(teamId).data ?? []
-  if (groups.length === 0) return null
+  if (groups.length + others.length === 0) return null
+  const group = query.aggregation_group_type_index ?? undefined
   const options = [
     { value: 'person', label: 'Persons' },
+    ...others,
     ...groups.map(({ group_type_index, group_type, name_plural }) => ({ value: String(group_type_index), label: name_plural ?? group_type })),
   ]
   return (
@@ -110,8 +119,12 @@ export function AggregationSetting({ teamId, query, onChange }: EditorProps) {
         inline
         aria-label="Who is counted"
         options={options}
-        value={String(query.aggregation_group_type_index ?? 'person')}
-        onChange={(value) => onChange(without({ ...query, aggregation_group_type_index: value === 'person' ? undefined : Number(value) }))}
+        value={String(group ?? other ?? 'person')}
+        onChange={(value) => {
+          if (others.some((item) => item.value === value)) return onOther?.(value)
+          if (value === 'person' && onOther) return onOther(undefined)
+          onChange(without({ ...query, aggregation_group_type_index: value === 'person' ? undefined : Number(value) }))
+        }}
       />
     </Setting>
   )

@@ -5,7 +5,9 @@
 //! if the source has more of its sessions since.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::io::Read as _;
+use std::fs::File;
+use std::io::{Read as _, Seek as _, SeekFrom, Write as _};
+use std::path::Path;
 
 use app_core::context::Context;
 use app_core::ids::TeamId;
@@ -41,8 +43,18 @@ const PAGE: usize = 200;
 /// Events in one call of the import.
 const BATCH_BYTES: usize = 24 << 20;
 const READS_AT_ONCE: usize = 8;
-/// Of one block or file, unpacked.
+/// Larger blocks are read one by one.
+const SMALL_READ: u64 = 4 << 20;
+/// Of one recording, unpacked.
 const LARGEST: usize = 512 << 20;
+/// Of one block, unpacked. The source begins a new file after 100 MB for all recordings.
+const LARGEST_BLOCK: usize = 160 << 20;
+/// Of one file of an older format, unpacked.
+const LARGEST_FILE: usize = 256 << 20;
+/// Of one recording in memory. The rest waits in a file.
+const HELD_BYTES: usize = 48 << 20;
+/// Files of the older formats are put together to blocks of this size.
+const PIECE_BYTES: usize = 32 << 20;
 /// Of one block or file, as it is stored. Those of the source are a tenth of it at most.
 const LARGEST_READ: u64 = 128 << 20;
 /// Sessions of which the logs are read at once, and lines that one of them can have if all
@@ -80,6 +92,11 @@ const TOO_LONG: (Severity, &str) = (
     WARNING,
     "are longer than 512 MB. Only their first part was copied",
 );
+const LARGE_BLOCK: (Severity, &str) = (
+    WARNING,
+    "have a block of more than 160 MB, or a file of more than 256 MB. The rest of the recording \
+     was copied",
+);
 const TOO_MANY_LOGS: (Severity, &str) = (
     WARNING,
     "have more than 50,000 lines of the console, or very long ones. Not all of them were copied",
@@ -97,7 +114,8 @@ const OVERLAP: (Severity, &str) = (
 /// be there twice later.
 pub const RECENT: (Severity, &str) = (
     WARNING,
-    "are too recent: their part that came here may not be stored yet. A later run copies them",
+    "are too recent: their part that came here may not be stored yet. Run `migrate copy \
+     --recordings` again after MIGRATE_RECENT_MINUTES, which are 15 if not set",
 );
 /// Only while a migration is being finished, when all clients send here.
 const NEW: (Severity, &str) = (
@@ -163,6 +181,8 @@ struct Copier<'a> {
     kept_here: HashSet<(TeamId, String)>,
     /// Sizes of objects by store and address. One object has blocks of many sessions.
     sizes: HashMap<(usize, String), Option<u64>>,
+    /// For a comparison: when the day was copied.
+    copied_at: Option<DateTime<Utc>>,
 }
 
 const NOT_HERE: (Severity, &str) = (
@@ -240,6 +260,7 @@ async fn go(history: &History<'_>, is_check: bool, rest: bool) -> Result<Section
         .map(|(team, id)| (TeamId(team), id))
         .collect(),
         sizes: HashMap::new(),
+        copied_at: None,
     };
     let mut notes = Notes::default();
     let mut left: BTreeSet<(i64, String)> = copier.pinned.keys().cloned().collect();
@@ -532,15 +553,120 @@ fn session_sql(index: &ChTable) -> String {
 struct Part {
     name: String,
     window: String,
-    lines: Bytes,
+    lines: Held,
+    times: Times,
     /// When the source has stored it, in milliseconds, if its name says so.
     stored: Option<i64>,
 }
+
+/// Times of the events in a part, in milliseconds.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct Times {
+    first: i64,
+    last: i64,
+    /// Not later than now: the clock of a client can be wrong.
+    last_until_now: i64,
+    /// Some events have no time.
+    without: bool,
+}
+
+impl Times {
+    fn of(lines: &[u8]) -> Self {
+        let now = Utc::now().timestamp_millis();
+        let mut times = Self {
+            first: i64::MAX,
+            last: i64::MIN,
+            last_until_now: i64::MIN,
+            without: false,
+        };
+        for line in lines.split_inclusive(|byte| *byte == b'\n') {
+            let Some(time) = time_of(line) else {
+                times.without = true;
+                continue;
+            };
+            times.first = times.first.min(time);
+            times.last = times.last.max(time);
+            if time <= now {
+                times.last_until_now = times.last_until_now.max(time);
+            }
+        }
+        times
+    }
+
+    /// The first event before this time, or None if there is no event left. The recording
+    /// begins at `start`, which counts for events without a time.
+    fn first_before(&self, until: Option<i64>, start: i64) -> Option<i64> {
+        let is_kept = self.first <= self.last && until.is_none_or(|until| self.first < until);
+        if is_kept {
+            Some(self.first)
+        } else {
+            self.without.then_some(start)
+        }
+    }
+}
+
+/// Where the lines of a part wait until they are written.
+enum Held {
+    Memory(Bytes),
+    /// Offset and length.
+    File(u64, usize),
+}
+
+/// The lines of one recording. Those without room in memory are in a file without a name,
+/// which is gone when this is.
+#[derive(Default)]
+struct Spool {
+    file: Option<File>,
+    end: u64,
+    in_memory: usize,
+}
+
+impl Spool {
+    fn hold(&mut self, folder: &Path, lines: Bytes) -> std::io::Result<Held> {
+        if self.in_memory + lines.len() <= HELD_BYTES {
+            self.in_memory += lines.len();
+            return Ok(Held::Memory(lines));
+        }
+        let file = match &mut self.file {
+            Some(file) => file,
+            none => none.insert(tempfile::tempfile_in(folder)?),
+        };
+        file.seek(SeekFrom::Start(self.end))?;
+        file.write_all(&lines)?;
+        let held = Held::File(self.end, lines.len());
+        self.end += lines.len() as u64;
+        Ok(held)
+    }
+
+    fn read(&mut self, held: Held) -> std::io::Result<Bytes> {
+        match (held, &mut self.file) {
+            (Held::Memory(lines), _) => Ok(lines),
+            (Held::File(start, length), Some(file)) => {
+                let mut lines = vec![0; length];
+                file.seek(SeekFrom::Start(start))?;
+                file.read_exact(&mut lines)?;
+                Ok(lines.into())
+            }
+            (Held::File(..), None) => Err(std::io::ErrorKind::NotFound.into()),
+        }
+    }
+}
+
+fn no_file(error: std::io::Error) -> HistoryError {
+    let kind = error.kind();
+    HistoryError::Other(format!("cannot use a temporary file in DATA_DIR: {kind}"))
+}
+
+/// What was wrong with the recordings of a page, each once.
+type Found = BTreeSet<((Severity, &'static str), String)>;
+/// The parts that recordings should have here.
+type Expected = HashMap<String, HashSet<Uuid>>;
 
 /// What reading a recording has given.
 #[derive(Default)]
 struct Content {
     parts: Vec<Part>,
+    spool: Spool,
     problems: Vec<(Severity, &'static str)>,
     /// A store did not answer.
     is_open: bool,
@@ -584,7 +710,10 @@ impl Copier<'_> {
                 }
             }
         };
-        if !self.is_check {
+        if self.is_check {
+            let copy = history.progress.unit(&UnitId::new(DAYS, &name)).await?;
+            self.copied_at = copy.and_then(|copy| copy.completed_at);
+        } else {
             // What was compared before does not count any more.
             let id = UnitId::new(COMPARED, &name);
             let open = Unit::default();
@@ -741,7 +870,13 @@ impl Copier<'_> {
         let ids: Vec<String> = sessions.iter().map(|session| session.id.clone()).collect();
         let starts = self.live_starts(here, &ids).await?;
         let mut logs = HashMap::new();
-        let mut copied = 0;
+        let mut copied: i64 = 0;
+        let (mut expected, mut found) = (Expected::new(), Found::new());
+        let mut failed = BTreeSet::new();
+        // Recordings that the copy may have left for later: see [`RECENT`].
+        let mut left = HashSet::new();
+        let recent = TimeDelta::from_std(self.history.config.limits.recent).unwrap_or_default();
+        let settled = self.copied_at.map(|at| (at - recent).timestamp_millis());
         let (mut batch, mut size) = (Vec::new(), 0);
         for (n, session) in sessions.into_iter().enumerate() {
             if n % LOGS_AT_ONCE == 0 {
@@ -776,6 +911,11 @@ impl Copier<'_> {
             *is_open |= content.is_open;
             let live = starts.get(&session.id);
             if self.history.target.mirror.is_some() {
+                let stored = |part: &Part| part.stored.unwrap_or(part.times.last_until_now);
+                let is_left = |part| settled.is_some_and(|settled| stored(part) > settled);
+                if content.parts.iter().any(is_left) {
+                    left.insert(session.id.clone());
+                }
                 let late = late(&content.parts, live, self.history.config.limits.recent);
                 let since = self.history.finishing.map(|time| time.timestamp_millis());
                 let is_new = |window: &str| {
@@ -798,28 +938,70 @@ impl Copier<'_> {
             if session.is_equal == 0 {
                 tally.add(UNEQUAL, &session.id);
             }
-            let logs = logs.remove(&session.id).unwrap_or_default();
-            let (blocks, is_cut) = to_blocks(here, &session, content.parts, logs, expires, live);
+            let mut logs = logs.remove(&session.id);
+            let (firsts, is_cut) = firsts(&session, &content.parts, live);
             if is_cut {
                 tally.add(OVERLAP, &session.id);
             }
-            if blocks.is_empty() {
+            // The source has its figures for the whole recording only, so one block has them.
+            let first = { firsts.iter().flatten().min() }
+                .and_then(|first| firsts.iter().position(|other| *other == Some(*first)));
+            let Some(first) = first else {
                 continue;
-            }
+            };
             copied += 1;
-            size += blocks.iter().map(|block| block.lines.len()).sum::<usize>();
-            batch.extend(blocks);
-            if size >= BATCH_BYTES {
-                copied -= self.write(std::mem::take(&mut batch), tally).await?;
-                size = 0;
+            let ids = content.parts.iter().zip(&firsts);
+            let ids = ids.filter(|(_, first)| first.is_some());
+            expected.insert(
+                session.id.clone(),
+                ids.map(|(part, _)| part.block_id()).collect(),
+            );
+            for (n, part) in content.parts.into_iter().enumerate() {
+                let Some(start) = firsts[n] else { continue };
+                let until = live.and_then(|windows| windows.get(&part.window)).copied();
+                let mut block =
+                    part.into_block(here, &session, start, until, &mut content.spool)?;
+                block.expires_at = expires;
+                if n == first {
+                    block.first_url.clone_from(&session.url);
+                    block.console_logs = logs.take().unwrap_or_default();
+                    // Of a recording that goes on here they would count twice.
+                    if !is_cut {
+                        block.figures = session.figures(block.figures.event_count);
+                    }
+                }
+                size += block.lines.len();
+                batch.push(block);
+                if size >= BATCH_BYTES {
+                    let batch = std::mem::take(&mut batch);
+                    self.write(batch, &expected, &mut found, &mut failed)
+                        .await?;
+                    size = 0;
+                }
             }
         }
-        copied -= self.write(batch, tally).await?;
-        Ok(copied)
+        self.write(batch, &expected, &mut found, &mut failed)
+            .await?;
+        for (reason, session) in &found {
+            let is_known = *reason == OTHER && found.contains(&(NOT_HERE, session.clone()));
+            if *reason == NOT_HERE && left.contains(session) {
+                tally.add(RECENT, session);
+                *is_open = true;
+            } else if !is_known {
+                tally.add(*reason, session);
+            }
+        }
+        Ok(copied - i64::try_from(failed.len()).unwrap_or_default())
     }
 
-    /// Returns how many recordings are not here as they should be.
-    async fn compare(&self, mut blocks: Vec<OldBlock>, tally: &mut Tally) -> Result<i64> {
+    /// Adds the recordings that are not here as they should be to `failed`.
+    async fn compare(
+        &self,
+        mut blocks: Vec<OldBlock>,
+        expected: &Expected,
+        found: &mut Found,
+        failed: &mut BTreeSet<String>,
+    ) -> Result<()> {
         #[derive(Deserialize)]
         struct Row {
             session_id: String,
@@ -827,32 +1009,26 @@ impl Copier<'_> {
         }
         let gone: HashSet<String> = self.deleted_here(&blocks).await?.into_iter().collect();
         blocks.retain(|block| !gone.contains(&block.session_id));
+        failed.extend(gone);
         let Some(team) = blocks.first().map(|block| block.team_id) else {
-            return Ok(i64::try_from(gone.len()).unwrap_or_default());
+            return Ok(());
         };
         let kept = compare(&self.context, &blocks).await.map_err(|error| {
             tracing::debug!(%error, "cannot read recordings");
             HistoryError::Other("the recordings of the target cannot be read".into())
         })?;
-        let mut wrong: BTreeMap<&str, (Severity, &'static str)> = BTreeMap::new();
         for (block, kept) in blocks.iter().zip(kept) {
-            match kept {
-                Kept::Same => {}
-                Kept::Missing => {
-                    wrong.insert(&block.session_id, NOT_HERE);
-                }
-                Kept::Other => {
-                    wrong.entry(&block.session_id).or_insert(OTHER);
-                }
-            }
+            let reason = match kept {
+                Kept::Same => continue,
+                Kept::Missing => NOT_HERE,
+                Kept::Other => OTHER,
+            };
+            found.insert((reason, block.session_id.clone()));
+            failed.insert(block.session_id.clone());
         }
-        let known: HashSet<(&str, Uuid)> = blocks
-            .iter()
-            .map(|block| (block.session_id.as_str(), block.block_id))
-            .collect();
-        let sessions: BTreeSet<&str> = known.iter().map(|(session, _)| *session).collect();
+        let sessions = blocks.iter().map(|block| block.session_id.as_str());
+        let sessions: BTreeSet<&str> = sessions.collect();
         let sessions: Vec<&str> = sessions.into_iter().collect();
-        let mut more: BTreeSet<String> = BTreeSet::new();
         for part in sessions.chunks(500) {
             let rows = self.history.clickhouse.statement(
                 "SELECT session_id, block_id FROM replay_blocks FINAL \
@@ -861,35 +1037,33 @@ impl Copier<'_> {
             );
             let rows = rows.param("team", team).param_array("ids", part);
             for row in rows.rows::<Row>().await? {
-                if !known.contains(&(row.session_id.as_str(), row.block_id)) {
-                    more.insert(row.session_id);
+                let known = expected.get(&row.session_id);
+                if !known.is_some_and(|known| known.contains(&row.block_id)) {
+                    found.insert((MORE, row.session_id));
                 }
             }
         }
-        for session in more {
-            tally.add(MORE, session);
-        }
-        let count = wrong.len() + gone.len();
-        for (session, reason) in wrong {
-            tally.add(reason, session);
-        }
-        Ok(i64::try_from(count).unwrap_or_default())
+        Ok(())
     }
 
-    /// Returns how many sessions could not be stored.
-    async fn write(&self, mut blocks: Vec<OldBlock>, tally: &mut Tally) -> Result<i64> {
+    /// Adds the recordings that could not be stored to `failed`.
+    async fn write(
+        &self,
+        mut blocks: Vec<OldBlock>,
+        expected: &Expected,
+        found: &mut Found,
+        failed: &mut BTreeSet<String>,
+    ) -> Result<()> {
         if self.is_check {
-            return self.compare(blocks, tally).await;
+            return self.compare(blocks, expected, found, failed).await;
         }
-        let mut refused = 0;
         while !blocks.is_empty() {
             match import(&self.context, blocks.clone()).await {
                 Ok(report) => {
                     if report.deleted > 0 {
-                        let gone = self.deleted_here(&blocks).await?;
-                        refused += i64::try_from(gone.len()).unwrap_or_default();
-                        for session in gone {
-                            tally.add(DELETED_HERE, session);
+                        for session in self.deleted_here(&blocks).await? {
+                            found.insert((DELETED_HERE, session.clone()));
+                            failed.insert(session);
                         }
                     }
                     break;
@@ -900,8 +1074,8 @@ impl Copier<'_> {
                         break;
                     };
                     blocks.retain(|block| block.session_id != session);
-                    tally.add(REFUSED, session);
-                    refused += 1;
+                    found.insert((REFUSED, session.clone()));
+                    failed.insert(session);
                 }
                 Err(ImportError::Failed(error)) => {
                     tracing::debug!(%error, "cannot store recordings");
@@ -911,7 +1085,7 @@ impl Copier<'_> {
                 }
             }
         }
-        Ok(refused)
+        Ok(())
     }
 
     async fn deleted_here(&self, blocks: &[OldBlock]) -> Result<Vec<String>> {
@@ -1134,6 +1308,12 @@ impl Copier<'_> {
                 stores,
             ));
         }
+        let is_small = |range: &std::ops::Range<u64>| range.end - range.start <= SMALL_READ;
+        let at_once = if wanted.iter().all(|(_, _, _, range, _)| is_small(range)) {
+            READS_AT_ONCE
+        } else {
+            1
+        };
         let reads = wanted
             .into_iter()
             .map(|(url, bucket, key, range, stores)| async move {
@@ -1152,7 +1332,7 @@ impl Copier<'_> {
                 }
                 Ok((url, Err(problem)))
             });
-        let mut reads = futures::stream::iter(reads).buffered(READS_AT_ONCE);
+        let mut reads = futures::stream::iter(reads).buffered(at_once);
         let mut problems = BTreeSet::new();
         let mut size = 0;
         while let Some(read) = reads.next().await {
@@ -1160,18 +1340,21 @@ impl Copier<'_> {
             let read = match data {
                 Err(problem) => Err(problem),
                 Ok((data, bucket, key, range, stores)) => {
-                    size += snap::raw::decompress_len(&data).unwrap_or(0);
-                    if size > LARGEST && !content.parts.is_empty() {
+                    let length = snap::raw::decompress_len(&data).unwrap_or(0);
+                    if length > LARGEST_BLOCK {
+                        Err(LARGE_BLOCK)
+                    } else if size + length > LARGEST {
                         Err(TOO_LONG)
                     } else {
-                        let mut windows = decode(&data).ok_or(BLOCK_DAMAGED);
+                        size += length;
+                        let mut windows = decode(data).ok_or(BLOCK_DAMAGED);
                         // It can be whole in another store.
                         for store in stores {
                             if windows.is_ok() {
                                 break;
                             }
                             match store.read(&bucket, &key, range.clone()).await {
-                                Ok(data) => windows = decode(&data).ok_or(BLOCK_DAMAGED),
+                                Ok(data) => windows = decode(data).ok_or(BLOCK_DAMAGED),
                                 Err(error) if error.is_fatal() => return Err(error.into()),
                                 Err(_) => windows = Err(NOT_READ),
                             }
@@ -1187,13 +1370,16 @@ impl Copier<'_> {
                 }
                 (url, Ok(windows)) => {
                     let stored = parse_url(&url).and_then(|(_, key, _)| stored(key));
-                    let parts = windows.into_iter().map(|(window, lines)| Part {
-                        name: format!("{url}#{window}"),
-                        window,
-                        lines,
-                        stored,
-                    });
-                    content.parts.extend(parts);
+                    for (window, lines) in windows {
+                        let folder = &self.history.target.data_dir;
+                        content.parts.push(Part {
+                            name: format!("{url}#{window}"),
+                            window,
+                            times: Times::of(&lines),
+                            lines: content.spool.hold(folder, lines).map_err(no_file)?,
+                            stored,
+                        });
+                    }
                 }
                 (_, Err(problem)) => {
                     content.is_open |= problem == NOT_READ;
@@ -1228,28 +1414,21 @@ impl Copier<'_> {
                 if keys.is_empty() {
                     continue;
                 }
-                let mut windows = Windows::default();
+                let mut windows = Windows::new(path, &self.history.target.data_dir);
                 let mut problems = BTreeSet::new();
                 for (key, size) in keys {
                     if size > LARGEST_READ {
                         problems.insert(BLOCK_DAMAGED);
                         continue;
                     }
-                    if windows
-                        .0
-                        .values()
-                        .map(|(lines, _)| lines.len())
-                        .sum::<usize>()
-                        > LARGEST
-                    {
+                    if windows.bytes > LARGEST {
                         problems.insert(TOO_LONG);
                         break;
                     }
                     match store.read(bucket, &key, 0..size).await {
                         Ok(data) => {
-                            if !windows.add(&data) {
-                                problems.insert(BLOCK_DAMAGED);
-                            }
+                            problems.extend(windows.add(&data).err());
+                            windows.flush(PIECE_BYTES)?;
                         }
                         Err(error) if error.is_fatal() => return Err(error.into()),
                         Err(_) => {
@@ -1257,18 +1436,14 @@ impl Copier<'_> {
                         }
                     }
                 }
-                if windows.0.is_empty() {
+                windows.flush(0)?;
+                if windows.parts.is_empty() {
                     content.problems.extend(problems);
                     continue;
                 }
-                let parts = windows.0.into_iter().map(|(window, (lines, _))| Part {
-                    name: format!("{path}#{window}"),
-                    window,
-                    lines: lines.into(),
-                    stored: None,
-                });
                 return Ok(Content {
-                    parts: parts.collect(),
+                    parts: windows.parts,
+                    spool: windows.spool,
                     problems: problems.into_iter().collect(),
                     is_open: content.is_open,
                 });
@@ -1358,30 +1533,93 @@ async fn keys(
 }
 
 /// Unpacks a block of the format v2.
-fn decode(data: &[u8]) -> Option<Vec<(String, Bytes)>> {
-    let size = snap::raw::decompress_len(data).ok()?;
-    if size > LARGEST {
+fn decode(data: Bytes) -> Option<Vec<(String, Bytes)>> {
+    if snap::raw::decompress_len(&data).ok()? > LARGEST_BLOCK {
         return None;
     }
-    let text = snap::raw::Decoder::new().decompress_vec(data).ok()?;
+    let text = snap::raw::Decoder::new().decompress_vec(&data).ok()?;
+    drop(data);
     split_windows(&text).filter(|windows| !windows.is_empty())
 }
 
-/// By window: lines as in a block of the format v2, and which events they have.
-#[derive(Default)]
-struct Windows(BTreeMap<String, (Vec<u8>, HashSet<u64>)>);
+/// Files of the older formats, put together to parts as in blocks of the format v2.
+struct Windows<'a> {
+    path: &'a str,
+    folder: &'a Path,
+    open: BTreeMap<String, Window>,
+    /// Of all windows, also in the parts.
+    bytes: usize,
+    in_open: usize,
+    parts: Vec<Part>,
+    spool: Spool,
+}
 
-impl Windows {
-    fn event(&mut self, window: &str, event: &RawValue) {
+#[derive(Default)]
+struct Window {
+    lines: Vec<u8>,
+    /// Hashes of its events.
+    known: HashSet<u64>,
+    parts: usize,
+}
+
+impl<'a> Windows<'a> {
+    fn new(path: &'a str, folder: &'a Path) -> Self {
+        Self {
+            path,
+            folder,
+            open: BTreeMap::new(),
+            bytes: 0,
+            in_open: 0,
+            parts: Vec::new(),
+            spool: Spool::default(),
+        }
+    }
+
+    /// Makes parts of all windows if they have more than `most` bytes together. The same
+    /// files always give the same parts.
+    fn flush(&mut self, most: usize) -> Result<()> {
+        if self.in_open <= most {
+            return Ok(());
+        }
+        self.in_open = 0;
+        for (name, window) in &mut self.open {
+            // Not longer than a block of its own should be. Lines stay whole.
+            let mut rest = Bytes::from(std::mem::take(&mut window.lines));
+            while !rest.is_empty() {
+                let end = rest.len().min(PIECE_BYTES);
+                let line = rest[end - 1..].iter().position(|byte| *byte == b'\n');
+                let lines = rest.split_to(line.map_or(rest.len(), |at| end + at));
+                // Else the whole of it stays in memory.
+                let lines = Bytes::copy_from_slice(&lines);
+                let address = format!("{}#{name}", self.path);
+                self.parts.push(Part {
+                    name: match window.parts {
+                        0 => address,
+                        n => format!("part {n} of {address}"),
+                    },
+                    window: name.clone(),
+                    times: Times::of(&lines),
+                    lines: self.spool.hold(self.folder, lines).map_err(no_file)?,
+                    stored: None,
+                });
+                window.parts += 1;
+            }
+        }
+        Ok(())
+    }
+
+    fn event(&mut self, name: &str, event: &RawValue) {
         use std::hash::{BuildHasher as _, BuildHasherDefault, DefaultHasher};
         let hasher = BuildHasherDefault::<DefaultHasher>::default();
-        let (lines, known) = self.0.entry(window.to_owned()).or_default();
+        let window = self.open.entry(name.to_owned()).or_default();
         // Files overlap when their writer was started again.
-        if !event.get().starts_with('{') || !known.insert(hasher.hash_one(event.get())) {
+        if !event.get().starts_with('{') || !window.known.insert(hasher.hash_one(event.get())) {
             return;
         }
+        let lines = &mut window.lines;
+        let before = lines.len();
         lines.push(b'[');
-        lines.extend(serde_json::to_vec(window).unwrap_or_default());
+        lines.extend(serde_json::to_vec(name).unwrap_or_default());
         lines.push(b',');
         // Between values there can be line ends. Inside of a text they are escaped.
         lines.extend(event.get().bytes().map(|byte| match byte {
@@ -1389,10 +1627,12 @@ impl Windows {
             byte => byte,
         }));
         lines.extend(b"]\n");
+        self.bytes += lines.len() - before;
+        self.in_open += lines.len() - before;
     }
 
-    /// A gzip file of the format v1 or LTS. False if it is damaged.
-    fn add(&mut self, data: &[u8]) -> bool {
+    /// A gzip file of the format v1 or LTS. What can be read of a bad one is kept.
+    fn add(&mut self, data: &[u8]) -> Result<(), (Severity, &'static str)> {
         #[derive(Deserialize)]
         struct Line<'a> {
             window_id: String,
@@ -1405,16 +1645,19 @@ impl Windows {
             snapshot_data_by_window_id: BTreeMap<String, Vec<&'a RawValue>>,
         }
         let mut text = Vec::new();
-        let limit = LARGEST as u64;
+        let limit = LARGEST_FILE as u64;
         let mut reader = flate2::read::MultiGzDecoder::new(data).take(limit);
-        let is_whole = reader.read_to_end(&mut text).is_ok() && text.len() < LARGEST;
+        let mut state = match reader.read_to_end(&mut text) {
+            Ok(_) if text.len() < LARGEST_FILE => Ok(()),
+            Ok(_) => Err(LARGE_BLOCK),
+            Err(_) => Err(BLOCK_DAMAGED),
+        };
         if let Ok(whole) = serde_json::from_slice::<Whole<'_>>(&text) {
             for (window, events) in &whole.snapshot_data_by_window_id {
                 events.iter().for_each(|event| self.event(window, event));
             }
-            return is_whole;
+            return state;
         }
-        let mut is_good = is_whole;
         for line in text.split(|byte| *byte == b'\n') {
             if line.trim_ascii().is_empty() {
                 continue;
@@ -1424,10 +1667,10 @@ impl Windows {
                     let events = line.data.iter();
                     events.for_each(|event| self.event(&line.window_id, event));
                 }
-                Err(_) => is_good = false,
+                Err(_) => state = state.and(Err(BLOCK_DAMAGED)),
             }
         }
-        is_good
+        state
     }
 }
 
@@ -1455,14 +1698,10 @@ fn late(
         let window = windows
             .entry(part.window.clone())
             .or_insert((i64::MAX, i64::MIN, false));
-        let lines = part.lines.split(|byte| *byte == b'\n');
-        for time in lines.filter_map(time_of) {
-            window.0 = window.0.min(time);
-            window.2 |= time > part.stored.unwrap_or(now.timestamp_millis());
-            // The clock of a client can be wrong.
-            if part.stored.is_none() && time <= now.timestamp_millis() {
-                window.1 = window.1.max(time);
-            }
+        window.0 = window.0.min(part.times.first);
+        window.2 |= part.times.last > part.stored.unwrap_or(now.timestamp_millis());
+        if part.stored.is_none() {
+            window.1 = window.1.max(part.times.last_until_now);
         }
         window.1 = window.1.max(part.stored.unwrap_or(i64::MIN));
     }
@@ -1487,51 +1726,81 @@ fn time_of(line: &[u8]) -> Option<i64> {
         .or_else(|| event.timestamp.as_f64().map(|time| time as i64))
 }
 
-fn to_blocks(
-    team: TeamId,
+/// By part: when it begins, or None if it has nothing that is not here already. And
+/// whether something is left out for that.
+fn firsts(
     session: &Session,
-    parts: Vec<Part>,
-    logs: Vec<ConsoleLog>,
-    expires_at: DateTime<Utc>,
+    parts: &[Part],
     live: Option<&HashMap<String, i64>>,
-) -> (Vec<OldBlock>, bool) {
+) -> (Vec<Option<i64>>, bool) {
     let mut is_cut = false;
-    let mut logs = Some(logs);
-    let mut blocks: Vec<OldBlock> = Vec::new();
-    for part in parts {
+    let firsts = parts.iter().map(|part| {
         let until = live.and_then(|windows| windows.get(&part.window)).copied();
-        let (mut first, mut last) = (i64::MAX, i64::MIN);
-        let mut lines = Vec::new();
-        let mut count = 0_u32;
-        for line in part.lines.split_inclusive(|byte| *byte == b'\n') {
-            let time = time_of(line);
-            if until.is_some_and(|until| time.is_some_and(|time| time >= until)) {
-                is_cut = true;
-                continue;
+        is_cut |= until.is_some_and(|until| part.times.last >= until);
+        part.times.first_before(until, session.start)
+    });
+    (firsts.collect(), is_cut)
+}
+
+impl Session {
+    fn figures(&self, event_count: u32) -> Figures {
+        let number = |number: i64| u32::try_from(number.max(0)).unwrap_or(u32::MAX);
+        Figures {
+            event_count,
+            click_count: number(self.clicks),
+            keypress_count: number(self.keys),
+            mouse_activity_count: number(self.mouse),
+            console_log_count: number(self.logs),
+            console_warn_count: number(self.warnings),
+            console_error_count: number(self.errors),
+            active_milliseconds: self.active.max(0).unsigned_abs(),
+        }
+    }
+}
+
+impl Part {
+    fn block_id(&self) -> Uuid {
+        Uuid::new_v5(&Uuid::NAMESPACE_URL, self.name.as_bytes())
+    }
+
+    /// Without what happened from `until` on, which was recorded here too.
+    fn into_block(
+        self,
+        team: TeamId,
+        session: &Session,
+        first: i64,
+        until: Option<i64>,
+        spool: &mut Spool,
+    ) -> Result<OldBlock> {
+        let block_id = self.block_id();
+        let is_cut = until.is_some_and(|until| self.times.last >= until);
+        let mut last = self.times.last;
+        let mut lines = spool.read(self.lines).map_err(no_file)?;
+        if is_cut {
+            last = i64::MIN;
+            let mut kept = Vec::new();
+            for line in lines.split_inclusive(|byte| *byte == b'\n') {
+                let time = time_of(line);
+                if until.is_some_and(|until| time.is_some_and(|time| time >= until)) {
+                    continue;
+                }
+                last = last.max(time.unwrap_or(i64::MIN));
+                kept.extend(line);
             }
-            if let Some(time) = time {
-                (first, last) = (first.min(time), last.max(time));
-            }
-            count += 1;
-            lines.extend(line);
+            lines = kept.into();
         }
-        if lines.is_empty() {
-            continue;
-        }
-        if first > last {
-            (first, last) = (session.start, session.start);
-        }
+        let count = lines.split_inclusive(|byte| *byte == b'\n').count();
         let time = |time| DateTime::from_timestamp_millis(time).unwrap_or_default();
-        blocks.push(OldBlock {
+        Ok(OldBlock {
             team_id: team,
             session_id: session.id.clone(),
-            block_id: Uuid::new_v5(&Uuid::NAMESPACE_URL, part.name.as_bytes()),
-            window_id: part.window,
+            block_id,
+            window_id: self.window,
             distinct_id: session.distinct_id.clone(),
             first_timestamp: time(first),
-            last_timestamp: time(last),
+            last_timestamp: time(last.max(first)),
             figures: Figures {
-                event_count: count,
+                event_count: u32::try_from(count).unwrap_or(u32::MAX),
                 ..Figures::default()
             },
             first_url: String::new(),
@@ -1540,29 +1809,11 @@ fn to_blocks(
             } else {
                 session.source.clone()
             },
-            expires_at,
-            lines: lines.into(),
+            expires_at: DateTime::<Utc>::MAX_UTC,
+            lines,
             console_logs: Vec::new(),
-        });
+        })
     }
-    // The source has these figures for the whole recording only, so one block has them.
-    // Of a recording that goes on here they would count twice.
-    let first = blocks.iter_mut().min_by_key(|block| block.first_timestamp);
-    if let Some(block) = first {
-        let number = |number: i64| u32::try_from(number.max(0)).unwrap_or(u32::MAX);
-        if !is_cut {
-            block.figures.click_count = number(session.clicks);
-            block.figures.keypress_count = number(session.keys);
-            block.figures.mouse_activity_count = number(session.mouse);
-            block.figures.console_log_count = number(session.logs);
-            block.figures.console_warn_count = number(session.warnings);
-            block.figures.console_error_count = number(session.errors);
-            block.figures.active_milliseconds = session.active.max(0).unsigned_abs();
-        }
-        block.first_url.clone_from(&session.url);
-        block.console_logs = logs.take().unwrap_or_default();
-    }
-    (blocks, is_cut)
 }
 
 #[cfg(test)]
@@ -1572,11 +1823,15 @@ mod tests {
     #[test]
     fn a_client_whose_clock_is_ahead_does_not_make_an_old_recording_new() {
         let now = Utc::now().timestamp_millis();
-        let part = |window: &str, time: i64| Part {
-            window: window.into(),
-            lines: format!("[\"{window}\",{{\"timestamp\":{time}}}]").into(),
-            stored: Some(now - 1000),
-            name: String::new(),
+        let part = |window: &str, time: i64| {
+            let lines = Bytes::from(format!("[\"{window}\",{{\"timestamp\":{time}}}]"));
+            Part {
+                window: window.into(),
+                times: Times::of(&lines),
+                lines: Held::Memory(lines),
+                stored: Some(now - 1000),
+                name: String::new(),
+            }
         };
         // The first was recorded a minute ago by a clock that is an hour ahead.
         let parts = [part("ahead", now + 3_540_000), part("right", now - 60_000)];

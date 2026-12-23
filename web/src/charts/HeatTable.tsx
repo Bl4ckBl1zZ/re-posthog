@@ -96,6 +96,7 @@ export function HeatTable({
     <Frame
       chart={chart}
       isTable
+      scrolls
       empty={!rows.length || !columns.length}
       table={() => ({
         columns: [name, ...columns.map(({ label }) => label)],
