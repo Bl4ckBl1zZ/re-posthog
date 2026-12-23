@@ -100,8 +100,8 @@ A restore needs nothing of this: a restored log says which log it is a copy of.
 
 A backup has the disk log and `ingest/` (events that wait for a retry), Postgres,
 ClickHouse and the recordings in `DATA_DIR`.
-The app is paused for a moment, up to a second in tests, while the first
-two are copied; requests wait. It does not have:
+The app is paused for a moment, up to a second in tests, while the first three
+are fixed at one moment; requests wait. It does not have:
 
 - `.env`. Keep a copy elsewhere. **Without `SECRET_KEY`, second factors and
   encrypted flag payloads cannot be restored.**
