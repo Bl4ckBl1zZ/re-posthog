@@ -583,11 +583,17 @@ impl Checker {
     }
 
     async fn compare_pairs(&self) -> Result<Vec<String>> {
+        // Copies on another day, which only a clock that jumped excuses.
+        let copies = if self.options.clock_ms > 0 {
+            "(uniqExact(concat(toString(uuid), toString(toDate(timestamp)))) - uniqExact(uuid))"
+        } else {
+            "0"
+        };
         let rows = self
             .query(&format!(
-                "SELECT toInt(properties.lt_pair) AS pair, count(), uniqExact(uuid), \
-                 uniqExact(person_id), countIf(person.properties.from_old = '1'), \
-                 countIf(person.properties.from_new = '1') \
+                "SELECT toInt(properties.lt_pair) AS pair, count() - {copies}, uniqExact(uuid), \
+                 uniqExact(person_id), countIf(person.properties.from_old = '1') - {copies}, \
+                 countIf(person.properties.from_new = '1') - {copies} \
                  FROM events WHERE properties.lt_pairs = '{}' GROUP BY pair LIMIT 50000",
                 self.options.run
             ))
