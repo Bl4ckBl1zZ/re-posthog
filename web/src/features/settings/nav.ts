@@ -5,6 +5,8 @@ import type { FeatureNav } from '@/app/nav'
 import { SECTIONS } from './sections'
 
 export const nav: FeatureNav = {
+  section: 'footer',
+  order: 10,
   items: [
     {
       label: 'Settings',

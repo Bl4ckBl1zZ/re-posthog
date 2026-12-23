@@ -1,17 +1,6 @@
 import type { RegisteredRouter } from '@tanstack/react-router'
 import type { LucideIcon } from 'lucide-react'
 
-import { nav as annotations } from '@/features/annotations/nav'
-import { nav as cohorts } from '@/features/cohorts/nav'
-import { nav as dashboards } from '@/features/dashboards/nav'
-import { nav as events } from '@/features/events/nav'
-import { nav as flags } from '@/features/flags/nav'
-import { nav as insights } from '@/features/insights/nav'
-import { nav as persons } from '@/features/persons/nav'
-import { nav as replay } from '@/features/replay/nav'
-import { nav as settings } from '@/features/settings/nav'
-import { nav as sql } from '@/features/sql/nav'
-
 type InProject = Extract<keyof RegisteredRouter['routesByPath'], `/project/$teamId/${string}`>
 /** Pages of a project that need nothing but the project. Unknown addresses do not compile. */
 export type ProjectPath = Exclude<InProject, `/project/$teamId/${string}$${string}` | `${string}/`>
@@ -24,18 +13,30 @@ export interface NavItem {
   keywords?: string
 }
 
+/** The parts of the sidebar. `footer` is at the bottom, without a title. */
+type Section = 'Analyse' | 'Data' | 'Release' | 'footer'
+
 export interface FeatureNav {
+  section: Section
+  /** Low numbers come first. Leave gaps. */
+  order: number
   /** Entries in the sidebar, which are in the command palette too. */
   items: NavItem[]
   /** Only in the command palette, such as "New insight". */
   commands?: NavItem[]
 }
 
-export const NAV_GROUPS: { label: string; features: FeatureNav[] }[] = [
-  { label: 'Analyse', features: [dashboards, insights, sql, annotations] },
-  { label: 'Data', features: [events, persons, cohorts, replay] },
-  { label: 'Release', features: [flags] },
-]
+/** The `nav.ts` of every feature folder. */
+const found = import.meta.glob<{ nav: FeatureNav }>('../features/*/nav.ts', { eager: true })
+const ALL = Object.values(found)
+  .map(({ nav }) => nav)
+  .sort((a, b) => a.order - b.order)
+const inSection = (section: Section) => ALL.filter((nav) => nav.section === section)
+
+export const NAV_GROUPS = (['Analyse', 'Data', 'Release'] as const).map((label) => ({
+  label,
+  features: inSection(label),
+}))
 
 /** At the bottom of the sidebar. */
-export const NAV_FOOTER: FeatureNav[] = [settings]
+export const NAV_FOOTER = inSection('footer')

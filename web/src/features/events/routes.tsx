@@ -19,3 +19,9 @@ const live = createRoute({
 })
 
 export const routes = [live] as const
+
+declare module '@/app/routes' {
+  interface FeatureRoutes {
+    events: typeof routes
+  }
+}

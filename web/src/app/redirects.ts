@@ -1,6 +1,3 @@
-import { redirects as events } from '@/features/events/redirects'
-import { redirects as settings } from '@/features/settings/redirects'
-
 /**
  * An address of PostHog and the page that has its place here, both below `/project/<id>/`:
  * `['insights/:id/edit', 'insights/:id']`. `*` at the end stands for anything. The first that fits
@@ -8,7 +5,9 @@ import { redirects as settings } from '@/features/settings/redirects'
  */
 export type Redirect = readonly [from: string, to: string]
 
-const ALL: readonly Redirect[] = [...events, ...settings]
+/** The `redirects.ts` of every feature folder that has one. */
+const found = import.meta.glob<{ redirects: readonly Redirect[] }>('../features/*/redirects.ts', { eager: true })
+const ALL = Object.values(found).flatMap(({ redirects }) => redirects)
 
 export function findRedirect(path: string, table = ALL): string | undefined {
   const parts = path.replace(/\/$/, '').split('/')

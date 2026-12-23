@@ -9,6 +9,13 @@ import { NotFound, NotFoundPage, RootLayout } from './root'
 
 /** The parents that features hang their routes on. The tree is put together in `router.tsx`. */
 
+/**
+ * The type of the pages of each feature, so that links are checked. Each `routes.tsx` adds its own
+ * line, as in the README.
+ */
+// eslint-disable-next-line @typescript-eslint/no-empty-object-type -- filled by the features
+export interface FeatureRoutes {}
+
 export const rootRoute = createRootRouteWithContext<{ queryClient: QueryClient }>()({
   component: RootLayout,
   notFoundComponent: NotFoundPage,

@@ -1,16 +1,24 @@
-import { createReadStream, existsSync, statSync } from 'node:fs'
+import { createReadStream, existsSync, globSync, statSync } from 'node:fs'
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http'
 import { extname, join, normalize } from 'node:path'
 import { Readable } from 'node:stream'
 import type { ReadableStream } from 'node:stream/web'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import AxeBuilder from '@axe-core/playwright'
 import { expect, type Page, test as base } from '@playwright/test'
 
-import { mockFeatures } from '@/testing/features'
-import { createMockServer, type MockServer } from '@/testing/mock'
+import { createMockServer, type MockFeature, type MockServer } from '@/testing/mock'
+import { taxonomy } from '@/testing/taxonomy'
 import { createWorld, type World } from '@/testing/world'
+
+const FEATURES = fileURLToPath(new URL('../src/features', import.meta.url))
+/** The same as `src/testing/features.ts`, which only works in Vite. */
+const mockFeatures = [taxonomy]
+for (const path of globSync('*/mock.ts', { cwd: FEATURES })) {
+  const { mock } = (await import(pathToFileURL(join(FEATURES, path)).href)) as { mock: MockFeature }
+  mockFeatures.push(mock)
+}
 
 const DIST = fileURLToPath(new URL('../dist', import.meta.url))
 /** A page with every component, only for these tests. */

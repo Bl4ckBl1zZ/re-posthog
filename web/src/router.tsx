@@ -1,10 +1,11 @@
 import type { QueryClient } from '@tanstack/react-query'
-import { createRouter, type RouterHistory } from '@tanstack/react-router'
+import { type AnyRoute, createRouter, type RouterHistory } from '@tanstack/react-router'
 
 import { LoadingState } from '@/components/states'
 
 import { ErrorPage, NotFoundPage } from './app/root'
 import {
+  type FeatureRoutes,
   plainLinkRoute,
   projectRoute,
   projectStartRoute,
@@ -13,18 +14,12 @@ import {
   startRoute,
   unknownPageRoute,
 } from './app/routes'
-import { routes as annotations } from './features/annotations/routes'
 import { publicRoutes, signedInRoutes } from './features/auth/routes'
-import { routes as cohorts } from './features/cohorts/routes'
-import { routes as dashboards } from './features/dashboards/routes'
-import { routes as events } from './features/events/routes'
-import { routes as flags } from './features/flags/routes'
-import { routes as insights } from './features/insights/routes'
-import { routes as persons } from './features/persons/routes'
-import { routes as replay } from './features/replay/routes'
-import { routes as settings } from './features/settings/routes'
-import { routes as sql } from './features/sql/routes'
 import { parseSearch, stringifySearch } from './lib/search'
+
+/** The `routes` of every feature folder. Those of `auth` are outside of projects. */
+const found = import.meta.glob<{ routes?: AnyRoute[] }>('./features/*/routes.tsx', { eager: true })
+const featureRoutes = Object.values(found).flatMap(({ routes = [] }) => routes) as FeatureRoutes[keyof FeatureRoutes][number][]
 
 /** The one place where routes of all features come together. Links are checked against it. */
 const routeTree = rootRoute.addChildren([
@@ -36,16 +31,7 @@ const routeTree = rootRoute.addChildren([
     projectRoute.addChildren([
       projectStartRoute,
       unknownPageRoute,
-      ...annotations,
-      ...cohorts,
-      ...dashboards,
-      ...events,
-      ...flags,
-      ...insights,
-      ...persons,
-      ...replay,
-      ...settings,
-      ...sql,
+      ...featureRoutes,
     ]),
   ]),
 ])

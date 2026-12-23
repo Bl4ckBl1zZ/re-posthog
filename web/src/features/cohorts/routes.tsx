@@ -9,3 +9,9 @@ const list = createRoute({
 })
 
 export const routes = [list] as const
+
+declare module '@/app/routes' {
+  interface FeatureRoutes {
+    cohorts: typeof routes
+  }
+}

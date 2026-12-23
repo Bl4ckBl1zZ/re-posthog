@@ -60,3 +60,9 @@ const apiKeys = createRoute({
 export const routes = [
   layout.addChildren([index, project, install, serverKeys, organization, members, account, security, apiKeys]),
 ] as const
+
+declare module '@/app/routes' {
+  interface FeatureRoutes {
+    settings: typeof routes
+  }
+}
