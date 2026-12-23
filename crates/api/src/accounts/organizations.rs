@@ -22,7 +22,7 @@ use super::login::{
     LinkData, MAILED, PASSWORD_RESET, clean_email, clean_name, create_link, level_input,
 };
 use super::mail::Mail;
-use super::projects::{EnvironmentBasic, Project};
+use super::projects::{EnvironmentBasic, Project, insert_project};
 
 /// As in PostHog.
 const INVITE_DAYS: i32 = 3;
@@ -70,6 +70,16 @@ pub struct Organization {
 }
 
 impl Accounts {
+    /// Whoever may sign up gets an organisation in the same way.
+    pub fn may_create_organizations(&self, caller: &Caller) -> Result<(), ApiError> {
+        if caller.is_instance_admin || self.signup_enabled {
+            return Ok(());
+        }
+        Err(ApiError::Refused(
+            "Only those who manage this server can create organizations.",
+        ))
+    }
+
     /// All organisations of the caller that the credential may reach.
     pub async fn organizations_of(
         &self,
@@ -205,9 +215,12 @@ pub async fn list(
 #[derive(Deserialize, ToSchema)]
 pub struct CreateOrganization {
     name: String,
+    /// Default: `Default project`.
+    project_name: Option<String>,
 }
 
-/// Only for those who manage the instance, and with a session.
+/// With its first project. The caller becomes the owner. Needs a session of someone who
+/// manages the instance, or a server where everyone may sign up.
 #[utoipa::path(post, path = "/api/organizations/", operation_id = "createOrganization",
     tag = "organizations", request_body = CreateOrganization,
     responses((status = 201, body = Organization), (status = "4XX", body = ErrorBody)))]
@@ -217,16 +230,17 @@ pub async fn create(
     Body(input): Body<CreateOrganization>,
 ) -> Result<(StatusCode, Json<Organization>), ApiError> {
     let mut caller = accounts.signed_in(&headers, true).await?;
-    if !caller.is_instance_admin {
-        return Err(ApiError::Forbidden);
-    }
+    accounts.may_create_organizations(&caller)?;
     let name = clean_name("name", &input.name)?;
+    let project = input.project_name.as_deref().unwrap_or("Default project");
+    let project = clean_name("project_name", project)?;
     let mut own = accounts.change_own(&mut caller, None).await?;
-    if !caller.is_instance_admin {
-        return Err(ApiError::Forbidden);
-    }
-    let id = insert_organization(&mut own.db, caller.user_id, &name).await?;
+    accounts.may_create_organizations(&caller)?;
+    let user = caller.user_id;
+    let id = insert_organization(&mut own.db, user, &name).await?;
+    let (team, token) = insert_project(&mut own.db, user, id, &project, false).await?;
     own.db.commit().await?;
+    accounts.directory.forget(team, &[&token]).await;
     let organization = accounts.organization_details(&caller, id).await?;
     let organization = organization.ok_or(ApiError::NotFound)?;
     Ok((StatusCode::CREATED, Json(organization)))

@@ -1,3 +1,4 @@
+import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
 import { useState } from 'react'
 
@@ -6,6 +7,7 @@ import { Button } from '@/components/button'
 import { QueryView } from '@/components/query-view'
 import { SidePanel } from '@/components/side-panel'
 import { EmptyState } from '@/components/states'
+import { environmentQuery } from '@/features/settings/api'
 import { SaveAsCohort } from '@/features/cohorts/save-as-cohort'
 import { plural } from '@/lib/format'
 
@@ -20,12 +22,15 @@ interface Actor {
 }
 
 const PAGE = 100
+/** What the server takes for a project without a choice of its own, and for groups. */
+const PERSON_NAMES = ['email', 'Email', 'name', 'Name', 'username', 'Username', 'UserName']
 
-const word = (value: unknown) => (typeof value === 'string' && value.trim() !== '' ? value : undefined)
+const word = (value: unknown) =>
+  typeof value === 'number' ? String(value) : typeof value === 'string' && value.trim() !== '' ? value : undefined
 
 /** What a person is called: mail address, name, or the id that the app gave. */
-export function actorName({ id, distinct_ids, properties = {} }: Actor): string {
-  return word(properties.email) ?? word(properties.name) ?? word(properties.username) ?? distinct_ids?.[0] ?? id
+export function actorName({ id, distinct_ids, properties = {} }: Actor, names = PERSON_NAMES): string {
+  return names.map((name) => word(properties[name])).find(Boolean) ?? distinct_ids?.[0] ?? id
 }
 
 interface PersonsPanelProps {
@@ -58,6 +63,7 @@ interface PersonsProps {
 }
 
 function Persons({ teamId, source, title, overrides }: PersonsProps) {
+  const own = useQuery(environmentQuery(teamId)).data?.settings.person_display_name_properties
   const [limit, setLimit] = useState(PAGE)
   const run = useQueryRun<[Actor, ...unknown[]][]>(teamId, {
     ...overrides,
@@ -65,8 +71,9 @@ function Persons({ teamId, source, title, overrides }: PersonsProps) {
   })
   return (
     <QueryView run={run}>
-      {({ results, hasMore }) =>
-        results.length === 0 ? (
+      {({ results, hasMore }) => {
+        const names = !isGroups(results) && Array.isArray(own) && own.length > 0 ? (own as string[]) : PERSON_NAMES
+        return results.length === 0 ? (
           <EmptyState title="Nobody">Nobody stands behind this value.</EmptyState>
         ) : (
           <div className="flex flex-col gap-3">
@@ -97,12 +104,12 @@ function Persons({ teamId, source, title, overrides }: PersonsProps) {
                       params={{ teamId, personId: actor.id }}
                       className="wrap-anywhere text-accent hover:underline"
                     >
-                      {actorName(actor)}
+                      {actorName(actor, names)}
                     </Link>
                   ) : (
-                    <span className="wrap-anywhere">{actorName(actor)}</span>
+                    <span className="wrap-anywhere">{actorName(actor, names)}</span>
                   )}
-                  {actor.distinct_ids?.[0] !== undefined && actorName(actor) !== actor.distinct_ids[0] && (
+                  {actor.distinct_ids?.[0] !== undefined && actorName(actor, names) !== actor.distinct_ids[0] && (
                     <span className="font-mono text-xs wrap-anywhere text-muted">{actor.distinct_ids[0]}</span>
                   )}
                 </li>
@@ -117,7 +124,7 @@ function Persons({ teamId, source, title, overrides }: PersonsProps) {
             )}
           </div>
         )
-      }
+      }}
     </QueryView>
   )
 }

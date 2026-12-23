@@ -264,6 +264,14 @@ the server stops or a database is away, it goes on later. It waits while a migra
 - Backups keep the data until they expire. Files that a batch export wrote elsewhere stay there.
 - The row in the list stays, with the name of the project and the id of the user.
 
+## Accounts
+- The first account manages the server. `./analytics make-admin <email>` lets another one do so too.
+- Whoever manages the server can make more organisations, with "New organisation" in the menu of projects. With `SIGNUP_ENABLED=true`,
+  everybody can.
+- `./analytics reset-password <email>` prints a link for someone who cannot sign in and gets no mail.
+- Everybody can change their e-mail address and delete their account in the settings. The only owner of an organisation, and
+  the last one who manages the server, first has to choose somebody else.
+
 ## Privacy
 - Recordings show pages of other people. The player shows only what is in the recording. Whoever watches can turn on "Load
   pictures and fonts from other servers" in their browser. Then the servers that the recorded page names see the IP address

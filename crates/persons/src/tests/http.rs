@@ -1,7 +1,10 @@
 //! Every endpoint: success, invalid input, no credentials, no permission, and a team
 //! of someone else.
 
+use std::sync::Arc;
+
 use app_core::persons::{GroupChange, MergeKind, PersonStore, person_uuid};
+use app_core::testing::FakeTeams;
 use axum::Router;
 use axum::body::Body;
 use axum::http::{Method, Request, StatusCode};
@@ -20,7 +23,10 @@ struct Api {
 
 impl Api {
     async fn new() -> Self {
-        let setup = Setup::new().await;
+        Self::of(Setup::new().await)
+    }
+
+    fn of(setup: Setup) -> Self {
         let (app, _) = crate::routes().split_for_parts();
         Self {
             app: app.with_state(setup.context.clone()),
@@ -379,6 +385,26 @@ async fn list_and_search() {
             "{query}"
         );
     }
+    api.setup.finish().await;
+}
+
+#[tokio::test]
+async fn persons_have_the_name_that_the_project_chose() {
+    let mut setup = Setup::new().await;
+    let mut team = setup.teams[0].clone();
+    team.settings = json!({"person_display_name_properties": ["customer", "plan"]});
+    setup.context.teams = Arc::new(FakeTeams([Arc::new(team)].into()));
+    let api = Api::of(setup);
+    let changes = vec![
+        change("one", 0, json!({"email": "a@example.com", "customer": 17})),
+        change("two", 1, json!({"customer": "", "plan": "pro"})),
+        change("three", 2, json!({"email": "c@example.com"})),
+    ];
+    api.setup.apply(changes).await;
+    let all = api.get("persons").await;
+    let mut found = names(&all);
+    found.sort_unstable();
+    assert_eq!(found, ["17", "pro", "three"]);
     api.setup.finish().await;
 }
 

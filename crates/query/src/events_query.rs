@@ -43,9 +43,6 @@ const STAR: [&str; 8] = [
     "person_mode",
 ];
 
-/// As in PostHog, the first of these that a person has is its name.
-const NAMES: [&str; 6] = ["email", "Email", "name", "Name", "username", "Username"];
-
 #[derive(Clone, Copy, PartialEq)]
 enum Shape {
     Plain,
@@ -147,9 +144,11 @@ impl EventsQuery {
             return Err(Error::new("`select` has no columns.", Span::default()));
         }
         let person_name = || {
-            let mut names: Vec<Expr> = NAMES
+            let mut names: Vec<Expr> = rules
+                .person_names
                 .iter()
-                .map(|name| call("nullIf", [person_property(name), "".into()]))
+                .map(|name| call("toString", [person_property(name)]))
+                .map(|name| call("nullIf", [name, "".into()]))
                 .collect();
             names.push(field(["distinct_id"]));
             call("coalesce", names)

@@ -21,6 +21,8 @@ export const resetLink = mockState((world) => ({
   api_keys: [] as ResetInfo['api_keys'],
   organizations: world.organizations.map(({ id, name, created_at }) => ({ id, name, joined_at: created_at })),
 }))
+/** The new address of the person, until they open the link. */
+export const pendingEmail = mockState(() => ({ address: null as string | null }))
 /** Links to confirm an address. */
 export const verifyLink = mockState(() => ({ usedUp: false }))
 
@@ -34,6 +36,8 @@ export function toMe(world: World): Me {
     has_password: true,
     is_2fa_enabled: world.totp,
     is_staff: world.instanceAdmin,
+    can_create_organizations: world.instanceAdmin,
+    pending_email: pendingEmail(world).address,
     organization,
     organizations: world.organizations.map(({ id, name, membership_level }) => ({ id, name, membership_level })),
     team: organization?.teams.find(({ id }) => id === world.teamId) ?? null,
@@ -52,6 +56,12 @@ const checkPassword = (password: unknown): string => {
     throw fail(400, 'password_too_common', 'This password is too easy to guess.', 'password')
   }
   return password
+}
+
+const confirmPassword = (world: World, body: Record<string, unknown>) => {
+  if (body.current_password !== world.user.password) {
+    throw fail(400, 'invalid_password', 'Your current password was incorrect.', 'current_password')
+  }
 }
 
 const checkInvite = (token: string | undefined) => {
@@ -227,6 +237,46 @@ export const mock: MockFeature = (world) => ({
     if (body.token !== VERIFY_TOKEN || link.usedUp) throw fail(400, ...INVALID_LINK)
     link.usedUp = true
     world.emailVerified = true
+    const change = pendingEmail(world)
+    world.user.email = change.address ?? world.user.email
+    change.address = null
     return { success: true }
+  },
+  'POST /api/users/@me/change_email/': ({ body }) => {
+    confirmPassword(world, body)
+    if (body.email === INVITED) throw fail(400, 'email_taken', 'Another account has this address.', 'email')
+    const is_pending = world.preflight.email_service_available
+    if (is_pending) pendingEmail(world).address = String(body.email)
+    else world.user.email = String(body.email)
+    return { is_pending }
+  },
+  'DELETE /api/users/@me/': ({ body }) => {
+    confirmPassword(world, body)
+    const alone = world.organizations.filter(({ membership_level }) => membership_level === LEVELS.owner)
+    if (alone.length > 0) {
+      const names = alone.map(({ name }) => name).join(', ')
+      throw fail(409, 'conflict', `You are the only owner of ${names}. Make someone else an owner first, or delete it.`)
+    }
+    world.signedIn = false
+  },
+  'POST /api/organizations/': ({ body }) => {
+    if (!world.instanceAdmin) throw fail(403, 'permission_denied', 'Only those who manage this server can create organizations.')
+    const id = 100 + world.organizations.length
+    const team = { id, project_id: id, name: String(body.project_name), api_token: `phc_organization${id}`, timezone: 'UTC' }
+    const organization = {
+      id: `0195bbbb-0000-7000-8000-000000000${id}`,
+      name: String(body.name),
+      membership_level: LEVELS.owner,
+      enforce_2fa: false,
+      ...ORGANIZATION_RULES,
+      created_at: new Date().toISOString(),
+      projects: [{ id, name: team.name, effective_membership_level: LEVELS.owner, environments: [team] }],
+      teams: [team],
+    }
+    world.newTeams.add(id)
+    world.organizations.push(organization)
+    world.organizationId = organization.id
+    world.teamId = id
+    return organization
   },
 })

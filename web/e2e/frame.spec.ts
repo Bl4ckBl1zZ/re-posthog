@@ -52,7 +52,7 @@ test('change environment, project and organisation', async ({ page, checkPage })
   await switcher.click()
   // This project has one environment, so there is nothing to choose.
   await expect(page.getByRole('option', { name: 'Side project' })).toBeVisible()
-  await expect(page.getByText('Environment')).toHaveCount(0)
+  await expect(page.getByText('Environment', { exact: true })).toHaveCount(0)
   await page.getByRole('option', { name: 'Side project' }).click()
   await expect(page).toHaveURL(/\/project\/7\//)
   await expect(switcher).toContainText('Weather bot')

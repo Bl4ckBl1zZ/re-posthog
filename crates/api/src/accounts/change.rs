@@ -180,6 +180,29 @@ impl Accounts {
         Ok(own)
     }
 
+    /// For deleting the caller's account. `Own::organizations` are all that they are in.
+    pub async fn leave_all(&self, caller: &mut Caller) -> Result<Own, ApiError> {
+        let all = "SELECT organization_id FROM organization_members WHERE user_id = $1";
+        let all: Vec<Uuid> = sqlx::query_scalar(all)
+            .bind(caller.user_id)
+            .fetch_all(&self.pool)
+            .await?;
+        let mut own = self.hold_user(caller.user_id, &all, None).await?;
+        recheck(&mut own.db, caller).await?;
+        // Nobody can add the user anywhere now, but could until a moment ago.
+        let now: Vec<Uuid> = sqlx::query_scalar(
+            "SELECT organization_id FROM organization_members WHERE user_id = $1",
+        )
+        .bind(caller.user_id)
+        .fetch_all(&mut *own.db)
+        .await?;
+        if now.iter().any(|id| !all.contains(id)) {
+            let detail = "You have just joined an organization. Try again.";
+            return Err(ApiError::Conflict(detail.into()));
+        }
+        Ok(own)
+    }
+
     /// For members, invites and settings of an organisation, and new projects.
     pub async fn change_organization(
         &self,

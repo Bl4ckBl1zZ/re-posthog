@@ -944,7 +944,7 @@ fn check_known(settings: &Map<String, Value>) -> Result<(), ApiError> {
             .as_i64()
             .is_some_and(|time| (0..=30_000).contains(&time)),
         "session_recording_masking_config" | "session_replay_config" => value.is_object(),
-        "recording_domains" => value
+        "recording_domains" | "person_display_name_properties" => value
             .as_array()
             .is_some_and(|all| all.iter().all(Value::is_string)),
         _ => true,

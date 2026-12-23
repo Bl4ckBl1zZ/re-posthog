@@ -1169,7 +1169,7 @@
         "tags": [
           "organizations"
         ],
-        "summary": "Only for those who manage the instance, and with a session.",
+        "summary": "With its first project. The caller becomes the owner. Needs a session of someone who\nmanages the instance, or a server where everyone may sign up.",
         "operationId": "createOrganization",
         "requestBody": {
           "content": {
@@ -23794,6 +23794,46 @@
           }
         }
       },
+      "delete": {
+        "tags": [
+          "users"
+        ],
+        "summary": "Deletes the caller's account for good, with its sessions and API keys. What the user made\nstays, without a name. Fails for the only owner of an organisation, and for the only one\nwho manages the instance.",
+        "operationId": "deleteUser",
+        "parameters": [
+          {
+            "name": "user",
+            "in": "path",
+            "description": "`@me`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ConfirmPassword"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "204": {},
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
       "patch": {
         "tags": [
           "users"
@@ -23827,6 +23867,56 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/User"
+                }
+              }
+            }
+          },
+          "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/users/{user}/change_email/": {
+      "post": {
+        "tags": [
+          "users"
+        ],
+        "summary": "Changes the address to sign in with. With a mail server it counts once the link that is\nsent there was opened. Ends all other sessions. API keys stay.",
+        "operationId": "changeEmail",
+        "parameters": [
+          {
+            "name": "user",
+            "in": "path",
+            "description": "`@me`",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ChangeEmail"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmailChange"
                 }
               }
             }
@@ -24250,7 +24340,7 @@
         "tags": [
           "users"
         ],
-        "summary": "Confirms the address. The user of the link has to be signed in.",
+        "summary": "Confirms the address, or the new one that the link was sent to. The user of the link has\nto be signed in.",
         "operationId": "verifyEmail",
         "parameters": [
           {
@@ -25846,6 +25936,21 @@
           }
         }
       },
+      "ChangeEmail": {
+        "type": "object",
+        "required": [
+          "email",
+          "current_password"
+        ],
+        "properties": {
+          "current_password": {
+            "type": "string"
+          },
+          "email": {
+            "type": "string"
+          }
+        }
+      },
       "ChangeLogsSettings": {
         "type": "object",
         "properties": {
@@ -26521,6 +26626,13 @@
         "properties": {
           "name": {
             "type": "string"
+          },
+          "project_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Default: `Default project`."
           }
         }
       },
@@ -27361,6 +27473,18 @@
               "string",
               "null"
             ]
+          }
+        }
+      },
+      "EmailChange": {
+        "type": "object",
+        "required": [
+          "is_pending"
+        ],
+        "properties": {
+          "is_pending": {
+            "type": "boolean",
+            "description": "A link was sent to the new address, which counts once it is opened. False: it\ncounts already, since this server cannot send mail."
           }
         }
       },
@@ -34099,7 +34223,7 @@
           },
           "name": {
             "type": "string",
-            "description": "E-mail address, name or user name, or else a distinct id."
+            "description": "The first property of `person_display_name_properties` that the person has, by default\nthe e-mail address, name or user name, or else a distinct id."
           },
           "properties": {
             "type": "object",
@@ -39286,6 +39410,7 @@
           "name",
           "is_email_verified",
           "is_staff",
+          "can_create_organizations",
           "has_password",
           "is_2fa_enabled",
           "date_joined",
@@ -39293,6 +39418,9 @@
           "organizations"
         ],
         "properties": {
+          "can_create_organizations": {
+            "type": "boolean"
+          },
           "date_joined": {
             "type": "string",
             "format": "date-time"
@@ -39348,6 +39476,13 @@
             "items": {
               "$ref": "#/components/schemas/OrganizationBasic"
             }
+          },
+          "pending_email": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Becomes `email` when the link that was sent there is opened."
           },
           "settings": {
             "type": "object",

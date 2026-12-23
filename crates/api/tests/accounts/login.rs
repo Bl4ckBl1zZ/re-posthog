@@ -8,7 +8,7 @@ use crate::support::{As, ORIGIN, PASSWORD, Server, code, fast_hash, link_token, 
 const NEW: &str = "another good password";
 
 /// A server without any user, in a Postgres schema of its own.
-async fn empty_server(signup_enabled: bool, mail: bool) -> (Server, String) {
+pub async fn empty_server(signup_enabled: bool, mail: bool) -> (Server, String) {
     let mut context = app_core::testing::context();
     let schema = format!("setup_{}", random());
     sqlx::query(sqlx::AssertSqlSafe(format!("CREATE SCHEMA {schema}")))
@@ -24,13 +24,13 @@ async fn empty_server(signup_enabled: bool, mail: bool) -> (Server, String) {
     (Server::with(context, mail).await, schema)
 }
 
-async fn drop_schema(server: Server, schema: String) {
+pub async fn drop_schema(server: Server, schema: String) {
     let drop = format!("DROP SCHEMA {schema} CASCADE");
     let done = sqlx::query(sqlx::AssertSqlSafe(drop)).execute(&server.pool);
     done.await.unwrap();
 }
 
-fn sign_up(email: &str) -> Value {
+pub fn sign_up(email: &str) -> Value {
     json!({ "email": email, "name": "Ada", "password": PASSWORD, "organization_name": "Acme Ltd" })
 }
 

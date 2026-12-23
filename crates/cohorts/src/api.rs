@@ -10,6 +10,7 @@ use app_core::http::{Input, Page, PageQuery, Params, QueryOf, contains_pattern};
 use app_core::ids::{ProjectId, TeamId};
 use app_core::json::Document;
 use app_core::query::{Freshness, QueryRequest};
+use app_core::teams::name_of;
 use app_core::user_json;
 use app_query::engine::load_target;
 use app_query::hogql::{Options, compile};
@@ -1035,10 +1036,10 @@ pub async fn persons(
     .bind(ids)
     .fetch_all(&context.postgres)
     .await?;
+    let names = access.team.person_names();
     let rows = rows.into_iter().map(|row| {
-        let known = ["email", "name", "username"].iter();
-        let mut known = known.filter_map(|key| row.properties[key].as_str());
-        let name = known.find(|name| !name.is_empty()).map(str::to_owned);
+        let name = row.properties.as_object();
+        let name = name.and_then(|properties| name_of(&names, properties));
         let name = name.or_else(|| row.distinct_ids.first().cloned());
         Member {
             id: row.uuid,

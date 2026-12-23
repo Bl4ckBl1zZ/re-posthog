@@ -144,8 +144,8 @@ trend 22 ms, with `FINAL` 263 ms.
 - arm64 tests run on GitHub's own arm64 runners (real hardware)
 - Job that deletes ClickHouse data and files of a deleted environment (B or A)
 - Function in core to write activity log entries, for all modules
-- Accounts: change e-mail address, deactivate and delete users, admin reset of a
-  lost second factor, passkeys, social sign-in
+- Accounts: deactivate users, admin reset of a lost second factor, passkeys, social
+  sign-in
 - Funnel charts compared with a previous period
 
 ## Rules learned from reviews

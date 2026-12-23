@@ -52,13 +52,18 @@ pub const CONFIRM_EMAIL: Purpose = Purpose {
     name: "confirm_email",
     minutes: 24 * 60,
 };
+/// Sent to the new address, which is in the data.
+pub const CHANGE_EMAIL: Purpose = Purpose {
+    name: "change_email",
+    minutes: 24 * 60,
+};
 /// A failed login takes at least this long, so that the kind of stored hash, or that
 /// there is none, cannot be measured.
 const FAILED_LOGIN: Duration = Duration::from_secs(1);
 /// How long a login waits first, when an account gets too many of them.
 const SLOWED_DOWN: Duration = Duration::from_secs(5);
-/// Any number: held while the first user is made.
-const SETUP_LOCK: i64 = 0x5e7;
+/// Any number: held while the first user is made, or one who manages the instance goes.
+pub const SETUP_LOCK: i64 = 0x5e7;
 
 /// Password hash as read before a check. The login fails if it changed since.
 pub type Seen = Option<String>;
@@ -325,7 +330,7 @@ impl Accounts {
         self.mail(email, "Set a new password", text).await
     }
 
-    async fn mail(&self, to: String, subject: &str, text: String) -> Result<(), ApiError> {
+    pub async fn mail(&self, to: String, subject: &str, text: String) -> Result<(), ApiError> {
         let Some(mailer) = &self.mailer else {
             return Ok(());
         };
@@ -385,6 +390,11 @@ impl Accounts {
             .bind(user_id)
             .fetch_one(&self.pool)
             .await?;
+        self.forget_places_of(account)
+    }
+
+    /// `account`: the address as `account_of` gives it.
+    pub fn forget_places_of(&self, account: String) -> Result<(), ApiError> {
         let same = move |place: &Place, (): &()| place.0 == account;
         let forgotten = self.known.invalidate_entries_if(same);
         forgotten.map(|_| ()).map_err(ApiError::internal)
@@ -935,6 +945,17 @@ pub async fn reset_link(
     Ok(format!("{site}/reset/{token}"))
 }
 
+/// Lets a user manage the instance, for whoever runs the server.
+pub async fn make_instance_admin(pool: &sqlx::PgPool, email: &str) -> Result<(), ApiError> {
+    let made = sqlx::query(
+        "UPDATE users SET is_instance_admin = true WHERE lower(email) = lower($1) AND is_active",
+    );
+    match made.bind(email.trim()).execute(pool).await?.rows_affected() {
+        0 => Err(ApiError::NotFound),
+        _ => Ok(()),
+    }
+}
+
 #[derive(sqlx::FromRow)]
 struct LinkRow {
     user_id: i64,
@@ -1250,7 +1271,7 @@ pub fn invalid_link() -> ApiError {
     }
 }
 
-/// Ends every session but `keep`, and every link for a new password.
+/// Ends every session but `keep`, and every link for a new password or address.
 pub async fn set_password(
     own: &mut Own,
     hash: &str,
@@ -1265,9 +1286,9 @@ pub async fn set_password(
         .execute(&mut *own.db)
         .await?;
     end_sessions(&mut own.db, user_id, keep).await?;
-    sqlx::query("DELETE FROM one_time_tokens WHERE user_id = $1 AND purpose = $2")
+    sqlx::query("DELETE FROM one_time_tokens WHERE user_id = $1 AND purpose = ANY($2)")
         .bind(user_id)
-        .bind(PASSWORD_RESET.name)
+        .bind([PASSWORD_RESET.name, CHANGE_EMAIL.name])
         .execute(&mut *own.db)
         .await?;
     own.record("User", user_id, action, detail).await

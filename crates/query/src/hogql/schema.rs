@@ -3,6 +3,7 @@
 use std::collections::{BTreeSet, HashMap};
 
 use app_core::ids::TeamId;
+use app_core::teams::PERSON_NAMES;
 use chrono_tz::Tz;
 
 use super::bots::virtual_property;
@@ -19,6 +20,8 @@ pub struct Environment {
     pub week_starts_monday: bool,
     /// Person properties are the current ones, not those as of the event.
     pub person_properties_current: bool,
+    /// See `Team::person_names`.
+    pub person_names: Vec<String>,
     /// Properties that are not text.
     pub property_types: HashMap<(PropertyOwner, String), PropertyType>,
     /// Names of group types and their index, such as `company`.
@@ -78,6 +81,7 @@ impl Environment {
             group_types: vec![],
             cohorts: vec![],
             path_cleaning: vec![],
+            person_names: PERSON_NAMES.map(str::to_owned).to_vec(),
             actions: vec![],
             channel_rules: vec![],
             has_sessions: false,

@@ -13,13 +13,19 @@ export const SECTIONS: Section[] = [
     group: 'Project',
     label: 'Project settings',
     to: '/project/$teamId/settings/project',
-    keywords: 'name time zone week ip urls delete',
+    keywords: 'name time zone week ip urls environments staging delete',
   },
   {
     group: 'Project',
     label: 'Filters',
     to: '/project/$teamId/settings/filters',
     keywords: 'internal test users accounts path cleaning url regex',
+  },
+  {
+    group: 'Project',
+    label: 'Person settings',
+    to: '/project/$teamId/settings/persons',
+    keywords: 'people display name properties current anonymous processing',
   },
   {
     group: 'Project',
@@ -69,7 +75,7 @@ export const SECTIONS: Section[] = [
     to: '/project/$teamId/settings/activity',
     keywords: 'audit log history changes who',
   },
-  { group: 'You', label: 'Your account', to: '/project/$teamId/settings/account', keywords: 'name password profile' },
+  { group: 'You', label: 'Your account', to: '/project/$teamId/settings/account', keywords: 'name password profile email address delete' },
   {
     group: 'You',
     label: 'Sign-in and sessions',

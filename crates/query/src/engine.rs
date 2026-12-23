@@ -577,6 +577,7 @@ pub async fn load_target(
     environment.timezone = team.timezone.parse().unwrap_or(chrono_tz::Tz::UTC);
     environment.week_starts_monday = team.week_starts_monday;
     environment.person_properties_current = team.person_properties_current;
+    environment.person_names = team.person_names();
     environment.group_types = group_types;
     environment.merged_issues = issues;
     environment.path_cleaning = path_cleaning(&team.path_cleaning_filters);

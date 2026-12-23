@@ -8,6 +8,7 @@ use std::collections::{HashMap, HashSet};
 
 use app_core::error::ApiError;
 use app_core::query::{People, QueryResponse};
+use app_core::teams::PERSON_NAMES;
 use chrono::Duration;
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -31,8 +32,6 @@ const EVENTS: &str = "matching_events";
 /// Distinct ids of one person.
 const MAX_IDS: i64 = 101;
 const MAX_PAGE: u32 = 10_000;
-/// As in PostHog, the first of these that a person has is its name.
-const NAMES: [&str; 6] = ["email", "Email", "name", "Name", "username", "Username"];
 /// Found by a search in a list that is not in the database.
 const MAX_FOUND: u32 = 200_000;
 const SESSION: [&str; 14] = [
@@ -189,9 +188,9 @@ fn own_columns(query: &Query) -> Vec<String> {
     names.filter(|name| name != "actor_id").collect()
 }
 
-fn display_name(id: &Expr) -> Expr {
-    let name = |name: &&str| call("nullIf", [call("toString", [property(name)]), "".into()]);
-    let mut names: Vec<Expr> = NAMES.iter().map(name).collect();
+fn display_name(names: &[String], id: &Expr) -> Expr {
+    let name = |name: &String| call("nullIf", [call("toString", [property(name)]), "".into()]);
+    let mut names: Vec<Expr> = names.iter().map(name).collect();
     names.push(call("toString", [id.clone()]));
     call("coalesce", names)
 }
@@ -534,11 +533,15 @@ impl Insight<'_> {
             needs_table |= expr.to_string() != before;
             Ok(expr)
         };
+        let names = match who {
+            Who::Group(_) => &PERSON_NAMES.map(str::to_owned)[..],
+            _ => &self.target.environment.person_names,
+        };
         let mut plain = vec![];
         let mut order = vec![];
         for shape in shapes {
             match shape {
-                Shape::Name => plain.push(about(display_name(&field([table.id])))?),
+                Shape::Name => plain.push(about(display_name(names, &field([table.id])))?),
                 Shape::Plain(expr) => plain.push(about(expr.clone())?),
                 _ => {}
             }
@@ -559,7 +562,7 @@ impl Insight<'_> {
                 }
                 "person" | "actor" | "group" | "session" | "id" | "actor_id" | "person_id"
                 | "group_key" => id.clone(),
-                "person_display_name" => about(display_name(&field([table.id])))?,
+                "person_display_name" => about(display_name(names, &field([table.id])))?,
                 _ => {
                     let made = match text.contains("--") {
                         true => format!("{} {}", code(text), if descending { "DESC" } else { "" }),

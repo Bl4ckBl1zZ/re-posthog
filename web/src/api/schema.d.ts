@@ -393,7 +393,10 @@ export interface paths {
         /** The organisations of the caller. */
         get: operations["listOrganizations"];
         put?: never;
-        /** Only for those who manage the instance, and with a session. */
+        /**
+         * With its first project. The caller becomes the owner. Needs a session of someone who
+         *     manages the instance, or a server where everyone may sign up.
+         */
         post: operations["createOrganization"];
         delete?: never;
         options?: never;
@@ -4689,11 +4692,36 @@ export interface paths {
         get: operations["getUser"];
         put?: never;
         post?: never;
-        delete?: never;
+        /**
+         * Deletes the caller's account for good, with its sessions and API keys. What the user made
+         *     stays, without a name. Fails for the only owner of an organisation, and for the only one
+         *     who manages the instance.
+         */
+        delete: operations["deleteUser"];
         options?: never;
         head?: never;
         /** Changes only what is sent. Needs a session. */
         patch: operations["updateUser"];
+        trace?: never;
+    };
+    "/api/users/{user}/change_email/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Changes the address to sign in with. With a mail server it counts once the link that is
+         *     sent there was opened. Ends all other sessions. API keys stay.
+         */
+        post: operations["changeEmail"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/users/{user}/login_sessions/": {
@@ -4860,7 +4888,10 @@ export interface paths {
         };
         get?: never;
         put?: never;
-        /** Confirms the address. The user of the link has to be signed in. */
+        /**
+         * Confirms the address, or the new one that the link was sent to. The user of the link has
+         *     to be signed in.
+         */
         post: operations["verifyEmail"];
         delete?: never;
         options?: never;
@@ -5374,6 +5405,10 @@ export interface components {
             /** Format: int64 */
             id: number;
         };
+        ChangeEmail: {
+            current_password: string;
+            email: string;
+        };
         ChangeLogsSettings: {
             /**
              * Format: int64
@@ -5625,6 +5660,8 @@ export interface components {
         };
         CreateOrganization: {
             name: string;
+            /** @description Default: `Default project`. */
+            project_name?: string | null;
         };
         CreatePersonalKey: {
             /** Format: date-time */
@@ -5895,6 +5932,13 @@ export interface components {
             order: number;
             tag_name?: string | null;
             text?: string | null;
+        };
+        EmailChange: {
+            /**
+             * @description A link was sent to the new address, which counts once it is opened. False: it
+             *     counts already, since this server cannot send mail.
+             */
+            is_pending: boolean;
         };
         Ending: {
             /**
@@ -8075,7 +8119,10 @@ export interface components {
             /** Format: int64 */
             id: number;
             is_identified: boolean;
-            /** @description E-mail address, name or user name, or else a distinct id. */
+            /**
+             * @description The first property of `person_display_name_properties` that the person has, by default
+             *     the e-mail address, name or user name, or else a distinct id.
+             */
             name: string;
             properties: {
                 [key: string]: unknown;
@@ -9789,6 +9836,7 @@ export interface components {
             short_id?: string | null;
         };
         User: {
+            can_create_organizations: boolean;
             /** Format: date-time */
             date_joined: string;
             /**
@@ -9809,6 +9857,8 @@ export interface components {
             /** @description Why `organization` is null, if a setting of it keeps the user out. */
             organization_refusal?: string | null;
             organizations: components["schemas"]["OrganizationBasic"][];
+            /** @description Becomes `email` when the link that was sent there is opened. */
+            pending_email?: string | null;
             /** @description Kept for the web app. */
             settings: Record<string, never>;
             team?: components["schemas"]["EnvironmentBasic"] | null;
@@ -24924,6 +24974,38 @@ export interface operations {
             };
         };
     };
+    deleteUser: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description `@me` */
+                user: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ConfirmPassword"];
+            };
+        };
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     updateUser: {
         parameters: {
             query?: never;
@@ -24946,6 +25028,40 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["User"];
+                };
+            };
+            "4XX": {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    changeEmail: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                /** @description `@me` */
+                user: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ChangeEmail"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EmailChange"];
                 };
             };
             "4XX": {
