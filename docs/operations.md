@@ -554,6 +554,19 @@ small question of somebody else took 3 to 4 s. Three people with a slow query ea
 places, so a fourth one waits until a query ends: 22 s there. If ClickHouse does refuse an insert,
 the app keeps the events in its log and sends them again until they are stored.
 
+## When a person cannot be changed for a moment
+**Known limit.** A change of a person or group (a property, merge, split or deletion) waits while a batch of events
+of the same project changes persons. After 20 seconds it ends with status 503 and "Persons of this project are being
+changed. Try again." Nothing is lost: events go on, and what was typed stays in the dialog. Trying again helps. If
+many persons are deleted at once, some may be gone already, and the next try takes the rest.
+
+This needs a slow disk and many events of persons that are not in memory. In a test with a million persons, 500 events
+a second of random ones among them, and a very slow disk, a batch took 17 s (median), and 22 of 60 changes ended this
+way. On a faster disk the longest wait of 8 changes was 2.6 s, and usually it is less than 0.1 s.
+
+The log has no line for the 503 itself. It shows the cause: `slow statement` with `SELECT distinct_id, person_id`. If
+`ingest_lag_seconds` grows too, the disk is too slow for that many events.
+
 ## If merges fail for memory
 ClickHouse puts small parts of a table together in the background. For that it holds a piece of each
 part in memory, and very large events (AI prompts of many MB) make these pieces large. A merge that
