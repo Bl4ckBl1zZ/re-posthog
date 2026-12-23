@@ -18,6 +18,9 @@ const MAX_OUTPUT: usize = 1 << 20;
 /// Of a list or an object, and of all inputs together. A short input can name a whole event
 /// thousands of times.
 const MAX_VALUE: usize = 8 << 20;
+/// Memory for what `jsonParse` reads. The text can come from an event, and small values take
+/// many times its length.
+const MAX_PARSED: usize = 32 << 20;
 
 /// With the arguments it takes.
 const FUNCTIONS: &[(&str, usize, usize)] = &[
@@ -1027,7 +1030,13 @@ fn call(name: &str, arguments: &[Expr], globals: &Value) -> Result<Value, Templa
             format_time(time.with_timezone(&zone), &word(1))?.into()
         }
         "has" => contains(value(0), value(1)).into(),
-        "jsonParse" => serde_json::from_str(&word(0)).unwrap_or_default(),
+        "jsonParse" => {
+            let text = word(0);
+            if app_core::json::weight(&text) > MAX_PARSED {
+                return wrong("The JSON for `jsonParse` has too many values.");
+            }
+            serde_json::from_str(&text).unwrap_or_default()
+        }
         "jsonStringify" => match values.len() {
             1 => value(0).to_string().into(),
             _ => serde_json::to_string_pretty(value(0))
@@ -1258,6 +1267,26 @@ mod tests {
             assert!(error.0.contains("longer than"), "{error}");
         }
         assert!(render(&json!(vec!["{event}"; 10]), &globals, None).is_ok());
+    }
+
+    #[test]
+    fn text_with_too_many_values_is_not_parsed() {
+        let parse = |json: String| {
+            let globals = json!({"event": {"text": json}});
+            render(&json!("{length(jsonParse(event.text))}"), &globals, None)
+        };
+        let list = |item: &str, count| format!("[{}]", vec![item; count].join(","));
+        assert_eq!(parse(list("[]", 1000)).unwrap(), json!(1000));
+        assert!(
+            parse(list("{}", 100_000))
+                .unwrap_err()
+                .0
+                .contains("too many")
+        );
+        assert_eq!(
+            parse(list(&format!("{:?}", "x".repeat(10_000)), 1000)).unwrap(),
+            json!(1000)
+        );
     }
 
     #[test]
