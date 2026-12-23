@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# Speed of insights over 90 million events, in a ClickHouse with the configuration, the
+# 2 CPUs and the 2 GB of the real one. Needs 25 GB of disk. Inside a lane:
+#   insight-speed fill      # about 10 minutes on 8 cores; EVENTS=5000000 for less
+#   insight-speed measure   # RANGES=7,30  ONLY=retention
+#   insight-speed sql "SELECT 1"
+#   insight-speed clean
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+name=insight-speed-$LANE
+port=$((LANE_PORT_FIRST + 60))
+state=$LANE_DIR/insight-speed
+export CLICKHOUSE_URL=http://127.0.0.1:$port CLICKHOUSE_USER=analytics CLICKHOUSE_PASSWORD=speed CLICKHOUSE_DATABASE=analytics
+
+config() {
+  mkdir -p "$state"
+  python3 -I - deploy/compose.yml "$state" <<'P'
+import re, sys
+text = open(sys.argv[1]).read()
+for name in ("clickhouse-server", "clickhouse-users"):
+    block = re.search(rf"^  {name}:\n    content: \|\n((?:      .*\n|\n)+)", text, re.M).group(1)
+    open(f"{sys.argv[2]}/{name}.xml", "w").write(re.sub(r"^      ", "", block, flags=re.M))
+P
+}
+ready() { for _ in $(seq 60); do curl -sf "http://127.0.0.1:$port/ping" >/dev/null && return; sleep 1; done; docker logs --tail 20 "$name"; exit 1; }
+sql() { docker exec "$name" clickhouse-client --user analytics --password speed -d analytics -q "$1"; }
+size() { docker update --cpus "$1" --memory "$2" --memory-swap "$2" "$name" >/dev/null; docker restart "$name" >/dev/null; ready; }
+image=$(grep -o 'clickhouse/clickhouse-server:[^ ]*' deploy/compose.yml | head -1)
+
+case ${1:-} in
+fill)
+  free=$(df --output=avail -BG / | tail -1 | tr -dc 0-9)
+  ((free >= 25)) || { echo "only $free GB of disk are free"; exit 3; }
+  docker rm -fv "$name" >/dev/null 2>&1 || true
+  config
+  docker run -d --name "$name" --label job=rewrite --cpus "$(nproc)" --memory 12g --memory-swap 12g --ulimit nofile=262144:262144 \
+    -e CLICKHOUSE_DB=analytics -e CLICKHOUSE_USER=analytics -e CLICKHOUSE_PASSWORD=speed -e CLICKHOUSE_READ_PASSWORD=speed \
+    -e CLICKHOUSE_SKIP_USER_SETUP=1 -p "127.0.0.1:$port:8123" \
+    -v "$state/clickhouse-server.xml:/etc/clickhouse-server/config.d/analytics.xml:ro" \
+    -v "$state/clickhouse-users.xml:/etc/clickhouse-server/users.d/analytics.xml:ro" "$image" >/dev/null
+  ready
+  cargo test -q -p app-query --test insight_speed -- --ignored --exact fill
+  echo "filled after $SECONDS s"
+  # As after a day: older months are one part, and this one has several.
+  now=$(date -u +%Y%m)
+  sql "SELECT DISTINCT partition FROM system.parts WHERE table = 'events' AND active AND partition != '$now'" |
+    xargs -P 4 -I{} docker exec "$name" clickhouse-client --user analytics --password speed -d analytics \
+      --receive_timeout 3000 -q "OPTIMIZE TABLE events PARTITION {} FINAL"
+  for table in persons person_overrides groups; do sql "OPTIMIZE TABLE $table FINAL"; done
+  echo "merged after $SECONDS s"
+  sql "SELECT partition, count(), sum(rows), formatReadableSize(sum(bytes_on_disk)) FROM system.parts WHERE active AND table = 'events' GROUP BY 1 ORDER BY 1"
+  sql "SELECT name, formatReadableSize(sum(column_data_compressed_bytes)) FROM (SELECT column AS name, column_data_compressed_bytes FROM system.parts_columns WHERE active AND table = 'events') GROUP BY 1 ORDER BY sum(column_data_compressed_bytes) DESC LIMIT 12"
+  size 2 2g
+  ;;
+measure) ready; cargo test -q -p app-query --test insight_speed -- --ignored --exact --nocapture measure ;;
+restart) config; size 2 2g ;;
+sql) sql "$2" ;;
+clean) docker rm -fv "$name"; rm -rf "$state" ;;
+*) sed -n 2,8p "$0"; exit 2 ;;
+esac

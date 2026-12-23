@@ -29,6 +29,8 @@ pub(crate) struct Selection {
     pub breakdown: Value,
     pub compare: Option<String>,
     pub operator: Option<String>,
+    #[serde(rename = "includeRecordings")]
+    include_recordings: Option<bool>,
 }
 
 impl Selection {
@@ -63,7 +65,10 @@ async fn source(insight: &Insight<'_>, node: &Value) -> Result<(Query, Option<u8
         "RetentionQuery" => retention::actors(insight, source, &chosen).await,
         "LifecycleQuery" => lifecycle::actors(insight, source, &chosen).await,
         "StickinessQuery" => stickiness::actors(insight, source, &chosen).await,
-        "PathsQuery" => Ok((paths::actors(insight, source).await?, None)),
+        "PathsQuery" => Ok((
+            paths::actors(insight, source, chosen.include_recordings == Some(true)).await?,
+            None,
+        )),
         kind => Err(bad(format!("The persons of a `{kind}` are not supported."))),
     }
 }
@@ -293,13 +298,14 @@ async fn persons(
         .engine
         .distinct_ids(insight.target, &ids, MAX_IDS)
         .await?;
+    let mut seen = last_seen(insight, &ids).await?;
     let persons = rows.into_iter().filter_map(|row| {
         let id = row[0].as_str()?.to_owned();
         let known = distinct.remove(&id).unwrap_or_default();
         let identified = row[2] == true || row[2] == 1;
         let person = json!({
             "id": id, "properties": parsed(&row[1]), "is_identified": identified,
-            "created_at": row[3], "last_seen_at": null, "distinct_ids": known,
+            "created_at": row[3], "last_seen_at": seen.remove(row[0].as_str()?), "distinct_ids": known,
         });
         Some((id, person))
     });
@@ -333,4 +339,39 @@ async fn groups(
         Some((key, actor))
     });
     Ok(groups.collect())
+}
+
+/// The times of the last events. Most people were there in the last month, and it is
+/// much faster to look at that first.
+async fn last_seen(
+    insight: &Insight<'_>,
+    ids: &[uuid::Uuid],
+) -> Result<HashMap<String, Value>, ApiError> {
+    let recent = insight.target.clock.now - chrono::Duration::days(30);
+    let mut open: Vec<uuid::Uuid> = ids.to_vec();
+    let mut seen = HashMap::new();
+    for op in [CompareOp::GtEq, CompareOp::Lt] {
+        if open.is_empty() {
+            break;
+        }
+        let query = select([
+            field(["person_id"]).named("person"),
+            call("max", [field(["timestamp"])]).named("last"),
+        ])
+        .from("events")
+        .filter(compare(op, field(["timestamp"]), recent))
+        .filter(is_in(
+            field(["person_id"]),
+            open.iter().map(|id| (*id).into()),
+        ))
+        .group_by([field(["person_id"])])
+        .build();
+        for row in insight.run(&query, AGE).await?.rows.rows {
+            if let [Value::String(id), last] = row.as_slice() {
+                open.retain(|other| other.to_string() != *id);
+                seen.insert(id.clone(), last.clone());
+            }
+        }
+    }
+    Ok(seen)
 }
