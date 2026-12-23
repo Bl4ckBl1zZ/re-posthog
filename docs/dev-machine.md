@@ -90,13 +90,15 @@ browsers and no arm64 emulation.
 | `--size` | CPUs | Memory | Disk | An hour counts as |
 |---|---|---|---|---|
 | `small` | 2 | 4 GB | 51 GB | 0.5 |
-| `default` | 4 | 8 GB | 51 GB | 1 |
-| `large`, also without `--size` | 8 | 16 GB | 111 GB | 2 |
+| `default`, also without `--size` | 4 | 8 GB | 51 GB | 1 |
+| `large` | 8 | 16 GB | 111 GB | 2 |
 
 A CPU costs the same in each size. So take the smallest one that has the memory, and a
 larger one only if the job then ends at least twice as fast. Small: everything that waits or
 uses one or two cores, such as checks, web tests and a soak. Large: compiling the whole
-workspace from nothing, or data that needs the disk. Each job ends with what it used:
+workspace from nothing, or data that needs the disk. **A job that sets `CPUS=8` or 12 GB of memory, a
+load test, or 90 million events must say `--size large`**: without a size it gets 4 CPUs, 8 GB and
+51 GB of disk. Each job ends with what it used:
 
     used 0.4 of 2 cores on average, all of them 0 % of the time; at most 1172 of 3910 MB of memory, 24 GB of disk
 
@@ -113,6 +115,7 @@ does not run, finds what is left over by jobs that were killed.
 |---|---|
 | `boat-run [--size S] <lane> <worktree> -- <cmd>` | run on a VM |
 | `boat-run --status` | each VM with its size, minutes left, free disk space and job, who waits, VM hours used by all |
+| `boat-run --usage` | for each lane and size: jobs, hours, the most cores, memory and disk, and if a smaller size would do |
 | `boat-run --stop` | delete the idle VMs; none while a job waits for its size, except broken ones |
 | `boat-run --stop --all` | delete all; refused with exit 3 while a job runs or waits |
 
@@ -135,17 +138,21 @@ Those were VMs with 4 CPUs. A new VM is ready after about 30 s, and the source i
 - If a VM's disk has under 1 GB free at any time during a job, the script says so,
   and a job that failed exits with 3 instead of its own code. Run it again.
 - A job runs only on the source that was just sent; the VM checks its sha256.
-  plan. The script refuses to start or extend a VM beyond these. The time that
+  plan. The last 40 of the 295 are for the final round: from 255 on, only lanes in
+  `/home/dev/state/boat/first` get a new VM or more time on one. The script refuses to start or extend a VM beyond these. The time that
   running VMs have left counts as used. If it cannot create one, the job waits for
   a VM that is there.
 - It sends only what git tracks or does not ignore, without `.git` and without
   nested repositories. It refuses untracked files named like credentials: `.env*`,
   `*.pem`, `*.key`, `credentials*.json`, `id_*`. `git add` a harmless one.
-- `/home/dev/state/boat/vms-v2` lists the VMs it made and their hours, as boat.dev counts them, and `jobs.log`
-  the size and seconds of each job. If `vms-v2` is
+- `/home/dev/state/boat/vms-v2` lists the VMs it made and their hours, as boat.dev counts them. If `vms-v2` is
   missing, or a VM has our label but is not in it, the script refuses to do
   anything; tell the orchestrator. `provision.sh` makes the file on a new machine.
-- A `pending-` line there is a creation whose VM is not known yet. It counts as a VM
+- `jobs.log` beside it has a line for each job, also for those that were cancelled or lost their VM: when,
+  lane, size, seconds, exit code, seconds billed, cores used on average, % of the time with all
+  cores busy, most memory and disk in MB, processes killed for lack of memory, VM, and `ended`,
+  `cancelled` or `lost`. `-` is not known. Lines from before 23 December, 15:30, end after the exit code.
+- A `pending-` line in `vms-v2` is a creation whose VM is not known yet. It counts as a VM
   and an hour. The next call finds the VM by its name; if none shows up, the line
   goes away after 65 minutes.
 - Old copies of `boat-run`, for one VM, refuse to work since they look for the file
@@ -155,6 +162,8 @@ Those were VMs with 4 CPUs. A new VM is ready after about 30 s, and the source i
   `boat files`, so the script sends files through `boat exec`.
 - Never use `boat` by hand on a VM without the label `job=rewrite` (large) or `job=rewrite-sized` (the others).
   They have two labels because versions of the script from before the sizes take every VM with the first one for large.
+- At the end of the whole job nothing may be left with either label: `dev boat-run --stop --all`, then
+  `boat list --all --label job=rewrite` and the same with `job=rewrite-sized` must both be empty.
 
 ## Shared databases
 | | Address | Login | Image |

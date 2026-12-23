@@ -2,9 +2,10 @@
 # Run a lane's command on a boat.dev VM instead of a local slot.
 #   boat-run [--size small|default|large] <lane> <worktree> -- <cmd...>
 #                        on a free VM of that size, one where the lane was built
-#                        before if possible, or on a new one. Without a size: large
+#                        before if possible, or on a new one. Without a size: default
 #   boat-run [--size S] --start [--vms N]   make sure there are N VMs, 1 if not given
 #   boat-run --status    the VMs, their jobs and end times, who waits, the hours used
+#   boat-run --usage     what the jobs of each lane took, and if a smaller VM would do
 #   boat-run --stop      delete the idle VMs
 #   boat-run --stop --all   delete all; refused while a job runs or waits
 #   boat-run --watch     deletes VMs that nobody needs; every call starts one if none runs
@@ -20,9 +21,10 @@ GIT="/mnt/c/Program Files/Git/cmd/git.exe"
 # MAX_VMS is for the large ones, and as many again for the others together: one number
 # for all would let those that cost most keep out those that cost least.
 MAX_VMS=24 MAX_HOURS=295 start=1
+RESERVE=40   # of them: these last ones are for the lanes in $DIR/first
 # What an hour costs, in the seconds that boat.dev counts: 2 CPUs and 4 GB, 4 and 8, 8 and 16.
 declare -A HOUR=([small]=1800 [default]=3600 [large]=7200)
-SIZE=large
+SIZE=default
 # A job deletes its VM when none waits for one. --watch finds the VMs that are left all
 # the same: it looks this often, deletes what has no job for IDLE seconds, and goes on
 # for WATCH_ON seconds without any VM.
@@ -38,7 +40,7 @@ JOB_LIMIT=$((TTL + 60))   # no VM lives longer than this after a job starts
 # One place for every caller, whatever REWRITE_STATE says: the lock and the hours
 # only work if all share them. A test replaces the directory and `boat` together.
 DIR=/home/dev/state/boat
-if [[ -n ${BOAT_RUN_TEST:-} ]]; then DIR=$BOAT_RUN_TEST BOAT=$BOAT_RUN_TEST/boat JOB_LIMIT=${BOAT_RUN_TEST_LIMIT:-$JOB_LIMIT} MIN_LEFT=1200 HOUR[large]=3600 MAX_VMS=3 MAX_HOURS=40 WATCH_EVERY=${BOAT_RUN_TEST_WATCH:-} WATCH_ON=4 IDLE=${BOAT_RUN_TEST_IDLE:-keep} start="" closed=""; fi
+if [[ -n ${BOAT_RUN_TEST:-} ]]; then DIR=$BOAT_RUN_TEST BOAT=$BOAT_RUN_TEST/boat JOB_LIMIT=${BOAT_RUN_TEST_LIMIT:-$JOB_LIMIT} MIN_LEFT=1200 HOUR[large]=3600 MAX_VMS=3 MAX_HOURS=40 RESERVE=${BOAT_RUN_TEST_RESERVE:-0} WATCH_EVERY=${BOAT_RUN_TEST_WATCH:-} WATCH_ON=4 IDLE=${BOAT_RUN_TEST_IDLE:-keep} SIZE=${BOAT_RUN_TEST_SIZE:-$SIZE} start=${BOAT_RUN_TEST_CREATE:-} closed=""; fi
 # "<id> <seconds>", or "<id> -" while its use still grows, or while a VM is being
 # created "pending-<time>-<random> <seconds>". The VM's name has the same time and
 # number. The seconds are those of boat.dev: an hour of a large VM has 7200.
@@ -210,6 +212,10 @@ limits_allow() {
     say "$(hours "$used") of $MAX_HOURS VM hours used and $(hours "$ahead") promised to running VMs, one more hour does not fit. Ask the orchestrator"
     return 1
   fi
+  if ((used >= (MAX_HOURS - RESERVE) * 3600)) && ! goes_first "${LANE:--}"; then
+    say "$(hours "$used") of $MAX_HOURS VM hours used. The last $RESERVE are for the final round: only the lanes that the orchestrator names in $DIR/first get a new VM or more time on one. Use a local slot"
+    return 1
+  fi
   limits=$(boat limits --all) || { say "cannot read the plan limits"; return 1; }
   jq -e ".planIncluded.vmHoursRemaining > $MIN_PLAN_HOURS" <<<"$limits" >/dev/null ||
     { say "the plan has $MIN_PLAN_HOURS VM hours or less left, not starting or extending"; return 1; }
@@ -284,6 +290,7 @@ create_vm() {
   echo "pending-$nonce $((HOUR[$SIZE] * TTL / 3600))" >>"$LEDGER" || { say "cannot write to $LEDGER, not starting"; return 1; }
   trap 'cancelled=1' INT TERM HUP
   # Fixed on purpose. --no-snapshots: when its time is over nothing is kept.
+  taken=$SECONDS
   (trap '' INT TERM HUP
     boat new --type "$SIZE" --no-env --ttl "$TTL" --name "rewrite-$nonce" --label "job=$(label_of "$SIZE")" \
       --inbound boat-only --no-snapshots) >/dev/null || say "boat new failed, looking for its VM"
@@ -352,7 +359,7 @@ start_vms() {
 next_list=0
 acquire() {
   local id free=0 full=0 built=() other=() busy=()
-  VM=
+  VM='' taken=$SECONDS   # from here on this job pays for the VM
   admin
   # Do not ask boat.dev every second: only when a VM is free, or after 30 s.
   if ((SECONDS < next_list)); then
@@ -509,6 +516,8 @@ if [[ ${1:-} != in-scope ]]; then
   used() { awk "/^MemTotal/{t=\$2} /^MemAvailable/{a=\$2} END{printf \"%d\", (t-a)/1024}" /proc/meminfo; }
   disk() { df -m --output=used / | tail -n 1 | tr -d " "; }
   rm -f /run/boat-job.used
+  oom() { awk "/^oom_kill /{print \$2}" /proc/vmstat; }
+  killed=$(oom)
   (
     n=0 busy=0 mem=0 most=0
     read -r all0 idle0 < <(cpu)
@@ -521,17 +530,16 @@ if [[ ${1:-} != in-scope ]]; then
       all=$all1 idle=$idle1
       now=$(used); if ((now > mem)); then mem=$now; fi
       now=$(disk); if ((now > most)); then most=$now; fi
-      echo "$n $busy $((all - all0)) $((idle - idle0)) $mem $most" >/run/boat-job.used.new
+      echo "$n $busy $((all - all0)) $((idle - idle0)) $mem $most $(($(oom) - killed)) $(nproc)" >/run/boat-job.used.new
       mv -f /run/boat-job.used.new /run/boat-job.used
     done
   ) >/dev/null 2>&1 &
   watcher=$!
-  killed=$(awk "/^oom_kill /{print \$2}" /proc/vmstat)
   code=0
   systemd-run --quiet --scope --collect --unit=boat-job bash "$0" in-scope </dev/null || code=$?
   kill "$watcher" 2>/dev/null || true
-  killed=$(($(awk "/^oom_kill /{print \$2}" /proc/vmstat) - killed))
-  if read -r n busy all idle mem most 2>/dev/null </run/boat-job.used && ((all > 0)); then
+  killed=$(($(oom) - killed))
+  if read -r n busy all idle mem most _ 2>/dev/null </run/boat-job.used && ((all > 0)); then
     cores=$(nproc)
     tenths=$(((all - idle) * cores * 10 / all))
     echo "boat-run: used $((tenths / 10)).$((tenths % 10)) of $cores cores on average, all of them $((busy * 100 / n)) % of the time; at most $mem of $(free -m | awk "/^Mem/{print \$2}") MB of memory, $((most / 1024)) GB of disk" >&2
@@ -580,6 +588,43 @@ delete_vm() {
   say "deleted the $kind VM $1 after $(hours "$seconds") VM hours"
 }
 
+# usage: jobs.log by lane and size. A job fits a smaller VM if that has room for the most
+# memory and disk it had, and enough cores: more than it used on average, and it seldom
+# used all that it had.
+usage() {
+  [[ -e $DIR/jobs.log ]] || { echo "no job was written down yet"; return; }
+  awk '
+    function most(what, value) { if (value + 0 > peak[key, what]) peak[key, what] = value + 0 }
+    NF >= 13 {
+      key = $2 " " $3
+      if (!(key in jobs)) order[++n] = key
+      jobs[key]++; billed[key] += $6; seconds[key] += $4
+      if ($5 != 0) failed[key]++
+      if ($7 == "-") next
+      known[key]++
+      most("cores", $7); most("busy", $8); most("mem", $9); most("disk", $10); killed[key] += $11
+    }
+    function hint(key, size,   cores, busy, mem, disk) {
+      if (killed[key] > 0) return size == "large" ? "ran out of memory" : "ran out of memory: a larger one"
+      if (!known[key] || size == "small") return ""
+      cores = peak[key, "cores"]; busy = peak[key, "busy"]; mem = peak[key, "mem"]; disk = peak[key, "disk"]
+      if (busy > 25 || disk > 38000) return ""
+      if (cores <= 1.6 && mem <= 3300) return "small would do"
+      if (size == "large" && cores <= 3.3 && mem <= 7000) return "default would do"
+      return ""
+    }
+    END {
+      printf "%-14s %-8s %5s %6s %7s %7s %6s %6s %8s %7s  %s\n", "lane", "size", "jobs", "failed", "min/job", "hours", "cores", "busy %", "memory", "disk", ""
+      for (i = 1; i <= n; i++) {
+        key = order[i]; split(key, part, " "); total += billed[key]
+        printf "%-14s %-8s %5d %6d %7.1f %7.2f %6s %6s %8s %7s  %s\n", part[1], part[2], jobs[key], failed[key], seconds[key] / jobs[key] / 60,
+          billed[key] / 3600, known[key] ? sprintf("%.1f", peak[key, "cores"]) : "-", known[key] ? peak[key, "busy"] + 0 : "-",
+          known[key] ? sprintf("%.1f GB", peak[key, "mem"] / 1024) : "-", known[key] ? sprintf("%d GB", peak[key, "disk"] / 1024) : "-", hint(key, part[2])
+      }
+      printf "VM hours of these jobs: %.2f. Cores: the average of the busiest job. Memory and disk: the most of any job.\n", total / 3600
+    }' "$DIR/jobs.log"
+}
+
 # watch: one for all callers. Deletes a VM that has had no job for a while, if none
 # waits for one of its size. Also those of jobs that were killed, and of old versions.
 # Ends when there was no VM for a while, or another version was installed: old versions
@@ -617,7 +662,7 @@ start_watch() {
   setsid "$here/boat-run" --watch </dev/null >>"$DIR/watch.log" 2>&1 5>&- 6>&- 8>&- 9>&- &
 }
 
-usage="usage: boat-run [--size small|default|large] [--start] <lane> <worktree> -- <cmd...> | [--size S] --start [--vms N] | --status | --stop [--all]"
+usage="usage: boat-run [--size small|default|large] [--start] <lane> <worktree> -- <cmd...> | [--size S] --start [--vms N] | --status | --usage | --stop [--all]"
 mode=run all='' vms=1
 if [[ ${1:-} == --size ]]; then
   SIZE=${2:-}
@@ -628,6 +673,7 @@ WAITERS=$(waiters_of "$SIZE")
 case ${1:-} in
   --watch) mode=watch; shift ;;
   --status) mode=status; shift ;;
+  --usage) mode=usage; shift ;;
   --stop)
     mode=stop; shift
     if [[ ${1:-} == --all ]]; then all=1; shift; fi ;;
@@ -642,6 +688,7 @@ case ${1:-} in
 esac
 [[ $mode == run || $# == 0 ]] || die "$usage"
 if [[ $mode == watch ]]; then watch; exit; fi
+if [[ $mode == usage ]]; then usage; exit; fi
 
 if [[ $mode == status ]]; then
   admin
@@ -731,6 +778,22 @@ num=$(date +%s%N)
 sum=$(sha256sum <"$DIR/$VM/src.tar.xz" | cut -d' ' -f1)
 printf -v head 'num=%s\nsum=%s\nfull=%s\nspec=%q\ncmd=%q\n' "$num" "$sum" "$FULL" "$spec" "$(printf '%q ' "$@")"
 
+# write_down <exit code> <ended|cancelled>: a line in jobs.log: when, lane, size, seconds on
+# the VM without its setup, exit code; the seconds billed with it; cores used on average,
+# % of the time with all of them busy, most memory and disk in MB, processes killed for
+# lack of memory; VM, and how it ended. `-` is not known, as after the loss of the VM.
+write_down() {
+  local how=$2 n busy all idle mem most killed cores used='- - - - -'
+  if read -r n busy all idle mem most killed cores < <(timeout -k 1 10 "$BOAT" --no-update --json exec "$VM" --timeout 8 -- \
+    cat /run/boat-job.used </dev/null | jq -j 'select(.exitCode == 0) | .stdout'; echo) && [[ -n $cores ]] && ((all > 0)); then
+    n=$((busy * 100 / n)) busy=$(((all - idle) * cores * 10 / all))
+    used="$((busy / 10)).$((busy % 10)) $n $mem $most $killed"
+  elif [[ $1 == 3 && $how == ended ]]; then
+    how=lost
+  fi
+  echo "$(date +%FT%T) $LANE $SIZE $((SECONDS - began - waited)) $1 $(((SECONDS - taken) * HOUR[$SIZE] / 3600)) $used $VM $how" >>"$DIR/jobs.log" || true
+}
+
 # In the background, so that a signal is handled at once and ends the job there.
 vm_exec "$head$job" "$JOB_LIMIT" 8>&- &
 child=$!
@@ -742,14 +805,14 @@ cancel() {
     code=0; { echo $((num + 1)) >/run/boat-job.new && mv -fT /run/boat-job.new /run/boat-job.now; } || code=1
     systemctl stop boat-job.scope 2>/dev/null; exit \$code" ||
     say "could not stop it for sure. It may go on until $VM gets another job or is deleted"
+  write_down 130 cancelled
   exit 130
 }
 trap cancel INT TERM HUP
 code=0
 wait "$child" || code=$?
 ran=$((SECONDS - began - waited - sent))
-# For the question what a kind of job costs: when, lane, size, seconds of the VM, exit code.
-echo "$(date +%FT%T) $LANE $SIZE $((sent + ran)) $code" >>"$DIR/jobs.log" || true
+write_down "$code" ended
 say "exit $code; $SIZE VM; waited ${waited}s for a VM, sent the source in ${sent}s, ran ${ran}s, on $VM"
 # The VM is billed until it is gone, also when nobody uses it.
 if [[ $IDLE != keep && -z $(waiters "$SIZE") ]]; then

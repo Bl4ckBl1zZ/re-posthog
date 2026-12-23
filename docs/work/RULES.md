@@ -61,8 +61,8 @@ Two places, both good. Take the one with the shorter queue:
 - Before each push: `git pull --rebase origin master`, then `git diff origin/master --stat` shows
   only your files. A hook refuses commits that remove more than 4,000 lines.
 - VM (open again since 23 December, 12:15, up to 300 hours in all; synthetic data only): `wsl -d rewrite -e dev boat-run --size small <lane:port> '<path>' -- <cmd>`.
-  Sizes: small (2 CPUs, 4 GB), default (4, 8), large (8, 16). A CPU costs the same in each, so take the smallest that fits; docs/dev-machine.md
-  (`dev boat-run --status`). For whole suites, large data and browsers. The hours are limited, so
+  Sizes: small (2 CPUs, 4 GB), default (4, 8; also without `--size`), large (8, 16; needed for CPUS=8, 12 GB, load tests, 90M events). A CPU costs the same in each, so take the smallest that fits; docs/dev-machine.md
+  (`dev boat-run --status`, and `--usage` for what your jobs took). For whole suites, large data and browsers. The hours are limited, so
   no trial runs there: check first that it compiles. Never --start or --stop. The VM gets the
   files that Git knows or does not ignore, nothing from C:, and gives back only its output.
 Always use the installed `dev`, not a copy in a worktree. At most two jobs at once per agent.
