@@ -43,9 +43,9 @@ step() {
 }
 move() {
   # What it saved for another set must go, but not what it saved before a stop.
-  local fresh=()
-  if [[ ! -e $folder/move.started ]]; then fresh=(WHOLE_MOVE_FRESH=1); fi
-  touch "$folder/move.started"
+  local fresh=() started=$folder/${2:-move}.started
+  if [[ ! -e $started ]]; then fresh=(WHOLE_MOVE_FRESH=1); fi
+  touch "$started"
   lane g && cd "$repo" && env ${fresh[@]+"${fresh[@]}"} WHOLE_MOVE="$1" "$MOVE" --ignored --exact real --nocapture
 }
 # Experiments that PostHog refused for want of memory, once more. The other answers stay.
@@ -83,8 +83,8 @@ if [[ ${1:-} != inside ]]; then
     # The stage of the first step that is left.
     first=databases
     for next in definitions:prepare refused:ask ${QUESTIONS:+questions:ask} recordings:rehearsal schema:databases move-copy:databases move-mirror:ingest mirror:ingest \
-      move-history:databases move-ask:verify flags:verify move-finish:ingest move-back:ingest \
-      ${NUMBERS:+numbers-send:ingest numbers:prepare}; do
+      move-history:ingest move-finish:ingest move-back:ingest ${NUMBERS:+numbers-send:ingest numbers:prepare} \
+      ask-copy:databases ask-mirror:ingest ask-history:ingest move-ask:verify flags:verify; do
       if [[ ! -e $folder/${next%:*}.done ]]; then first=${next#*:}; break; fi
     done
   fi
@@ -113,9 +113,7 @@ if [[ -z ${MOVE:-} ]]; then moving=0; fi
 ((!moving)) || step move-copy databases move copy || moving=0
 ((!moving)) || step move-mirror ingest move mirror || moving=0
 [[ -z ${MIRROR:-} ]] || step mirror ingest mirror || true
-((!moving)) || step move-history databases move history || moving=0
-((!moving)) || step move-ask verify move ask || true   # finish does not need it
-step flags verify python3 -I "$here/ask_flags.py" "$folder/flags.json" || true
+((!moving)) || step move-history ingest move history || moving=0
 ((!moving)) || step move-finish ingest move finish || moving=0
 ((!moving)) || step move-back ingest move back || moving=0
 if [[ -n ${NUMBERS:-} ]]; then
@@ -123,5 +121,13 @@ if [[ -n ${NUMBERS:-} ]]; then
     step numbers prepare python3 -I "$here/ask_numbers.py" ask "$folder/numbers.json" || true
   fi
 fi
+# A move of its own for the insights and flags: `back` leaves things that only one side has.
+# It begins from nothing, so not while the first one can still go on after a failure.
+asking=$moving
+((!asking)) || step ask-copy databases move copy ask || asking=0
+((!asking)) || step ask-mirror ingest move mirror ask || asking=0
+((!asking)) || step ask-history ingest move history ask || asking=0
+((!asking)) || step move-ask verify move ask ask || true
+step flags verify python3 -I "$here/ask_flags.py" "$folder/flags.json" || true
 begin "the end"
 exit "$failed"
