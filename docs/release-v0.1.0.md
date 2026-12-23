@@ -102,13 +102,14 @@ public token sends little, and the server needs many times as much memory to wor
 work starts again after a restart.
 
 **It was shown on the running app**, with the candidate: one upload of 10 KB ended the app 3 times in 45 seconds, and in another run 6 times in 90. Until the
-tests stopped, events of others were accepted and not stored. With 2 GB of memory the app got past it in 3 seconds. What an operator can do:
+tests stopped, events of others were accepted and not stored. Then 38 different uploads were tried: **5 ended the app 3 times each, and 5 more
+reached its limit of 768 MB** without being seen to end it. With 2 GB of memory the app got past it in 3 seconds. What an operator can do:
 [operations.md](operations.md#the-app-restarts-again-and-again-killed-for-lack-of-memory).
 
 | Where | Memory | State |
 |---|---|---|
 | Suggested values of logs | Not known here | Fixed after the candidate, on `master` (`debc1b5f`) |
-| Properties of persons and groups | 1,122 MB for two copies of eight events, measured. This one ended the running app | **OPEN**, being fixed |
+| Properties of persons and groups | 1,122 MB for a few events, measured. This one ended the running app | **OPEN**, being fixed |
 | Names of new properties | 438 MB for one batch, measured | **OPEN**, being fixed |
 | Destinations, only if one is switched on | About 1,420 MB for one round of 500 events | **OPEN**, being fixed |
 | Lists of persons and groups | Only calculated | **OPEN**, being measured |
@@ -136,12 +137,14 @@ Fixed after `1107cf16`, so only in the candidate and later:
 - High: a stranger with the public token could send survey answers or recordings with very long texts, and the server could run out of memory when a member
   opened the page. Now each request has a limit (`7b5c74ca`). Lists show the first 20,000 characters of an answer, and the export has all of it. An
   export above 64 MB is refused and asks for a shorter time. If the events of a recording are too long for one page, there is an error and not a part. On an older version one request took up to 353 MB; that the app would end is
-  calculated, not seen. **OPEN:** there is no measurement after the fix yet.
+  calculated, not seen. After the fix, on the candidate, one such recording took the app from 53
+  to 157 MB, and four at once to at most 230 MB.
 - High if people of other owners have projects on the server, otherwise medium: a member could use up the memory of the server with rules for exceptions,
   logs or traces. The patterns of all rules of a project now share a limit (`eb456773`, `0cd70517`). Rules over it do nothing, and the
-  data is stored. The move names such rules. Its author measured 714 MB for stored rules before and 1 MB after. **OPEN:** the same on the running app.
+  data is stored. The move names such rules. Its author measured 714 MB for stored rules before and 1 MB after. In the attack on the candidate too, stored
+  rules took almost none, and the app did not end.
 - High if not all members are trusted, otherwise medium: a member who may change exports could end the app with a storage server of their own that sends an
-  endless answer. Now at most 64 KB of an answer are read (`2c71dcaa`). Fixed and tested; the attack on the running app follows.
+  endless answer. Now at most 64 KB of an answer are read (`2c71dcaa`). Fixed, and shown on the running app: 18 MB in place of 767.
 - Medium, found by reading: members of many projects could have the server prepare large patterns of feature flags all at the same time, up to 128 MB for
   each project. Now two are prepared at a time (`bf2ff41a`). A change to flags with such patterns can show later when several wait; until then
   the flags before the change answer. All other flags do not wait.
@@ -239,7 +242,7 @@ What ran on it:
 | Browser tests | **106 of 107 passed, 1 failed: the export of persons as a CSV file breaks off**, 5 of 5 times when repeated. This is a fault of the server, new since `1107cf16` (`09362f73`): the end of the file did not work together with the compression of answers. No data is lost. Fixed after the candidate, on `master` (`e0715dfa`): the test then passed 40 of 40 times, with a build for development. **OPEN:** all browser tests on the commit that becomes v0.1.0 |
 | Real SDKs | **OPEN** |
 | Server tests | **OPEN.** On `409ad064`, which lacks only the last fix, 1,061 of 1,061 passed in the parts that ran |
-| Attacks | Rights of others, dense bodies, long survey answers and rules with many patterns: 0 problems. **Failed: a small upload ended the app**, [see above](#small-uploads-that-grow-in-memory). Two parts, for correlations and for 12 flags with large patterns, proved nothing because of faults of the test. **OPEN:** these again, and all other parts |
+| Attacks | Passed: rights of others (14 routes are not proven, as before), 44,943 requests with bad input to 442 routes, 5 minutes of requests from many (at most 259 MB, others waited at most 0.7 s, 12,200 of 12,200 events), dense bodies, long survey answers, rules with many patterns, and requests to others. The endless answer of a storage server, which had ended the app at 767 MB, now takes 18 MB. **Failed: small uploads that grow in memory**, [see above](#small-uploads-that-grow-in-memory). Correlations and flags with large patterns first failed for a fault of the test, and passed when repeated on another machine. Slow connections and proxies did not run |
 | The images start, answer and pass their self-test | Passed for both, ARM under emulation. Countries and cities: passed on x86, not run on ARM |
 | Install, backup, restore, and the update from `1107cf16`, on x86 | **OPEN** |
 | The same on a whole emulated ARM machine | **OPEN:** running. With `1107cf16` only the install was done, and passed. Then it was stopped, as the computer was short of memory |
@@ -351,7 +354,7 @@ Planned for v0.1.1 so far. **OPEN:** which of them v0.1.0 will already have.
 
 | What can happen in the candidate | Who can cause it | How sure |
 |---|---|---|
-| Several pages with very long recordings, survey answers or AI traces, opened at the same time, can come near the memory limit of the app, 768 MB | A stranger sends the data, members open the pages | Calculated, not measured |
+| Several pages with very long survey answers or AI traces, opened at the same time, can take much memory. For recordings it was measured: four at once took at most 230 of 768 MB | A stranger sends the data, members open the pages | Recordings measured, the others calculated |
 | The list of events beside a recording is not shown if their texts are very long. The recording itself plays | A stranger, for a recording they send | Found by reading |
 | A malformed AI call can break off the request that carries it. Other requests go on | Whoever sends it | Found by reading |
 | The export of a survey is slow after very long answers | A stranger sends the answers | Found by reading |
