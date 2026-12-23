@@ -72,7 +72,7 @@ These are others:
 | Times to convert in funnels are exact | PostHog calculates with rounded fractions | Differences below a microsecond, which no page shows | - |
 | `modifiers` and `samplingFactor` are ignored | Not needed for speed | Exact numbers where PostHog estimates | - |
 | Web analytics: the table of frustrating pages also has rows without a comparison, and languages have no `-` at the end | Mistakes of PostHog | Rage clicks where PostHog has an empty table, `ja` and not `ja-` | - |
-| Bots are known by their user agent only | PostHog also knows networks of crawlers and rules of the project | Some bots count as people. `migrate check` names projects with such rules | A property filter |
+| Bots are known by their user agent only | PostHog also knows networks of crawlers and rules of the project (`customBotDefinitions`), and a project can say that visitors without cookies are no bots though their user agent is missing (`cookielessTrafficIsRegular`). Both settings are copied and not used | Some bots count as people, and visitors without cookies count as bots if their events have no user agent. `migrate check` names projects with these settings | A property filter |
 | Web analytics has one rule for bounces, that of PostHog without settings | Settings of a project for it (`bounceRateDurationSeconds`, `bounceRatePageViewMode`) are copied and not used | Another bounce rate, if a project had such a setting. `migrate check` names them | - |
 | `created_at` of a person has milliseconds | PostHog cuts them | Differences below a second | - |
 | A wrong date in a filter is an error | PostHog takes the current time, and nobody sees it | An error | Correct the date |
