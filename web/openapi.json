@@ -33792,9 +33792,15 @@
       "Schema": {
         "type": "object",
         "required": [
-          "tables"
+          "tables",
+          "exchange_rates_until"
         ],
         "properties": {
+          "exchange_rates_until": {
+            "type": "string",
+            "format": "date",
+            "description": "The last day for which `convertCurrency` has rates. Later days have the same."
+          },
           "tables": {
             "type": "array",
             "items": {

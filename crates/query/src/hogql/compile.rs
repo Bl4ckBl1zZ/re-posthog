@@ -2048,13 +2048,24 @@ impl Compiler<'_> {
             error
         })?;
         let date = |text| func("toDate", [Sql::Text(text)]);
-        // The table ends there. Later days have the last rate.
-        day.sql = func("least", [day.sql, date(LAST_RATES)]);
+        // The tables end there. Later days have the last rate.
+        let last = self
+            .shared
+            .text(&app_core::schema::exchange_rates_until().to_string());
+        day.sql = func("least", [day.sql, func("toDate", [last])]);
         day.sql = func("ifNull", [day.sql, date("1970-01-01")]);
         let rate = |currency: Sql| {
             let month = func("toYYYYMM", [day.sql.clone()]);
-            let table = [Sql::Text("exchange_rates"), Sql::Text("rates")];
-            let rates = func("joinGet", [&table[..], &[currency, month]].concat());
+            let rates = |table| {
+                let key = [currency.clone(), month.clone()];
+                func(
+                    "joinGet",
+                    [&[Sql::Text(table), Sql::Text("rates")][..], &key].concat(),
+                )
+            };
+            let is_new = infix(">", month.clone(), Sql::Int(LAST_OLD_RATES));
+            let rates = [is_new, rates("new_exchange_rates"), rates("exchange_rates")];
+            let rates = func("if", rates);
             func(
                 "arrayElement",
                 [rates, func("toDayOfMonth", [day.sql.clone()])],
@@ -2558,8 +2569,9 @@ fn ignore_case(pattern: Sql) -> Sql {
     func("concat", [Sql::Text("(?i)"), pattern])
 }
 
-/// The last day in `migrations/clickhouse/0004_exchange_rates.tsv.gz`.
-const LAST_RATES: &str = "2024-12-31";
+/// The last month in `migrations/clickhouse/0004_exchange_rates.tsv.gz`. The later ones have
+/// a table of their own.
+const LAST_OLD_RATES: i64 = 202_412;
 
 fn as_text(value: Typed) -> Typed {
     if matches!(value.kind.base, Base::String | Base::Json | Base::Unknown) {

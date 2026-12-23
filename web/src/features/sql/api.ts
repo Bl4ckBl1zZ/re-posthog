@@ -38,8 +38,7 @@ export const schemaQuery = (teamId: number) =>
   queryOptions({
     queryKey: ['sql-schema', teamId],
     queryFn: ({ signal }) =>
-      request<{ tables: SchemaTable[] }>('GET', environmentPath(teamId, 'query/schema/'), { signal }),
-    select: ({ tables }) => tables,
+      request<{ tables: SchemaTable[]; exchange_rates_until: string }>('GET', environmentPath(teamId, 'query/schema/'), { signal }),
     staleTime: 10 * 60_000,
   })
 

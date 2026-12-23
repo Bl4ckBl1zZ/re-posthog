@@ -25,6 +25,7 @@ import { complete, createInsight, getInsight, type Problem, updateInsight, valid
 import { History } from './history'
 import { type Draft, emptyDraft, fromInsight, toInsight, toQuery, usesFilters } from './node'
 import { Results } from './results'
+import { RatesNote } from './rates-note'
 import { SchemaBrowser } from './schema-browser'
 import { fingerprint, isChanged, type PastQuery, type SqlTab, useHistory, useSqlTabs } from './store'
 import { TabBar } from './tab-bar'
@@ -179,6 +180,7 @@ function Editor({ teamId, timezone }: { teamId: number; timezone: string }) {
             problem={problem}
           />
           <StatusLine sql={draft.sql} status={status} onShow={(start, end) => editor.current?.select(start, end)} />
+          <RatesNote teamId={teamId} query={draft.sql} />
           <VariableInputs draft={draft} variables={variables} onChange={(values) => changeDraft(active.id, { values })} onSubmit={start} />
           {usesFilters(draft.sql) && (
             <Filters teamId={teamId} filters={draft.filters} onChange={(filters) => changeDraft(active.id, { filters })} />

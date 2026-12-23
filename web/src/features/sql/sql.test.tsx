@@ -52,6 +52,15 @@ test('shows a mistake with its place', async () => {
   expect(await screen.findByText('This query has a mistake')).toBeTruthy()
 })
 
+test('says up to which day there are exchange rates', async () => {
+  renderApp(at("SELECT convertCurrency('EUR', 'USD', 1)"))
+  expect(await screen.findByText(/^Exchange rates up to 2026-12-22/)).toBeTruthy()
+  cleanup()
+  renderApp(at(DEMO.top))
+  await screen.findByText('No result yet')
+  expect(screen.queryByText(/^Exchange rates/)).toBeNull()
+})
+
 test('stops a query', async () => {
   const { user } = renderApp(at(DEMO.slow))
   await run(user)

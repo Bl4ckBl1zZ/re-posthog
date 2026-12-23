@@ -1230,6 +1230,8 @@ async fn schema_of_the_editor() {
     assert_eq!(status, StatusCode::OK);
     let body = body.collect().await.unwrap().to_bytes();
     let schema: Value = serde_json::from_slice(&body).unwrap();
+    let until = app_core::schema::exchange_rates_until().to_string();
+    assert_eq!(schema["exchange_rates_until"], until);
     let events = &schema["tables"][0];
     assert_eq!(events["name"], "events");
     let column = |name: &str| {

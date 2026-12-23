@@ -8104,6 +8104,11 @@ export interface components {
             scheduled_at: string | null;
         };
         Schema: {
+            /**
+             * Format: date
+             * @description The last day for which `convertCurrency` has rates. Later days have the same.
+             */
+            exchange_rates_until: string;
             tables: components["schemas"]["SchemaTable"][];
         };
         SchemaColumn: {

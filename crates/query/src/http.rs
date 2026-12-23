@@ -233,6 +233,8 @@ async fn autocomplete(
 #[derive(Debug, Serialize, ToSchema)]
 struct Schema {
     tables: Vec<SchemaTable>,
+    /// The last day for which `convertCurrency` has rates. Later days have the same.
+    exchange_rates_until: chrono::NaiveDate,
 }
 
 /// The tables and columns that a HogQL text can use.
@@ -248,7 +250,10 @@ async fn schema(
     let access = context.auth.team(&headers, team, READ).await?;
     let group_types = context.persons.group_types(access.team.project_id).await?;
     let tables = editor::schema(&group_types);
-    Ok(Json(Schema { tables }))
+    Ok(Json(Schema {
+        tables,
+        exchange_rates_until: app_core::schema::exchange_rates_until(),
+    }))
 }
 
 pub(crate) fn routes() -> OpenApiRouter<Context> {
