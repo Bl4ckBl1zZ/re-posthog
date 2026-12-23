@@ -60,7 +60,7 @@ pub async fn start(pool: &PgPool) -> Result<Started, CopyError> {
     .bind(REASON)
     .execute(&mut *db)
     .await?;
-    app_core::migration::close(&mut *db).await?;
+    app_core::migration::close(&mut db).await?;
     db.commit().await?;
     Ok(Started {
         alerts,
