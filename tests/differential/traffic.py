@@ -25,12 +25,23 @@ DAY_MS = 86_400_000
 STREAMS = 8
 BATCH = 500
 WINDOW = ("2026-11-01", "2026-11-29")
+FULL = 20_000    # events up to this number are compared one by one
+SAMPLE = 50_000  # and about so many of the rest
+SENT = ("$current_url", "$pathname")  # see `sent` in accepted.toml
 
 PATHS = ["/", "/pricing", "/docs", "/docs/install", "/signup", "/app", "/app/settings", "/café/日本語"]
 BROWSERS = ["Chrome", "Firefox", "Safari", "Edge"]
 COUNTRIES = ["DE", "US", "JP", "BR", "IN"]
 PLANS = ["free", "pro", "enterprise"]
 TEXTS = ["plain", "Zoë Müller", "山田太郎", "🦔🚀", "مرحبا", "a\"b\\c", "line\nbreak", "tab\there", "<b>&amp;</b>", "e\u0301"]
+
+
+def sample_step(total):
+    return max(1, total // SAMPLE)
+
+
+def selected(number, total):
+    return number < FULL or number % sample_step(total) == 0
 
 
 @dataclasses.dataclass
@@ -108,7 +119,9 @@ class User:
             self.time += self.rng.randrange(2 * 3_600_000, DAY_MS)
             self.time = min(self.time, START_MS + (DAYS - 1) * DAY_MS + self.rng.randrange(DAY_MS // 2))
             digest = self.traffic.digest(f"session:{self.number}:{self.time}")
-            self.session = str(uuid.UUID(bytes=self.time.to_bytes(6, "big") + b"\x70" + digest[:1] + b"\x80" + digest[1:8]))
+            session = str(uuid.UUID(bytes=self.time.to_bytes(6, "big") + b"\x70" + digest[:1] + b"\x80" + digest[1:8]))
+            self.session = session
+            self.traffic.sessions[session] = f"session of user {self.number} at {self.time}"
         self.time += self.rng.randrange(200, 60_000)
         return self.time
 
@@ -127,10 +140,14 @@ class Traffic:
         self.seed, self.events, self.ns = seed, events, ns
         self.companies = max(STREAMS, events // 400 // STREAMS * STREAMS)
         self.n = 0
-        self.expected = 0  # distinct events a correct system stores
-        self.duplicates = 0
+        self.sessions = {}  # id -> a name that does not depend on the namespace
         count = max(48, events // 20)
         self.users = [User(self, number) for number in range(count)]
+
+    def asked(self, count):
+        """(distinct id, company) for which flags are asked."""
+        users = self.users[:: max(1, len(self.users) // count)]
+        return [(name, user.company) for user in users for name in (user.id, user.anon)] + [(f"{self.ns}stranger", "nowhere")]
 
     def digest(self, text):
         return hashlib.blake2b(f"{self.seed}:{self.ns}:{text}".encode(), digest_size=16).digest()
@@ -138,7 +155,6 @@ class Traffic:
     def event(self, name, distinct_id, time_ms, properties, **extra):
         number = self.n
         self.n += 1
-        self.expected += 1
         return {
             "event": name,
             "distinct_id": distinct_id,
@@ -270,10 +286,9 @@ class Traffic:
                         for user in sample])
         # Replaces one property of a group and keeps the others.
         yield Batch(3, [self.group("company", company, {"size": 5000 + number}, START_MS + DAY_MS) for number, company in enumerate(companies[:20])])
-        # A retry of a batch, twice, with the same uuids. PostHog shows both until
-        # ClickHouse merges them, so no query below counts this event name.
+        # A retry of a batch, with the same uuids. PostHog shows both until
+        # ClickHouse merges them, see Run.stored_twice.
         repeated = [self.web(user, "sent twice", user.id) for user in sample]
-        self.duplicates += len(repeated)
         yield Batch(0, repeated)
         yield Batch(0, repeated)
         # Wrong clocks, with and without sent_at.
@@ -320,8 +335,13 @@ class Traffic:
         path, gzip = [("/batch/", False), ("/batch/", True), ("/e/", True), ("/i/v0/e/", False)][events[0]["properties"]["n"] % 4]
         return Batch(stream, events, path, gzip)
 
-    def distinct_ids(self):
-        return sorted({name for user in self.users for name in (user.anon, user.id)})
+
+def fingerprint(seed, events, ns):
+    """Two recordings are comparable only if the same requests were sent."""
+    found = hashlib.blake2b(digest_size=8)
+    for item in Traffic(seed, events, ns).requests():
+        found.update(b"|" if isinstance(item, Barrier) else json.dumps(dataclasses.asdict(item), sort_keys=True).encode())
+    return found.hexdigest()
 
 
 def main():

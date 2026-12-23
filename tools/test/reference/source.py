@@ -18,7 +18,9 @@ import uuid
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[3] / "tests" / "differential"))
 
-from collect import Run, Side, save
+import check
+from collect import SECTIONS, Run, Side, save
+from compare import errors
 
 
 def recording(rng, number, now_ms):
@@ -58,6 +60,14 @@ def recording(rng, number, now_ms):
                 "$snapshot_source": "web", "$snapshot_bytes": len(json.dumps(part)), "$snapshot_data": part, "$lib": "web"}}
 
 
+def refuse_incomplete(answers, args):
+    """What is expected of a migration must not itself be a failure."""
+    found = [f"{path}: {text}" for path, text in errors(answers)]
+    found += map(str, check.problems(answers, check.Expected(args.seed, args.events, "r~"), SECTIONS, "source"))
+    if found:
+        raise SystemExit("the source is not complete, nothing is saved:\n" + "\n".join(found[:20]))
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--events", type=int, default=20_000)
@@ -68,6 +78,7 @@ def main():
     side = Side(json.loads(path.read_text()))
 
     answers = Run(side, args.seed, args.events, "r~").run()
+    refuse_incomplete(answers, args)
     side.api("POST", "/annotations/", {"content": "Release — v1 🚀", "date_marker": "2026-11-10T12:00:00Z", "scope": "project"})
 
     rng = random.Random(f"{args.seed}:recordings")
