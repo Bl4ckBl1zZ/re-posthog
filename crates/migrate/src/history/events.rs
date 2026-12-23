@@ -388,7 +388,7 @@ async fn wait_for_jobs(history: &History<'_>) -> Result<()> {
         if second == 0 {
             history.say("waiting for a job of the server that is changing events");
         }
-        tokio::time::sleep(Duration::from_secs(1)).await;
+        history.source.gate.sleep(Duration::from_secs(1)).await?;
     }
     Err(HistoryError::Other(
         "a job of the server is still changing events. Run the same command again later".into(),

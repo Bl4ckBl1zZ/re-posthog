@@ -1302,9 +1302,11 @@ async fn events_of_a_person_that_was_deleted_here_do_not_come_back() {
     let history = History::new("history_erased").await;
     let (code, _) = history.report(&["copy", "--events"]).await;
     assert_eq!(code, 3);
+    // A deletion does not cover events with a time after it, from a clock that was wrong.
     let ids = format!(
         "SELECT distinct_id AS id, count() AS events FROM events FINAL \
-         WHERE team_id = {ONE} AND version = 0 GROUP BY id ORDER BY events DESC, id"
+         WHERE team_id = {ONE} AND version = 0 AND timestamp <= now() \
+         GROUP BY id ORDER BY events DESC, id"
     );
     let before: Vec<Id> = history.rows(&ids).await;
     let [erased, kept] = [&before[0], &before[1]];
