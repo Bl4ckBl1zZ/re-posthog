@@ -271,7 +271,7 @@ async fn logs_are_found_with_every_filter() {
     let facets = s.ok("POST", "logs/facet_values/", query).await;
     let expected = json!([{"value": "shop", "count": 3}, {"value": "mail", "count": 1}]);
     assert_eq!(facets["results"], expected);
-    let names = s.ok("GET", "logs/attributes/?search=us", Value::Null).await;
+    let names = s.ok("GET", "logs/attributes/?search=user", Value::Null).await;
     assert_eq!(names["results"][0]["name"], "user");
     assert_eq!(names["results"][0]["propertyFilterType"], "log_attribute");
     let path = "logs/values/?key=service.name&attribute_type=resource&value=";
@@ -301,13 +301,13 @@ async fn protobuf_with_gzip() {
     };
     let mut gzip = flate2::write::GzEncoder::new(vec![], flate2::Compression::fast());
     gzip.write_all(&sent.encode_to_vec()).unwrap();
-    let request_ = Request::post(format!("/i/v1/logs?token={}", s.team.api_token))
+    let sent = Request::post(format!("/i/v1/logs?token={}", s.team.api_token))
         .header(header::CONTENT_TYPE, "application/x-protobuf")
         .header(header::CONTENT_ENCODING, "gzip")
-        .body(gzip.finish().unwrap().into())
+        .body(Body::from(gzip.finish().unwrap()))
         .unwrap();
     let router = crate::routes().split_for_parts().0.with_state(s.context.clone());
-    let answer = router.oneshot(request_).await.unwrap();
+    let answer = router.oneshot(sent).await.unwrap();
     assert_eq!(answer.status(), StatusCode::OK);
     assert_eq!(answer.headers()[header::CONTENT_TYPE], "application/x-protobuf");
     assert!(answer.into_body().collect().await.unwrap().to_bytes().is_empty());
@@ -350,6 +350,9 @@ async fn bad_uploads_are_refused() {
     assert_eq!(send(&s.context, "/i/v1/logs", token, "").await, 200);
     assert_eq!(end().await, 0);
 
+    // The database only looks at a pattern when there is a row.
+    s.store("/i/v1/logs", logs("a", vec![log(1, "info", "x", json!({"a": "b"}))]))
+        .await;
     for query in [
         json!({"query": 5}),
         json!({"query": {"dateRange": {"date_from": "soon"}}}),

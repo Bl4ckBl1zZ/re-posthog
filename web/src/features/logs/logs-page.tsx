@@ -44,6 +44,7 @@ import { AttributeFilters } from './filters'
 import { formatLogTime, isSet, personOf, sessionOf } from './format'
 import { Install } from './install'
 import { PersonLink } from './person-link'
+import type { LogsSearch } from './routes'
 import { useLiveLogs } from './use-live-logs'
 
 const route = getRouteApi('/signed-in/project/$teamId/logs')
@@ -142,8 +143,7 @@ export function LogsPage() {
             </Button>
             <Views
               onPick={(filters) => {
-                const { q } = filters
-                setText(typeof q === 'string' ? q : '')
+                setText(filters.q ?? '')
                 void navigate({ search: filters })
               }}
               current={{ ...search, live: undefined, open: undefined }}
@@ -331,8 +331,8 @@ function Views({
   current,
   onPick,
 }: {
-  current: Record<string, unknown>
-  onPick: (filters: Record<string, unknown>) => void
+  current: LogsSearch
+  onPick: (filters: LogsSearch) => void
 }) {
   const { team } = useCurrentProject()
   const queryClient = useQueryClient()
@@ -341,7 +341,7 @@ function Views({
   const views = useQuery(viewsQuery(team.id))
   const changed = () => queryClient.invalidateQueries({ queryKey: viewsQuery(team.id).queryKey })
   const create = useMutation({
-    mutationFn: ({ name }: { name: string }) => createView(team.id, { name, filters: current }),
+    mutationFn: ({ name }: { name: string }) => createView(team.id, { name, filters: { ...current } }),
     onSuccess: async () => {
       await changed()
       setNaming(false)

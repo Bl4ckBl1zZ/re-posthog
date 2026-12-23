@@ -6,7 +6,6 @@ use std::hash::{Hash as _, Hasher as _};
 
 use app_core::ids::TeamId;
 use chrono::{DateTime, TimeDelta, Utc};
-use prost::Message as _;
 use serde::Serialize;
 use serde_json::{Value, json};
 use siphasher::sip::SipHasher13;

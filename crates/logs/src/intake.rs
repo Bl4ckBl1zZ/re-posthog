@@ -207,14 +207,14 @@ async fn receive(
     let read = shared.uploads.read(&head.headers, query, body, LIMITS, record);
     let (record, _memory) = read.await?;
     if let Some((record, bytes)) = record? {
-        if let Some(team) = &team {
-            if shared.usage.is_over(&context, team, bytes).await {
-                let text = "The daily limit of this project for logs and traces is reached.";
-                return Err(Refusal {
-                    retry_after: Some(HeaderValue::from_static("300")),
-                    ..Refusal::new(StatusCode::TOO_MANY_REQUESTS, text)
-                });
-            }
+        if let Some(team) = &team
+            && shared.usage.is_over(&context, team, bytes).await
+        {
+            let text = "The daily limit of this project for logs and traces is reached.";
+            return Err(Refusal {
+                retry_after: Some(HeaderValue::from_static("300")),
+                ..Refusal::new(StatusCode::TOO_MANY_REQUESTS, text)
+            });
         }
         if let Err(error) = context.log.append(Stream::Logs, vec![record]).await {
             if let LogError::TooLarge { max, .. } = error {

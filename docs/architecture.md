@@ -29,6 +29,7 @@ later logs and spans. Replay data is files on disk, or S3 if configured.
 | jobs | queue and schedules | core |
 | ai | costs, OpenTelemetry for AI, traces, prompts, MCP server | core, query |
 | replay | recording storage and reads | core |
+| logs | OpenTelemetry logs and traces: intake, storage, search | core, capture, query |
 | migrate | migration CLI | core and the crates it writes through |
 
 Modules meet through traits in `core`, each with a fake. `core` is one crate
@@ -50,7 +51,7 @@ Rules, in order of importance:
 4. A segment is deleted only when every consumer has passed it. Each consumer
    (ingest, mirror) has its own durable position, so an unreachable old
    instance cannot block ingestion.
-5. Streams are separate (`events`, `replay`, later `logs`, `traces`, `ai`), so
+5. Streams are separate (`events`, `replay`, `logs` with traces, later `ai`), so
    large recordings cannot delay events.
 
 The log sits behind a trait: append, read from position, commit position. Kafka

@@ -50,7 +50,7 @@ pub(crate) struct ChangeView {
 
 const COLUMNS: &str = "view.id, view.short_id, view.name, view.filters, view.columns, \
     view.pinned, view.created_at, view.updated_at, CASE WHEN users.id IS NOT NULL THEN \
-    jsonb_build_object('id', users.id, 'first_name', users.first_name, 'email', users.email) \
+    jsonb_build_object('id', users.id, 'first_name', users.name, 'email', users.email) \
     END AS created_by";
 
 impl ChangeView {

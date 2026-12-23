@@ -17,24 +17,44 @@ const isFilters = (value: unknown): value is AttributeFilter[] =>
   )
 
 /** What both pages have in their address. */
-const shared = (search: Record<string, unknown>) => ({
+interface SharedSearch {
+  from?: string | undefined
+  to?: string | undefined
+  services?: string[] | undefined
+  filters?: AttributeFilter[] | undefined
+  session?: string | undefined
+}
+export interface LogsSearch extends SharedSearch {
+  q?: string | undefined
+  levels?: Level[] | undefined
+  person?: string | undefined
+  live?: boolean | undefined
+  /** The log next to the list. */
+  open?: string | undefined
+}
+interface TracesSearch extends SharedSearch {
+  order?: 'timestamp' | 'duration' | undefined
+  errors?: boolean | undefined
+}
+
+const shared = (search: Record<string, unknown>): SharedSearch => ({
   from: searchText(search.from),
   to: searchText(search.to),
   services: searchJson(search.services, isTexts),
   filters: searchJson(search.filters, isFilters),
   session: searchText(search.session),
-  open: searchText(search.open),
 })
 
 const logs = createRoute({
   getParentRoute: () => projectRoute,
   path: 'logs',
-  validateSearch: (search: Record<string, unknown>) => ({
+  validateSearch: (search: Record<string, unknown>): LogsSearch => ({
     ...shared(search),
     q: searchText(search.q),
     levels: searchJson(search.levels, isLevels),
     person: searchText(search.person),
     live: searchFlag(search.live),
+    open: searchText(search.open),
   }),
   component: lazyRouteComponent(() => import('./logs-page'), 'LogsPage'),
 })
@@ -48,7 +68,7 @@ const settings = createRoute({
 const traces = createRoute({
   getParentRoute: () => projectRoute,
   path: 'traces',
-  validateSearch: (search: Record<string, unknown>) => ({
+  validateSearch: (search: Record<string, unknown>): TracesSearch => ({
     ...shared(search),
     order: searchOneOf(search.order, ['timestamp', 'duration']),
     errors: searchFlag(search.errors),
@@ -59,7 +79,7 @@ const traces = createRoute({
 const trace = createRoute({
   getParentRoute: () => projectRoute,
   path: 'traces/$traceId',
-  validateSearch: (search: Record<string, unknown>) => ({ span: searchText(search.span) }),
+  validateSearch: (search: Record<string, unknown>): { span?: string | undefined } => ({ span: searchText(search.span) }),
   component: lazyRouteComponent(() => import('./trace-page'), 'TracePage'),
 })
 

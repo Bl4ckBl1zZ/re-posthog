@@ -170,7 +170,6 @@ export function TracesPage() {
             linkOptions({
               to: '/project/$teamId/traces/$traceId',
               params: { teamId: team.id, traceId: span.trace_id },
-              search: { span: undefined },
             })
           }
           error={list.isFetchNextPageError ? null : list.error}

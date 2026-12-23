@@ -188,11 +188,10 @@ fn explain(error: clickhouse::Error) -> ApiError {
     };
     match &error {
         // Time, memory, rows, bytes, size of the answer.
-        clickhouse::Error::Rejected { code, .. }
-            if matches!(code, 158 | 159 | 160 | 241 | 307 | 396) =>
-        {
-            invalid(narrow)
-        }
+        clickhouse::Error::Rejected {
+            code: 158 | 159 | 160 | 241 | 307 | 396,
+            ..
+        } => invalid(narrow),
         clickhouse::Error::Rejected { code: 427, .. } => {
             invalid("The regular expression is not valid.")
         }

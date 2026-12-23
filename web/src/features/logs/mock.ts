@@ -54,7 +54,7 @@ function makeSpan(id: number, parent: number, name: string, start: number, milli
 }
 
 /** Tests can look at this and change it. */
-export const logs = mockState(() => ({
+export const logs = mockState((): { logs: Log[]; spans: Span[]; settings: LogsSettings; views: SavedView[] } => ({
   logs: [
     makeLog(0, {
       body: '{"message":"Payment failed","code":402}',
@@ -85,8 +85,8 @@ export const logs = mockState(() => ({
     distinct_id_attribute_keys: [],
     session_id_attribute_keys: [],
     used_today_bytes: 5 * 2 ** 20,
-  } as LogsSettings,
-  views: [] as SavedView[],
+  },
+  views: [],
 }))
 
 interface Query {

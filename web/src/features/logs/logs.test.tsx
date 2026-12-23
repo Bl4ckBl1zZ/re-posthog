@@ -1,5 +1,5 @@
 import { screen, waitFor, within } from '@testing-library/react'
-import { expect, test } from 'vitest'
+import { beforeEach, expect, test, vi } from 'vitest'
 
 import { renderApp } from '@/testing/render'
 
@@ -7,6 +7,15 @@ import type { Span } from './api'
 import { formatNanos } from './format'
 import { logs, makeLog, TRACE_ID } from './mock'
 import { toTree, visible } from './tree'
+
+// Lists draw only what is visible, and here nothing has a size.
+beforeEach(() => {
+  vi.spyOn(HTMLElement.prototype, 'offsetHeight', 'get').mockReturnValue(2000)
+  vi.spyOn(HTMLElement.prototype, 'offsetWidth', 'get').mockReturnValue(1000)
+  // It would say that everything has the size 0.
+  vi.spyOn(ResizeObserver.prototype, 'observe').mockImplementation(() => undefined)
+  return () => vi.restoreAllMocks()
+})
 
 const table = () => screen.findByRole('table', { name: 'Logs' })
 
@@ -27,8 +36,8 @@ test('searches and keeps the filters in the address', async () => {
 
 test('shows a log with its links and filters by an attribute', async () => {
   const { user, router } = renderApp('/project/1/logs')
-  const rows = await within(await table()).findAllByRole('button')
-  await user.click(rows[0]!)
+  await within(await table()).findByText('The cache is slow')
+  await user.click(within(await table()).getAllByRole('button')[0]!)
   const panel = await screen.findByRole('dialog')
   expect(within(panel).getByText(/"Payment failed"/)).toBeTruthy()
   expect(within(panel).getByRole('link', { name: TRACE_ID }).getAttribute('href')).toContain(`/traces/${TRACE_ID}`)

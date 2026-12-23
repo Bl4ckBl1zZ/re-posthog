@@ -147,18 +147,25 @@ interface SpansPage {
   nextCursor: string | null
 }
 
+/** By time a list goes on after a trace, by duration after a number of them. */
+interface Place {
+  after?: string
+  offset?: number
+}
+const FIRST: Place = {}
+
 export const tracesQuery = (teamId: number, filter: TracesFilter) =>
   infiniteQueryOptions({
     queryKey: ['traces', teamId, 'list', filter],
-    queryFn: ({ pageParam, signal }) =>
+    queryFn: ({ pageParam, signal }: { pageParam: Place; signal: AbortSignal }) =>
       post<SpansPage>(
         teamId,
         'tracing/spans/query/',
         { query: { ...filter, limit: 100, excludeAttributes: true, ...pageParam } },
         signal,
       ),
-    initialPageParam: {} as { after?: string; offset?: number },
-    getNextPageParam: (page, pages) => {
+    initialPageParam: FIRST,
+    getNextPageParam: (page, pages): Place | undefined => {
       if (!page.hasMore) return undefined
       return page.nextCursor === null ? { offset: pages.length * 100 } : { after: page.nextCursor }
     },
