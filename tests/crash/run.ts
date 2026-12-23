@@ -271,29 +271,34 @@ async function checkOthers(load: LoadReport, settle: number) {
   const run = `run-${seed}`;
   const ofEvents = (event: string) =>
     `SELECT toString(uuid) FROM analytics.events FINAL WHERE event = '${event}' AND JSONExtractString(properties, 'lt_others') = '${run}'`;
-  // A log and a span have no id by which the server could know that one came twice.
-  const kinds: [string, string, boolean][] = [
-    ["exception", ofEvents("$exception"), true],
-    ["ai", ofEvents("$ai_generation"), true],
-    ["log", `SELECT body FROM analytics.logs WHERE service_name = '${run}'`, false],
-    ["span", `SELECT name FROM analytics.trace_spans WHERE service_name = '${run}'`, false],
+  // Logs and spans have no versions: without FINAL each upload must be there once.
+  const kinds: [string, string][] = [
+    ["exception", ofEvents("$exception")],
+    ["ai", ofEvents("$ai_generation")],
+    ["log", `SELECT body FROM analytics.logs WHERE service_name = '${run}'`],
+    ["span", `SELECT name FROM analytics.trace_spans WHERE service_name = '${run}'`],
   ];
-  const deadline = Date.now() + settle * 1000;
-  for (const [kind, sql, once] of kinds) {
+  const count = async (kind: string, sql: string) => {
     const wanted = load.acknowledged_others[kind] ?? [];
-    let [missing, doubled] = [wanted.length, 0];
-    for (;;) {
-      const found = (await stack.clickhouse(sql)).split("\n").filter(Boolean);
-      const there = new Set(found);
-      missing = wanted.filter((id) => !there.has(id)).length;
-      doubled = found.length - there.size;
-      if (!missing || Date.now() > deadline) break;
-      await sleep(2000);
-    }
-    others[kind] = `${wanted.length - missing} of ${wanted.length}`;
+    const found = (await stack.clickhouse(sql)).split("\n").filter(Boolean);
+    const there = new Set(found);
+    return { wanted, missing: wanted.filter((id) => !there.has(id)).length, twice: found.filter((id, at) => found.indexOf(id) !== at) };
+  };
+  const deadline = Date.now() + settle * 1000;
+  for (const [kind, sql] of kinds) {
+    while ((await count(kind, sql)).missing && Date.now() < deadline) await sleep(2000);
+  }
+  // A repeat from the last seconds can still wait in the log, although nothing is missing.
+  await sleep(10_000);
+  for (const [kind, sql] of kinds) {
+    const { wanted, missing, twice } = await count(kind, sql);
+    const doubled = twice.length;
+    // The first part of an id is its time, which tells the disturbance.
+    const times = twice.slice(0, 5).map((id) => `${id} sent at ${((parseInt(id.replace("-", "").slice(0, 12), 16) - begin) / 1000).toFixed(1)} s`);
+    others[kind] = `${wanted.length - missing} of ${wanted.length} (${doubled} doubled)`;
     if (!wanted.length) problems.push(`no ${kind} was acknowledged`);
     if (missing) problems.push(`${missing} of ${wanted.length} acknowledged ${kind}s are missing`);
-    if (once && doubled && !chosen.includes(CLOCK)) problems.push(`${doubled} ${kind}s are there more than once`);
+    if (doubled && !chosen.includes(CLOCK)) problems.push(`${doubled} ${kind}s are there more than once: ${times.join(", ")}`);
   }
   if (!standin) {
     const maps = await stack.sql("SELECT count(*) FROM error_symbol_sets WHERE is_fetched AND content_hash IS NOT NULL;");
