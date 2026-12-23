@@ -184,11 +184,14 @@ export class PlayerController {
     if (isJump) time = segment.end - 500
     const run = this.#run
     if (!run || time >= run.until) {
-      this.#screen?.screen.pause()
+      const shown = this.#screen
       if (run && run.to === this.#store.chunks.length - 1) {
+        // Its clock is a little behind, and it leaves out what happens at the very time.
+        if (shown) shown.screen.pause(this.options.end - shown.base + 1)
         this.#set({ time: this.options.end, isPlaying: false, isEnded: true })
         return
       }
+      shown?.screen.pause()
       const until = run?.until ?? time
       this.#set({ time: until })
       this.#updateRun()
@@ -290,7 +293,8 @@ export class PlayerController {
     }
     this.#set({ isWaiting: false, isBlank: false })
     const { screen, base } = shown
-    const offset = Math.max(0, time - base)
+    // At the end, rrweb must go past the last event to show it.
+    const offset = Math.max(0, time - base) + (time >= this.options.end ? 1 : 0)
     if (isPlaying) screen.play(offset)
     else if (isSeek || !fits) screen.pause(offset)
   }
