@@ -147,6 +147,14 @@ INSERT INTO posthog_experimentsavedmetric VALUES
   (7, 1, 'Sales', '{"kind": "ExperimentTrendsQuery"}', '2025-01-01Z');
 CREATE TABLE posthog_experimenttosavedmetric (id serial PRIMARY KEY, experiment_id int, saved_metric_id int, metadata jsonb, created_at timestamptz);
 INSERT INTO posthog_experimenttosavedmetric VALUES (8, 4, 6, '{"type": "primary"}', '2025-01-01Z');
+CREATE TABLE posthog_survey (id uuid PRIMARY KEY, team_id int, name varchar(400), description text, type varchar(40), questions jsonb, conditions jsonb, linked_flag_id int, schedule varchar(40), responses_limit int, response_sampling_limit int, start_date timestamptz, archived bool, created_at timestamptz);
+INSERT INTO posthog_survey VALUES
+  ('00000000-0000-4000-8000-000000000b01', 1, 'Feedback', '', 'popover', '[{"id": "q", "type": "open", "question": "Well?"}]', '{"url": "/a"}', 1, 'once', 0, 5, '2025-01-01Z', false, '2025-01-01Z'),
+  ('00000000-0000-4000-8000-000000000b02', 1, 'Feedback', '', 'api', '[]', NULL, 999, NULL, 9, NULL, NULL, true, '2025-01-01Z');
+CREATE TABLE posthog_survey_actions (id serial PRIMARY KEY, survey_id uuid, action_id int);
+INSERT INTO posthog_survey_actions (survey_id, action_id) VALUES ('00000000-0000-4000-8000-000000000b01', 1);
+CREATE TABLE posthog_surveyresponsearchive (id uuid PRIMARY KEY, team_id int, survey_id uuid, response_uuid uuid, archived_at timestamptz);
+INSERT INTO posthog_surveyresponsearchive VALUES ('00000000-0000-4000-8000-000000000b11', 1, '00000000-0000-4000-8000-000000000b01', '00000000-0000-4000-8000-000000000b99', '2025-01-01Z');
 "#;
 
 const SENDS: &str = "SELECT 'alerts' AS what, id::text, enabled FROM alerts UNION ALL \
@@ -366,6 +374,20 @@ async fn newer_products_arrive_and_wait_for_the_cutover() {
                   LEFT JOIN experiment_saved_metric_links l ON l.saved_metric_id = m.id ORDER BY m.id";
     let expected = json!([{"name": "Sales", "used": 4}, {"name": "Sales (7)", "used": null}]);
     assert_eq!(rows(&fixture, shared).await, expected);
+
+    let surveys = "SELECT name, conditions, linked_flag_id AS flag, responses_limit AS most, archived, \
+                   (SELECT count(*) FROM survey_response_archives a WHERE a.survey_id = s.id) AS hidden \
+                   FROM surveys s ORDER BY id";
+    assert_eq!(
+        rows(&fixture, surveys).await,
+        json!([
+            {"name": "Feedback", "conditions": {"url": "/a", "actions": {"values": [{"id": 1}]}},
+             "flag": 1, "most": null, "archived": false, "hidden": 1},
+            {"name": "Feedback (00000000)", "conditions": null, "flag": null, "most": 9,
+             "archived": true, "hidden": 0},
+        ])
+    );
+    has(&found, "warning surveys [sampling]", "(1)");
 
     // Nothing is said about a second copy, except of what somebody has changed here.
     change(

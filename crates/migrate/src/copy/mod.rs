@@ -27,6 +27,7 @@ mod persons;
 mod prompts;
 mod row;
 mod subscriptions;
+mod surveys;
 mod symbols;
 pub mod tables;
 pub mod write;

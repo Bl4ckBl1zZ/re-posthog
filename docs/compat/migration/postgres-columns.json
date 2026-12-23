@@ -17925,5 +17925,79 @@
   },
   "removed": {},
   "dropped_in": null
+ },
+ "posthog_survey_actions": {
+  "models": [
+   "surveys.Survey.actions"
+  ],
+  "columns": {
+   "id": {
+    "type": "bigint identity",
+    "null": false,
+    "pk": true,
+    "unique": false,
+    "since": "from the model"
+   },
+   "survey_id": {
+    "type": "FK -> surveys.survey",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "action_id": {
+    "type": "FK -> actions.action",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   }
+  },
+  "removed": {},
+  "dropped_in": null
+ },
+ "posthog_surveyresponsearchive": {
+  "models": [
+   "surveys.SurveyResponseArchive"
+  ],
+  "columns": {
+   "id": {
+    "type": "uuid",
+    "null": false,
+    "pk": true,
+    "unique": false,
+    "since": "from the model"
+   },
+   "team_id": {
+    "type": "FK -> posthog.team",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "survey_id": {
+    "type": "FK -> surveys.survey",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "response_uuid": {
+    "type": "uuid",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   },
+   "archived_at": {
+    "type": "timestamptz",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "from the model"
+   }
+  },
+  "removed": {},
+  "dropped_in": null
  }
 }

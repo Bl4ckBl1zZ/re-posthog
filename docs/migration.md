@@ -54,6 +54,7 @@ people would get everything twice. `verify` warns about it.
 | Batch exports to S3 | Copied and **off, also after the cutover**. Look at the folder and the format, then switch them on |
 | Experiments, holdouts, shared metrics | The same. Metrics of the older forms give no result: make them again |
 | Issues, rules, releases and source maps of error tracking | The same. Roles are not assignees here |
+| Surveys | The same. A daily limit on how many people see one does not exist here |
 | AI prompts, early access features | The same |
 
 ## What `verify` compares

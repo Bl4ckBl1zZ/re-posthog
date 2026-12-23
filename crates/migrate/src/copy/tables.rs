@@ -720,6 +720,7 @@ const LATER: &[&[Spec]] = &[
     super::early_access::SPECS,
     super::errors::SPECS,
     super::experiments::SPECS,
+    super::surveys::SPECS,
 ];
 
 /// Everything after the persons.

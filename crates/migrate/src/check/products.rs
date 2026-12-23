@@ -287,12 +287,6 @@ pub const OTHERS: &[(&str, &str, &str, bool)] = &[
         "saved queries and views",
         false,
     ),
-    (
-        "posthog_survey",
-        "NOT archived",
-        "surveys; the answers are events and are copied",
-        false,
-    ),
     ("posthog_notebook", "NOT deleted", "notebooks", false),
     (
         "posthog_comment",
