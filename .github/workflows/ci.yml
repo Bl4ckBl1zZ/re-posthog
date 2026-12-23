@@ -73,6 +73,8 @@ jobs:
       - run: pnpm --dir web lint
       - run: pnpm --dir web test
       - run: pnpm --dir web build
+      - name: Test the comparison with PostHog
+        run: python3 -I -m unittest discover -s tests/differential
   release:
     runs-on: ubuntu-24.04
     timeout-minutes: 30
