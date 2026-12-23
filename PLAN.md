@@ -4,35 +4,38 @@ Owned by the orchestrator. Enough to resume from after an interruption.
 Shared rules for agents: [docs/agent-rules.md](docs/agent-rules.md).
 
 ## State
-Phase 1 is running. Started 2026-12-22. The limit of 8 agents was lifted by the user on
-2026-12-22; the machine limits and the boat cap still apply. All run on the PC.
+Since 2026-12-23 (user: too much process, build faster): no PR per part, no waiting for CI or
+reviews, everything straight to master. Rules for agents: [docs/work/RULES.md](docs/work/RULES.md).
+Phase 1 is merged and wired in `crates/api/src/server.rs`. Features are built in parallel, v1, v2
+and v3 at once. Then one full test, a security review, a migration rehearsal and the release.
 
-| Task | Status | Lane:ports | Owns |
-|---|---|---|---|
-| P0.1 Machine setup and dev tools | merged (PR 2) | | |
-| P0.2 SDK wire formats and fixtures | merged (PR 6) | | |
-| P0.3 Migration inventory | merged (PR 5) | | |
-| P0.5a Skeleton and log contract | merged (PR 1) | | |
-| P0.5b Schemas, contracts, fakes | merged (PR 3) | main:21500 | |
-| A1 On-disk log | PR 21, fixes written; full suite, 60 planted bugs and benchmark started again after the T3 restart | a | crates/capture/src/disk_log |
-| C1 Accounts | PR 8, all 13 fixed (1ce7205), master merged, second security re-check running (rev31) | c | crates/api/src/accounts |
-| C2 Jobs | merged (PR 23) | jobs:22000 | crates/jobs |
-| E1 HogQL | fixing review findings (2 critical); then ClickHouse migration 0003 (own columns) | e | crates/query except insights |
-| F1 Web shell | PR 17 (a68bf0b) green, re-check running (rev32); PR 29 on top (building blocks, account flows; 3df05d3) green, review running (rev33). After PR 8: move sign-in and settings to the generated client | f | web except charts |
-| F2 Charts | merged (PR 7) | charts:22100 | web/src/charts |
-| G1 Migration base and check | PR 11, fixing re-check findings (6 before copy); migration 0009 | g | crates/migrate except convert |
-| G2 Format converters | merged (PR 14) | convert:22200 | crates/migrate/src/convert |
-| H1 Reference PostHog, differential tests | PR 28, fixing 6 high review findings (could say "0 differences" without comparing); then part B: traffic for every insight type, small PRs per area; the filled migration source is in `/home/dev/reference` (stopped) | h | tests/reference, tests/differential, tools/test/reference |
-| H2 SDK, load, crash and browser tests | PR 25, review running | sdke2e:22300 | tests/{sdk,load,crash,e2e}, tools/test |
-| P1 Images, install, backup | PR 12, fixed (1892bcb), re-check running | pack:22400 | deploy, Dockerfile, docs/install.md, docs/operations.md |
-| A2 Capture endpoints | PR 18, fixing re-check findings (2 high: small requests starved, windows charged in full), then short re-check of those | cap:22500 | crates/capture except disk_log |
-| A3 Ingestion, writer, GeoIP, mirror | PR 24, fixing review findings (4 high); then `prepare` and `ingested_event` | ingest:22600 | crates/ingest |
-| B1 Persons, groups, merges | PR 16, fixing review findings (3 high); migration 0007 | b | crates/persons |
-| D1 Flags and remote config | PR 15, last fixes done (aaff8cd); repeating the comparison with PostHog on 3,000 random projects, then merge | d | crates/flags |
-| R1 Recording storage and API | PR 27 (migration 0008), re-check running (rev30); then `prepare` | replay:22700 | crates/replay |
-| O1, O2 Overflow builds on boat.dev | merged (PR 10, 22); PR 26 (skip VMs with a full disk, delete nothing) merged and installed | - | tools/dev/boat-run |
-| G3 Copy of app data | after G1, G2 | | crates/migrate/src/copy |
-| Start-up wiring in `main` | orchestrator, once A, B, C, E are merged | | |
+| Agent | Now | Then |
+|---|---|---|
+| E1 | trends, funnels | persons behind a point, action and cohort filters |
+| D1 | flags UI | |
+| B1 | definitions, persons and groups UI | annotations |
+| G2 | insights, server and UI | |
+| G1 | migrate copy | verify, cutover, rollback guide |
+| A3 | history of events and recordings | mirror end to end |
+| A2 | error tracking | |
+| C2 | destinations, batch exports | |
+| A1 | replay player UI | |
+| H2 | SDK, load, crash tests on the real server | browser tests of each feature |
+| H1 | snapshots of the real PostHog | compare every insight query, fix differences |
+| C1 | accounts: 11 security points, reset-password | |
+| R1 | recordings: 9 points about loss | |
+| F1 | web building blocks, generated client | |
+| P1 | backup, restore, real image install | |
+| N1 | retention, paths, lifecycle, stickiness | |
+| N2 | experiments | |
+| N3 | actions, cohorts | |
+| N4 | dashboards, sharing, search, home | |
+| N5 | web analytics | |
+| N6 | surveys | |
+| N7 | SQL editor UI | events explorer |
+| N8 | logs and traces | |
+| N9 | AI observability, MCP | |
+| N10 | alerts, subscriptions, admin page, metrics | |
 
 ## Machine facts (measured 2026-12-22)
 - WSL distro `rewrite` (Ubuntu 24.04, systemd), disk in `C:\Users\user\rewrite\wsl`

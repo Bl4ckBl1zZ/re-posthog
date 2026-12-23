@@ -21,9 +21,10 @@ Speed first. No pull requests, no waiting for CI, no review rounds, no planted b
 has `crates/api/src/server.rs`), use master. `crates/api/tests/server.rs` runs the whole server.
 
 ## Numbers for migrations
-Postgres: 0010 copy of app data; 0011 cohorts, actions, definitions; 0012 insights, dashboards;
-0013 destinations, alerts; 0014 error tracking; 0015 surveys; 0016 experiments; 0017 web analytics;
-0018 recordings; 0019 accounts; 0020 logs; 0021 AI. ClickHouse: 0004 error tracking; 0005 logs; 0006 AI.
+Postgres: 0010 copy of app data; 0011 definitions; 0012 insights;
+0013 destinations; 0014 error tracking; 0015 surveys; 0016 experiments; 0017 web analytics;
+0018 recordings; 0019 accounts; 0020 logs; 0021 AI; 0022 cohorts,
+actions; 0023 dashboards; 0024 alerts. ClickHouse: 0004 error tracking; 0005 logs; 0006 AI.
 Files have the number and a name; add ClickHouse ones to `crates/core/src/schema.rs`.
 
 ## Where things go
@@ -33,3 +34,9 @@ Files have the number and a name; add ClickHouse ones to `crates/core/src/schema
 - Web: `web/src/features/<name>/`, see `web/README.md`. Charts are in `web/src/charts`.
 - PostHog for comparison, read only: `C:\Users\user\rewrite\ref\posthog`. Copy behaviour and
   stored formats, not code. `docs/compat` has notes.
+
+## Many agents, one PC
+About 25 agents share 4 build slots. Write a lot of code, then build once: `cargo check -p <crate>`
+first, then only the tests of your crate. When `dev run` waits longer than two minutes, use a VM:
+`wsl -d rewrite -e dev boat-run <lane> '<path>' -- <cmd>`. Work on the web app needs no slot for
+editing and type checks are light, so do those locally.
