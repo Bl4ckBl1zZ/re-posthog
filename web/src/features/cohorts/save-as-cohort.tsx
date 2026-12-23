@@ -15,18 +15,20 @@ interface SaveAsCohortProps {
   teamId: number
   /** An `ActorsQuery`, or SQL with a column `person_id` or `distinct_id`. */
   query: QueryNode
+  /** Filters of a dashboard that the persons were found with. */
+  filters?: Record<string, unknown> | undefined
   /** A name to start with. */
   name?: string
 }
 
 /** Keeps the persons that a query finds now as a static cohort. */
-export function SaveAsCohort({ teamId, query, name: suggested = '' }: SaveAsCohortProps) {
+export function SaveAsCohort({ teamId, query, filters, name: suggested = '' }: SaveAsCohortProps) {
   const queryClient = useQueryClient()
   const [open, setOpen] = useState(false)
   const [name, setName] = useState(suggested)
   const [made, setMade] = useState<Cohort | null>(null)
   const save = useMutation({
-    mutationFn: () => createCohort(teamId, { name, is_static: true, query }),
+    mutationFn: () => createCohort(teamId, { name, is_static: true, query, ...(filters && { filters_override: filters }) }),
     onSuccess: async (cohort) => {
       setMade(cohort)
       await queryClient.invalidateQueries({ queryKey: ['cohorts', teamId, 'list'] })
@@ -51,7 +53,9 @@ export function SaveAsCohort({ teamId, query, name: suggested = '' }: SaveAsCoho
         description={
           made
             ? 'Its persons are added in the background. That can take a minute.'
-            : 'All persons that are found now, also those that are not in the list here. Later ones are not added.'
+            : `All persons that are found now, also those that are not in the list here. Later ones are not added.${
+                filters ? ' The filters of the dashboard are used as they are now: changing them later does not change the cohort.' : ''
+              }`
         }
       >
         {made ? (

@@ -8,6 +8,7 @@ use app_core::context::Context;
 use app_core::error::{ApiError, ErrorBody};
 use app_core::http::{Input, Page, PageQuery, Params, QueryOf, contains_pattern};
 use app_core::ids::{ProjectId, TeamId};
+use app_core::query::{Freshness, QueryRequest};
 use app_core::user_json;
 use app_query::engine::load_target;
 use app_query::hogql::{Options, compile};
@@ -197,6 +198,11 @@ pub struct CohortChange {
     /// persons are added to the new static cohort.
     #[schema(value_type = Option<Object>)]
     query: Option<Value>,
+    /// Filters of a dashboard, for a `query` that lists the persons behind one of its tiles.
+    /// They become a part of the stored query, so a later change of the dashboard changes
+    /// nothing here.
+    #[schema(value_type = Option<Object>)]
+    filters_override: Option<Value>,
     /// Uuids of persons for the new static cohort.
     #[serde(default, rename = "_create_static_person_ids")]
     person_ids: Vec<Uuid>,
@@ -410,7 +416,18 @@ async fn make(
             let detail = "Send at most 1,000 persons at once.";
             return Err(ApiError::invalid("_create_static_person_ids", detail));
         }
-        let query = change.query.filter(|query| !query.is_null());
+        let mut query = change.query.filter(|query| !query.is_null());
+        let over = change.filters_override.filter(|over| !over.is_null());
+        if let Some(over) = over {
+            let missing = || ApiError::invalid("filters_override", "This needs a query.");
+            let request = QueryRequest {
+                query: query.ok_or_else(missing)?,
+                filters_override: Some(over),
+                variables_override: None,
+                freshness: Freshness::Recalculate,
+            };
+            query = Some(context.query.with_overrides(&request)?);
+        }
         if let Some(query) = &query {
             check_query(context, access.team.id, query).await?;
         }

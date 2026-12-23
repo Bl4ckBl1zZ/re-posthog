@@ -106,4 +106,11 @@ pub trait QueryEngine: Send + Sync {
         let _ = (team, query);
         Err(ApiError::invalid("query", "This needs the query engine."))
     }
+
+    /// An `ActorsQuery` with the overrides of the request inside, which finds the same
+    /// persons as the request. To keep a query apart from its dashboard.
+    fn with_overrides(&self, request: &QueryRequest) -> Result<Value, ApiError> {
+        let _ = request;
+        Err(ApiError::invalid("query", "This needs the query engine."))
+    }
 }
