@@ -6,7 +6,7 @@ use app_core::ids::TeamId;
 use chrono_tz::Tz;
 
 use super::bots::virtual_property;
-use super::channel::{ChannelRule, Entry, channel_type};
+use super::channel::{ChannelRule, Entry, channel_type, domain_type};
 use super::error::{Error, Result, Span};
 use super::sql::*;
 use super::types::{Base, Type};
@@ -96,6 +96,8 @@ pub(crate) enum View {
     Sessions,
     CohortPeople,
     Replays,
+    Logs,
+    Spans,
 }
 
 pub(crate) struct ColumnInfo {
@@ -328,8 +330,82 @@ const REPLAYS: &[ColumnInfo] = &[
     column("snapshot_source", Base::String, "web or mobile"),
 ];
 
+/// Attributes are read as `attributes.name`. The text is empty if one is missing.
+const LOGS: &[ColumnInfo] = &[
+    column("uuid", Base::Uuid, "Id of the log line"),
+    column("timestamp", Base::UtcTime, "When it was written"),
+    column("observed_timestamp", Base::UtcTime, "When it was received"),
+    column("body", Base::String, "The text"),
+    hidden("message", Base::String, "Same as body"),
+    column("severity_text", Base::String, "Such as info or error"),
+    column(
+        "severity_number",
+        Base::Int,
+        "1 to 24, 17 and up are errors",
+    ),
+    hidden("level", Base::String, "Same as severity_text"),
+    column("service_name", Base::String, "The service that wrote it"),
+    column("trace_id", Base::String, "Same as trace_spans.trace_id"),
+    column("span_id", Base::String, "Same as trace_spans.span_id"),
+    column("attributes", Base::Map, "Attributes of the line"),
+    column(
+        "resource_attributes",
+        Base::Map,
+        "Attributes of the service",
+    ),
+    column(
+        "resource_fingerprint",
+        Base::Int,
+        "Same for the same service",
+    ),
+    column("instrumentation_scope", Base::String, "The library"),
+    column(
+        "event_name",
+        Base::String,
+        "Name of the event, if it is one",
+    ),
+    hidden("time_bucket", Base::UtcTime, "The day in UTC"),
+];
+
+const SPANS: &[ColumnInfo] = &[
+    column("uuid", Base::Uuid, "Id of the row"),
+    column("trace_id", Base::String, "Id of the trace"),
+    column("span_id", Base::String, "Id of the span"),
+    column("parent_span_id", Base::String, "The span around it"),
+    column("is_root_span", Base::Bool, "Whether no span is around it"),
+    column("name", Base::String, "Name of what was done"),
+    column("kind", Base::Int, "2 is a server, 3 a client"),
+    column("timestamp", Base::UtcTime, "Start"),
+    column("end_time", Base::UtcTime, "End"),
+    column("observed_timestamp", Base::UtcTime, "When it was received"),
+    column("duration_nano", Base::Int, "Billionths of a second"),
+    column("status_code", Base::Int, "0 unknown, 1 good, 2 error"),
+    column("service_name", Base::String, "The service"),
+    column("attributes", Base::Map, "Attributes of the span"),
+    column(
+        "resource_attributes",
+        Base::Map,
+        "Attributes of the service",
+    ),
+    column(
+        "resource_fingerprint",
+        Base::Int,
+        "Same for the same service",
+    ),
+    column("instrumentation_scope", Base::String, "The library"),
+    column("events", Base::Array, "Events in the span, each as JSON"),
+    column("links", Base::Array, "Links to other spans, each as JSON"),
+    hidden("time_bucket", Base::UtcTime, "The day in UTC"),
+];
+
+/// Columns of persons in PostHog that say where they came from first.
+const FIRST_VISIT: [&str; 2] = [
+    "$virt_initial_channel_type",
+    "$virt_initial_referring_domain_type",
+];
+
 /// Names for `FROM`.
-pub(crate) const TABLES: [(&str, View, &str); 6] = [
+pub(crate) const TABLES: [(&str, View, &str); 8] = [
     ("events", View::Events, "All events"),
     ("persons", View::Persons, "All persons"),
     ("groups", View::Groups(None), "All groups"),
@@ -340,7 +416,16 @@ pub(crate) const TABLES: [(&str, View, &str); 6] = [
         View::Replays,
         "One row for each recording",
     ),
+    ("logs", View::Logs, "All log lines"),
+    ("trace_spans", View::Spans, "All spans of traces"),
 ];
+
+/// A table by its name. PostHog's names can start with `posthog`.
+pub(crate) fn table(name: &str) -> Option<View> {
+    let name = name.strip_prefix("posthog.").unwrap_or(name);
+    let found = TABLES.iter().find(|(known, ..)| *known == name);
+    found.map(|(_, view, _)| *view)
+}
 
 impl View {
     pub(crate) fn columns(self) -> &'static [ColumnInfo] {
@@ -351,6 +436,8 @@ impl View {
             Self::Sessions => SESSIONS,
             Self::CohortPeople => COHORT_PEOPLE,
             Self::Replays => REPLAYS,
+            Self::Logs => LOGS,
+            Self::Spans => SPANS,
         }
     }
 }
@@ -634,7 +721,9 @@ impl TableUse {
         let joined =
             ["person", "session", "poe", "pdi"].contains(&name) || group_index(name, env).is_some();
         let replay = self.view == View::Replays && ["person", "person_id"].contains(&name);
-        own || replay || name == "team_id" || (self.view == View::Events && joined)
+        let first = self.view == View::Persons && FIRST_VISIT.contains(&name);
+        let joined = self.view == View::Events && joined;
+        own || replay || first || joined || name == "team_id"
     }
 
     /// A column by its path, such as `["person", "properties", "email"]`.
@@ -741,6 +830,8 @@ impl TableUse {
             View::Sessions => "sessions",
             View::CohortPeople => "cohort_people",
             View::Replays => "session_replay_events",
+            View::Logs => "logs",
+            View::Spans => "trace_spans",
         };
         let error = Error::new(format!("Table `{table}` has no column `{name}`."), span);
         if name.starts_with('$') && self.view == View::Events {
@@ -797,6 +888,43 @@ impl TableUse {
         json_value(shared, row("properties"), path)
     }
 
+    /// `$virt_initial_channel_type` and the like: PostHog's columns that say where a person
+    /// came from first. `properties` are those of the person.
+    fn first_visit(
+        &mut self,
+        shared: &mut Shared,
+        properties: &Sql,
+        name: &str,
+    ) -> Option<(Sql, Type)> {
+        let mut read = |name: &str| {
+            let path = [Key::Name(format!("$initial_{name}"))];
+            match self.view {
+                View::Persons => self.person_property(shared, &path),
+                _ => json_value(shared, properties.clone(), &path),
+            }
+        };
+        match name {
+            "$virt_initial_channel_type" => {
+                let entry = Entry {
+                    source: read("utm_source"),
+                    medium: read("utm_medium"),
+                    campaign: read("utm_campaign"),
+                    domain: read("referring_domain"),
+                    url: read("current_url"),
+                    gclid: read("gclid"),
+                    fbclid: read("fbclid"),
+                    gad_source: read("gad_source"),
+                };
+                Some((channel_type(shared, entry), Type::new(Base::String)))
+            }
+            "$virt_initial_referring_domain_type" => {
+                let kind = domain_type(read("referring_domain"));
+                Some((kind, Type::nullable(Base::String)))
+            }
+            _ => None,
+        }
+    }
+
     fn property(
         &mut self,
         shared: &mut Shared,
@@ -815,6 +943,11 @@ impl TableUse {
             if let Some(found) = virtual_property(name, &agent, &lib) {
                 return found;
             }
+        }
+        if let (Some(PropertyOwner::Person), [Key::Name(name)]) = (owner, path)
+            && let Some(found) = self.first_visit(shared, &json, name)
+        {
+            return found;
         }
         let value = match owner {
             Some(PropertyOwner::Event) => self.event_property(shared, path),
@@ -906,6 +1039,12 @@ impl TableUse {
             // Only ever the own one, so a condition with another finds nothing.
             return Ok((Sql::Int(env.team.0), Type::new(Base::Int)));
         }
+        if self.view == View::Persons
+            && rest.is_empty()
+            && let Some(found) = self.first_visit(shared, &row("properties"), first)
+        {
+            return Ok(found);
+        }
         let info = self
             .view
             .columns()
@@ -954,6 +1093,17 @@ impl TableUse {
             },
             View::Sessions => self.session_column(shared, first),
             View::Replays => replay_column(first),
+            View::Logs | View::Spans => match (first, rest) {
+                ("attributes" | "resource_attributes", [Key::Name(name)]) => {
+                    let value = func("arrayElement", [row(info.name), shared.text(name)]);
+                    return Ok((value, Type::new(Base::String)));
+                }
+                ("message", _) => row("body"),
+                ("level", _) => row("severity_text"),
+                ("time_bucket", _) => func("toStartOfDay", [row("timestamp")]),
+                ("events" | "links", _) => func("JSONExtractArrayRaw", [row(info.name)]),
+                _ => row(info.name),
+            },
         };
         let kind = match first {
             "$is_bounce" => Type::nullable(Base::Bool),
@@ -1181,6 +1331,12 @@ impl TableUse {
                 let json = row("person_properties");
                 return Ok(self.property(shared, Some(PropertyOwner::Person), json, rest));
             }
+            [Key::Name(name)] if name.starts_with("$virt_") && !current => {
+                let found = self.first_visit(shared, &row("person_properties"), name);
+                if let Some(found) = found {
+                    return Ok(found);
+                }
+            }
             [Key::Name(name)] if name == "created_at" && !current => {
                 return Ok((row("person_created_at"), Type::new(Base::UtcTime)));
             }
@@ -1384,6 +1540,14 @@ impl TableUse {
                 filters.extend(bounds.map(|(op, limit)| infix(op, row("first_timestamp"), limit)));
                 select.group_by = vec![row("session_id")];
                 self.columns.push(key("session_id"));
+            }
+            View::Logs | View::Spans => {
+                select.from = Some(scan(match self.view {
+                    View::Logs => Table::Logs,
+                    _ => Table::Spans,
+                }));
+                // Old ones leave the disk some time later.
+                filters.push(infix(">", row("expires_at"), func("now", [])));
             }
         }
         if self.columns.is_empty() {

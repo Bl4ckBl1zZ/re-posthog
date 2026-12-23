@@ -6,6 +6,7 @@ import { queryAnswers } from '@/testing/query'
 import { renderApp } from '@/testing/render'
 import { sent, type World } from '@/testing/world'
 
+import { LOSS_TEXT } from './loss'
 import { insights } from './mock'
 
 const lastQuery = (world: World) => sent(world, 'POST', '/api/environments/1/query/').at(-1)?.query as Record<string, unknown> | undefined
@@ -95,6 +96,7 @@ test('duplicates and deletes', async () => {
   await user.click(await screen.findByRole('menuitem', { name: 'Duplicate' }))
   await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Save' }))
   expect(await screen.findByRole('heading', { name: 'From visit to order (copy)' })).toBeTruthy()
+  expect(sent(world, 'POST', '/api/projects/1/insights/')[0]).toMatchObject({ copy_of: 2 })
   expect(insights(world).items.at(-1)).toMatchObject({ tags: ['shop'], query: insights(world).items[1]?.query })
 
   await user.click(screen.getByRole('button', { name: 'More' }))
@@ -164,8 +166,15 @@ test('trends as a box plot and as heat maps', async () => {
 })
 
 test('says that a copied insight lost something', async () => {
-  renderApp('/project/1/insights/insight1', (world) => {
-    Object.assign(insights(world).items[0]!, { import_outcome: 'kept_only' })
+  const { user, world } = renderApp('/project/1/insights/insight1', (world) => {
+    insights(world).items[0]!.import_loss = [{ path: 'properties[0]', message: 'the key is missing' }]
   })
-  expect(await screen.findByText(/part of it could not be read/)).toBeTruthy()
+  expect((await screen.findByText('the key is missing')).textContent).toContain('properties[0]')
+  // Also in the chart, and so in the image and the CSV.
+  const chart = await screen.findByRole('figure', { name: 'Visits per day' })
+  expect(await within(chart).findByText(LOSS_TEXT)).toBeTruthy()
+
+  await user.click(screen.getByRole('button', { name: 'I have checked it, hide this' }))
+  await waitFor(() => expect(screen.queryByText(LOSS_TEXT)).toBeNull())
+  expect(sent(world, 'PATCH', '/api/projects/1/insights/insight1/')).toEqual([{ import_loss: null }])
 })

@@ -9,7 +9,7 @@ use utoipa::ToSchema;
 use crate::engine::{HogQlQuery, QueryError, Target, read};
 use crate::hogql::ast::{Expr, ExprKind};
 use crate::hogql::lexer::{Spanned, Token, tokenize_lenient};
-use crate::hogql::schema::{TABLES, View, group_index};
+use crate::hogql::schema::{TABLES, View, group_index, table};
 use crate::hogql::types::Type;
 use crate::hogql::{self, Options, Span, build, compile, functions, parse_expr, parse_query};
 use crate::work::aside;
@@ -327,14 +327,14 @@ fn names(text: &str, cursor: usize) -> Names {
             let Some(name) = word(index + 1) else {
                 continue;
             };
-            let Some((_, view, _)) = TABLES.iter().find(|(table, ..)| *table == name) else {
+            let Some(view) = table(&name) else {
                 continue;
             };
             let named = tokens
                 .get(index + 2)
                 .is_some_and(|token| is_word(token, &["as"]));
             let alias = word(index + if named { 3 } else { 2 });
-            names.tables.push((alias.unwrap_or(name), *view));
+            names.tables.push((alias.unwrap_or(name), view));
         } else if is_word(token, &["as"]) && token.span.end != cursor {
             let query = matches!(
                 tokens.get(index + 1),

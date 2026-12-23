@@ -1,6 +1,7 @@
 import { queryOptions } from '@tanstack/react-query'
 
 import { type Page, projectPath, request } from '@/api/request'
+import type { ImportLoss } from '@/features/insights/loss'
 
 // The settings inside an alert are JSON for the server's own description, so the types are here.
 
@@ -78,7 +79,7 @@ export interface AlertCheck {
 
 export interface Alert extends Omit<AlertInput, 'insight' | 'subscribed_users'> {
   id: string
-  insight: { id: number; short_id: string; name: string }
+  insight: { id: number; short_id: string; name: string; import_loss?: ImportLoss }
   insight_display_name: string
   subscribed_users: Person[]
   created_by: Person | null

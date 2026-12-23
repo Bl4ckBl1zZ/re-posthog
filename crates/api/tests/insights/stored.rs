@@ -144,7 +144,10 @@ impl Project<'_> {
             _ => convert_insight(None, Some(&stored)),
         };
         let outcome = conversion.outcome;
-        let lossy = conversion.notes.iter().filter(|note| note.kind == NoteKind::Lossy);
+        let lossy = conversion
+            .notes
+            .iter()
+            .filter(|note| note.kind == NoteKind::Lossy);
         let lost = conversion.lost.iter().map(|note| ("lost", note));
         let lost = lost.chain(lossy.map(|note| ("lossy", note)));
         let lost = lost

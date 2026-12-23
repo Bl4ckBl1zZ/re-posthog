@@ -10,6 +10,7 @@ import { TextField } from '@/components/field'
 import { Form } from '@/components/form'
 import { EmptyState, ErrorState, LoadingState } from '@/components/states'
 import { TimeAgo } from '@/components/time'
+import { LossMark } from '@/features/insights/loss'
 
 import { type SharedObject, sharedQuery, sharedTileQuery, type TileInsight, unlock } from './api'
 import { GroupedGrid } from './grouped-grid'
@@ -187,7 +188,8 @@ function SharedTile({ token, pass, tile, insight, color, description, timezone }
         color={color}
         footer={
           answer?.last_refresh && (
-            <p className="flex h-7 shrink-0 items-center px-3 text-xs text-muted">
+            <p className="flex h-7 shrink-0 items-center gap-1 px-3 text-xs text-muted">
+              <LossMark loss={insight.import_loss} />
               <TimeAgo value={answer.last_refresh} />
             </p>
           )

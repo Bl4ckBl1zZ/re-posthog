@@ -645,7 +645,10 @@ impl Compiler<'_> {
         let alias = table.alias.clone();
         let label = match (&alias, &table.source) {
             (Some(alias), _) => Some(alias.clone()),
-            (None, ast::TableSource::Name(name)) => Some(name.clone()),
+            (None, ast::TableSource::Name(name)) => {
+                let name = name.strip_prefix("posthog.").unwrap_or(name);
+                Some(name.to_owned())
+            }
             (None, ast::TableSource::Query(_)) => None,
         };
         let known = |binding: &Binding| label.is_some() && binding.alias() == label.as_deref();
@@ -690,20 +693,19 @@ impl Compiler<'_> {
                         (Source::Query(Box::new(query), name), binding)
                     }
                     None => {
-                        let known = |name: &str| TABLES.iter().find(|(known, ..)| *known == name);
                         // PostHog's tables before duplicates are left out.
                         let raw = || match text.strip_prefix("raw_") {
                             Some("cohort_people") | None => None,
-                            Some(name) => known(name),
+                            Some(name) => super::schema::table(name),
                         };
-                        let Some((_, view, _)) = known(text).or_else(raw) else {
+                        let Some(view) = super::schema::table(text).or_else(raw) else {
                             return Err(self.unknown_table(text, table.span));
                         };
-                        if *view == View::CohortPeople {
+                        if view == View::CohortPeople {
                             // Every use has all versions in it.
                             self.charge(self.shared.env.cohorts.len(), table.span)?;
                         }
-                        let binding = Binding::Table(label, Box::new(TableUse::new(*view, name)));
+                        let binding = Binding::Table(label, Box::new(TableUse::new(view, name)));
                         (Source::With(name, name), binding)
                     }
                 }
@@ -1273,7 +1275,7 @@ impl Compiler<'_> {
                     View::Groups(_) => (FilterScope::Group, "created_at"),
                     View::Sessions => (FilterScope::Session, "$start_timestamp"),
                     View::Replays => (FilterScope::Session, "start_time"),
-                    View::CohortPeople => return None,
+                    View::CohortPeople | View::Logs | View::Spans => return None,
                 };
                 Some((alias.clone(), table.view, scope, time))
             }

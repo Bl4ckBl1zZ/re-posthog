@@ -7,8 +7,8 @@ import { useMutation } from '@/api/mutation'
 import { type QueryNode, useQueryRun } from '@/api/query'
 import { ApiError } from '@/api/request'
 import { useCurrentProject, useTeamId } from '@/app/session'
+import { ChartCaution } from '@/charts'
 import { Badge } from '@/components/badge'
-import { Banner } from '@/components/banner'
 import { Button, IconButton, LinkButton } from '@/components/button'
 import { CodeEditor } from '@/components/code-editor'
 import { ConfirmDialog } from '@/components/dialog'
@@ -28,6 +28,7 @@ import { createInsight, type Insight, type InsightChanges, insightQuery, markVie
 import { DashboardsDialog, DetailsDialog, HistoryPanel } from './dialogs'
 import { QueryEditor, QueryToolbar } from './editor'
 import { InsightResult } from './insight-result'
+import { LOSS_TEXT, LossBanner } from './loss'
 import { PersonsPanel } from './persons-panel'
 import {
   defaultQuery,
@@ -119,7 +120,7 @@ function InsightEditor({ insight, type, q }: InsightEditorProps) {
 
   const refreshLists = () => client.invalidateQueries({ queryKey: ['insights', teamId, 'list'] })
   const create = useMutation({
-    mutationFn: (details: InsightChanges) => createInsight(teamId, { ...details, query: withSource(stored, source) }),
+    mutationFn: (details: InsightChanges) => createInsight(teamId, { ...details, query: withSource(stored, source), ...(insight && { copy_of: insight.id }) }),
     onSuccess: async (created) => {
       client.setQueryData(insightQuery(teamId, created.short_id).queryKey, created)
       void refreshLists()
@@ -137,7 +138,7 @@ function InsightEditor({ insight, type, q }: InsightEditorProps) {
       client.setQueryData(insightQuery(teamId, saved.short_id).queryKey, saved)
       void refreshLists()
       void client.invalidateQueries({ queryKey: ['insights', teamId, 'history', saved.short_id] })
-      if (changes.dashboards) void client.invalidateQueries({ queryKey: ['dashboards', teamId] })
+      if (changes.dashboards || changes.import_loss === null) void client.invalidateQueries({ queryKey: ['dashboards', teamId] })
       if (changes.query) {
         // What was changed while it was on its way stays.
         const sent = sourceOf(changes.query)
@@ -240,12 +241,13 @@ function InsightEditor({ insight, type, q }: InsightEditorProps) {
         }
       />
       <div className="flex min-w-0 flex-col gap-4">
-        {['kept_only', 'failed'].includes(insight?.import_outcome ?? '') && (
-          <Banner tone="warning">
-            This insight was copied from PostHog, and part of it could not be read or is not supported here. Its numbers may
-            differ. Check its settings and save it to hide this message.
-          </Banner>
-        )}
+        <LossBanner loss={insight?.import_loss}>
+          <p className="mt-2">
+            <Button size="sm" loading={update.isPending} onClick={() => update.mutate({ import_loss: null })}>
+              I have checked it, hide this
+            </Button>
+          </p>
+        </LossBanner>
         {isInsightQuery(source) && <KindPicker query={source} onChange={change} />}
         <div className="grid min-w-0 items-start gap-4 lg:grid-cols-[22rem_minmax(0,1fr)]">
           <div className="order-2 min-w-0 lg:order-1">
@@ -277,17 +279,19 @@ function InsightEditor({ insight, type, q }: InsightEditorProps) {
             >
               {(answer) => (
                 <div className="p-4">
-                  <InsightResult
-                    query={withSource(stored, settled)}
-                    results={answer.results}
-                    columns={answer.columns}
-                    types={answer.types}
-                    title={insight?.name || derived}
-                    timezone={answer.timezone || team.timezone}
-                    computedAt={answer.last_refresh}
-                    height={360}
-                    onPick={setActors}
-                  />
+                  <ChartCaution value={insight?.import_loss ? LOSS_TEXT : null}>
+                    <InsightResult
+                      query={withSource(stored, settled)}
+                      results={answer.results}
+                      columns={answer.columns}
+                      types={answer.types}
+                      title={insight?.name || derived}
+                      timezone={answer.timezone || team.timezone}
+                      computedAt={answer.last_refresh}
+                      height={360}
+                      onPick={setActors}
+                    />
+                  </ChartCaution>
                   <RatesNote teamId={teamId} query={settled} />
                 </div>
               )}

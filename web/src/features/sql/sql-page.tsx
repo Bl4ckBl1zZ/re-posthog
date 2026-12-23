@@ -18,6 +18,8 @@ import { isComplete, PropertyFilterEditor } from '@/components/property-filter'
 import { Switch } from '@/components/switch'
 import { Tabs } from '@/components/tabs'
 import { toast } from '@/components/toast'
+import { insightQuery } from '@/features/insights/api'
+import { LOSS_TEXT, LossBanner } from '@/features/insights/loss'
 import { copyText } from '@/lib/clipboard'
 import { useSettled } from '@/lib/use-settled'
 
@@ -79,6 +81,9 @@ function Editor({ teamId, timezone }: { teamId: number; timezone: string }) {
   }
 
   const client = useQueryClient()
+  const shortId = active.insight?.short_id
+  const saved = useQuery({ ...insightQuery(teamId, shortId ?? ''), enabled: shortId !== undefined }).data
+  const loss = shortId === undefined ? null : saved?.import_loss
   const save = useMutation({
     mutationFn: (tab: SqlTab) => updateInsight(teamId, tab.insight?.short_id ?? '', { query: toInsight(tab.draft, variables) }),
     onSuccess: async (_, tab) => {
@@ -185,7 +190,9 @@ function Editor({ teamId, timezone }: { teamId: number; timezone: string }) {
           {usesFilters(draft.sql) && (
             <Filters teamId={teamId} filters={draft.filters} onChange={(filters) => changeDraft(active.id, { filters })} />
           )}
+          <LossBanner loss={loss} />
           <Results
+            caution={loss ? LOSS_TEXT : null}
             key={`results ${active.id}`}
             run={run}
             teamId={teamId}
@@ -207,6 +214,7 @@ function Editor({ teamId, timezone }: { teamId: number; timezone: string }) {
         <SaveDialog
           teamId={teamId}
           tab={active}
+          copyOf={shortId === undefined ? undefined : saved?.id}
           variables={variables}
           onClose={() => setDialog(null)}
           onSaved={(insight) => {
@@ -395,16 +403,18 @@ function Filters({ teamId, filters, onChange }: FiltersProps) {
 interface SaveDialogProps {
   teamId: number
   tab: SqlTab
+  /** Id of the insight that it was opened from. */
+  copyOf: number | undefined
   variables: readonly Variable[]
   onClose: () => void
   onSaved: (insight: { short_id: string; name: string }) => void
 }
 
-function SaveDialog({ teamId, tab, variables, onClose, onSaved }: SaveDialogProps) {
+function SaveDialog({ teamId, tab, copyOf, variables, onClose, onSaved }: SaveDialogProps) {
   const client = useQueryClient()
   const save = useMutation({
     mutationFn: (body: { name: string; description: string }) =>
-      createInsight(teamId, { ...body, query: toInsight(tab.draft, variables) }),
+      createInsight(teamId, { ...body, query: toInsight(tab.draft, variables), ...(copyOf !== undefined && { copy_of: copyOf }) }),
     onSuccess: async ({ short_id, name }) => {
       toast.success('Insight saved', 'It is in the list of insights.')
       onSaved({ short_id, name })

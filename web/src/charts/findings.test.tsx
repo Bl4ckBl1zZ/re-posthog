@@ -21,6 +21,7 @@ import {
   type RetentionResult,
   type TrendResult,
 } from '.'
+import { ChartCaution } from './core/caution'
 import { toCsv, cell } from './core/csv'
 import { formatTicks, formatValue } from './core/format'
 import { truncate } from './core/measure'
@@ -471,6 +472,16 @@ describe('16. map', () => {
 })
 
 describe('low', () => {
+  test('a caution is the last line of the CSV, and below the chart', async () => {
+    const chart = (
+      <ChartCaution value="Can be wrong, or not">
+        <BarChart title="x" results={[trend('Chrome', [], { aggregated_value: 7 })]} />
+      </ChartCaution>
+    )
+    expect((await csv(chart)).split('\r\n').at(-1)).toBe('"Can be wrong, or not"')
+    expect(screen.getByText('Can be wrong, or not')).toBeTruthy()
+  })
+
   test('CSV: a formula behind spaces, a leading line break, numbers', () => {
     const rows = ['  =1+1', '\n=1', 'a=1', '-5', ' plain'].map((text) => [cell(text), cell(-5)])
     expect(toCsv({ columns: ['a', 'b'], rows }).split('\r\n').slice(1)).toEqual(["'  =1+1,-5", '"\'\n=1",-5', 'a=1,-5', "'-5,-5", ' plain,-5'])

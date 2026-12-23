@@ -170,9 +170,32 @@ pub struct Insight {
     pub short_id: String,
     pub name: String,
     pub query: Value,
+    /// What the copy from PostHog lost of it, if it did.
+    pub import_loss: Option<Value>,
 }
 
+/// Of the insight `i`.
+macro_rules! insight_columns {
+    () => {
+        concat!(
+            "i.id, i.short_id, i.name, i.query, ",
+            app_core::import_loss!("i"),
+            " AS import_loss"
+        )
+    };
+}
+pub(crate) use insight_columns;
+
 impl Insight {
+    /// Goes with each of its numbers. What is lost stays in the app: messages can go to
+    /// people who have no access.
+    /// `around`: whether filters of the dashboard lost something too.
+    pub fn warning(&self, around: bool) -> Option<String> {
+        const TEXT: &str = "Caution: part of this insight was lost in the move from PostHog, so its \
+                            numbers can be wrong. Open it to see what is missing.";
+        (around || self.import_loss.is_some()).then(|| TEXT.into())
+    }
+
     pub fn title(&self) -> &str {
         match self.name.as_str() {
             "" => "Untitled insight",
@@ -183,14 +206,16 @@ impl Insight {
 
 /// An insight that the environment shows: its own, or one of the project's main one.
 pub async fn insight(pool: &PgPool, team: &Team, id: i64) -> Result<Option<Insight>, ApiError> {
-    let found = sqlx::query_as(
-        "SELECT id, short_id, name, query FROM insights
-         WHERE id = $1 AND team_id IN ($2, $3) AND deleted_at IS NULL",
-    )
-    .bind(id)
-    .bind(team.id)
-    .bind(team.project_id.0)
-    .fetch_optional(pool);
+    const FIND: &str = concat!(
+        "SELECT ",
+        insight_columns!(),
+        " FROM insights i WHERE i.id = $1 AND i.team_id IN ($2, $3) AND i.deleted_at IS NULL"
+    );
+    let found = sqlx::query_as(FIND)
+        .bind(id)
+        .bind(team.id)
+        .bind(team.project_id.0)
+        .fetch_optional(pool);
     Ok(found.await?)
 }
 

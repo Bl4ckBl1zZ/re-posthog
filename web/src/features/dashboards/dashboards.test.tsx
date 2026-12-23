@@ -1,6 +1,7 @@
-import { render, screen, waitFor, within } from '@testing-library/react'
+import { cleanup, render, screen, waitFor, within } from '@testing-library/react'
 import { beforeEach, expect, test, vi } from 'vitest'
 
+import { LOSS_TEXT } from '@/features/insights/loss'
 import { renderApp } from '@/testing/render'
 import { sent, type World } from '@/testing/world'
 
@@ -73,6 +74,31 @@ test('shows tiles with results, and texts', async () => {
   expect(within(plans).getByRole('cell', { name: '812' })).toBeTruthy()
   const link = screen.getByRole('link', { name: 'handbook' })
   expect(link.getAttribute('href')).toBe('https://example.com/handbook')
+})
+
+test('each number of an insight that lost a part says so', async () => {
+  const lose = (world: World) => {
+    for (const tile of dashboards(world).items.flatMap(({ tiles }) => tiles)) {
+      if (tile.insight?.name === 'Plans') tile.insight = { ...tile.insight, import_loss: [] }
+    }
+  }
+  for (const [address, prepare] of [
+    ['/project/1/dashboard/1', lose],
+    ['/project/1/home', lose],
+    [
+      '/shared/abc',
+      (world: World) => {
+        lose(world)
+        world.signedIn = false
+        share(world, 'dashboards/1')
+      },
+    ],
+  ] as const) {
+    renderApp(address, prepare)
+    await screen.findByRole('table', { name: 'Plans' })
+    expect(await screen.findAllByText(LOSS_TEXT)).toHaveLength(1)
+    cleanup()
+  }
 })
 
 test('filters of the address go to every tile and are saved only when asked', async () => {

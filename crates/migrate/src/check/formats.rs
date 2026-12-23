@@ -66,18 +66,23 @@ impl Formats {
                 "cohorts" => (Severity::Warning, Severity::Blocker),
                 _ => (Severity::Warning, Severity::Warning),
             };
+            let kept = match thing {
+                "insights" => {
+                    "are calculated without a part of them, so their numbers can be wrong. Each \
+                     place that shows them says so. See the table of lost parts below"
+                }
+                _ => {
+                    "are kept, but the new instance cannot calculate them, so they will not show. \
+                     See the notes below"
+                }
+            };
             for (list, severity, reason) in [
                 (
                     all[1],
                     Severity::Warning,
                     "are converted, and something of them is lost or not used. See the notes below",
                 ),
-                (
-                    all[2],
-                    lost,
-                    "are kept, but the new instance cannot calculate them, so they will not show. \
-                     See the notes below",
-                ),
+                (all[2], lost, kept),
                 (
                     all[3],
                     failed,
@@ -92,7 +97,7 @@ impl Formats {
             "what",
             "ready",
             "ready with loss",
-            "kept, will not show",
+            "kept, a part is lost",
             "failed",
         ];
         section.whole_table("What the conversion makes of them", &columns, rows);

@@ -175,6 +175,9 @@ pub(crate) enum Table {
     Groups,
     CohortMembers,
     ReplayBlocks,
+    /// Log lines and spans are written once and have no versions.
+    Logs,
+    Spans,
 }
 
 impl Table {
@@ -187,6 +190,8 @@ impl Table {
             Self::Groups => "groups",
             Self::CohortMembers => "cohort_members",
             Self::ReplayBlocks => "replay_blocks",
+            Self::Logs => "logs",
+            Self::Spans => "trace_spans",
         }
     }
 }
@@ -560,7 +565,7 @@ impl<'a> Writer<'a> {
             }) => {
                 // Queries join the parts of sessions themselves.
                 let last = match table {
-                    Table::Sessions => "",
+                    Table::Sessions | Table::Logs | Table::Spans => "",
                     _ => " FINAL",
                 };
                 let table = table.name();

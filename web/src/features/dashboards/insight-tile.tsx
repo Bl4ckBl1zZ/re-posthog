@@ -13,6 +13,7 @@ import { ErrorState, Skeleton } from '@/components/states'
 import { TimeAgo } from '@/components/time'
 import type { Actors } from '@/features/insights/actors'
 import { InsightResult } from '@/features/insights/insight-result'
+import { LossMark } from '@/features/insights/loss'
 import { PersonsPanel } from '@/features/insights/persons-panel'
 
 import { type InsightAnswer, type Tile, toInsightAnswer } from './api'
@@ -58,6 +59,7 @@ export function InsightTile({ tile, spec, isStoredFor, actions, movable = false 
         }
         footer={
           <div className="flex h-7 shrink-0 items-center gap-1 px-3 text-xs text-muted">
+            <LossMark loss={insight.import_loss} />
             {run.isRunning ? (
               <>
                 <span role="status">{describeRun(run)}</span>

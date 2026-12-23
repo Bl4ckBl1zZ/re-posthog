@@ -2,6 +2,7 @@ import { Download, Maximize2 } from 'lucide-react'
 import { type ReactNode, useMemo, useState } from 'react'
 
 import type { QueryAnswer, QueryNode, QueryRun } from '@/api/query'
+import { ChartCaution } from '@/charts'
 import { saveCsv, saveJson } from '@/charts/core/save-rows'
 import { Banner } from '@/components/banner'
 import { Button, IconButton } from '@/components/button'
@@ -34,6 +35,8 @@ interface ResultsProps {
   chart: ChartSettings
   onDisplay: (display: Display) => void
   onChart: (chart: ChartSettings) => void
+  /** A doubt about the numbers, for exports. */
+  caution: string | null
 }
 
 const toRows = ({ columns, types, results }: QueryAnswer<Row[]>): Rows => ({
@@ -49,7 +52,7 @@ const toObjects = (columns: readonly string[], rows: readonly Row[]) =>
   rows.map((row) => Object.fromEntries(columns.map((column, index) => [column, row[index]])))
 
 /** The answer to a query as a table or chart, with what can be done with it. */
-export function Results({ run, teamId, query, title, timezone, display, chart, onDisplay, onChart }: ResultsProps) {
+export function Results({ run, teamId, query, title, timezone, display, chart, onDisplay, onChart, caution }: ResultsProps) {
   const { data } = run
   return (
     <section aria-label="Results" className="min-w-0 rounded-lg border border-line bg-surface">
@@ -71,7 +74,7 @@ export function Results({ run, teamId, query, title, timezone, display, chart, o
             </Button>
           }
         >
-          <MenuItem onSelect={() => data && saveCsv(title, data.columns ?? [], data.results)}>CSV</MenuItem>
+          <MenuItem onSelect={() => data && saveCsv(title, data.columns ?? [], data.results, caution)}>CSV</MenuItem>
           <MenuItem onSelect={() => data && saveJson(title, toObjects(data.columns ?? [], data.results))}>JSON</MenuItem>
         </Menu>
       </div>
@@ -89,15 +92,17 @@ export function Results({ run, teamId, query, title, timezone, display, chart, o
             {display === 'ActionsTable' ? (
               <ResultTable data={toRows(answer)} />
             ) : (
-              <ResultChart
-                data={toRows(answer)}
-                title={title}
-                timezone={timezone}
-                display={display}
-                chart={chart}
-                onChart={onChart}
-                computedAt={answer.last_refresh}
-              />
+              <ChartCaution value={caution}>
+                <ResultChart
+                  data={toRows(answer)}
+                  title={title}
+                  timezone={timezone}
+                  display={display}
+                  chart={chart}
+                  onChart={onChart}
+                  computedAt={answer.last_refresh}
+                />
+              </ChartCaution>
             )}
           </>
         )}

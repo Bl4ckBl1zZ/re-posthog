@@ -8,7 +8,7 @@ use std::sync::LazyLock;
 use serde_json::Value;
 
 use super::Notes;
-use super::fields::{free_key, join, to_bool, to_int, to_number};
+use super::fields::{free_key, is_blank, join, to_bool, to_int, to_number};
 use super::properties::{check_supported, clean_leaf, is_group};
 
 static SCHEMA: LazyLock<Value> = LazyLock::new(|| {
@@ -122,6 +122,12 @@ fn is_old_look(owner: &str, key: &str) -> bool {
     if matches!(key, "shown_as" | "showMean") {
         return false;
     }
+    let camel = camel(key);
+    camel.starts_with("hiddenLegend") || is_cosmetic(owner, &camel)
+}
+
+/// `total_intervals` is `totalIntervals`.
+pub fn camel(key: &str) -> String {
     let mut camel = String::new();
     for part in key.split('_') {
         let mut letters = part.chars();
@@ -132,7 +138,7 @@ fn is_old_look(owner: &str, key: &str) -> bool {
         }
         camel.push_str(letters.as_str());
     }
-    camel.starts_with("hiddenLegend") || is_cosmetic(owner, &camel)
+    camel
 }
 
 /// Checks `value` against a definition and gives a note for each difference. Cleans
@@ -171,7 +177,10 @@ impl Walker<'_> {
                 return self.bad(path, "a group where only a filter is possible");
             }
             if self.cleaned || clean_leaf(value, "event", path, self.notes) {
-                check_supported(value, path, self.notes);
+                // The engine knows these, and says when one asks for more than it can.
+                if value["type"] != "behavioral" {
+                    check_supported(value, path, self.notes);
+                }
             }
             if !value.is_object() {
                 return;
@@ -226,6 +235,11 @@ impl Walker<'_> {
                     let key = key.as_str().unwrap_or_default();
                     // PostHog fills in the operator and accepts a missing one.
                     if map.get(key).is_none_or(Value::is_null) {
+                        if (owner, key) == ("HogQLVariable", "variableId") {
+                            let message = "missing, the variable is found by its `code_name`";
+                            self.notes.unused(&join(path, key), message);
+                            continue;
+                        }
                         self.bad(&join(path, key), "missing");
                     }
                 }
@@ -252,7 +266,10 @@ impl Walker<'_> {
                             self.cosmetic = before;
                         }
                         (None, Some(Value::Bool(false)))
-                            if self.strict && !value.is_null() && !is_old_look(owner, key) =>
+                            if self.strict
+                                && !is_blank(value)
+                                && key != "output_format"
+                                && !is_old_look(owner, key) =>
                         {
                             let message = "unknown key, and PostHog refuses a query with one";
                             self.bad(&path, message);

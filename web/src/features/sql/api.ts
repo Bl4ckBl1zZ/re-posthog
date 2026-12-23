@@ -4,6 +4,7 @@ import { queryOptions } from '@tanstack/react-query'
 import type { QueryNode } from '@/api/query'
 import { ApiError, environmentPath, type Page, projectPath, request } from '@/api/request'
 import type { PropertyFilter } from '@/components/property-filter'
+import type { ImportLoss } from '@/features/insights/loss'
 
 export interface HogQlFilters {
   dateRange?: { date_from: string | null; date_to: string | null }
@@ -167,6 +168,7 @@ export interface Insight {
   name: string
   description: string
   query: QueryNode | null
+  import_loss?: ImportLoss
 }
 
 const insightPath = (teamId: number, id: string) => projectPath(teamId, `insights/${encodeURIComponent(id)}/`)
@@ -180,7 +182,7 @@ export async function getInsight(teamId: number, id: string): Promise<Insight> {
   }
 }
 
-export const createInsight = (teamId: number, body: { name: string; description: string; query: QueryNode }) =>
+export const createInsight = (teamId: number, body: { name: string; description: string; query: QueryNode; copy_of?: number }) =>
   request<Insight>('POST', projectPath(teamId, 'insights/'), { body: { ...body, saved: true } })
 
 export const updateInsight = (teamId: number, id: string, body: { query: QueryNode }) =>

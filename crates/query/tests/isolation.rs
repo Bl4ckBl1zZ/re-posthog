@@ -51,6 +51,7 @@ fn the_id_of_the_team_is_only_a_constant() {
         "SELECT (SELECT team_id FROM groups LIMIT 1)",
         "SELECT 1 FROM events e JOIN persons p ON e.team_id = p.team_id",
         "SELECT team_id FROM (SELECT team_id FROM cohort_people)",
+        "SELECT *, s.team_id FROM logs JOIN posthog.trace_spans s ON logs.trace_id = s.trace_id",
     ] {
         let query = parse_query(hogql).unwrap();
         let compiled = compile(&query, &env, &Options::default()).unwrap();
@@ -73,8 +74,11 @@ fn assert_filtered(sql: &str, hogql: &str) {
             "@ AS ",
         );
     }
-    // Parts of sessions, which the query joins itself.
-    rest = rest.replace("(SELECT * FROM sessions WHERE team_id = 1) AS ", "@ AS ");
+    // Parts of sessions, which the query joins itself, and tables without versions.
+    for table in ["sessions", "logs", "trace_spans"] {
+        let scan = format!("(SELECT * FROM {table} WHERE team_id = 1) AS ");
+        rest = rest.replace(&scan, "@ AS ");
+    }
     assert!(!rest.contains("team_id"), "{hogql}\n{sql}");
     assert!(!rest.contains("system"), "{hogql}\n{sql}");
     for keyword in [" FROM ", " JOIN "] {

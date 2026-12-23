@@ -1053,6 +1053,56 @@ async fn a_report_goes_to_everyone_once() {
     );
 }
 
+/// The numbers of an insight that lost a part in the move from PostHog can be wrong.
+#[tokio::test]
+async fn messages_say_that_an_insight_is_incomplete() {
+    let server = Server::new().await;
+    let whole = server.new_insight(server.team.id.0).await;
+    let lost = json!([{"path": "properties[0]", "message": "missing"}]);
+    sqlx::query("UPDATE insights SET imported_filters = $2 WHERE id = $1")
+        .bind(server.insight)
+        .bind(json!({"outcome": "kept_only", "lost": lost}))
+        .execute(&server.context.postgres)
+        .await
+        .unwrap();
+    const NOTE: &str = "part of this insight was lost in the move from PostHog";
+    for (insight, notes) in [(server.insight, 1), (whole, 0)] {
+        let id = server.new_alert(json!({"insight": insight})).await;
+        server.check(&id).await;
+        let (_, text, html) = server.written().await;
+        assert!(text.contains("is more than upper threshold"), "{text}");
+        assert_eq!(text.matches(NOTE).count(), notes, "{text}");
+        assert_eq!(html.matches(NOTE).count(), notes, "{html}");
+        let path = format!("alerts/{id}/");
+        let (_, alert) = server.send("GET", &path, Value::Null).await;
+        let shown = &alert["insight"]["import_loss"];
+        assert_eq!(shown, if notes == 1 { &lost } else { &Value::Null });
+    }
+    // On a dashboard, with one that is complete.
+    let dashboard = server.new_dashboard(&[server.insight, whole]).await;
+    let change = json!({"insight": null, "dashboard": dashboard});
+    let subscription = server.new_subscription(change).await;
+    let id = subscription["id"].to_string();
+    let made = server
+        .send(
+            "POST",
+            &format!("subscriptions/{id}/test-delivery/"),
+            json!({}),
+        )
+        .await;
+    assert!(made.0 < 300, "{made:?}");
+    for payload in server.take("subscriptions.deliver") {
+        server.run("subscriptions.deliver", payload).await.unwrap();
+    }
+    let (_, text, _) = server.written().await;
+    assert_eq!(text.matches(NOTE).count(), 1, "{text}");
+    let path = format!("subscriptions/{id}/deliveries/");
+    let (_, deliveries) = server.send("GET", &path, Value::Null).await;
+    let shown = &deliveries["results"][0]["content_snapshot"]["insights"];
+    assert_eq!(shown[0]["import_loss"], lost, "{deliveries}");
+    assert_eq!(shown[1]["import_loss"], Value::Null);
+}
+
 /// 9 o'clock in Berlin is 8 in UTC in winter and 7 in summer. One of the two starts is
 /// always on the other side of the change.
 #[tokio::test]
