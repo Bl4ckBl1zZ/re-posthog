@@ -60,11 +60,14 @@ impl Limits {
         self
     }
 
-    fn settings(&self) -> [(&'static str, u64); 24] {
+    fn settings(&self) -> [(&'static str, u64); 25] {
         [
             ("max_execution_time", self.timeout.as_secs().max(1)),
             ("max_memory_usage", self.memory_bytes),
             ("max_threads", self.threads.into()),
+            // Otherwise a server of 2 GB gives a query one thread, and a CPU has nothing to
+            // do. The limits here are what protects the memory.
+            ("max_threads_min_free_memory_per_thread", 0),
             ("priority", self.priority.into()),
             ("max_rows_to_read", self.read_rows),
             ("max_result_bytes", self.result_bytes),
