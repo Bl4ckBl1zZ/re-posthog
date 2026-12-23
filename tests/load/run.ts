@@ -61,9 +61,10 @@ const PROFILES: Record<string, Profile> = {
   bursts: { minutes: 15, schedule: bursts, settle: 60 },
   overload: {
     minutes: 3,
-    schedule: (s) => [flat(s * 0.2, 200), { seconds: s * 0.2, from: 200, to: 20_000 }, flat(s * 0.4, 20_000), flat(60, 200)],
+    // The server keeps up with 20,000 a second if the connections stay open.
+    schedule: (s) => [flat(s * 0.2, 200), { seconds: s * 0.2, from: 200, to: 40_000 }, flat(s * 0.4, 40_000), flat(60, 200)],
     options: { grace: 90, "max-open": 6000, timeout: 2 * LONGEST_WAIT },
-    settle: 300,
+    settle: 600,
     overloadEnds: (s) => s * 0.8,
   },
 };
