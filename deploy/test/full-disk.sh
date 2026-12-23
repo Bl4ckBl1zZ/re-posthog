@@ -125,7 +125,7 @@ part_load() {
     sleep 15
     cat "$FULL_NOTE"
     # A full disk is no broken one.
-    if curl -s "$URL/_ready" | grep -q 'because of the disk'; then fail "a full disk of $disk counts as broken"; fi
+    if curl -s "$URL/_ready" | grep -q 'no events are accepted'; then fail "a full disk of $disk counts as broken"; fi
     [[ $(restarts) == "$before" ]] || fail "the app was started again because the disk of $disk is full"
     recovered "the disk of $disk was full"
   done
@@ -177,8 +177,8 @@ status() { curl -s -m 10 -o /dev/null -w '%{http_code}' "$@"; }
 # It must not restart for ever, count as ready, or accept anything.
 stays_up_broken() {
   local _ before
-  for _ in {1..90}; do if curl -s "$URL/_ready" | grep -q 'because of the disk'; then break; fi; sleep 1; done
-  curl -s "$URL/_ready" | grep -q 'because of the disk' || { docker logs --tail 30 "$(service app)"; fail 'no reason in /_ready'; }
+  for _ in {1..90}; do if curl -s "$URL/_ready" | grep -q 'no events are accepted'; then break; fi; sleep 1; done
+  curl -s "$URL/_ready" | grep -q 'no events are accepted' || { docker logs --tail 30 "$(service app)"; fail 'no reason in /_ready'; }
   sleep 5
   before=$(restarts)
   sleep 40
@@ -204,7 +204,7 @@ part_broken() {
   echo "up with 503 after $(restarts) restarts"
   if analytics update analytics:pack-newer > "$WORK/out" 2>&1; then cat "$WORK/out"; fail 'an update on a broken disk counts as done'; fi
   [[ $(docker inspect -f '{{.Config.Image}}' "$(service app)") == "$image" ]] || fail 'it changed the version without a backup'
-  analytics status | grep 'because of the disk' || fail 'status does not name the disk'
+  analytics status | grep 'no events are accepted' || fail 'status does not name the disk'
   new_disk
   recovered 'the disk of the app was broken'
 
@@ -220,7 +220,7 @@ part_broken() {
   began=$SECONDS
   if with_wrapped update analytics:pack-newer > "$WORK/out" 2>&1; then cat "$WORK/out"; fail 'it says updated on a broken disk'; fi
   if grep -q '==> updated' "$WORK/out"; then fail 'it says updated on a broken disk'; fi
-  grep 'THE DISK OF THE APP FAILS' "$WORK/out" || { cat "$WORK/out"; fail 'does not name the disk'; }
+  grep 'THE APP ACCEPTS NO EVENTS' "$WORK/out" || { cat "$WORK/out"; fail 'does not name the disk'; }
   ((SECONDS < began + 200)) || fail "it took $((SECONDS - began)) s"
   stays_up_broken
   new_disk

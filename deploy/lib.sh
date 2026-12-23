@@ -102,10 +102,16 @@ wait_ready() {
     answer=$(http_answer /_ready)
     status=${answer%%$'\n'*}
     if [[ $status == 200 ]]; then return 0; fi
-    # Then it stays up without accepting events, and tries again every 30 seconds.
-    if [[ $answer == *'because of the disk'* ]]; then
+    # The disk failed, or the log is not the one of this database. Then it stays up,
+    # and looks again every 30 seconds. Before its first start it only waits for Postgres.
+    if [[ $answer == *'no events are accepted'* ]] &&
+      ! docker logs --since 10s "$(container app)" 2>&1 | grep -q 'Postgres does not answer, so nobody knows'; then
       refused=${refused:-$SECONDS}
-      if ((SECONDS > refused + 45)); then warn "THE DISK OF THE APP FAILS, so no events are accepted. Look at the disk and the kernel log."; break; fi
+      if ((SECONDS > refused + 45)); then
+        warn "THE APP ACCEPTS NO EVENTS: its disk fails, or its log is missing or another one. See docs/operations.md. It says:"
+        docker logs "$(container app)" 2>&1 | grep -E 'NO EVENTS ARE ACCEPTED|the disk failed' | tail -1 >&2 || true
+        break
+      fi
     else
       refused=''
     fi
@@ -118,7 +124,7 @@ wait_ready() {
       deadline=$((SECONDS + $(setting READY_TIMEOUT 600)))
     fi
     # It tries again, which helps if a database went away meanwhile, but no other way.
-    if docker logs --since "$(inspect "$(container app)" '{{.State.StartedAt}}')" "$(container app)" 2>&1 | grep -qE 'executing migration|previously applied|waiting for the databases.*ClickHouse error'; then
+    if docker logs --since "$(inspect "$(container app)" '{{.State.StartedAt}}')" "$(container app)" 2>&1 | grep -qE 'refuses migration|executing migration|previously applied|waiting for the databases.*ClickHouse error'; then
       started=${started:-$SECONDS}
       if ((SECONDS > started + 30)); then warn "an update of the database schema fails"; break; fi
     fi
