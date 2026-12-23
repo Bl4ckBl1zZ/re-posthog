@@ -108,9 +108,8 @@ These are others:
 
 | What | Why | You notice | Instead |
 |---|---|---|---|
-| No CSV file of persons, of the members of a cohort or of the people behind a number | Not built | The button is missing | "Export" for events, a query in SQL, or the API `persons/` |
-| Persons are deleted one by one, and the page of a person does not name their groups | Not built | - | `POST persons/bulk_delete/` for up to 1,000. The page of a group names its people |
 | A flag belongs to one environment | As for SDKs of PostHog, but its list shows them together | After a move the flag is only there | Make it in the other one too |
+| A flag that uses a cohort with a number above 1e308 fails alone, and the person's other flags go on working. On purpose, though flags match PostHog otherwise | One broken cohort must not switch off everything else. At PostHog, all flags that need stored data fail with it, and local evaluation gets a 503 | The flag itself has `failed: true` and `internal_error`, as at PostHog. Local evaluation leaves it out, so SDKs ask the server. `migrate check` names such cohorts, the flags that use them, and flags with such a number | Change the number: [flags.md](compat/sdk/flags.md) |
 | Flags whose conditions are in version 2 have no answer | PostHog still tries that format out | The flag is missing for SDKs, which keep the last value | Save it in the usual form |
 | Parts of saved recording filters of PostHog are left out: choices with "or", events and actions with filters of their own, inactive time, web or mobile, counts of clicks and keys, comments, console messages other than "contains" and errors, and people in an experiment | The list of recordings cannot do them | The playlist names each of them, and its list can show more recordings than in PostHog. A widget with such a filter shows no list | Other filters |
 | Trigger groups for recordings are kept and sent to SDKs, but there is no editor for them | Not built | "Recording settings" shows them, and can only remove them | The triggers on the same page |
