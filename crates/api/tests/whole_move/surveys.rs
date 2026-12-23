@@ -189,6 +189,7 @@ async fn nobody_is_asked_twice() {
     fill(&fixture).await;
     let store = tempfile::tempdir().unwrap();
     let old = StandIn {
+        copy: None,
         store: store.path().to_owned(),
         postgres: fixture.postgres.clone(),
         clickhouse: fixture.get("MIGRATE_SOURCE_CLICKHOUSE_URL").to_owned(),

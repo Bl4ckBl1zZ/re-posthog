@@ -7,3 +7,6 @@
 .s3
 backups/
 compose.override.yml
+migrate.env
+migration/
+migrate-*.log

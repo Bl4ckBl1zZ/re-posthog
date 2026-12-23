@@ -844,6 +844,8 @@ struct StandIn {
     database: String,
     /// A store for recordings.
     store: PathBuf,
+    /// The same store over HTTP, for `stand_in`.
+    copy: Option<String>,
 }
 
 impl StandIn {
@@ -894,6 +896,11 @@ async fn take_recording(State(old): State<StandIn>, body: axum::body::Bytes) -> 
         let millis = chrono::Utc::now().timestamp_millis();
         let name = format!("session_recordings/30d/{millis}-{random}");
         std::fs::write(old.store.join("posthog").join(&name), &block).unwrap();
+        if let Some(copy) = &old.copy {
+            let put = Client::new().put(format!("{copy}/buckets/posthog/{name}"));
+            let put = put.body(block.clone()).send().await.unwrap();
+            assert!(put.status().is_success(), "{}", put.status());
+        }
         let time = |millis: Option<&i64>| {
             let time = chrono::DateTime::from_timestamp_millis(*millis.unwrap()).unwrap();
             time.format("%Y-%m-%d %H:%M:%S%.6f").to_string()
@@ -984,19 +991,24 @@ async fn take(State(old): State<StandIn>, body: axum::body::Bytes) -> Json<Value
     Json(json!({"status": "Ok"}))
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn dry_run() {
-    let fixture = common::Fixture::real("whole_move").await;
-    let store = tempfile::tempdir().unwrap();
-    std::fs::create_dir_all(store.path().join("posthog/session_recordings/30d")).unwrap();
+/// The fixtures as an old instance that answers over HTTP. Returns its address.
+async fn old_server(
+    fixture: &common::Fixture,
+    store: PathBuf,
+    copy: Option<String>,
+    listen: &str,
+) -> String {
+    std::fs::create_dir_all(store.join("posthog/session_recordings/30d")).unwrap();
     let old = StandIn {
-        store: store.path().to_owned(),
+        store,
+        copy,
         postgres: fixture.postgres.clone(),
         clickhouse: fixture.get("MIGRATE_SOURCE_CLICKHOUSE_URL").to_owned(),
         database: fixture.name.clone(),
     };
     let app = Router::new()
         .route("/_preflight/", get(async || Json(json!({"django": true}))))
+        .route("/_health", get(async || "ok"))
         .route("/batch/", post(take))
         .route("/e/", post(take))
         .route("/s/", post(take_recording))
@@ -1009,7 +1021,7 @@ async fn dry_run() {
             post(async || Json(json!({"flags": {}, "errorsWhileComputingFlags": false}))),
         )
         .with_state(old);
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let listener = TcpListener::bind(listen).await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
@@ -1020,6 +1032,27 @@ async fn dry_run() {
     fixture.sql(key).await;
     let record = "UPDATE posthog_team SET session_recording_opt_in = true";
     fixture.sql(record).await;
+    url
+}
+
+/// The old instance alone, for whoever follows docs/move-runbook.md: deploy/test/move.sh.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "runs until it is killed"]
+async fn stand_in() {
+    let fixture = common::Fixture::real("runbook").await;
+    let store = tempfile::tempdir().unwrap();
+    let copy = std::env::var("STAND_IN_STORE").ok();
+    let listen = std::env::var("STAND_IN_LISTEN").unwrap();
+    old_server(&fixture, store.path().to_owned(), copy, &listen).await;
+    println!("STAND-IN READY");
+    std::future::pending::<()>().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn dry_run() {
+    let fixture = common::Fixture::real("whole_move").await;
+    let store = tempfile::tempdir().unwrap();
+    let url = old_server(&fixture, store.path().to_owned(), None, "127.0.0.1:0").await;
 
     let mut source = fixture.environment.clone();
     source.retain(|(name, _)| name.starts_with("MIGRATE_SOURCE_"));

@@ -305,5 +305,19 @@ match sys.argv[1:]:
         sys.exit(0 if connection.getresponse().status == 200 else 1)
     case ["log", "reset", "--to-copy", copy]:
         reset(copy)
+    case ["migrate", *rest]:
+        # Says what it was given. `copy` works until it is stopped, as the real one can.
+        print("command", *rest)
+        for name in sorted(os.environ):
+            if name.startswith("MIGRATE_") or name == "DATABASE_URL":
+                print(f"{name}={os.environ[name]}")
+        open("/migration/written", "w").close()
+        if rest == ["copy"]:
+            import signal
+            signal.signal(signal.SIGTERM, lambda *_: (print("saved", flush=True), os._exit(5)))
+            print("copying", flush=True)
+            while True:
+                time.sleep(0.1)
+        sys.exit(3)
     case _:
         sys.exit("unknown command")

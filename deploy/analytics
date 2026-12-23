@@ -12,6 +12,8 @@ source "$HERE/lib.sh"
 source "$HERE/backup.sh"
 # shellcheck source=restore.sh
 source "$HERE/restore.sh"
+# shellcheck source=migrate.sh
+source "$HERE/migrate.sh"
 
 REPOSITORY=ghcr.io/bl4ckbl1zz/re-posthog
 
@@ -29,6 +31,7 @@ Usage: ./analytics <command>
                        replace all data with a backup
   restore --continue   go on after a restore was interrupted
   restore --finish     delete the data that restores replaced
+  migrate <command>    move a PostHog here: ./analytics migrate help
   status               containers, readiness and the last backup
   reset-password <email>
                        print a link for a new password, without mail
@@ -119,6 +122,7 @@ install_stack() {
   say "checking this server"
   check_docker
   check_project
+  refuse_if_migrating
   check_server
   if ! grep -qs '^POSTGRES_PASSWORD=.' "$HERE/.env" && [[ -n $(docker volume ls -q --filter "label=com.docker.compose.project=$PROJECT") ]]; then
     die "there is data of an earlier installation, but .env with its passwords is gone. Put .env back, or remove the volumes."
@@ -234,12 +238,13 @@ if [[ $command != help && $command != --help && $command != install ]]; then che
 PROJECT=$(setting COMPOSE_PROJECT_NAME re-posthog)
 case $command in
   install) lock; [[ -z $DOKPLOY ]] || die "press Deploy in Dokploy instead"; refuse_if_pending; install_stack "$@" ;;
-  update) lock; refuse_if_pending; update "$@" ;;
+  update) lock; refuse_if_pending; refuse_if_migrating; update "$@" ;;
   start-updated) start_updated ;;
   backup) lock; refuse_if_pending; backup ;;
   backups) list_backups ;;
   verify) verify "${1:-}" ;;
-  restore) lock; restore "$@" ;;
+  restore) lock; refuse_if_migrating; restore "$@" ;;
+  migrate) refuse_if_pending; migrate "$@" ;;
   status) status ;;
   reset-password | make-admin) compose exec -T app /analytics "$command" "$@" ;;
   help | --help) usage ;;
