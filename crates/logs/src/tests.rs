@@ -766,7 +766,11 @@ async fn traces_with_their_spans() {
             json!({"query": {}}),
         )
         .await;
-    assert_eq!(lengths["results"].as_array().unwrap().len(), 2);
+    let lengths = lengths["results"].as_array().unwrap().iter();
+    let lengths: Vec<_> = lengths
+        .map(|bar| bar["bucket_ns"].as_u64().unwrap())
+        .collect();
+    assert_eq!(lengths, [5_000_000, 100_000_000]);
     let bars = s
         .ok("POST", "tracing/spans/sparkline/", json!({"query": {}}))
         .await;

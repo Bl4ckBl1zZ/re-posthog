@@ -135,7 +135,7 @@ impl Source {
 }
 
 fn map(attributes: Vec<KeyValue>) -> Attributes {
-    let text = |value: Option<AnyValue>| value.map_or_else(String::new, AnyValue::into_text);
+    let text = |value: Option<AnyValue>| value.map_or_else(String::new, AnyValue::into_attribute);
     let pairs = attributes
         .into_iter()
         .map(|pair| (pair.key, text(pair.value)));

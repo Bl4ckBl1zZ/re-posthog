@@ -12,6 +12,7 @@ use sqlx::PgPool;
 use uuid::Uuid;
 
 pub use crate::mirror::{MIRRORED_BY, MIRRORED_ID};
+pub use crate::otlp::attribute_text;
 use crate::rows::{Rows, Target};
 use crate::{consumer, settings};
 

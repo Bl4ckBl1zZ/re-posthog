@@ -215,7 +215,8 @@ fn latency(row: &BTreeMap<String, Value>) -> Value {
         (_, calls) if number("other_latencies") == 0.0 && calls > 0.0 => calls,
         _ => number("top_latency"),
     };
-    json!((value * 100.0).round() / 100.0)
+    // As ClickHouse rounds, and so PostHog.
+    json!((value * 100.0).round_ties_even() / 100.0)
 }
 
 /// One `LLMTrace`. Fields without a value are left out.
@@ -434,4 +435,18 @@ pub(crate) async fn run(
     answer.results = traces.collect();
     (answer.is_cached, answer.calculated_at) = (table.is_cached, table.at);
     Ok(answer)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn half_a_hundredth_is_rounded_as_in_clickhouse() {
+        let of = |value: f64| latency(&[("trace_latency".to_owned(), json!(value))].into());
+        assert_eq!(of(6.785), json!(6.78));
+        assert_eq!(of(13.305), json!(13.3));
+        assert_eq!(of(6.795), json!(6.8));
+        assert_eq!(of(3.456), json!(3.46));
+    }
 }

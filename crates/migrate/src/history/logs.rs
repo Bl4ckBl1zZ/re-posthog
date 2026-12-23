@@ -469,10 +469,10 @@ fn plain(attributes: &Value) -> BTreeMap<String, String> {
     let pairs = pairs.map(|(key, value)| {
         let value = match value {
             Value::String(json) => match serde_json::from_str(json) {
-                Ok(Value::String(text)) => text,
-                _ => json.clone(),
+                Ok(value) => import::attribute_text(value),
+                Err(_) => json.clone(),
             },
-            value => value.to_string(),
+            value => import::attribute_text(value.clone()),
         };
         (key.clone(), value)
     });
@@ -1296,5 +1296,14 @@ mod tests {
         let parts: Vec<Part> = work.0.iter().map(|work| work.1).collect();
         assert_eq!(parts, [(0, 1), (1, 2), (2, 4), (0, 4)]);
         assert!(work.split(span, (0, MOST_PARTS), large()).is_err());
+    }
+
+    /// A new span has the same text for the same value.
+    #[test]
+    fn attributes_of_events_are_as_new_ones() {
+        let old = json!({"a": "440.0", "b": "\"440.0\"", "c": "1.5", "d": 440.0, "e": "x y"});
+        let new = plain(&old);
+        let values: Vec<_> = new.values().map(String::as_str).collect();
+        assert_eq!(values, ["440", "440.0", "1.5", "440", "x y"]);
     }
 }
