@@ -205,7 +205,7 @@ start_updated() {
 status() {
   docker ps -a --filter "label=com.docker.compose.project=$PROJECT" \
     --format 'table {{.Label "com.docker.compose.service"}}\t{{.Status}}\t{{.Image}}'
-  echo "ready: $(http_status /_ready)"
+  echo "ready: $(http_answer /_ready | tr '\r\n' '  ')"
   helper_start
   echo "last backup: $(list_here | tail -1)"
   helper_stop

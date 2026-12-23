@@ -84,7 +84,24 @@ async fn records<T: LogRecord>(log: &dyn DurableLog, stream: Stream) -> Vec<T> {
 }
 
 pub async fn events(log: &dyn DurableLog) -> Vec<CapturedEvent> {
-    records(log, Stream::Events).await
+    let mut events: Vec<CapturedEvent> = records(log, Stream::Events).await;
+    events.retain(|event| event.event != CapturedEvent::REFUSED);
+    events
+}
+
+/// Reason, name of the event and text of what the project is told.
+#[allow(dead_code)]
+pub async fn notices(log: &dyn DurableLog) -> Vec<[String; 3]> {
+    let events: Vec<CapturedEvent> = records(log, Stream::Events).await;
+    let events = events
+        .iter()
+        .filter(|one| one.event == CapturedEvent::REFUSED);
+    let read = |event: &CapturedEvent| {
+        assert_eq!(event.token, TOKEN);
+        let properties: Value = serde_json::from_str(event.properties.get()).unwrap();
+        ["reason", "event", "text"].map(|key| properties[key].as_str().unwrap().to_owned())
+    };
+    events.map(read).collect()
 }
 
 pub async fn replays(log: &dyn DurableLog) -> Vec<CapturedReplay> {

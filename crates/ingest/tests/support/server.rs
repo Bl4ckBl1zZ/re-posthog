@@ -95,7 +95,11 @@ impl Server {
             .await
             .unwrap();
         let client = self.client(name);
-        app_core::schema::migrate_clickhouse(&client).await.unwrap();
+        let postgres = std::env::var("DATABASE_URL").unwrap();
+        let postgres = sqlx::PgPool::connect_lazy(&postgres).unwrap();
+        app_core::schema::migrate_clickhouse(&postgres, &client)
+            .await
+            .unwrap();
         client
     }
 

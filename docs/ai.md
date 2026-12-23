@@ -14,6 +14,11 @@ need, so that they do not read prompts and answers.
 | `/i/v0/ai` | one event as a form, with its properties as a part of their own |
 | `/i/v0/ai/otel`, `/i/v0/ai/otel/v1/traces` | OpenTelemetry, protobuf or JSON |
 
+An AI event that is refused becomes an ingestion warning of the project (`event_too_big`, `ai_event_refused`), with
+the reason: capture puts a notice into the log, since it works without the databases (`CapturedEvent::refused`).
+Only requests without a readable project token leave no trace there. Only distinct ids of over 200
+characters are cut, as everywhere.
+
 Spans become events when they arrive (`otel.rs`). It knows the `gen_ai` names, the Vercel AI SDK, Traceloop and
 Pydantic AI. A span that is sent twice is stored once.
 

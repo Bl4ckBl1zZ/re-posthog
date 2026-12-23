@@ -8,7 +8,10 @@ Speed first. No pull requests, no waiting for CI, no review rounds, no planted b
 - Conflicts in `Cargo.lock`, `web/openapi.json`, `web/src/api/schema.d.ts`: take either side, then
   regenerate (`tools/generate-api`) and commit. You may add dependencies and routes yourself.
 - Edit files outside your part only if you must, and keep it small.
-- Migrations: use the number you were given.
+- Migrations: use the number you were given. In ClickHouse only add columns, indexes and tables:
+  `DROP`, `MATERIALIZE`, `UPDATE` and changed types rewrite every part, also with `IF EXISTS`.
+  A lane whose `events` has an index `ai_trace_id_index` has an old form of 0006: run
+  `dev lane-db <lane> reset` once.
 - Write the tests that show the feature works (success, bad input, no access, other project).
   Run only the tests of your own part. If a test of somebody else fails, say so and go on.
 - One heavy job at a time per lane: `wsl -d rewrite -e dev run --mem 3 <lane> <worktree> -- <cmd>`.

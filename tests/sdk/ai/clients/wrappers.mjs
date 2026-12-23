@@ -30,12 +30,14 @@ const model = "gpt-4o-mini";
 const chat = (trace, more = {}) => openai.chat.completions.create({ model, messages: user("Hello"), ...about(trace), ...more });
 await chat("chat", { temperature: 0.5, max_tokens: 100 });
 expect.openai("chat", { $ai_model_parameters: { temperature: 0.5, max_tokens: 100 } });
-await read(await chat("chat-stream", { stream: true }));
+// The wrapper sends no tokens unless the application asks the model for them.
+const stream = { stream: true, stream_options: { include_usage: true } };
+await read(await chat("chat-stream", stream));
 expect.openai("chat-stream", { $ai_stream: true });
 const tools = [{ type: "function", function: { name: "weather", description: "The weather", parameters } }];
 await chat("chat-tools", { tools });
 expect.openai("chat-tools", {}, { tool: true });
-await read(await chat("chat-tools-stream", { tools, stream: true }));
+await read(await chat("chat-tools-stream", { tools, ...stream }));
 expect.openai("chat-tools-stream", { $ai_stream: true }, { tool: true });
 await chat("chat-image", { messages: user([{ type: "text", text: "What is this?" }, { type: "image_url", image_url: { url: image } }]) });
 expect.openai("chat-image", {}, { image: true });

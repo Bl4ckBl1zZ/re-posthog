@@ -4,10 +4,11 @@ use std::io::Read as _;
 use std::time::Duration;
 
 use flate2::read::GzDecoder;
+use serde::Deserialize;
 use sqlx::Connection as _;
 use sqlx::migrate::{MigrateError, Migrator};
 
-use crate::clickhouse::{self, ClickHouse};
+use crate::clickhouse::{self, ClickHouse, Statement};
 
 static POSTGRES: Migrator = sqlx::migrate!("../../migrations/postgres");
 
@@ -86,6 +87,8 @@ impl Error {
 const POSTGRES_NAME: &str = "Postgres";
 const CLICKHOUSE_NAME: &str = "ClickHouse";
 const CONNECT_TIME: Duration = Duration::from_secs(10);
+/// For one statement on tables with years of events.
+const STATEMENT_TIME: Duration = Duration::from_secs(12 * 3600);
 
 /// The one who gets this has either gone back to an older version, or uses a database
 /// that another program or an unreleased version has written.
@@ -108,21 +111,23 @@ fn unknown(database: &str, found: &str, last: &str, is_newer: bool) -> Error {
     }
 }
 
-pub async fn migrate_postgres(pool: &sqlx::PgPool) -> Result<(), Error> {
-    // Not one of the pool: sqlx keeps its lock after an error, and the next try on
-    // another connection would wait for it without end. Closing gives it back.
+/// Not one of the pool: a lock is kept after an error, and the next try on another
+/// connection would wait for it without end. Closing gives it back, and so does a crash.
+async fn own_connection(pool: &sqlx::PgPool) -> Result<sqlx::PgConnection, Error> {
     let options = pool.connect_options();
     let connect = sqlx::PgConnection::connect_with(&options);
-    let mut connection = match tokio::time::timeout(CONNECT_TIME, connect).await {
-        Ok(Ok(connection)) => connection,
-        Ok(Err(error)) => return Err(postgres_error(&error, "cannot be used")),
-        Err(_) => {
-            return Err(Error::Away {
-                database: POSTGRES_NAME,
-                cause: "no answer in time".into(),
-            });
-        }
-    };
+    match tokio::time::timeout(CONNECT_TIME, connect).await {
+        Ok(Ok(connection)) => Ok(connection),
+        Ok(Err(error)) => Err(postgres_error(&error, "cannot be used")),
+        Err(_) => Err(Error::Away {
+            database: POSTGRES_NAME,
+            cause: "no answer in time".into(),
+        }),
+    }
+}
+
+pub async fn migrate_postgres(pool: &sqlx::PgPool) -> Result<(), Error> {
+    let mut connection = own_connection(pool).await?;
     let result = POSTGRES.run_direct(None, &mut connection, false).await;
     let _ = connection.close().await;
     result.map_err(|error| explain(&error))
@@ -185,7 +190,31 @@ fn postgres_error(error: &sqlx::Error, what: &str) -> Error {
 
 /// ClickHouse has no transactions for this. If a file fails half way, it is run
 /// again from its start, so every statement must allow that.
-pub async fn migrate_clickhouse(clickhouse: &ClickHouse) -> Result<(), Error> {
+///
+/// It has no locks either, so Postgres gives one: another process that has read the list
+/// of files too early would repeat one of them in the middle of a later one. All that use
+/// one ClickHouse database must have the same Postgres database.
+pub async fn migrate_clickhouse(
+    postgres: &sqlx::PgPool,
+    clickhouse: &ClickHouse,
+) -> Result<(), Error> {
+    let mut lock = own_connection(postgres).await?;
+    let result = async {
+        let take = "SELECT pg_advisory_lock(hashtextextended('migrate ClickHouse ' || $1, 0))";
+        let name = clickhouse.database();
+        let taken = sqlx::query(take).bind(name).execute(&mut lock).await;
+        taken.map_err(|error| postgres_error(&error, "gives no lock"))?;
+        apply_clickhouse(clickhouse, &mut lock).await
+    };
+    let result = result.await;
+    let _ = lock.close().await;
+    result
+}
+
+async fn apply_clickhouse(
+    clickhouse: &ClickHouse,
+    lock: &mut sqlx::PgConnection,
+) -> Result<(), Error> {
     let run = async |sql: &str, what: &str| {
         let result = clickhouse.statement(sql).execute().await;
         result.map_err(|error| clickhouse_error(&error, what))
@@ -214,9 +243,15 @@ pub async fn migrate_clickhouse(clickhouse: &ClickHouse) -> Result<(), Error> {
         if applied.contains(&name) {
             continue;
         }
+        // Without the connection there is no lock any more.
+        let held = lock.ping().await;
+        held.map_err(|error| postgres_error(&error, "has lost the lock"))?;
         let refuses = format!("refuses migration {name}");
+        tracing::info!("updating ClickHouse: {name}");
         for statement in statements(file) {
-            run(&statement, &refuses).await?;
+            until_rewritten(clickhouse, lock).await?;
+            let done = long_statement(clickhouse, &statement).execute().await;
+            done.map_err(|error| clickhouse_error(&error, &refuses))?;
         }
         if name == RATES {
             let mut rows = vec![];
@@ -233,6 +268,52 @@ pub async fn migrate_clickhouse(clickhouse: &ClickHouse) -> Result<(), Error> {
             clickhouse.statement("INSERT INTO schema_migrations (name) VALUES ({name:String})");
         let insert = insert.param("name", name).execute().await;
         insert.map_err(|error| clickhouse_error(&error, &refuses))?;
+    }
+    Ok(())
+}
+
+/// Not limited like a query. ClickHouse rewrites stored rows in the background, if a
+/// statement needs that at all, and new columns can be used at once. So the last statement
+/// of a file does not hold up the start, and the others wait in [`until_rewritten`].
+fn long_statement<'a>(clickhouse: &'a ClickHouse, sql: &str) -> Statement<'a> {
+    let statement = clickhouse.statement(sql).timeout(STATEMENT_TIME);
+    statement
+        .setting("alter_sync", 0)
+        .setting("mutations_sync", 0)
+}
+
+#[derive(Deserialize)]
+struct Rewrites {
+    parts: u64,
+    problem: String,
+}
+
+/// What ClickHouse is still rewriting, if anything.
+async fn rewrites(clickhouse: &ClickHouse) -> Result<Option<Rewrites>, Error> {
+    let sql = "SELECT toUInt32(sum(parts_to_do)) AS parts, \
+        substring(max(latest_fail_reason), 1, 300) AS problem FROM system.mutations \
+        WHERE database = currentDatabase() AND NOT is_done HAVING count() > 0";
+    let rows = clickhouse.statement(sql).rows().await;
+    let rows: Vec<Rewrites> = rows.map_err(|error| clickhouse_error(&error, "cannot be used"))?;
+    Ok(rows.into_iter().next())
+}
+
+/// A change of a table is refused while an older one still rewrites the same column, also
+/// after a restart in the middle.
+async fn until_rewritten(
+    clickhouse: &ClickHouse,
+    lock: &mut sqlx::PgConnection,
+) -> Result<(), Error> {
+    let mut seconds = 0_u64;
+    while let Some(rest) = rewrites(clickhouse).await? {
+        if seconds.is_multiple_of(10) {
+            let Rewrites { parts, problem } = rest;
+            tracing::info!(%problem, "ClickHouse still has {parts} parts of tables to rewrite");
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+        seconds += 1;
+        let held = lock.ping().await;
+        held.map_err(|error| postgres_error(&error, "has lost the lock"))?;
     }
     Ok(())
 }
@@ -268,4 +349,185 @@ fn statements(file: &str) -> Vec<String> {
         .map(str::trim)
         .filter(|part| !part.is_empty());
     parts.map(str::to_owned).collect()
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use futures::StreamExt as _;
+    use futures::future::join_all;
+
+    use super::*;
+    use crate::context::Context;
+    use crate::testing::context;
+
+    async fn empty(home: &Context) -> ClickHouse {
+        let database = format!("schema_{}", uuid::Uuid::new_v4().simple());
+        let create = format!("CREATE DATABASE {database}");
+        home.clickhouse.statement(create).execute().await.unwrap();
+        let config = home.config.clickhouse.clone();
+        ClickHouse::new(clickhouse::Config { database, ..config }).unwrap()
+    }
+
+    async fn drop(home: &Context, clickhouse: &ClickHouse) {
+        let drop = format!("DROP DATABASE {} SYNC", clickhouse.database());
+        home.clickhouse.statement(drop).execute().await.unwrap();
+    }
+
+    /// Columns, indexes, rows of the list of files, and of the one file with rows.
+    async fn state(clickhouse: &ClickHouse) -> String {
+        let sql = "SELECT * FROM (
+            SELECT table, name, type, default_kind, default_expression FROM system.columns
+                WHERE database = currentDatabase()
+            UNION ALL SELECT table, name, type_full, expr, '' FROM system.data_skipping_indices
+                WHERE database = currentDatabase()
+            UNION ALL SELECT DISTINCT 'schema_migrations', name, '', '', '' FROM schema_migrations
+            UNION ALL SELECT 'exchange_rates', toString(total_rows), '', '', ''
+                FROM system.tables WHERE database = currentDatabase() AND name = 'exchange_rates'
+            ) ORDER BY ALL";
+        let state = clickhouse.statement(sql).execute().await.unwrap();
+        String::from_utf8(state.to_vec()).unwrap()
+    }
+
+    #[tokio::test]
+    async fn processes_that_start_at_once_take_turns() {
+        let home = context();
+        for _ in 0..3 {
+            let clickhouse = empty(&home).await;
+            // A pool for each, as in another process.
+            let runs = (0..8).map(async |_| {
+                let postgres = sqlx::PgPool::connect_lazy(&home.config.database_url.0).unwrap();
+                migrate_clickhouse(&postgres, &clickhouse).await
+            });
+            for result in join_all(runs).await {
+                result.unwrap();
+            }
+            let count = "SELECT count() FROM schema_migrations";
+            let count = clickhouse.statement(count).execute().await.unwrap();
+            assert_eq!(count, format!("{}\n", CLICKHOUSE.len()), "each file once");
+            drop(&home, &clickhouse).await;
+        }
+    }
+
+    /// An update must not take minutes for each million events. Files that add a column
+    /// or an index do not; `DROP`, `MATERIALIZE`, `UPDATE` and changed types do, even
+    /// with `IF EXISTS` and nothing to drop.
+    #[tokio::test]
+    async fn no_file_rewrites_what_is_stored() {
+        let home = context();
+        let clickhouse = empty(&home).await;
+        for sql in statements(CLICKHOUSE[0].1) {
+            clickhouse.statement(sql).execute().await.unwrap();
+        }
+        let row = "INSERT INTO events (team_id, uuid, event, timestamp) \
+            VALUES (1, generateUUIDv4(), 'e', now())";
+        clickhouse.statement(row).execute().await.unwrap();
+        migrate_clickhouse(&home.postgres, &clickhouse)
+            .await
+            .unwrap();
+        let rewrites = "SELECT table, command FROM system.mutations \
+            WHERE database = currentDatabase()";
+        let rewrites = clickhouse.statement(rewrites).execute().await.unwrap();
+        assert_eq!(rewrites, "", "see docs/architecture.md");
+        drop(&home, &clickhouse).await;
+    }
+
+    /// What a long update looks like: it goes on in the background, and the next one waits.
+    #[tokio::test]
+    async fn a_rewrite_is_waited_for() {
+        let home = context();
+        let clickhouse = empty(&home).await;
+        migrate_clickhouse(&home.postgres, &clickhouse)
+            .await
+            .unwrap();
+        let run = async |sql: &str| clickhouse.statement(sql).execute().await.unwrap();
+        let row = "INSERT INTO events (team_id, uuid, event, timestamp) \
+            VALUES (1, generateUUIDv4(), 'e', now())";
+        run(row).await;
+        run("SYSTEM STOP MERGES events").await;
+        let mut lock = own_connection(&home.postgres).await.unwrap();
+        let change = "ALTER TABLE events UPDATE elements_chain = 'a' WHERE 1";
+        long_statement(&clickhouse, change).execute().await.unwrap();
+        let rest = rewrites(&clickhouse).await.unwrap().unwrap();
+        assert_eq!((rest.parts, rest.problem.as_str()), (1, ""));
+        let wait = until_rewritten(&clickhouse, &mut lock);
+        tokio::pin!(wait);
+        let early = tokio::time::timeout(Duration::from_secs(2), &mut wait).await;
+        assert!(early.is_err(), "it waits");
+        run("SYSTEM START MERGES events").await;
+        let done = tokio::time::timeout(Duration::from_secs(60), wait).await;
+        done.unwrap().unwrap();
+        assert!(rewrites(&clickhouse).await.unwrap().is_none());
+        drop(&home, &clickhouse).await;
+    }
+
+    #[tokio::test]
+    async fn a_crash_gives_the_lock_back() {
+        let home = context();
+        let clickhouse = empty(&home).await;
+        let mut other = own_connection(&home.postgres).await.unwrap();
+        let sql = "SELECT pg_backend_pid(), \
+            pg_advisory_lock(hashtextextended('migrate ClickHouse ' || $1, 0))::text";
+        let (process, _): (i32, String) = sqlx::query_as(sql)
+            .bind(clickhouse.database())
+            .fetch_one(&mut other)
+            .await
+            .unwrap();
+        let run = migrate_clickhouse(&home.postgres, &clickhouse);
+        tokio::pin!(run);
+        let early = tokio::time::timeout(Duration::from_secs(1), &mut run).await;
+        assert!(early.is_err(), "it waits");
+        sqlx::query("SELECT pg_terminate_backend($1)")
+            .bind(process)
+            .execute(&home.postgres)
+            .await
+            .unwrap();
+        let run = tokio::time::timeout(Duration::from_secs(60), run).await;
+        run.unwrap().unwrap();
+        drop(&home, &clickhouse).await;
+    }
+
+    /// Stops after each statement of each file, and starts again.
+    #[tokio::test]
+    async fn every_file_can_be_repeated_from_every_statement() {
+        let home = context();
+        let whole = empty(&home).await;
+        migrate_clickhouse(&home.postgres, &whole).await.unwrap();
+        let expected = state(&whole).await;
+        drop(&home, &whole).await;
+        let mut stops = vec![];
+        for (file, (_, sql)) in CLICKHOUSE.iter().enumerate() {
+            stops.extend((1..=statements(sql).len()).map(|statement| (file, statement)));
+        }
+        let stopped = futures::stream::iter(stops).map(async |(file, count)| {
+            let clickhouse = empty(&home).await;
+            let run = async |sql: &str| clickhouse.statement(sql).execute().await.unwrap();
+            run(
+                "CREATE TABLE schema_migrations (name String, applied_at DateTime \
+                 DEFAULT now()) ENGINE = MergeTree ORDER BY name",
+            )
+            .await;
+            for (name, sql) in &CLICKHOUSE[..file] {
+                for statement in statements(sql) {
+                    run(&statement).await;
+                }
+                // Its rows are not what this is about.
+                if *name != RATES {
+                    run(&format!(
+                        "INSERT INTO schema_migrations (name) VALUES ('{name}')"
+                    ))
+                    .await;
+                }
+            }
+            for statement in &statements(CLICKHOUSE[file].1)[..count] {
+                run(statement).await;
+            }
+            let again = migrate_clickhouse(&home.postgres, &clickhouse).await;
+            let name = CLICKHOUSE[file].0;
+            again.unwrap_or_else(|error| panic!("{name} after {count}: {error}"));
+            assert_eq!(state(&clickhouse).await, expected, "{name} after {count}");
+            drop(&home, &clickhouse).await;
+        });
+        stopped.buffer_unordered(4).collect::<Vec<()>>().await;
+    }
 }

@@ -60,7 +60,8 @@ function has(value: any, wanted: any): boolean {
 
 function check(expected: Expected, stored: StoredEvent[], otel: boolean): string[] {
   const label = `${expected.trace} ${expected.event}`;
-  const found = stored.filter((one) => one.event === expected.event && one.properties.case === expected.trace);
+  // The SDK of Anthropic sends spans too, without what was said.
+  const found = stored.filter((one) => one.event === expected.event && one.properties.case === expected.trace && (!otel || expected.error || one.properties.$ai_input));
   if (found.length !== 1) return [`${label}: ${found.length} events instead of one`];
   const [{ properties, distinct_id }] = found;
   const problems: string[] = [];
@@ -88,7 +89,7 @@ function check(expected: Expected, stored: StoredEvent[], otel: boolean): string
 }
 
 /** What the server adds to an AI event or writes in another way. */
-const ENRICHED = /^\$ai_(.*_cost_usd|cost_.*|model_cost_.*|tools_called|tool_call_count|.*error.*|temperature|max_tokens|stream|total_tokens)/;
+const ENRICHED = /^\$ai_(.*_cost_usd|cost_.*|model_cost_.*|tools_called|tool_call_count|usage|cache_reporting_exclusive|.*error.*|temperature|max_tokens|stream|total_tokens)/;
 
 console.log(`sdk-ai: ${clients.length} clients, results in ${directory}`);
 const problems: string[] = [];
@@ -111,7 +112,9 @@ try {
         if (exchange.status !== 200) found.push(`${exchange.path} answered ${exchange.status}`);
         for (const event of exchange.events) sent.set(event.id, event);
       }
-      stored = await settledEvents(api, team, new Set(sent.keys()), sent.size);
+      // Spans have no uuid of their own here, so their number has to do.
+      const expected = lines.filter((line) => line.expect).length;
+      stored = await settledEvents(api, team, new Set(sent.keys()), Math.max(sent.size, expected));
       for (const one of stored) {
         const wire = sent.get(one.uuid);
         if (wire) found.push(...compareEvent(wire, one, 0).filter((text) => !ENRICHED.test(text.split("property ")[1] ?? "")));

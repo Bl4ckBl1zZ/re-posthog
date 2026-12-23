@@ -340,7 +340,7 @@ pub async fn seed(context: &Context) {
     crate::schema::migrate_postgres(&context.postgres)
         .await
         .unwrap();
-    crate::schema::migrate_clickhouse(&context.clickhouse)
+    crate::schema::migrate_clickhouse(&context.postgres, &context.clickhouse)
         .await
         .unwrap();
     let mut transaction = context.postgres.begin().await.unwrap();

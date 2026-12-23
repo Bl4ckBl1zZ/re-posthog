@@ -14,6 +14,13 @@ restarts; SDKs send again. At the end it prints the command to go back. That
 restores the backup with the old version, and then processes again what the disk
 log received since. Do it within the time the log keeps events.
 
+Updating the database should take seconds with 90 million events too: new columns are
+only announced, which does not depend on the number of events, and ClickHouse fills them
+when it merges. Measured with 4 million events in 384 parts: 0.2 s for the files 0006 and
+0007. Until the merge, queries read the old events as slowly as before. A test checks that
+no file rewrites stored events. If one ever has to, the app starts working while the last
+rewrite goes on. Dropping an index took 17 ms for each part of the table (`system.parts`).
+
 ## When the databases do not work
 
 Events are accepted and kept on disk while Postgres or ClickHouse is away, slow or
@@ -23,6 +30,7 @@ is wrong, and so does the log:
 | Text | What to do |
 |---|---|
 | `Postgres does not answer yet`, `ClickHouse does not answer yet` | Look at that service. The app tries again by itself |
+| `updating the database` | Wait. The log says what is done and how many parts of tables ClickHouse still has to rewrite. A restart in the middle is no problem, it goes on |
 | `was updated by a newer version of this program` | Start the newer version again, or restore the backup from before the update |
 | `was not made by a release of this program` | `DATABASE_URL` or `CLICKHOUSE_DATABASE` names the wrong database. Use an empty one, or the right one |
 | `no events are accepted because of the disk` | The disk failed to store something. The app stops, Docker starts it again, and it checks the log. If the disk still does not work, or this happened 3 times in 10 minutes, the app stays up: the pages work, intake answers 503 so that SDKs send again, nothing is processed, and it tries again every 30 s. Look at the disk (`dmesg`). Metric: `log_refuses_writes` |

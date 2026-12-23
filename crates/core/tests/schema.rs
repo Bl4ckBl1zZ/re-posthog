@@ -12,7 +12,9 @@ async fn migrations_can_run_again() {
     let context = context();
     for _ in 0..2 {
         migrate_postgres(&context.postgres).await.unwrap();
-        migrate_clickhouse(&context.clickhouse).await.unwrap();
+        migrate_clickhouse(&context.postgres, &context.clickhouse)
+            .await
+            .unwrap();
     }
     let teams: i64 = sqlx::query_scalar("SELECT count(*) FROM teams")
         .fetch_one(&context.postgres)
@@ -215,10 +217,12 @@ async fn a_schema_that_does_not_fit_is_named() {
     let changed = own.postgres_problem().await;
     assert!(changed.contains("migration 0002"), "{changed}");
 
-    migrate_clickhouse(&own.clickhouse).await.unwrap();
+    migrate_clickhouse(&own.postgres, &own.clickhouse)
+        .await
+        .unwrap();
     let add = "INSERT INTO schema_migrations (name) VALUES ('9000_later')";
     own.clickhouse.statement(add).execute().await.unwrap();
-    match migrate_clickhouse(&own.clickhouse).await {
+    match migrate_clickhouse(&own.postgres, &own.clickhouse).await {
         Err(error @ Error::Stuck { .. }) => {
             let text = error.public();
             assert!(
@@ -261,6 +265,6 @@ async fn a_database_that_is_not_there_is_no_problem_of_the_schema() {
         url: "http://127.0.0.1:1".into(),
         ..home.config.clickhouse.clone()
     };
-    let away = migrate_clickhouse(&ClickHouse::new(config).unwrap()).await;
+    let away = migrate_clickhouse(&home.postgres, &ClickHouse::new(config).unwrap()).await;
     assert!(matches!(away, Err(Error::Away { .. })), "{away:?}");
 }

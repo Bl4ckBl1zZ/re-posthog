@@ -48,7 +48,9 @@ await generateText({ model, prompt: large });
 expect.openai("large", {}, { large: true });
 name = "claude";
 await generateText({ model: anthropic("claude-sonnet-4-5"), ...system, prompt: "Hello" });
-expect.anthropic("claude");
+// OpenTelemetry counts what the cache holds in the input. PostHog adds the price of the
+// cache on top all the same, and so do we.
+expect.anthropic("claude", { $ai_input_tokens: 600, $ai_total_cost_usd: 0.003735 });
 name = "error";
 await attempt(() => generateText({ model: openai("missing"), prompt: "Hello", maxRetries: 0 }));
 expect.error("error");

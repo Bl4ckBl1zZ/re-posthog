@@ -1,17 +1,21 @@
 # Builds the image on a machine of each architecture, tests it, and runs the script
-#   gh workflow run images.yml --ref <branch>
+#   gh workflow run images.yml --ref <branch> [-f test=...]
+# `images` builds and tests both and keeps them for a day. `update` tests updates of the
+# real image under load, `dokploy` the stack in a real Dokploy; each half an hour.
 # A version tag also publishes: `push` puts both tested images on ghcr.io as
 # <tag>-amd64 and <tag>-arm64, and <tag> as the list of both, from which Docker takes
 # the one that fits the server. It only runs if everything passed on both.
 name: Images
 on:
   workflow_dispatch:
+    inputs:
+      test: { type: choice, options: [images, update, dokploy], default: images }
   push:
     tags: ['v*']
 permissions:
   contents: read
 concurrency:
-  group: images-${{ github.ref }}
+  group: images-${{ github.ref }}-${{ inputs.test }}
   cancel-in-progress: false
 env:
   IMAGE: ghcr.io/bl4ckbl1zz/re-posthog
@@ -20,7 +24,9 @@ env:
   SOURCE_DATE_EPOCH: 315532800
 jobs:
   image:
+    if: github.event_name == 'push' || inputs.test == 'images'
     strategy:
+      fail-fast: false
       matrix:
         include:
           - { arch: amd64, runner: ubuntu-24.04 }
@@ -42,14 +48,45 @@ jobs:
           cache-to: type=gha,scope=image-${{ matrix.arch }},mode=max
       - run: bash deploy/test/image.sh analytics:test 8000
       # The push job gets exactly the image that was tested.
-      - if: startsWith(github.ref, 'refs/tags/v')
+      - if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         run: docker save analytics:test | gzip > image.tar.gz
-      - if: startsWith(github.ref, 'refs/tags/v')
+      - if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: image-${{ matrix.arch }}
           path: image.tar.gz
           retention-days: 1
+  update:
+    if: inputs.test == 'update'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          load: true
+          tags: analytics:old
+          provenance: false
+          cache-from: type=gha,scope=image-arm64
+      - run: BUILD_OPTIONS=--load bash deploy/test/variants.sh
+      - run: bash deploy/test/update-real.sh
+  dokploy:
+    if: inputs.test == 'dokploy'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          load: true
+          tags: analytics:old
+          provenance: false
+          cache-from: type=gha,scope=image-arm64
+      - run: THROW_AWAY=1 bash deploy/test/dokploy.sh analytics:old
   push:
     if: startsWith(github.ref, 'refs/tags/v')
     needs: [image, deploy]
@@ -77,6 +114,7 @@ jobs:
           docker buildx imagetools inspect "$IMAGE:$GITHUB_REF_NAME"
   deploy:
     # The scripts, with a stand-in for the app and the real databases, on the
+    if: github.event_name == 'push' || inputs.test == 'images'
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
     steps:

@@ -46,6 +46,34 @@ pub struct CapturedEvent {
     pub properties: Box<RawValue>,
 }
 
+impl CapturedEvent {
+    /// The name of a notice: capture has refused something, and the project should know.
+    /// It goes through the log like an event and becomes an ingestion warning, since
+    /// capture works without the databases.
+    pub const REFUSED: &'static str = "$$refused_by_capture";
+
+    /// `event` is the name of what was refused, or empty for a whole request.
+    pub fn refused(token: &str, now: DateTime<Utc>, reason: &str, event: &str, text: &str) -> Self {
+        let cut = |text: &str| text.chars().take(200).collect::<String>().replace('\0', "");
+        let properties =
+            serde_json::json!({"reason": reason, "event": cut(event), "text": cut(text)});
+        Self {
+            token: token.to_owned(),
+            uuid: Uuid::new_v4(),
+            event: Self::REFUSED.into(),
+            distinct_id: "capture".into(),
+            timestamp: now,
+            received_at: now,
+            sent_at: None,
+            ip: None,
+            historical_migration: false,
+            skip_person_processing: true,
+            properties: serde_json::value::to_raw_value(&properties)
+                .unwrap_or_else(|_| RawValue::NULL.to_owned()),
+        }
+    }
+}
+
 /// One record in [`Stream::Replay`](crate::log::Stream::Replay): one request.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CapturedReplay {

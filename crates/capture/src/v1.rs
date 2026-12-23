@@ -613,6 +613,8 @@ struct Prepared {
     answers: Answers,
     /// With the index of the answer.
     records: Vec<(usize, Bytes)>,
+    /// About events that were dropped.
+    notices: Vec<Bytes>,
     _hold: Hold,
 }
 
@@ -631,6 +633,8 @@ pub async fn handle(context: Context, intake: Arc<Intake>, request: Request) -> 
             return error.into_response();
         }
     };
+    let is_ai = parts.uri.path().contains("/ai/");
+    let (log, token, now) = (context.clone(), head.token.clone(), head.now);
     let result = async {
         let received = receive(&intake, body, SENT_BYTES).await?;
         let encoding = head.encoding;
@@ -660,7 +664,19 @@ pub async fn handle(context: Context, intake: Arc<Intake>, request: Request) -> 
         });
         stored.await.unwrap_or_else(|| Err(Error::unavailable()))
     };
-    result.await.unwrap_or_else(Error::into_response)
+    let result = result.await;
+    let refused = |error: &Error| {
+        let status = error.status;
+        let is_told = matches!(
+            status,
+            StatusCode::BAD_REQUEST | StatusCode::PAYLOAD_TOO_LARGE
+        );
+        let notice = || store::notice(&token, now, "ai_request_refused", "", &error.text);
+        (is_ai && is_told).then(notice).flatten()
+    };
+    let notice = result.as_ref().err().and_then(refused);
+    store::notify(&log, notice.into_iter().collect()).await;
+    result.unwrap_or_else(Error::into_response)
 }
 
 /// Appends the records, and answers `retry` for all that are not stored for sure.
@@ -668,8 +684,10 @@ async fn store_all(context: &Context, prepared: Prepared) -> Response {
     let Prepared {
         mut answers,
         mut records,
+        notices,
         _hold,
     } = prepared;
+    store::notify(context, notices).await;
     let mut retry_after = None;
     // A second time only without records that can never be stored.
     for last in [false, true] {
@@ -744,6 +762,7 @@ fn prepare(text: Buffer, head: &Head) -> Result<Prepared, Error> {
     let mut answers: Vec<(Uuid, Answer)> = Vec::with_capacity(events.len());
     let mut records = Vec::with_capacity(events.len());
     let mut seen = HashMap::with_capacity(events.len());
+    let mut notices = vec![];
     for event in events {
         let uuid = event.uuid.required("uuid")?.trim();
         if uuid.is_empty() {
@@ -772,7 +791,13 @@ fn prepare(text: Buffer, head: &Head) -> Result<Prepared, Error> {
                 records.push((answers.len(), record));
                 (Outcome::Ok, details)
             }
-            Err(reason) => (Outcome::Drop, Some(reason)),
+            Err(reason) => {
+                let name = event.event.required("event").unwrap_or_default();
+                if reason == "event_too_big" || name.starts_with("$ai_") {
+                    notices.extend(store::notice(&head.token, head.now, reason, name, reason));
+                }
+                (Outcome::Drop, Some(reason))
+            }
         };
         let answer = Answer {
             result,
@@ -784,6 +809,7 @@ fn prepare(text: Buffer, head: &Head) -> Result<Prepared, Error> {
     Ok(Prepared {
         answers: Answers(answers),
         records,
+        notices,
         _hold: hold,
     })
 }
