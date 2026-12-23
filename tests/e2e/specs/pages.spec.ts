@@ -92,7 +92,7 @@ test("one of everything", async ({ page, data, look }) => {
   const pro = { type: "person", key: "plan", value: ["pro"], operator: "exact" };
   // Persons come to ClickHouse a moment after their events, and a cohort has who is there when it is calculated.
   await expect(async () => {
-    const found = await ask(data, "query", { query: { kind: "HogQLQuery", query: "SELECT count() FROM persons WHERE properties.plan = 'pro'" } });
+    const found = await ask(data, "query", { refresh: "force_blocking", query: { kind: "HogQLQuery", query: "SELECT count() FROM persons WHERE properties.plan = 'pro'" } });
     expect(found.results).toEqual([[10]]);
   }).toPass({ timeout: 30_000 });
   const cohort = await make(data, "cohorts", {
