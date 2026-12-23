@@ -218,7 +218,8 @@ What ran on it:
 |---|---|
 | Kills, power cuts, full disks and databases away | **OPEN** |
 | Bursts | **OPEN** |
-| Browser tests, real SDKs | **OPEN** |
+| Browser tests | **106 of 107 passed, 1 failed,** not repeated: a CSV file of persons broke off while it was downloaded. **OPEN:** the cause. The code that sends this file changed after `1107cf16` (`09362f73`), where the test had passed |
+| Real SDKs | **OPEN** |
 | Server tests | **OPEN.** On `409ad064`, which lacks only the last fix, 1,061 of 1,061 passed in the parts that ran |
 | Attacks | **OPEN** |
 | The images start, answer and pass their self-test | Passed for both, ARM under emulation. Countries and cities: passed on x86, not run on ARM |
@@ -367,6 +368,7 @@ The copy takes about 3.3 minutes for each million events, measured up to 6 milli
 - [ ] **OPEN** The end of the 6-hour run
 - [ ] **OPEN, a condition:** a first run on a real ARM server. The [early check](move-early-check.md) can give it, if that server is
       ARM. It shows that the program runs there, not yet the whole stack with its databases and proxy
-- [ ] **OPEN** The tests of v0.1.0 that still run: [The final build](#the-final-build)
+- [ ] **OPEN** Why the export of persons broke off in a browser test of v0.1.0
+- [ ] **OPEN** The tests of v0.1.0 that did not run yet or still run: [The final build](#the-final-build)
 - [ ] **OPEN** Clean-up: the rented machines and the saved one, containers, volumes and folders of the tests on the development
       machine, worktrees and branches. Volumes without a label of this project have an unknown owner and must stay
