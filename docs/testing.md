@@ -46,6 +46,8 @@ disk and the caches of the processor, and may run on the same two CPUs (the last
 
 Results are in `/home/dev/lanes/<lane>/results/<suite>/<time>`, which Windows shows as `\\wsl.localhost\rewrite\home\...`:
 `report.md`, the same as JSON, logs of the three services, and for `e2e` the traces and `screenshots.html`.
+With `BUILT=<directory>` a suite compiles nothing and takes `analytics`, `loadgen`, `loadcheck` and `standin` from there; `soak` and `attack` take the server with `--image NAME`. `E2E_SHARD=1/4` runs the first of four parts of the browser tests.
+
 A run that was killed leaves containers and a mounted disk. The next run removes them, and so does `tools/test/run clean`.
 Do that before `dev lane-clean`.
 

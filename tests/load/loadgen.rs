@@ -199,7 +199,8 @@ async fn main() -> Result<()> {
     let http = reqwest::Client::builder()
         .timeout(Duration::from_secs(options.timeout))
         .connect_timeout(Duration::from_secs(5))
-        .pool_max_idle_per_host(512)
+        // With few, an overload opens and closes so many that no local port is free.
+        .pool_max_idle_per_host(8192)
         .redirect(reqwest::redirect::Policy::none())
         .build()?;
     let (results, inbox) = mpsc::unbounded_channel();
@@ -431,6 +432,20 @@ struct Reply {
     retry_after: Option<u64>,
 }
 
+/// Whether the system had no local port left, which is not the server's fault.
+fn no_port(error: &reqwest::Error) -> bool {
+    let mut cause = std::error::Error::source(error);
+    while let Some(error) = cause {
+        if let Some(error) = error.downcast_ref::<std::io::Error>()
+            && error.kind() == std::io::ErrorKind::AddrNotAvailable
+        {
+            return true;
+        }
+        cause = error.source();
+    }
+    false
+}
+
 impl Shared {
     fn report(&self, outcome: Outcome) {
         // Fails only when the recorder has ended after an error, which main reports.
@@ -472,6 +487,7 @@ impl Shared {
         let reply = answer.await.unwrap_or_else(|error| {
             failure = match (error.is_connect(), error.is_timeout()) {
                 (true, true) => "no connection in time",
+                (true, false) if no_port(&error) => "no free port at the generator",
                 (true, false) => "connection refused",
                 (false, true) => "no answer in time",
                 (false, false) => "connection broken",
