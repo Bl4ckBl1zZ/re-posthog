@@ -652,8 +652,26 @@ class WideTest(unittest.TestCase):
         self.assertTrue(failures(["a", "b"], "y"), "a question without a rule")
         self.assertEqual(compare.fingerprint([{"n": 0.1 + 0.2, "m": 1}]), compare.fingerprint([{"m": 1.0, "n": 0.3}]))
         self.assertNotEqual(compare.fingerprint([1]), compare.fingerprint([1.0001]))
+        rule = rule.replace('ours = "{}"', 'more = true\nours = ["0", "{}"]')
+        self.assertEqual(failures(["a", "b"]), [])
+        self.assertTrue(failures(["a", "c"]))
+        rules = compare.Accepted(rule.format(compare.fingerprint(["a", "d"])))
+        sides = [{"meta": meta, "people": {"x": {"people": people}}} for people in (["a", "b"], ["a", "d"])]
+        self.assertTrue(compare.compare(*sides, rules)[0], "someone who is not in a")
         with self.assertRaisesRegex(ValueError, "rows or people"):
-            compare.Accepted(rule.replace("x/people", "x/count").format("0"))
+            compare.Accepted(rule.replace("x/people", "x/count").format("1"))
+
+    def test_questions_are_counted(self):
+        rule = '[[accept]]\npath = "random/*/rows"\nours = "{}"\nreason = "only for this test, long enough"\n'.format(compare.fingerprint([2]))
+        def tied(*names):
+            return {"rows": [{"breakdown_value": name, "count": 1} for name in names]}
+
+        theirs = {"same": {"rows": [1]}, "ruled": {"rows": [1]}, "wrong": {"rows": [1]}, "gone": {"rows": [1]}, "no": {"refused": "400"}, "ties": tied("a", "b")}
+        ours = {"same": {"rows": [1]}, "ruled": {"rows": [2]}, "wrong": {"rows": [3]}, "no": {"rows": [1]}, "ties": tied("b", "a")}
+        meta, rules = {"seed": 1, "events": 1, "namespace": "r~", "sections": ["random"]}, compare.Accepted(rule)
+        failures = compare.compare({"meta": meta, "random": theirs}, {"meta": meta, "random": ours}, rules)[0]
+        self.assertEqual(compare.tally({"random": theirs}, failures, rules), [
+            "random: 6 questions, 2 equal (1 but for the order of ties), 1 equal by a rule, 1 refused by a, 2 different", "       1 by random/*/rows"])
 
     def test_people_of_a_refused_question(self):
         meta = {"seed": 1, "events": 1, "namespace": "r~", "sections": ["random", "people"]}

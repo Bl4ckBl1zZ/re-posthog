@@ -447,12 +447,15 @@ fn with_bounces(web: &Web, breakdown: &Breakdown) -> Built<Table> {
     tables.push(("bounces", 0));
     metrics.push(BOUNCES);
     for (index, (table, at)) in tables.into_iter().enumerate() {
-        let now = from(table, &format!("m{at}"));
-        let before = match (table, &web.previous) {
-            // So in PostHog, with nothing to compare to.
-            ("spent" | "bounces", None) if has_time => 0.0.into(),
-            _ => from(table, &format!("p{at}")),
+        // With the time on page, PostHog shows what nobody knows as 0, also the bounce rate.
+        let number = |name: &str| match table {
+            "spent" | "bounces" if has_time => {
+                let number = from(table, &format!("{name}{at}"));
+                call("ifNull", [number, 0.0.into()])
+            }
+            _ => from(table, &format!("{name}{at}")),
         };
+        let (now, before) = (number("m"), number("p"));
         query = query
             .column(now.named(format!("m{index}")))
             .column(before.named(format!("p{index}")));

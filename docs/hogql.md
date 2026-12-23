@@ -204,7 +204,8 @@ endpoint, with the fields and results of PostHog. The code is in `crates/query/s
   `events` and only repeats what these say: see `crates/persons/src/sessions.rs`. Columns that
   it does not have, such as `$pageview_count`, are made from the events.
 - The bounce rate of a page is that of the sessions that began there. It is empty for a
-  page where none did. PostHog shows 0 there if the time on page is asked for too.
+  page where none did, but 0 if the time on page is asked for too, and so is a time that
+  nobody knows. All of this as in PostHog.
 - Referrer, UTM values, click ids and exit click of a session are those of its first or last
   event, as in PostHog. If that event has none, the session has none. URLs are the first and
   the last there is.
