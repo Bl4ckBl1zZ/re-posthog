@@ -5406,6 +5406,14 @@ export interface components {
             /** Format: date-time */
             updated_at: string;
         };
+        FacetValue: {
+            /** Format: int64 */
+            count: number;
+            value: string;
+        };
+        FacetValues: {
+            results: components["schemas"]["FacetValue"][];
+        };
         /** @description A feature flag, in the format of PostHog's API. */
         FeatureFlag: {
             active: boolean;
@@ -5917,6 +5925,10 @@ export interface components {
             /** Format: int64 */
             lag_seconds: number;
             name: string;
+        };
+        LogCount: {
+            /** Format: int64 */
+            count: number;
         };
         /** @enum {string} */
         LogLevel: "info" | "warn" | "error";
