@@ -19,6 +19,8 @@ MAX_HOURS=40         # all VMs of this script together
 MIN_PLAN_HOURS=300   # never start a VM below this
 TTL=3600
 MIN_LEFT=1200        # a job starts with at least this many seconds left
+FULL=1024            # under this many free MB a disk is full
+MIN_ROOM=12288       # and this many free MB; a lane's folder takes 2 to 9 GB
 JOB_LIMIT=$((TTL + 60))   # no VM lives longer than this after a job starts
 # One place for every caller, whatever REWRITE_STATE says: the lock and the hours
 # only work if all share them. A test replaces the directory and `boat` together.
@@ -37,7 +39,9 @@ say() { echo "boat-run: $*" >&2; }
 fail() { say "$*"; exit 3; }
 boat() { timeout -k 5 120 "$BOAT" --no-update --json "$@" </dev/null; }
 
-admin() { exec 6>>"$DIR/admin.lock"; flock 6; }
+admin() {
+  if ! { exec 6>>"$DIR/admin.lock"; } || ! flock 6; then fail "cannot take $DIR/admin.lock"; fi
+}
 
 # The version for one VM kept its ledger in `vms`. Without that file its copies in
 # other worktrees refuse to work, so they cannot use a VM that has a job of ours.
@@ -55,7 +59,7 @@ fi
 # the number of creations that may still give a VM. Everything below acts on these
 # only, so only on VMs that have the label job=rewrite and that this script made.
 # If boat.dev gives no list it fails and leaves them empty, never old.
-declare -A STATE LEFT BY_NAME SKIP=()
+declare -A STATE LEFT BY_NAME ROOM SKIP=()   # SKIP: why this call does not use a VM
 VMS=() PENDING=0 failures=0
 list_vms() {
   local answer json id state ends name nonce now
@@ -92,6 +96,26 @@ usable() {
   [[ ${STATE[$1]:-} =~ ^(ready|idle|running)$ && -z ${SKIP[$1]:-} ]] && ((${LEFT[$1]} > 0))
 }
 
+# read_room <id...>: sets ROOM, the free MB on the disk of each, empty if it does not
+# answer. That takes 0.3 s. A VM that hangs may not hold up others for long, since
+# most callers have the admin lock.
+read_room() {
+  local id mb
+  ROOM=()
+  while read -r id mb; do ROOM[$id]=$mb; done < <(
+    for id in "$@"; do
+      echo "$id $(timeout -k 1 5 "$BOAT" --no-update --json exec "$id" --timeout 4 -- df -m --output=avail / </dev/null |
+        jq -j 'select(.exitCode == 0) | .stdout' | tail -n 1 | tr -cd 0-9)" &
+    done
+    wait)
+}
+# Nothing deletes build folders, so a VM that is too full stays so.
+too_full() {
+  [[ -n ${ROOM[$1]:-} ]] && ((${ROOM[$1]} < MIN_ROOM)) || return 1
+  SKIP[$1]="too full"
+  say "not using VM $1: its disk has $((${ROOM[$1]} / 1024)) GB free, a job needs $((MIN_ROOM / 1024))"
+}
+
 # lock_vm <id>: take its lock (fd 8), or fail if a job holds it.
 lock_vm() {
   mkdir -p "$DIR/$1"
@@ -114,7 +138,7 @@ waiters() {
 # Seconds used by all our VMs, also deleted ones. Needs the admin lock and list_vms.
 used_seconds() {
   local line lines id seconds running total=0
-  mapfile -t lines <"$LEDGER"
+  mapfile -t lines <"$LEDGER" || fail "cannot read $LEDGER"
   for line in "${lines[@]}"; do
     read -r id seconds <<<"$line"
     if [[ $seconds == - ]]; then
@@ -155,8 +179,9 @@ limits_allow() {
 # ended without one.
 vm_exec() {
   local code
-  code=$(base64 -w0 <<<"$1")
-  timeout -k 5 "${2:-120}" "$BOAT" --no-update --json exec "$VM" --timeout 0 -- sudo env BOAT_VM=1 bash -c "echo $code | base64 -d >/tmp/boat-run.\$\$; exec bash /tmp/boat-run.\$\$" </dev/null |
+  # Without this check the VM would run an empty script, with success.
+  if ! code=$(base64 -w0 <<<"$1") || [[ -z $code ]]; then say "cannot encode a script for the VM"; return 3; fi
+  timeout -k 5 "${2:-120}" "$BOAT" --no-update --json exec "$VM" --timeout 0 -- sudo env BOAT_VM=1 bash -c "echo $code | base64 -d >/tmp/boat-run.\$\$ && exec bash /tmp/boat-run.\$\$; echo 'boat-run: cannot write on the VM, its disk is full' >&2; exit 3" </dev/null |
     python3 -u -c '
 import json, sys
 code = None
@@ -180,12 +205,11 @@ sys.exit(code)'
 # send <file> <path on the VM>. With --inbound boat-only `boat push` and `boat
 # files` are refused, since they connect to the VM directly. So the file goes in
 # the arguments of `boat exec`, 22 KB at a time, 8 at once.
+# Always called with ||, which switches set -e off in here.
 send() {
   local sum parts=$DIR/$VM/parts
-  sum=$(sha256sum <"$1" | cut -d' ' -f1)
-  rm -rf "${parts:?}"
-  mkdir "$parts"
-  split -b 22000 -d -a 4 "$1" "$parts/"
+  sum=$(sha256sum <"$1" | cut -d' ' -f1) || return 1
+  { rm -rf "${parts:?}" && mkdir "$parts" && split -b 22000 -d -a 4 "$1" "$parts/"; } || return 1
   # shellcheck disable=SC2016
   find "$parts" -type f -print0 | BOAT=$BOAT VM=$VM TO=$2.$sum xargs -0 -P 8 -n 1 bash -c '
     for try in 1 2 3; do
@@ -195,6 +219,15 @@ send() {
     done
     cat "$1.out" >&2; exit 1' _ || return 1
   vm_exec "set -e; cat $2.$sum/* >$2; rm -r $2.$sum; echo '$sum  $2' | sha256sum -c --quiet"
+}
+
+# not_sent <what>: end, and say whether the disk was the reason.
+not_sent() {
+  read_room "$VM"
+  if [[ -n ${ROOM[$VM]:-} ]] && ((${ROOM[$VM]} < FULL)); then
+    fail "cannot send $1: the disk of VM $VM is full, ${ROOM[$VM]} MB free. Run it again, it goes to another VM"
+  fi
+  fail "cannot send $1, is the VM gone? See: boat-run --status"
 }
 
 # Create a VM, set VM and take its lock. Needs the admin lock and list_vms.
@@ -207,8 +240,8 @@ create_vm() {
   # In the ledger before it exists, so it counts whatever happens to this process.
   # A signal is handled when the creation is over.
   nonce=$(date +%s)-$RANDOM$RANDOM
+  echo "pending-$nonce $TTL" >>"$LEDGER" || { say "cannot write to $LEDGER, not starting"; return 1; }
   trap 'cancelled=1' INT TERM HUP
-  echo "pending-$nonce $TTL" >>"$LEDGER"
   # Fixed on purpose. --no-snapshots: when its time is over nothing is kept.
   (trap '' INT TERM HUP
     boat new --type default --no-env --ttl "$TTL" --name "rewrite-$nonce" --label job=rewrite \
@@ -233,8 +266,9 @@ prepare_vm() {
   if ((code != 1)); then say "VM $VM does not answer"; return 1; fi
   if [[ ${1:-} != --start ]]; then say "VM $VM is not set up, run boat-run --start"; return 1; fi
   # What boat-setup and a job use there, and nothing else that may lie around here.
-  tar -C "$here" -cz boat-setup provision.sh dev lib.sh lane-env lane-db shared compose.yaml >"$DIR/$VM/tools.tgz"
-  send "$DIR/$VM/tools.tgz" /tmp/tools.tgz || fail "cannot send tools/dev"
+  tar -C "$here" -cz boat-setup provision.sh dev lib.sh lane-env lane-db shared compose.yaml >"$DIR/$VM/tools.tgz" ||
+    fail "cannot pack tools/dev"
+  send "$DIR/$VM/tools.tgz" /tmp/tools.tgz || not_sent tools/dev
   vm_exec 'set -e; rm -rf /opt/rewrite/tools; mkdir -p /opt/rewrite/tools; cd /opt/rewrite/tools
     tar --no-same-owner -xzf /tmp/tools.tgz; chmod -R a+rX,a+x .; exec ./boat-setup' 600 ||
     fail "setup of $VM failed. Fix it and repeat --start, or delete the VM with --stop"
@@ -242,7 +276,7 @@ prepare_vm() {
 
 # start_vms <n>: make sure there are n, all set up.
 start_vms() {
-  local id have=0 code=0 pid pids=()
+  local id free have=0 code=0 pid pids=()
   # Each in the background, with the lock of its VM.
   # shellcheck disable=SC2317
   set_up() {
@@ -255,8 +289,12 @@ start_vms() {
   list_vms || exit 3
   for id in "${VMS[@]}"; do
     usable "$id" || { say "VM $id is '${STATE[$id]}', not running. Remove it with: boat-run --stop"; continue; }
+    free=
+    if lock_vm "$id"; then free=1; fi
+    read_room "$id"
+    if too_full "$id"; then exec 8>&-; continue; fi
     have=$((have + 1))
-    if lock_vm "$id"; then VM=$id; set_up; else say "VM $id is in use: $(holder "$id")"; fi
+    if [[ -n $free ]]; then VM=$id; set_up; else say "VM $id is in use: $(holder "$id")"; fi
   done
   while ((have < $1)); do
     create_vm || { code=3; break; }
@@ -272,7 +310,7 @@ start_vms() {
 # Someone who is not first in line may only create one, if none is free.
 next_list=0
 acquire() {
-  local id free=0 built=() other=()
+  local id free=0 full=0 built=() other=() busy=()
   VM=
   admin
   # Do not ask boat.dev every second: only when a VM is free, or after 30 s.
@@ -288,17 +326,30 @@ acquire() {
     usable "$id" || continue
     if grep -qsx "$LANE" "$DIR/$id/lanes"; then built+=("$id"); else other+=("$id"); fi
   done
-  if [[ -n $front ]]; then
-    for id in "${built[@]}" "${other[@]}"; do
-      lock_vm "$id" || continue
-      if ((${LEFT[$id]} >= MIN_LEFT)) || extend_vm "$id"; then VM=$id; break; fi
-      SKIP[$id]=1
-      exec 8>&-
-    done
-  elif [[ -n $start ]]; then
-    for id in "${VMS[@]}"; do
-      if usable "$id" && lock_vm "$id"; then free=1; exec 8>&-; fi
-    done
+  for id in "${built[@]}" "${other[@]}"; do
+    lock_vm "$id" || { busy+=("$id"); continue; }
+    # Only now, with its lock: no other job can fill it, or keep it from answering.
+    read_room "$id"
+    if [[ -z ${ROOM[$id]:-} ]]; then
+      SKIP[$id]="does not answer"
+    elif too_full "$id"; then
+      :
+    elif [[ -z $front ]]; then
+      free=1
+    elif ((${LEFT[$id]} >= MIN_LEFT)) || extend_vm "$id"; then
+      VM=$id
+      break
+    else
+      SKIP[$id]="too little time left"
+    fi
+    exec 8>&-
+    ((!free)) || break
+  done
+  # Waiting for a busy VM that is too full would not help. One that does not answer
+  # may just be busy.
+  if [[ -z $VM ]] && ((!free && ${#busy[@]})); then
+    read_room "${busy[@]}"
+    for id in "${busy[@]}"; do too_full "$id" || true; done
   fi
   # When it cannot create one, it waits like the others.
   if [[ -z $VM && -n $start ]] && ((!free && ${#VMS[@]} + PENDING < MAX_VMS)); then
@@ -311,7 +362,12 @@ acquire() {
   for id in "${VMS[@]}"; do
     if usable "$id"; then exec 6>&-; return 1; fi
   done
-  for id in "${VMS[@]}"; do say "VM $id cannot be used, it is '${STATE[$id]}'"; done
+  for id in "${VMS[@]}"; do
+    if [[ ${SKIP[$id]:-} == "too full" ]]; then full=$((full + 1)); continue; fi
+    say "VM $id cannot be used: ${SKIP[$id]:-${STATE[$id]}}"
+  done
+  ((full == 0 || full < ${#VMS[@]})) ||
+    fail "every VM is too full for a job. Use a local slot, or create another VM with boat-run --start if there are fewer than $MAX_VMS. The orchestrator can delete idle ones, with all build folders there: boat-run --stop"
   fail "there is no VM for this job (deleted, bad, or its time was over). Create one with: boat-run --start. Remove bad ones with: boat-run --stop"
 }
 # boat.dev gave no list: let others try, and come back after 2, 4, 6 and 8 s.
@@ -366,13 +422,16 @@ send_source() {
   "$WINTAR" -n --null -T - -cf - <"$dir/files" 2>/dev/null | xz -T4 -2 >"$dir/src.tar.xz" ||
     tar --null --no-recursion -T "$dir/files" -c | xz -T4 -2 >"$dir/src.tar.xz" ||
     fail "cannot pack $FROM"
-  send "$dir/src.tar.xz" /tmp/src.tar.xz || fail "cannot send the source, is the VM gone? See: boat-run --status"
+  send "$dir/src.tar.xz" /tmp/src.tar.xz || not_sent "the source"
 }
 
 # On the VM. $num, $spec and $cmd are set in front of it. All of a job runs in one
 # systemd scope, from unpacking on, so stopping the scope ends all of it.
 # /run/boat-job.now holds the number of the job that may run. Numbers only grow, so
 # a job whose start arrives after its cancel, or after the next job, does nothing.
+# $sum is the source that was sent: never build another one that is still there.
+# The disk is checked every second, since a build that failed on a full one removes
+# some of its files.
 # shellcheck disable=SC2016
 job='
 set -euo pipefail
@@ -380,12 +439,26 @@ stop() { systemctl stop boat-job.scope 2>/dev/null || true; }
 if [[ ${1:-} != in-scope ]]; then
   exec 9>/run/boat-job.lock
   flock 9
-  ((num > $(cat /run/boat-job.now 2>/dev/null || echo 0))) || exit 130
-  echo "$num" >/run/boat-job.now
+  last=$(cat /run/boat-job.now 2>/dev/null || true)
+  ((num > ${last:-0})) || exit 130
+  # In two steps, so that it is never empty: a cancel would be lost.
+  { echo "$num" >/run/boat-job.new && mv -fT /run/boat-job.new /run/boat-job.now; } ||
+    { echo "boat-run: cannot write to /run on the VM" >&2; exit 3; }
   stop   # what an earlier job left, if its caller died
   exec 9>&-
+  full() { (($(df -m --output=avail / | tail -n 1) < full)); }
+  rm -f /run/boat-job.full
+  while sleep 1 && kill -0 $$; do
+    if full; then touch /run/boat-job.full; break; fi
+  done >/dev/null 2>&1 &
+  watcher=$!
   code=0
   systemd-run --quiet --scope --collect --unit=boat-job bash "$0" in-scope </dev/null || code=$?
+  kill "$watcher" 2>/dev/null || true
+  if [[ -e /run/boat-job.full ]] || full 2>/dev/null; then
+    echo "boat-run: the disk of the VM was full during this job, less than 1 GB free. That is not a fault of your code: do not trust this result, run it again" >&2
+    if ((code)); then code=3; fi
+  fi
   exec 9>/run/boat-job.lock
   flock 9
   if [[ $(cat /run/boat-job.now) == "$num" ]]; then stop; fi   # background processes the job left
@@ -399,6 +472,8 @@ eval "$(grep "^export LANE" <<<"$exports")"
 new=$LANE_DIR/incoming
 rm -rf "${new:?}"
 as_dev mkdir -p "$new" "$LANE_DIR/src"
+echo "$sum  /tmp/src.tar.xz" | sha256sum -c --quiet >&2 ||
+  { echo "boat-run: this is not the source that was sent, not running" >&2; exit 3; }
 chmod 644 /tmp/src.tar.xz
 as_dev tar -xJf /tmp/src.tar.xz -C "$new"
 # Same options as tools/dev/sync.
@@ -432,13 +507,24 @@ if [[ $mode == status ]]; then
   admin
   list_vms || exit 3
   ((${#VMS[@]})) || echo "vm: none"
+  declare -A jobs
   for id in "${VMS[@]}"; do
-    if lock_vm "$id"; then job=none; exec 8>&-; else job=$(holder "$id"); fi
-    echo "vm: $id  state: ${STATE[$id]}  minutes left: $((${LEFT[$id]} / 60))  job: $job"
+    if lock_vm "$id"; then jobs[$id]=none; exec 8>&-; else jobs[$id]=$(holder "$id"); fi
+  done
+  used=$(used_seconds) || used=
+  exec 6>&-   # a VM that hangs holds nobody up
+  read_room "${VMS[@]}"
+  for id in "${VMS[@]}"; do
+    room="? GB"
+    if [[ -n ${ROOM[$id]:-} ]]; then
+      room="$((${ROOM[$id]} / 1024)) GB"
+      ((${ROOM[$id]} >= MIN_ROOM)) || room+=" (too full)"
+    fi
+    echo "vm: $id  state: ${STATE[$id]}  minutes left: $((${LEFT[$id]} / 60))  free: $room  job: ${jobs[$id]}"
   done
   ((PENDING == 0)) || echo "being created, or lost while being created: $PENDING"
   waiters | sed 's/^/waits: /'
-  used=$(used_seconds)
+  [[ -n $used ]] || exit 3
   echo "VM hours used by this script: $(hours "$used") of $MAX_HOURS"
   exit
 fi
@@ -489,7 +575,7 @@ who=$spec what=$*
 began=$SECONDS
 get_vm
 until prepare_vm ${start:+--start}; do
-  SKIP[$VM]=1
+  SKIP[$VM]="not ready"
   exec 8>&-
   next_list=0
   get_vm
@@ -499,7 +585,8 @@ send_source
 grep -qsx "$LANE" "$DIR/$VM/lanes" || echo "$LANE" >>"$DIR/$VM/lanes"
 sent=$((SECONDS - began - waited))
 num=$(date +%s%N)
-printf -v head 'num=%s\nspec=%q\ncmd=%q\n' "$num" "$spec" "$(printf '%q ' "$@")"
+sum=$(sha256sum <"$DIR/$VM/src.tar.xz" | cut -d' ' -f1)
+printf -v head 'num=%s\nsum=%s\nfull=%s\nspec=%q\ncmd=%q\n' "$num" "$sum" "$FULL" "$spec" "$(printf '%q ' "$@")"
 
 # In the background, so that a signal is handled at once and ends the job there.
 vm_exec "$head$job" "$JOB_LIMIT" 8>&- &
@@ -508,8 +595,10 @@ child=$!
 cancel() {
   trap '' INT TERM HUP
   say "stopping the job on the VM"
-  vm_exec "exec 9>/run/boat-job.lock; flock 9; echo $((num + 1)) >/run/boat-job.now
-    systemctl stop boat-job.scope 2>/dev/null; true" || say "could not stop it, the next job will"
+  vm_exec "exec 9>/run/boat-job.lock; flock 9
+    code=0; { echo $((num + 1)) >/run/boat-job.new && mv -fT /run/boat-job.new /run/boat-job.now; } || code=1
+    systemctl stop boat-job.scope 2>/dev/null; exit \$code" ||
+    say "could not stop it for sure. It may go on until $VM gets another job or is deleted"
   exit 130
 }
 trap cancel INT TERM HUP
