@@ -49,11 +49,14 @@ export function AiPage() {
   const navigate = route.useNavigate()
   const change = (next: Partial<typeof search>) =>
     void navigate({ search: (before) => ({ ...before, ...next }), replace: true })
+  const usual = team.test_account_filters_default_checked
+  const withoutTests = search.without_tests ?? usual
   const filters: Filters = {
     date_from: search.from ?? '-7d',
     date_to: search.to ?? null,
     model: search.model,
     user: search.user,
+    ...(withoutTests && { filter_test_accounts: true }),
   }
   const overview = useQuery(overviewQuery(team.id, filters))
   const view = search.view ?? 'overview'
@@ -116,6 +119,7 @@ export function AiPage() {
           value={{ date_from: filters.date_from, date_to: filters.date_to }}
           onChange={({ date_from, date_to }) => change({ from: date_from ?? 'all', to: date_to ?? undefined })}
         />
+        <Switch label="Leave out internal and test users" checked={withoutTests} onChange={(on) => change({ without_tests: on === usual ? undefined : on })} />
         {search.model !== undefined && (
           <Button onClick={() => change({ model: undefined })}>Model: {search.model} ✕</Button>
         )}

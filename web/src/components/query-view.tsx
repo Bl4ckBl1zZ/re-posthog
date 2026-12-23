@@ -17,10 +17,12 @@ interface QueryViewProps<Results> {
   idle?: ReactNode
   /** CSS height of the place, so that nothing jumps when the result arrives. */
   minHeight?: string
+  /** Without its age and the button to refresh, for the first of two results in one card. */
+  quiet?: boolean
 }
 
 /** The result of `useQueryRun` with all that can happen on the way: loading, stopping, faults, its age. */
-export function QueryView<Results>({ run, children, idle = null, minHeight = '16rem' }: QueryViewProps<Results>) {
+export function QueryView<Results>({ run, children, idle = null, minHeight = '16rem', quiet = false }: QueryViewProps<Results>) {
   const { data, error, isRunning, isOutdated, isCancelled, cancel, refresh } = run
   const problem = error && explainQueryError(error)
   let content: ReactNode = idle
@@ -58,7 +60,7 @@ export function QueryView<Results>({ run, children, idle = null, minHeight = '16
         </div>
       )}
       <div className="flex flex-1 flex-col">{content}</div>
-      <div className="flex min-h-9 items-center gap-2 px-4 pb-2 text-xs text-muted">
+      <div className={cx('flex items-center gap-2 px-4 pb-2 text-xs text-muted', quiet ? 'empty:hidden' : 'min-h-9')}>
         {isRunning ? (
           <Running onCancel={cancel} isOutdated={isOutdated} text={describeRun(run)} />
         ) : (
@@ -72,7 +74,7 @@ export function QueryView<Results>({ run, children, idle = null, minHeight = '16
                 </Button>
               </>
             )
-          ) : (
+          ) : quiet ? null : (
             <>
               <span>
                 Calculated <TimeAgo value={data.last_refresh} />

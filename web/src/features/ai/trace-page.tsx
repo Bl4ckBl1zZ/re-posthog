@@ -37,7 +37,7 @@ export function TracePage() {
         title={data?.trace.name || traceId}
         back={
           <Link to="/project/$teamId/ai" params={{ teamId: team.id }} search={{ view: 'traces' }} className="hover:underline">
-            Traces
+            AI observability
           </Link>
         }
         description={data && <Summary teamId={team.id} detail={data} timezone={team.timezone} />}

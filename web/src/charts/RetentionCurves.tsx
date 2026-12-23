@@ -37,8 +37,9 @@ export function RetentionCurves({ show, goalLines, period, withAverage = false, 
       return own && index < own.incompleteFrom ? (own.values[index] ?? null) : null
     }
     if (mode === 'period') {
-      const lines = groups.length ? groups : [{ key: seriesKey({ order: 0 }), label: periods[period!]! }]
-      return lines.map(({ key, label }, slot) => {
+      const lines: { key: string; label: string; slot?: number | undefined }[] = groups.length ? groups : [{ key: seriesKey({ order: 0 }), label: periods[period!]! }]
+      return lines.map(({ key, label, slot: chosen }, place) => {
+        const slot = chosen ?? place
         const members = dates.map(([date]) => {
           const place = cohorts.findIndex((cohort) => cohort.date === date && (!groups.length || cohort.group?.key === key))
           return place < 0 ? undefined : place
@@ -49,7 +50,8 @@ export function RetentionCurves({ show, goalLines, period, withAverage = false, 
     const average = (slot: number): Curve => ({ key: seriesKey({ order: 0 }), label: 'Average', slot, data: mean, previous: false })
     if (mode === 'average') {
       if (!groups.length) return [average(0)]
-      return groups.map(({ key, label }, slot) => {
+      return groups.map(({ key, label, slot: chosen }, place) => {
+        const slot = chosen ?? place
         const members = { ...retention, cohorts: cohorts.filter((cohort) => cohort.group?.key === key) }
         const data = meanRetention(members, props.mean)
         return { key, label, slot, data, previous: false }

@@ -77,7 +77,7 @@ async function shipped(publicUrl: string, gate = false): Promise<Shipped> {
 const quiet = (command: string, args: string[]) => run(command, args).catch(() => "");
 
 export async function until<T>(what: string, seconds: number, test: () => Promise<T>): Promise<NonNullable<T>> {
-  const end = Date.now() + seconds * 1000;
+  let [left, before] = [seconds * 1000, Date.now()];
   let last: unknown;
   for (;;) {
     try {
@@ -86,7 +86,11 @@ export async function until<T>(what: string, seconds: number, test: () => Promis
     } catch (error) {
       last = error;
     }
-    if (Date.now() > end) {
+    // A computer that slept in between has not waited that long.
+    const at = Date.now();
+    left -= Math.min(30_000, Math.max(0, at - before));
+    before = at;
+    if (left < 0) {
       const cause = last instanceof Error ? `: ${last.message}` : "";
       throw new Error(`${what} did not happen within ${seconds} s${cause}`);
     }

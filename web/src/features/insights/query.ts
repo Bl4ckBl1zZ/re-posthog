@@ -103,6 +103,8 @@ export interface FunnelsFilter extends DrawnFilter {
   funnelWindowIntervalUnit?: string | undefined
   funnelStepReference?: string | undefined
   layout?: string | undefined
+  /** A line of text with the total conversion, only on dashboards. */
+  showSummaryOnDashboards?: boolean | undefined
   exclusions?: Exclusion[] | undefined
   breakdownAttributionType?: string | undefined
   breakdownAttributionValue?: number | undefined
@@ -137,6 +139,8 @@ export interface RetentionFilter {
   targetEntity?: RetentionEntity | undefined
   returningEntity?: RetentionEntity | undefined
   display?: string | undefined
+  /** `table_only` (as without it), `graph_only` or `all`. */
+  dashboardDisplay?: string | undefined
   cumulative?: boolean | undefined
   /** Without them, one period is as long as the others. */
   retentionCustomBrackets?: number[] | null | undefined

@@ -53,6 +53,7 @@ export function InsightTile({ tile, spec, dashboardId, isStoredFor, actions, mov
     <div ref={ref} className="h-full">
       <TileFrame
         color={tile.color}
+        badge={tile.badge}
         movable={movable}
         description={tile.show_description ? insight.description : undefined}
         actions={actions}
@@ -110,9 +111,11 @@ interface TileResultProps {
   notes?: readonly Annotation[]
   /** Not on shared pages: visitors must not see persons. */
   onPick?: ((actors: Actors) => void) | undefined
+  legend?: boolean | undefined
+  detailed?: boolean | undefined
 }
 
-export function TileResult({ answer, error, isStopped = false, onRetry, insight, name, height, timezone, lines = NO_LINES, notes, onPick }: TileResultProps) {
+export function TileResult({ answer, error, isStopped = false, onRetry, insight, name, height, timezone, lines = NO_LINES, notes, onPick, legend, detailed }: TileResultProps) {
   const problem = error && explainQueryError(error)
   if (answer) {
     return (
@@ -131,6 +134,8 @@ export function TileResult({ answer, error, isStopped = false, onRetry, insight,
           toolbar={false}
           lines={lines}
           {...(notes && { notes })}
+          legend={legend}
+          detailed={detailed}
           onPick={onPick}
         />
       </div>

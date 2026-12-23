@@ -494,6 +494,35 @@ pub const PRODUCT: &[Spec] = &[
             ..PLAIN
         },
     },
+    // Before the dashboards that use them.
+    Spec {
+        source: THEMES,
+        sides: &[],
+        make: color_theme,
+        target: Target {
+            entity: "data_color_themes",
+            table: "data_color_themes",
+            refs: &[
+                Ref {
+                    need: Need::IfGiven,
+                    ..PROJECT
+                },
+                AUTHOR,
+            ],
+            ..PLAIN
+        },
+    },
+    Spec {
+        source: "posthog_quickfilter",
+        sides: &[side("posthog_quickfiltercontext", "quick_filter_id", "id")],
+        make: quick_filter,
+        target: Target {
+            entity: "quick_filters",
+            table: "quick_filters",
+            refs: &[TEAM],
+            ..PLAIN
+        },
+    },
     Spec {
         source: "posthog_dashboard",
         sides: &[
@@ -504,7 +533,18 @@ pub const PRODUCT: &[Spec] = &[
         target: Target {
             entity: "dashboards",
             table: "dashboards",
-            refs: &[TEAM, AUTHOR],
+            refs: &[
+                TEAM,
+                AUTHOR,
+                Ref {
+                    column: "data_color_theme_id",
+                    table: "data_color_themes",
+                    to: ("id", "bigint"),
+                    need: Need::Never,
+                },
+            ],
+            // Looking at a dashboard is no change of it.
+            quiet: &["last_accessed_at"],
             ..PLAIN
         },
     },
@@ -784,6 +824,7 @@ pub const NUMBERED: &[(&str, &[&str])] = &[
     ("insights", &["posthog_dashboarditem"]),
     ("dashboards", &["posthog_dashboard"]),
     ("dashboard_tiles", &["posthog_dashboardtile"]),
+    ("data_color_themes", &[THEMES]),
     ("shared_link_passwords", &["posthog_sharepassword"]),
     ("annotations", &["posthog_annotation"]),
     ("recording_playlists", &["posthog_sessionrecordingplaylist"]),
@@ -800,6 +841,7 @@ pub const NUMBERED: &[(&str, &[&str])] = &[
     ),
 ];
 
+const THEMES: &str = "posthog_datacolortheme";
 const DOMAINS: &str = "posthog_organizationdomain";
 const DEVICES: &str = "otp_totp_totpdevice";
 const PASSKEYS: &str = "posthog_webauthncredential";
@@ -1524,6 +1566,55 @@ fn customization(old: &Value) -> Value {
     out
 }
 
+/// The colours that come with PostHog. Here its own ones are in their place.
+const SHIPPED_THEME: [&str; 15] = [
+    "#1d4aff", "#621da6", "#42827e", "#ce0e74", "#f14f58", "#7c440e", "#529a0a", "#0476fb",
+    "#fe729e", "#35416b", "#41cbc4", "#b64b02", "#e4a604", "#a56eff", "#30d5c8",
+];
+
+fn color_theme(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
+    let colors = texts(old, "colors");
+    let team = old.number("team_id");
+    let is_shipped = team.is_none() && colors == json!(SHIPPED_THEME);
+    if old.is("deleted") || is_shipped || is_blank(&colors) {
+        return Vec::new();
+    }
+    let project = team.map(|id| cx.env.teams.get(&id).map_or(id, |team| team.project));
+    one(json!({
+        "id": old.get("id"),
+        "project_id": project,
+        "name": old.any_text(&["name"]),
+        "colors": colors,
+        "created_by": old.get("created_by_id"),
+        "created_at": old.time(&["created_at"]),
+    }))
+}
+
+fn quick_filter(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
+    let places = cx.side("posthog_quickfiltercontext", "quick_filter_id", old);
+    let mut contexts: Vec<&str> = places
+        .iter()
+        .filter_map(|one| one.text("context"))
+        .collect();
+    contexts.sort_unstable();
+    contexts.dedup();
+    let kind = match old.text("type") {
+        Some("auto-discovery") => "auto-discovery",
+        _ => "manual-options",
+    };
+    one(json!({
+        "id": old.get("id"),
+        "team_id": old.get("team_id"),
+        "name": old.any_text(&["name"]),
+        "property_name": old.any_text(&["property_name"]),
+        "type": kind,
+        "options": old.list("options"),
+        "contexts": contexts,
+        "created_at": old.time(&["created_at"]),
+        "updated_at": old.time(&["updated_at", "created_at"]),
+    }))
+}
+
 fn dashboard(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
     if !is_live(old) {
         return Vec::new();
@@ -1539,6 +1630,10 @@ fn dashboard(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
         "filters": filters,
         "variables": old.or("variables", json!({})),
         "customization": customization(old.get("customization")),
+        "breakdown_colors": old.list("breakdown_colors"),
+        "data_color_theme_id": old.get("data_color_theme_id"),
+        "quick_filter_ids": old.list("quick_filter_ids"),
+        "last_accessed_at": old.get("last_accessed_at"),
         "tags": cx.tags(old, "dashboard_id", "object_id", "dashboard"),
         "created_by": old.get("created_by_id"),
         "created_at": old.time(&["created_at"]),
@@ -1602,6 +1697,8 @@ fn tile(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
         "show_description": old.is("show_description"),
         "layouts": old.or("layouts", json!({})),
         "color": old.get("color"),
+        "transparent_background": old.is("transparent_background"),
+        "badge": old.text("badge").filter(|badge| !badge.is_empty()),
         "filters_overrides": overrides,
     }))
 }
@@ -1681,8 +1778,8 @@ fn shared_link(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
     let passwords = cx.side("posthog_sharepassword", "sharing_configuration_id", old);
     let has_password = passwords.iter().any(|password| password.is("is_active"));
     if old.is("password_required") && !has_password && enabled {
-        enabled = false;
-        let reason = "need a password, but have none. They are turned off here";
+        let reason = "need a password, but have none. Nobody can open them, until somebody adds \
+                      a password or lets in everybody";
         cx.notes.add(Warning, "", reason, old.id("id"));
     }
     one(json!({
@@ -1696,6 +1793,7 @@ fn shared_link(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
         "created_by": old.get("shared_by_id"),
         "created_at": old.time(&["created_at"]),
         "expires_at": old.get("expires_at"),
+        "needs_password": old.is("password_required"),
     }))
 }
 

@@ -26,12 +26,6 @@
   "DataVisualizationNode": {
     "display": { "what": "kind of chart that SQL insights do not have here, shown as a table", "same": ["Auto", "ActionsTable", "ActionsLineGraph", "ActionsAreaGraph", "ActionsBar", "ActionsStackedBar", "ActionsPie", "ActionsDonut", "ActionsBarValue", "BoldNumber"] }
   },
-  "FunnelsFilter": {
-    "showSummaryOnDashboards": { "what": "summary of a funnel on a dashboard", "same": [false] }
-  },
-  "FunnelsQuery": {
-    "dataColorTheme": { "what": "colour theme of the insight" }
-  },
   "GoalLine": {
     "borderColor": { "what": "colour of a goal line" },
     "displayLabel": { "what": "goal line without its name", "same": [true] },
@@ -55,25 +49,12 @@
   "LifecycleFilter": {
     "showPercentagesOnSeries": { "what": "percentages on the bars", "same": [false] }
   },
-  "LifecycleQuery": {
-    "dataColorTheme": { "what": "colour theme of the insight" }
-  },
-  "PathsQuery": {
-    "dataColorTheme": { "what": "colour theme of the insight" }
-  },
   "RetentionFilter": {
-    "chartStyle": { "what": "curve and colours of the lines" },
-    "dashboardDisplay": { "what": "table, chart or both on a dashboard" }
-  },
-  "RetentionQuery": {
-    "dataColorTheme": { "what": "colour theme of the insight" }
+    "chartStyle": { "what": "curve and colours of the lines" }
   },
   "StickinessFilter": {
     "resultCustomizations": { "what": "colours, names and hidden results that somebody chose" },
     "showMultipleYAxes": { "what": "second axis", "same": [false] }
-  },
-  "StickinessQuery": {
-    "dataColorTheme": { "what": "colour theme of the insight" }
   },
   "TableSettings": {
     "pinnedColumns": { "what": "columns that stay in view" },
@@ -89,8 +70,5 @@
     "metricLineIncreaseColor": { "what": "colours of a single number" },
     "showLabelsOnSeries": { "what": "names on the lines", "same": [false] },
     "stackBreakdownValues": { "what": "breakdown values stacked in one bar", "same": [false] }
-  },
-  "TrendsQuery": {
-    "dataColorTheme": { "what": "colour theme of the insight" }
   }
 }

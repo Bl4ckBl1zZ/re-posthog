@@ -8,8 +8,9 @@ import { Banner } from '@/components/banner'
 import { Button, IconButton } from '@/components/button'
 import { CopyField } from '@/components/code-block'
 import { ConfirmDialog, Dialog } from '@/components/dialog'
-import { TextField } from '@/components/field'
+import { Field, TextField } from '@/components/field'
 import { Form } from '@/components/form'
+import { Select } from '@/components/select'
 import { ErrorState, LoadingState } from '@/components/states'
 import { Switch } from '@/components/switch'
 import { TimeAgo } from '@/components/time'
@@ -86,7 +87,8 @@ function Settings({ of, sharing }: { of: Shareable; sharing: Sharing }) {
               </Button>
             </div>
           </section>
-          <Passwords of={of} passwords={sharing.share_passwords} />
+          <Looks of={of} settings={sharing.settings} />
+          <Passwords of={of} passwords={sharing.share_passwords} isProtected={sharing.password_required} />
         </>
       )}
       <ConfirmDialog
@@ -104,20 +106,66 @@ function Settings({ of, sharing }: { of: Shareable; sharing: Sharing }) {
   )
 }
 
-function Passwords({ of, passwords }: { of: Shareable; passwords: SharePassword[] }) {
+const THEMES = [
+  { value: 'system', label: 'That of the visitor' },
+  { value: 'light', label: 'Light' },
+  { value: 'dark', label: 'Dark' },
+]
+
+/** How the page of the link looks, in PostHog's format. */
+function Looks({ of, settings }: { of: Shareable; settings: Sharing['settings'] }) {
+  const teamId = useTeamId()
+  const change = useSharingChange(of, (next: Sharing['settings']) => updateSharing(teamId, of, { settings: { ...settings, ...next } }))
+  const toggle = (label: string, key: string, isOn: boolean, valueOf: (on: boolean) => unknown = (on) => on, hint?: string) => (
+    <Switch label={label} checked={isOn} disabled={change.isPending} onChange={(on) => change.mutate({ [key]: valueOf(on) })} {...(hint !== undefined && { hint })} />
+  )
+  return (
+    <section className="flex flex-col gap-3 border-t border-line pt-4">
+      <h3 className="font-medium">Look</h3>
+      {change.error && <Banner tone="danger">{change.error.message}</Banner>}
+      {toggle('Show the title', 'noHeader', settings.noHeader !== true, (on) => !on)}
+      {toggle('Name this app in the browser tab', 'whitelabel', settings.whitelabel !== true, (on) => !on)}
+      {of.kind === 'dashboards' ? (
+        <Field label="Colours of the page">
+          <Select
+            value={THEMES.some(({ value }) => value === settings.theme) ? String(settings.theme) : 'system'}
+            options={THEMES}
+            disabled={change.isPending}
+            onChange={(theme) => change.mutate({ theme })}
+          />
+        </Field>
+      ) : (
+        <>
+          {toggle('Show the legend', 'legend', settings.legend !== false, undefined, 'Only for trends.')}
+          {toggle('Show the numbers below the chart', 'detailed', settings.detailed === true, undefined, 'Only for trends.')}
+        </>
+      )}
+    </section>
+  )
+}
+
+function Passwords({ of, passwords, isProtected }: { of: Shareable; passwords: SharePassword[]; isProtected: boolean }) {
   const teamId = useTeamId()
   const [adding, setAdding] = useState(false)
   const [removing, setRemoving] = useState<SharePassword | null>(null)
   const add = useSharingChange(of, (body: { raw_password: string; note: string }) => addPassword(teamId, of, body))
   const remove = useSharingChange(of, (id: number) => removePassword(teamId, of, id))
+  const protect = useSharingChange(of, (on: boolean) => updateSharing(teamId, of, { password_required: on }))
+  const [opening, setOpening] = useState(false)
   const made = add.data as { password: string } | undefined
-  const isLast = passwords.length === 1
+  const isLast = isProtected && passwords.length === 1
   return (
     <section className="flex flex-col gap-2 border-t border-line pt-4">
       <h3 className="font-medium">Passwords</h3>
-      <p className="text-muted">
-        {passwords.length === 0 ? 'Everyone with the link can open it.' : 'The link opens with any of these passwords.'}
-      </p>
+      {protect.error && !opening && <Banner tone="danger">{protect.error.message}</Banner>}
+      <Switch
+        label="Ask for a password"
+        hint={isProtected ? 'The link opens only with one of the passwords below.' : 'Everyone with the link can open it.'}
+        checked={isProtected}
+        disabled={protect.isPending}
+        onChange={(on) => (on ? protect.mutate(true) : setOpening(true))}
+      />
+      {isProtected && passwords.length === 0 && <Banner tone="warning">Nobody can open the link now, since it has no password. Add one, or let everyone in.</Banner>}
       {passwords.length > 0 && (
         <ul className="flex flex-col rounded-md border border-line">
           {passwords.map((item) => (
@@ -166,6 +214,17 @@ function Passwords({ of, passwords }: { of: Shareable; passwords: SharePassword[
         </div>
       )}
       <ConfirmDialog
+        open={opening}
+        onOpenChange={setOpening}
+        title="Let everyone with the link in?"
+        confirmLabel="Let everyone in"
+        pending={protect.isPending}
+        error={protect.error}
+        onConfirm={() => protect.mutate(false, { onSuccess: () => setOpening(false) })}
+      >
+        The link will not ask for a password any more. Whoever has it or gets it sees this, without an account.
+      </ConfirmDialog>
+      <ConfirmDialog
         open={removing !== null}
         onOpenChange={(open) => !open && setRemoving(null)}
         title="Remove this password?"
@@ -175,7 +234,7 @@ function Passwords({ of, passwords }: { of: Shareable; passwords: SharePassword[
         onConfirm={() => removing && remove.mutate(removing.id, { onSuccess: () => setRemoving(null) })}
       >
         {isLast
-          ? 'It is the last one, so the link is turned off as well. Turned on again, it opens without a password.'
+          ? 'It is the last one, so nobody can open the link until you add another.'
           : 'Whoever has opened the link with it has to give another one.'}
       </ConfirmDialog>
     </section>

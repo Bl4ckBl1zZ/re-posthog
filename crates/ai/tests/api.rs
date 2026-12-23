@@ -21,9 +21,15 @@ struct Api {
 
 impl Api {
     async fn start() -> Self {
+        Self::with_test_accounts(json!([])).await
+    }
+
+    /// The first project has this filter for its own people.
+    async fn with_test_accounts(filter: Value) -> Self {
         let context = testing::context();
         testing::seed(&context).await;
-        let team = testing::new_team(&context).await;
+        let mut team = testing::new_team(&context).await;
+        team.test_account_filters = filter;
         let foreign = testing::new_team(&context).await;
         let ids = (team.id.0, foreign.id.0);
         let context = testing::context_with(vec![team, foreign]);
@@ -285,6 +291,47 @@ async fn traces() {
     ] {
         assert_eq!(api.call("GET", path, Value::Null).await.0, 400, "{path}");
     }
+}
+
+#[tokio::test]
+async fn without_the_own_people() {
+    let staff = json!([{"key": "staff", "type": "event", "operator": "is_not_set", "value": "is_not_set"},
+        {"key": "$ai_model", "type": "event", "operator": "exact", "value": ["it's", "gpt-4o"]}]);
+    let api = Api::with_test_accounts(staff).await;
+    let call = |trace: &str, person: &'static str, more: Value| {
+        let mut more = more;
+        more["$ai_session_id"] = json!(format!("s-{trace}"));
+        let properties = generation(trace, "gpt-4o", 0.5, more);
+        (Uuid::new_v4(), "$ai_generation", person, properties)
+    };
+    let events = [
+        call("customer", "bob", json!({})),
+        call("own", "ann", json!({"staff": "yes"})),
+    ];
+    api.store(api.team, &events).await;
+    let names = async |path: &str, key: &str| -> Vec<String> {
+        let page = api.get(path).await;
+        let rows = page["results"].as_array().unwrap().clone();
+        let mut names: Vec<_> = rows.iter().map(|row| row[key].to_string()).collect();
+        names.sort();
+        names
+    };
+    for (path, key, prefix) in [
+        ("traces", "id", ""),
+        ("events", "trace_id", ""),
+        ("sessions", "id", "s-"),
+    ] {
+        let (customer, own) = (format!("\"{prefix}customer\""), format!("\"{prefix}own\""));
+        let all = names(&format!("ai/{path}/"), key).await;
+        assert_eq!(all, [customer.clone(), own], "{path}");
+        let others = names(&format!("ai/{path}/?filter_test_accounts=true"), key).await;
+        assert_eq!(others, [customer], "{path}");
+    }
+    let overview = api.get("ai/overview/?filter_test_accounts=true").await;
+    assert_eq!(
+        (&overview["totals"]["cost"], &overview["totals"]["users"]),
+        (&json!(0.5), &json!(1))
+    );
 }
 
 #[tokio::test]

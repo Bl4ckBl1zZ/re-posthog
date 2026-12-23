@@ -320,9 +320,9 @@ export const mock: MockFeature = (world) => {
     },
     'GET /api/projects/:team/session_recordings/:id/sharing': ({ params }) => sharing(params.id),
     'PATCH /api/projects/:team/session_recordings/:id/sharing': ({ params, body }) =>
-      share(params.id, { enabled: body.enabled as boolean, access_token: sharing(params.id).access_token ?? `link-${params.id}` }),
+      share(params.id, { ...(body as { enabled: boolean; password_required?: boolean }), access_token: sharing(params.id).access_token ?? `link-${params.id}` }),
     'POST /api/projects/:team/session_recordings/:id/sharing/refresh': ({ params }) =>
-      share(params.id, { enabled: true, password_required: false, access_token: `${sharing(params.id).access_token}-new` }),
+      share(params.id, { enabled: true, access_token: `${sharing(params.id).access_token}-new` }),
     'GET /api/shared_recordings/:token': ({ params, headers }) => {
       const { start_time, end_time, recording_duration, active_seconds, snapshot_source } = opened(params.token, headers)
       return { start_time, end_time, recording_duration, active_seconds, snapshot_source }

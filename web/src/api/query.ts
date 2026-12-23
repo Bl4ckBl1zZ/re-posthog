@@ -64,6 +64,9 @@ const options = <Results>(teamId: number, spec: QuerySpec | null, force = false)
 })
 
 /** Runs it again on the server, also if the last result is recent. For "refresh all" of a dashboard. */
+/** The last answer, if there is one. Asks for nothing. */
+export const cachedAnswer = (client: QueryClient, teamId: number, spec: QuerySpec) => client.getQueryData<QueryAnswer>(queryKey(teamId, spec))
+
 export async function refreshQuery(client: QueryClient, teamId: number, spec: QuerySpec): Promise<void> {
   await client.cancelQueries({ queryKey: queryKey(teamId, spec), exact: true })
   // An error is in the state of the query, where all who show it see it.

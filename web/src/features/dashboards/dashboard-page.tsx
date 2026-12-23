@@ -7,10 +7,12 @@ import {
   House,
   LayoutTemplate,
   List,
+  ListFilter,
   Maximize,
   Minimize,
   MousePointerClick,
   Move,
+  Palette,
   Pencil,
   Pin,
   PinOff,
@@ -35,10 +37,12 @@ import { ConfirmDialog } from '@/components/dialog'
 import { Menu, MenuItem, MenuSeparator } from '@/components/menu'
 import { PageHeader } from '@/components/page'
 import { Select } from '@/components/select'
-import { EmptyState, ErrorState, LoadingState } from '@/components/states'
+import { EmptyState, ErrorState, LoadingState, Skeleton } from '@/components/states'
 import { toast } from '@/components/toast'
 import { UnsavedGuard } from '@/components/unsaved-guard'
 import { MessagesMenu } from '@/features/alerts/messages-menu'
+import { type BreakdownColor, DashboardColors } from '@/features/insights/breakdown-colors'
+import { WithTheme } from '@/features/insights/themes'
 import { cx } from '@/lib/cx'
 
 import {
@@ -59,14 +63,18 @@ import {
   updateDashboard,
   type VariableValues,
 } from './api'
+import { ColorsDialog } from './colors-dialog'
 import { AddInsightDialog, ButtonDialog, DeleteDialog, DetailsDialog, DuplicateDialog, GroupDialog, PickDashboardDialog, TextDialog, useRestore } from './dialogs'
 import { completeFilters, DashboardBreakdown, DatesPicker, FiltersPicker, VariablesBar } from './filter-bar'
 import { type GroupAction, GroupedGrid } from './grouped-grid'
 import { type Band, bandsOf, groupOf, showsTabs, stack } from './groups'
 import { InsightTile, useRefreshAll } from './insight-tile'
+import { insightName } from './names'
+import { QuickFilterBar, quickProperties, QuickFiltersDialog, readChoices, useQuickFilters, writeChoices } from './quick-filters'
 import { placeTiles, type Placed } from './layout'
 import { SharingDialog } from './sharing-dialog'
 import { PlainTile } from './plain-tile'
+import { TileFrame } from './tile'
 import { TileMenu, type TileMenuAction } from './tile-menu'
 import { WidgetDialog } from './widgets'
 
@@ -82,6 +90,8 @@ export function DashboardPage() {
   return <LoadingState label="Loading the dashboard…" />
 }
 
+const NO_COLORS: BreakdownColor[] = []
+
 const REFRESH = [
   { value: '0', label: 'No auto refresh' },
   { value: '1', label: 'Every minute' },
@@ -91,7 +101,7 @@ const REFRESH = [
 ]
 
 type Open =
-  | { what: 'insight' | 'share' | 'details' | 'duplicate' | 'delete' }
+  | { what: 'insight' | 'share' | 'details' | 'duplicate' | 'delete' | 'colors' | 'quick filters' }
   | { what: 'text' | 'button' | 'widget'; tile: Tile | null }
   | { what: 'group'; tile: Tile }
   | { what: 'rename'; group: string }
@@ -193,11 +203,18 @@ export function DashboardView({ dashboard }: { dashboard: Dashboard }) {
   })
 
   const filters = completeFilters(overrides.filters)
-  const filtersKey = JSON.stringify([filters, overrides.variables])
+  const quickFilters = useQuickFilters(dashboard.quick_filter_ids)
+  const choices = readChoices(overrides.quick_filters)
+  const quick = quickProperties(quickFilters ?? [], choices)
+  // What is picked at the top is on top of the filters, and is not saved with them.
+  const shownFilters = quick.length > 0 ? { ...filters, properties: [...(filters.properties ?? []), ...quick] } : filters
+  // Numbers without a filter that is in the address would be wrong, so the tiles wait for it.
+  const waits = quickFilters === undefined && Object.keys(choices).length > 0
+  const filtersKey = JSON.stringify([shownFilters, overrides.variables])
   const specs = useMemo(() => {
     const [now, variables] = JSON.parse(filtersKey) as [DashboardFilters, VariableValues]
-    return new Map(tiles.map((tile) => [tile.id, tileSpec(tile, now, variables)]))
-  }, [tiles, filtersKey])
+    return new Map(tiles.map((tile) => [tile.id, waits ? null : tileSpec(tile, now, variables)]))
+  }, [tiles, filtersKey, waits])
   const { refreshAll, isRefreshing } = useRefreshAll(
     teamId,
     [...specs.values()].filter((spec): spec is QuerySpec => spec !== null),
@@ -291,6 +308,12 @@ export function DashboardView({ dashboard }: { dashboard: Dashboard }) {
                 {tabs ? 'Show groups below each other' : 'Show groups as tabs'}
               </MenuItem>
             )}
+            <MenuItem icon={<Palette size={14} aria-hidden />} onSelect={() => setOpen({ what: 'colors' })}>
+              Colours
+            </MenuItem>
+            <MenuItem icon={<ListFilter size={14} aria-hidden />} onSelect={() => setOpen({ what: 'quick filters' })}>
+              Quick filters
+            </MenuItem>
             <MenuItem icon={<LayoutTemplate size={14} aria-hidden />} onSelect={() => template.mutate()}>
               Save as a template
             </MenuItem>
@@ -362,6 +385,7 @@ export function DashboardView({ dashboard }: { dashboard: Dashboard }) {
           <DatesPicker filters={overrides.filters} onChange={overrides.setFilters} />
           <FiltersPicker filters={overrides.filters} onChange={overrides.setFilters} />
           <DashboardBreakdown filters={overrides.filters} onChange={overrides.setFilters} />
+          <QuickFilterBar filters={quickFilters ?? []} choices={choices} onChange={(next) => overrides.set({ quick_filters: writeChoices(next) })} />
           {dashboard.is_shared && <Badge tone="info">Shared with a link</Badge>}
           {dashboard.tags.map((tag) => (
             <Badge key={tag}>{tag}</Badge>
@@ -395,35 +419,53 @@ export function DashboardView({ dashboard }: { dashboard: Dashboard }) {
           Put insights and texts next to each other here.
         </EmptyState>
       ) : (
-        <GroupedGrid
-          bands={bands}
-          customization={customization}
-          editing={arranging}
-          onChange={setPlaces}
-          onGroup={arranging || full ? undefined : changeGroup}
-        >
-          {(id) => {
-            const tile = byId.get(id)
-            if (!tile) return null
-            const menu = full ? undefined : <TileMenu tile={tile} customization={customization} arranging={arranging} onAction={(action) => act(tile, action)} />
-            const spec = specs.get(id)
-            const { insight } = tile
-            return insight && spec ? (
-              <InsightTile
-                tile={{ ...tile, insight }}
-                spec={spec}
-                dashboardId={dashboard.id}
-                isStoredFor={!overrides.isChanged}
-                actions={menu}
-                movable={arranging}
-              />
-            ) : (
-              <PlainTile tile={tile} teamId={teamId} actions={menu} movable={arranging} />
-            )
-          }}
-        </GroupedGrid>
+        <WithTheme id={dashboard.data_color_theme_id} decides>
+          <DashboardColors value={dashboard.breakdown_colors ?? NO_COLORS}>
+            <GroupedGrid
+              bands={bands}
+              customization={customization}
+              editing={arranging}
+              onChange={setPlaces}
+              onGroup={arranging || full ? undefined : changeGroup}
+            >
+              {(id) => {
+                const tile = byId.get(id)
+                if (!tile) return null
+                const menu = full ? undefined : <TileMenu tile={tile} customization={customization} arranging={arranging} onAction={(action) => act(tile, action)} />
+                const spec = specs.get(id)
+                const { insight } = tile
+                if (insight && waits) return <TileFrame title={insightName(insight)} color={tile.color}>{() => <Skeleton className="m-3 h-24" />}</TileFrame>
+                return insight && spec ? (
+                  <InsightTile
+                    tile={{ ...tile, insight }}
+                    spec={spec}
+                    dashboardId={dashboard.id}
+                    isStoredFor={!overrides.isChanged && quick.length === 0}
+                    actions={menu}
+                    movable={arranging}
+                  />
+                ) : (
+                  <PlainTile tile={tile} teamId={teamId} actions={menu} movable={arranging} />
+                )
+              }}
+            </GroupedGrid>
+          </DashboardColors>
+        </WithTheme>
       )}
 
+      {open?.what === 'colors' && (
+        <ColorsDialog open onClose={close} dashboard={dashboard} specs={specs} pending={change.isPending} error={change.error} onSave={(body) => save(body, close)} />
+      )}
+      {open?.what === 'quick filters' && (
+        <QuickFiltersDialog
+          open
+          onClose={close}
+          ids={dashboard.quick_filter_ids ?? []}
+          pending={change.isPending}
+          error={change.error}
+          onSave={(quick_filter_ids) => save({ quick_filter_ids }, close)}
+        />
+      )}
       <AddInsightDialog
         open={open?.what === 'insight'}
         onClose={close}

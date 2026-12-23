@@ -1,4 +1,4 @@
-import { Download, Trash2 } from 'lucide-react'
+import { Download, Trash2, Users } from 'lucide-react'
 import { getRouteApi, linkOptions } from '@tanstack/react-router'
 import { useEffect, useState } from 'react'
 
@@ -145,6 +145,7 @@ export function PersonsPage() {
               <EmptyState title="Nobody found">Try another search, or remove a filter.</EmptyState>
             ) : (
               <EmptyState
+                icon={<Users size={20} aria-hidden />}
                 title="No persons yet"
                 action={
                   <LinkButton to="/project/$teamId/settings/install" params={{ teamId }}>

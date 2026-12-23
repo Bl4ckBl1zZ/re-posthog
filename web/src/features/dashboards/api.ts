@@ -3,6 +3,7 @@ import { queryOptions } from '@tanstack/react-query'
 import type { QueryAnswer, QueryNode, QuerySpec } from '@/api/query'
 import { type Page, projectPath, request, sendRequest } from '@/api/request'
 import type { PropertyFilter } from '@/components/property-filter'
+import type { BreakdownColor } from '@/features/insights/breakdown-colors'
 import type { ImportLoss } from '@/features/insights/loss'
 import type { BreakdownFilter } from '@/components/series/breakdown'
 
@@ -92,7 +93,12 @@ export interface Tile {
   widget?: TileWidget | null
   /** Tiles with the same key belong together. */
   group_key?: string | null
+  /** Of texts and buttons: nothing around them. */
+  transparent_background?: boolean
+  badge?: TileBadge | null
 }
+
+export type TileBadge = 'winner' | 'cheeky-hog'
 
 export interface TileGroup {
   title?: string
@@ -123,6 +129,9 @@ export interface Dashboard extends DashboardSummary {
   filters: DashboardFilters
   variables: VariableValues
   customization?: Customization
+  breakdown_colors?: BreakdownColor[]
+  data_color_theme_id?: number | null
+  quick_filter_ids?: string[]
   tiles: Tile[]
 }
 
@@ -138,11 +147,13 @@ export interface TileChange {
   button_tile?: TileButton
   widget?: TileWidget
   group_key?: string | null
+  transparent_background?: boolean
+  badge?: TileBadge | null
   deleted?: true
 }
 
 export type DashboardChange = Partial<
-  Pick<Dashboard, 'name' | 'description' | 'pinned' | 'tags' | 'filters' | 'variables'>
+  Pick<Dashboard, 'name' | 'description' | 'pinned' | 'tags' | 'filters' | 'variables' | 'breakdown_colors' | 'data_color_theme_id' | 'quick_filter_ids'>
 > & {
   tiles?: TileChange[]
   /** Replaces all groups. */
@@ -347,6 +358,7 @@ export interface SharePassword {
 export interface Sharing {
   enabled: boolean
   access_token: string | null
+  /** Without a password it lets in nobody. */
   password_required: boolean
   share_passwords: SharePassword[]
   settings: Record<string, unknown>
@@ -361,7 +373,7 @@ export const sharingQuery = (teamId: number, of: Shareable) =>
     queryFn: ({ signal }) => request<Sharing>('GET', sharingPath(teamId, of), { signal }),
   })
 
-export const updateSharing = (teamId: number, of: Shareable, body: { enabled?: boolean; settings?: object }) =>
+export const updateSharing = (teamId: number, of: Shareable, body: { enabled?: boolean; password_required?: boolean; settings?: object }) =>
   request<Sharing>('PATCH', sharingPath(teamId, of), { body })
 
 export const renewLink = (teamId: number, of: Shareable) => request<Sharing>('POST', sharingPath(teamId, of, 'refresh/'))
@@ -374,13 +386,17 @@ export const removePassword = (teamId: number, of: Shareable, id: number) =>
   request<void>('DELETE', sharingPath(teamId, of, `passwords/${id}/`))
 
 export type SharedObject =
-  | { password_required: true }
+  /** `closed`: it has no password any more, so nobody can open it. */
+  | { password_required: true; closed?: boolean }
   | {
       password_required: false
       settings: Record<string, unknown>
       timezone: string
       week_starts_monday: boolean
-      dashboard?: { id: number; name: string; description: string; customization?: Customization; tiles: Tile[] }
+      dashboard?: { id: number; name: string; description: string; customization?: Customization; breakdown_colors?: BreakdownColor[]; data_color_theme_id?: number | null; tiles: Tile[] }
+      /** Own colours, without their names. */
+      themes?: { id: number; colors: string[] }[]
+      default_data_theme?: number | null
       insight?: TileInsight
       /** The link is to a recording, which has its own endpoints. */
       recording?: true

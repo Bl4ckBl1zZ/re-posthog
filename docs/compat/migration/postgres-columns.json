@@ -5614,6 +5614,115 @@
   },
   "dropped_in": null
  },
+ "posthog_quickfilter": {
+  "models": [
+   "posthog.QuickFilter"
+  ],
+  "columns": {
+   "id": {
+    "type": "uuid",
+    "null": false,
+    "pk": true,
+    "unique": false,
+    "since": "0923"
+   },
+   "team_id": {
+    "type": "FK -> posthog.team",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "0923"
+   },
+   "name": {
+    "type": "varchar(200)",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "0923"
+   },
+   "property_name": {
+    "type": "varchar(500)",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "0923"
+   },
+   "type": {
+    "type": "varchar(50)",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "0923"
+   },
+   "options": {
+    "type": "jsonb",
+    "null": true,
+    "pk": false,
+    "unique": false,
+    "since": "0923"
+   },
+   "created_at": {
+    "type": "timestamptz",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "0923"
+   },
+   "updated_at": {
+    "type": "timestamptz",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "0923"
+   }
+  },
+  "removed": {},
+  "dropped_in": null
+ },
+ "posthog_quickfiltercontext": {
+  "models": [
+   "posthog.QuickFilterContext"
+  ],
+  "columns": {
+   "id": {
+    "type": "uuid",
+    "null": false,
+    "pk": true,
+    "unique": false,
+    "since": "0923"
+   },
+   "team_id": {
+    "type": "FK -> posthog.team",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "0923"
+   },
+   "quick_filter_id": {
+    "type": "FK -> posthog.quickfilter",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "0923"
+   },
+   "context": {
+    "type": "varchar(100)",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "0923"
+   },
+   "created_at": {
+    "type": "timestamptz",
+    "null": false,
+    "pk": false,
+    "unique": false,
+    "since": "0923"
+   }
+  },
+  "removed": {},
+  "dropped_in": null
+ },
  "posthog_datacolortheme": {
   "models": [
    "posthog.DataColorTheme"

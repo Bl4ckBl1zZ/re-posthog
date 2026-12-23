@@ -27,11 +27,11 @@ interface PlainTileProps {
 /** Every tile without an insight: a text, a button or a widget. */
 export function PlainTile({ tile, actions, movable = false, teamId }: PlainTileProps) {
   const { button_tile: button, widget, text, color } = tile
-  const frame = { color, movable, ...(actions !== undefined && { actions }) }
+  const frame = { color, movable, badge: tile.badge, ...(actions !== undefined && { actions }) }
   if (button) {
     const isOutside = !button.url.startsWith('/')
     return (
-      <TileFrame {...frame}>
+      <TileFrame {...frame} transparent={tile.transparent_background}>
         {() => (
           <div className={cx('flex h-full min-h-14 items-center px-3', button.placement === 'right' && 'justify-end', actions !== undefined && !movable && 'pr-10')}>
             <ButtonAnchor
@@ -67,5 +67,5 @@ export function PlainTile({ tile, actions, movable = false, teamId }: PlainTileP
       </TileFrame>
     )
   }
-  return <TextTile body={text?.body ?? ''} {...frame} />
+  return <TextTile body={text?.body ?? ''} {...frame} transparent={tile.transparent_background} />
 }

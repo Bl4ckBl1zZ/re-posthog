@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { use, useMemo, useState } from 'react'
 
 import { EmptyState } from '@/components/states'
 import { DataTable } from '@/components/table'
@@ -8,6 +8,7 @@ import {
   BarChart,
   BoxPlot,
   type BoxPlotResult,
+  type FunnelStep,
   type FunnelStepsResult,
   type FunnelTimeToConvertResult,
   FunnelChart,
@@ -38,12 +39,15 @@ import {
   type WeekResult,
   WorldMap,
   breakdownLabel,
+  formatDuration,
+  formatShare,
 } from '@/charts'
 
 import { SqlCell } from '@/features/sql/cell'
 import { SqlChart, storedSql } from '@/features/sql/sql-chart'
 import { SqlTable } from '@/features/sql/sql-table'
 
+import { DashboardColors, fixedSlots, withFixedColors, withoutOwnColors } from './breakdown-colors'
 import { type Actors, funnelActors, lifecycleActors, pathActors, retentionActors, stickinessActors, trendActors } from './actors'
 import { hiddenInFunnel, withFunnelColors, withStepColors } from './funnel-looks'
 import { hiddenOf, isStacked as isStack, withLooks } from './looks'
@@ -59,6 +63,7 @@ import {
   sourceOf,
   sumsProperty,
 } from './query'
+import { useOwnColors, WithTheme } from './themes'
 
 export interface InsightResultProps {
   /** The stored query of an insight, with or without the node around it. */
@@ -83,6 +88,10 @@ export interface InsightResultProps {
   notes?: readonly Annotation[]
   /** Someone wants to see the persons behind a value. */
   onPick?: ((actors: Actors) => void) | undefined
+  /** Trends only: `false` hides the legend, also one that the insight has. */
+  legend?: boolean | undefined
+  /** Trends only: a table with every value below the chart. */
+  detailed?: boolean | undefined
 }
 
 /**
@@ -101,7 +110,11 @@ export function InsightResult({ query, results, ...props }: InsightResultProps) 
     if (sql) return <SqlTable data={sql.table.data} look={sql.table.looks.table} title={title} instead={sql.table.instead} />
     return <Rows results={results} {...props} />
   }
-  return <Chart query={source} results={results} {...props} />
+  return (
+    <WithTheme id={source.dataColorTheme}>
+      <Chart query={source} results={results} {...props} />
+    </WithTheme>
+  )
 }
 
 type PartProps = Omit<InsightResultProps, 'query'> & { query: InsightQuery }
@@ -129,7 +142,10 @@ function goals(lines: { label: string; value: number; displayIfCrossed?: boolean
 }
 
 function Chart(props: PartProps) {
-  const { query, results, title, height, toolbar = true, timezone, computedAt, onPick } = props
+  const { query, results: plain, title, height, toolbar = true, timezone, computedAt, onPick } = props
+  const around = use(DashboardColors)
+  const hasOwnTheme = useOwnColors() !== undefined
+  const results = useMemo(() => (query.kind === 'RetentionQuery' ? withFixedColors(query, plain, around, hasOwnTheme) : plain), [query, plain, around, hasOwnTheme])
   const chart = { title, toolbar, ...(height !== undefined && { height }) }
   const time = { timezone, ...(computedAt !== undefined && { computedAt }) }
   const interval = periodOf(query) as Interval
@@ -142,7 +158,14 @@ function Chart(props: PartProps) {
     }
   switch (query.kind) {
     case 'TrendsQuery':
-      return <Trends {...props} />
+      return props.detailed ? (
+        <>
+          <Trends {...props} />
+          <Numbers {...props} />
+        </>
+      ) : (
+        <Trends {...props} />
+      )
     case 'FunnelsQuery':
       return <Funnel {...props} />
     case 'RetentionQuery': {
@@ -160,7 +183,7 @@ function Chart(props: PartProps) {
         ...(sumsProperty(query.retentionFilter) && { format: { kind: 'numeric' } as const }),
         ...pick(retentionActors(list)),
       }
-      return display === 'ActionsLineGraph' ? (
+      const curves = (
         <RetentionCurves
           {...shared}
           goalLines={goals(goalLines)}
@@ -168,8 +191,19 @@ function Chart(props: PartProps) {
           withAverage={showMeanLine === true}
           trends={showTrendLines === true}
         />
+      )
+      const table = <RetentionTable {...shared} />
+      if (around === null) return display === 'ActionsLineGraph' ? curves : table
+      // On a dashboard it is the table, unless something else was chosen for there.
+      const onDashboard = query.retentionFilter?.dashboardDisplay
+      if (onDashboard === 'graph_only') return curves
+      return onDashboard === 'all' ? (
+        <>
+          {curves}
+          {table}
+        </>
       ) : (
-        <RetentionTable {...shared} />
+        table
       )
     }
     case 'PathsQuery':
@@ -216,12 +250,16 @@ function useStoredHidden(stored: string[]) {
 }
 
 function Funnel({ query, results, title, height, toolbar = true, timezone, computedAt, notes = [], onPick }: PartProps) {
+  const around = use(DashboardColors)
+  const hasOwnTheme = useOwnColors() !== undefined
   const filter = useMemo(() => query.funnelsFilter ?? {}, [query])
   const { funnelVizType, layout, funnelStepReference, goalLines, breakdownSorting } = filter
   const colored = useMemo(() => {
     if (funnelVizType === 'time_to_convert') return []
-    return funnelVizType === 'trends' ? withFunnelColors(filter, results as FunnelTrendResult[]) : withStepColors(filter, results as FunnelStepsResult)
-  }, [filter, funnelVizType, results])
+    const own =
+      funnelVizType === 'trends' ? withFunnelColors(filter, results as FunnelTrendResult[], hasOwnTheme) : withStepColors(filter, results as FunnelStepsResult, hasOwnTheme)
+    return withFixedColors(query, own, around, hasOwnTheme)
+  }, [query, filter, funnelVizType, results, around, hasOwnTheme])
   const { smooth, legendPosition } = drawnLike(filter)
   const chart = { title, toolbar, legendPosition, ...(height !== undefined && { height }) }
   const stored = useMemo(() => (funnelVizType === 'time_to_convert' ? [] : hiddenInFunnel(filter, results as FunnelTrendResult[])), [filter, funnelVizType, results])
@@ -254,9 +292,12 @@ function Funnel({ query, results, title, height, toolbar = true, timezone, compu
       />
     )
   }
-  return (
+  // PostHog can show the whole conversion as a line of text on dashboards.
+  const hasSummary = around !== null && filter.showSummaryOnDashboards === true
+  const funnel = (
     <FunnelChart
       {...chart}
+      {...(hasSummary && height !== undefined && { height: height - 24 })}
       {...legend}
       results={colored as FunnelStepsResult}
       direction={layout === 'horizontal' ? 'down' : 'right'}
@@ -266,16 +307,44 @@ function Funnel({ query, results, title, height, toolbar = true, timezone, compu
       {...pick(funnelActors.step)}
     />
   )
+  if (!hasSummary) return funnel
+  return (
+    <>
+      <FunnelSummary results={results as FunnelStepsResult} />
+      {funnel}
+    </>
+  )
 }
 
-function Trends({ query, results, title, height, toolbar = true, timezone, computedAt, lines = [], notes = [], onPick }: PartProps) {
-  const list = useMemo(() => withLooks(query, results as TrendResult[]), [query, results])
+function FunnelSummary({ results }: { results: FunnelStepsResult }) {
+  const lists = (Array.isArray(results[0]) ? results : [results]) as FunnelStep[][]
+  const now = lists.filter((steps) => steps[0]?.compare_label !== 'previous')
+  const sum = (count: (steps: FunnelStep[]) => number | undefined) => now.reduce((all, steps) => all + (count(steps) ?? 0), 0)
+  const entered = sum((steps) => steps[0]?.count)
+  const [only] = now
+  const seconds = now.length === 1 ? only?.reduce((all, step) => all + (step.average_conversion_time ?? 0), 0) : undefined
+  return (
+    <p className="truncate text-muted">
+      Total conversion: <span className="font-medium text-text">{formatShare(entered > 0 ? sum((steps) => steps.at(-1)?.count) / entered : 0)}</span>
+      {seconds !== undefined && seconds > 0 && ` · ${formatDuration(seconds)} on average`}
+    </p>
+  )
+}
+
+function Trends({ query, results, title, height, toolbar = true, timezone, computedAt, lines = [], notes = [], onPick, legend: hasLegend }: PartProps) {
+  const around = use(DashboardColors)
+  const hasOwnTheme = useOwnColors() !== undefined
+  const list = useMemo(() => {
+    const all = results as TrendResult[]
+    const slotsAround = around?.length ? (chosen: (number | undefined)[]) => fixedSlots(all, query.breakdownFilter, around, hasOwnTheme, chosen) : undefined
+    return withoutOwnColors(withLooks(query, all, hasOwnTheme, slotsAround), query.breakdownFilter, around)
+  }, [query, results, around, hasOwnTheme])
   const stored = useMemo(() => hiddenOf(query, list), [query, list])
   // What somebody hides here is for now, until other ones are stored as hidden.
   const [toggled, setToggled] = useState<{ from: string; keys: string[] } | null>(null)
   const from = stored.join()
   const hidden = toggled?.from === from ? toggled.keys : stored
-  const legend = { hidden, onHiddenChange: (keys: string[]) => setToggled({ from, keys }) }
+  const legend = { ...(hasLegend === false && { legend: false }), hidden, onHiddenChange: (keys: string[]) => setToggled({ from, keys }) }
   const display = displayOf(query)
   const filter = query.trendsFilter ?? {}
   const format = formatOf(query)
@@ -397,6 +466,23 @@ function Trends({ query, results, title, height, toolbar = true, timezone, compu
       )
     }
   }
+}
+
+/** Every value of trends, as below the chart of a shared insight. */
+function Numbers({ query, results, title }: PartProps) {
+  const list = withLooks(query, results as TrendResult[])
+  const days = list[0]?.days ?? []
+  if (days.length === 0) return null
+  const format = formatOf(query)
+  return (
+    <HeatTable
+      title={`Numbers of ${title}`}
+      toolbar={false}
+      name="Series"
+      columns={[{ label: 'Total', format, plain: true }, ...days.map((day) => ({ label: day.replace(/(:\d\d):00$/, '$1'), format, plain: true }))]}
+      rows={list.map((result) => ({ label: nameOf(result, list), values: [result.aggregated_value ?? result.count, ...result.data] }))}
+    />
+  )
 }
 
 function mean(data: readonly (number | null)[]): number | null {

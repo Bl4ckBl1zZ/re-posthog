@@ -158,8 +158,8 @@ export const sharingQuery = (teamId: number, id: string) =>
     queryKey: ['recording-sharing', teamId, id],
     queryFn: ({ signal }) => request<Sharing>('GET', recordingPath(teamId, id, '/sharing'), { signal }),
   })
-export const shareRecording = (teamId: number, id: string, enabled: boolean) =>
-  request<Sharing>('PATCH', recordingPath(teamId, id, '/sharing'), { body: { enabled } })
+export const shareRecording = (teamId: number, id: string, enabled: boolean, password_required?: boolean) =>
+  request<Sharing>('PATCH', recordingPath(teamId, id, '/sharing'), { body: { enabled, ...(password_required !== undefined && { password_required }) } })
 export const renewRecordingLink = (teamId: number, id: string) =>
   request<Sharing>('POST', recordingPath(teamId, id, '/sharing/refresh'))
 

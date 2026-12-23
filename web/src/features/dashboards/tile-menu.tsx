@@ -3,11 +3,11 @@ import { Ellipsis } from 'lucide-react'
 import { IconButton } from '@/components/button'
 import { Menu, MenuChoice, MenuItem, MenuSeparator } from '@/components/menu'
 
-import type { Customization, Tile, TileChange } from './api'
+import type { Customization, Tile, TileBadge, TileChange } from './api'
 import { groupOf } from './groups'
 import { tileName } from './names'
 import { nudge, type Placed } from './layout'
-import { TILE_COLORS } from './tile'
+import { BADGES, TILE_COLORS } from './tile'
 import { hasList } from './widgets'
 
 export type TileMenuAction =
@@ -26,6 +26,7 @@ interface TileMenuProps {
 /** For the choice of no group. Keys of groups are never empty. */
 const NO_GROUP = ''
 const NEW_GROUP = ' new'
+const NO_BADGE = ''
 
 export function TileMenu({ tile, customization, arranging, onAction }: TileMenuProps) {
   const { insight, text, button_tile: button, widget } = tile
@@ -100,6 +101,17 @@ export function TileMenu({ tile, customization, arranging, onAction }: TileMenuP
             value={TILE_COLORS.some(({ value }) => value === tile.color) ? (tile.color ?? 'white') : 'white'}
             options={TILE_COLORS.map(({ value, label }) => ({ value, label }))}
             onChange={(color) => onAction({ do: 'change', change: { color: color === 'white' ? null : color } })}
+          />
+          {(text ?? button) && (
+            <MenuItem onSelect={() => onAction({ do: 'change', change: { transparent_background: tile.transparent_background !== true } })}>
+              {tile.transparent_background ? 'Show a background' : 'Hide the background'}
+            </MenuItem>
+          )}
+          <MenuChoice
+            label="Badge"
+            value={tile.badge ?? NO_BADGE}
+            options={[{ value: NO_BADGE, label: 'None' }, ...Object.entries(BADGES).map(([value, label]) => ({ value, label }))]}
+            onChange={(badge) => onAction({ do: 'change', change: { badge: badge === NO_BADGE ? null : (badge as TileBadge) } })}
           />
           <MenuSeparator />
           <MenuItem danger onSelect={() => onAction({ do: 'remove' })}>

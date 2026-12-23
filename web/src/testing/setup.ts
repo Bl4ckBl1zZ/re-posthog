@@ -3,8 +3,8 @@ import { afterEach, vi } from 'vitest'
 
 import { sessionIsBack } from '@/app/session-end'
 
-// The first test of a file also loads the code of its page, which takes over a second on a busy machine.
-configure({ asyncUtilTimeout: 5000 })
+// The first test of a file also loads the code of its page, which takes seconds on a busy machine.
+configure({ asyncUtilTimeout: 10_000 })
 
 // Tests never use the network. Without this, what a page asks for when its test is already over goes to
 // a real port of this computer.

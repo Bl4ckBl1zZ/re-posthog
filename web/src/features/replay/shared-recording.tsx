@@ -3,6 +3,7 @@ import { useMemo } from 'react'
 
 import { ApiError } from '@/api/request'
 import { EmptyState, ErrorState, LoadingState } from '@/components/states'
+import { cx } from '@/lib/cx'
 import { formatDateTime } from '@/lib/format'
 import { searchNumber } from '@/lib/search'
 
@@ -18,6 +19,7 @@ interface Props {
   /** From the password of the link. */
   pass: string | null
   timezone: string
+  settings: Record<string, unknown>
 }
 
 /** What a link to a recording shows to people without an account. */
@@ -37,7 +39,7 @@ export function SharedRecording(props: Props) {
   return <LoadingState label="Loading recording…" />
 }
 
-function Loaded({ token, pass, timezone, recording, blocks }: Props & { recording: Recording; blocks: Block[] }) {
+function Loaded({ token, pass, timezone, settings, recording, blocks }: Props & { recording: Recording; blocks: Block[] }) {
   const seconds = searchNumber(new URLSearchParams(window.location.search).get('t')) ?? 0
   const from = Date.parse(recording.start_time) + seconds * 1000
   const { controller, state, screen, start, end } = usePlayer(
@@ -46,18 +48,19 @@ function Loaded({ token, pass, timezone, recording, blocks }: Props & { recordin
     blocks,
     from,
   )
+  const hasSide = settings.showInspector === true
   const markers = useMemo(() => errorMarkers(state.items), [state.items])
   return (
     <>
-      <title>Shared recording · Analytics</title>
-      <header className="pb-4">
+      <title>{settings.whitelabel === true ? 'Shared recording' : 'Shared recording · Analytics'}</title>
+      <header className={settings.noHeader === true ? 'sr-only' : 'pb-4'}>
         <h1 className="text-xl font-semibold">Session recording</h1>
         <p className="text-muted">{formatDateTime(recording.start_time, timezone)}</p>
       </header>
       <Notices state={state} blocks={blocks} />
-      <div className="grid items-start gap-4 xl:grid-cols-[minmax(0,1fr)_24rem]">
+      <div className={cx('grid items-start gap-4', hasSide && 'xl:grid-cols-[minmax(0,1fr)_24rem]')}>
         <Player controller={controller} state={state} screen={screen} start={start} end={end} markers={markers} />
-        <SharedSide state={state} start={start} onSeek={(time) => controller.seek(time)} />
+        {hasSide && <SharedSide state={state} start={start} onSeek={(time) => controller.seek(time)} />}
       </div>
     </>
   )

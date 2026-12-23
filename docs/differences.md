@@ -93,10 +93,10 @@ These are others:
 | Insights cannot use tables of a data warehouse | No data warehouse | Such a series is an error | Send the data as events |
 | Charts: no choice of single days of the week | Not built in the editor | Copied settings are kept, and still count in the numbers | - |
 | Shared pages do not draw the limits of alerts | Visitors may not read alerts | The chart without the lines | A goal line at the limit |
-| The choice to leave out test users is not remembered from page to page, and AI observability cannot leave them out at all | Each page has it in its address | A page starts with what the project says, or without | "Leave them out of new insights and lists" (Settings, Filters) |
+| The choice to leave out test users is not remembered from page to page | Each page has it in its address | A page starts with what the project says, or without | "Leave them out of new insights and lists" (Settings, Filters) |
 | SQL insights: no heat map, scatter chart, box plot, bar of shares and number with its change | Not built | A table with a note above it. The settings are kept | Another way to draw it |
 | SQL insights: some looks are not drawn. Of charts: gaps, marks and lines of the axes, form of dates, look of the values and of goal lines, total in a pie or row, settings of a pie. Of tables: columns that stay in view, rows and columns swapped | Rarely used | Our own looks in these places. The settings are kept | - |
-| Other insights: some looks are not drawn. Curves of retention, colour themes, colours by the change of a number, names on the lines, breakdown values stacked in one bar, second axis of stickiness, summary of a funnel on a dashboard, and whether retention shows a table or a chart there | Rarely used | Our own looks in these places. The page of the insight names them, `migrate check` counts them, and the settings are kept | - |
+| Other insights: some looks are not drawn. Curves of retention, colours by the change of a number, names on the lines, breakdown values stacked in one bar, and second axis of stickiness | Rarely used | Our own looks in these places. The page of the insight names them, `migrate check` counts them, and the settings are kept | - |
 | Funnels show what goes with success or failure | PostHog has taken this view away and gives SQL for it. Ours follows the rules of that SQL, but for people who entered more than once it takes the attempt that the funnel reports | One view more. What you leave out there is kept in your browser: PostHog's old setting (`correlation_config`) has no use any more and is not copied | - |
 | Paths of funnels do not name recordings | Not built | No link to a recording | Open the person |
 | Text from JSON has its escapes resolved | A user wants the text | `a"b` where PostHog shows `a\"b` | - |
@@ -150,6 +150,8 @@ These are others:
 | Patterns of logs are made when somebody looks, and two times cannot be compared | Not built | From 10,000 logs on the numbers are estimates | - |
 | A sampling rule chooses by the id of the row if a log has no trace | PostHog chooses by chance | While both run, they keep different logs, and `migrate verify --logs` warns | - |
 | Traces have no saved views on their page | Not built. The API keeps those that were copied | They are missing on the page | A bookmark: the address has the filters |
+| Quick filters are on dashboards only, not on the lists of errors and logs | Those lists have filters of their own | Those for the lists are copied and stay unused | The filters of the list |
+| A shared link that needs a password and has none lets in nobody | What was protected must not become open | The page says so. The link opens to everyone only when somebody switches the password off | Add a password |
 | Widgets on dashboards for metrics, notebooks, support tickets and canvas apps show no content | Those products do not exist here | The name of the widget and that it cannot be shown. Its settings are kept | - |
 | A widget with a setting that does not exist here shows no list. Such are the error status `archived` and `pending_release`, issues of a role, experiments with frozen exposure, and some parts of saved recording filters | A list without its filter would be wrong | The widget names the setting | "Edit settings" can remove it |
 | A widget whose saved filter or view does not exist says so | PostHog then shows everything, and nobody notices | No list | Open the page of the product |
@@ -181,5 +183,5 @@ Whole products. Nothing in the menu points to them. `migrate check` lists what t
 | Assistant in the app (PostHog AI, Max) | The [MCP server](ai.md#mcp-server) with an assistant of yours |
 | Metrics of OpenTelemetry | Logs and traces work |
 | Conversations, support, user interviews, links, live debugger, endpoints | - |
-| Managed proxies, billing, approvals of changes, sidebar folders, palettes of colours for all charts | A proxy of yours |
+| Managed proxies, billing, approvals of changes, sidebar folders | A proxy of yours |
 | Site apps: code that runs in the browser of visitors | Put it in your site |

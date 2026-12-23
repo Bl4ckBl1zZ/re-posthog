@@ -15,6 +15,8 @@ export interface DashboardSearch {
   /** Minutes between two calculations. */
   refresh?: number | undefined
   full?: boolean | undefined
+  /** The choices of its quick filters, as PostHog writes them. */
+  quick_filters?: string | undefined
 }
 
 const home = createRoute({
@@ -45,6 +47,7 @@ const one = createRoute({
     variables: searchJson(search.variables, isObject) as VariableValues | undefined,
     refresh: searchNumber(search.refresh),
     full: searchFlag(search.full),
+    quick_filters: searchText(search.quick_filters),
   }),
   component: lazyRouteComponent(() => import('./dashboard-page'), 'DashboardPage'),
 })

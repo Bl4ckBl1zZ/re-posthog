@@ -91,9 +91,15 @@ or killed from time to time, the app only in the first half, so that the growth 
 seen in the second. At the end:
 - every acknowledged event is visible exactly once, as in `load`, and every acknowledged exception
 - the webhook got every event it is for, and the chat service got none twice
-- each new error was announced once
+- each new error, each one that came back and each one that suddenly came 100 times was announced once
 - no jobs or deliveries wait, none failed for good, nothing ended by itself or ran out of memory
 - no container has used more disk than its budget, which grows with the number of events: `BUDGETS` in `tests/soak/run.ts`
+
+A computer that sleeps, or stands still for more than 15 seconds for another reason, is no fault of the app: the report
+says when and how long, the time does not count, and what a pause can cause is listed apart, such as a job that was given
+up. What is lost, doubled or wrong is a fault also then. Ctrl+C, or `kill -INT` for the process `tests/soak/run.ts`, ends a run:
+the report says **Stopped**, and the exit code is 4. `report.md` is written again and again and says **Not finished** until the
+end, which is what stays if the computer is switched off.
 
 23 December 2026, `79d4ad4a`, 27 minutes on a VM with 7 restarts and kills: 64,800 of 64,800 events, 648 recordings, 324
 exceptions and 841 webhook calls, none missing or doubled. The app used up to 46 MB of memory without the page cache,
@@ -105,7 +111,9 @@ the server and the lists in `crates/api/tests/routes.rs`, so new routes are atta
 belongs in `tests/attack/world.ts`; the report names ids that nothing was made for.
 - *Isolation*: two organisations with one of each kind of thing. The second asks for everything of the first, with its own
   session and key, below the address of the first and below its own, and names its ids inside of requests and queries. No
-  answer may have anything of the first, and its rows in Postgres must be the same afterwards. Then a member tries
+  answer may have anything of the first, its rows in Postgres must be the same afterwards, none may be missing in ClickHouse,
+  and no deletion of them may wait. Routes that refuse those who may in the same way are listed as not proven, such as
+  for a body that does not fit; one that fits goes into `bodies` in `isolation.ts`. Then a member tries
   all that the settings of the organisation do not let members do (`rules.ts`).
 - *Routes*: each route, as nobody, with an invented key, and as a member without rights or with the public token. Bodies are large,
   deep, full of small values, packed bombs, of the wrong type, broken, or good. No answer may be a 5xx, and no request may

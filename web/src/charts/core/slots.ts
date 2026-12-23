@@ -4,7 +4,13 @@
  */
 export const COLORS = 8
 
-export const slotColor = (slot: number) => `var(--chart-${(slot % COLORS) + 1})`
+/** A theme can have more colours than the eight, up to this many. */
+export const MOST_COLORS = 24
+
+export const slotColor = (slot: number) => {
+  const usual = `var(--chart-${(slot % COLORS) + 1})`
+  return slot < COLORS ? usual : `var(--chart-${(slot % MOST_COLORS) + 1}, ${usual})`
+}
 
 /** The colour that somebody chose for a series, or that of its slot. */
 export const colorOf = ({ slot, color }: { slot: number; color?: string | undefined }) => color ?? slotColor(slot)

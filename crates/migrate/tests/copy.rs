@@ -664,20 +664,26 @@ async fn links_tags_files_and_other_ways_in() {
             {"name": "Its twin", "flag_id": null, "stage": "concept", "payload": {}, "created_by": null},
         ])
     );
-    let links = "SELECT token, enabled, (SELECT count(*) FROM shared_link_passwords p \
+    let links = "SELECT token, enabled, needs_password, (SELECT count(*) FROM shared_link_passwords p \
                  WHERE p.token = l.token) AS passwords FROM shared_links l ORDER BY token";
     assert_eq!(
         rows(&fixture, links).await,
         json!([
-            {"token": "link-without-its-password", "enabled": false, "passwords": 0},
-            {"token": "locked-link", "enabled": true, "passwords": 1},
-            {"token": "open-link", "enabled": true, "passwords": 0},
+            {"token": "link-without-its-password", "enabled": true, "needs_password": true, "passwords": 0},
+            {"token": "locked-link", "enabled": true, "needs_password": true, "passwords": 1},
+            {"token": "open-link", "enabled": true, "needs_password": false, "passwords": 0},
         ])
     );
     assert!(
         found
             .iter()
             .any(|f| f.starts_with("warning shared_links") && f.contains("stop working")),
+        "{found:#?}"
+    );
+    assert!(
+        found
+            .iter()
+            .any(|f| f.starts_with("warning shared_links") && f.contains("Nobody can open them")),
         "{found:#?}"
     );
     let keys = "SELECT credential_id, public_key, sign_count, transports FROM passkeys";
@@ -1497,4 +1503,99 @@ async fn personal_settings_and_a_passkey_as_second_factor() {
     let after = "SELECT count(*) AS n FROM users WHERE id < 3 AND password_hash = 'new' \
                  AND NOT second_factor_due AND settings = '{\"theme\": \"light\"}'";
     assert_eq!(rows(&fixture, after).await, json!([{"n": 2}]));
+}
+
+/// Colours, quick filters and looks of dashboards, and colours of their own for charts.
+#[tokio::test(flavor = "multi_thread")]
+async fn looks_of_dashboards_are_kept() {
+    let fixture = Fixture::new("copy_looks").await;
+    let shipped = r##"["#1d4aff", "#621da6", "#42827e", "#ce0e74", "#f14f58", "#7c440e", "#529a0a",
+        "#0476fb", "#fe729e", "#35416b", "#41cbc4", "#b64b02", "#e4a604", "#a56eff", "#30d5c8"]"##;
+    let colors = json!([{"breakdownValue": "Chrome", "breakdownType": "event",
+        "breakdownProperty": "event::$browser", "colorToken": "preset-5", "source": "manual"}]);
+    let options = json!([{"id": "o1", "value": ["pro"], "label": "Pro", "operator": "exact"}]);
+    let filter = "00000000-0000-4000-8000-000000000801";
+    let auto = "00000000-0000-4000-8000-000000000802";
+    fixture
+        .sql(&format!(
+            "ALTER TABLE posthog_dashboard ADD IF NOT EXISTS breakdown_colors jsonb, \
+               ADD IF NOT EXISTS data_color_theme_id integer, \
+               ADD IF NOT EXISTS quick_filter_ids jsonb, \
+               ADD IF NOT EXISTS last_accessed_at timestamptz; \
+             ALTER TABLE posthog_dashboardtile ADD IF NOT EXISTS transparent_background boolean, \
+               ADD IF NOT EXISTS badge varchar(20); \
+             CREATE TABLE IF NOT EXISTS posthog_datacolortheme (id integer PRIMARY KEY, \
+               name varchar(100), colors jsonb, team_id integer, created_at timestamptz, \
+               created_by_id integer, deleted boolean, project_id bigint); \
+             CREATE TABLE IF NOT EXISTS posthog_quickfilter (id uuid PRIMARY KEY, \
+               team_id integer, name varchar(200), property_name varchar(500), type varchar(50), \
+               options jsonb, created_at timestamptz, updated_at timestamptz); \
+             CREATE TABLE IF NOT EXISTS posthog_quickfiltercontext (id uuid PRIMARY KEY, \
+               team_id integer, quick_filter_id uuid, context varchar(100), created_at timestamptz); \
+             DELETE FROM posthog_datacolortheme; \
+             INSERT INTO posthog_datacolortheme (id, name, colors, team_id, deleted) VALUES \
+               (1, 'Default Theme', '{shipped}', NULL, NULL), (2, 'Ours', '[\"#ff0000\", \"#00f\"]', 1, false), \
+               (3, 'Old', '[\"#ff0000\"]', 1, true), (4, 'Of all', '[\"#123456\"]', NULL, NULL); \
+             INSERT INTO posthog_quickfilter VALUES \
+               ('{filter}', 1, 'Plan', 'plan', 'manual-options', '{options}', '2026-01-01Z', '2026-01-02Z'), \
+               ('{auto}', 1, 'Country', '$geoip_country_code', 'auto-discovery', NULL, '2026-01-01Z', '2026-01-01Z'); \
+             INSERT INTO posthog_quickfiltercontext VALUES \
+               ('00000000-0000-4000-8000-000000000811', 1, '{filter}', 'dashboards', '2026-01-01Z'), \
+               ('00000000-0000-4000-8000-000000000812', 1, '{filter}', 'logs-filters', '2026-01-01Z'), \
+               ('00000000-0000-4000-8000-000000000813', 1, '{auto}', 'dashboards', '2026-01-01Z'); \
+             UPDATE posthog_dashboard SET breakdown_colors = '{colors}', data_color_theme_id = 2, \
+               quick_filter_ids = '[\"{auto}\", \"{filter}\"]', last_accessed_at = '2026-02-03Z' WHERE id = 1; \
+             INSERT INTO posthog_dashboard (id, team_id, name, created_at, data_color_theme_id) \
+               VALUES (907, 1, 'Usual colours', '2025-01-01Z', 1); \
+             UPDATE posthog_dashboardtile SET transparent_background = true, badge = 'winner' \
+               WHERE id = (SELECT min(id) FROM posthog_dashboardtile WHERE dashboard_id = 1 AND deleted IS NOT TRUE)",
+        ))
+        .await;
+    checked(&fixture).await;
+    copied(&fixture).await;
+    let sql = "SELECT breakdown_colors, data_color_theme_id, quick_filter_ids, \
+        last_accessed_at = '2026-02-03Z' AS seen FROM dashboards WHERE id IN (1, 907) ORDER BY id";
+    assert_eq!(
+        rows(&fixture, sql).await,
+        json!([
+            {"breakdown_colors": colors, "data_color_theme_id": 2,
+                "quick_filter_ids": [auto, filter], "seen": true},
+            // PostHog's own colours have the ones of the new look in their place.
+            {"breakdown_colors": [], "data_color_theme_id": null, "quick_filter_ids": [],
+                "seen": null},
+        ])
+    );
+    let sql = "SELECT id, project_id, name, colors FROM data_color_themes ORDER BY id";
+    assert_eq!(
+        rows(&fixture, sql).await,
+        json!([
+            {"id": 2, "project_id": 1, "name": "Ours", "colors": ["#ff0000", "#00f"]},
+            {"id": 4, "project_id": null, "name": "Of all", "colors": ["#123456"]},
+        ])
+    );
+    let sql =
+        "SELECT id, name, property_name, type, options, contexts FROM quick_filters ORDER BY id";
+    assert_eq!(
+        rows(&fixture, sql).await,
+        json!([
+            {"id": filter, "name": "Plan", "property_name": "plan", "type": "manual-options",
+                "options": options, "contexts": ["dashboards", "logs-filters"]},
+            {"id": auto, "name": "Country", "property_name": "$geoip_country_code",
+                "type": "auto-discovery", "options": [], "contexts": ["dashboards"]},
+        ])
+    );
+    let sql =
+        "SELECT count(*) FROM dashboard_tiles WHERE transparent_background AND badge = 'winner'";
+    assert_eq!(rows(&fixture, sql).await, json!([{"count": 1}]));
+
+    // Somebody looks at it here and there. That is no change that has two sides.
+    change(&fixture, "UPDATE dashboards SET last_accessed_at = now()").await;
+    fixture
+        .sql("UPDATE posthog_dashboard SET last_accessed_at = now()")
+        .await;
+    let found = common::findings(&copied(&fixture).await.report());
+    assert!(
+        !found.iter().any(|f| f.contains("both sides")),
+        "{found:#?}"
+    );
 }

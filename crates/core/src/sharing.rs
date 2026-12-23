@@ -19,10 +19,17 @@ pub fn pass(secrets: &Secrets, token: &str, password: i64) -> String {
     secrets.seal_text(&purpose(token), &format!("{password}:{until}"))
 }
 
-/// Whether the caller may see it: the link has no password, or they have given one of
-/// `passwords`. A pass works until its password is deleted, or its time is over.
-pub fn is_open(secrets: &Secrets, token: &str, passwords: &[i64], headers: &HeaderMap) -> bool {
-    if passwords.is_empty() {
+/// Whether the caller may see it: the link needs no password, or they have given one of
+/// `passwords`. A pass works until its password is deleted, or its time is over. A link that
+/// needs a password and has none is open to nobody.
+pub fn is_open(
+    secrets: &Secrets,
+    token: &str,
+    needs_password: bool,
+    passwords: &[i64],
+    headers: &HeaderMap,
+) -> bool {
+    if !needs_password {
         return true;
     }
     let pass = headers.get(header::AUTHORIZATION);

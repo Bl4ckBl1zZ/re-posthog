@@ -1627,6 +1627,44 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/projects/{team_id}/data_color_themes/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Own colours for charts. The usual ones are not in the list. `default_data_theme` is the id
+         *     of the one that all charts of the project have, if somebody has chosen one.
+         */
+        get: operations["listDataColorThemes"];
+        put?: never;
+        post: operations["createDataColorTheme"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/data_color_themes/{id}/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** What used it gets the usual colours. */
+        delete: operations["deleteDataColorTheme"];
+        options?: never;
+        head?: never;
+        /** Changes a theme of this project. Those for all projects stay as they are. */
+        patch: operations["updateDataColorTheme"];
+        trace?: never;
+    };
     "/api/projects/{team_id}/destination_templates": {
         parameters: {
             query?: never;
@@ -3797,6 +3835,40 @@ export interface paths {
         options?: never;
         head?: never;
         patch: operations["updatePropertyDefinition"];
+        trace?: never;
+    };
+    "/api/projects/{team_id}/quick_filters/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Filters with ready choices, the newest first. */
+        get: operations["listQuickFilters"];
+        put?: never;
+        post: operations["createQuickFilter"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/quick_filters/{id}/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Dashboards lose it too. */
+        delete: operations["deleteQuickFilter"];
+        options?: never;
+        head?: never;
+        patch: operations["updateQuickFilter"];
         trace?: never;
     };
     "/api/projects/{team_id}/scheduled_changes": {
@@ -8659,7 +8731,10 @@ export interface components {
             /** Format: date-time */
             created_at?: string | null;
             enabled: boolean;
-            /** @description The link has a password from PostHog. A new link has none. */
+            /**
+             * @description The link lets in only who gives its password, which it has from PostHog. A new link
+             *     of the same recording has the same one.
+             */
             password_required: boolean;
         };
         RecordingStatus: {
@@ -9051,6 +9126,8 @@ export interface components {
         };
         ShareRecording: {
             enabled: boolean;
+            /** @description `false` lets in everybody who has the link. */
+            password_required?: boolean | null;
         };
         /** @description A recording as strangers see it: nothing about who it is, except what was recorded. */
         SharedRecording: {
@@ -12977,6 +13054,8 @@ export interface operations {
                 model?: string;
                 /** @description Distinct id. */
                 user?: string;
+                /** @description Without the project's own people, as its filter for test accounts says. */
+                filter_test_accounts?: boolean;
                 errors?: boolean;
                 /** @description `$ai_generation` if left out. Also `$ai_feedback` and `$ai_metric`. */
                 event?: string;
@@ -13074,6 +13153,8 @@ export interface operations {
                 model?: string;
                 /** @description Distinct id. */
                 user?: string;
+                /** @description Without the project's own people, as its filter for test accounts says. */
+                filter_test_accounts?: boolean;
                 /** @description Only with an error. */
                 errors?: boolean;
             };
@@ -13127,6 +13208,8 @@ export interface operations {
                 model?: string;
                 /** @description Distinct id. */
                 user?: string;
+                /** @description Without the project's own people, as its filter for test accounts says. */
+                filter_test_accounts?: boolean;
                 limit?: number;
                 offset?: number;
             };
@@ -13180,6 +13263,8 @@ export interface operations {
                 model?: string;
                 /** @description Distinct id. */
                 user?: string;
+                /** @description Without the project's own people, as its filter for test accounts says. */
+                filter_test_accounts?: boolean;
                 errors?: boolean;
                 /** @description Part of the name or the id of a trace or session. */
                 search?: string;
@@ -14902,6 +14987,130 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listDataColorThemes: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    createDataColorTheme: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    deleteDataColorTheme: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    updateDataColorTheme: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
                 };
             };
             404: {
@@ -22305,6 +22514,141 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["PropertyDefinition"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listQuickFilters: {
+        parameters: {
+            query?: {
+                /** @description Only those that are offered there, such as `dashboards`. */
+                context?: string;
+            };
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    createQuickFilter: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    deleteQuickFilter: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    updateQuickFilter: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": Record<string, never>;
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": Record<string, never>;
                 };
             };
             400: {

@@ -35,10 +35,6 @@ const MADE: &[(&str, &[&str])] = &[
         ],
     ),
     (
-        "quick filters of dashboards",
-        &["posthog_quickfilter", "posthog_quickfiltercontext"],
-    ),
-    (
         "numbers that are shown for each group",
         &["posthog_groupusagemetric"],
     ),

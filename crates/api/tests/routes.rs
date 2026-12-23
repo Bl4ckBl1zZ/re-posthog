@@ -189,6 +189,13 @@ fn body_for(route: &str) -> Option<Value> {
         "POST /api/projects/{team_id}/dashboard_templates/" => {
             json!({ "template_name": "A template", "tiles": [{ "type": "TEXT", "body": "Hi" }] })
         }
+        "POST /api/projects/{team_id}/data_color_themes/" => {
+            json!({ "name": "A theme", "colors": ["#112233"] })
+        }
+        "POST /api/projects/{team_id}/quick_filters/" => json!({
+            "name": "Plan", "property_name": "plan", "contexts": ["dashboards"],
+            "options": [{ "id": "a", "label": "Paying", "operator": "exact", "value": "pro" }],
+        }),
         "POST /api/projects/{team_id}/dashboards/" => json!({ "name": "A dashboard" }),
         "POST /api/projects/{team_id}/dashboards/{id}/add_insight/" => json!({ "insight_id": 1 }),
         "POST /api/projects/{team_id}/dashboards/{id}/copy_tile/" => {

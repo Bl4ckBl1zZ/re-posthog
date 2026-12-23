@@ -52,8 +52,10 @@ function Settings({ sessionId, seconds, sharing }: ShareRecordingProps & { shari
   const teamId = useTeamId()
   const client = useQueryClient()
   const [asking, setAsking] = useState(false)
+  const [opening, setOpening] = useState(false)
   const onSuccess = (next: Sharing) => client.setQueryData(sharingQuery(teamId, sessionId).queryKey, next)
   const change = useMutation({ mutationFn: (enabled: boolean) => shareRecording(teamId, sessionId, enabled), onSuccess })
+  const unprotect = useMutation({ mutationFn: () => shareRecording(teamId, sessionId, true, false), onSuccess })
   const renew = useMutation({ mutationFn: () => renewRecordingLink(teamId, sessionId), onSuccess })
   const { access_token: token, enabled, password_required: hasPassword } = sharing
   const link = `${window.location.origin}/shared/${token}`
@@ -64,7 +66,12 @@ function Settings({ sessionId, seconds, sharing }: ShareRecordingProps & { shari
       {enabled && token !== null && (
         <section className="flex flex-col gap-2">
           {hasPassword && (
-            <Banner>This link came from PostHog with a password, and still asks for it. A new link has no password.</Banner>
+            <Banner>
+              <p className="pb-2">This link came from PostHog with a password, and still asks for it. A new link asks for the same one.</p>
+              <Button size="sm" onClick={() => setOpening(true)}>
+                Let everyone in
+              </Button>
+            </Banner>
           )}
           <h3 className="font-medium">Link</h3>
           <CopyField label="link" value={link} />
@@ -81,6 +88,17 @@ function Settings({ sessionId, seconds, sharing }: ShareRecordingProps & { shari
           </div>
         </section>
       )}
+      <ConfirmDialog
+        open={opening}
+        onOpenChange={setOpening}
+        title="Let everyone with the link in?"
+        confirmLabel="Let everyone in"
+        pending={unprotect.isPending}
+        error={unprotect.error}
+        onConfirm={() => unprotect.mutate(undefined, { onSuccess: () => setOpening(false) })}
+      >
+        The link will not ask for a password any more. Whoever has it or gets it sees the recording, without an account.
+      </ConfirmDialog>
       <ConfirmDialog
         open={asking}
         onOpenChange={setAsking}

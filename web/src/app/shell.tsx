@@ -8,6 +8,7 @@ import { isDialogOpen } from '@/components/dialog'
 import { Kbd } from '@/components/page'
 import { Tooltip } from '@/components/tooltip'
 import { ConfirmEmailNotice, useMustConfirmEmail } from '@/features/auth/confirm-email'
+import { ProjectColors } from '@/features/insights/themes'
 
 import { AccountMenu } from './account-menu'
 import { type FeatureNav, NAV_FOOTER, NAV_GROUPS, NAV_TOP } from './nav'
@@ -97,7 +98,9 @@ export function Shell() {
         <Suspense>
           {/* Nothing of a page is kept for another project: not what was typed, not what is open. */}
           <InFrame key={teamId} value>
-            <Outlet />
+            <ProjectColors teamId={teamId}>
+              <Outlet />
+            </ProjectColors>
           </InFrame>
         </Suspense>
       </main>

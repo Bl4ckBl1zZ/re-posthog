@@ -29,7 +29,7 @@ use utoipa_axum::router::OpenApiRouter;
 
 use crate::http::{Access, Body, Params, access, log, user_json};
 use crate::results::{Question, Refresh, answer, tile_filters};
-use crate::{dashboards, insights};
+use crate::{dashboards, insights, looks};
 
 const READ: Scope = Scope::read("sharing_configuration");
 const WRITE: Scope = Scope::write("sharing_configuration");
@@ -125,7 +125,8 @@ async fn state(postgres: &PgPool, owner: TeamId, kind: Kind, id: i64) -> Result<
     let sql = format!(
         "SELECT jsonb_build_object('created_at', l.created_at, 'enabled', l.enabled
                 AND l.team_id IN (SELECT id FROM public_teams),
-            'access_token', l.token, 'settings', l.settings, 'share_passwords',
+            'access_token', l.token, 'settings', l.settings,
+            'password_required', l.needs_password, 'share_passwords',
             (SELECT coalesce(jsonb_agg(jsonb_build_object('id', p.id, 'note', p.note,
                 'created_at', p.created_at, 'is_active', true, 'created_by', {}) ORDER BY p.id),
                 '[]') FROM shared_link_passwords p WHERE p.token = l.token))
@@ -140,15 +141,10 @@ async fn state(postgres: &PgPool, owner: TeamId, kind: Kind, id: i64) -> Result<
         .bind(id)
         .fetch_optional(postgres)
         .await?;
-    let mut state = found.unwrap_or_else(|| {
+    Ok(found.unwrap_or_else(|| {
         json!({"created_at": null, "enabled": false, "access_token": null, "settings": {},
-            "share_passwords": []})
-    });
-    let has_password = state["share_passwords"]
-        .as_array()
-        .is_some_and(|p| !p.is_empty());
-    state["password_required"] = has_password.into();
-    Ok(state)
+            "password_required": false, "share_passwords": []})
+    }))
 }
 
 fn new_token() -> String {
@@ -164,9 +160,12 @@ async fn add_link(
     settings: &Value,
 ) -> Result<String, ApiError> {
     let token = new_token();
+    // As protected as those from before, also one whose time is over.
     let sql = format!(
-        "INSERT INTO shared_links (token, team_id, {}, enabled, settings, created_by)
-         VALUES ($1, $2, $3, $4, $5, $6)",
+        "INSERT INTO shared_links
+            (token, team_id, {0}, enabled, settings, created_by, needs_password)
+         VALUES ($1, $2, $3, $4, $5, $6, EXISTS (SELECT FROM shared_links
+            WHERE team_id = $2 AND {0} = $3 AND needs_password))",
         kind.column()
     );
     sqlx::query(sqlx::AssertSqlSafe(sql))
@@ -197,7 +196,8 @@ async fn show(
     ))
 }
 
-/// `enabled` and `settings`.
+/// `enabled`, `settings` and `password_required`. The last one is the only way to open a
+/// protected link to everybody who has it.
 async fn change(
     kind: Kind,
     State(context): State<Context>,
@@ -208,6 +208,7 @@ async fn change(
     let access = access(&context, &headers, team, WRITE).await?;
     let (id, name) = target(&context, &access, kind, &id).await?;
     let (enabled, settings) = (body.flag("enabled")?, body.object("settings")?);
+    let protected = body.flag("password_required")?;
     if settings
         .as_ref()
         .is_some_and(|settings| settings.to_string().len() > 10_000)
@@ -219,7 +220,7 @@ async fn change(
     }
     let now = state(&context.postgres, access.owner, kind, id).await?;
     let mut transaction = context.postgres.begin().await?;
-    match now["access_token"].as_str() {
+    let token = match now["access_token"].as_str() {
         Some(token) => {
             // Off means that every address of it is off, also older ones.
             let sql = format!(
@@ -236,14 +237,30 @@ async fn change(
                 .bind(settings)
                 .execute(&mut *transaction)
                 .await?;
+            token.to_owned()
         }
         None => {
             let settings = settings.unwrap_or(json!({}));
             let enabled = enabled.unwrap_or(false);
-            add_link(&mut transaction, &access, (kind, id), enabled, &settings).await?;
+            add_link(&mut transaction, &access, (kind, id), enabled, &settings).await?
         }
+    };
+    if let Some(protected) = protected {
+        // On is for every address of it, as off is for `enabled`.
+        let sql = format!(
+            "UPDATE shared_links SET needs_password = $4
+             WHERE team_id = $1 AND {} = $2 AND (token = $3 OR $4)",
+            kind.column()
+        );
+        sqlx::query(sqlx::AssertSqlSafe(sql))
+            .bind(access.owner)
+            .bind(id)
+            .bind(token)
+            .bind(protected)
+            .execute(&mut *transaction)
+            .await?;
     }
-    if enabled.is_some() {
+    if enabled.is_some() || protected.is_some() {
         log(
             &mut transaction,
             &access,
@@ -272,6 +289,11 @@ async fn renew(
     let now = state(&context.postgres, access.owner, kind, id).await?;
     let old = now["access_token"].as_str().ok_or(ApiError::NotFound)?;
     let mut transaction = context.postgres.begin().await?;
+    // Nobody changes its passwords while they move.
+    sqlx::query("SELECT FROM shared_links WHERE token = $1 FOR UPDATE")
+        .bind(old)
+        .execute(&mut *transaction)
+        .await?;
     let enabled = now["enabled"] == true;
     let place = (kind, id);
     let token = add_link(&mut transaction, &access, place, enabled, &now["settings"]).await?;
@@ -331,6 +353,10 @@ async fn add_password(
         Some(token) => token.to_owned(),
         None => add_link(&mut transaction, &access, (kind, id), false, &json!({})).await?,
     };
+    sqlx::query("UPDATE shared_links SET needs_password = true WHERE token = $1")
+        .bind(&token)
+        .execute(&mut *transaction)
+        .await?;
     let (number, created_at): (i64, DateTime<Utc>) = sqlx::query_as(
         "INSERT INTO shared_link_passwords (token, password_hash, note, created_by)
          VALUES ($1, $2, $3, $4) RETURNING id, created_at",
@@ -356,7 +382,7 @@ async fn add_password(
     Ok((StatusCode::CREATED, Json(answer)))
 }
 
-/// The last one takes the link with it: what was protected must not become open.
+/// Without its last one the link lets in nobody: what was protected must not become open.
 async fn remove_password(
     kind: Kind,
     State(context): State<Context>,
@@ -366,16 +392,6 @@ async fn remove_password(
     let access = access(&context, &headers, team, WRITE).await?;
     let (id, name) = target(&context, &access, kind, &id).await?;
     let mut transaction = context.postgres.begin().await?;
-    // Locked, so that two at once see which one is the last.
-    let sql = format!(
-        "SELECT token FROM shared_links WHERE team_id = $1 AND {} = $2 FOR UPDATE",
-        kind.column()
-    );
-    let token: Option<String> = sqlx::query_scalar(sqlx::AssertSqlSafe(sql))
-        .bind(access.owner)
-        .bind(id)
-        .fetch_optional(&mut *transaction)
-        .await?;
     let sql = format!(
         "DELETE FROM shared_link_passwords p USING shared_links l
          WHERE l.token = p.token AND l.team_id = $1 AND l.{} = $2 AND p.id = $3",
@@ -390,13 +406,6 @@ async fn remove_password(
     if done.rows_affected() == 0 {
         return Err(ApiError::NotFound);
     }
-    sqlx::query(
-        "UPDATE shared_links SET enabled = false WHERE token = $1
-         AND NOT EXISTS (SELECT 1 FROM shared_link_passwords p WHERE p.token = $1)",
-    )
-    .bind(token)
-    .execute(&mut *transaction)
-    .await?;
     log(
         &mut transaction,
         &access,
@@ -418,12 +427,24 @@ struct Link {
     insight_id: Option<i64>,
     is_recording: bool,
     settings: Value,
+    needs_password: bool,
     passwords: Vec<i64>,
+}
+
+impl Link {
+    fn is_open(&self, context: &Context, token: &str, headers: &HeaderMap) -> bool {
+        let Self {
+            needs_password,
+            passwords,
+            ..
+        } = self;
+        is_open(&context.secrets, token, *needs_password, passwords, headers)
+    }
 }
 
 async fn link(context: &Context, token: &str) -> Result<Link, ApiError> {
     let found = sqlx::query_as(
-        "SELECT team_id, dashboard_id, insight_id, settings,
+        "SELECT team_id, dashboard_id, insight_id, settings, needs_password,
             recording_session_id IS NOT NULL AS is_recording,
             ARRAY(SELECT id FROM shared_link_passwords p WHERE p.token = l.token) AS passwords
          FROM shared_links l WHERE token = $1 AND enabled
@@ -547,8 +568,10 @@ async fn open(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let link = link(&context, &token).await?;
-    if !is_open(&context.secrets, &token, &link.passwords, &headers) {
-        return Ok(Json(json!({"password_required": true})));
+    if !link.is_open(&context, &token, &headers) {
+        // Closed: no password opens it, so the page does not ask for one.
+        let closed = link.passwords.is_empty();
+        return Ok(Json(json!({"password_required": true, "closed": closed})));
     }
     let team = context
         .teams
@@ -557,6 +580,13 @@ async fn open(
         .ok_or(ApiError::NotFound)?;
     let mut shown = json!({"password_required": false, "settings": link.settings,
         "timezone": team.timezone, "week_starts_monday": team.week_starts_monday});
+    // Only the colours: the name of a theme can be that of a customer.
+    let themes = looks::themes(&context.postgres, team.project_id).await?;
+    let themes = themes
+        .iter()
+        .map(|theme| json!({"id": theme["id"], "colors": theme["colors"]}));
+    shown["themes"] = themes.collect();
+    shown["default_data_theme"] = team.settings["default_data_theme"].clone();
     if let Some(id) = link.dashboard_id {
         let mut dashboard = dashboards::find(&context.postgres, link.team_id, id).await?;
         dashboards::add_results(&context, link.team_id, &mut dashboard, Refresh::Stored).await?;
@@ -568,6 +598,7 @@ async fn open(
                 json!({"id": tile["id"], "layouts": tile["layouts"], "color": tile["color"],
                 "show_description": tile["show_description"], "text": tile["text"],
                 "button_tile": tile["button_tile"], "group_key": tile["group_key"],
+                "transparent_background": tile["transparent_background"], "badge": tile["badge"],
                 // Its settings can have filters and ids.
                 "widget": tile["widget"].is_object().then(|| json!({
                     "widget_type": tile["widget"]["widget_type"], "name": tile["widget"]["name"],
@@ -583,6 +614,8 @@ async fn open(
         shown["dashboard"] = json!({"id": id, "name": dashboard["name"],
             "description": dashboard["description"],
             "customization": dashboard["customization"],
+            "breakdown_colors": dashboard["breakdown_colors"],
+            "data_color_theme_id": dashboard["data_color_theme_id"],
             "tiles": tiles});
     } else if let Some(id) = link.insight_id {
         let id = id.to_string();
@@ -610,7 +643,7 @@ async fn tile(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let link = link(&context, &token).await?;
-    if !is_open(&context.secrets, &token, &link.passwords, &headers) {
+    if !link.is_open(&context, &token, &headers) {
         return Err(ApiError::Forbidden);
     }
     let (query, filters, variables) = if let Some(dashboard) = link.dashboard_id {
@@ -670,7 +703,7 @@ async fn unlock(
 ) -> Result<Json<Value>, ApiError> {
     let link = link(&context, &token).await?;
     let password = body.text("password", 1000)?.unwrap_or_default();
-    if link.passwords.is_empty() {
+    if !link.needs_password {
         return Ok(Json(json!({"pass": null})));
     }
     // The address first: what it is refused must not count for the others.

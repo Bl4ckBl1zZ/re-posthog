@@ -149,10 +149,9 @@ export interface FunnelStep {
   /** Name to show for `breakdown_value`, which is an id for cohorts. */
   breakdown?: BreakdownValue
   breakdown_value?: BreakdownValue
+  look?: ResultLook
   /** Set on every step when periods are compared. */
   compare_label?: 'current' | 'previous'
-  /** Of the first step of a list: what somebody chose for the breakdown value. */
-  look?: ResultLook
 }
 
 /**
@@ -192,6 +191,7 @@ export interface RetentionResult {
   values: RetentionValue[]
   /** null on every cohort when there is no breakdown. */
   breakdown_value?: string | number | null
+  look?: ResultLook
 }
 
 /** Names start with their step: `1_/home`, `2_/pricing`. */

@@ -1,5 +1,7 @@
 import { useSyncExternalStore } from 'react'
 
+import { MOST_COLORS, slotColor } from './slots'
+
 /** Colours for canvas, which cannot use CSS variables. */
 export interface Theme {
   series: string[]
@@ -64,17 +66,18 @@ let cached: { version: number; scheme: string; theme: Theme } | undefined
 export function readTheme(element: HTMLElement): Theme {
   const style = getComputedStyle(element)
   // A page may give its charts colours of their own, such as red for errors.
-  const palette = Array.from({ length: 8 }, (_, i) => style.getPropertyValue(`--chart-${i + 1}`)).join()
+  const palette = Array.from({ length: MOST_COLORS }, (_, i) => style.getPropertyValue(`--chart-${i + 1}`)).join()
   const scheme = style.colorScheme + style.fontFamily + palette
   if (cached?.version === version && cached.scheme === scheme) return cached.theme
   // Only a real property resolves light-dark() to a colour.
   const probe = element.appendChild(document.createElement('span'))
-  const color = (name: string) => {
-    probe.style.color = `var(${name})`
+  const read = (value: string) => {
+    probe.style.color = value
     return getComputedStyle(probe).color
   }
+  const color = (name: string) => read(`var(${name})`)
   const theme: Theme = {
-    series: Array.from({ length: 8 }, (_, i) => color(`--chart-${i + 1}`)),
+    series: Array.from({ length: MOST_COLORS }, (_, i) => read(slotColor(i))),
     text: color('--color-text'),
     muted: color('--color-muted'),
     surface: color('--color-surface'),

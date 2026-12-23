@@ -854,7 +854,10 @@ async fn shared_links() {
             json!({"raw_password": "open sesame", "note": "Press"}),
         )
         .await;
-    assert_eq!(open(&token).await.1, json!({"password_required": true}));
+    assert_eq!(
+        open(&token).await.1,
+        json!({"password_required": true, "closed": false})
+    );
     assert_eq!(api.send(None, "GET", &tile_path, Value::Null).await.0, 403);
     let unlock = format!("/api/shared/{token}/unlock/");
     assert_eq!(
@@ -889,7 +892,10 @@ async fn shared_links() {
         .await;
     let new = renewed["access_token"].as_str().unwrap();
     assert_eq!(open(&token).await.0, 404);
-    assert_eq!(open(new).await.1, json!({"password_required": true}));
+    assert_eq!(
+        open(new).await.1,
+        json!({"password_required": true, "closed": false})
+    );
     assert_eq!(
         api.send(
             Some(&pass),
@@ -907,9 +913,31 @@ async fn shared_links() {
         Value::Null,
     )
     .await;
-    // Without its last password the link is off, not open to everybody.
-    assert_eq!(open(new).await.0, 404);
-    api.ok("PATCH", &path, json!({"enabled": true})).await;
+    // Without its last password the link lets in nobody, also after it was off and on again,
+    // and with another address.
+    let closed = json!({"password_required": true, "closed": true});
+    assert_eq!(open(new).await.1, closed);
+    for enabled in [false, true] {
+        api.ok("PATCH", &path, json!({"enabled": enabled})).await;
+    }
+    let renewed = api
+        .ok("POST", &format!("{path}refresh/"), Value::Null)
+        .await;
+    assert_eq!(renewed["password_required"], true);
+    let new = renewed["access_token"].as_str().unwrap();
+    assert_eq!(open(new).await.1, closed);
+    let tile_path = format!("/api/shared/{new}/tiles/{tile}/");
+    assert_eq!(api.send(None, "GET", &tile_path, Value::Null).await.0, 403);
+    let unlock = format!("/api/shared/{new}/unlock/");
+    let guess = json!({"password": "open sesame"});
+    assert_eq!(api.send(None, "POST", &unlock, guess).await.0, 400);
+    // Everybody comes in only when somebody says so.
+    let everybody = json!({"password_required": false});
+    let state = api.ok("PATCH", &path, everybody).await;
+    assert_eq!(
+        (&state["password_required"], &state["enabled"]),
+        (&json!(false), &json!(true))
+    );
     assert_eq!(open(new).await.1["password_required"], false);
     for _ in 0..12 {
         api.send(
@@ -993,6 +1021,15 @@ async fn shared_links() {
         .0,
         200
     );
+    // The same rule as for dashboards.
+    let passwords = format!("{path}sharing/passwords/");
+    let made = api.ok("POST", &passwords, json!({})).await;
+    let gone = format!("{passwords}{}/", made["id"]);
+    api.ok("DELETE", &gone, Value::Null).await;
+    assert_eq!(open(token).await.1["closed"], true);
+    let everybody = json!({"password_required": false});
+    api.ok("PATCH", &format!("{path}sharing/"), everybody).await;
+    assert_eq!(open(token).await.1["insight"]["name"], "Secret plan");
     api.ok("DELETE", &path, Value::Null).await;
     assert_eq!(open(token).await.0, 404);
 }
@@ -1474,4 +1511,116 @@ async fn copied_in_part() {
         let opened = api.ok("GET", &one, Value::Null).await;
         assert_eq!(&opened["import_loss"], loss);
     }
+}
+
+#[tokio::test]
+async fn looks_of_dashboards() {
+    let api = Api::start().await;
+    let theme = json!({"name": "Ours", "colors": ["#ff0000", "#00f"]});
+    let theme = api.ok("POST", "data_color_themes/", theme).await;
+    let options = json!([{"id": "o1", "value": ["pro"], "label": "Pro", "operator": "exact"}]);
+    let filter = json!({"name": "Plan", "property_name": "plan", "type": "manual-options",
+        "options": options, "contexts": ["dashboards"]});
+    let filter = api.ok("POST", "quick_filters/", filter).await;
+    let auto = json!({"name": "Country", "property_name": "$geoip_country_code",
+        "type": "auto-discovery", "options": options, "contexts": ["logs-filters", "dashboards"]});
+    let auto = api.ok("POST", "quick_filters/", auto).await;
+    assert_eq!(auto["options"], json!([]), "nobody would see them");
+    let list = api
+        .ok("GET", "quick_filters/?context=logs-filters", Value::Null)
+        .await;
+    assert_eq!(names(&list), ["Country"]);
+    let list = api.ok("GET", "quick_filters/", Value::Null).await;
+    assert_eq!(list["count"], 2);
+
+    let insight = api.insight("Visitors").await;
+    let colors = json!([{"breakdownValue": "Chrome", "breakdownType": "event",
+        "breakdownProperty": "event::$browser", "colorToken": "preset-5", "source": "manual"}]);
+    let gone = "00000000-0000-4000-8000-000000000009";
+    let board = json!({"name": "Look", "breakdown_colors": colors,
+        "data_color_theme_id": theme["id"], "quick_filter_ids": [auto["id"], gone, filter["id"]],
+        "tiles": [{"insight": insight["id"], "transparent_background": true, "badge": "winner"}]});
+    let board = api.ok("POST", "dashboards/", board).await;
+    assert_eq!(board["breakdown_colors"], colors);
+    assert_eq!(board["data_color_theme_id"], theme["id"]);
+    assert_eq!(board["quick_filter_ids"], json!([auto["id"], filter["id"]]));
+    let tile = &board["tiles"][0];
+    assert_eq!(tile["badge"], "winner");
+    assert_eq!(tile["transparent_background"], true);
+    let copy = json!({"use_dashboard": board["id"]});
+    let copy = api.ok("POST", "dashboards/", copy).await;
+    for key in [
+        "breakdown_colors",
+        "data_color_theme_id",
+        "quick_filter_ids",
+    ] {
+        assert_eq!(copy[key], board[key], "{key}");
+    }
+    assert_eq!(copy["tiles"][0]["badge"], "winner");
+
+    // A shared page can draw it, and learns nothing else.
+    let sharing = format!("dashboards/{}/sharing/", board["id"]);
+    let link = api.ok("PATCH", &sharing, json!({"enabled": true})).await;
+    let shared = format!("/api/shared/{}/", link["access_token"].as_str().unwrap());
+    let shared = api.send(None, "GET", &shared, Value::Null).await.1;
+    assert_eq!(shared["dashboard"]["breakdown_colors"], colors);
+    assert_eq!(shared["dashboard"]["data_color_theme_id"], theme["id"]);
+    assert_eq!(shared["dashboard"]["tiles"][0]["badge"], "winner");
+    let shown = json!([{"id": theme["id"], "colors": theme["colors"]}]);
+    assert_eq!(shared["themes"], shown);
+    for secret in ["Ours", "Plan", "geoip"] {
+        assert!(!shared.to_string().contains(secret), "{shared}");
+    }
+
+    let path = format!("dashboards/{}/", board["id"]);
+    for bad in [
+        json!({"breakdown_colors": {"Chrome": "preset-1"}}),
+        json!({"breakdown_colors": [{"breakdownValue": "Chrome", "colorToken": "#ff0000"}]}),
+        json!({"breakdown_colors": [{"colorToken": "preset-1"}]}),
+        json!({"data_color_theme_id": 999_999_999}),
+        json!({"quick_filter_ids": "all"}),
+        json!({"tiles": [{"id": tile["id"], "badge": "gold"}]}),
+    ] {
+        assert_eq!(api.call("PATCH", &path, bad.clone()).await.0, 400, "{bad}");
+    }
+    let tiles = json!([{"id": tile["id"], "color": "red"}]);
+    let changed = api.ok("PATCH", &path, json!({"tiles": tiles})).await;
+    assert_eq!(changed["tiles"][0]["badge"], "winner", "it stays");
+    let tiles = json!([{"id": tile["id"], "badge": null, "transparent_background": false}]);
+    let changed = api.ok("PATCH", &path, json!({"tiles": tiles})).await;
+    assert_eq!(changed["tiles"][0]["badge"], Value::Null);
+    assert_eq!(changed["breakdown_colors"], colors, "it stays");
+
+    let one = format!("quick_filters/{}/", filter["id"].as_str().unwrap());
+    let empty = json!({"options": []});
+    assert_eq!(api.call("PATCH", &one, empty).await.0, 400);
+    let renamed = api.ok("PATCH", &one, json!({"name": "Tier"})).await;
+    assert_eq!(
+        (&renamed["name"], &renamed["options"]),
+        (&json!("Tier"), &options)
+    );
+    for bad in [
+        json!({"name": "x", "property_name": "y", "contexts": ["dashboards"]}),
+        json!({"name": "x", "property_name": "y", "contexts": [], "type": "auto-discovery"}),
+        json!({"name": "x", "property_name": "y", "contexts": ["dashboards"],
+            "options": [{"id": "1", "label": "x", "operator": "exact", "value": 5}]}),
+    ] {
+        let status = api.call("POST", "quick_filters/", bad.clone()).await.0;
+        assert_eq!(status, 400, "{bad}");
+    }
+    let wrong = json!({"name": "x", "colors": ["red"]});
+    assert_eq!(api.call("POST", "data_color_themes/", wrong).await.0, 400);
+    api.ok("DELETE", &one, Value::Null).await;
+    let theme = format!("data_color_themes/{}/", theme["id"]);
+    api.ok("DELETE", &theme, Value::Null).await;
+    let left = api.ok("GET", &path, Value::Null).await;
+    assert_eq!(left["quick_filter_ids"], json!([auto["id"]]));
+    assert_eq!(left["data_color_theme_id"], Value::Null);
+
+    // Not those of others.
+    let auth = format!("Test {}", api.foreign.id);
+    let id = auto["id"].as_str().unwrap();
+    let foreign = format!("/api/projects/{}/quick_filters/{id}/", api.foreign.id);
+    let answer = api.send(Some(&auth), "DELETE", &foreign, Value::Null).await;
+    assert_eq!(answer.0, 404);
 }

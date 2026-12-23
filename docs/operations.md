@@ -157,6 +157,18 @@ How long that lasts depends on `LOG_MAX_BYTES`. Of the default, 20 GiB, events h
 8 GiB: with 15 million events a month and 2 KB each, that is about 8 days. Recordings have as
 much, and logs and traces the last 4 GiB. One kind of data cannot take the room of another.
 
+The log also takes room when everything works: it keeps what was sent for 48 hours after it was
+processed, so that a restored backup can catch up. Measured with synthetic events and some
+recordings: 2.35 GB for a million events, uncompressed. Yours can be larger or smaller.
+
+| Events | In the log all the time |
+|---|---|
+| 15 million a month | 2.4 GB |
+| 1 million a day | 4.7 GB |
+
+From about 1.8 million events a day, their 8 GiB are too small for 48 hours. Then the log deletes
+processed events earlier, and nothing is lost. For the full 48 hours, raise `LOG_MAX_BYTES`.
+
 If the log on disk gets full too, intake answers 503 until there is room. Keep the clock
 of the server right (NTP): when it jumps by days, events that SDKs send again just
 then are stored twice.

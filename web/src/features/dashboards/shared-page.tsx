@@ -1,7 +1,7 @@
 import { useQuery } from '@tanstack/react-query'
 import { useParams } from '@tanstack/react-router'
 import { Lock } from 'lucide-react'
-import { lazy, Suspense, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 
 import { useMutation } from '@/api/mutation'
 import { ApiError } from '@/api/request'
@@ -10,7 +10,9 @@ import { TextField } from '@/components/field'
 import { Form } from '@/components/form'
 import { EmptyState, ErrorState, LoadingState } from '@/components/states'
 import { TimeAgo } from '@/components/time'
+import { type BreakdownColor, DashboardColors } from '@/features/insights/breakdown-colors'
 import { LossMark } from '@/features/insights/loss'
+import { ColorThemes, WithTheme } from '@/features/insights/themes'
 
 import { type SharedObject, sharedQuery, sharedTileQuery, type TileInsight, unlock } from './api'
 import { GroupedGrid } from './grouped-grid'
@@ -53,8 +55,26 @@ function Shared({ embedded }: { embedded: boolean }) {
   const [pass, setPass] = useState(() => readPass(token))
   const shared = useQuery(sharedQuery(token, pass))
   const { data, error } = shared
+  const theme = data?.password_required === false && data.dashboard ? data.settings.theme : undefined
+  useEffect(() => {
+    if (theme !== 'light' && theme !== 'dark') return
+    // Only for this page: what the visitor has chosen in the app stays.
+    const root = document.documentElement.dataset
+    const before = root.theme
+    root.theme = theme
+    return () => {
+      if (before === undefined) delete root.theme
+      else root.theme = before
+    }
+  }, [theme])
   let content
-  if (data?.password_required) {
+  if (data?.password_required && data.closed) {
+    content = (
+      <EmptyState isPage title="Nobody can open this link now">
+        It needs a password, but has none. Ask the person who sent it for one.
+      </EmptyState>
+    )
+  } else if (data?.password_required) {
     content = (
       <Unlock
         token={token}
@@ -73,11 +93,16 @@ function Shared({ embedded }: { embedded: boolean }) {
   } else if (data?.recording) {
     content = (
       <Suspense fallback={<LoadingState />}>
-        <SharedRecording token={token} pass={pass} timezone={data.timezone} />
+        <SharedRecording token={token} pass={pass} timezone={data.timezone} settings={data.settings} />
       </Suspense>
     )
-  } else if (data) content = <Content token={token} pass={pass} data={data} embedded={embedded} />
-  else if (error instanceof ApiError && error.status === 404) {
+  } else if (data) {
+    content = (
+      <ColorThemes themes={data.themes ?? NO_THEMES} usual={data.default_data_theme}>
+        <Content token={token} pass={pass} data={data} embedded={embedded} />
+      </ColorThemes>
+    )
+  } else if (error instanceof ApiError && error.status === 404) {
     content = (
       <EmptyState isPage title="This link does not work">
         It was switched off or replaced. Ask the person who sent it for a new one.
@@ -115,6 +140,9 @@ function Unlock({ token, onOpen }: { token: string; onOpen: (pass: string | null
   )
 }
 
+const NO_THEMES: { id: number; colors: string[] }[] = []
+const NO_COLORS: BreakdownColor[] = []
+
 type OpenObject = Extract<SharedObject, { password_required: false }>
 
 function Content({ token, pass, data, embedded }: { token: string; pass: string | null; data: OpenObject; embedded: boolean }) {
@@ -126,37 +154,41 @@ function Content({ token, pass, data, embedded }: { token: string; pass: string 
   const common = { token, pass, timezone }
   return (
     <>
-      <title>{`${title} · Analytics`}</title>
+      <title>{settings.whitelabel === true ? title : `${title} · Analytics`}</title>
       <header className={embedded || settings.noHeader === true ? 'sr-only' : 'pb-4'}>
         <h1 className="text-xl font-semibold wrap-anywhere">{title}</h1>
         {description && <p className="max-w-2xl text-muted">{description}</p>}
       </header>
       {insight && (
-        <div style={{ height: `min(${heightOf(6)}px, calc(100dvh - ${embedded ? 16 : 130}px))` }}>
-          <SharedTile {...common} tile={0} insight={insight} color={null} />
+        <div style={{ height: `min(${heightOf(settings.detailed === true ? 9 : 6)}px, calc(100dvh - ${embedded ? 16 : 130}px))` }}>
+          <SharedTile {...common} tile={0} insight={insight} color={null} legend={settings.legend !== false} detailed={settings.detailed === true} />
         </div>
       )}
       {dashboard &&
         (tiles.length === 0 ? (
           <EmptyState title="This dashboard is empty" />
         ) : (
-          <GroupedGrid bands={bandsOf(placeTiles(tiles), tiles, showsTabs(dashboard.customization))} customization={dashboard.customization}>
-            {(id) => {
-              const tile = byId.get(id)
-              if (!tile) return null
-              return tile.insight ? (
-                <SharedTile
-                  {...common}
-                  tile={id}
-                  insight={tile.insight}
-                  color={tile.color}
-                  description={tile.show_description ? tile.insight.description : undefined}
-                />
-              ) : (
-                <PlainTile tile={tile} />
-              )
-            }}
-          </GroupedGrid>
+          <WithTheme id={dashboard.data_color_theme_id} decides>
+            <DashboardColors value={dashboard.breakdown_colors ?? NO_COLORS}>
+              <GroupedGrid bands={bandsOf(placeTiles(tiles), tiles, showsTabs(dashboard.customization))} customization={dashboard.customization}>
+                {(id) => {
+                  const tile = byId.get(id)
+                  if (!tile) return null
+                  return tile.insight ? (
+                    <SharedTile
+                      {...common}
+                      tile={id}
+                      insight={tile.insight}
+                      color={tile.color}
+                      description={tile.show_description ? tile.insight.description : undefined}
+                    />
+                  ) : (
+                    <PlainTile tile={tile} />
+                  )
+                }}
+              </GroupedGrid>
+            </DashboardColors>
+          </WithTheme>
         ))}
     </>
   )
@@ -170,9 +202,12 @@ interface SharedTileProps {
   color: string | null
   description?: string | undefined
   timezone: string
+  legend?: boolean
+  /** The numbers below the chart. */
+  detailed?: boolean
 }
 
-function SharedTile({ token, pass, tile, insight, color, description, timezone }: SharedTileProps) {
+function SharedTile({ legend, detailed, token, pass, tile, insight, color, description, timezone }: SharedTileProps) {
   const { ref, seen } = useWasSeen()
   const fresh = useQuery({ ...sharedTileQuery(token, pass, tile), enabled: seen })
   const stored = insight.last_refresh ? insight : null
@@ -204,6 +239,8 @@ function SharedTile({ token, pass, tile, insight, color, description, timezone }
             name={name}
             height={height}
             timezone={timezone}
+            legend={legend}
+            detailed={detailed}
           />
         )}
       </TileFrame>

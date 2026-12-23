@@ -299,10 +299,17 @@ says `0`, wait a minute more and ask again. **Do not switch before it says 1.** 
 docker logs --since 10m "$NEW-app-1" 2>&1 | grep -i mirror
 ```
 
-Then `MIRROR_URL` is wrong, or a firewall keeps the containers of this server from its own address.
+Then look at these, in this order:
+
+- `MIRROR_URL` is wrong, or `old.example.com` has no valid certificate. The app checks it. `curl https://old.example.com/_health`
+  on the server must work without `-k`.
+- Something keeps the containers of this server from its own address. In a Dokploy on a server that has its public
+  address itself, this worked without a rule of its own: with no `ufw`, with `ufw`, and with `ufw` and `ufw-docker`,
+  where 22, 80 and 443 are open. Not tried: a provider that maps the public address to a private one, such as AWS, and
+  Cloudflare in front of `old.example.com`.
 
 **6b. Switch the address.** Both instances run all the time, and PostHog is not touched. Tested in a
-Dokploy with 20 requests a second, there and back several times: none of 1,481 failed, and the slowest took a second.
+Dokploy with 20 requests a second, there and back several times, in two runs: none of 2,964 failed, and the slowest took a second.
 The old product was a small stand-in there and not a PostHog. More about it:
 [install.md](install.md#an-address-that-another-product-has).
 

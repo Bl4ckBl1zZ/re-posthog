@@ -1,6 +1,6 @@
 // Two organisations with one of each kind of thing. Everything of the first is asked for with the rights of the
 // second, and named inside of its requests. Nothing may be read or changed.
-import type { Sql } from "../../tools/test/lib/seed.ts";
+import type { ComposeStack } from "../../tools/test/lib/compose.ts";
 import type { Answer, Client, Sent } from "./client.ts";
 import type { Route, Routes } from "./routes.ts";
 import { address, type Who, type World } from "./world.ts";
@@ -10,6 +10,9 @@ export interface Isolation {
   problems: string[];
   /** Kinds of ids that no thing was made for. */
   missing: string[];
+  /** Asks for the things of `b` with their own rights, and gives the routes that answer as they did to others:
+      nothing is proven about those. For the end, as it uses up `b`. */
+  unproven(): Promise<string[]>;
 }
 
 const REFUSED = [400, 401, 403, 404, 405, 409, 415, 422];
@@ -19,7 +22,7 @@ const HISTORY = /\/(activity|deliveries|runs|calculation_history|archived-respon
 const RESTLESS = ["jobs", "person_outbox", "error_issue_counts"];
 
 /** One line for each table with rows of the world. */
-async function fingerprint(stack: Sql, { team, organization }: World): Promise<Map<string, string>> {
+async function fingerprint(stack: ComposeStack, { team, organization }: World): Promise<Map<string, string>> {
   const value = `CASE column_name WHEN 'organization_id' THEN '${organization}' ELSE '${team.id}' END`;
   const text = await stack.sql(`
     SELECT format('SELECT %L, count(*), md5(coalesce(string_agg(t::text, '','' ORDER BY t::text), '''')) FROM %I t WHERE %I::text = %L',
@@ -32,6 +35,63 @@ async function fingerprint(stack: Sql, { team, organization }: World): Promise<M
   const own = lines.filter(([name, count]) => count !== "0" && !RESTLESS.includes(name.split(".")[0]));
   return new Map(own.map(([name, count, hash]) => [name, `${count} rows, ${hash}`]));
 }
+
+/** Rows of the project in each table of ClickHouse, each once. */
+async function events(stack: ComposeStack, { team }: World): Promise<Map<string, number>> {
+  const tables = (await stack.clickhouse(`SELECT name, engine FROM system.tables WHERE database = 'analytics' AND engine LIKE '%MergeTree'
+    AND name IN (SELECT table FROM system.columns WHERE database = 'analytics' AND name = 'team_id') ORDER BY name FORMAT TSV`)).trim().split("\n");
+  const counts = tables.map((line) => line.split("\t")).map(([name, engine]) =>
+    `SELECT '${name}', count() FROM analytics.${name}${engine === "MergeTree" ? "" : " FINAL"} WHERE team_id = ${team.id}`);
+  const text = await stack.clickhouse(`${counts.join(" UNION ALL ")} FORMAT TSV`);
+  return new Map(text.trim().split("\n").map((line) => line.split("\t")).map(([name, count]) => [name, Number(count)]));
+}
+
+/** Work that waits and takes something away from the project. */
+const deletions = async (stack: ComposeStack, { team }: World) =>
+  (await stack.sql(`SELECT kind || ' ' || payload FROM jobs WHERE kind ~ 'delet|erase|remove' AND '${team.id}' IN (payload->>'team', payload->>'team_id', payload->>'project_id') ORDER BY 1;`)).trim();
+
+/** The answer without what was sent, which may come back in an error or in the name of a new thing. */
+function withoutEcho(answer: string, { path, body }: Sent): string {
+  const sent = path.split(/[/?&=]/).map(decodeURIComponent);
+  const collect = (value: unknown) => {
+    if (typeof value === "string") sent.push(value);
+    else if (value && typeof value === "object") for (const [key, inner] of Object.entries(value)) [key, inner].forEach(collect);
+  };
+  if (body) collect(JSON.parse(String(body)));
+  // The longest first, as one can be a part of another.
+  const all = [...new Set(sent)].filter((text) => text.length > 3).sort((x, y) => y.length - x.length);
+  return all.reduce((text, one) => text.replaceAll(JSON.stringify(one).slice(1, -1), "…").replaceAll(one, "…"), answer);
+}
+
+/** For routes that refuse the example for its form, about things of the same world as the address. */
+function bodies(things: World): Record<string, object> {
+  const tile = Number(things.ids.get("api/shared/{token}/tiles/{tile}"));
+  const [dashboard, insight] = [Number(things.ids.get("dashboards/{id}")), Number(things.ids.get("insights/{id}"))];
+  const on = "POST /api/projects/{team_id}/dashboards/{id}/";
+  return {
+    "PATCH /api/projects/{team_id}/dashboards/{id}/move_tile/": { to_dashboard: dashboard, tile: { id: tile } },
+    "PATCH /api/projects/{team_id}/groups_types/update_metadata": [{ group_type_index: 0, name_singular: "stolen" }],
+    "POST /api/projects/{team_id}/error_tracking/issues/{id}/merge": { ids: [things.ids.get("error_tracking/issues/{id}")] },
+    "POST /api/projects/{team_id}/persons/{id}/merge": { ids: [things.ids.get("persons/{id}")] },
+    "POST /api/projects/{team_id}/llm_prompts/name/{name}/duplicate/": { new_name: "stolen" },
+    "PATCH /api/projects/{team_id}/persons/{id}": { properties: { stolen: true } },
+    "POST /api/projects/{team_id}/persons/{id}/update_property": { key: "stolen", value: true },
+    [`${on}add_insight/`]: { insight_id: insight },
+    [`${on}copy_tile/`]: { fromDashboardId: dashboard, tileId: tile },
+    [`${on}create_text_tile/`]: { body: "stolen" },
+    [`${on}delete_tile/`]: { tile_id: tile },
+    [`${on}reorder_tiles/`]: { tile_order: [tile] },
+    [`${on}update_text_tile/`]: { tile_id: tile, body: "stolen" },
+  };
+}
+const PARAMETERS: Record<string, string> = {
+  "GET /api/environments/{team_id}/query/turn/": "?name=x",
+  "GET /api/projects/{team_id}/event_definitions/by_name": "?name=$pageview",
+  "GET /api/projects/{team_id}/events/values": "?key=mark",
+  "GET /api/projects/{team_id}/feature_flags/evaluation_reasons": "?distinct_id=x",
+  "GET /api/projects/{team_id}/groups/property_values": "?key=name&group_type_index=0",
+  "GET /api/projects/{team_id}/persons/values": "?key=email",
+};
 
 /** Requests in the project of `b` that name things of `a`. */
 function references(a: World, b: World): [string, string, object][] {
@@ -115,43 +175,49 @@ function references(a: World, b: World): [string, string, object][] {
   ];
 }
 
-export async function isolation(stack: Sql, client: Client, routes: Routes, a: World, b: World): Promise<Isolation> {
+export async function isolation(stack: ComposeStack, client: Client, routes: Routes, a: World, b: World): Promise<Isolation> {
   const problems: string[] = [];
   const missing = new Set<string>();
   let asked = 0;
-  const before = await fingerprint(stack, a);
+  const [before, stored] = [await fingerprint(stack, a), await events(stack, a)];
 
   const ask = async (what: string, who: Who, sent: Sent): Promise<Answer> => {
     asked++;
     const answer = await client.send({ ...sent, headers: { ...who, ...(sent.body !== undefined && { "content-type": "application/json" }) } });
     const place = `${sent.method} ${sent.path}\n    ${what}`;
-    // What was sent may come back in an error.
-    const isEcho = `${sent.path}${sent.body ?? ""}`.includes(a.mark);
-    if (answer.text.includes(a.mark) && !isEcho) problems.push(`${place}: shows something of the other: ${around(answer.text, a.mark)}`);
+    const text = withoutEcho(answer.text, sent);
+    if (text.includes(a.mark)) problems.push(`${place}: shows something of the other: ${around(text, a.mark)}`);
     if (answer.status >= 500 || answer.status === 0) problems.push(`${place}: ${answer.status} ${answer.error ?? answer.text.slice(0, 200)}`);
     return answer;
   };
-  const bodyOf = (route: Route) => (route.method === "GET" ? undefined : JSON.stringify(routes.example(route.body, "small")));
-
-  const private_ = routes.all.filter((route) => !route.isPublic && /\/\{/.test(route.path) && !/\{token\}/.test(route.path));
-  for (const route of private_) {
+  const request = (route: Route, things: World, path: string): Sent => ({
+    method: route.method, path: path + (PARAMETERS[route.name] ?? ""),
+    body: route.method === "GET" ? undefined : JSON.stringify(bodies(things)[route.name] ?? routes.example(route.body, "small")),
+  });
+  /** What others were answered. */
+  const answers = new Map<Route, Set<number>>();
+  const own = routes.all.filter((route) => !route.isPublic && /\/\{/.test(route.path) && !/\{token\}/.test(route.path));
+  for (const route of own) {
+    const seen = new Set<number>();
+    answers.set(route, seen);
     const theirs = address(route.path, a, a);
     for (const kind of theirs.missing) missing.add(kind);
-    const sent = (path: string) => ({ method: route.method, path, body: bodyOf(route) });
     for (const [what, who] of [["with the session of another", b.owner], ["with the key of another", b.key]] as const) {
-      const { status, text } = await ask(what, who, sent(theirs.path));
+      const { status, text } = await ask(what, who, request(route, a, theirs.path));
       if (!REFUSED.includes(status)) problems.push(`${route.name}\n    ${what}: ${status} ${text.slice(0, 200)}`);
+      seen.add(status);
     }
     // The same thing, below the address of the one who asks.
     const mixed = address(route.path, b, a);
     if (mixed.path === address(route.path, b, b).path) continue;
-    const { status, text } = await ask("through a project of their own", b.owner, sent(mixed.path));
+    const { status, text } = await ask("through a project of their own", b.owner, request(route, a, mixed.path));
     const isEmpty = /"(results|[a-z_]*)":\[\]/.test(text) && route.method === "GET" && HISTORY.test(route.path);
+    seen.add(status);
     if (!REFUSED.includes(status) && !isEmpty) problems.push(`${route.name}\n    through a project of their own: ${status} ${text.slice(0, 200)}`);
   }
   for (const [method, path, body] of references(a, b)) {
-    const own = path.startsWith("/") ? path : path.startsWith("@E/") ? `/api/environments/${b.team.id}/${path.slice(3)}` : `/api/projects/${b.team.id}/${path}`;
-    await ask(`naming something of the other: ${JSON.stringify(body).slice(0, 200)}`, b.owner, { method, path: own, body: JSON.stringify(body) });
+    const full = path.startsWith("/") ? path : path.startsWith("@E/") ? `/api/environments/${b.team.id}/${path.slice(3)}` : `/api/projects/${b.team.id}/${path}`;
+    await ask(`naming something of the other: ${JSON.stringify(body).slice(0, 200)}`, b.owner, { method, path: full, body: JSON.stringify(body) });
   }
   // Whatever was accepted must not show anything now.
   for (const route of routes.all) {
@@ -164,7 +230,31 @@ export async function isolation(stack: Sql, client: Client, routes: Routes, a: W
     before.delete(name);
   }
   for (const [name, text] of before) problems.push(`${name}: the rows of the other are gone: ${text}`);
-  return { asked, problems, missing: [...missing].sort() };
+  for (const [name, count] of await events(stack, a)) {
+    // More can still arrive.
+    if (count < (stored.get(name) ?? 0)) problems.push(`${name} in ClickHouse: the other had ${stored.get(name)} rows, and now ${count}`);
+  }
+  const waiting = await deletions(stack, a);
+  if (waiting) problems.push(`something of the other is about to be deleted: ${waiting.slice(0, 500)}`);
+  const unproven = async () => {
+    const found: string[] = [];
+    // What takes something away comes last, and parts before the whole.
+    const last = (route: Route) => (/delete|logout|revoke|leave|archive|merge/i.test(route.name) ? 100 - route.path.length / 100 : 0);
+    for (const route of own.toSorted((x, y) => last(x) - last(y))) {
+      const sent = request(route, b, address(route.path, b, b).path);
+      const seen = answers.get(route);
+      const isSame = ({ status }: Answer) => status >= 400 && seen?.has(status);
+      let answer: Answer | undefined;
+      // Some work only with one of the two.
+      for (const who of [b.owner, b.key]) {
+        answer = await client.send({ ...sent, headers: { ...who, ...(sent.body !== undefined && { "content-type": "application/json" }) } });
+        if (!isSame(answer)) break;
+      }
+      if (answer && isSame(answer)) found.push(`${route.name}: ${answer.status} ${answer.text.slice(0, 160)}`);
+    }
+    return found.sort();
+  };
+  return { asked, problems, missing: [...missing].sort(), unproven };
 }
 
 function around(text: string, mark: string) {

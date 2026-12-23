@@ -123,6 +123,11 @@ async fn a_password_keeps_the_link_shut() {
     .fetch_one(&s.context.postgres)
     .await
     .unwrap();
+    sqlx::query("UPDATE shared_links SET needs_password = true WHERE token = $1")
+        .bind(&token)
+        .execute(&s.context.postgres)
+        .await
+        .unwrap();
     assert_eq!(status(&s, &token).await, 403);
     assert_eq!(s.get("/s/sharing").await["password_required"], true);
     let secrets = &s.context.secrets;
@@ -137,6 +142,23 @@ async fn a_password_keeps_the_link_shut() {
             assert_eq!(answer.status, expected, "{link} {password} {rest}");
         }
     }
+    // A new link has the same password.
+    let renewed = s.call(Method::POST, "/s/sharing/refresh", None).await;
+    let renewed = renewed.json();
+    assert_eq!(renewed["password_required"], true);
+    let new = renewed["access_token"].as_str().unwrap();
+    let moved = "DELETE FROM shared_link_passwords WHERE token = $1 AND id = $2";
+    let moved = sqlx::query(moved).bind(new).bind(id);
+    let moved = moved.execute(&s.context.postgres).await.unwrap();
+    assert_eq!(moved.rows_affected(), 1);
+    // Without any it lets in nobody, until somebody says that everybody may come in.
+    assert_eq!(status(&s, new).await, 403);
+    share(&s, false).await;
+    assert_eq!(share(&s, true).await["password_required"], true);
+    assert_eq!(status(&s, new).await, 403);
+    let everybody = json!({"enabled": true, "password_required": false});
+    s.call(Method::PATCH, "/s/sharing", Some(everybody)).await;
+    assert_eq!(status(&s, new).await, 200);
 }
 
 #[tokio::test]

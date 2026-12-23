@@ -1,6 +1,6 @@
 import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { Link, useNavigate, useSearch } from '@tanstack/react-router'
-import { Ellipsis, ListChecks, Plus, RefreshCw, Trash2 } from 'lucide-react'
+import { Boxes, Ellipsis, ListChecks, Plus, RefreshCw, Trash2 } from 'lucide-react'
 import { useState } from 'react'
 
 import { useMutation } from '@/api/mutation'
@@ -158,7 +158,7 @@ export function CohortsPage() {
           onRetry={() => void cohorts.refetch()}
           empty={
             search === '' ? (
-              <EmptyState title="No cohorts yet">
+              <EmptyState icon={<Boxes size={20} aria-hidden />} title="No cohorts yet">
                 Group persons by what they are and what they do, or upload a list of them.
               </EmptyState>
             ) : (

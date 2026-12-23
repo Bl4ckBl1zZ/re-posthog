@@ -236,9 +236,96 @@ test('shares with a link and warns before the last password goes', async () => {
   await user.click(screen.getByRole('button', { name: 'Add' }))
   expect(await screen.findByText('random-password')).toBeTruthy()
   await user.click(await screen.findByRole('button', { name: 'Remove password Board' }))
-  expect(await screen.findByText(/so the link is turned off as well/)).toBeTruthy()
+  expect(await screen.findByText(/so nobody can open the link until you add another/)).toBeTruthy()
   await user.click(screen.getByRole('button', { name: 'Remove password' }))
-  await waitFor(() => expect(screen.getByRole('switch', { name: 'Share with a link' }).getAttribute('aria-checked')).toBe('false'))
+  // It stays shared and protected, so nobody can open it. Everyone comes in only on purpose.
+  await screen.findByText(/Nobody can open the link now/)
+  const protection = screen.getByRole('switch', { name: 'Ask for a password' })
+  expect(protection.getAttribute('aria-checked')).toBe('true')
+  await user.click(protection)
+  await user.click(await screen.findByRole('button', { name: 'Let everyone in' }))
+  await waitFor(() => expect(screen.getByRole('switch', { name: 'Ask for a password' }).getAttribute('aria-checked')).toBe('false'))
+})
+
+test('a link that lost its last password is closed, and says so', async () => {
+  renderApp('/shared/abc', (prepared) => {
+    prepared.signedIn = false
+    share(prepared, 'dashboards/1', 'open sesame')
+    dashboards(prepared).passwords.clear()
+  })
+  await heading('Nobody can open this link now')
+  expect(screen.queryByLabelText('Password')).toBeNull()
+})
+
+test('a link looks as its settings say', async () => {
+  renderApp('/shared/abc', (prepared) => {
+    prepared.signedIn = false
+    share(prepared, 'dashboards/1')
+    dashboards(prepared).sharing.get('dashboards/1')!.settings = { theme: 'dark', whitelabel: true, noHeader: true }
+  })
+  expect((await heading('Shop overview')).closest('header')?.className).toBe('sr-only')
+  await waitFor(() => expect(document.title).toBe('Shop overview'))
+  expect(document.documentElement.dataset.theme).toBe('dark')
+  cleanup()
+  expect(document.documentElement.dataset.theme).toBeUndefined()
+})
+
+test('the settings of a link are saved in the format of PostHog', async () => {
+  const { user, world } = renderApp('/project/1/dashboard/1', (prepared) => {
+    share(prepared, 'dashboards/1')
+    dashboards(prepared).sharing.get('dashboards/1')!.settings = { hideExtraDetails: true }
+  })
+  await user.click(await screen.findByRole('button', { name: 'Share' }))
+  await user.click(await screen.findByRole('switch', { name: 'Show the title' }))
+  await waitFor(() => expect(dashboards(world).sharing.get('dashboards/1')?.settings).toEqual({ hideExtraDetails: true, noHeader: true }))
+})
+
+const QUICK = {
+  id: '0195cccc-0000-7000-8000-000000000001',
+  name: 'Plan',
+  property_name: 'plan',
+  type: 'manual-options' as const,
+  options: [
+    { id: 'o1', label: 'Paying', operator: 'exact', value: ['pro', 'team'] },
+    { id: 'o2', label: 'No plan', operator: 'is_not_set', value: null },
+  ],
+  contexts: ['dashboards'],
+}
+
+test('a quick filter goes to every tile and the address, and is never saved', async () => {
+  const { user, world, router } = renderApp('/project/1/dashboard/1', (prepared) => {
+    const state = dashboards(prepared)
+    state.quickFilters = [QUICK]
+    state.items[0]!.quick_filter_ids = [QUICK.id]
+  })
+  await user.click(await screen.findByRole('combobox', { name: 'Plan' }))
+  await user.click(await screen.findByRole('option', { name: 'Paying' }))
+  await waitFor(() => expect(router.state.location.search).toMatchObject({ quick_filters: `${QUICK.id}:o1` }))
+  await waitFor(() => {
+    const [last] = sent(world, 'POST', '/api/environments/1/query/').slice(-1)
+    expect(JSON.stringify(last)).toContain('"key":"plan"')
+    expect(JSON.stringify(last)).toContain('["pro","team"]')
+  })
+  expect(screen.queryByRole('button', { name: /Save/ })).toBeNull()
+  expect(sent(world, 'PATCH', PATCHED)).toEqual([])
+})
+
+test('a quick filter is put on a dashboard', async () => {
+  const { user, world } = renderApp('/project/1/dashboard/2', (prepared) => void (dashboards(prepared).quickFilters = [QUICK]))
+  await heading('Marketing')
+  await user.click(screen.getByRole('button', { name: 'More' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'Quick filters' }))
+  await user.click(await screen.findByRole('checkbox', { name: /Plan/ }))
+  await user.click(screen.getByRole('button', { name: 'Save' }))
+  await waitFor(() => expect(sent(world, 'PATCH', '/api/projects/1/dashboards/2/')).toEqual([{ quick_filter_ids: [QUICK.id] }]))
+  await screen.findByRole('combobox', { name: 'Plan' })
+})
+
+test('texts lose their background and tiles get a badge', async () => {
+  const { user, world } = renderApp('/project/1/dashboard/1')
+  await user.click(await screen.findByRole('button', { name: /^Options of \*\*Shop/ }))
+  await user.click(await screen.findByRole('menuitem', { name: 'Hide the background' }))
+  await waitFor(() => expect(sent(world, 'PATCH', PATCHED)).toEqual([{ tiles: [{ id: 101, transparent_background: true }] }]))
 })
 
 test('a shared dashboard opens without an account and asks for nothing else', async () => {

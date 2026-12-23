@@ -6,6 +6,9 @@ use app_core::context::Context;
 use app_core::error::{ApiError, ErrorBody};
 use app_core::ids::TeamId;
 use app_query::dates::Clock;
+use app_query::engine;
+use app_query::filters::Scope as Of;
+use app_query::hogql::{self, ParamValue, Params};
 use axum::Json;
 use axum::extract::rejection::QueryRejection;
 use axum::extract::{Path, Query, State};
@@ -25,6 +28,7 @@ const READ: Scope = Scope::read("query");
 const CALLS: &str = "event IN ('$ai_generation', '$ai_embedding')";
 /// More than a page can show. The rest is left out, and the answer says so.
 const MAX_EVENTS: usize = 2000;
+const MAX_FOUND: u64 = 1_000_000_000;
 const MAX_ANSWER: u64 = 64 * 1024 * 1024;
 
 pub fn routes() -> OpenApiRouter<Context> {
@@ -53,6 +57,9 @@ struct Filters {
     model: Option<String>,
     /// Distinct id.
     user: Option<String>,
+    /// Without the project's own people, as its filter for test accounts says.
+    #[serde(default)]
+    filter_test_accounts: bool,
     /// Only with an error.
     #[serde(default)]
     errors: bool,
@@ -66,6 +73,9 @@ struct TraceFilters {
     model: Option<String>,
     /// Distinct id.
     user: Option<String>,
+    /// Without the project's own people, as its filter for test accounts says.
+    #[serde(default)]
+    filter_test_accounts: bool,
     #[serde(default)]
     errors: bool,
     /// Part of the name or the id of a trace or session.
@@ -252,6 +262,39 @@ fn query<T>(query: Result<Query<T>, QueryRejection>) -> Result<T, ApiError> {
     Ok(query.0)
 }
 
+/// The query that finds the AI events which the filter for test accounts lets through. It can
+/// ask for anything that insights can, such as persons and cohorts.
+async fn others(
+    context: &Context,
+    access: &TeamAccess,
+    from: &str,
+    to: &str,
+) -> Result<Option<(String, Params)>, ApiError> {
+    let filters = access.team.test_account_filters.as_array();
+    if filters.is_none_or(Vec::is_empty) {
+        return Ok(None);
+    }
+    let wrong = |error: hogql::Error| ApiError::invalid("filter_test_accounts", error.message);
+    let target = engine::target(context, access.team.clone()).await?;
+    let condition = target
+        .without_test_accounts("events", Of::Event)
+        .map_err(wrong)?;
+    let query = format!(
+        "SELECT uuid FROM events WHERE startsWith(event, '$ai_') \
+         AND timestamp >= toDateTime64('{from}', 6, 'UTC') \
+         AND timestamp <= toDateTime64('{to}', 6, 'UTC') AND ({condition})"
+    );
+    let query = hogql::parse_query(&query).map_err(wrong)?;
+    // All of them: the limit is only there because each query has one.
+    let options = hogql::Options {
+        default_limit: MAX_FOUND,
+        max_limit: MAX_FOUND,
+        ..hogql::Options::default()
+    };
+    let compiled = hogql::compile(&query, &target.environment, &options).map_err(wrong)?;
+    Ok(Some((compiled.sql, compiled.params)))
+}
+
 /// The condition of all queries, and its values.
 struct Range {
     team: TeamId,
@@ -260,10 +303,16 @@ struct Range {
     to: String,
     model: String,
     user: String,
+    /// Finds the events that are not of the project's own people.
+    others: Option<(String, Params)>,
 }
 
 impl Range {
-    fn new(access: &TeamAccess, filters: &Filters) -> Result<Self, ApiError> {
+    async fn new(
+        context: &Context,
+        access: &TeamAccess,
+        filters: &Filters,
+    ) -> Result<Self, ApiError> {
         let team = &access.team;
         let clock = Clock {
             now: Utc::now(),
@@ -279,34 +328,54 @@ impl Range {
                 time.format("%Y-%m-%d %H:%M:%S%.6f").to_string()
             })
         };
+        let from = time(range.from, "1970-01-01 00:00:00");
+        let to = time(range.to, "2149-01-01 00:00:00");
+        let others = match filters.filter_test_accounts {
+            true => others(context, access, &from, &to).await?,
+            false => None,
+        };
         Ok(Self {
             team: team.id,
             timezone: clock.timezone.name().to_owned(),
-            from: time(range.from, "1970-01-01 00:00:00"),
-            to: time(range.to, "2149-01-01 00:00:00"),
+            from,
+            to,
+            others,
             model: filters.model.clone().unwrap_or_default(),
             user: filters.user.clone().unwrap_or_default(),
         })
     }
 
     /// Without the model and the person, which a trace has on some events only.
-    fn within() -> &'static str {
-        "team_id = {team:Int64} AND startsWith(event, '$ai_') \
+    fn within(&self) -> String {
+        let own = "team_id = {team:Int64} AND startsWith(event, '$ai_') \
          AND events.timestamp >= {from:DateTime64(6, 'UTC')} \
-         AND events.timestamp <= {to:DateTime64(6, 'UTC')}"
+         AND events.timestamp <= {to:DateTime64(6, 'UTC')}";
+        match &self.others {
+            Some((sql, _)) => format!("{own} AND uuid IN ({sql})"),
+            None => own.to_owned(),
+        }
     }
 
-    fn condition(only_errors: bool) -> String {
+    fn condition(&self, only_errors: bool) -> String {
         let errors = if only_errors { " AND ai_is_error" } else { "" };
         format!(
             "{} AND ({{model:String}} = '' OR ai_model = {{model:String}}) \
              AND ({{user:String}} = '' OR distinct_id = {{user:String}}){errors}",
-            Self::within()
+            self.within()
         )
     }
 
     fn statement<'a>(&self, context: &'a Context, sql: String) -> Statement<'a> {
-        statement(context, sql)
+        let mut statement = statement(context, sql);
+        let params = self.others.iter().flat_map(|(_, params)| &params.0);
+        for (index, param) in params.enumerate() {
+            let name = format!("p{index}");
+            statement = match &param.value {
+                ParamValue::Text(text) => statement.param(&name, text),
+                ParamValue::List(list) => statement.param_array(&name, list),
+            };
+        }
+        statement
             .param("team", self.team.0)
             .param("timezone", &self.timezone)
             .param("from", &self.from)
@@ -364,8 +433,8 @@ async fn overview(
 ) -> Result<Json<Overview>, ApiError> {
     let access = access(&context, &headers, &team).await?;
     let filters = query(filters)?;
-    let range = Range::new(&access, &filters)?;
-    let condition = Range::condition(filters.errors);
+    let range = Range::new(&context, &access, &filters).await?;
+    let condition = range.condition(filters.errors);
     let sums = format!(
         "countIf({CALLS}) AS generations, countIf(ai_is_error) AS errors, \
          sumIf(ifNull(ai_cost, 0), {CALLS}) AS cost, \
@@ -506,15 +575,18 @@ async fn traces(
         return Err(ApiError::invalid("offset", "Must be at most 10000."));
     }
     let range = Range::new(
+        &context,
         &access,
         &Filters {
             date_from: filters.date_from,
             date_to: filters.date_to,
             model: filters.model,
             user: filters.user,
+            filter_test_accounts: filters.filter_test_accounts,
             errors: filters.errors,
         },
-    )?;
+    )
+    .await?;
     // Of the whole trace, also if only one of its events is what is looked for.
     let errors = if filters.errors { "AND errors > 0" } else { "" };
     let sql = format!(
@@ -529,7 +601,7 @@ async fn traces(
                  OR id = {{search:String}} OR session_id = {{search:String}}) \
          ORDER BY {sort} DESC, id LIMIT {more} OFFSET {offset}",
         columns = trace_columns(),
-        within = Range::within(),
+        within = range.within(),
         more = limit + 1,
     );
     let statement = range.statement(&context, sql);
@@ -631,6 +703,9 @@ struct EventFilters {
     model: Option<String>,
     /// Distinct id.
     user: Option<String>,
+    /// Without the project's own people, as its filter for test accounts says.
+    #[serde(default)]
+    filter_test_accounts: bool,
     #[serde(default)]
     errors: bool,
     /// `$ai_generation` if left out. Also `$ai_feedback` and `$ai_metric`.
@@ -693,15 +768,18 @@ async fn events(
         return Err(ApiError::invalid("event", "Must start with $ai_."));
     }
     let range = Range::new(
+        &context,
         &access,
         &Filters {
             date_from: filters.date_from,
             date_to: filters.date_to,
             model: filters.model,
             user: filters.user,
+            filter_test_accounts: filters.filter_test_accounts,
             errors: filters.errors,
         },
-    )?;
+    )
+    .await?;
     let text = |key: &str| format!("JSONExtractString(p_dollar, '{key}')");
     // Sorted without the properties, which are read for one page only.
     let sql = format!(
@@ -718,7 +796,7 @@ async fn events(
         time = iso("events.timestamp"),
         feedback = text("$ai_feedback_text"),
         metric = text("$ai_metric_name"),
-        condition = Range::condition(filters.errors),
+        condition = range.condition(filters.errors),
         more = limit + 1,
     );
     let statement = range.statement(&context, sql).param("event", name);
@@ -737,6 +815,9 @@ struct SessionFilters {
     model: Option<String>,
     /// Distinct id.
     user: Option<String>,
+    /// Without the project's own people, as its filter for test accounts says.
+    #[serde(default)]
+    filter_test_accounts: bool,
     limit: Option<u32>,
     offset: Option<u32>,
 }
@@ -774,15 +855,18 @@ async fn sessions(
     let filters = query(filters)?;
     let (limit, offset) = place(filters.limit, filters.offset)?;
     let range = Range::new(
+        &context,
         &access,
         &Filters {
             date_from: filters.date_from,
             date_to: filters.date_to,
             model: filters.model,
             user: filters.user,
+            filter_test_accounts: filters.filter_test_accounts,
             errors: false,
         },
-    )?;
+    )
+    .await?;
     // Often only one event of a trace has the session, so traces come first.
     let sql = format!(
         "SELECT session AS id, argMin(person, first) AS distinct_id, count() AS traces, \
@@ -799,7 +883,7 @@ async fn sessions(
          ORDER BY max(last) DESC, id LIMIT {more} OFFSET {offset}",
         started = iso("min(first)"),
         ended = iso("max(last)"),
-        within = Range::within(),
+        within = range.within(),
         more = limit + 1,
     );
     let mut results: Vec<Session> = range.rows(&context, sql).await?;

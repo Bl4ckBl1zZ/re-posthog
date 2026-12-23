@@ -1,5 +1,5 @@
 // Runs the generator and the checker of tests/load.
-import { spawn } from "node:child_process";
+import { spawn, type ChildProcess } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Accounts, Team } from "./seed.ts";
@@ -60,12 +60,20 @@ export interface CheckReport {
   wrong: string[];
 }
 
+const running = new Set<ChildProcess>();
+/** Ends the generator or the checker. The one who waits for it gets an error or nothing. */
+export const stopTools = () => running.forEach((child) => child.kill());
+
 function tool(name: string, args: Record<string, string | number>, env = {}): Promise<number> {
   const list = Object.entries(args).flatMap(([key, value]) => [`--${key}`, String(value)]);
   return new Promise((resolve, reject) => {
     const child = spawn(join(TARGET, name), list, { stdio: "inherit", env: { ...process.env, ...env } });
+    running.add(child);
     child.on("error", reject);
-    child.on("close", (code) => resolve(code ?? 1));
+    child.on("close", (code) => {
+      running.delete(child);
+      resolve(code ?? 2);
+    });
   });
 }
 

@@ -115,7 +115,6 @@ const LEFT: &[(&str, &str)] = &[
         "advice about error tracking",
     ),
     ("posthog_dashboardtemplate", "own templates for dashboards"),
-    ("posthog_datacolortheme", "own colours for charts"),
     (
         "posthog_filesystem",
         "folders of the sidebar. What is in them is copied",
@@ -313,8 +312,8 @@ pub async fn postgres(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckE
             continue;
         }
         // Those without an environment come with PostHog, nobody made them.
-        let shipped = ["posthog_dashboardtemplate", "posthog_datacolortheme"];
-        let own = if shipped.contains(&name.as_str()) && schema.main.has(&name, "team_id") {
+        let is_template = name == "posthog_dashboardtemplate";
+        let own = if is_template && schema.main.has(&name, "team_id") {
             "WHERE team_id IS NOT NULL"
         } else {
             ""

@@ -173,6 +173,17 @@ test('a shared recording opens without an account and asks for nothing else', as
   for (const { path } of world.requests) expect(path).toMatch(/^\/api\/(shared\/abc\/|shared_recordings\/abc)/)
 })
 
+test('a protected recording is opened to everyone only on purpose', async () => {
+  const { user, world } = renderApp(`${base}/session-0`, (prepared) => void replay(prepared).sharing.set('session-0', { ...link, password_required: true }))
+  await user.click(await screen.findByRole('button', { name: 'Share' }))
+  await user.click(await screen.findByRole('button', { name: 'Make a new link' }))
+  await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Make a new link' }))
+  await screen.findByText(/\/shared\/abc-new$/)
+  await user.click(screen.getByRole('button', { name: 'Let everyone in' }))
+  await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Let everyone in' }))
+  await waitFor(() => expect(replay(world).sharing.get('session-0')).toMatchObject({ enabled: true, password_required: false }))
+})
+
 test('a shared recording with a password asks for it', async () => {
   const { user } = renderApp('/shared/abc', (prepared) => {
     prepared.signedIn = false
