@@ -163,6 +163,22 @@ impl Statement<'_> {
         client.send(query, sql.into(), timeout, max_answer).await
     }
 
+    /// Runs it and returns the answer in parts, for answers that do not fit in memory.
+    pub async fn read(self) -> Result<Answer, Error> {
+        let (query, sql) = (self.query, self.sql.into());
+        let mut response = self.client.open(query, sql, self.timeout).await?;
+        match (exception_code(&response), response.status().is_success()) {
+            (None, true) => Ok(Answer(response)),
+            (code, _) => {
+                let mut body = BytesMut::new();
+                while let Some(part) = response.chunk().await.map_err(unreachable)? {
+                    body.extend_from_slice(&part);
+                }
+                Err(failure(code, &body))
+            }
+        }
+    }
+
     /// Reads all rows. The SQL must not have a `FORMAT`.
     pub async fn rows<T: DeserializeOwned>(mut self) -> Result<Vec<T>, Error> {
         self.sql.push_str("\nFORMAT JSONEachRow");
@@ -197,17 +213,68 @@ impl Statement<'_> {
     }
 }
 
+/// See [`Statement::read`].
+pub struct Answer(reqwest::Response);
+
+impl Answer {
+    /// `None` at the end.
+    pub async fn part(&mut self) -> Result<Option<Bytes>, Error> {
+        self.0.chunk().await.map_err(unreachable)
+    }
+}
+
+/// The URL has the parameters, which must not reach the logs.
+fn unreachable(error: reqwest::Error) -> Error {
+    Error::Unreachable(error.without_url().to_string())
+}
+
+fn exception_code(response: &reqwest::Response) -> Option<u32> {
+    let code = response.headers().get("X-ClickHouse-Exception-Code")?;
+    code.to_str().ok()?.parse().ok()
+}
+
+fn failure(code: Option<u32>, body: &[u8]) -> Error {
+    let message = String::from_utf8_lossy(body);
+    match code {
+        Some(code) => Error::Rejected {
+            code,
+            message: message.trim().to_owned(),
+        },
+        None => Error::Unreachable(message.into()),
+    }
+}
+
 impl ClickHouse {
     async fn send(
         &self,
-        mut query: Vec<(String, String)>,
+        query: Vec<(String, String)>,
         body: reqwest::Body,
         timeout: Duration,
         max_answer: u64,
     ) -> Result<Bytes, Error> {
-        // The URL has the parameters, which must not reach the logs.
-        let unreachable =
-            |error: reqwest::Error| Error::Unreachable(error.without_url().to_string());
+        let mut response = self.open(query, body, timeout).await?;
+        let code = exception_code(&response);
+        let ok = response.status().is_success();
+        let mut body = BytesMut::new();
+        while let Some(part) = response.chunk().await.map_err(unreachable)? {
+            if (body.len() + part.len()) as u64 > max_answer {
+                let message = "the answer is too long".to_owned();
+                return Err(Error::Rejected { code: 396, message });
+            }
+            body.extend_from_slice(&part);
+        }
+        match code {
+            None if ok => Ok(body.freeze()),
+            code => Err(failure(code, &body)),
+        }
+    }
+
+    async fn open(
+        &self,
+        mut query: Vec<(String, String)>,
+        body: reqwest::Body,
+        timeout: Duration,
+    ) -> Result<reqwest::Response, Error> {
         if !query.iter().any(|(name, _)| name == "max_execution_time") {
             let seconds = timeout.as_secs().max(1).to_string();
             query.push(("max_execution_time".into(), seconds));
@@ -234,27 +301,7 @@ impl ClickHouse {
         if request.url().as_str().len() > MAX_URL {
             return Err(Error::TooLarge);
         }
-        let mut response = self.http.execute(request).await.map_err(unreachable)?;
-        let code = response.headers().get("X-ClickHouse-Exception-Code");
-        let code = code.and_then(|code| code.to_str().ok()?.parse().ok());
-        let ok = response.status().is_success();
-        let mut body = BytesMut::new();
-        while let Some(part) = response.chunk().await.map_err(unreachable)? {
-            if (body.len() + part.len()) as u64 > max_answer {
-                let message = "the answer is too long".to_owned();
-                return Err(Error::Rejected { code: 396, message });
-            }
-            body.extend_from_slice(&part);
-        }
-        let body = body.freeze();
-        match code {
-            None if ok => Ok(body),
-            Some(code) => {
-                let message = String::from_utf8_lossy(&body).trim().to_owned();
-                Err(Error::Rejected { code, message })
-            }
-            None => Err(Error::Unreachable(String::from_utf8_lossy(&body).into())),
-        }
+        self.http.execute(request).await.map_err(unreachable)
     }
 }
 

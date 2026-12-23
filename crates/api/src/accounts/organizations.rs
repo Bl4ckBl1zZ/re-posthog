@@ -829,6 +829,7 @@ pub async fn create_invite(
                 "You are invited to join {organization}. Open this link to accept:\n\n{link}\n\n\
                  It works once, within {INVITE_DAYS} days.\n"
             ),
+            html: None,
         };
         match mailer.send(mail).await {
             Ok(()) => sent = true,
