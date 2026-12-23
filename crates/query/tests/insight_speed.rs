@@ -21,7 +21,7 @@ use serde_json::{Value, json};
 const TEAM: TeamId = TeamId(900_001);
 const PERSONS: u64 = 500_000;
 const DAYS: i64 = 180;
-const BATCH: u64 = 1_000_000;
+const BATCH: u64 = 500_000;
 const INSERT: &str = include_str!("insight_speed.sql");
 
 fn number(name: &str, default: u64) -> u64 {
@@ -44,6 +44,8 @@ async fn try_write(
     }
     statement
         .setting("max_execution_time", 1800)
+        // Whoever gives up sooner sends again what the server still works on.
+        .timeout(Duration::from_secs(1800))
         // An insert holds 0.55 GB with blocks of 25,000 rows, and 1.3 GB or more with 100,000.
         .setting("max_block_size", 25_000)
         .setting("min_insert_block_size_rows", 25_000)
@@ -100,12 +102,9 @@ async fn fill() {
             }
             let done = "INSERT INTO insight_speed_filled VALUES ({start:UInt64}, {from:UInt64})";
             write(context, done, &[("start", start), ("from", from)]).await;
-            if from / BATCH % 10 == 9 {
-                println!(
-                    "{} million, {} s",
-                    from / BATCH + 1,
-                    begin.elapsed().as_secs()
-                );
+            if (from + BATCH).is_multiple_of(10_000_000) {
+                let millions = (from + BATCH) / 1_000_000;
+                println!("{millions} million, {} s", begin.elapsed().as_secs());
             }
         }
     });
