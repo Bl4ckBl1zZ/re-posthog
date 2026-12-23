@@ -6,6 +6,7 @@
 #   insight-speed load      # five people with dashboards while events come in
 #   insight-speed web       # web analytics; RANGES, ONLY, and MINUTES=5 to stop early
 #   insight-speed web-page  # all queries of its overview at once; RANGES, MINUTES
+#   insight-speed all       # all of these, each with a limit, in 50 minutes at most
 #   insight-speed sql "SELECT 1"
 #   insight-speed clean
 set -euo pipefail
@@ -70,8 +71,21 @@ measure) ready; full; timed measure ;;
 load) ready; full; timed load ;;
 web) ready; full; timed measure web_speed ;;
 web-page) ready; full; timed web_page web_speed ;;
+all)
+  part() { # part <minutes> <words...>: what does not finish is cut off, and the next one goes on
+    echo "== ${*:2}, at $((SECONDS / 60)) min"
+    timeout "$1m" env RANGES="${RANGES:-7,30,180}" tools/test/insight-speed "${@:2}" || echo "== ${*:2} ended with $?"
+  }
+  tools/test/insight-speed fill
+  # What is slow first: it is the reason for all this.
+  RANGES=30,180 part 15 measure
+  RANGES=7 part 3 measure
+  RANGES=7,30 MINUTES=3 part 5 web
+  RANGES=7,30 MINUTES=1 part 2 web-page
+  part 8 load
+  ;;
 restart) config; size 2 2g ;;
 sql) sql "$2" ;;
 clean) docker rm -fv "$name"; rm -rf "$state" ;;
-*) sed -n 2,11p "$0"; exit 2 ;;
+*) sed -n 2,12p "$0"; exit 2 ;;
 esac
