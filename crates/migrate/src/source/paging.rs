@@ -3,6 +3,8 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use serde::de::DeserializeOwned;
@@ -37,6 +39,8 @@ pub struct Keyset {
     names: (Vec<String>, Vec<String>),
     size: usize,
     bytes: u64,
+    /// How many rows of the last pages fit into `bytes`. A page that is cut costs its connection.
+    fitting: Arc<AtomicUsize>,
     checked: OnceCell<()>,
 }
 
@@ -62,6 +66,7 @@ impl Keyset {
             ),
             size: size.max(1),
             bytes: PAGE_BYTES,
+            fitting: Arc::new(AtomicUsize::new(size.max(1))),
             checked: OnceCell::new(),
         }
     }
@@ -161,7 +166,7 @@ impl Keyset {
         self.checked
             .get_or_try_init(|| self.check_key(source))
             .await?;
-        let mut size = self.size;
+        let mut size = self.fitting.load(Ordering::Relaxed);
         let (rows, more) = loop {
             let mut query = source.query(self.sql(after, size));
             for (_, _, value) in &self.equal {
@@ -176,6 +181,12 @@ impl Keyset {
                 // As many as were asked for this time, which can be less than `self.size`.
                 Ok((rows, cut)) => {
                     let more = cut || rows.len() >= size;
+                    // A little less than fitted, and then slowly more again.
+                    let next = match cut {
+                        true => rows.len() - rows.len() / 4,
+                        false => self.size.min(size + size / 8 + 1),
+                    };
+                    self.fitting.store(next.max(1), Ordering::Relaxed);
                     break (rows, more);
                 }
             }
