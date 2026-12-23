@@ -17,7 +17,7 @@ GIT="/mnt/c/Program Files/Git/cmd/git.exe"
 # The user allowed any size and number on 2026-12-23, if none runs idle, and 300 hours
 # for the whole job. 295 leaves room for what is billed late; a large VM uses two in an
 # hour.
-TYPE=large RATE=2 MAX_VMS=14 MAX_HOURS=295 start=1
+TYPE=large RATE=2 MAX_VMS=24 MAX_HOURS=295 start=1
 # Set while the hours are used up: a job would extend the time of its VM past the limit.
 closed=
 MIN_PLAN_HOURS=300   # never start a VM below this
