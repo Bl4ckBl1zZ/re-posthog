@@ -157,6 +157,7 @@ CREATE TABLE posthog_surveyresponsearchive (id uuid PRIMARY KEY, team_id int, su
 INSERT INTO posthog_surveyresponsearchive VALUES ('00000000-0000-4000-8000-000000000b11', 1, '00000000-0000-4000-8000-000000000b01', '00000000-0000-4000-8000-000000000b99', '2025-01-01Z');
 ALTER TABLE posthog_action ADD COLUMN IF NOT EXISTS pinned_at timestamptz;
 UPDATE posthog_action SET pinned_at = '2025-03-01Z' WHERE id = 1;
+ALTER TABLE posthog_team ADD COLUMN IF NOT EXISTS path_cleaning_filters jsonb;
 UPDATE posthog_team SET path_cleaning_filters = '[{"regex": "/\\d+", "alias": "/:id"}]',
   modifiers = coalesce(modifiers, '{}') || '{"customChannelTypeRules": [{"id": "r", "items": [], "channel_type": "Partners", "combiner": "AND"}]}' WHERE id = 1;
 "#;
