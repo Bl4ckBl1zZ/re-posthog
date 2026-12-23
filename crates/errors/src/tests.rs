@@ -1,0 +1,828 @@
+//! Against the lane's databases, with the real query engine.
+
+use std::sync::Arc;
+
+use app_core::context::Context;
+use app_core::ids::UserId;
+use app_core::jobs::JobHandler as _;
+use app_core::teams::Team;
+use app_core::testing::{self, FakeAuth, FakeTeams, MemoryBlobs, MemoryPersons};
+use app_query::engine::Engine;
+use app_query::execute::Database;
+use axum::body::Body;
+use axum::http::{Method, Request, StatusCode, header};
+use chrono::{DateTime, TimeDelta, Utc};
+use http_body_util::BodyExt as _;
+use serde_json::{Value, json};
+use tokio_util::sync::CancellationToken;
+use tower::ServiceExt as _;
+use uuid::Uuid;
+use wiremock::matchers::path;
+use wiremock::{Mock, MockServer, ResponseTemplate};
+
+use crate::process::{Item, Outcome, Processor};
+use crate::symbols::pack;
+
+const SCRIPT: &str = "function vendor(){} function app(){}";
+const MAP: &str = r#"{"version":3,"file":"bundle.js","sources":["vendor.js","src/app.js"],
+    "sourcesContent":["export function vendor() {}","export function app() {}"],
+    "names":[],"mappings":"AAAA,UCAA"}"#;
+
+struct Setup {
+    context: Context,
+    team: Team,
+    other: Team,
+    processor: Processor,
+}
+
+async fn setup() -> Setup {
+    let mut context = testing::context();
+    testing::seed(&context).await;
+    let team = testing::new_team(&context).await;
+    let other = testing::new_team(&context).await;
+    let teams = FakeTeams(vec![Arc::new(team.clone()), Arc::new(other.clone())]);
+    let teams = Arc::new(teams);
+    context.auth = Arc::new(FakeAuth((*teams).clone()));
+    context.teams = teams.clone();
+    context.blobs = Arc::new(MemoryBlobs::default());
+    let mut config = (*context.config).clone();
+    config.allow_private_network = true;
+    context.config = Arc::new(config);
+    let database = Database {
+        read: context.clickhouse_read.clone(),
+        control: context.clickhouse.clone(),
+    };
+    let persons = Arc::new(MemoryPersons::default());
+    let engine = Engine::new(context.postgres.clone(), database, teams, persons, 1 << 20);
+    context.query = Arc::new(engine);
+    Setup {
+        processor: Processor::new(context.clone()),
+        context,
+        team,
+        other,
+    }
+}
+
+struct Answer {
+    status: StatusCode,
+    body: Value,
+}
+
+impl Setup {
+    async fn request(&self, method: Method, path: &str, caller: &str, body: Value) -> Answer {
+        let path = format!("/api/projects/{}/error_tracking/{path}", self.team.id.0);
+        let request = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::AUTHORIZATION, format!("Test {caller}"))
+            .header(header::CONTENT_TYPE, "application/json");
+        let body = match body {
+            Value::Null => Body::empty(),
+            body => Body::from(body.to_string()),
+        };
+        self.send(request.body(body).unwrap()).await
+    }
+
+    async fn send(&self, request: Request<Body>) -> Answer {
+        let router = crate::routes().split_for_parts().0;
+        let router = router.with_state(self.context.clone());
+        let response = router.oneshot(request).await.unwrap();
+        let status = response.status();
+        let body = response.into_body().collect().await.unwrap().to_bytes();
+        let body = serde_json::from_slice(&body)
+            .unwrap_or_else(|_| String::from_utf8_lossy(&body).into_owned().into());
+        Answer { status, body }
+    }
+
+    /// As the owner of the team.
+    async fn ask(&self, method: Method, path: &str, body: Value) -> Value {
+        let caller = self.team.id.0.to_string();
+        let answer = self.request(method, path, &caller, body).await;
+        assert!(answer.status.is_success(), "{path}: {}", answer.body);
+        answer.body
+    }
+
+    async fn refused(&self, path: &str, body: Value) -> String {
+        let caller = self.team.id.0.to_string();
+        let answer = self.request(Method::POST, path, &caller, body).await;
+        assert_eq!(answer.status, 400, "{path}: {}", answer.body);
+        answer.body["code"].as_str().unwrap().to_owned()
+    }
+
+    /// Runs an event through the processor. `None`: it is not stored.
+    async fn process(&self, properties: &Value, timestamp: DateTime<Utc>) -> Option<Value> {
+        let items = [Item {
+            uuid: Uuid::now_v7(),
+            timestamp,
+            properties: properties.to_string(),
+        }];
+        let outcomes = self.processor.process(self.team.id, &items).await;
+        match outcomes.unwrap().remove(0) {
+            Outcome::AsItWas => Some(properties.clone()),
+            Outcome::Stored(text) => Some(serde_json::from_str(&text).unwrap()),
+            Outcome::Dropped => None,
+        }
+    }
+
+    /// And stores it, as ingestion does.
+    async fn capture(&self, properties: Value, person: u128, at: DateTime<Utc>) -> Option<Value> {
+        let done = self.process(&properties, at).await?;
+        let time = at.format("%Y-%m-%d %H:%M:%S%.6f").to_string();
+        let row = json!({
+            "team_id": self.team.id.0, "uuid": Uuid::now_v7(), "event": "$exception",
+            "distinct_id": format!("d{person}"), "timestamp": time,
+            "created_at": time, "properties": done.to_string(),
+            "person_id": Uuid::from_u128(person), "person_properties": "{}",
+            "session_id": properties["$session_id"].as_str().unwrap_or_default(), "version": 1,
+        });
+        let insert = "INSERT INTO events (team_id, uuid, event, distinct_id, timestamp, \
+            created_at, properties, person_id, person_properties, session_id, version) \
+            FORMAT JSONEachRow";
+        let insert = self.context.clickhouse.statement(insert);
+        insert.insert(row.to_string().into(), None).await.unwrap();
+        Some(done)
+    }
+
+    async fn issues(&self, query: Value) -> Vec<Value> {
+        let list = self.ask(Method::POST, "issues/query", query).await;
+        list["results"].as_array().unwrap().clone()
+    }
+
+    /// Uploads a source map like `posthog-cli`.
+    async fn upload(&self, chunk: &str, data: Vec<u8>, hash: &str) {
+        let set = json!({"chunk_id": chunk, "release_id": null, "content_hash": hash,
+            "content_length": data.len()});
+        let request = json!({"symbol_sets": [set], "force": false, "skip_on_conflict": false});
+        let started = self
+            .ask(Method::POST, "symbol_sets/bulk_start_upload", request)
+            .await;
+        let started = &started["id_map"][chunk];
+        let url = started["presigned_put_url"].as_str().unwrap();
+        let put = Request::put(url).header(header::CONTENT_LENGTH, data.len());
+        let answer = self.send(put.body(Body::from(data)).unwrap()).await;
+        assert_eq!(answer.status, 204, "{}", answer.body);
+        let id = started["symbol_set_id"].as_str().unwrap();
+        let hashes = json!({"content_hashes": {id: hash}, "upload_run_id": "x"});
+        self.ask(Method::POST, "symbol_sets/bulk_finish_upload", hashes)
+            .await;
+    }
+
+    async fn member(&self) -> UserId {
+        let organization = self.team.organization_id;
+        let email = format!("{}@example.com", Uuid::new_v4());
+        let user: UserId = sqlx::query_scalar("INSERT INTO users (email) VALUES ($1) RETURNING id")
+            .bind(email)
+            .fetch_one(&self.context.postgres)
+            .await
+            .unwrap();
+        sqlx::query(
+            "INSERT INTO organization_members (organization_id, user_id, level) \
+             VALUES ($1, $2, 1)",
+        )
+        .bind(organization)
+        .bind(user)
+        .execute(&self.context.postgres)
+        .await
+        .unwrap();
+        user
+    }
+}
+
+fn error(kind: &str, message: &str) -> Value {
+    json!({"$lib": "posthog-python", "$lib_version": "7.40.0", "big": 12345678901234567890u64,
+        "$exception_list": [{"type": kind, "value": message,
+            "mechanism": {"handled": false, "type": "generic"}}]})
+}
+
+fn python(function: &str) -> Value {
+    let mut error = error("ValueError", "bad");
+    error["$exception_list"][0]["stacktrace"] = json!({"type": "raw", "frames": [{
+        "platform": "python", "filename": "app/shop.py", "function": function, "lineno": 2,
+        "context_line": "    pay()", "pre_context": ["def buy():"], "post_context": [],
+        "in_app": true}]});
+    error
+}
+
+fn browser(url: &str, chunk: Option<&str>) -> Value {
+    let mut frame = json!({"platform": "web:javascript", "filename": url, "function": "t",
+        "lineno": 1, "colno": 11, "in_app": true});
+    if let Some(chunk) = chunk {
+        frame["chunk_id"] = chunk.into();
+    }
+    json!({"$lib": "web", "$exception_list": [{"type": "TypeError", "value": "x is undefined",
+        "stacktrace": {"type": "raw", "frames": [frame]}}]})
+}
+
+fn frame(event: &Value) -> &Value {
+    &event["$exception_list"][0]["stacktrace"]["frames"][0]
+}
+
+#[tokio::test]
+async fn an_exception_gets_an_issue() {
+    let s = setup().await;
+    let now = Utc::now();
+    let first = s.process(&python("buy"), now).await.unwrap();
+    assert_eq!(first["$exception_types"], json!(["ValueError"]));
+    assert_eq!(first["$exception_values"], json!(["bad"]));
+    assert_eq!(first["$exception_sources"], json!(["app/shop.py"]));
+    assert_eq!(first["$exception_functions"], json!(["buy"]));
+    assert_eq!(first["$exception_handled"], false);
+    assert_eq!(first["$exception_fingerprint_version"], "v2");
+    assert_eq!(first["big"], 12345678901234567890u64);
+    let stack = &first["$exception_list"][0]["stacktrace"];
+    assert_eq!(stack["type"], "resolved");
+    assert_eq!(frame(&first)["resolved_name"], "buy");
+
+    let same = s.process(&python("buy"), now).await.unwrap();
+    assert_eq!(same["$exception_issue_id"], first["$exception_issue_id"]);
+    let other = s.process(&python("sell"), now).await.unwrap();
+    assert_ne!(other["$exception_issue_id"], first["$exception_issue_id"]);
+
+    let id = first["$exception_issue_id"].as_str().unwrap();
+    let issue = s
+        .ask(Method::GET, &format!("issues/{id}"), Value::Null)
+        .await;
+    assert_eq!(issue["name"], "ValueError");
+    assert_eq!(issue["description"], "bad");
+    assert_eq!(issue["status"], "active");
+    assert_eq!(
+        issue["fingerprints"][0]["fingerprint"],
+        first["$exception_fingerprint"]
+    );
+
+    // The code is kept apart.
+    let ids = json!({"raw_ids": [frame(&first)["raw_id"], "unknown"]});
+    let frames = s.ask(Method::POST, "stack_frames/batch_get", ids).await;
+    let context = &frames["results"][0]["context"];
+    assert_eq!(context["line"], json!({"number": 2, "line": "    pay()"}));
+    assert_eq!(context["before"][0]["number"], 1);
+    assert_eq!(frames["results"].as_array().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn the_client_can_choose_the_fingerprint() {
+    let s = setup().await;
+    let mut a = error("A", "1");
+    a["$exception_fingerprint"] = "checkout".into();
+    a["$issue_name"] = "Checkout fails".into();
+    let mut b = error("B", "2");
+    b["$exception_fingerprint"] = "checkout".into();
+    let a = s.process(&a, Utc::now()).await.unwrap();
+    let b = s.process(&b, Utc::now()).await.unwrap();
+    assert_eq!(a["$exception_fingerprint"], "checkout");
+    assert_eq!(a["$exception_issue_id"], b["$exception_issue_id"]);
+    let path = format!("issues/{}", a["$exception_issue_id"].as_str().unwrap());
+    assert_eq!(
+        s.ask(Method::GET, &path, Value::Null).await["name"],
+        "Checkout fails"
+    );
+}
+
+#[tokio::test]
+async fn issues_copied_from_posthog_go_on() {
+    let s = setup().await;
+    let list = crate::stack::parse(&error("Old", "id 12")["$exception_list"]).unwrap();
+    let old = crate::fingerprint::automatic(&list, None).pop().unwrap();
+    assert_eq!(old.version, Some("v1"));
+    let id = Uuid::now_v7();
+    let db = &s.context.postgres;
+    let issue = sqlx::query("INSERT INTO error_issues (id, team_id, name) VALUES ($1, $2, 'Old')");
+    issue.bind(id).bind(s.team.id).execute(db).await.unwrap();
+    let known = sqlx::query(
+        "INSERT INTO error_fingerprints (team_id, fingerprint, issue_id) VALUES ($1, $2, $3)",
+    );
+    known
+        .bind(s.team.id)
+        .bind(&old.value)
+        .bind(id)
+        .execute(db)
+        .await
+        .unwrap();
+    let event = s.process(&error("Old", "id 12"), Utc::now()).await.unwrap();
+    assert_eq!(event["$exception_issue_id"], json!(id));
+    assert_eq!(event["$exception_fingerprint_version"], "v1");
+}
+
+#[tokio::test]
+async fn malformed_exceptions_are_stored_without_an_issue() {
+    let s = setup().await;
+    for list in [json!([]), json!("text"), json!([5]), Value::Null] {
+        let event = json!({"$exception_list": list, "a": 1});
+        let event = s.process(&event, Utc::now()).await.unwrap();
+        assert!(event["$cymbal_errors"][0].is_string());
+        assert_eq!(event["a"], 1);
+        assert!(event.get("$exception_issue_id").is_none());
+    }
+    let nul = s.process(&error("A\0", "b\0"), Utc::now()).await.unwrap();
+    assert_eq!(nul["$exception_types"], json!(["A\u{fffd}"]));
+}
+
+#[tokio::test]
+async fn uploaded_source_maps() {
+    let s = setup().await;
+    let url = "https://shop.invalid/bundle.js";
+    let chunk = Uuid::new_v4().to_string();
+    let before = s
+        .process(&browser(url, Some(&chunk)), Utc::now())
+        .await
+        .unwrap();
+    assert_eq!(frame(&before)["source"], "/bundle.js");
+    assert!(frame(&before)["resolve_failure"].is_string());
+
+    s.upload(&chunk, pack(SCRIPT, MAP).unwrap(), "hash-1").await;
+    let after = s
+        .process(&browser(url, Some(&chunk)), Utc::now())
+        .await
+        .unwrap();
+    let found = frame(&after);
+    assert_eq!(found["source"], "src/app.js", "{found}");
+    assert_eq!(
+        (&found["line"], &found["resolved"]),
+        (&json!(1), &json!(true))
+    );
+    assert_eq!(found["junk_drawer"]["raw_frame"]["colno"], 11);
+    let ids = json!({"raw_ids": [found["raw_id"]]});
+    let code = s.ask(Method::POST, "stack_frames/batch_get", ids).await;
+    assert_eq!(
+        code["results"][0]["context"]["line"]["line"],
+        "export function app() {}"
+    );
+
+    // The same for a server.
+    let mut node = browser("", Some(&chunk));
+    node["$exception_list"][0]["stacktrace"]["frames"][0]["platform"] = "node:javascript".into();
+    let node = s.process(&node, Utc::now()).await.unwrap();
+    assert_eq!(frame(&node)["source"], "src/app.js");
+
+    // The list has it, with its file.
+    let list = format!("symbol_sets/?ref={chunk}&limit=1");
+    let list = s.ask(Method::GET, &list, Value::Null).await;
+    assert_eq!(
+        (&list["count"], &list["results"][0]["ref"]),
+        (&json!(1), &json!(chunk))
+    );
+    let id = list["results"][0]["id"].as_str().unwrap();
+    let path = format!("symbol_sets/{id}/download/");
+    let download = s.ask(Method::GET, &path, Value::Null).await;
+    let url = download["url"].as_str().unwrap();
+    let file = Request::get(url).body(Body::empty()).unwrap();
+    assert_eq!(s.send(file).await.status, 200);
+    // An address for reading is not one for writing.
+    let file = Request::put(url).body(Body::from("x")).unwrap();
+    assert_eq!(s.send(file).await.status, 403);
+
+    let path = format!("symbol_sets/{id}");
+    s.ask(Method::DELETE, &path, Value::Null).await;
+    let gone = s
+        .process(&browser("", Some(&chunk)), Utc::now())
+        .await
+        .unwrap();
+    assert_eq!(frame(&gone)["resolved"], false);
+}
+
+#[tokio::test]
+async fn uploads_that_conflict() {
+    let s = setup().await;
+    let (a, b) = (Uuid::new_v4().to_string(), Uuid::new_v4().to_string());
+    s.upload(&a, pack(SCRIPT, MAP).unwrap(), "one").await;
+    let sets = |hash: &str| json!([{"chunk_id": a, "content_hash": hash}, {"chunk_id": b, "content_hash": "new"}]);
+    let check = "symbol_sets/bulk_check_upload";
+    let same = s
+        .ask(Method::POST, check, json!({"symbol_sets": sets("one")}))
+        .await;
+    assert_eq!(same["chunk_ids_to_upload"], json!([b]));
+    let changed = json!({"symbol_sets": sets("two")});
+    assert_eq!(s.refused(check, changed).await, "content_hash_mismatch");
+    let keep = json!({"symbol_sets": sets("two"), "skip_on_conflict": true});
+    let keep = s.ask(Method::POST, check, keep).await;
+    assert_eq!(keep["chunk_ids_to_upload"], json!([b]));
+    let replace = json!({"symbol_sets": sets("two"), "force": true});
+    let replace = s.ask(Method::POST, check, replace).await;
+    assert_eq!(replace["chunk_ids_to_upload"], json!([a, b]));
+
+    // Finished without a file, unknown, and with a release that is not there.
+    let start = "symbol_sets/bulk_start_upload";
+    let one = json!({"symbol_sets": [{"chunk_id": b}]});
+    let started = s.ask(Method::POST, start, one).await;
+    let id = started["id_map"][&b]["symbol_set_id"].as_str().unwrap();
+    let finish = "symbol_sets/bulk_finish_upload";
+    let empty = json!({"content_hashes": {id: "x"}});
+    assert_eq!(s.refused(finish, empty).await, "file_not_found");
+    let unknown = json!({"content_hashes": {Uuid::new_v4().to_string(): "x"}});
+    assert_eq!(s.refused(finish, unknown).await, "symbol_set_not_found");
+    let release = json!({"symbol_sets": [{"chunk_id": b, "release_id": Uuid::new_v4()}]});
+    assert_eq!(s.refused(start, release).await, "invalid_release_id");
+    let twice = json!({"symbol_sets": [{"chunk_id": b}, {"chunk_id": b}]});
+    assert_eq!(s.refused(start, twice).await, "invalid_chunk_ids");
+    let large = json!({"symbol_sets": [{"chunk_id": b, "content_length": 200 << 20}]});
+    assert_eq!(s.refused(start, large).await, "file_too_large");
+
+    // The form of older versions.
+    let url = started["id_map"][&b]["presigned_url"]["url"]
+        .as_str()
+        .unwrap();
+    let form = "--x\r\ncontent-disposition: form-data; name=\"file\"; filename=\"file\"\r\n\r\n\
+        data\r\n--x--\r\n";
+    let post = Request::post(url).header(header::CONTENT_TYPE, "multipart/form-data; boundary=x");
+    assert_eq!(
+        s.send(post.body(Body::from(form)).unwrap()).await.status,
+        204
+    );
+    s.ask(Method::POST, finish, json!({"content_hashes": {id: "x"}}))
+        .await;
+    // Too late.
+    let put = Request::put(url).body(Body::from("other")).unwrap();
+    assert_eq!(s.send(put).await.status, 409);
+}
+
+#[tokio::test]
+async fn releases() {
+    let s = setup().await;
+    let hash = "a1b2";
+    let path = format!("releases/hash/{hash}");
+    let caller = s.team.id.0.to_string();
+    let missing = s.request(Method::GET, &path, &caller, Value::Null).await;
+    assert_eq!(missing.status, 404);
+    let new = json!({"hash_id": hash, "version": "1.0", "project": "shop",
+        "metadata": {"git": {"branch": "main"}}});
+    let made = s.ask(Method::POST, "releases", new.clone()).await;
+    assert_eq!(s.ask(Method::GET, &path, Value::Null).await, made);
+    assert_eq!(s.refused("releases", new).await, "release_hash_in_use");
+    let list = s
+        .ask(Method::GET, "releases?project=shop", Value::Null)
+        .await;
+    assert_eq!(list["count"], 1);
+
+    let chunk = Uuid::new_v4().to_string();
+    s.upload(&chunk, pack(SCRIPT, MAP).unwrap(), "one").await;
+    let bind = json!({"symbol_sets": [{"chunk_id": chunk, "content_hash": "one",
+        "release_id": made["id"]}]});
+    let started = s
+        .ask(Method::POST, "symbol_sets/bulk_start_upload", bind)
+        .await;
+    assert_eq!(started["id_map"], json!({}));
+    let sets = s
+        .ask(Method::GET, "symbol_sets?search=SHOP", Value::Null)
+        .await;
+    assert_eq!(sets["results"][0]["release_version"], "1.0");
+}
+
+#[tokio::test]
+async fn source_maps_from_the_web() {
+    let s = setup().await;
+    let server = MockServer::start().await;
+    let serve = async |name: &str, text: String| {
+        let answer = ResponseTemplate::new(200).set_body_string(text);
+        Mock::given(path(name))
+            .respond_with(answer)
+            .expect(1)
+            .mount(&server)
+            .await;
+    };
+    serve("/a.js", format!("{SCRIPT}\n//# sourceMappingURL=a.js.map")).await;
+    serve("/a.js.map", MAP.to_owned()).await;
+    serve("/plain.js", SCRIPT.to_owned()).await;
+    for _ in 0..2 {
+        let event = browser(&format!("{}/a.js", server.uri()), None);
+        let event = s.process(&event, Utc::now()).await.unwrap();
+        assert_eq!(frame(&event)["source"], "src/app.js", "{event}");
+        // Short lines are probably written by a person.
+        let event = browser(&format!("{}/plain.js", server.uri()), None);
+        let event = s.process(&event, Utc::now()).await.unwrap();
+        assert_eq!(frame(&event)["resolved"], true);
+        assert_eq!(frame(&event)["resolved_name"], "t");
+    }
+}
+
+#[tokio::test]
+async fn resolved_and_suppressed_issues() {
+    let s = setup().await;
+    let now = Utc::now();
+    let event = s.process(&python("buy"), now).await.unwrap();
+    let path = format!("issues/{}", event["$exception_issue_id"].as_str().unwrap());
+    let set = async |status: &str| {
+        let issue = s
+            .ask(Method::PATCH, &path, json!({ "status": status }))
+            .await;
+        assert_eq!(issue["status"], status);
+        assert_eq!(issue["resolved_at"].is_string(), status == "resolved");
+    };
+    let status = async || s.ask(Method::GET, &path, Value::Null).await["status"].clone();
+    set("resolved").await;
+    // From before.
+    s.process(&python("buy"), now - TimeDelta::minutes(5))
+        .await
+        .unwrap();
+    assert_eq!(status().await, "resolved");
+    s.process(&python("buy"), Utc::now()).await.unwrap();
+    assert_eq!(status().await, "active");
+    set("suppressed").await;
+    assert!(s.process(&python("buy"), Utc::now()).await.is_none());
+    assert_eq!(status().await, "suppressed");
+}
+
+fn filters(key: &str, value: &str) -> Value {
+    json!({"type": "AND", "values": [
+        {"type": "event", "key": key, "value": value, "operator": "exact"}]})
+}
+
+#[tokio::test]
+async fn rules() {
+    let s = setup().await;
+    let now = Utc::now();
+    let user = s.member().await;
+    let assignee = json!({"type": "user", "id": user});
+    let group = json!({"filters": filters("$exception_types", "Timeout"), "assignee": assignee});
+    let group = s.ask(Method::POST, "rules/grouping_rules", group).await;
+    let a = s.process(&error("Timeout", "a"), now).await.unwrap();
+    let b = s
+        .process(&error("Timeout", "completely different"), now)
+        .await
+        .unwrap();
+    assert_eq!(a["$exception_issue_id"], b["$exception_issue_id"]);
+    let expected = format!("custom-rule:{}", group["id"].as_str().unwrap());
+    assert_eq!(a["$exception_fingerprint"], expected);
+    let issue = format!("issues/{}", a["$exception_issue_id"].as_str().unwrap());
+    let issue = s.ask(Method::GET, &issue, Value::Null).await;
+    assert_eq!(issue["assignee"], assignee);
+
+    let drop = json!({"filters": filters("$exception_values", "noise")});
+    let drop = s.ask(Method::POST, "rules/suppression_rules", drop).await;
+    assert!(s.process(&error("E", "noise"), now).await.is_none());
+    let path = format!("rules/suppression_rules/{}", drop["id"].as_str().unwrap());
+    let half = s
+        .ask(Method::PATCH, &path, json!({"sampling_rate": 0.0}))
+        .await;
+    assert_eq!(half["filters"], drop["filters"]);
+    assert!(s.process(&error("E", "noise"), now).await.is_some());
+    s.ask(Method::DELETE, &path, Value::Null).await;
+
+    let assign = json!({"filters": filters("$lib", "posthog-python"), "assignee": assignee});
+    s.ask(Method::POST, "rules/assignment_rules", assign).await;
+    let event = s.process(&error("Assigned", "x"), now).await.unwrap();
+    let issue = format!("issues/{}", event["$exception_issue_id"].as_str().unwrap());
+    assert_eq!(
+        s.ask(Method::GET, &issue, Value::Null).await["assignee"],
+        assignee
+    );
+
+    // The order.
+    let second = json!({"filters": filters("$exception_types", "Timeout")});
+    let second = s.ask(Method::POST, "rules/grouping_rules", second).await;
+    let orders = json!({"orders": {second["id"].as_str().unwrap(): -1}});
+    let list = s
+        .ask(Method::PATCH, "rules/grouping_rules/reorder", orders)
+        .await;
+    assert_eq!(list["results"][0]["id"], second["id"]);
+
+    for wrong in [
+        json!({}),
+        json!({"filters": {"type": "AND", "values": []}}),
+        json!({"filters": {"type": "AND", "values": [
+            {"type": "event", "key": "a", "operator": "regex", "value": "("}]}}),
+        json!({"filters": filters("a", "b"), "sampling_rate": 2}),
+        json!({"filters": filters("a", "b"), "assignee": {"type": "user", "id": 999_999_999}}),
+    ] {
+        s.refused("rules/suppression_rules", wrong).await;
+    }
+    let nobody = json!({"filters": filters("a", "b")});
+    s.refused("rules/assignment_rules", nobody).await;
+}
+
+#[tokio::test]
+async fn lists_with_counts() {
+    let s = setup().await;
+    let now = Utc::now();
+    let hours = |hours| now - TimeDelta::hours(hours);
+    let mut with_session = python("buy");
+    with_session["$session_id"] = "session-1".into();
+    with_session["$browser"] = "Firefox".into();
+    let buy = s.capture(with_session.clone(), 1, hours(30)).await.unwrap();
+    s.capture(with_session, 1, hours(5)).await.unwrap();
+    s.capture(python("buy"), 2, hours(1)).await.unwrap();
+    s.capture(python("sell"), 1, hours(2)).await.unwrap();
+    s.capture(python("old"), 1, hours(24 * 20)).await.unwrap();
+    s.capture(json!({"$exception_list": []}), 1, hours(1))
+        .await
+        .unwrap();
+
+    let list = s.issues(json!({})).await;
+    assert_eq!(list.len(), 2);
+    let first = &list[0];
+    assert_eq!(first["id"], buy["$exception_issue_id"]);
+    let numbers = &first["aggregations"];
+    assert_eq!(numbers["occurrences"], 3);
+    assert_eq!(numbers["users"], 2);
+    assert_eq!(numbers["sessions"], 1);
+    let buckets = numbers["volume_buckets"].as_array().unwrap();
+    let total: u64 = buckets.iter().map(|b| b["value"].as_u64().unwrap()).sum();
+    assert_eq!((buckets.len(), total), (30, 3), "{buckets:?}");
+    assert_eq!(first["source"], "app/shop.py");
+    assert_eq!(first["library"], "posthog-python");
+
+    let count = async |query: Value| s.issues(query).await.len();
+    assert_eq!(count(json!({"date_range": {"date_from": "-30d"}})).await, 3);
+    assert_eq!(
+        count(json!({"date_range": {"date_from": "-4h"}, "limit": 1})).await,
+        1
+    );
+    assert_eq!(count(json!({"search": "VALUE"})).await, 2);
+    assert_eq!(count(json!({"search": "100%"})).await, 0);
+    assert_eq!(count(json!({"status": "resolved"})).await, 0);
+    assert_eq!(count(json!({"assignee": 5})).await, 0);
+    let firefox = json!([{"type": "event", "key": "$browser", "value": ["Firefox"],
+        "operator": "exact"}]);
+    assert_eq!(count(json!({ "filters": firefox })).await, 1);
+    let order = json!({"order_by": "users", "ascending": true});
+    assert_eq!(s.issues(order).await[1]["id"], first["id"]);
+
+    let id = first["id"].as_str().unwrap();
+    let numbers = format!("issues/{id}/numbers");
+    let numbers = s.ask(Method::POST, &numbers, json!({"buckets": 10})).await;
+    assert_eq!(numbers["occurrences"], 3);
+    assert_eq!(numbers["users"], 2);
+    let shares = &numbers["breakdowns"]["$browser"];
+    assert_eq!(shares, &json!([{"value": "Firefox", "count": 2}]));
+    assert_eq!(numbers["volume_buckets"].as_array().unwrap().len(), 10);
+
+    let events = format!("issues/{id}/events");
+    let events = s.ask(Method::POST, &events, json!({"limit": 2})).await;
+    assert_eq!(events["has_more"], true);
+    let events = events["results"].as_array().unwrap();
+    assert_eq!(events[0]["distinct_id"], "d2");
+    assert_eq!(events[1]["session_id"], "session-1");
+    assert_eq!(events[1]["has_recording"], false);
+    assert_eq!(frame(&events[1]["properties"])["resolved_name"], "buy");
+}
+
+#[tokio::test]
+async fn merging_and_splitting() {
+    let s = setup().await;
+    let now = Utc::now() - TimeDelta::minutes(10);
+    let mut ids = vec![];
+    for name in ["a", "b", "c"] {
+        let event = s.capture(python(name), 1, now).await.unwrap();
+        ids.push(event["$exception_issue_id"].as_str().unwrap().to_owned());
+    }
+    let merge = format!("issues/{}/merge", ids[0]);
+    let merged = s
+        .ask(Method::POST, &merge, json!({"ids": [ids[1], ids[2]]}))
+        .await;
+    assert_eq!(merged["fingerprints"].as_array().unwrap().len(), 3);
+    let list = s.issues(json!({})).await;
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0]["aggregations"]["occurrences"], 3);
+    // One person, though the events were stored with three issues.
+    assert_eq!(list[0]["aggregations"]["users"], 1);
+    // New events and old links find it.
+    let next = s.capture(python("b"), 1, now).await.unwrap();
+    assert_eq!(next["$exception_issue_id"], json!(ids[0]));
+    let old = s
+        .ask(Method::GET, &format!("issues/{}", ids[1]), Value::Null)
+        .await;
+    assert_eq!(old["id"], json!(ids[0]));
+
+    let split = format!("issues/{}/split", ids[0]);
+    let all: Vec<_> = merged["fingerprints"].as_array().unwrap().iter().collect();
+    let all: Vec<_> = all.iter().map(|f| f["fingerprint"].clone()).collect();
+    s.refused(&split, json!({ "fingerprints": all })).await;
+    s.refused(&split, json!({"fingerprints": ["unknown"]}))
+        .await;
+    let fingerprint = &next["$exception_fingerprint"];
+    let new = s
+        .ask(Method::POST, &split, json!({"fingerprints": [fingerprint]}))
+        .await;
+    let new = &new["new_issue_ids"][0];
+    let mut counts: Vec<_> = s.issues(json!({})).await;
+    counts.sort_by_key(|issue| issue["id"] == *new);
+    let counts: Vec<_> = counts
+        .iter()
+        .map(|i| &i["aggregations"]["occurrences"])
+        .collect();
+    assert_eq!(counts, [2, 2]);
+
+    let gone = json!({"ids": [Uuid::new_v4()]});
+    let caller = s.team.id.0.to_string();
+    let answer = s.request(Method::POST, &merge, &caller, gone).await;
+    assert_eq!(answer.status, 404);
+}
+
+#[tokio::test]
+async fn assigning_and_changing_many() {
+    let s = setup().await;
+    let user = s.member().await;
+    let mut ids = vec![];
+    for name in ["a", "b"] {
+        let event = s.process(&python(name), Utc::now()).await.unwrap();
+        ids.push(event["$exception_issue_id"].as_str().unwrap().to_owned());
+    }
+    let assign = format!("issues/{}/assign", ids[0]);
+    let assignee = json!({"type": "user", "id": user});
+    let issue = s
+        .ask(Method::PATCH, &assign, json!({ "assignee": assignee }))
+        .await;
+    assert_eq!(issue["assignee"], assignee);
+    let issue = s
+        .ask(Method::PATCH, &assign, json!({"assignee": null}))
+        .await;
+    assert_eq!(issue["assignee"], Value::Null);
+    let many = json!({"action": "set_status", "ids": ids, "status": "resolved"});
+    s.ask(Method::POST, "issues/bulk", many).await;
+    for id in &ids {
+        let issue = s
+            .ask(Method::GET, &format!("issues/{id}"), Value::Null)
+            .await;
+        assert_eq!(issue["status"], "resolved");
+    }
+    s.refused("issues/bulk", json!({"action": "set_status", "ids": ids}))
+        .await;
+    s.refused("issues/bulk", json!({"action": "explode", "ids": ids}))
+        .await;
+    let role = json!({"action": "assign", "ids": ids, "assignee": {"type": "role", "id": 1}});
+    s.refused("issues/bulk", role).await;
+}
+
+#[tokio::test]
+async fn others_see_and_change_nothing() {
+    let s = setup().await;
+    let event = s.process(&python("buy"), Utc::now()).await.unwrap();
+    let id = event["$exception_issue_id"].as_str().unwrap();
+    let path = format!("issues/{id}");
+    let change = json!({"status": "resolved"});
+    let other = s.other.id.0.to_string();
+    let answer = s.request(Method::GET, &path, &other, Value::Null).await;
+    assert_eq!(answer.status, 404);
+    let own = s.team.id.0;
+    let answer = s
+        .request(
+            Method::PATCH,
+            &path,
+            &format!("{own} readonly"),
+            change.clone(),
+        )
+        .await;
+    assert_eq!(answer.status, 403);
+    let answer = s.request(Method::POST, "issues/query", "", json!({})).await;
+    assert_eq!(answer.status, 404);
+
+    // Somebody of the other project, with its own address.
+    let url = |path: &str| format!("/api/projects/{other}/error_tracking/{path}");
+    let ask = async |method: Method, path: &str, body: Value| {
+        let request = Request::builder().method(method).uri(url(path));
+        let request = request
+            .header(header::AUTHORIZATION, format!("Test {other}"))
+            .header(header::CONTENT_TYPE, "application/json");
+        s.send(request.body(Body::from(body.to_string())).unwrap())
+            .await
+    };
+    assert_eq!(ask(Method::GET, &path, Value::Null).await.status, 404);
+    assert_eq!(ask(Method::PATCH, &path, change).await.status, 404);
+    let bulk = json!({"action": "set_status", "ids": [id], "status": "resolved"});
+    assert_eq!(ask(Method::POST, "issues/bulk", bulk).await.status, 200);
+    let issue = s.ask(Method::GET, &path, Value::Null).await;
+    assert_eq!(issue["status"], "active");
+    let frames = json!({"raw_ids": [frame(&event)["raw_id"]]});
+    let frames = ask(Method::POST, "stack_frames/batch_get", frames).await;
+    assert_eq!(frames.body["results"], json!([]));
+
+    let forged = Request::put("/api/error_tracking/symbol_set_file?pass=abc");
+    let forged = s.send(forged.body(Body::from("x")).unwrap()).await;
+    assert_eq!(forged.status, 403);
+}
+
+#[tokio::test]
+async fn files_that_nobody_needs_are_deleted() {
+    let s = setup().await;
+    let chunk = Uuid::new_v4().to_string();
+    s.upload(&chunk, pack(SCRIPT, MAP).unwrap(), "one").await;
+    let old = "symbolsets/0190a0a0-0000-7000-8000-000000000001";
+    let new = crate::symbols::new_key();
+    for key in [old, new.as_str()] {
+        s.context.blobs.put(key, "x".into()).await.unwrap();
+    }
+    let clean = crate::jobs::Clean;
+    let done = clean
+        .run(&s.context, json!({}), CancellationToken::new())
+        .await;
+    done.unwrap();
+    let left = s.context.blobs.list("symbolsets/", "", 10).await.unwrap();
+    assert_eq!(left.len(), 2);
+    assert!(left.contains(&new));
+}
+
+#[tokio::test]
+async fn nothing_changes_if_postgres_is_away() {
+    let s = setup().await;
+    let mut context = s.context.clone();
+    context.postgres = sqlx::postgres::PgPoolOptions::new()
+        .acquire_timeout(std::time::Duration::from_millis(200))
+        .connect_lazy("postgres://nobody@127.0.0.1:1/none")
+        .unwrap();
+    let items = [Item {
+        uuid: Uuid::now_v7(),
+        timestamp: Utc::now(),
+        properties: python("buy").to_string(),
+    }];
+    let result = Processor::new(context).process(s.team.id, &items).await;
+    assert!(result.is_err());
+}

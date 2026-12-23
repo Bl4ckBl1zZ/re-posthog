@@ -1,0 +1,445 @@
+//! What happens to `$exception` events before they are stored: their stacks are resolved
+//! with source maps, and each gets its fingerprint and its issue.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+
+use app_core::context::Context;
+use app_core::error::ApiError;
+use app_core::ids::TeamId;
+use chrono::{DateTime, Utc};
+use futures::future::BoxFuture;
+use serde_json::value::RawValue;
+use serde_json::{Map, Value, json};
+use sqlx::types::Json;
+use uuid::Uuid;
+
+use crate::fingerprint::{self, Fingerprint};
+use crate::rules::{self, Rule};
+use crate::stack::{self, Exception, Frame, RawFrame, Stack, clean, shortened};
+use crate::symbols::{Maps, Symbols, choose};
+
+pub const EVENT: &str = "$exception";
+const MAX_NAME: usize = 255;
+/// Frames in one statement.
+const FRAMES: usize = 500;
+/// Known frames, so that they are not written with every event.
+const KNOWN_FRAMES: u64 = 50_000;
+
+/// An `$exception` event.
+pub struct Item {
+    pub uuid: Uuid,
+    pub timestamp: DateTime<Utc>,
+    /// JSON.
+    pub properties: String,
+}
+
+pub struct Processor {
+    context: Context,
+    symbols: Symbols,
+    frames: moka::sync::Cache<(TeamId, String), ()>,
+}
+
+/// An event that is worked on. The properties that nobody looks at stay as the client
+/// wrote them.
+struct Work {
+    uuid: Uuid,
+    timestamp: DateTime<Utc>,
+    properties: BTreeMap<String, Box<RawValue>>,
+    list: Vec<Exception>,
+    /// From the best to the oldest.
+    fingerprints: Vec<Fingerprint>,
+    /// What rules look at. Empty without rules.
+    seen: Map<String, Value>,
+    assignee: Option<i64>,
+}
+
+/// What becomes of an event.
+pub enum Outcome {
+    AsItWas,
+    /// The new properties.
+    Stored(String),
+    /// A rule or the status of its issue says that it is not stored.
+    Dropped,
+}
+
+struct Issue {
+    id: Uuid,
+    status: String,
+    resolved_at: Option<DateTime<Utc>>,
+}
+
+fn raw(value: &Value) -> Box<RawValue> {
+    let null = || RawValue::NULL.to_owned();
+    RawValue::from_string(value.to_string()).unwrap_or_else(|_| null())
+}
+
+fn read(properties: &BTreeMap<String, Box<RawValue>>, key: &str) -> Option<Value> {
+    serde_json::from_str(properties.get(key)?.get()).ok()
+}
+
+fn read_text(properties: &BTreeMap<String, Box<RawValue>>, key: &str) -> Option<String> {
+    let text = read(properties, key)?.as_str()?.to_owned();
+    (!text.is_empty()).then_some(text)
+}
+
+impl Processor {
+    pub fn new(context: Context) -> Self {
+        Self {
+            symbols: Symbols::new(context.clone()),
+            frames: moka::sync::Cache::builder()
+                .max_capacity(KNOWN_FRAMES)
+                .time_to_live(std::time::Duration::from_secs(12 * 60 * 60))
+                .build(),
+            context,
+        }
+    }
+
+    /// One outcome per item, in their order. Can be repeated.
+    /// The type says that it is `Send`: the compiler cannot find that out inside of the
+    /// ingestion.
+    pub fn process<'a>(
+        &'a self,
+        team: TeamId,
+        items: &'a [Item],
+    ) -> BoxFuture<'a, Result<Vec<Outcome>, ApiError>> {
+        Box::pin(self.process_all(team, items))
+    }
+
+    async fn process_all(&self, team: TeamId, items: &[Item]) -> Result<Vec<Outcome>, ApiError> {
+        let mut outcomes = vec![];
+        let mut works = vec![];
+        for (at, item) in items.iter().enumerate() {
+            outcomes.push(Outcome::AsItWas);
+            match Work::read(item) {
+                Ok(work) => works.push((at, work)),
+                Err(changed) => outcomes[at] = changed.map_or(Outcome::AsItWas, Outcome::Stored),
+            }
+        }
+        if !works.is_empty() {
+            let own = works.iter_mut().map(|(_, work)| work).collect();
+            let results = self.work(team, own).await?;
+            for ((at, _), outcome) in works.iter().zip(results) {
+                outcomes[*at] = outcome;
+            }
+        }
+        Ok(outcomes)
+    }
+
+    async fn work(
+        &self,
+        team: TeamId,
+        mut works: Vec<&mut Work>,
+    ) -> Result<Vec<Outcome>, ApiError> {
+        let rules = rules::load(&self.context.postgres, team).await?;
+        let lists = works.iter().flat_map(|work| &work.list);
+        let scripts = lists.filter_map(|exception| match &exception.stack {
+            Some(Stack::Raw { frames }) => Some(frames),
+            _ => None,
+        });
+        let scripts = scripts.flatten().filter_map(|raw| RawFrame(raw).script());
+        let scripts: HashSet<_> = scripts.collect();
+        let scripts: Vec<_> = scripts.into_iter().collect();
+        let maps = self.symbols.load(team, &scripts).await?;
+        for (n, work) in works.iter_mut().enumerate() {
+            if n % 20 == 19 {
+                tokio::task::yield_now().await;
+            }
+            work.resolve(&maps);
+            work.group(&rules);
+        }
+        self.keep_frames(team, &works).await?;
+        let dropped: Vec<bool> = works.iter().map(|work| work.is_dropped(&rules)).collect();
+        let kept = works.iter().zip(&dropped).filter(|(_, dropped)| !**dropped);
+        let kept: Vec<&Work> = kept.map(|(work, _)| &**work).collect();
+        let issues = self.issues(team, &kept, &rules).await?;
+        let outcomes = works.iter_mut().zip(dropped).map(|(work, dropped)| {
+            let known = work.fingerprints.iter();
+            let found = known
+                .filter_map(|fingerprint| Some((fingerprint, issues.get(&fingerprint.value)?)))
+                .next();
+            match found {
+                Some((fingerprint, issue)) if !dropped && issue.status != "suppressed" => {
+                    let (fingerprint, id) = (fingerprint.clone(), issue.id);
+                    Outcome::Stored(work.write(&fingerprint, id))
+                }
+                _ => Outcome::Dropped,
+            }
+        });
+        Ok(outcomes.collect())
+    }
+
+    /// The issues of all fingerprints that have one. New ones are made, and resolved ones
+    /// open again.
+    async fn issues(
+        &self,
+        team: TeamId,
+        works: &[&Work],
+        rules: &[Rule],
+    ) -> Result<HashMap<String, Issue>, ApiError> {
+        let all = works.iter().flat_map(|work| &work.fingerprints);
+        let all: HashSet<&str> = all.map(|fingerprint| fingerprint.value.as_str()).collect();
+        let all: Vec<&str> = all.into_iter().collect();
+        if all.is_empty() {
+            return Ok(HashMap::new());
+        }
+        let mut issues = self.known_issues(team, &all).await?;
+        for work in works {
+            let mut own = work.fingerprints.iter();
+            let known = own.find(|fingerprint| issues.contains_key(&fingerprint.value));
+            let Some(known) = known else {
+                let value = work.fingerprints[0].value.clone();
+                let issue = self.make_issue(team, work, rules, &value).await?;
+                issues.insert(value, issue);
+                continue;
+            };
+            // What was captured before somebody resolved it says nothing new.
+            let id = match &issues[&known.value] {
+                issue
+                    if issue.status == "resolved"
+                        && issue.resolved_at.is_none_or(|at| work.timestamp > at) =>
+                {
+                    issue.id
+                }
+                _ => continue,
+            };
+            sqlx::query(
+                "UPDATE error_issues SET status = 'active', resolved_at = NULL \
+                 WHERE id = $1 AND team_id = $2 AND status = 'resolved'",
+            )
+            .bind(id)
+            .bind(team)
+            .execute(&self.context.postgres)
+            .await?;
+            for issue in issues.values_mut().filter(|issue| issue.id == id) {
+                "active".clone_into(&mut issue.status);
+            }
+        }
+        Ok(issues)
+    }
+
+    async fn known_issues(
+        &self,
+        team: TeamId,
+        fingerprints: &[&str],
+    ) -> Result<HashMap<String, Issue>, ApiError> {
+        let rows: Vec<(String, Uuid, String, Option<DateTime<Utc>>)> = sqlx::query_as(
+            "SELECT f.fingerprint, i.id, i.status, i.resolved_at FROM error_fingerprints f \
+             JOIN error_issues i ON i.id = f.issue_id \
+             WHERE f.team_id = $1 AND f.fingerprint = ANY($2)",
+        )
+        .bind(team)
+        .bind(fingerprints)
+        .fetch_all(&self.context.postgres)
+        .await?;
+        let issues = rows
+            .into_iter()
+            .map(|(fingerprint, id, status, resolved_at)| {
+                let issue = Issue {
+                    id,
+                    status,
+                    resolved_at,
+                };
+                (fingerprint, issue)
+            });
+        Ok(issues.collect())
+    }
+
+    async fn make_issue(
+        &self,
+        team: TeamId,
+        work: &Work,
+        rules: &[Rule],
+        fingerprint: &str,
+    ) -> Result<Issue, ApiError> {
+        let assign = |rule: &&Rule| rule.kind == "assignment" && rule.matches(&work.seen);
+        let assignee = rules.iter().find(assign).and_then(|rule| rule.assignee);
+        let first = &work.list[0];
+        let given = |key: &str| read_text(&work.properties, key);
+        let name = given("$issue_name").unwrap_or_else(|| first.kind.clone());
+        let description = given("$issue_description").unwrap_or_else(|| first.value.clone());
+        let first_seen = work.timestamp.min(Utc::now());
+        let id = Uuid::now_v7();
+        let mut transaction = self.context.postgres.begin().await?;
+        sqlx::query(
+            "INSERT INTO error_issues (id, team_id, name, description, assignee_id, first_seen) \
+             VALUES ($1, $2, $3, $4, $5, $6)",
+        )
+        .bind(id)
+        .bind(team)
+        .bind(shortened(&clean(&name), MAX_NAME))
+        .bind(clean(&description))
+        .bind(assignee.or(work.assignee))
+        .bind(first_seen)
+        .execute(&mut *transaction)
+        .await?;
+        let made = sqlx::query(
+            "INSERT INTO error_fingerprints (team_id, fingerprint, issue_id, first_seen) \
+             VALUES ($1, $2, $3, $4) ON CONFLICT DO NOTHING",
+        )
+        .bind(team)
+        .bind(fingerprint)
+        .bind(id)
+        .bind(first_seen)
+        .execute(&mut *transaction)
+        .await?;
+        if made.rows_affected() == 0 {
+            // Somebody else was faster.
+            transaction.rollback().await?;
+            let known = self.known_issues(team, &[fingerprint]).await?;
+            let known = known.into_values().next();
+            return known.ok_or_else(|| ApiError::Unavailable("The issue changes now.".into()));
+        }
+        transaction.commit().await?;
+        Ok(Issue {
+            id,
+            status: "active".to_owned(),
+            resolved_at: None,
+        })
+    }
+
+    /// Keeps the code around new frames.
+    async fn keep_frames(&self, team: TeamId, works: &[&mut Work]) -> Result<(), ApiError> {
+        let mut new: BTreeMap<&str, &Frame> = BTreeMap::new();
+        let mut keys = vec![];
+        for frame in works
+            .iter()
+            .flat_map(|work| &work.list)
+            .flat_map(Exception::frames)
+        {
+            // A frame that gets a map later is written again.
+            let key = (team, format!("{}{}", frame.raw_id, frame.resolved));
+            if frame.context.is_some() && !self.frames.contains_key(&key) {
+                new.insert(&frame.raw_id, frame);
+                keys.push(key);
+            }
+        }
+        let new: Vec<&Frame> = new.into_values().collect();
+        for part in new.chunks(FRAMES) {
+            let ids: Vec<&str> = part.iter().map(|frame| frame.raw_id.as_str()).collect();
+            let contexts: Vec<_> = part.iter().map(|frame| Json(&frame.context)).collect();
+            let contents = part.iter().map(|frame| {
+                let mut frame = json!(frame);
+                if let Some(frame) = frame.as_object_mut() {
+                    frame.remove("junk_drawer");
+                    frame.remove("code_variables");
+                }
+                Json(frame)
+            });
+            sqlx::query(
+                "INSERT INTO error_frames (team_id, raw_id, contents, context) \
+                 SELECT $1, * FROM unnest($2::text[], $3::jsonb[], $4::jsonb[]) \
+                 ON CONFLICT (team_id, raw_id) DO UPDATE SET contents = excluded.contents, \
+                     context = excluded.context, seen_at = now()",
+            )
+            .bind(team)
+            .bind(ids)
+            .bind(contents.collect::<Vec<_>>())
+            .bind(contexts)
+            .execute(&self.context.postgres)
+            .await?;
+        }
+        for key in keys {
+            self.frames.insert(key, ());
+        }
+        Ok(())
+    }
+}
+
+impl Work {
+    /// The error is the event as it is stored without an issue. `None`: as it was.
+    fn read(item: &Item) -> Result<Self, Option<String>> {
+        let properties = serde_json::from_str::<BTreeMap<String, Box<RawValue>>>(&item.properties);
+        let mut properties = properties.map_err(|_| None)?;
+        let list = read(&properties, "$exception_list").unwrap_or_default();
+        let list = stack::parse(&list);
+        let mut list = match list {
+            Ok(list) => list,
+            Err(reason) => {
+                properties.insert("$cymbal_errors".to_owned(), raw(&json!([reason])));
+                return Err(serde_json::to_string(&properties).ok());
+            }
+        };
+        let lib = read_text(&properties, "$lib");
+        let version = read_text(&properties, "$lib_version");
+        stack::order(&mut list, lib.as_deref(), version.as_deref());
+        Ok(Self {
+            uuid: item.uuid,
+            timestamp: item.timestamp,
+            properties,
+            list,
+            fingerprints: vec![],
+            seen: Map::new(),
+            assignee: None,
+        })
+    }
+
+    fn resolve(&mut self, maps: &Maps) {
+        for (n, exception) in self.list.iter_mut().enumerate() {
+            let id = Uuid::new_v5(&self.uuid, &n.to_le_bytes());
+            exception.id = Some(id.to_string());
+            if let Some(Stack::Raw { frames }) = &exception.stack {
+                let frames = frames.iter().map(|raw| resolve(&RawFrame(raw), maps));
+                let frames = frames.collect();
+                exception.stack = Some(Stack::Resolved { frames });
+            }
+        }
+    }
+
+    fn group(&mut self, rules: &[Rule]) {
+        if !rules.is_empty() {
+            let all = self.properties.iter();
+            let all = all.filter_map(|(key, value)| {
+                Some((key.clone(), serde_json::from_str(value.get()).ok()?))
+            });
+            self.seen = all.collect();
+            self.seen.extend(stack::summary(&self.list));
+        }
+        if let Some(own) = read_text(&self.properties, "$exception_fingerprint") {
+            self.fingerprints = vec![fingerprint::manual(&own)];
+            return;
+        }
+        let grouping = rules.iter().filter(|rule| rule.kind == "grouping");
+        if let Some(rule) = grouping.into_iter().find(|rule| rule.matches(&self.seen)) {
+            self.fingerprints = vec![fingerprint::custom(rule.id)];
+            self.assignee = rule.assignee;
+            return;
+        }
+        let lib = read_text(&self.properties, "$lib");
+        self.fingerprints = fingerprint::automatic(&self.list, lib.as_deref());
+    }
+
+    fn is_dropped(&self, rules: &[Rule]) -> bool {
+        let mut rules = rules.iter().filter(|rule| rule.kind == "suppression");
+        rules.any(|rule| rule.matches(&self.seen) && rule.takes(self.uuid))
+    }
+
+    fn write(&mut self, fingerprint: &Fingerprint, issue: Uuid) -> String {
+        let mut new = stack::summary(&self.list);
+        new.insert("$exception_list".to_owned(), json!(self.list));
+        let mut add = |key: &str, value: Value| new.insert(key.to_owned(), value);
+        add("$exception_fingerprint", json!(fingerprint.value));
+        add("$exception_fingerprint_record", fingerprint.record.clone());
+        add("$exception_issue_id", json!(issue));
+        if let Some(version) = fingerprint.version {
+            add("$exception_fingerprint_version", json!(version));
+        }
+        for (key, value) in &new {
+            self.properties.insert(key.clone(), raw(value));
+        }
+        serde_json::to_string(&self.properties).unwrap_or_default()
+    }
+}
+
+fn resolve(raw: &RawFrame<'_>, maps: &Maps) -> Frame {
+    let Some(script) = raw.script() else {
+        return raw.plain();
+    };
+    let map = match choose(maps, &script) {
+        Ok(map) => map,
+        Err(missing) => return raw.unresolved(&missing.reason, missing.may_be_plain),
+    };
+    match map.find(script.line, script.column) {
+        Some(place) => raw.resolved(place),
+        None => raw.unresolved("The source map does not have this place", false),
+    }
+}

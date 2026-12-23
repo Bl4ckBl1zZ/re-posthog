@@ -1,0 +1,268 @@
+import { infiniteQueryOptions, keepPreviousData, type QueryClient, queryOptions } from '@tanstack/react-query'
+
+import { projectPath, request } from '@/api/request'
+import type { PropertyFilter } from '@/components/property-filter'
+import type { DateRange } from '@/lib/date-range'
+
+export const STATUSES = ['active', 'resolved', 'suppressed'] as const
+export type Status = (typeof STATUSES)[number]
+export const ORDERS = ['last_seen', 'first_seen', 'occurrences', 'users', 'sessions'] as const
+export type Order = (typeof ORDERS)[number]
+
+/** `id` is the `user_id` of a member. */
+export interface Assignee {
+  type: string
+  id: number
+}
+
+export interface Issue {
+  id: string
+  name: string
+  description: string
+  status: Status
+  assignee: Assignee | null
+  first_seen: string
+  resolved_at: string | null
+}
+
+export interface IssueDetail extends Issue {
+  fingerprints: { fingerprint: string; first_seen: string }[]
+}
+
+export interface Numbers {
+  occurrences: number
+  users: number
+  sessions: number
+  volume_buckets: { label: string; value: number }[]
+}
+
+export interface ListedIssue extends Issue {
+  last_seen: string
+  library: string | null
+  source: string | null
+  aggregations: Numbers
+}
+
+export interface IssueNumbers extends Numbers {
+  last_seen: string | null
+  breakdowns: Record<string, { value: string; count: number }[]>
+}
+
+export interface Frame {
+  raw_id: string
+  mangled_name: string
+  line?: number
+  column?: number
+  source?: string
+  module?: string
+  in_app: boolean
+  resolved_name?: string
+  lang: string
+  resolved: boolean
+  resolve_failure?: string
+}
+
+export interface Exception {
+  type: string
+  value: string
+  mechanism?: { handled?: boolean } | null
+  stacktrace?: { type: string; frames?: Frame[] } | null
+}
+
+export interface CodeLine {
+  number: number
+  line: string
+}
+
+export interface CodeContext {
+  before: CodeLine[]
+  line: CodeLine
+  after: CodeLine[]
+}
+
+export interface IssueEvent {
+  uuid: string
+  timestamp: string
+  distinct_id: string
+  person_id: string | null
+  session_id: string | null
+  has_recording: boolean
+  properties: Record<string, unknown>
+}
+
+/** What a page looks at. */
+export interface Scope {
+  date_range: DateRange
+  filters: readonly PropertyFilter[]
+  filter_test_accounts: boolean
+}
+
+export interface ListQuery extends Scope {
+  status: Status | null
+  assignee: number | null
+  search: string
+  order_by: Order
+  ascending: boolean
+}
+
+const path = (teamId: number, rest: string) => projectPath(teamId, `error_tracking/${rest}`)
+const key = (teamId: number, ...rest: unknown[]) => ['errors', teamId, ...rest] as const
+/** After any change of issues. */
+export const refreshIssues = (client: QueryClient, teamId: number) =>
+  client.invalidateQueries({ queryKey: key(teamId, 'issues') })
+
+// --- Issues --------------------------------------------------------------------------
+
+const PAGE = 50
+
+export const issuesQuery = (teamId: number, query: ListQuery) =>
+  infiniteQueryOptions({
+    queryKey: key(teamId, 'issues', 'list', query),
+    queryFn: ({ pageParam, signal }) =>
+      request<{ count: number; results: ListedIssue[] }>('POST', path(teamId, 'issues/query'), {
+        body: { ...query, limit: PAGE, offset: pageParam },
+        signal,
+      }),
+    initialPageParam: 0,
+    getNextPageParam: ({ count }, _, offset) => (offset + PAGE < count ? offset + PAGE : null),
+    placeholderData: keepPreviousData,
+  })
+
+export const issueQuery = (teamId: number, id: string) =>
+  queryOptions({
+    queryKey: key(teamId, 'issues', 'one', id),
+    queryFn: ({ signal }) => request<IssueDetail>('GET', path(teamId, `issues/${encodeURIComponent(id)}`), { signal }),
+  })
+
+export const numbersQuery = (teamId: number, id: string, scope: Scope) =>
+  queryOptions({
+    queryKey: key(teamId, 'issues', 'numbers', id, scope),
+    queryFn: ({ signal }) =>
+      request<IssueNumbers>('POST', path(teamId, `issues/${id}/numbers`), { body: { ...scope, buckets: 60 }, signal }),
+    placeholderData: keepPreviousData,
+  })
+
+const EVENTS = 20
+
+export const eventsQuery = (teamId: number, id: string, scope: Scope) =>
+  infiniteQueryOptions({
+    queryKey: key(teamId, 'issues', 'events', id, scope),
+    queryFn: ({ pageParam, signal }) =>
+      request<{ results: IssueEvent[]; has_more: boolean }>('POST', path(teamId, `issues/${id}/events`), {
+        body: { ...scope, limit: EVENTS, offset: pageParam },
+        signal,
+      }),
+    initialPageParam: 0,
+    getNextPageParam: ({ has_more }, _, offset) => (has_more ? offset + EVENTS : null),
+  })
+
+export const framesQuery = (teamId: number, rawIds: readonly string[]) =>
+  queryOptions({
+    queryKey: key(teamId, 'frames', rawIds),
+    queryFn: async ({ signal }) => {
+      const { results } = await request<{ results: { raw_id: string; context: CodeContext | null }[] }>(
+        'POST',
+        path(teamId, 'stack_frames/batch_get'),
+        { body: { raw_ids: rawIds }, signal },
+      )
+      return new Map(results.map(({ raw_id, context }) => [raw_id, context]))
+    },
+    enabled: rawIds.length > 0,
+    staleTime: Infinity,
+  })
+
+export type IssueChange = { status: Status } | { assignee: Assignee | null }
+
+/** One way for one issue and for many. */
+export const changeIssues = (teamId: number, ids: readonly string[], change: IssueChange) =>
+  request<unknown>('POST', path(teamId, 'issues/bulk'), {
+    body: { ...change, ids, action: 'status' in change ? 'set_status' : 'assign' },
+  })
+
+export const renameIssue = (teamId: number, id: string, body: { name: string; description: string }) =>
+  request<IssueDetail>('PATCH', path(teamId, `issues/${id}`), { body })
+
+export const mergeIssues = (teamId: number, into: string, ids: readonly string[]) =>
+  request<IssueDetail>('POST', path(teamId, `issues/${into}/merge`), { body: { ids } })
+
+export const splitIssue = (teamId: number, id: string, fingerprints: readonly string[]) =>
+  request<{ new_issue_ids: string[] }>('POST', path(teamId, `issues/${id}/split`), { body: { fingerprints } })
+
+// --- Rules ---------------------------------------------------------------------------
+
+export const RULE_KINDS = ['grouping_rules', 'assignment_rules', 'suppression_rules'] as const
+export type RuleKind = (typeof RULE_KINDS)[number]
+
+export interface RuleFilters {
+  type: 'AND' | 'OR'
+  values: PropertyFilter[]
+}
+
+export interface Rule {
+  id: string
+  /** Rules from PostHog can have groups inside of the group. */
+  filters: { type?: string; values?: unknown[] }
+  description: string
+  assignee: Assignee | null
+  /** Share of the events that a suppression rule drops, from 0 to 1. */
+  sampling_rate: number
+  order_key: number
+}
+
+export interface RuleBody {
+  filters: RuleFilters
+  description: string
+  assignee?: Assignee | null
+  sampling_rate?: number
+}
+
+export const rulesQuery = (teamId: number, kind: RuleKind) =>
+  queryOptions({
+    queryKey: key(teamId, 'rules', kind),
+    queryFn: async ({ signal }) =>
+      (await request<{ results: Rule[] }>('GET', path(teamId, `rules/${kind}`), { signal })).results,
+  })
+
+export const saveRule = (teamId: number, kind: RuleKind, id: string | null, body: RuleBody) =>
+  id === null
+    ? request<Rule>('POST', path(teamId, `rules/${kind}`), { body })
+    : request<Rule>('PATCH', path(teamId, `rules/${kind}/${id}`), { body })
+
+export const deleteRule = (teamId: number, kind: RuleKind, id: string) =>
+  request<undefined>('DELETE', path(teamId, `rules/${kind}/${id}`))
+
+export const orderRules = (teamId: number, kind: RuleKind, ids: readonly string[]) =>
+  request<unknown>('PATCH', path(teamId, `rules/${kind}/reorder`), {
+    body: { orders: Object.fromEntries(ids.map((id, index) => [id, index])) },
+  })
+
+// --- Source maps ---------------------------------------------------------------------
+
+export interface SymbolSet {
+  id: string
+  ref: string
+  created_at: string
+  last_used: string
+  has_uploaded_file: boolean
+  failure_reason: string | null
+  release_version: string | null
+  release_project: string | null
+}
+
+const SETS = 100
+
+export const symbolSetsQuery = (teamId: number, search: string) =>
+  infiniteQueryOptions({
+    queryKey: key(teamId, 'symbol_sets', search),
+    queryFn: ({ pageParam, signal }) =>
+      request<{ count: number; results: SymbolSet[] }>('GET', path(teamId, 'symbol_sets'), {
+        query: { search, limit: SETS, offset: pageParam },
+        signal,
+      }),
+    initialPageParam: 0,
+    getNextPageParam: ({ count }, _, offset) => (offset + SETS < count ? offset + SETS : null),
+    placeholderData: keepPreviousData,
+  })
+
+export const deleteSymbolSet = (teamId: number, id: string) =>
+  request<undefined>('DELETE', path(teamId, `symbol_sets/${id}`))

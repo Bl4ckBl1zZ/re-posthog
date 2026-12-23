@@ -360,6 +360,8 @@ impl Consumer {
             });
         }
 
+        self.group_errors(&mut ready.pending, &wanted, &mut failing, patience)
+            .await;
         for (team, wanted) in wanted {
             if failing.contains(&team) {
                 continue;
@@ -402,6 +404,54 @@ impl Consumer {
             ready.pending.retain(|one| !failing.contains(&one.team));
         }
         (ready, failing)
+    }
+
+    /// Gives exceptions their issues. Those that nobody wants to see are left out.
+    async fn group_errors(
+        &mut self,
+        pending: &mut Vec<Pending>,
+        wanted: &BTreeMap<TeamId, Wanted>,
+        failing: &mut BTreeSet<TeamId>,
+        patience: Option<Duration>,
+    ) {
+        let mut found: BTreeMap<TeamId, Vec<usize>> = BTreeMap::new();
+        for (at, one) in pending.iter().enumerate() {
+            if one.built.event == app_errors::EVENT && !failing.contains(&one.team) {
+                found.entry(one.team).or_default().push(at);
+            }
+        }
+        let mut dropped = HashSet::new();
+        for (team, places) in found {
+            let Some(project) = wanted.get(&team).map(|wanted| wanted.project) else {
+                continue;
+            };
+            let items = places.iter().map(|&at| app_errors::Item {
+                uuid: pending[at].captured.uuid,
+                timestamp: pending[at].built.timestamp,
+                properties: std::mem::take(&mut pending[at].built.properties),
+            });
+            let items: Vec<app_errors::Item> = items.collect();
+            let work = async || self.errors.process(team, &items).await;
+            let outcomes = self.try_for("errors", project, patience, work).await;
+            let Some(outcomes) = outcomes else {
+                // They are set aside or left out, from the captured event.
+                failing.insert(team);
+                continue;
+            };
+            for ((at, item), outcome) in places.into_iter().zip(items).zip(outcomes) {
+                let one = &mut pending[at];
+                match outcome {
+                    app_errors::Outcome::AsItWas => one.built.properties = item.properties,
+                    app_errors::Outcome::Stored(properties) => one.built.properties = properties,
+                    app_errors::Outcome::Dropped => {
+                        COUNTERS.skipped("suppressed_error");
+                        dropped.insert(one.offset);
+                    }
+                }
+            }
+        }
+        // Exceptions never change a person, so no result is left over.
+        pending.retain(|one| !dropped.contains(&one.offset));
     }
 
     /// The known persons among these.

@@ -14,6 +14,7 @@ export const mock: MockFeature = (world) => {
   const others: Member[] = [
     {
       id: 'm2',
+      user_id: 2,
       level: LEVELS.admin,
       joined_at: ago(24 * 90),
       is_2fa_enabled: true,
@@ -21,6 +22,7 @@ export const mock: MockFeature = (world) => {
     },
     {
       id: 'm3',
+      user_id: 3,
       level: LEVELS.member,
       joined_at: ago(24 * 12),
       is_2fa_enabled: false,
@@ -200,9 +202,10 @@ export const mock: MockFeature = (world) => {
       return project
     },
     'GET /api/organizations/:id/members/': ({ params }) => {
-      const { password: _password, id: _id, ...user } = world.user
+      const { password: _password, id: user_id, ...user } = world.user
       const self: Member = {
         id: 'm1',
+        user_id,
         level: organization(params.id).membership_level,
         joined_at: ago(24 * 300),
         is_2fa_enabled: world.totp,

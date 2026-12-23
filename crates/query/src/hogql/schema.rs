@@ -370,8 +370,8 @@ pub(crate) fn json_value(shared: &mut Shared, json: Sql, path: &[Key]) -> Sql {
 }
 
 /// Event properties that have a column of their own, which holds what [`json_value`]
-/// gives: see `migrations/clickhouse/0003_property_columns.sql`.
-pub(crate) const PROPERTY_COLUMNS: [(&str, &str); 24] = [
+/// gives: see `0003_property_columns.sql` and `0004_errors.sql` in `migrations/clickhouse`.
+pub(crate) const PROPERTY_COLUMNS: [(&str, &str); 26] = [
     ("$current_url", "p_current_url"),
     ("$pathname", "p_pathname"),
     ("$host", "p_host"),
@@ -396,6 +396,8 @@ pub(crate) const PROPERTY_COLUMNS: [(&str, &str); 24] = [
     ("$feature_flag", "p_feature_flag"),
     ("$feature_flag_response", "p_feature_flag_response"),
     ("gclid", "p_gclid"),
+    ("$exception_fingerprint", "p_exception_fingerprint"),
+    ("$exception_issue_id", "p_exception_issue_id"),
 ];
 
 /// One place in a query where a table is used. Collects the columns that the query
@@ -1055,7 +1057,10 @@ mod tests {
     /// The migration must make the columns as queries expect them.
     #[test]
     fn property_columns_are_those_of_the_migration() {
-        let file = include_str!("../../../../migrations/clickhouse/0003_property_columns.sql");
+        let file = concat!(
+            include_str!("../../../../migrations/clickhouse/0003_property_columns.sql"),
+            include_str!("../../../../migrations/clickhouse/0004_errors.sql")
+        );
         let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
         let made: Vec<String> = words(file)
             .split("ADD COLUMN IF NOT EXISTS ")

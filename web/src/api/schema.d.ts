@@ -1473,6 +1473,351 @@ export interface paths {
         patch: operations["updateEarlyAccessFeature"];
         trace?: never;
     };
+    "/api/projects/{team_id}/error_tracking/issues/bulk": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Changes many issues. */
+        post: operations["bulkUpdateErrorIssues"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/error_tracking/issues/query": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Lists issues that happened in a date range, with their counts. */
+        post: operations["listErrorIssues"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/error_tracking/issues/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Shows an issue. */
+        get: operations["getErrorIssue"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Changes an issue. */
+        patch: operations["updateErrorIssue"];
+        trace?: never;
+    };
+    "/api/projects/{team_id}/error_tracking/issues/{id}/assign": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Assigns an issue to somebody, or to nobody. */
+        patch: operations["assignErrorIssue"];
+        trace?: never;
+    };
+    "/api/projects/{team_id}/error_tracking/issues/{id}/events": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Lists the events of an issue. */
+        post: operations["listErrorIssueEvents"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/error_tracking/issues/{id}/merge": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Merges other issues into this one. */
+        post: operations["mergeErrorIssues"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/error_tracking/issues/{id}/numbers": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Counts the events of an issue. */
+        post: operations["getErrorIssueNumbers"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/error_tracking/issues/{id}/split": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Takes fingerprints out of an issue. */
+        post: operations["splitErrorIssue"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/error_tracking/releases": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Lists releases, the newest first. */
+        get: operations["listErrorReleases"];
+        put?: never;
+        /** Registers a release. */
+        post: operations["createErrorRelease"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/error_tracking/releases/hash/{hash_id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Finds a release by its hash. */
+        get: operations["getErrorReleaseByHash"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/error_tracking/rules/{kind}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Lists the rules of a kind, in the order in which they are tried. */
+        get: operations["listErrorRules"];
+        put?: never;
+        /** Makes a rule. It is tried after the others. */
+        post: operations["createErrorRule"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/error_tracking/rules/{kind}/reorder": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        /** Changes the order in which rules are tried. The first that fits counts. */
+        patch: operations["reorderErrorRules"];
+        trace?: never;
+    };
+    "/api/projects/{team_id}/error_tracking/rules/{kind}/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        post?: never;
+        /** Deletes a rule. */
+        delete: operations["deleteErrorRule"];
+        options?: never;
+        head?: never;
+        /** Changes a rule. Events that are stored already stay as they are. */
+        patch: operations["updateErrorRule"];
+        trace?: never;
+    };
+    "/api/projects/{team_id}/error_tracking/stack_frames/batch_get": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Gives the code around frames. Unknown ones are left out. */
+        post: operations["getErrorFrames"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/error_tracking/symbol_sets": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Lists source maps, the newest first. */
+        get: operations["listErrorSymbolSets"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/error_tracking/symbol_sets/bulk_check_upload": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Tells which files are not there yet. */
+        post: operations["checkErrorSymbolSets"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/error_tracking/symbol_sets/bulk_finish_upload": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Uses the files that have arrived. */
+        post: operations["finishErrorSymbolSets"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/error_tracking/symbol_sets/bulk_start_upload": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Gives the addresses for the files. */
+        post: operations["startErrorSymbolSets"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/error_tracking/symbol_sets/{id}": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Shows a source map. */
+        get: operations["getErrorSymbolSet"];
+        put?: never;
+        post?: never;
+        /** Deletes a source map. Stored events keep what it gave them. */
+        delete: operations["deleteErrorSymbolSet"];
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/projects/{team_id}/error_tracking/symbol_sets/{id}/download": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Gives an address for loading the file. */
+        get: operations["downloadErrorSymbolSet"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/projects/{team_id}/event_definitions": {
         parameters: {
             query?: never;
@@ -3108,6 +3453,16 @@ export interface components {
          * @enum {string}
          */
         AnnotationScope: "dashboard_item" | "dashboard" | "project" | "organization";
+        /** @description As in PostHog, though only people can be assigned. */
+        Assignee: {
+            /** Format: int64 */
+            id: number;
+            /** @description `user` */
+            type: string;
+        };
+        Assignment: {
+            assignee?: components["schemas"]["Assignee"] | null;
+        };
         AutocompleteRequest: {
             /** @description Place of the cursor, in UTF-16 units. */
             position: number;
@@ -3159,6 +3514,23 @@ export interface components {
             next?: string | null;
             /** @description By the time of their first event. Blocks can overlap. */
             results: components["schemas"]["BlockInfo"][];
+        };
+        Bucket: {
+            /**
+             * Format: date-time
+             * @description Its start.
+             */
+            label: string;
+            /** Format: int64 */
+            value: number;
+        };
+        /** @description One of `status` and `assignee`, as `action` says. */
+        BulkChange: {
+            /** @description `set_status` or `assign` */
+            action: string;
+            assignee?: components["schemas"]["Assignee"] | null;
+            ids: string[];
+            status?: components["schemas"]["Status"] | null;
         };
         BulkDelete: {
             /** @description 1 to 1000. */
@@ -3370,6 +3742,10 @@ export interface components {
             /** Format: int64 */
             total_bytes: number;
         };
+        Download: {
+            /** @description Works for an hour. */
+            url: string;
+        };
         /** @description In the format of PostHog's API. */
         EarlyAccessFeature: {
             /** Format: date-time */
@@ -3497,6 +3873,23 @@ export interface components {
             /** @description Kind of error, such as `validation_error`. */
             type: string;
         };
+        ErrorRule: {
+            assignee?: components["schemas"]["Assignee"] | null;
+            /** Format: date-time */
+            created_at: string;
+            description: string;
+            /** @description A property group: `{"type": "AND", "values": [...]}`. */
+            filters: Record<string, never>;
+            /** Format: uuid */
+            id: string;
+            /** Format: int32 */
+            order_key: number;
+            /**
+             * Format: double
+             * @description Of suppression: the part that is dropped, from 0 to 1.
+             */
+            sampling_rate: number;
+        };
         ErrorUse: {
             /** Format: int64 */
             count: number;
@@ -3541,9 +3934,38 @@ export interface components {
             /** Format: uuid */
             uuid: string;
         };
+        EventList: {
+            has_more: boolean;
+            /** @description From the newest to the oldest. */
+            results: components["schemas"]["IssueEvent"][];
+        };
         EventPage: {
             has_more: boolean;
             results: components["schemas"]["EventRow"][];
+        };
+        EventQuery: {
+            /**
+             * @default {
+             *       "date_from": null,
+             *       "date_to": null
+             *     }
+             */
+            date_range: components["schemas"]["Range"];
+            /** @default false */
+            filter_test_accounts: boolean;
+            /** @default null */
+            filters: Record<string, never>[];
+            /**
+             * Format: int64
+             * @description Up to 100.
+             * @default null
+             */
+            limit: number | null;
+            /**
+             * Format: int64
+             * @default null
+             */
+            offset: number | null;
         };
         EventRow: {
             /** Format: double */
@@ -3617,6 +4039,12 @@ export interface components {
             /** Format: int32 */
             version: number;
         };
+        Finished: {
+            /** @description By the id of the symbol set. */
+            content_hashes: {
+                [key: string]: string;
+            };
+        };
         /** @description What to change. What is absent or null stays as it is. */
         FlagChange: {
             /** @default null */
@@ -3672,6 +4100,12 @@ export interface components {
             /** @description The variant, or whether the flag is on. */
             value: Record<string, never>;
         };
+        FormUpload: {
+            fields: {
+                [key: string]: string;
+            };
+            url: string;
+        };
         Found: {
             /**
              * Format: int64
@@ -3679,6 +4113,13 @@ export interface components {
              */
             count: number;
             name: Record<string, never>;
+        };
+        FrameList: {
+            results: components["schemas"]["StoredFrame"][];
+        };
+        FrameRequest: {
+            /** @description `raw_id` of frames of an event. */
+            raw_ids: string[];
         };
         Group: {
             /** Format: date-time */
@@ -3764,6 +4205,80 @@ export interface components {
             organization_name: string;
             target_email: string;
         };
+        Issue: {
+            assignee?: components["schemas"]["Assignee"] | null;
+            description: string;
+            /** Format: date-time */
+            first_seen: string;
+            /** Format: uuid */
+            id: string;
+            name: string;
+            /** Format: date-time */
+            resolved_at?: string | null;
+            status: components["schemas"]["Status"];
+        };
+        /** @description What is missing stays as it is. */
+        IssueChange: {
+            /** @default null */
+            description: string | null;
+            /** @default null */
+            name: string | null;
+            /** @default null */
+            status: components["schemas"]["Status"] | null;
+        };
+        IssueDetail: components["schemas"]["Issue"] & {
+            fingerprints: components["schemas"]["IssueFingerprint"][];
+        };
+        IssueEvent: {
+            distinct_id: string;
+            has_recording: boolean;
+            /** Format: uuid */
+            person_id?: string | null;
+            /** @description With `$exception_list`, which has the stack. */
+            properties: Record<string, never>;
+            /** @description Of the recording, if there is one. */
+            session_id?: string | null;
+            /** Format: date-time */
+            timestamp: string;
+            /** Format: uuid */
+            uuid: string;
+        };
+        IssueFingerprint: {
+            fingerprint: string;
+            /** Format: date-time */
+            first_seen: string;
+        };
+        IssueList: {
+            count: number;
+            results: components["schemas"]["ListedIssue"][];
+        };
+        IssueNumbers: components["schemas"]["Numbers"] & {
+            /** @description The most frequent values of some properties, by the name of the property. */
+            breakdowns: {
+                [key: string]: components["schemas"]["Share"][];
+            };
+            /** Format: date-time */
+            last_seen?: string | null;
+        };
+        IssueQuery: {
+            /**
+             * Format: int64
+             * @description Up to 200.
+             * @default null
+             */
+            buckets: number | null;
+            /**
+             * @default {
+             *       "date_from": null,
+             *       "date_to": null
+             *     }
+             */
+            date_range: components["schemas"]["Range"];
+            /** @default false */
+            filter_test_accounts: boolean;
+            /** @default null */
+            filters: Record<string, never>[];
+        };
         /** @description The payload is left out, since it can contain customer data. */
         Job: {
             /** Format: int32 */
@@ -3833,6 +4348,61 @@ export interface components {
              */
             seconds: number;
         };
+        ListQuery: {
+            /** @default false */
+            ascending: boolean;
+            /**
+             * Format: int64
+             * @description Id of a person.
+             * @default null
+             */
+            assignee: number | null;
+            /**
+             * @default {
+             *       "date_from": null,
+             *       "date_to": null
+             *     }
+             */
+            date_range: components["schemas"]["Range"];
+            /** @default false */
+            filter_test_accounts: boolean;
+            /**
+             * @description Property filters, as in insights.
+             * @default null
+             */
+            filters: Record<string, never>[];
+            /**
+             * Format: int64
+             * @default null
+             */
+            limit: number | null;
+            /**
+             * Format: int64
+             * @default null
+             */
+            offset: number | null;
+            /** @default last_seen */
+            order_by: components["schemas"]["Order"];
+            /**
+             * @description Part of the name or description.
+             * @default
+             */
+            search: string;
+            /** @default null */
+            status: components["schemas"]["Status"] | null;
+        };
+        ListedIssue: components["schemas"]["Issue"] & {
+            aggregations: components["schemas"]["Numbers"];
+            /**
+             * Format: date-time
+             * @description In the date range.
+             */
+            last_seen: string;
+            /** @description Name of the SDK of the last event. */
+            library?: string | null;
+            /** @description File in which it happened. */
+            source?: string | null;
+        };
         LiveEventBody: {
             distinct_id: string;
             event: string;
@@ -3884,6 +4454,15 @@ export interface components {
              */
             level: number;
             user: components["schemas"]["UserBasic"];
+            /**
+             * Format: int64
+             * @description Number of the user, which assignees have.
+             */
+            user_id: number;
+        };
+        Merge: {
+            /** @description They end, and all of their events belong to the issue in the address. */
+            ids: string[];
         };
         Metrics: {
             /** Format: int64 */
@@ -3965,6 +4544,9 @@ export interface components {
             output_tokens: number;
             provider: string;
         };
+        Needed: {
+            chunk_ids_to_upload: string[];
+        };
         NewAlertDestination: {
             /** @description `slack`, `discord`, `teams` or `webhook`. */
             type: string;
@@ -3985,6 +4567,13 @@ export interface components {
             name: string;
             prompt: Record<string, never>;
             version_description?: string | null;
+        };
+        NewRelease: {
+            /** @description Made up if missing. */
+            hash_id?: string | null;
+            metadata?: Record<string, never> | null;
+            project: string;
+            version: string;
         };
         NewScheduledChange: {
             /** @description Repeated changes are not supported. */
@@ -4021,6 +4610,17 @@ export interface components {
             /** Format: int64 */
             project_id: number;
         };
+        Numbers: {
+            /** Format: int64 */
+            occurrences: number;
+            /** Format: int64 */
+            sessions: number;
+            /** Format: int64 */
+            users: number;
+            volume_buckets: components["schemas"]["Bucket"][];
+        };
+        /** @enum {string} */
+        Order: "last_seen" | "first_seen" | "occurrences" | "users" | "sessions";
         Organization: {
             /** Format: date-time */
             created_at: string;
@@ -4405,6 +5005,11 @@ export interface components {
                  */
                 level: number;
                 user: components["schemas"]["UserBasic"];
+                /**
+                 * Format: int64
+                 * @description Number of the user, which assignees have.
+                 */
+                user_id: number;
             }[];
         };
         /** @description A list in PostHog's format. */
@@ -4849,6 +5454,13 @@ export interface components {
         } & {
             [key: string]: unknown;
         };
+        /** @description Dates are in PostHog's format, such as `-7d`. */
+        Range: {
+            /** @default null */
+            date_from: string | null;
+            /** @default null */
+            date_to: string | null;
+        };
         Reason: {
             condition_index?: number | null;
             description?: string | null;
@@ -4928,12 +5540,33 @@ export interface components {
             /** Format: int64 */
             stored_bytes: number;
         };
+        Release: {
+            /** Format: date-time */
+            created_at: string;
+            hash_id: string;
+            /** Format: uuid */
+            id: string;
+            metadata?: Record<string, never> | null;
+            project: string;
+            version: string;
+        };
+        ReleaseList: {
+            /** Format: int64 */
+            count: number;
+            results: components["schemas"]["Release"][];
+        };
         RemovePerson: {
             /**
              * Format: uuid
              * @description The uuid of the person.
              */
             person_id: string;
+        };
+        Reorder: {
+            /** @description New places by the id of the rule. */
+            orders: {
+                [key: string]: number;
+            };
         };
         RequestReset: {
             email: string;
@@ -4997,6 +5630,17 @@ export interface components {
             prompt: components["schemas"]["Prompt"];
             /** @description The newest first, at most 1000. */
             versions: components["schemas"]["Prompt"][];
+        };
+        /** @description What is missing stays as it is. */
+        RuleInput: {
+            assignee?: components["schemas"]["Assignee"] | null;
+            description?: string | null;
+            filters?: Record<string, never> | null;
+            /** Format: double */
+            sampling_rate?: number | null;
+        };
+        RuleList: {
+            results: components["schemas"]["ErrorRule"][];
         };
         /** @description A change that waits for its time, in the format of PostHog's API. */
         ScheduledChange: {
@@ -5091,6 +5735,11 @@ export interface components {
             has_more: boolean;
             results: components["schemas"]["Session"][];
         };
+        Share: {
+            /** Format: int64 */
+            count: number;
+            value: string;
+        };
         SignUp: {
             email: string;
             name?: string;
@@ -5121,6 +5770,36 @@ export interface components {
             total_points: number;
             triggered_dates: string[];
             triggered_indices: number[];
+        };
+        Split: {
+            /** @description Each becomes an issue of its own. */
+            fingerprints: string[];
+        };
+        SplitResult: {
+            new_issue_ids: string[];
+        };
+        Started: {
+            /** @description Takes the file as the body. */
+            presigned_put_url: string;
+            /** @description For older versions of `posthog-cli`: a form with the part `file`. */
+            presigned_url: components["schemas"]["FormUpload"];
+            /** Format: uuid */
+            symbol_set_id: string;
+        };
+        StartedUploads: {
+            /** @description By chunk id. What is there already is missing. */
+            id_map: {
+                [key: string]: components["schemas"]["Started"];
+            };
+        };
+        /** @enum {string} */
+        Status: "active" | "resolved" | "suppressed";
+        StoredFrame: {
+            /** @description The frame as it is in the event. */
+            contents: Record<string, never>;
+            /** @description Lines of code: `before`, `line` and `after`. */
+            context?: Record<string, never> | null;
+            raw_id: string;
         };
         /** @description A subscription, in the format of PostHog's API. */
         Subscription: {
@@ -5283,6 +5962,25 @@ export interface components {
         SuggestionKind: "table" | "column" | "property" | "function" | "event" | "keyword";
         Suggestions: {
             suggestions: components["schemas"]["Suggestion"][];
+        };
+        SymbolSet: {
+            /** Format: date-time */
+            created_at: string;
+            failure_reason?: string | null;
+            has_uploaded_file: boolean;
+            /** Format: uuid */
+            id: string;
+            /** Format: date-time */
+            last_used: string;
+            /** @description Chunk id, or address of the script. */
+            ref: string;
+            release_project?: string | null;
+            release_version?: string | null;
+        };
+        SymbolSetList: {
+            /** Format: int64 */
+            count: number;
+            results: components["schemas"]["SymbolSet"][];
         };
         Table: {
             /** @description `postgres` or `clickhouse`. */
@@ -5504,6 +6202,20 @@ export interface components {
             set_current_team?: number | null;
             /** @description Merged into the settings. A null removes a setting. */
             settings?: Record<string, never> | null;
+        };
+        Upload: {
+            chunk_id: string;
+            content_hash?: string | null;
+            /** Format: int64 */
+            content_length?: number | null;
+            release_id?: string | null;
+        };
+        Uploads: {
+            /** @description Replaces files whose content changed. */
+            force?: boolean;
+            /** @description Keeps files whose content changed. */
+            skip_on_conflict?: boolean;
+            symbol_sets?: components["schemas"]["Upload"][];
         };
         Usage: {
             cohorts: components["schemas"]["Uses"];
@@ -9912,6 +10624,1350 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["EarlyAccessFeature"];
+                };
+            };
+        };
+    };
+    bulkUpdateErrorIssues: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BulkChange"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Success"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listErrorIssues: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["ListQuery"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IssueList"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getErrorIssue: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IssueDetail"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    updateErrorIssue: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["IssueChange"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IssueDetail"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    assignErrorIssue: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Assignment"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IssueDetail"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listErrorIssueEvents: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["EventQuery"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EventList"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    mergeErrorIssues: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Merge"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IssueDetail"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getErrorIssueNumbers: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["IssueQuery"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IssueNumbers"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    splitErrorIssue: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Split"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SplitResult"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listErrorReleases: {
+        parameters: {
+            query?: {
+                project?: string | null;
+                version?: string | null;
+                limit?: number | null;
+                offset?: number | null;
+            };
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ReleaseList"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    createErrorRelease: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["NewRelease"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Release"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getErrorReleaseByHash: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                hash_id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Release"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listErrorRules: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                kind: "grouping_rules" | "suppression_rules" | "assignment_rules";
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RuleList"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    createErrorRule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                kind: "grouping_rules" | "suppression_rules" | "assignment_rules";
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RuleInput"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorRule"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    reorderErrorRules: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                kind: "grouping_rules" | "suppression_rules" | "assignment_rules";
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Reorder"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["RuleList"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    deleteErrorRule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                kind: "grouping_rules" | "suppression_rules" | "assignment_rules";
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    updateErrorRule: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                kind: "grouping_rules" | "suppression_rules" | "assignment_rules";
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["RuleInput"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorRule"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getErrorFrames: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["FrameRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["FrameList"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listErrorSymbolSets: {
+        parameters: {
+            query?: {
+                /** @description Exactly this one. */
+                ref?: string;
+                search?: string;
+                /** @description `valid`, `invalid` or `all` */
+                status?: string;
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SymbolSetList"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    checkErrorSymbolSets: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Uploads"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Needed"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    finishErrorSymbolSets: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Finished"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Success"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    startErrorSymbolSets: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["Uploads"];
+            };
+        };
+        responses: {
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["StartedUploads"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getErrorSymbolSet: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SymbolSet"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    deleteErrorSymbolSet: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            204: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    downloadErrorSymbolSet: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+                id: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Download"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };
