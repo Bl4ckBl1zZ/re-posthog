@@ -153,7 +153,7 @@ def main():
     parser.add_argument("--ns", default="r~", help="namespace, 2 characters; the first a letter or digit")
     parser.add_argument("--users", type=int, default=200, help="for how many users flags are asked")
     parser.add_argument("--kind", choices=("plain", "mixed", "full"), default="plain", help="traffic.py, mixed.py or full.py")
-    parser.add_argument("--sections", type=lambda text: text.split(","), help=f"{','.join(SECTIONS)}, and only when named: more,zone,wide,random,people,web,experiments,sql,ai,errors,bots,replays,asked")
+    parser.add_argument("--sections", type=lambda text: text.split(","), help=f"{','.join(SECTIONS)}, and only when named: more,zone,wide,random,people,web,experiments,sql,ai,errors,bots,replays,asked,logs")
     parser.add_argument("--allow-remote", metavar="HOST", help="send to this host although it is not this machine")
     parser.add_argument("--shared-project", action="store_true", help="the project has events of other namespaces")
     parser.add_argument("--parts", metavar="FOLDER", help="collect: keep each part here, and go on with those that are there")

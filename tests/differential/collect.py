@@ -31,7 +31,7 @@ from traffic import FULL, Barrier, fingerprint, iso, sample_step, traffic_of
 
 SECTIONS = ("events", "persons", "groups", "flags", "queries", "insights", "dashboards")
 PAGE = 50_000     # most rows PostHog returns
-ALL = (*SECTIONS, "more", "zone", *BROAD, "sql", *pages.SECTIONS)   # these only when named
+ALL = (*SECTIONS, "more", "zone", *BROAD, "sql", *pages.SECTIONS, "logs")   # these only when named
 LONG_AFTER = "2026-12-05"  # later times were made by the server's clock
 
 
@@ -216,6 +216,7 @@ class Run:
                 "zone": self.zone,
                 "dashboards": self.dashboards,
                 "sql": lambda: sql_questions.answers(self),
+                "logs": self.logs,
                 **{name: getattr(broad, name) for name in BROAD},
                 **{name: getattr(shown, name) for name in pages.SECTIONS},
             }[section]))
@@ -633,6 +634,22 @@ class Run:
             return {**self.insights(definitions.zone_insights(self.ns)), **self.queries(definitions.zone_hogql(self.ns))}
         finally:
             self.side.set_team(timezone="UTC")
+
+    def logs(self):
+        """Sent here and not in `load`: other services of PostHog take them."""
+        import logs_section
+
+        def send():
+            now = int(time.time() * 1000)
+            logs_section.send(self.side, now)
+            return now
+
+        now, deadline = self.parts.get("logs sent", send), time.monotonic() + 240
+        while not logs_section.settled(self.side):
+            if time.monotonic() > deadline:
+                raise RuntimeError("the logs cannot be read after 4 minutes")
+            time.sleep(2)
+        return logs_section.answers(self.side, now)
 
     def dashboards(self):
         """Also what each tile shows."""

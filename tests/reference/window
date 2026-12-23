@@ -16,7 +16,7 @@ if [[ ${1:-} != inside ]]; then
   folder=${1:?a folder} parts4=${2:?the parts of the fourth snapshot}
   case $folder in /mnt/* | [!/]*) echo "window: the folder must be in the distro, with its whole path" >&2; exit 2 ;; esac
   [[ -e $parts4/cohorts.json.gz ]] || { echo "window: no cohorts in $parts4" >&2; exit 2; }
-  mkdir -p "$folder"/{full,asked}
+  mkdir -p "$folder"/{full,asked,logs}
   cp "$parts4/cohorts.json.gz" "$folder/asked/"
   stage=everything
   if [[ -e $folder/full/load.json.gz ]]; then stage=ask; fi
@@ -56,6 +56,14 @@ begin full
 [[ -e $folder/full.json.gz ]] || collect full --stage ask "${full[@]}" || true
 begin asked
 [[ -e $folder/asked.json.gz ]] || collect asked --loaded --shared-project --stage ask --kind mixed --seed 4 --events 10000 --ns u~ --sections asked || true
+if [[ -e $repo/tests/differential/logs_section.py && ! -e $folder/logs.json.gz ]]; then
+  begin logs
+  if bash "$reference" stage logs; then
+    collect logs --loaded --shared-project --stage ask --kind full --seed 5 --events 6000 --ns v~ --sections logs || true
+  else
+    failed=1
+  fi
+fi
 if [[ -e $folder/after ]]; then begin after; bash "$folder/after" || failed=1; fi
 begin "the end"
 exit "$failed"

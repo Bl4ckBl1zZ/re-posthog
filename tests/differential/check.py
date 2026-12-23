@@ -127,6 +127,12 @@ def _named(where, section, body):
         for name in sorted(wide.names(section) ^ body.keys()):
             yield f"{where}/{name}", *(("an answer", MISSING) if name not in body else (MISSING, "not in wide.py"))
         return
+    if section == "logs":
+        import logs_section
+
+        for name in sorted(logs_section.names() ^ body.keys()):
+            yield f"{where}/{name}", *(("an answer", MISSING) if name not in body else (MISSING, "not in logs_section.py"))
+        return
     if section in pages.SECTIONS:
         for name in sorted(pages.names(section) ^ body.keys()):
             yield f"{where}/{name}", *(("an answer", MISSING) if name not in body else (MISSING, "not in pages.py"))
