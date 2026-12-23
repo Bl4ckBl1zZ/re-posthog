@@ -1,6 +1,6 @@
 // How long people wait on the pages of persons and groups in a large project, and if the
 // jobs and the outbox keep up, while events with $identify arrive.
-import { writeFileSync } from "node:fs";
+import { appendFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { app, finish, quick } from "../../tools/test/lib/options.ts";
@@ -22,10 +22,10 @@ const LIMITS = { cpus: 2, memoryMb: 4096 };
 
 const directory = results("persons");
 const problems: string[] = [];
-const lines: string[] = [];
 const say = (line: string) => {
   console.log(line);
-  lines.push(line);
+  // At once, so that a run that is cut off leaves what it has.
+  appendFileSync(join(directory, "report.md"), `${line}\n`);
 };
 const began = Date.now();
 const clock = () => `${((Date.now() - began) / 1000).toFixed(0)} s`;
@@ -230,6 +230,5 @@ try {
   for (const service of SERVICES) writeFileSync(join(directory, `${service}.log`), await stack.logs(service, 2000));
   await Stack.clean();
 }
-writeFileSync(join(directory, "report.md"), lines.join("\n"));
 say(`\nended after ${clock()}`);
 finish("persons", problems, directory);

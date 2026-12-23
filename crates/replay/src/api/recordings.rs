@@ -603,6 +603,7 @@ async fn delete_for(
         .bind(ids)
         .execute(&mut *transaction)
         .await?;
+        super::sharing::remove_links(&mut transaction, team, ids).await?;
         if let Some(access) = caller {
             for id in ids {
                 let item = ("Replay", id.as_str());

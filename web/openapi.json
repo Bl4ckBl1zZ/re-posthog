@@ -11328,6 +11328,70 @@
               "type": "integer",
               "format": "int64"
             }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "description": "Part of the name or of the text.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "label",
+            "in": "query",
+            "description": "Only prompts with this label, in that version, with references resolved.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "content",
+            "in": "query",
+            "description": "`full` (as if left out), `preview` or `none`: how much of the text to give.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "resolve",
+            "in": "query",
+            "description": "`false` leaves references as they are.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "1000 at most, and if left out.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "token",
+            "in": "query",
+            "description": "Project token. Needed when the project in the path is `@current`.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -11336,6 +11400,15 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/PromptList"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -11350,6 +11423,15 @@
             }
           },
           "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
             "content": {
               "application/json": {
                 "schema": {
@@ -11426,7 +11508,7 @@
     },
     "/api/projects/{team_id}/llm_prompts/name/{name}/": {
       "get": {
-        "summary": "One prompt, in its newest or in a given version.",
+        "summary": "One prompt, in its newest or in a given version, with the prompts that it contains.",
         "operationId": "getAiPrompt",
         "parameters": [
           {
@@ -11473,6 +11555,15 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "name": "resolve",
+            "in": "query",
+            "description": "`false` leaves references to other prompts as they are, for editing.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
           }
         ],
         "responses": {
@@ -11495,6 +11586,15 @@
             }
           },
           "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
             "content": {
               "application/json": {
                 "schema": {
@@ -11621,6 +11721,15 @@
             }
           },
           "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
             "content": {
               "application/json": {
                 "schema": {
@@ -11782,6 +11891,15 @@
                 }
               }
             }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         }
       },
@@ -11833,13 +11951,22 @@
                 }
               }
             }
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
           }
         }
       }
     },
     "/api/projects/{team_id}/llm_prompts/resolve/name/{name}/": {
       "get": {
-        "summary": "One prompt with its history and its labels.",
+        "summary": "One prompt with its history, its labels and what contains it. References stay as they are.",
         "operationId": "resolveAiPrompt",
         "parameters": [
           {
@@ -11885,6 +12012,15 @@
             "required": false,
             "schema": {
               "type": "string"
+            }
+          },
+          {
+            "name": "resolve",
+            "in": "query",
+            "description": "`false` leaves references to other prompts as they are, for editing.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
             }
           }
         ],
@@ -14546,6 +14682,433 @@
         }
       }
     },
+    "/api/projects/{team_id}/session_recordings/{session_id}/console": {
+      "get": {
+        "tags": [
+          "session_recordings"
+        ],
+        "summary": "The console messages of a recording, or those with a text.",
+        "operationId": "listRecordingConsole",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "search",
+            "in": "query",
+            "description": "Text in the message, in any case.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "level",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string",
+              "enum": [
+                "info",
+                "warn",
+                "error"
+              ]
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "1 to 5,000, which is also the default.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "`next` of the page before.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ConsoleMessageList"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/session_recordings/{session_id}/events": {
+      "get": {
+        "tags": [
+          "session_recordings"
+        ],
+        "summary": "The events of the session of a recording, up to a day before and after it.",
+        "operationId": "listRecordingEvents",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "1 to 5,000, which is also the default.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "`next` of the page before.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionEventList"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/session_recordings/{session_id}/sharing": {
+      "get": {
+        "tags": [
+          "session_recordings"
+        ],
+        "summary": "Whether a recording is shared, and its link.",
+        "operationId": "getRecordingSharing",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordingSharing"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      },
+      "patch": {
+        "tags": [
+          "session_recordings"
+        ],
+        "summary": "Shares a recording, or stops that. The link stays the same.",
+        "operationId": "shareRecording",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/ShareRecording"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordingSharing"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/session_recordings/{session_id}/sharing/refresh": {
+      "post": {
+        "tags": [
+          "session_recordings"
+        ],
+        "summary": "Shares a recording with a new link. The old ones stop working at once.",
+        "operationId": "renewRecordingLink",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "session_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RecordingSharing"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/projects/{team_id}/session_recordings/{session_id}/snapshots": {
       "get": {
         "tags": [
@@ -14748,6 +15311,208 @@
             }
           },
           "4XX": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/shared_recordings/{token}": {
+      "get": {
+        "tags": [
+          "shared_recordings"
+        ],
+        "summary": "The recording of a link. Needs no account.",
+        "operationId": "getSharedRecording",
+        "parameters": [
+          {
+            "name": "token",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SharedRecording"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/shared_recordings/{token}/blocks": {
+      "get": {
+        "tags": [
+          "shared_recordings"
+        ],
+        "summary": "The blocks of a shared recording, as `listRecordingBlocks`.",
+        "operationId": "listSharedRecordingBlocks",
+        "parameters": [
+          {
+            "name": "token",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "1 to 10,000, which is also the default.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32",
+              "minimum": 0
+            }
+          },
+          {
+            "name": "after",
+            "in": "query",
+            "description": "`next` of the page before.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BlockList"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/shared_recordings/{token}/snapshots": {
+      "get": {
+        "tags": [
+          "shared_recordings"
+        ],
+        "summary": "The events of a shared recording, as `getRecordingSnapshots`.",
+        "operationId": "getSharedRecordingSnapshots",
+        "parameters": [
+          {
+            "name": "token",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "start",
+            "in": "query",
+            "description": "Only blocks whose first event is at this time or later, in milliseconds.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "end",
+            "in": "query",
+            "description": "Only blocks whose first event is before this time.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/x-ndjson": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
             "content": {
               "application/json": {
                 "schema": {
@@ -16914,6 +17679,49 @@
         "properties": {
           "current_password": {
             "type": "string"
+          }
+        }
+      },
+      "ConsoleMessage": {
+        "type": "object",
+        "required": [
+          "timestamp",
+          "level",
+          "message"
+        ],
+        "properties": {
+          "level": {
+            "$ref": "#/components/schemas/LogLevel"
+          },
+          "message": {
+            "type": "string",
+            "description": "Cut at 3,000 characters for each part that was logged."
+          },
+          "timestamp": {
+            "type": "string",
+            "format": "date-time"
+          }
+        }
+      },
+      "ConsoleMessageList": {
+        "type": "object",
+        "required": [
+          "results"
+        ],
+        "properties": {
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass it as `after` for the next page."
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ConsoleMessage"
+            },
+            "description": "From the first to the last. The same message is only once in each upload."
           }
         }
       },
@@ -19255,6 +20063,14 @@
             "type": "string"
           }
         }
+      },
+      "LogLevel": {
+        "type": "string",
+        "enum": [
+          "info",
+          "warn",
+          "error"
+        ]
       },
       "LogStatus": {
         "type": "object",
@@ -22209,7 +23025,6 @@
         "required": [
           "id",
           "name",
-          "prompt",
           "version",
           "latest_version",
           "version_count",
@@ -22265,7 +23080,24 @@
           },
           "prompt": {
             "type": "object",
-            "description": "Text, or a list of messages."
+            "description": "Text, or a list of messages. Left out of a list with `content=preview` or `none`."
+          },
+          "prompt_preview": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The first 160 characters, in a list with `content=preview`."
+          },
+          "resolved_references": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "$ref": "#/components/schemas/Reference"
+            },
+            "description": "The prompts that were put in the place of references."
           },
           "updated_at": {
             "type": "string",
@@ -22744,6 +23576,37 @@
           }
         }
       },
+      "RecordingSharing": {
+        "type": "object",
+        "description": "Who can open a recording with a link.",
+        "required": [
+          "enabled",
+          "password_required"
+        ],
+        "properties": {
+          "access_token": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The secret part of the link. Missing until it was shared for the first time."
+          },
+          "created_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
+          },
+          "enabled": {
+            "type": "boolean"
+          },
+          "password_required": {
+            "type": "boolean",
+            "description": "The link has a password from PostHog, and does not open. Renew it."
+          }
+        }
+      },
       "RecordingStatus": {
         "type": "object",
         "required": [
@@ -22771,6 +23634,32 @@
             "type": "integer",
             "format": "int64",
             "minimum": 0
+          }
+        }
+      },
+      "Reference": {
+        "type": "object",
+        "description": "Either a version or a label.",
+        "required": [
+          "name"
+        ],
+        "properties": {
+          "label": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "name": {
+            "type": "string",
+            "description": "For `resolved_references` the prompt that was put in. For `referenced_by` the one\nthat contains this one."
+          },
+          "version": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
           }
         }
       },
@@ -23029,7 +23918,8 @@
           "prompt",
           "versions",
           "has_more",
-          "labels"
+          "labels",
+          "referenced_by"
         ],
         "properties": {
           "has_more": {
@@ -23043,6 +23933,13 @@
           },
           "prompt": {
             "$ref": "#/components/schemas/Prompt"
+          },
+          "referenced_by": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/Reference"
+            },
+            "description": "Prompts that contain this one, in the newest version or in one with a label."
           },
           "versions": {
             "type": "array",
@@ -23366,6 +24263,64 @@
           }
         }
       },
+      "SessionEvent": {
+        "type": "object",
+        "description": "An event that the SDK sent in the same session.",
+        "required": [
+          "uuid",
+          "event",
+          "timestamp",
+          "distinct_id",
+          "url",
+          "text"
+        ],
+        "properties": {
+          "distinct_id": {
+            "type": "string"
+          },
+          "event": {
+            "type": "string"
+          },
+          "text": {
+            "type": "string",
+            "description": "The text of what was pressed, or the message of an error."
+          },
+          "timestamp": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "url": {
+            "type": "string",
+            "description": "The page, or the screen of an app."
+          },
+          "uuid": {
+            "type": "string",
+            "format": "uuid"
+          }
+        }
+      },
+      "SessionEventList": {
+        "type": "object",
+        "required": [
+          "results"
+        ],
+        "properties": {
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Pass it as `after` for the next page."
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/SessionEvent"
+            },
+            "description": "From the first to the last."
+          }
+        }
+      },
       "SessionPage": {
         "type": "object",
         "required": [
@@ -23398,6 +24353,52 @@
           },
           "value": {
             "type": "string"
+          }
+        }
+      },
+      "ShareRecording": {
+        "type": "object",
+        "required": [
+          "enabled"
+        ],
+        "properties": {
+          "enabled": {
+            "type": "boolean"
+          }
+        },
+        "additionalProperties": false
+      },
+      "SharedRecording": {
+        "type": "object",
+        "description": "A recording as strangers see it: nothing about who it is, except what was recorded.",
+        "required": [
+          "start_time",
+          "end_time",
+          "recording_duration",
+          "active_seconds",
+          "snapshot_source"
+        ],
+        "properties": {
+          "active_seconds": {
+            "type": "number",
+            "format": "double"
+          },
+          "end_time": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "recording_duration": {
+            "type": "number",
+            "format": "double",
+            "description": "Seconds."
+          },
+          "snapshot_source": {
+            "type": "string",
+            "description": "`web` or `mobile`."
+          },
+          "start_time": {
+            "type": "string",
+            "format": "date-time"
           }
         }
       },

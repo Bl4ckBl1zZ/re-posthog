@@ -29,6 +29,16 @@ pub const MAX_WAITING: usize = 64;
 const MIN_LENGTH: usize = 8;
 /// In bytes. Longer input cannot be anyone's password.
 const MAX_LENGTH: usize = 1024;
+/// Characters whose strength is estimated. That takes much longer for longer text.
+const MAX_ESTIMATED: usize = 64;
+
+/// Every new password goes through this. Guesses like PostHog does, so that common words and
+/// patterns are refused, also with a `0` for an `o`.
+fn is_easy_to_guess(password: &str, email: &str) -> bool {
+    let start: String = password.chars().take(MAX_ESTIMATED).collect();
+    let name = email.split('@').next().unwrap_or(email);
+    zxcvbn::zxcvbn(&start, &[email, name]).score() < zxcvbn::Score::Three
+}
 
 pub fn validate(attr: &str, password: &str, email: &str) -> Result<(), ApiError> {
     let problem = if password.chars().count() < MIN_LENGTH {
@@ -37,6 +47,8 @@ pub fn validate(attr: &str, password: &str, email: &str) -> Result<(), ApiError>
         "This password is too long."
     } else if password.to_lowercase() == email.to_lowercase() {
         "Do not use the e-mail address as the password."
+    } else if is_easy_to_guess(password, email) {
+        "This password is easy to guess. Use a longer one that is not a common word or pattern."
     } else {
         return Ok(());
     };
@@ -320,9 +332,37 @@ mod tests {
 
     #[test]
     fn weak_passwords_are_refused() {
-        for password in ["", "1234567", "ME@example.com", &"x".repeat(2000)] {
-            assert!(validate("password", password, "me@example.com").is_err());
+        let too_long = "x".repeat(2000);
+        for password in [
+            "",
+            "1234567",
+            "robin.miller@example.com",
+            &too_long,
+            "password",
+            "Password1",
+            "P@ssw0rd",
+            "12345678",
+            "qwertyuiop",
+            "iloveyou",
+            "aaaaaaaaaaaa",
+            "abcdefgh",
+            "robin.miller1",
+        ] {
+            let result = validate("password", password, "Robin.Miller@example.com");
+            assert!(result.is_err(), "{password}");
         }
-        assert!(validate("password", "long enough", "me@example.com").is_ok());
+        for password in [
+            "correct horse battery",
+            "another good password",
+            "xK9#mQ2$vL",
+        ] {
+            let result = validate("password", password, "robin.miller@example.com");
+            assert!(result.is_ok(), "{password}");
+        }
+        // Slow input for the estimate.
+        let nasty = "a1@".repeat(300);
+        let start = std::time::Instant::now();
+        let _ = validate("password", &nasty, "robin.miller@example.com");
+        assert!(start.elapsed().as_secs() < 2, "{:?}", start.elapsed());
     }
 }

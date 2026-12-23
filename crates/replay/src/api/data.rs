@@ -10,6 +10,7 @@ use app_core::error::{ApiError, ErrorBody};
 use app_core::ids::TeamId;
 use axum::Json;
 use axum::body::Body;
+use axum::extract::rejection::QueryRejection;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, header};
 use axum::response::{IntoResponse, Response};
@@ -141,9 +142,18 @@ pub async fn blocks(
     State(context): State<Context>,
     Path((team, session_id)): Path<(TeamId, String)>,
     headers: HeaderMap,
-    page: Result<Query<BlockPage>, axum::extract::rejection::QueryRejection>,
+    page: Result<Query<BlockPage>, QueryRejection>,
 ) -> Result<Json<BlockList>, ApiError> {
     let team = context.auth.team(&headers, team, READ).await?.team.id;
+    list_blocks(&context, team, &session_id, page).await
+}
+
+pub async fn list_blocks(
+    context: &Context,
+    team: TeamId,
+    session_id: &str,
+    page: Result<Query<BlockPage>, QueryRejection>,
+) -> Result<Json<BlockList>, ApiError> {
     let Query(page) = page.map_err(|error| ApiError::invalid("limit", error.body_text()))?;
     let limit = page.limit.unwrap_or(MAX_BLOCKS);
     if !(1..=MAX_BLOCKS).contains(&limit) {
@@ -162,7 +172,7 @@ pub async fn blocks(
         limit: Some(limit + 1),
         ..Selection::default()
     };
-    let mut rows = read_rows(&context, team, &session_id, &selection).await?;
+    let mut rows = read_rows(context, team, session_id, &selection).await?;
     if rows.is_empty() && selection.after.is_none() {
         return Err(ApiError::NotFound);
     }
@@ -171,7 +181,7 @@ pub async fn blocks(
     let last = rows.last().filter(|_| has_more);
     let next = last.map(|row| format!("{}:{}", row.first_ms, row.block_id));
     let time = |milliseconds| DateTime::from_timestamp_millis(milliseconds).unwrap_or_default();
-    let missing = missing_files(&context, &rows).await?;
+    let missing = missing_files(context, &rows).await?;
     let results = rows.into_iter().map(|row| BlockInfo {
         is_missing: missing.contains(&row.location),
         id: row.block_id,
@@ -229,20 +239,30 @@ pub async fn snapshots(
     State(context): State<Context>,
     Path((team, session_id)): Path<(TeamId, String)>,
     headers: HeaderMap,
-    times: Result<Query<Times>, axum::extract::rejection::QueryRejection>,
+    times: Result<Query<Times>, QueryRejection>,
 ) -> Result<Response, ApiError> {
     let team = context.auth.team(&headers, team, READ).await?.team.id;
+    play(&context, team, &session_id, &headers, times).await
+}
+
+pub async fn play(
+    context: &Context,
+    team: TeamId,
+    session_id: &str,
+    headers: &HeaderMap,
+    times: Result<Query<Times>, QueryRejection>,
+) -> Result<Response, ApiError> {
     let Query(times) = times.map_err(|error| ApiError::invalid("start", error.body_text()))?;
     let selection = Selection {
         start: times.start,
         end: times.end,
         ..Selection::default()
     };
-    let rows = read_rows(&context, team, &session_id, &selection).await?;
+    let rows = read_rows(context, team, session_id, &selection).await?;
     if rows.is_empty() && times.start.is_none() && times.end.is_none() {
         return Err(ApiError::NotFound);
     }
-    let pass_on = accepts_zstd(&headers);
+    let pass_on = accepts_zstd(headers);
     let mut chunks = read_chunks(context.blobs.clone(), join(rows));
     if !pass_on {
         chunks = chunks.map_ok(decompress).try_flatten().boxed();

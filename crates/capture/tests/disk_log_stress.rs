@@ -336,7 +336,9 @@ async fn stress(duration: Duration) {
     let backup = base.path().join("backup");
     let (mut seen, mut rounds, mut went_back) = (Seen::default(), 0, 0);
     let start = Instant::now();
-    while start.elapsed() < duration {
+    // On a busy machine, few rounds do much: then it takes longer, not less.
+    let enough = |seen: &Seen| seen.stored.len() > 100 && !seen.batches.is_empty();
+    while start.elapsed() < duration || (!enough(&seen) && start.elapsed() < duration * 10) {
         let mut child = Command::new(std::env::current_exe().unwrap())
             .args(["child", "--exact", "--ignored", "--nocapture"])
             .env(CHILD_DIR, &dir)
@@ -396,7 +398,7 @@ async fn stress(duration: Duration) {
         seen.check(&dir, false).await;
         rounds += 1;
     }
-    assert!(seen.stored.len() > 100 && !seen.batches.is_empty());
+    assert!(enough(&seen));
     println!(
         "{rounds} kills, went back to a copy {went_back} times, {} records, {} batches",
         seen.stored.len(),

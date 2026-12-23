@@ -1,7 +1,7 @@
 // Stands between one SDK and the server. Records what the SDK sent and what the
 // server answered, and can answer 503 in its place.
 import { createServer, request as forward, type IncomingMessage, type ServerResponse } from "node:http";
-import { gunzipSync } from "node:zlib";
+import { brotliDecompressSync, gunzipSync, inflateSync, zstdDecompressSync } from "node:zlib";
 import { setTimeout as sleep } from "node:timers/promises";
 
 export interface WireEvent {
@@ -23,6 +23,8 @@ export interface Exchange {
   own: boolean;
   retryAfter: boolean;
   events: WireEvent[];
+  /** Spans, in base64 as they came. */
+  spans?: string;
   /** A beacon, whose answer nobody reads, may get 204. */
   beacon: boolean;
   /** Ids of the events that the server took. */
@@ -31,7 +33,7 @@ export interface Exchange {
   snapshots: Map<string, number>;
 }
 
-const CAPTURE = /^\/(e|i\/v0\/e|batch|capture|track|engage|i\/v1\/analytics\/events)\/?$/;
+const CAPTURE = /^\/(e|i\/v0\/e|batch|capture|track|engage|i\/v1\/analytics\/events|i\/v1\/ai\/events|i\/v0\/ai\/(?:otel|batch))\/?$/;
 const REPLAY = /^\/s\/?$/;
 const FLAGS = /^\/(flags|decide)\/?$/;
 
@@ -71,6 +73,15 @@ function wireEvents(path: string, body: Buffer): WireEvent[] {
     const content = { event: event.event, distinct_id, properties, timestamp: event.timestamp };
     return { id: event.uuid ?? JSON.stringify(content), uuid: event.uuid, ...content };
   });
+}
+
+/** The text of an answer, which the server may compress for the SDK. */
+function plain(encoding: string | string[] | undefined, body: Buffer): string {
+  const decoders: Record<string, (data: Buffer) => Buffer> = {
+    gzip: gunzipSync, br: brotliDecompressSync, zstd: zstdDecompressSync, deflate: inflateSync,
+  };
+  const decode = decoders[String(encoding)];
+  return (decode ? decode(body) : body).toString();
 }
 
 const read = async (stream: IncomingMessage) => {
@@ -147,17 +158,18 @@ export class Proxy {
     const answer = own ? this.refusal(request) : await this.pass(request, body);
     if (own && capture) this.refuse--;
     // Recorded before the SDK can react to the answer.
-    const events = capture ? wireEvents(path, body) : [];
+    const spans = path.startsWith("/i/v0/ai/otel");
+    const events = capture && !spans ? wireEvents(path, body) : [];
     const beacon = url.searchParams.get("beacon") === "1";
     let accepted: string[] = [];
     if (answer.status === 200 && path.startsWith("/i/v1/")) {
-      const { results = {} } = JSON.parse(answer.body.toString() || "{}") as { results?: Record<string, { result: string }> };
+      const { results = {} } = JSON.parse(plain(answer.headers["content-encoding"], answer.body) || "{}") as { results?: Record<string, { result: string }> };
       accepted = Object.keys(results).filter((uuid) => ["ok", "warning"].includes(results[uuid].result));
     } else if (answer.status === 200 || (answer.status === 204 && beacon)) {
       accepted = events.map((event) => event.id);
     }
     const snapshots = new Map<string, number>();
-    if (posted && REPLAY.test(path) && answer.status === 200) {
+    if (posted && REPLAY.test(path) && (answer.status === 200 || (answer.status === 204 && beacon))) {
       for (const event of [unpack(body)].flat()) {
         const { $session_id: session, $snapshot_data: data } = event.properties;
         snapshots.set(session, (snapshots.get(session) ?? 0) + [data].flat().length);
@@ -165,6 +177,7 @@ export class Proxy {
     }
     this.exchanges.push({
       at: Date.now(), method: request.method ?? "", path, status: answer.status, own, beacon, events, accepted, snapshots,
+      ...(spans && { spans: body.toString("base64") }),
       retryAfter: answer.headers["retry-after"] !== undefined,
     });
     response.writeHead(answer.status, answer.headers);
@@ -184,7 +197,8 @@ export class Proxy {
 
   private pass(request: IncomingMessage, body: Buffer): Promise<{ status: number; headers: Json; body: Buffer }> {
     return new Promise((resolve, reject) => {
-      const headers = { ...request.headers, host: this.target.host, "content-length": String(body.length) };
+      // The answers are read here, so they come as they are.
+      const headers = { ...request.headers, host: this.target.host, "content-length": String(body.length), "accept-encoding": "identity" };
       delete (headers as Json)["transfer-encoding"];
       const outgoing = forward(
         { host: this.target.hostname, port: this.target.port, method: request.method, path: request.url, headers },

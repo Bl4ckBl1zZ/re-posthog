@@ -71,7 +71,7 @@ export function FilterBar({ parts = ['compare', 'goal'], children }: { parts?: (
           ))}
         {children}
         <Checkbox label="Clean paths" checked={search.clean ?? true} onChange={(clean) => change({ clean })} />
-        <Checkbox label="Without own people" checked={search.external ?? false} onChange={(external) => change({ external })} />
+        <Checkbox label="Leave out internal and test users" checked={search.external ?? false} onChange={(external) => change({ external })} />
       </div>
       <PropertyFilterEditor
         teamId={teamId}

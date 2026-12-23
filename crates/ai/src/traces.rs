@@ -546,7 +546,7 @@ async fn trace(
     }
     let team = access.team.id.0;
     let condition = "team_id = {team:Int64} AND startsWith(event, '$ai_') \
-        AND ai_trace_id = {id:String}";
+        AND p_ai_trace_id = {id:String}";
     let summary = format!(
         "SELECT {} FROM (SELECT *, ai_trace_id, ai_session_id, ai_model, ai_cost, \
              ai_input_tokens, ai_output_tokens, ai_latency, ai_is_error, {NAME} AS called, distinct_id AS person \

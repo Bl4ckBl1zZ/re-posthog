@@ -1,6 +1,8 @@
 mod data;
 mod playlists;
 mod recordings;
+mod session;
+mod sharing;
 
 use app_core::activity::{self, Entry};
 use app_core::auth::{Scope, TeamAccess};
@@ -31,6 +33,13 @@ pub fn routes() -> OpenApiRouter<Context> {
         routes!(recordings::bulk_delete),
         routes!(data::blocks),
         routes!(data::snapshots),
+        routes!(session::events),
+        routes!(session::console),
+        routes!(sharing::show, sharing::change),
+        routes!(sharing::renew),
+        routes!(sharing::shared),
+        routes!(sharing::shared_blocks),
+        routes!(sharing::shared_snapshots),
         routes!(playlists::list, playlists::create),
         routes!(playlists::get, playlists::update, playlists::delete),
         routes!(playlists::recordings),

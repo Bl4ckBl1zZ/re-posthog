@@ -14,19 +14,21 @@ const PERSON = ["$set", "$set_once", "$unset"];
 
 const show = (value: unknown) => JSON.stringify(value)?.slice(0, 120);
 
+/** The server may add person properties that it takes from the event. */
+function sameProperty(name: string, sent: unknown, stored: unknown): boolean {
+  if (!PERSON.includes(name)) return isDeepStrictEqual(sent, stored);
+  return Object.entries(sent ?? {}).every(([key, own]) => isDeepStrictEqual(own, (stored as Record<string, unknown>)?.[key]));
+}
+
 /** `late`: ms between the first and the accepted attempt. */
-function compareEvent(wire: WireEvent, stored: StoredEvent, late: number): string[] {
+export function compareEvent(wire: WireEvent, stored: StoredEvent, late: number): string[] {
   const problems: string[] = [];
   if (wire.event !== stored.event) problems.push(`name ${show(wire.event)} became ${show(stored.event)}`);
   if (wire.distinct_id !== stored.distinct_id) problems.push(`distinct id ${show(wire.distinct_id)} became ${show(stored.distinct_id)}`);
   const personless = wire.properties.$process_person_profile === false;
   for (const [name, value] of Object.entries(wire.properties)) {
     if (MOVED.has(name) || (personless && PERSON.includes(name)) || name.startsWith("$group_")) continue;
-    // The server may add person properties that it takes from the event.
-    const same = PERSON.includes(name)
-      ? Object.entries(value ?? {}).every(([key, own]) => isDeepStrictEqual(own, (stored.properties[name] as Record<string, unknown>)?.[key]))
-      : isDeepStrictEqual(value, stored.properties[name]);
-    if (!same) problems.push(`property ${name}: ${show(value)} became ${show(stored.properties[name])}`);
+    if (!sameProperty(name, value, stored.properties[name])) problems.push(`property ${name}: ${show(value)} became ${show(stored.properties[name])}`);
   }
   for (const name of Object.keys(stored.properties)) {
     if (!(name in wire.properties) && !ADDED.test(name)) problems.push(`property ${name} was added`);
@@ -126,7 +128,7 @@ export async function compare(api: Api, subject: Subject): Promise<{ problems: s
     const index = left.findIndex(
       (one) =>
         one.event === event && one.distinct_id === distinct_id &&
-        Object.entries(properties).every(([name, value]) => isDeepStrictEqual(one.properties[name], value)) &&
+        Object.entries(properties).every(([name, value]) => sameProperty(name, value, one.properties[name])) &&
         (!timestamp || Math.abs(Date.parse(timestamp) - Date.parse(`${one.timestamp.replace(" ", "T")}Z`)) < 3000),
     );
     if (index < 0) problems.push(`the call ${event} ${distinct_id} ${show(properties)} has no event`);
@@ -185,7 +187,8 @@ export async function compare(api: Api, subject: Subject): Promise<{ problems: s
   }
   for (const [session, count] of sessions) {
     let items: Awaited<ReturnType<Api["recording"]>> = [];
-    for (const end = Date.now() + 20_000; Date.now() < end && items.length < count; await new Promise((r) => setTimeout(r, 300))) {
+    // Uploads wait up to 30 s for others, to share a file.
+    for (const end = Date.now() + 50_000; Date.now() < end && items.length < count; await new Promise((r) => setTimeout(r, 300))) {
       items = await api.recording(team, session);
     }
     if (items.length !== count) problems.push(`recording ${session} has ${items.length} items, ${count} were accepted`);

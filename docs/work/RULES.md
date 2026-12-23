@@ -25,7 +25,7 @@ The branch `integrate` is gone. `crates/api/tests/server.rs` runs the whole serv
 Postgres: 0010 copy of app data; 0011 definitions; 0012 insights;
 0013 destinations; 0014 error tracking; 0015 surveys; 0016 experiments; 0017 web analytics;
 0018 recordings; 0019 accounts; 0020 logs; 0021 AI; 0022 cohorts,
-actions; 0023 dashboards; 0024 alerts; 0025 early access. ClickHouse: 0004 error tracking; 0005 logs; 0006 AI.
+actions; 0023 dashboards; 0024 alerts; 0025 early access; 0026 destinations (event_data); 0027 event retention; 0028 search of persons. ClickHouse: 0004 error tracking; 0005 logs; 0006 AI; 0007 insights speed; 0008 web analytics.
 Files have the number and a name; add ClickHouse ones to `crates/core/src/schema.rs`.
 
 ## Where things go
@@ -40,7 +40,7 @@ Files have the number and a name; add ClickHouse ones to `crates/core/src/schema
 Two places, both good. Take the one with the shorter queue:
 - PC: `wsl -d rewrite -e dev run --mem 3 <lane:port> '<path>' -- <cmd>`, 4 slots
   (`dev slot --status`). First choice for small checks: your build folder is still there.
-- VM: `wsl -d rewrite -e dev boat-run <lane:port> '<path>' -- <cmd>`, 8 cores each
+- VM (closed since 23 December, 04:00: the hours are used up, everything runs in local slots): `wsl -d rewrite -e dev boat-run <lane:port> '<path>' -- <cmd>`, 8 cores each
   (`dev boat-run --status`). For whole suites, large data and browsers. The hours are limited, so
   no trial runs there: check first that it compiles. Never --start or --stop. The VM gets the
   files that Git knows or does not ignore, nothing from C:, and gives back only its output.

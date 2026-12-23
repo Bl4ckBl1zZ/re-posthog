@@ -2,11 +2,13 @@
 import { bare as test, expect } from "../fixtures.ts";
 
 test("the first visitor sets the server up", async ({ page, shot }) => {
+  const { initiated } = await (await page.request.get("/_preflight/")).json();
+  test.skip(initiated, "This server has a user already, so there is no set-up. Start with an empty database.");
   await page.goto("/");
   await expect(page).toHaveURL(/\/setup$/);
   await page.getByLabel("Your name").fill("Robin");
   await page.getByLabel("E-mail").fill("robin@example.test");
-  await page.getByLabel("Password", { exact: true }).fill("short");
+  await page.getByLabel("Password", { exact: true }).fill("password");
   await page.getByLabel("Organisation").fill("Northwind");
   await page.getByLabel("First project").fill("Web shop");
   await page.getByRole("button", { name: "Create account" }).click();

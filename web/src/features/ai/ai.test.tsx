@@ -100,6 +100,13 @@ test('a colleague was faster', async () => {
   expect(await screen.findByText(/newer version/)).toBeTruthy()
 })
 
+test('says which prompts contain a prompt', async () => {
+  renderApp('/project/1/ai/prompts/support-agent')
+  const list = await screen.findByRole('list', { name: 'Contained in' })
+  expect(list.textContent).toBe('triage label production')
+  expect(within(list).getByRole('link', { name: 'triage' }).getAttribute('href')).toBe('/project/1/ai/prompts/triage')
+})
+
 test('creates a prompt', async () => {
   const { user } = renderApp('/project/1/ai/prompts')
   await user.click(await screen.findByRole('button', { name: 'New prompt' }))

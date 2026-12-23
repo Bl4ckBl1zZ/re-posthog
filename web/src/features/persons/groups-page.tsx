@@ -9,7 +9,7 @@ import { Button } from '@/components/button'
 import { Dialog, DialogActions } from '@/components/dialog'
 import { Input, TextField } from '@/components/field'
 import { Form } from '@/components/form'
-import { PageHeader } from '@/components/page'
+import { PageHeader, Panel } from '@/components/page'
 import { type GroupType, useGroupTypes } from '@/components/property-filter/api'
 import { EmptyState, ErrorState, LoadingState } from '@/components/states'
 import { type Column, DataTable } from '@/components/table'
@@ -34,11 +34,13 @@ export function AllGroupsPage() {
   if (!types.data) return <LoadingState />
   return (
     <>
-      <PageHeader title="Groups" />
-      <EmptyState title="No groups yet">
-        Groups are companies, workspaces or anything else that several persons belong to. They appear once your app calls{' '}
-        <code className="font-mono text-xs">posthog.group(&apos;company&apos;, &apos;acme&apos;)</code>.
-      </EmptyState>
+      <PageHeader title="Groups" description="Companies, workspaces or anything else that several persons belong to." />
+      <Panel>
+        <EmptyState title="No groups yet">
+          They appear once your app calls{' '}
+          <code className="font-mono text-xs">posthog.group(&apos;company&apos;, &apos;acme&apos;)</code>.
+        </EmptyState>
+      </Panel>
     </>
   )
 }

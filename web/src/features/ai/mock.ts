@@ -173,9 +173,9 @@ export const mock: MockFeature = (world) => {
     },
     'GET /api/projects/:team/llm_prompts/resolve/name/:name/': ({ params }) => {
       const other = state.others.find(({ name }) => name === params.name)
-      if (other) return { prompt: other, versions: [other], labels: [] }
+      if (other) return { prompt: other, versions: [other], labels: [], referenced_by: [] }
       if (params.name !== 'support-agent' || !state.versions[0]) throw fail(404, 'not_found', 'Not found.')
-      return { prompt: state.versions[0], versions: state.versions, labels: labels() }
+      return { prompt: state.versions[0], versions: state.versions, labels: labels(), referenced_by: [{ name: 'triage', label: 'production', version: null }] }
     },
     'PATCH /api/projects/:team/llm_prompts/name/:name/': ({ body }) => {
       const last = state.versions[0]

@@ -60,6 +60,15 @@ case $suite in
     trap clean EXIT
     node tests/sdk/run.ts "$@"
     ;;
+  sdk-ai)
+    build
+    packages tests/sdk/ai
+    uv_tool
+    [[ -x $LANE_DIR/python/ai/bin/python ]] || uv venv -q --python 3.13 "$LANE_DIR/python/ai"
+    uv pip install -q --python "$LANE_DIR/python/ai/bin/python" -r tests/sdk/ai/python.txt
+    trap clean EXIT
+    node tests/sdk/ai/run.ts "$@"
+    ;;
   e2e)
     build
     packages tests/e2e
@@ -80,7 +89,7 @@ case $suite in
   clean) clean ;;
   *)
     sed -n '2,3p' "$0"
-    echo "suites: sdk, load [idle|month|bursts|overload|soak], persons, crash, e2e, faults, clean"
+    echo "suites: sdk, sdk-ai, load [idle|month|bursts|overload|soak], persons, crash, e2e, faults, clean"
     echo "options: --quick --standin --faults a,b=1 --seed N --minutes N --outage SECONDS --only NAME"
     exit 2
     ;;

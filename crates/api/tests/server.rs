@@ -50,6 +50,9 @@ async fn events_go_in_and_come_out() {
     })
     .await;
 
+    // Otherwise the person here gets the id 1, which other tests expect to be theirs.
+    app_core::testing::seed(&app_core::testing::context()).await;
+
     // A person signs up and gets a project.
     let person = uuid::Uuid::new_v4().simple().to_string();
     let answer = http

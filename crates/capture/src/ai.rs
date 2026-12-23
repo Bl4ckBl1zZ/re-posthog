@@ -28,8 +28,8 @@ use crate::timestamp::{Times, parse_sent_at};
 /// Of the body, also when it is unpacked.
 const MAX_BYTES: usize = 25 * 1024 * 1024;
 const MAX_EVENT_PART: usize = 32 * 1024;
-/// PostHog's limit for other events is 1 MB, which long conversations exceed.
-pub const MAX_EVENT: usize = 8 * 1024 * 1024;
+/// PostHog's limits: 12 MB for AI events and 1 MB for others.
+pub const MAX_EVENT: usize = 12_000_000;
 
 pub async fn handle(context: Context, intake: Arc<Intake>, request: Request) -> Response {
     let (head, body) = request.into_parts();

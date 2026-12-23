@@ -34,6 +34,7 @@ use crate::hogql::{
 };
 use crate::insights::{CompareInput, Insight, laid_over};
 use crate::queue::{Queue, Slot, Who};
+use crate::traces;
 use crate::web;
 use crate::work::aside;
 
@@ -836,7 +837,7 @@ fn unwrap(mut query: &Value) -> &Value {
 }
 
 impl Engine {
-    async fn hogql(
+    pub(crate) async fn hogql(
         &self,
         target: &Target,
         node: &Value,
@@ -952,6 +953,9 @@ impl QueryEngine for Engine {
             "FunnelsQuery" => insight.funnels(&laid_over(node, &request)?).await,
             "HogQLQuery" => self.hogql(&target, node, &request).await,
             "EventsQuery" => self.events(&target, node).await,
+            kind if traces::KINDS.contains(&kind) => {
+                traces::run(self, &target, &laid_over(node, &request)?, &request).await
+            }
             kind if web::KINDS.contains(&kind) => {
                 web::run(&insight, &laid_over(node, &request)?).await
             }

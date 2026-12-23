@@ -206,6 +206,8 @@ export interface PromptDetail {
   prompt: Prompt
   versions: Prompt[]
   labels: { name: string; version: number }[]
+  /** Prompts that contain this one, by a label or a version of it. */
+  referenced_by: { name: string; label: string | null; version: number | null }[]
 }
 
 const promptPath = (teamId: number, name: string, rest = '') =>

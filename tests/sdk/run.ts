@@ -58,7 +58,7 @@ const node = (version: string, name: string): Client => ({
 });
 const clients: Client[] = [
   web("1.467.3", "npm"), web("1.467.3", "loader"), web("1.150.0", "npm"), web("1.150.0", "loader"),
-  node("6.13.3", "posthog-node"), node("4.18.0", "posthog-node-4"),
+  node("6.13.2", "posthog-node"), node("4.18.0", "posthog-node-4"),
   python("8.20.1"), python("3.25.0"),
 ].filter((client) => !only || only.split(",").some((part) => client.name.includes(part)));
 if (clients.length === 0) throw new Error(`no SDK matches ${only}`);

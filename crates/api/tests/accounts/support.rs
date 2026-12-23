@@ -172,6 +172,11 @@ impl Server {
         app_core::schema::migrate_postgres(&context.postgres)
             .await
             .unwrap();
+        // Other tests expect the user with id 1 to be theirs.
+        sqlx::query("SELECT setval('users_id_seq', 100000) FROM users_id_seq WHERE last_value < 100000")
+            .execute(&context.postgres)
+            .await
+            .unwrap();
         let pool = context.postgres.clone();
         let mails = Arc::new(LogMailer::default());
         let accounts = Accounts::new(pool.clone(), &context.config, context.secrets.clone());

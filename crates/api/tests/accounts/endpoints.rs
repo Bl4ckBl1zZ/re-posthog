@@ -125,6 +125,7 @@ fn cases() -> Vec<Case> {
             .bad([
                 json!({ "password": "new password" }),
                 json!({ "password": "short", "current_password": PASSWORD }),
+                json!({ "password": "password", "current_password": PASSWORD }),
                 json!({ "set_current_organization": Uuid::new_v4() }),
                 json!({ "set_current_team": -1 }),
                 json!({ "settings": { "x": "x".repeat(70_000) } }),

@@ -1,6 +1,6 @@
 // Starts the built binary with new databases and runs the Playwright tests on it.
 import { spawn } from "node:child_process";
-import { existsSync, readdirSync, writeFileSync } from "node:fs";
+import { existsSync, globSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { app, finish, only, quick, standin } from "../../tools/test/lib/options.ts";
 import { results, SERVICES, Stack } from "../../tools/test/lib/stack.ts";
@@ -10,8 +10,8 @@ console.log(`e2e: results in ${directory}`);
 const stack = await Stack.start(app);
 let code: number;
 try {
-  // The set-up runs in any case: the others depend on it.
-  const filter = [...(only ? ["--grep", `${only}|sets the server up`] : []), ...(quick ? ["--grep-invert", "@slow"] : [])];
+  // The set-up runs in any case: the others depend on it. E2E_NO_SETUP=1 leaves it out.
+  const filter = [...(only ? ["--grep", `${only}|sets the server up`] : []), ...(quick ? ["--grep-invert", "@slow"] : []), ...(process.env.E2E_NO_SETUP ? ["--no-deps"] : [])];
   code = await new Promise((resolve, reject) => {
     const child = spawn("node_modules/.bin/playwright", ["test", ...filter], {
       cwd: import.meta.dirname,
@@ -25,6 +25,10 @@ try {
   for (const service of SERVICES) writeFileSync(join(directory, `${service}.log`), await stack.logs(service, 2000));
 } finally {
   await Stack.clean();
+}
+// All that comes back from a VM is the output.
+for (const file of code === 0 ? [] : globSync(join(directory, "traces/*/error-context.md"))) {
+  console.log(`\n${file}\n${readFileSync(file, "utf8").slice(0, 5000)}`);
 }
 const pictures = join(directory, "screenshots");
 if (existsSync(pictures)) {
