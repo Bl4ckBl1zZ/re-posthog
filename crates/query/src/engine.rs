@@ -10,7 +10,7 @@ use app_core::error::ApiError;
 use app_core::ids::{TeamId, UserId};
 use app_core::persons::PersonStore;
 use app_core::query::{
-    Freshness, PERSON_COLUMNS, People, QueryEngine, QueryRequest, QueryResponse,
+    Freshness, PERSON_COLUMNS, People, QueryEngine, QueryRequest, QueryResponse, Waits,
 };
 use app_core::teams::{Team, TeamDirectory};
 use async_trait::async_trait;
@@ -1031,6 +1031,10 @@ impl QueryEngine for Engine {
 
     fn waits(&self, team: TeamId, user: Option<UserId>, name: &str) -> Option<Waits> {
         self.queue.waits((team, user), name)
+    }
+
+    fn stop(&self) {
+        self.queue.stop();
     }
 
     async fn people(&self, team: TeamId, query: &Value) -> Result<People, ApiError> {

@@ -97,6 +97,9 @@ pub trait QueryEngine: Send + Sync {
         None
     }
 
+    /// The server stops: queries that wait end at once, and no more begin.
+    fn stop(&self) {}
+
     /// All persons of an `ActorsQuery` or of a `HogQLQuery` that has one of
     /// [`PERSON_COLUMNS`], in one run and without the limits of a page.
     async fn people(&self, team: TeamId, query: &Value) -> Result<People, ApiError> {

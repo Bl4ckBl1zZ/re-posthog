@@ -42,6 +42,7 @@ pub(crate) struct Queue {
 struct State {
     free: usize,
     has_long: bool,
+    is_stopped: bool,
     /// Those with queries that wait. The first one is next, and then goes to the end.
     turns: VecDeque<(Who, VecDeque<Waiting>)>,
 }
@@ -142,6 +143,7 @@ impl Queue {
         let state = State {
             free: slots,
             has_long: false,
+            is_stopped: false,
             turns: VecDeque::new(),
         };
         Self {
@@ -167,6 +169,9 @@ impl Queue {
                 waiting.retain(|one| !one.sender.is_closed());
             }
             state.turns.retain(|(_, waiting)| !waiting.is_empty());
+            if state.is_stopped {
+                return None;
+            }
             let size = |waiting: &VecDeque<Waiting>| {
                 let bytes: usize = waiting.iter().map(|one| one.bytes).sum();
                 (waiting.len(), bytes)
@@ -197,6 +202,13 @@ impl Queue {
         };
         go_on(&self.state);
         tokio::time::timeout(patience, turn).await.ok()?.ok()
+    }
+
+    /// Ends all that wait. Those that run go on.
+    pub(crate) fn stop(&self) {
+        let mut state = lock(&self.state);
+        state.is_stopped = true;
+        state.turns.clear();
     }
 
     /// Whether a query of this person's request waits. `None` if all of them run.
@@ -230,6 +242,8 @@ impl Drop for Slot {
 
 #[cfg(test)]
 mod tests {
+    use std::task::Poll;
+
     use super::*;
 
     const LONG: Duration = Duration::from_secs(5);
@@ -374,5 +388,57 @@ mod tests {
         drop(second);
         assert!(queue.slot(who(1, 3), 1, SLOW, LONG).await.is_some());
         assert!(queue.slot(who(1, 3), 1, ALONE, LONG).await.is_some());
+    }
+
+    #[tokio::test]
+    async fn a_stopping_server_ends_what_waits() {
+        let queue = Queue::new(1);
+        let running = queue.slot(who(1, 1), 1, Need::default(), LONG).await;
+        let mut normal = Box::pin(queue.slot(who(1, 2), 1, Need::default(), LONG));
+        let mut long = Box::pin(queue.slot(who(1, 3), 1, SLOW, LONG));
+        assert!(futures::poll!(&mut normal).is_pending());
+        assert!(futures::poll!(&mut long).is_pending());
+        queue.stop();
+        assert!(matches!(futures::poll!(normal), Poll::Ready(None)));
+        assert!(matches!(futures::poll!(long), Poll::Ready(None)));
+        drop(running);
+        let late = queue.slot(who(1, 1), 1, Need::default(), LONG);
+        assert!(late.await.is_none());
+    }
+
+    /// Each time one of many normal queries ends, others are there already.
+    #[tokio::test]
+    async fn a_stream_of_others_does_not_starve_one_that_runs_alone() {
+        let queue = Queue::new(2);
+        let long = queue.slot(who(1, 1), 1, SLOW, LONG).await;
+        let mut alone = Box::pin(queue.slot(who(1, 2), 1, ALONE, LONG));
+        assert!(futures::poll!(&mut alone).is_pending());
+        // They pass as long as the long query runs.
+        let mut running = queue.slot(who(1, 3), 1, Need::default(), LONG).await;
+        let mut stream = VecDeque::new();
+        for user in 4..24 {
+            let mut next = Box::pin(queue.slot(who(1, user), 1, Need::default(), LONG));
+            assert!(futures::poll!(&mut next).is_pending());
+            stream.push_back(next);
+        }
+        drop(running.take());
+        let second = stream.pop_front().unwrap().await;
+        assert!(second.is_some());
+        // Then only the one that runs already ends before it.
+        drop(long);
+        assert!(futures::poll!(&mut alone).is_pending());
+        assert!(futures::poll!(&mut stream[0]).is_pending());
+        drop(second);
+        let slot = futures::poll!(&mut alone);
+        let Poll::Ready(Some(slot)) = slot else {
+            panic!("someone passed");
+        };
+        for next in &mut stream {
+            assert!(futures::poll!(next).is_pending());
+        }
+        drop(slot);
+        for next in stream {
+            assert!(next.await.is_some());
+        }
     }
 }
