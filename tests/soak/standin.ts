@@ -11,7 +11,8 @@ export interface Received {
   hook: Record<string, string[]>;
   repeated: number;
   chat: Record<string, number>;
-  errors: string[];
+  /** The ids of the messages about issues, by path. */
+  issues: Record<"/errors" | "/reopened" | "/spiking", string[]>;
   alerts: number;
   unexpected: string[];
 }
@@ -22,7 +23,7 @@ class Receiver {
   /** Requests to the webhook that had come before. */
   repeated = 0;
   readonly chat = new Map<string, number>();
-  readonly errors = new Set<string>();
+  readonly issues = { "/errors": new Set<string>(), "/reopened": new Set<string>(), "/spiking": new Set<string>() };
   alerts = 0;
   readonly unexpected: string[] = [];
   private refused = new Set<string>();
@@ -45,7 +46,11 @@ class Receiver {
     hook: Object.fromEntries([...this.hook].map(([uuid, ids]) => [uuid, [...ids]])),
     repeated: this.repeated,
     chat: Object.fromEntries(this.chat),
-    errors: [...this.errors],
+    issues: {
+      "/errors": [...this.issues["/errors"]],
+      "/reopened": [...this.issues["/reopened"]],
+      "/spiking": [...this.issues["/spiking"]],
+    },
     alerts: this.alerts,
     unexpected: this.unexpected,
   });
@@ -79,7 +84,9 @@ class Receiver {
         this.chat.set(text, (this.chat.get(text) ?? 0) + 1);
         return void response.writeHead(200).end("ok");
       case "/errors":
-        this.errors.add(uuid);
+      case "/reopened":
+      case "/spiking":
+        this.issues[request.url].add(uuid);
         return void response.writeHead(200).end("ok");
       case "/alert":
         this.alerts++;

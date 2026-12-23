@@ -131,7 +131,7 @@ case $suite in
     uv_tool
     tests/sdk/python/install
     trap clean EXIT
-    node --test --test-reporter=dot tools/test/lib/sampler.test.ts
+    node --test --test-reporter=dot tools/test/lib/sampler.test.ts tools/test/lib/awake.test.ts
     node tools/test/faults.ts "$@"
     ;;
   skipped) tools/test/skipped "$@" ;;
