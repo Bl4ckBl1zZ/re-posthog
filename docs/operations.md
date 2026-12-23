@@ -54,6 +54,14 @@ hide lost events. It stays up, answers SDKs with 503, so they keep their events 
 again, and says in its output and on the page about the instance what is missing. It looks
 again every 30 seconds.
 
+| It says `NO EVENTS ARE ACCEPTED:` and | |
+|---|---|
+| `THE LOG IS MISSING` | No log in `/data/log`, but there was one. With `and /data has blobs, ingest`, only the log is gone; without it, the whole volume is another one |
+| `the log in /data/log is another one` | The data volume of another installation |
+| `THE LOG IS TOO OLD: at least … records that it had are not in it` | An older copy of the right log |
+
+`install` and `update` then end with an error and show this text.
+
 - Usually the data volume is not mounted, or it is the wrong one. Mount the right one.
 - If the log is really gone, or you want to use what is there:
   `docker compose exec app /analytics log accept`. Without a log it makes a new one. Events
@@ -63,6 +71,9 @@ It also refuses a log that lacks records which the database has seen in it: that
 copy, for example one that was copied by hand to a new machine while the app still ran. Stop
 the app, copy `/data` again and start it there. If only Postgres is from a backup and the log
 stayed, the app goes on.
+
+If the data volume is lost, also in Dokploy, for example because it deleted unused
+volumes: start the stack, and restore the newest backup, without what came after it, with `./analytics restore <backup>`.
 
 A restore needs nothing of this: a restored log says which log it is a copy of.
 
