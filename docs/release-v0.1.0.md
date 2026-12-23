@@ -54,7 +54,7 @@ Found by reading code and tests at `7fc77b15`; [completeness.md](completeness.md
 | 6 hours without a break | **OPEN:** still running, on the older `96e1db1b` |
 | The images for x86 and ARM start, answer and pass their self-test | Passed, ARM under emulation. Countries and cities: passed on x86, not run on ARM |
 | Install, backup, restore, update and Dokploy with the final image | **OPEN:** only run on earlier versions, [see below](#install-backup-and-update) |
-| The whole [move runbook](move-runbook.md) beside a real PostHog, with source maps | **OPEN** |
+| The whole [move runbook](move-runbook.md) beside a real PostHog, with made-up data | Passed, also the way back, a second copy and the closing. 16 of 16 kinds of exceptions stayed in their moved issue, one of them with a source map. 104 of 104 answers of web analytics were the same before and after. A first try was repeated for a fault in the test's own script |
 
 ### The 7 failed server tests
 
@@ -217,8 +217,8 @@ minutes. If ClickHouse's disk dies in the moment of a write, the events of about
 
 ## Install, back up, move
 
-**No version is published, so the first command of the install page fails.** Until then, build the image yourself; the page
-says how.
+**No version is published yet.** v0.1.0 will come as a file for each architecture, with its source in the branch
+`release-v0.1.0` and without a tag. The first command of the install page fails for it; the lines below that command there are the right ones.
 
 | | |
 |---|---|
@@ -237,14 +237,12 @@ The copy takes about 3.3 minutes for each million events, measured up to 6 milli
 - [ ] **OPEN** Unit tests of the web app on `1107cf16`
 - [ ] **OPEN** Idle, changes of persons under load, and a move of surveys on `1107cf16`
 - [ ] **OPEN** The run over 90 million events
-- [ ] **OPEN** The move runbook beside a real PostHog, with source maps
 - [ ] **OPEN** The end of the 6-hour run
 - [ ] **OPEN** Install, backup, restore, update and Dokploy with the final image
 - [ ] **OPEN, a condition:** a first run on a real ARM server. The [early check](move-early-check.md) can give it, if that server is
       ARM. It shows that the program runs there, not yet the whole stack with its databases and proxy
 - [ ] **OPEN** Freeze the migrations. That is a new commit, so **both images must be built and tested once more**: those of `1107cf16`
       cannot be published as v0.1.0
-- [ ] **OPEN** The tag, and publishing the images. It needs a login that may write packages. `git clone --branch v0.1.0` was
-      only tried with a local copy of the repository
+- [ ] **OPEN** The files for both architectures and the branch `release-v0.1.0`
 - [ ] **OPEN** Clean-up: the rented machines and the saved one, containers, volumes and folders of the tests on the development
       machine, worktrees and branches. Volumes without a label of this project have an unknown owner and must stay
