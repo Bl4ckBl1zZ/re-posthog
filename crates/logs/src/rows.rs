@@ -26,6 +26,9 @@ pub const ORIGINAL_TIMESTAMP: &str = "posthog.original_timestamp";
 /// Longer names and values are not suggested in filters.
 const MAX_SUGGESTED: usize = 256;
 const ROW_OVERHEAD: usize = 512;
+/// Names, quotes and the time of an event or a link of a span, in a JSON text.
+const EVENT: usize = 96;
+const LINK: usize = 72;
 /// Of all suggestions of a batch, once as they are and once as rows. The others come again with
 /// later logs, or are missing in the lists of filters. No log is lost by it.
 const MAX_SUGGESTIONS: usize = 32 << 20;
@@ -140,6 +143,34 @@ impl Source {
             attributes,
         }
     }
+}
+
+/// In the order of the names, like all JSON here.
+#[derive(Serialize)]
+struct EventJson {
+    attributes: Attributes,
+    name: String,
+    timestamp: Option<String>,
+}
+
+#[derive(Serialize)]
+struct LinkJson {
+    attributes: Attributes,
+    span_id: String,
+    trace_id: String,
+}
+
+/// One after the other: an empty event has two bytes in an upload, and as a value hundreds.
+fn json_list(items: impl Iterator<Item = impl Serialize>) -> serde_json::Result<String> {
+    let mut out = vec![b'['];
+    for (n, item) in items.enumerate() {
+        if n > 0 {
+            out.push(b',');
+        }
+        serde_json::to_writer(&mut out, &item)?;
+    }
+    out.push(b']');
+    String::from_utf8(out).map_err(serde::ser::Error::custom)
 }
 
 fn map(attributes: Vec<KeyValue>) -> Attributes {
@@ -273,11 +304,12 @@ pub fn estimate(signal: Signal, body: &[u8]) -> Result<Estimate, String> {
                         sum += status.map_or(0, |status| escapes(&status.message, 1));
                         // They are a JSON text in the row.
                         for event in &span.events {
-                            sum += escapes(&event.name, 2) + of_pairs(&event.attributes, 2);
+                            sum += EVENT + escapes(&event.name, 2);
+                            sum += of_pairs(&event.attributes, 2);
                         }
                         let links = span.links.iter();
                         sum += links
-                            .map(|link| of_pairs(&link.attributes, 2))
+                            .map(|link| LINK + of_pairs(&link.attributes, 2))
                             .sum::<usize>();
                         is_unique |= is_exact(span.start_time_unix_nano)
                             || span.span_id.iter().any(|byte| *byte != 0);
@@ -534,26 +566,17 @@ impl Rows {
             &attributes,
             expires_at,
         );
-        let events: Vec<Value> = span
-            .events
-            .into_iter()
-            .map(|event| {
-                let time = from_nanos(event.time_unix_nano).map(|time| time.to_rfc3339());
-                json!({"name": event.name, "timestamp": time, "attributes": map(event.attributes)})
-            })
-            .collect();
-        let links: Vec<Value> = span
-            .links
-            .into_iter()
-            .map(|link| {
-                json!({"trace_id": hex::<16>(&link.trace_id), "span_id": hex::<8>(&link.span_id),
-                    "attributes": map(link.attributes)})
-            })
-            .collect();
-        let (events, links) = (
-            serde_json::to_string(&events)?,
-            serde_json::to_string(&links)?,
-        );
+        let events = span.events.into_iter().map(|event| EventJson {
+            attributes: map(event.attributes),
+            name: event.name,
+            timestamp: from_nanos(event.time_unix_nano).map(|time| time.to_rfc3339()),
+        });
+        let links = span.links.into_iter().map(|link| LinkJson {
+            attributes: map(link.attributes),
+            span_id: hex::<8>(&link.span_id),
+            trace_id: hex::<16>(&link.trace_id),
+        });
+        let (events, links) = (json_list(events)?, json_list(links)?);
         let status = span.status.unwrap_or_default();
         let row = SpanRow {
             team_id: target.team,
@@ -960,6 +983,57 @@ mod tests {
         );
         let bytes = rows.suggestions().len();
         assert!((10_000..1_000_000).contains(&bytes), "{bytes}");
+    }
+
+    /// 400 KB with 5,000 attributes took over 2 GB, again after each start.
+    #[test]
+    fn the_name_of_a_service_is_not_repeated_wherever_the_attributes_are() {
+        let many: Vec<Value> = (0..5000)
+            .map(|n| json!({"key": format!("k{n}"), "value": {"stringValue": "v"}}))
+            .collect();
+        let name = json!({"key": "service.name", "value": {"stringValue": "s".repeat(400_000)}});
+        let mut with_many = many.clone();
+        with_many.push(name.clone());
+        for (signal, all, group, row) in [
+            (Signal::Logs, "resourceLogs", "scopeLogs", "logRecords"),
+            (Signal::Traces, "resourceSpans", "scopeSpans", "spans"),
+        ] {
+            for (resource, own) in [(json!([name]), json!(many)), (json!(with_many), json!([]))] {
+                let mut rows = check(
+                    signal,
+                    &json!({all: [{"resource": {"attributes": resource},
+                        group: [{row: [{"attributes": own}]}]}]}),
+                );
+                assert!(rows.suggestions.len() >= 5000, "{all}");
+                assert!(rows.suggested < 8_000_000, "{all}: {}", rows.suggested);
+                let bytes = rows.suggestions().len();
+                assert!((100_000..3_000_000).contains(&bytes), "{all}: {bytes}");
+            }
+        }
+    }
+
+    #[test]
+    fn events_and_links_of_a_span_are_the_same_json() {
+        let attributes = json!([{"key": "b", "value": {"stringValue": "\""}},
+            {"key": "a", "value": {"intValue": "1"}}]);
+        let mut request = json!({"resourceSpans": [{"scopeSpans": [{"spans": [{
+            "events": [{"name": "e", "timeUnixNano": "1000000000", "attributes": attributes}, {}],
+            "links": [{"traceId": "0102030405060708090a0b0c0d0e0f10", "spanId": "0102030405060708",
+                "attributes": attributes}]}]}]}]});
+        let rows = check(Signal::Traces, &request);
+        let row: Value = serde_json::from_slice(&rows.spans).unwrap();
+        assert_eq!(
+            row["events"],
+            r#"[{"attributes":{"a":"1","b":"\""},"name":"e","timestamp":"1970-01-01T00:00:01+00:00"},{"attributes":{},"name":"","timestamp":null}]"#
+        );
+        assert_eq!(
+            row["links"],
+            r#"[{"attributes":{"a":"1","b":"\""},"span_id":"0102030405060708","trace_id":"0102030405060708090a0b0c0d0e0f10"}]"#
+        );
+        // Tiny ones are in the estimate with what they take.
+        let span = &mut request["resourceSpans"][0]["scopeSpans"][0]["spans"][0];
+        *span = json!({"events": vec![json!({}); 20_000], "links": vec![json!({}); 20_000]});
+        check(Signal::Traces, &request);
     }
 
     #[test]
