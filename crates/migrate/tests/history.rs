@@ -2550,3 +2550,55 @@ async fn logs_that_we_have_sent_there_are_not_copied() {
     }
     history.end().await;
 }
+
+/// The numbers and ids fit, but what is in the rows does not.
+#[tokio::test]
+async fn a_changed_log_or_span_is_found() {
+    let history = History::new("history_logs_contents").await;
+    history.source(OLD_LOGS);
+    history.source(
+        "TRUNCATE TABLE logs34; TRUNCATE TABLE logs32; \
+         INSERT INTO logs34 (uuid, team_id, trace_id, span_id, timestamp, observed_timestamp, \
+         body, severity_text, severity_number, service_name, resource_attributes, \
+         attributes_map_str) SELECT concat('00000000-0000-7000-8000-0000000000f', \
+         toString(number)), 1, 'AQIDBAUGBwgJCgsMDQ4PEA==', '', now64(6) - INTERVAL 1 DAY, \
+         now64(6), 'it''s', 'info', 9, 'shop', map('host.name', 'a1'), \
+         map('n__str', '440.0', 'list__str', '[1, 2]', 'empty__str', '') FROM numbers(3);",
+    );
+    let changed = "rows with another content than at the source";
+    let (code, report) = history.report(&["copy", "--logs"]).await;
+    assert!([0, 3, 4].contains(&code), "{:#?}", findings(&report));
+    let (_, report) = history.report(&["verify", "--logs"]).await;
+    assert!(!has(&report, changed), "{:#?}", findings(&report));
+    let text = report.to_string();
+    assert!(text.contains("Contents, by a sample of each day"), "{text}");
+
+    for (table, change) in [
+        (
+            "logs",
+            "attributes = mapUpdate(attributes, map('n', '440')) WHERE \
+             uuid = '00000000-0000-7000-8000-0000000000f1'",
+        ),
+        (
+            "trace_spans",
+            "events = replace(events, 'slow', 'fast') WHERE true",
+        ),
+    ] {
+        history
+            .sql(&format!(
+                "ALTER TABLE {table} UPDATE {change} AND team_id = {ONE} SETTINGS mutations_sync = 2"
+            ))
+            .await;
+    }
+    let (code, report) = history.report(&["verify", "--logs"]).await;
+    assert_eq!(code, 4, "{:#?}", findings(&report));
+    for what in ["logs", "spans"] {
+        let text = format!("{what} [environment 1] {changed}, in a sample of each day (1)");
+        assert!(has(&report, &text), "{text}: {:#?}", findings(&report));
+    }
+    let text = report.to_string();
+    for field in ["attributes (1)", "events (1)"] {
+        assert!(text.contains(field), "{field}: {text}");
+    }
+    history.end().await;
+}

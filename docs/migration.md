@@ -176,7 +176,9 @@ people would get everything twice. `verify` warns about it.
 the old project had set. It says for each environment how many rows were too old. To bring more,
 set a longer time under Logs, Settings first. The copy can be stopped and repeated: a row keeps
 its id, and only rows that are not here are stored. `migrate verify --logs` compares the ids and
-lists the numbers by service and day. `cutover --finish` does both once more. Saved views and
+lists the numbers by service and day. It also compares the contents of about 1,000 logs and 1,000
+spans of each day, others at each run, and names the fields that differ. Not all of them, since the
+old server would have to read everything once more. `cutover --finish` does both once more. Saved views and
 the attributes that link persons and sessions come with `migrate copy`.
 
 - **The mirror.** With `MIRROR_URL`, uploads to `/i/v1/logs` and `/i/v1/traces` go to the old

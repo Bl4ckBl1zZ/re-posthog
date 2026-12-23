@@ -83,6 +83,10 @@ const TWICE: Reason = (
     "rows that the source has twice, with the same id. They are here once",
 );
 const MISSING: Reason = (Severity::Blocker, "rows of the source that are not here");
+const OTHER_CONTENT: Reason = (
+    Severity::Blocker,
+    "rows with another content than at the source, in a sample of each day",
+);
 pub const LATE: Reason = (
     Severity::Blocker,
     "rows that have arrived at the source since the last copy. Run `migrate copy --logs` again",
@@ -1057,6 +1061,7 @@ pub async fn verify(history: &History<'_>) -> Result<Section> {
     let mut section = Section::new("logs", "Logs and spans");
     let mut notes = Notes::default();
     let (mut totals, mut all) = (Vec::new(), Vec::new());
+    let mut contents = Vec::new();
     for kind in [Kind::Logs, Kind::Spans] {
         let old = Old::find(history, kind);
         old.note_unusable(&mut notes);
@@ -1071,10 +1076,14 @@ pub async fn verify(history: &History<'_>) -> Result<Section> {
             let team = Pair { there, here };
             let mut tally = Tally::default();
             let (mut sum, mut sent, mut nameless_rows) = (Look::default(), 0, 0);
+            let mut sample = Sample::default();
             for day in &days {
                 let services = compare(history, &old, team, day.day, began, &mut tally).await?;
                 sent += check_sent(history, &old, team, day.day, &mut tally).await?;
                 nameless_rows += nameless(history, &old, team, day.day).await?;
+                sample
+                    .day(history, &old, team, day.day, started, &mut tally)
+                    .await?;
                 for (service, look) in services {
                     sum.there += look.there;
                     sum.missing += look.missing;
@@ -1108,7 +1117,20 @@ pub async fn verify(history: &History<'_>) -> Result<Section> {
             let findings = tally.findings(kind.things(), &format!("environment {there}"));
             let id = UnitId::new(TEAMS, format!("{there}/{}", kind.table()));
             history.progress.save(&id, &unit, VERIFY, &findings).await?;
-            let result = if sum.missing > 0 { "differs" } else { "fits" };
+            let fields = sample.fields.iter();
+            let fields: Vec<String> = fields.map(|(name, n)| format!("{name} ({n})")).collect();
+            contents.push(vec![
+                json!(there),
+                json!(kind.things()),
+                json!(sample.compared),
+                json!(sample.different),
+                json!(fields.join(", ")),
+            ]);
+            let result = if sum.missing > 0 || sample.different > 0 {
+                "differs"
+            } else {
+                "fits"
+            };
             let (count, things) = (sum.there, kind.things());
             history.say(&format!("environment {there}: {count} {things}, {result}"));
         }
@@ -1139,7 +1161,275 @@ pub async fn verify(history: &History<'_>) -> Result<Section> {
     // What differs first, since a table in a report has an end.
     all.sort_by_key(|row| row[6] == json!(0));
     section.table("By service and day", &columns, all);
+    let columns = [
+        "environment",
+        "what",
+        "compared",
+        "different",
+        "fields that differ",
+    ];
+    section.whole_table("Contents, by a sample of each day", &columns, contents);
     Ok(section)
+}
+
+/// Rows of both sides, field by field. A checksum over everything would make the source read
+/// all of it once more, as the copy has done.
+#[derive(Default)]
+struct Sample {
+    compared: usize,
+    different: usize,
+    /// How many rows differ in it.
+    fields: BTreeMap<&'static str, usize>,
+}
+
+impl Sample {
+    /// About a thousand rows: some of several minutes, others at the next run.
+    async fn day(
+        &mut self,
+        history: &History<'_>,
+        old: &Old<'_>,
+        team: Pair,
+        day: NaiveDate,
+        started: DateTime<Utc>,
+        tally: &mut Tally,
+    ) -> Result<()> {
+        const ROWS: u64 = 1000;
+        const MINUTES: u64 = 10;
+        let minutes = old.minutes(history, team.there, span(day)).await?;
+        let mut work = Work::new(Vec::new());
+        if minutes.iter().map(|minute| minute.rows).sum::<u64>() <= ROWS {
+            work.0.push((span(day), ALL));
+        } else {
+            let step = (minutes.len() as u64).div_ceil(MINUTES).max(1);
+            let first = started.timestamp().unsigned_abs() % step;
+            let chosen = minutes.iter().skip(first as usize).step_by(step as usize);
+            work.0.extend(chosen.map(|minute| {
+                let parts = minute.rows.div_ceil(ROWS / MINUTES).min(MOST_PARTS.into());
+                let span = (minute.minute, minute.minute + MINUTE);
+                (span, (0, u32::try_from(parts).unwrap_or(1)))
+            }));
+        }
+        let whole = old.whole();
+        while let Some((span, part)) = work.0.pop() {
+            let there: Vec<Row> = match old.ask(history, &whole, team.there, span, part).await {
+                Ok(rows) => rows,
+                Err(error) => {
+                    work.split(span, part, error)?;
+                    continue;
+                }
+            };
+            let ids: Vec<Uuid> = there.iter().map(|row| row.id).collect();
+            let here = rows_here(history, old.kind, team.here, span, &ids).await?;
+            for row in there {
+                // One that is missing is found elsewhere.
+                let Some(here) = here.get(&row.id) else {
+                    continue;
+                };
+                self.compared += 1;
+                let differ = differences(&row, here);
+                if !differ.is_empty() {
+                    self.different += 1;
+                    tally.add(OTHER_CONTENT, row.id);
+                }
+                for field in differ {
+                    *self.fields.entry(field).or_default() += 1;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Copied rows in the form of those of the source.
+async fn rows_here(
+    history: &History<'_>,
+    kind: Kind,
+    team: TeamId,
+    (from, to): Span,
+    ids: &[Uuid],
+) -> Result<HashMap<Uuid, Row>> {
+    let own = match kind {
+        Kind::Logs => {
+            "body AS body_, toString(severity_text) AS severity_text_, \
+             toInt64(severity_number) AS severity_number_, event_name AS event_name_, \
+             toInt64(trace_flags) AS trace_flags_"
+        }
+        Kind::Spans => {
+            "parent_span_id AS parent_span_id_, trace_state AS trace_state_, \
+             toString(name) AS name_, toInt64(kind) AS kind_, toInt64(flags) AS flags_, \
+             toInt64(status_code) AS status_code_, \
+             toUnixTimestamp64Micro(end_time) AS end_time_, \
+             JSONExtractArrayRaw(events) AS events_, JSONExtractArrayRaw(links) AS links_"
+        }
+    };
+    let sql = format!(
+        "SELECT uuid AS id, toUInt8(0) AS has_ending, toUInt8(0) AS is_broken, \
+         toUnixTimestamp64Micro(timestamp) AS timestamp_, \
+         toUnixTimestamp64Micro(observed_timestamp) AS observed_timestamp_, \
+         resource_attributes AS resource_, attributes AS attributes_, trace_id AS trace_id_, \
+         span_id AS span_id_, toString(service_name) AS service_name_, \
+         instrumentation_scope AS instrumentation_scope_, {own} FROM {} \
+         WHERE team_id = {{team:Int64}} AND timestamp >= toDateTime64({{from:Int64}}, 6) \
+         AND timestamp < toDateTime64({{to:Int64}}, 6) AND is_copy \
+         AND uuid IN {{uuids:Array(UUID)}}",
+        kind.table()
+    );
+    let mut found = HashMap::new();
+    for ids in ids.chunks(UUIDS) {
+        let rows = history.clickhouse.statement(sql.clone()).timeout(TIMEOUT);
+        let rows = rows
+            .param("team", team)
+            .param("from", from)
+            .param("to", to)
+            .param_array("uuids", ids.iter().map(Uuid::to_string));
+        found.extend(
+            rows.rows::<Row>()
+                .await?
+                .into_iter()
+                .map(|row| (row.id, row)),
+        );
+    }
+    Ok(found)
+}
+
+/// Names of the fields that are not the same. It does not use what the copy uses to change a
+/// row, or a mistake there would be on both sides. What is meant to differ:
+/// - ids are Base64 at the source and hex here,
+/// - a name of an attribute can have an ending there that says its type,
+/// - the attributes of events and links are JSON there, and a number can be written shorter here,
+/// - a span ends here at its start if it ended before that.
+fn differences(there: &Row, here: &Row) -> Vec<&'static str> {
+    let mut differ = Vec::new();
+    let mut same = |name: &'static str, is_same: bool| {
+        if !is_same {
+            differ.push(name);
+        }
+    };
+    same("timestamp", there.timestamp_ == here.timestamp_);
+    let observed = there.observed_timestamp_ == here.observed_timestamp_;
+    same("observed_timestamp", observed);
+    let end = there.end_time_.max(there.timestamp_.min(here.end_time_));
+    same("end_time", end == here.end_time_);
+    for (name, there, here) in [
+        ("trace_id", &there.trace_id_, &here.trace_id_),
+        ("span_id", &there.span_id_, &here.span_id_),
+        (
+            "parent_span_id",
+            &there.parent_span_id_,
+            &here.parent_span_id_,
+        ),
+    ] {
+        same(name, is_id(there, here));
+    }
+    for (name, there, here) in [
+        ("body", &there.body_, &here.body_),
+        ("severity_text", &there.severity_text_, &here.severity_text_),
+        ("service_name", &there.service_name_, &here.service_name_),
+        (
+            "instrumentation_scope",
+            &there.instrumentation_scope_,
+            &here.instrumentation_scope_,
+        ),
+        ("event_name", &there.event_name_, &here.event_name_),
+        ("trace_state", &there.trace_state_, &here.trace_state_),
+        ("name", &there.name_, &here.name_),
+    ] {
+        same(name, there == here);
+    }
+    for (name, there, here) in [
+        (
+            "severity_number",
+            there.severity_number_,
+            here.severity_number_,
+        ),
+        ("trace_flags", there.trace_flags_, here.trace_flags_),
+        ("kind", there.kind_, here.kind_),
+        ("flags", there.flags_, here.flags_),
+        ("status_code", there.status_code_, here.status_code_),
+    ] {
+        same(name, there == here);
+    }
+    same("resource_attributes", there.resource_ == here.resource_);
+    let ending = if there.has_ending == 1 { "__str" } else { "" };
+    let names = there.attributes_.iter();
+    let attributes = names.map(|(name, value)| (name.strip_suffix(ending).unwrap_or(name), value));
+    let attributes: BTreeMap<&str, &String> = attributes.collect();
+    let stored = here.attributes_.iter();
+    let stored: BTreeMap<&str, &String> =
+        stored.map(|(name, value)| (name.as_str(), value)).collect();
+    same("attributes", attributes == stored);
+    for (name, there, here) in [
+        ("events", &there.events_, &here.events_),
+        ("links", &there.links_, &here.links_),
+    ] {
+        let pairs = there.iter().zip(here);
+        let is_same = there.len() == here.len() && { pairs }.all(|(a, b)| is_part(a, b));
+        same(name, is_same);
+    }
+    differ
+}
+
+/// Whether the hex here is the id there.
+fn is_id(there: &str, here: &str) -> bool {
+    if there.eq_ignore_ascii_case(here) {
+        return true;
+    }
+    let bytes: Option<Vec<u8>> = (0..here.len() / 2)
+        .map(|n| u8::from_str_radix(here.get(n * 2..n * 2 + 2)?, 16).ok())
+        .collect();
+    let bytes = bytes.unwrap_or_default();
+    // One that is missing or cannot be read is zeros here.
+    let is_readable = there.trim_end_matches('=').len() == (bytes.len() * 4).div_ceil(3);
+    if there.is_empty() || !is_readable {
+        return bytes.iter().all(|byte| *byte == 0);
+    }
+    let encoded = base64::engine::general_purpose::STANDARD_NO_PAD.encode(&bytes);
+    encoded == there.trim_end_matches('=')
+}
+
+/// Whether an event or a link is the same.
+fn is_part(there: &str, here: &str) -> bool {
+    let read = |text: &str| serde_json::from_str::<Value>(text).unwrap_or_default();
+    let (there, here) = (read(there), read(here));
+    let text = |value: &Value| value.as_str().unwrap_or_default().to_owned();
+    let time = there["time_unix_nano"].as_i64().unwrap_or_default();
+    let stored = here["timestamp"].as_str().unwrap_or_default();
+    let stored = DateTime::parse_from_rfc3339(stored).ok();
+    let stored = stored.and_then(|time| time.timestamp_nanos_opt());
+    let empty = serde_json::Map::new();
+    let of = |value: &Value| value["attributes"].as_object().unwrap_or(&empty).clone();
+    let (old, new) = (of(&there), of(&here));
+    text(&there["name"]) == text(&here["name"])
+        && time == stored.unwrap_or_default()
+        && ["trace_id", "span_id"]
+            .iter()
+            .all(|name| here[name].is_null() || is_id(&text(&there[name]), &text(&here[name])))
+        && old.len() == new.len()
+        && old
+            .iter()
+            .all(|(name, value)| new.get(name).is_some_and(|new| is_value(value, new)))
+}
+
+/// An attribute of an event is JSON in a text there, and the plain text of it here.
+fn is_value(there: &Value, here: &Value) -> bool {
+    let Some(here) = here.as_str() else {
+        return false;
+    };
+    let there = match there {
+        Value::String(json) => match serde_json::from_str(json) {
+            Ok(value) => value,
+            Err(_) => return json == here,
+        },
+        value => value.clone(),
+    };
+    match there {
+        Value::String(text) => text == here,
+        Value::Null => here.is_empty(),
+        Value::Number(number) => {
+            number.to_string() == here || number.as_f64() == here.parse::<f64>().ok()
+        }
+        value => serde_json::from_str::<Value>(here).is_ok_and(|here| here == value),
+    }
 }
 
 /// Both sides by service.
@@ -1248,64 +1538,6 @@ async fn compare(
         }
     }
     Ok(found)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn ids_become_hex() {
-        assert_eq!(hex("AQIDBAUGBwg=", 8), "0102030405060708");
-        assert_eq!(hex("AQIDBAUGBwg", 8), "0102030405060708");
-        assert_eq!(hex("00ff00ff00ff00ff", 8), "00FF00FF00FF00FF");
-        assert_eq!(hex("", 8), "0000000000000000");
-        assert_eq!(hex("***", 16), "0".repeat(32));
-    }
-
-    #[test]
-    fn pages_hold_neighbours_only() {
-        let minute = |minute: i64, rows| Minute {
-            minute: minute * MINUTE,
-            rows,
-            checksum: 0,
-        };
-        let list = [
-            minute(1, 10),
-            minute(2, 10),
-            minute(4, 10),
-            minute(5, PAGE),
-            minute(6, 1),
-        ];
-        assert_eq!(pages(list), [(60, 180), (240, 300), (300, 360), (360, 420)]);
-    }
-
-    #[test]
-    fn large_answers_are_split() {
-        let large = || SourceError::TooLarge {
-            server: String::new(),
-        };
-        let mut work = Work::new(Vec::new());
-        work.split((0, 180), ALL, large()).unwrap();
-        assert_eq!(work.0, [((60, 180), ALL), ((0, 60), ALL)]);
-        let (span, part) = work.0.pop().unwrap();
-        work.split(span, part, large()).unwrap();
-        let (span, part) = work.0.pop().unwrap();
-        assert_eq!((span, part), ((0, 60), (0, 2)));
-        work.split(span, part, large()).unwrap();
-        let parts: Vec<Part> = work.0.iter().map(|work| work.1).collect();
-        assert_eq!(parts, [(0, 1), (1, 2), (2, 4), (0, 4)]);
-        assert!(work.split(span, (0, MOST_PARTS), large()).is_err());
-    }
-
-    /// A new span has the same text for the same value.
-    #[test]
-    fn attributes_of_events_are_as_new_ones() {
-        let old = json!({"a": "440.0", "b": "\"440.0\"", "c": "1.5", "d": 440.0, "e": "x y"});
-        let new = plain(&old);
-        let values: Vec<_> = new.values().map(String::as_str).collect();
-        assert_eq!(values, ["440", "440.0", "1.5", "440", "x y"]);
-    }
 }
 
 /// Logs or spans of one environment that came here directly and are not at the source.
@@ -1481,4 +1713,88 @@ async fn missing(
         }
     }
     Ok(found)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn ids_become_hex() {
+        assert_eq!(hex("AQIDBAUGBwg=", 8), "0102030405060708");
+        assert_eq!(hex("AQIDBAUGBwg", 8), "0102030405060708");
+        assert_eq!(hex("00ff00ff00ff00ff", 8), "00FF00FF00FF00FF");
+        assert_eq!(hex("", 8), "0000000000000000");
+        assert_eq!(hex("***", 16), "0".repeat(32));
+    }
+
+    #[test]
+    fn the_same_content_is_known_in_both_forms() {
+        for (there, here, is_same) in [
+            ("AQIDBAUGBwg=", "0102030405060708", true),
+            ("AQIDBAUGBwg", "0102030405060708", true),
+            ("AQIDBAUGBwg=", "0102030405060709", false),
+            ("", "0000000000000000", true),
+            ("AAAAAAAAAAA=", "0000000000000000", true),
+            ("AQIDBAUGBwg=", "0000000000000000", false),
+            ("00ff00ff00ff00ff", "00FF00FF00FF00FF", true),
+        ] {
+            assert_eq!(is_id(there, here), is_same, "{there} {here}");
+        }
+        for (there, here, is_same) in [
+            (json!("440.0"), "440", true),
+            (json!("\"440.0\""), "440.0", true),
+            (json!("\"440.0\""), "440", false),
+            (json!("441"), "440", false),
+            (json!("{\"a\":1}"), "{\"a\":1}", true),
+            (json!("true"), "true", true),
+            (json!("x y"), "x z", false),
+        ] {
+            assert_eq!(is_value(&there, &json!(here)), is_same, "{there} {here}");
+        }
+    }
+
+    #[test]
+    fn pages_hold_neighbours_only() {
+        let minute = |minute: i64, rows| Minute {
+            minute: minute * MINUTE,
+            rows,
+            checksum: 0,
+        };
+        let list = [
+            minute(1, 10),
+            minute(2, 10),
+            minute(4, 10),
+            minute(5, PAGE),
+            minute(6, 1),
+        ];
+        assert_eq!(pages(list), [(60, 180), (240, 300), (300, 360), (360, 420)]);
+    }
+
+    #[test]
+    fn large_answers_are_split() {
+        let large = || SourceError::TooLarge {
+            server: String::new(),
+        };
+        let mut work = Work::new(Vec::new());
+        work.split((0, 180), ALL, large()).unwrap();
+        assert_eq!(work.0, [((60, 180), ALL), ((0, 60), ALL)]);
+        let (span, part) = work.0.pop().unwrap();
+        work.split(span, part, large()).unwrap();
+        let (span, part) = work.0.pop().unwrap();
+        assert_eq!((span, part), ((0, 60), (0, 2)));
+        work.split(span, part, large()).unwrap();
+        let parts: Vec<Part> = work.0.iter().map(|work| work.1).collect();
+        assert_eq!(parts, [(0, 1), (1, 2), (2, 4), (0, 4)]);
+        assert!(work.split(span, (0, MOST_PARTS), large()).is_err());
+    }
+
+    /// A new span has the same text for the same value.
+    #[test]
+    fn attributes_of_events_are_as_new_ones() {
+        let old = json!({"a": "440.0", "b": "\"440.0\"", "c": "1.5", "d": 440.0, "e": "x y"});
+        let new = plain(&old);
+        let values: Vec<_> = new.values().map(String::as_str).collect();
+        assert_eq!(values, ["440", "440.0", "1.5", "440", "x y"]);
+    }
 }

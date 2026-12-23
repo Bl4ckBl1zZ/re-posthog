@@ -184,9 +184,10 @@ pub async fn process(
         };
         match missing {
             None => insert(&context.clickhouse, table, rows, token).await?,
-            // Another token: the first one can belong to a part of them.
+            // Another token: the first one can belong to a part of them. It depends on what is
+            // left, or ClickHouse would drop another rest as a repeat of this one.
             Some(rows) => {
-                let token = format!("{token}-rest");
+                let token = format!("{token}-rest-{}", rows.len());
                 insert(&context.clickhouse, table, rows, &token).await?;
             }
         }
