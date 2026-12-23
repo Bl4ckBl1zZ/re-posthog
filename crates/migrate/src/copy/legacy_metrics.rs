@@ -167,7 +167,13 @@ impl Metrics {
             {
                 new["name"] = json!(name);
             }
-            let before = json!({"name": old["name"], "filters": filters});
+            // As an old metric it has a note on the page if it stays.
+            let kind = if filters["insight"] == "FUNNELS" {
+                FUNNELS
+            } else {
+                TRENDS
+            };
+            let before = json!({"kind": kind, "name": old["name"], "filters": filters});
             all.add(before, new, &format!("{seed}:{n}"));
         }
         all
@@ -247,6 +253,13 @@ mod tests {
         assert_eq!((made.list.len(), made.converted), (1, 1), "{:?}", made.list);
         assert_eq!(made.list[0]["metric_type"], "funnel");
         assert_eq!(made.list[0]["name"], "Checkout");
-        assert_eq!(made.list[0][FROM], old);
+        assert_eq!(made.list[0][FROM]["filters"], old["filters"]);
+        // One that cannot be converted is still there, for the note on the page.
+        let paths =
+            json!({"name": "Ways", "filters": {"insight": "PATHS", "events": [{"id": "a"}]}});
+        let made = Metrics::oldest([&paths].into_iter(), "5:secondary");
+        assert_eq!((made.converted, made.stay), (0, 1));
+        assert!(is_legacy(&made.list[0]));
+        assert_eq!(made.list[0]["filters"], paths["filters"]);
     }
 }
