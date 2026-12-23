@@ -217,17 +217,16 @@ async fn failed_logins_take_the_same_time() {
         &server.context.config,
         server.context.secrets.clone(),
     );
-    let step = std::time::Duration::from_millis(1500);
-    let accounts = accounts.unwrap().with_failed_login_time(step);
+    // With the real clock.
     let router = app_api::router(Some(server.context.clone()))
-        .layer(axum::Extension(std::sync::Arc::new(accounts)));
+        .layer(axum::Extension(std::sync::Arc::new(accounts.unwrap())));
     let server = Server { router, ..server };
     let person = server.person().await;
     for email in [person.email.as_str(), "nobody@example.com"] {
         let start = std::time::Instant::now();
         let reply = server.post(&As::Nobody, "/api/login/", login(email, "wrong"));
         reply.await.expect(400);
-        assert!(start.elapsed() >= step);
+        assert!(start.elapsed() >= std::time::Duration::from_secs(1));
     }
 }
 

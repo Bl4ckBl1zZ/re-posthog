@@ -4,10 +4,12 @@ use std::collections::HashSet;
 use std::hash::{BuildHasher as _, Hash, RandomState};
 use std::net::{IpAddr, Ipv6Addr};
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::Duration;
 
 use app_core::error::ApiError;
+
+use super::clock::Clock;
 
 /// Keys share this many slots, so memory use is fixed and nobody can push a key
 /// out by sending others. Two keys in one slot share their limit; which ones is
@@ -16,7 +18,7 @@ const SLOTS: usize = 1 << 14;
 
 /// Allows `burst` attempts at once, and one more every `interval`.
 pub struct Limiter {
-    start: Instant,
+    clock: Arc<dyn Clock>,
     random: RandomState,
     /// Per slot, the time in ms until which the past attempts count.
     slots: Box<[AtomicU64]>,
@@ -25,9 +27,9 @@ pub struct Limiter {
 }
 
 impl Limiter {
-    pub fn new(burst: u32, interval: Duration) -> Self {
+    pub fn new(clock: &Arc<dyn Clock>, burst: u32, interval: Duration) -> Self {
         Self {
-            start: Instant::now(),
+            clock: clock.clone(),
             random: RandomState::new(),
             slots: (0..SLOTS).map(|_| AtomicU64::new(0)).collect(),
             interval: interval.as_millis() as u64,
@@ -51,7 +53,7 @@ impl Limiter {
 
     /// Counts an attempt.
     pub fn check(&self, key: impl Hash) -> Result<(), ApiError> {
-        let now = self.start.elapsed().as_millis() as u64;
+        let now = self.clock.now().as_millis() as u64;
         if self.check_at(key, now) {
             Ok(())
         } else {
@@ -75,10 +77,10 @@ pub struct AddressLimiter {
 }
 
 impl AddressLimiter {
-    fn new(burst: u32, interval: Duration) -> Self {
+    fn new(clock: &Arc<dyn Clock>, burst: u32, interval: Duration) -> Self {
         Self {
-            narrow: Limiter::new(burst, interval),
-            wide: Limiter::new(burst * 10, interval / 10),
+            narrow: Limiter::new(clock, burst, interval),
+            wide: Limiter::new(clock, burst * 10, interval / 10),
         }
     }
 
@@ -116,11 +118,11 @@ pub struct AccountLimiter {
 
 impl AccountLimiter {
     /// `address` and `all`: how many at once, and the time for one more.
-    fn new(address: (u32, Duration), all: (u32, Duration)) -> Self {
+    fn new(clock: &Arc<dyn Clock>, address: (u32, Duration), all: (u32, Duration)) -> Self {
         Self {
-            from_address: Limiter::new(address.0, address.1),
-            from_network: Limiter::new(address.0 * 2, address.1 / 2),
-            from_all: Limiter::new(all.0, all.1),
+            from_address: Limiter::new(clock, address.0, address.1),
+            from_network: Limiter::new(clock, address.0 * 2, address.1 / 2),
+            from_all: Limiter::new(clock, all.0, all.1),
         }
     }
 
@@ -166,18 +168,18 @@ pub struct Limits {
 }
 
 impl Limits {
-    pub fn new() -> Self {
+    pub fn new(clock: &Arc<dyn Clock>) -> Self {
         let seconds = Duration::from_secs;
         Self {
-            login_account: AccountLimiter::new((20, seconds(30)), (100, seconds(5))),
-            login_address: AddressLimiter::new(50, seconds(5)),
-            reset_account: AccountLimiter::new((3, seconds(600)), (10, seconds(300))),
-            reset_address: AddressLimiter::new(20, seconds(60)),
-            code: AccountLimiter::new((10, seconds(60)), (50, seconds(60))),
-            confirm: Limiter::new(10, seconds(60)),
-            changes: Limiter::new(5, seconds(30 * 60)),
-            mail: Limiter::new(50, seconds(60)),
-            old_keys: AddressLimiter::new(10, seconds(10)),
+            login_account: AccountLimiter::new(clock, (20, seconds(30)), (100, seconds(5))),
+            login_address: AddressLimiter::new(clock, 50, seconds(5)),
+            reset_account: AccountLimiter::new(clock, (3, seconds(600)), (10, seconds(300))),
+            reset_address: AddressLimiter::new(clock, 20, seconds(60)),
+            code: AccountLimiter::new(clock, (10, seconds(60)), (50, seconds(60))),
+            confirm: Limiter::new(clock, 10, seconds(60)),
+            changes: Limiter::new(clock, 5, seconds(30 * 60)),
+            mail: Limiter::new(clock, 50, seconds(60)),
+            old_keys: AddressLimiter::new(clock, 10, seconds(10)),
         }
     }
 }
@@ -235,11 +237,16 @@ impl Drop for Turn<'_> {
 
 #[cfg(test)]
 mod tests {
+    use super::super::clock::RealClock;
     use super::*;
+
+    fn clock() -> Arc<dyn Clock> {
+        Arc::new(RealClock(std::time::Instant::now()))
+    }
 
     #[test]
     fn allows_a_burst_then_one_per_interval() {
-        let limiter = Limiter::new(3, Duration::from_secs(1));
+        let limiter = Limiter::new(&clock(), 3, Duration::from_secs(1));
         let allowed = |now| limiter.check_at("a", now);
         assert_eq!(
             [0, 0, 0, 0, 999].map(allowed),
@@ -253,7 +260,7 @@ mod tests {
 
     #[test]
     fn many_other_keys_do_not_reset_a_limit() {
-        let limiter = Limiter::new(1, Duration::from_secs(1));
+        let limiter = Limiter::new(&clock(), 1, Duration::from_secs(1));
         assert!(limiter.check_at("victim", 0));
         for key in 0..100_000 {
             limiter.check_at(key, 0);
@@ -263,7 +270,7 @@ mod tests {
 
     #[test]
     fn a_customer_cannot_use_many_networks() {
-        let limiter = AddressLimiter::new(2, Duration::from_secs(1000));
+        let limiter = AddressLimiter::new(&clock(), 2, Duration::from_secs(1000));
         let mut allowed = 0;
         // 100 networks of one /48, with 100 addresses each.
         for number in 0..10_000u16 {

@@ -254,26 +254,48 @@ mod tests {
             assert!(!result.await.unwrap().matches);
             start.elapsed()
         };
-        // One round takes no time, our own hash does.
         let ours = time(None).await;
-        assert!(time(Some("pbkdf2_sha256$1$salt$AAAA")).await < ours / 4);
+        let slow = time(Some("pbkdf2_sha256$1000000$salt$AAAA")).await;
+        // One round takes no time. The quickest of some, since the machine may be busy
+        // at any moment.
+        let mut quick = slow;
+        for _ in 0..10 {
+            quick = quick.min(time(Some("pbkdf2_sha256$1$salt$AAAA")).await);
+        }
+        assert!(quick < ours.min(slow) / 4, "{quick:?}, {ours:?}, {slow:?}");
     }
 
     #[tokio::test]
     async fn only_some_run_and_wait_at_once() {
-        use std::sync::atomic::{AtomicUsize, Ordering};
+        use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+        use std::task::Poll;
+        use std::time::Duration;
         let hasher = Hasher::new(2);
         let (running, most) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+        let open = Arc::new(AtomicBool::new(false));
         let runs = (0..MAX_WAITING + 10).map(|_| {
-            let (running, most) = (running.clone(), most.clone());
-            hasher.run(move || {
+            let (running, most, open) = (running.clone(), most.clone(), open.clone());
+            Box::pin(hasher.run(move || {
                 most.fetch_max(running.fetch_add(1, Ordering::SeqCst) + 1, Ordering::SeqCst);
-                std::thread::sleep(std::time::Duration::from_millis(5));
+                // None ends before all have come.
+                while !open.load(Ordering::SeqCst) {
+                    std::thread::sleep(Duration::from_millis(1));
+                }
+                std::thread::sleep(Duration::from_millis(5));
                 running.fetch_sub(1, Ordering::SeqCst);
-            })
+            }))
         });
-        let results = futures::future::join_all(runs).await;
-        let refused = results.iter().filter(|result| result.is_err()).count();
+        let (mut waiting, mut refused) = (vec![], 0);
+        for mut run in runs {
+            match futures::poll!(&mut run) {
+                Poll::Ready(result) => refused += usize::from(result.is_err()),
+                Poll::Pending => waiting.push(run),
+            }
+        }
+        open.store(true, Ordering::SeqCst);
+        for result in futures::future::join_all(waiting).await {
+            result.unwrap();
+        }
         assert_eq!((most.load(Ordering::SeqCst), refused), (2, 10));
     }
 

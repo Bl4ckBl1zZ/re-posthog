@@ -1,5 +1,7 @@
 //! `TeamDirectory`.
 
+use std::sync::Arc;
+
 use app_core::error::ApiError;
 use app_core::ids::TeamId;
 use app_core::teams::TeamDirectory as _;
@@ -85,13 +87,15 @@ async fn requests_at_the_same_time_share_one_query() {
     let organization = server.organization().await;
     let (_, teams) = server.project(organization, false, 1).await;
     let token = server.token(teams[0]).await;
-    // With one connection, a thousand queries in a row would show in the time.
     let lookups = (0..1000).map(|_| server.accounts.by_token(&token));
-    let start = std::time::Instant::now();
-    for team in futures::future::join_all(lookups).await {
-        assert_eq!(team.unwrap().unwrap().id.0, teams[0]);
-    }
-    assert!(start.elapsed() < std::time::Duration::from_secs(2));
+    let found = futures::future::join_all(lookups).await;
+    let found: Vec<_> = found
+        .into_iter()
+        .map(|team| team.unwrap().unwrap())
+        .collect();
+    assert_eq!(found[0].id.0, teams[0]);
+    // Each query would make its own.
+    assert!(found.iter().all(|team| Arc::ptr_eq(team, &found[0])));
 }
 
 /// Only ingestion sets it.

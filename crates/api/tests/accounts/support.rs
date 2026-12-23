@@ -6,6 +6,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use app_api::accounts::Accounts;
+use app_api::accounts::clock::Clock;
 use app_api::accounts::mail::{Mail, MailError, Mailer};
 use app_core::context::Context;
 use axum::body::Body;
@@ -18,9 +19,12 @@ use http_body_util::BodyExt as _;
 use serde_json::{Value, json};
 use sha2::{Digest as _, Sha256};
 use sqlx::PgPool;
+use tokio::sync::watch;
 use tower::ServiceExt as _;
 use uuid::Uuid;
 
+/// Looks, 20 ms or more apart, before a test gives up. Only one that fails gets there.
+const PATIENCE: usize = 3000;
 pub const ORIGIN: &str = "http://localhost:8000";
 pub const PASSWORD: &str = "correct horse battery";
 /// Of `PASSWORD`, from Django, with few rounds so that tests are fast.
@@ -28,6 +32,50 @@ pub fn fast_hash() -> String {
     use base64::engine::general_purpose::STANDARD;
     let hash = pbkdf2::pbkdf2_hmac_array::<Sha256, 32>(PASSWORD.as_bytes(), b"salt", 10);
     format!("pbkdf2_sha256$10$salt${}", STANDARD.encode(hash))
+}
+
+/// Stands still, so that no limit recovers during a test. Who sleeps goes on at once,
+/// or when the test lets them.
+#[derive(Default)]
+pub struct TestClock {
+    held: watch::Sender<bool>,
+    sleeps: watch::Sender<Vec<Duration>>,
+}
+
+#[async_trait::async_trait]
+impl Clock for TestClock {
+    fn now(&self) -> Duration {
+        Duration::ZERO
+    }
+
+    async fn sleep(&self, time: Duration) {
+        self.sleeps.send_modify(|sleeps| sleeps.push(time));
+        let free = |held: &bool| !held;
+        self.held.subscribe().wait_for(free).await.unwrap();
+    }
+}
+
+impl TestClock {
+    /// From now on, who sleeps does not go on.
+    pub fn hold(&self) {
+        self.held.send_replace(true);
+    }
+
+    pub fn release(&self) {
+        self.held.send_replace(false);
+    }
+
+    /// Those in seconds since the last call.
+    pub fn sleeps(&self) -> Vec<u64> {
+        let sleeps = self.sleeps.send_replace(vec![]);
+        sleeps.iter().map(Duration::as_secs).collect()
+    }
+
+    /// Waits until so many have begun to sleep.
+    pub async fn until_asleep(&self, count: usize) {
+        let enough = |sleeps: &Vec<Duration>| sleeps.len() >= count;
+        self.sleeps.subscribe().wait_for(enough).await.unwrap();
+    }
 }
 
 /// Keeps mails in memory.
@@ -48,6 +96,7 @@ pub struct Server {
     pub pool: PgPool,
     pub router: Router,
     pub mails: Arc<LogMailer>,
+    pub clock: Arc<TestClock>,
 }
 
 #[derive(Clone, Default)]
@@ -117,18 +166,15 @@ impl Server {
         Self::with(context, mail).await
     }
 
-    pub async fn with(context: Context, mail: bool) -> Self {
-        Self::build(context, mail, Duration::ZERO).await
-    }
-
-    pub async fn build(mut context: Context, mail: bool, failed_login_time: Duration) -> Self {
+    pub async fn with(mut context: Context, mail: bool) -> Self {
         app_core::schema::migrate_postgres(&context.postgres)
             .await
             .unwrap();
         let pool = context.postgres.clone();
         let mails = Arc::new(LogMailer::default());
         let accounts = Accounts::new(pool.clone(), &context.config, context.secrets.clone());
-        let mut accounts = accounts.unwrap().with_failed_login_time(failed_login_time);
+        let clock = Arc::new(TestClock::default());
+        let mut accounts = accounts.unwrap().with_clock(clock.clone());
         if mail {
             accounts = accounts.with_mailer(mails.clone());
         }
@@ -142,6 +188,7 @@ impl Server {
             pool,
             router,
             mails,
+            clock,
         }
     }
 
@@ -187,7 +234,7 @@ impl Server {
             .fetch_one(db)
             .await
             .unwrap();
-        for _ in 0..500 {
+        for _ in 0..PATIENCE {
             let blocked: bool = sqlx::query_scalar(
                 "SELECT EXISTS (SELECT 1 FROM pg_stat_activity
                      WHERE $1 = ANY(pg_blocking_pids(pid)))",
@@ -489,7 +536,7 @@ impl Server {
 
     /// The one after the first `before`.
     pub async fn next_mail_to(&self, address: &str, before: usize) -> Mail {
-        for _ in 0..200 {
+        for _ in 0..PATIENCE {
             if let Some(mail) = self.mails_to(address).into_iter().nth(before) {
                 return mail;
             }
@@ -500,7 +547,7 @@ impl Server {
 
     /// Waits for mail that is sent in the background.
     pub async fn mail_to(&self, address: &str) -> Mail {
-        for _ in 0..200 {
+        for _ in 0..PATIENCE {
             let mails = self.mails.0.lock().unwrap().clone();
             if let Some(mail) = mails.into_iter().rfind(|mail| mail.to == address) {
                 return mail;

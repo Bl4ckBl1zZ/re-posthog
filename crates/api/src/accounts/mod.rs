@@ -6,7 +6,7 @@
 //! handlers find it.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use app_core::config::Config;
 use app_core::context::Context;
@@ -28,6 +28,7 @@ use utoipa_axum::routes;
 mod access;
 mod activity;
 mod change;
+pub mod clock;
 mod crypto;
 mod http;
 mod keys;
@@ -40,6 +41,7 @@ mod password;
 mod projects;
 mod teams;
 
+use clock::{Clock, RealClock};
 pub use http::remember_peer;
 use limits::{Limits, Place, Running};
 use mail::{Mailer, SmtpMailer};
@@ -59,7 +61,7 @@ pub struct Accounts {
     site: String,
     trusted_proxies: usize,
     signup_enabled: bool,
-    failed_login_time: Duration,
+    clock: Arc<dyn Clock>,
     /// Without one, links are shown to an admin.
     mailer: Option<Arc<dyn Mailer>>,
     secrets: Secrets,
@@ -86,16 +88,17 @@ impl Accounts {
             }
             None => None,
         };
+        let clock: Arc<dyn Clock> = Arc::new(RealClock(Instant::now()));
         let cpus = std::thread::available_parallelism().map_or(1, usize::from);
         Ok(Self {
             directory: teams::Directory::new(pool.clone(), config.cache_bytes / 8),
             site: origin(&config.public_url).ok_or(SetupError::PublicUrl)?,
             trusted_proxies: config.trusted_proxies,
             signup_enabled: config.signup_enabled,
-            failed_login_time: Duration::from_secs(1),
             hasher: Hasher::new(cpus.div_ceil(2).min(4)),
             key_hasher: Hasher::new(1),
-            limits: Limits::new(),
+            limits: Limits::new(&clock),
+            clock,
             logins: Running::default(),
             seed: rand::random(),
             known: Cache::builder()
@@ -119,11 +122,11 @@ impl Accounts {
         self
     }
 
-    /// A failed login takes at least this long, so that the kind of stored hash,
-    /// or that there is none, cannot be measured. Default: 1 second.
+    /// For tests. All limits start again.
     #[must_use]
-    pub fn with_failed_login_time(mut self, time: Duration) -> Self {
-        self.failed_login_time = time;
+    pub fn with_clock(mut self, clock: Arc<dyn Clock>) -> Self {
+        self.limits = Limits::new(&clock);
+        self.clock = clock;
         self
     }
 }

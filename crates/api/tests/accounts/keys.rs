@@ -211,10 +211,8 @@ async fn made_up_keys_cost_little() {
     server.set_mask(person.id, &mask).await;
     let one = As::Key(one);
     server.get(&one, "/api/users/@me/").await.expect(401);
-    // The second time it is known not to exist.
-    let start = std::time::Instant::now();
+    // The second time it is known not to exist. Slow checks would reach their limit.
     for _ in 0..60 {
         server.get(&one, "/api/users/@me/").await.expect(401);
     }
-    assert!(start.elapsed() < std::time::Duration::from_secs(5));
 }

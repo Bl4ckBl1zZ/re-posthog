@@ -1,10 +1,12 @@
 //! Attacks that worked once, and checks that nothing else would miss.
 
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use app_core::auth::Authorizer as _;
 use app_core::ids::TeamId;
 use app_core::teams::TeamDirectory as _;
+use futures::StreamExt as _;
+use futures::stream::FuturesUnordered;
 use serde_json::json;
 
 use crate::support::{As, PASSWORD, Server, link_token, login, random, reset_link, sha256_form};
@@ -254,9 +256,9 @@ async fn one_address_cannot_try_many_accounts() {
     let mut attempts = 0;
     while try_login(&server, &format!("{}@example.com", random()), "x", ATTACKER).await == 400 {
         attempts += 1;
-        assert!(attempts < 70, "no limit");
+        assert!(attempts <= 50, "no limit");
     }
-    assert!(attempts >= 50, "{attempts}");
+    assert_eq!(attempts, 50);
     let other = format!("{}@example.com", random());
     assert_eq!(try_login(&server, &other, "x", VICTIM).await, 400);
 }
@@ -292,14 +294,23 @@ async fn spellings_of_an_address_share_a_limit() {
 
 #[tokio::test]
 async fn one_login_at_a_time_for_each_account() {
-    let context = app_core::testing::context();
-    let server = Server::build(context, false, Duration::from_millis(500)).await;
+    let server = Server::new(false).await;
     let person = server.person().await;
     for email in [person.email.clone(), format!("{}@example.com", random())] {
+        server.clock.sleeps();
+        // The first does not end before the others have come.
+        server.clock.hold();
         let tries = (0..5).map(|_| try_login(&server, &email, "wrong", VICTIM));
-        let mut statuses = futures::future::join_all(tries).await;
-        statuses.sort_unstable();
-        assert_eq!(statuses, [400, 429, 429, 429, 429]);
+        let mut tries: FuturesUnordered<_> = tries.collect();
+        for _ in 0..4 {
+            let status = tokio::select! {
+                status = tries.next() => status,
+                () = server.clock.until_asleep(2) => panic!("two at a time"),
+            };
+            assert_eq!(status, Some(429));
+        }
+        server.clock.release();
+        assert_eq!(tries.next().await, Some(400));
         // The place is free again.
         assert_eq!(try_login(&server, &email, "wrong", VICTIM).await, 400);
     }
@@ -317,17 +328,10 @@ async fn made_up_keys_do_not_use_up_the_checks_of_old_ones() {
         .unwrap();
     let old = format!("pbkdf2_sha256$260000$posthog_personal_api_key${}", random());
     server.stored_key(person.id, &old, &["*"], None, None).await;
-    let start = Instant::now();
     for _ in 0..60 {
         let key = As::Key(format!("phx_{}", random()));
-        let reply = tokio::time::timeout(
-            Duration::from_millis(500),
-            server.get(&key, "/api/users/@me/"),
-        );
-        let reply = reply.await.expect("the key was hashed in the old way");
-        reply.expect(401);
+        server.get(&key, "/api/users/@me/").await.expect(401);
     }
-    assert!(start.elapsed() < Duration::from_secs(20));
 }
 
 #[tokio::test]
@@ -345,7 +349,7 @@ async fn slow_checks_of_old_keys_are_limited() {
     // Those over the limit are refused without waiting for the others.
     let replies = futures::future::join_all(tries).await;
     let refused = replies.iter().filter(|reply| reply.status == 429);
-    assert!(refused.count() >= 10);
+    assert_eq!(refused.count(), 20);
     run(
         &server,
         "DELETE FROM personal_api_keys WHERE user_id = $1",

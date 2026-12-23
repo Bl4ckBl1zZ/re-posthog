@@ -13,7 +13,6 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use sqlx::{PgConnection, Postgres, Transaction};
-use tokio::time::Instant;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
@@ -53,8 +52,11 @@ pub const CONFIRM_EMAIL: Purpose = Purpose {
     name: "confirm_email",
     minutes: 24 * 60,
 };
-/// Times a failed login, when an account gets too many of them.
-const SLOWED_DOWN: u32 = 5;
+/// A failed login takes at least this long, so that the kind of stored hash, or that
+/// there is none, cannot be measured.
+const FAILED_LOGIN: Duration = Duration::from_secs(1);
+/// How long a login waits first, when an account gets too many of them.
+const SLOWED_DOWN: Duration = Duration::from_secs(5);
 /// Any number: held while the first user is made.
 const SETUP_LOCK: i64 = 0x5e7;
 
@@ -699,7 +701,7 @@ pub async fn login(
     headers: HeaderMap,
     Body(input): Body<Login>,
 ) -> Result<Response, ApiError> {
-    let start = Instant::now();
+    let start = accounts.clock.now();
     accounts.check_foreign_origin(&headers)?;
     accounts.limits.login_address.check(address)?;
     let account = accounts.account_of(input.email.trim()).await?;
@@ -707,7 +709,7 @@ pub async fn login(
     let shared = accounts.limits.login_account.check(&account, address)?;
     if shared == Shared::Busy && !accounts.is_known(&account, address) {
         // Slower for whoever comes from a new address, but never closed.
-        tokio::time::sleep(accounts.failed_login_time * SLOWED_DOWN).await;
+        accounts.clock.sleep(SLOWED_DOWN).await;
     }
     let user = accounts.check_login(&account, input.password).await?;
     let Some((user, seen)) = user else {
@@ -731,14 +733,14 @@ pub async fn login(
 }
 
 /// Waits first, so that all failed logins take the same time.
-async fn login_failed(accounts: &Accounts, start: Instant) -> ApiError {
-    let step = accounts.failed_login_time;
-    let mut end = start + step;
+async fn login_failed(accounts: &Accounts, start: Duration) -> ApiError {
+    let now = accounts.clock.now();
+    let mut end = start + FAILED_LOGIN;
     // A login that took longer waits for the next step, not for its own time.
-    while step > Duration::ZERO && end < Instant::now() {
-        end += step;
+    while end < now {
+        end += FAILED_LOGIN;
     }
-    tokio::time::sleep_until(end).await;
+    accounts.clock.sleep(end - now).await;
     ApiError::Invalid {
         code: "invalid_credentials",
         detail: "Invalid email or password.".into(),

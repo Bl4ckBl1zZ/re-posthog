@@ -1,7 +1,5 @@
 //! What the second security check found, and checks that a planted bug got past.
 
-use std::time::{Duration, Instant};
-
 use serde_json::{Value, json};
 use uuid::Uuid;
 
@@ -87,9 +85,9 @@ async fn password_changes_are_limited() {
         reply.expect(200);
         (old, new) = (new, old);
         changes += 1;
-        assert!(changes < 10, "no limit");
+        assert!(changes <= 5, "no limit");
     }
-    assert!(changes >= 3);
+    assert_eq!(changes, 5);
 }
 
 #[tokio::test]
@@ -283,35 +281,33 @@ async fn an_admin_chooses_what_a_reset_removes() {
 /// Attempts from everywhere make a login slower, except from where the user signs in.
 #[tokio::test]
 async fn an_account_is_never_closed() {
-    let step = Duration::from_millis(200);
-    let server = Server::build(app_core::testing::context(), false, step).await;
+    let server = Server::new(false).await;
     let person = server.person().await;
-    let attempt = async |address: String, password: &str| {
-        let start = Instant::now();
+    let attempt = async |address: &str, password: &str| {
         let body = login(&person.email, password);
-        let reply = server.call_from(&address, "/api/login/", body).await;
-        (reply.status.as_u16(), start.elapsed())
+        let reply = server.call_from(address, "/api/login/", body).await;
+        reply.status.as_u16()
     };
-    assert_eq!(attempt(HOME.into(), PASSWORD).await.0, 200);
-    for part in 0..4 {
-        let addresses = (0..32).map(|last| format!("203.0.113.{}", part * 32 + last));
-        let tries = addresses.map(|address| attempt(address, "wrong"));
-        for (status, _) in futures::future::join_all(tries).await {
-            assert_eq!(status, 400);
-        }
+    assert_eq!(attempt(HOME, PASSWORD).await, 200);
+    assert!(server.clock.sleeps().is_empty());
+    // All that the account allows, and then more.
+    for last in 0..100 {
+        assert_eq!(attempt(&format!("203.0.113.{last}"), "wrong").await, 400);
+        assert_eq!(server.clock.sleeps(), [1]);
     }
-    // Some more, since the limit has recovered a bit, and with them the user.
-    let tries = (128..150).map(|last| attempt(format!("203.0.113.{last}"), "wrong"));
-    let user = async {
-        tokio::time::sleep(step / 2).await;
-        attempt(ELSEWHERE.into(), PASSWORD).await
+    let one_more = async |last: u8| {
+        assert_eq!(attempt(&format!("203.0.113.{last}"), "wrong").await, 400);
+        assert_eq!(server.clock.sleeps(), [5, 1]);
     };
-    let (_, (status, time)) = tokio::join!(futures::future::join_all(tries), user);
-    assert_eq!(status, 200);
-    assert!(time >= step * 4, "not slower: {time:?}");
-    let (status, time) = attempt(HOME.into(), PASSWORD).await;
-    assert_eq!(status, 200);
-    assert!(time < step * 4, "slower at home: {time:?}");
+    one_more(100).await;
+    assert_eq!(attempt(ELSEWHERE, PASSWORD).await, 200);
+    assert_eq!(server.clock.sleeps(), [5], "a new address is slowed down");
+    // Takes the place that the right login gave back.
+    assert_eq!(attempt("203.0.113.101", "wrong").await, 400);
+    assert_eq!(server.clock.sleeps(), [1]);
+    one_more(102).await;
+    assert_eq!(attempt(HOME, PASSWORD).await, 200);
+    assert!(server.clock.sleeps().is_empty(), "slower at home");
 }
 
 #[tokio::test]
@@ -325,20 +321,22 @@ async fn one_customer_counts_as_one() {
         let reply = server.call_from(&address, "/api/login/", body).await;
         allowed += i32::from(reply.status == 400);
     }
-    assert!((30..60).contains(&allowed), "{allowed}");
+    assert_eq!(allowed, 40);
 }
 
 /// Someone who keeps a login of the account running does not stop the user.
 #[tokio::test]
 async fn a_running_login_only_blocks_its_own_address() {
-    let step = Duration::from_millis(1000);
-    let server = Server::build(app_core::testing::context(), false, step).await;
+    let server = Server::new(false).await;
     let person = server.person().await;
+    server.clock.hold();
     let wrong = server.call_from(ELSEWHERE, "/api/login/", login(&person.email, "wrong"));
     let right = async {
-        tokio::time::sleep(Duration::from_millis(300)).await;
+        server.clock.until_asleep(1).await;
         let body = login(&person.email, PASSWORD);
-        server.call_from(HOME, "/api/login/", body).await
+        let right = server.call_from(HOME, "/api/login/", body).await;
+        server.clock.release();
+        right
     };
     let (wrong, right) = tokio::join!(wrong, right);
     wrong.expect(400);
@@ -368,15 +366,24 @@ async fn made_up_keys_do_not_stop_a_real_old_one() {
             .insert(crate::support::peer(address));
         server.send(request)
     };
-    let flood = (0..60).map(|_| get(ELSEWHERE, format!("phx_{}", random())));
+    let full = tokio::sync::Notify::new();
+    let flood = (0..60).map(|_| {
+        let reply = get(ELSEWHERE, format!("phx_{}", random()));
+        async {
+            let reply = reply.await;
+            // The first answer is a refusal. Those that are allowed wait for their check.
+            full.notify_one();
+            reply
+        }
+    });
     let real = async {
-        tokio::time::sleep(Duration::from_millis(50)).await;
+        full.notified().await;
         get(HOME, key.clone()).await
     };
     let (flood, real) = tokio::join!(futures::future::join_all(flood), real);
     assert_eq!(real.expect(200).body["id"], person.id);
     let refused = flood.iter().filter(|reply| reply.status == 429).count();
-    assert!(refused >= 40, "{refused}");
+    assert_eq!(refused, 50);
     // Remembered: with a new hash it needs no slow check any more.
     get(ELSEWHERE, key).await.expect(200);
 }
@@ -624,8 +631,9 @@ async fn guessing_invites_is_limited() {
             }
             assert_eq!(status, 404);
             tries += 1;
-            assert!(tries < 70, "{method} has no limit");
+            assert!(tries <= 50, "{method} has no limit");
         }
+        assert_eq!(tries, 50);
     }
 }
 
