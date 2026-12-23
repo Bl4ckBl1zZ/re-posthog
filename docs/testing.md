@@ -46,6 +46,11 @@ Results are in `/home/dev/lanes/<lane>/results/<suite>/<time>`, which Windows sh
 A run that was killed leaves containers and a mounted disk. The next run removes them, and so does `tools/test/run clean`.
 Do that before `dev lane-clean`.
 
+**Bad input** is a unit test: `cargo nextest run -p app-api --test routes bad_input` sends odd values to every route, in
+the address and at each place of the body, and wants no 500. New routes of the API document are in it by themselves.
+`ONLY_ROUTE=surveys` takes only those with that in their name. With `--success-output final` it lists the routes that also
+refuse the request without odd values: behind their first checks nothing is tested until `full_body` has a better one.
+
 ## What each suite proves
 **Every acknowledged event is visible exactly once.** The generator gives each event a number and a uuid and writes down
 what was acknowledged. The checker compares this with the query API. An event without an acknowledgement may be there

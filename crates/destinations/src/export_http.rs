@@ -637,7 +637,7 @@ async fn runs(
         .bind(offset)
         .fetch_all(&context.postgres)
         .await?;
-    let next = (results.len() as i64 == PAGE).then_some(offset + PAGE);
+    let next = (results.len() as i64 == PAGE).then(|| offset + PAGE);
     Ok(Json(ExportRunPage { results, next }))
 }
 
