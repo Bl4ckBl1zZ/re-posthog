@@ -14,7 +14,7 @@ services:
       clickhouse: { condition: service_started }
       personhog-router: { condition: service_started }
   worker:
-    mem_limit: 1280m
+    mem_limit: 1792m   # 1.4 GB once its tasks are loaded
     environment: { MALLOC_ARENA_MAX: "2" }
     # Tasks in the main process, without the scheduler. It only calculates cohorts.
     command: !override
