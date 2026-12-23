@@ -104,8 +104,11 @@ Three findings were rated high in the main review, and all three are fixed. The 
 
 Open:
 
-- No high finding is known to the main reviewer. **OPEN:** the lists of the two other reviewers, for accounts and error tracking, and
-  for outgoing requests.
+- No high finding is known to the main reviewer. **OPEN:** the list of the second reviewer, for accounts and error tracking.
+- **Requests that the server sends to others** (destinations, alerts, source maps, storage) were built and tested by their author,
+  and no separate review of them is known. Tests show that private addresses are refused, also behind a name or a redirect.
+  Addresses that only the administrator sets are left out on purpose, such as databases, mail and the source of a move.
+  They were tried with stand-ins, never with real accounts of Slack, Discord, Teams or Amazon S3.
 - Medium or lower: the slow connections under [Limits](#known-limits). Not rated: the large join there.
 - Low: recordings load pictures from other servers if the viewer turns that on. A stranger can use up the [mails for a new
   password](operations.md#accounts) of an address. An invitation can tell a member who belongs to the organisation.
