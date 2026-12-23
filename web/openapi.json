@@ -27,404 +27,41 @@
         }
       }
     },
-    "/api/projects/{team_id}/groups": {
-      "get": {
-        "summary": "The groups of one type, by key.",
-        "operationId": "listGroups",
-        "parameters": [
-          {
-            "name": "team_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "format": "int64"
-            }
-          },
-          {
-            "name": "group_type_index",
-            "in": "query",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "format": "int32",
-              "maximum": 4,
-              "minimum": 0
-            }
-          },
-          {
-            "name": "search",
-            "in": "query",
-            "description": "A part of the key or of the property `name`.",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "group_key",
-            "in": "query",
-            "description": "A part of the key.",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "limit",
-            "in": "query",
-            "description": "1 to 1,000; 100 if not given.",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "format": "int64"
-            }
-          },
-          {
-            "name": "cursor",
-            "in": "query",
-            "description": "From the address in `next`.",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/GroupPage"
-                }
-              }
-            }
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "The search took too long",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/projects/{team_id}/groups/find": {
-      "get": {
-        "summary": "One group.",
-        "operationId": "getGroup",
-        "parameters": [
-          {
-            "name": "team_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "format": "int64"
-            }
-          },
-          {
-            "name": "group_type_index",
-            "in": "query",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "format": "int32",
-              "maximum": 4,
-              "minimum": 0
-            }
-          },
-          {
-            "name": "group_key",
-            "in": "query",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Group"
-                }
-              }
-            }
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/projects/{team_id}/groups_types": {
-      "get": {
-        "summary": "All group types. The environments of a project share them.",
-        "operationId": "listGroupTypes",
-        "parameters": [
-          {
-            "name": "team_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "format": "int64"
-            }
-          }
-        ],
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/GroupType"
-                  }
-                }
-              }
-            }
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/projects/{team_id}/groups_types/update_metadata": {
-      "patch": {
-        "summary": "Changes how group types are called in the app. All or none.",
-        "operationId": "renameGroupTypes",
-        "parameters": [
-          {
-            "name": "team_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "format": "int64"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "type": "array",
-                "items": {
-                  "$ref": "#/components/schemas/GroupTypeNames"
-                }
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "type": "array",
-                  "items": {
-                    "$ref": "#/components/schemas/GroupType"
-                  }
-                }
-              }
-            }
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/projects/{team_id}/persons": {
+    "/api/instance/jobs": {
       "get": {
         "summary": "Newest first.",
-        "operationId": "listPersons",
+        "operationId": "listJobs",
         "parameters": [
           {
-            "name": "team_id",
-            "in": "path",
-            "required": true,
+            "name": "state",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "$ref": "#/components/schemas/JobState"
+            }
+          },
+          {
+            "name": "kind",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "before",
+            "in": "query",
+            "description": "Only jobs with a lower id.",
+            "required": false,
             "schema": {
               "type": "integer",
               "format": "int64"
-            }
-          },
-          {
-            "name": "search",
-            "in": "query",
-            "description": "Finds a whole distinct id or uuid, or a part of the e-mail address or name.",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "distinct_id",
-            "in": "query",
-            "description": "Exactly this one.",
-            "required": false,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "email",
-            "in": "query",
-            "description": "Exactly this address, in the property `email`.",
-            "required": false,
-            "schema": {
-              "type": "string"
             }
           },
           {
             "name": "limit",
             "in": "query",
-            "description": "1 to 1,000; 100 if not given.",
-            "required": false,
-            "schema": {
-              "type": "integer",
-              "format": "int64"
-            }
-          },
-          {
-            "name": "cursor",
-            "in": "query",
-            "description": "From the address in `next`.",
+            "description": "1 to 500; 100 if not given.",
             "required": false,
             "schema": {
               "type": "integer",
@@ -437,7 +74,7 @@
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/PersonPage"
+                  "$ref": "#/components/schemas/JobPage"
                 }
               }
             }
@@ -468,133 +105,23 @@
                 }
               }
             }
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "503": {
-            "description": "The search took too long",
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
           }
         }
       }
     },
-    "/api/projects/{team_id}/persons/bulk_delete": {
-      "post": {
-        "summary": "Deletes many persons at once. Unknown ones are ignored.",
-        "operationId": "deletePersons",
-        "parameters": [
-          {
-            "name": "team_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "format": "int64"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/BulkDeletion"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "202": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/BulkDeletionResult"
-                }
-              }
-            }
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          }
-        }
-      }
-    },
-    "/api/projects/{team_id}/persons/{id}": {
+    "/api/instance/jobs/counts": {
       "get": {
-        "summary": "One person, by uuid or id.",
-        "operationId": "getPerson",
-        "parameters": [
-          {
-            "name": "team_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "format": "int64"
-            }
-          },
-          {
-            "name": "id",
-            "in": "path",
-            "description": "Uuid or id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
+        "summary": "Jobs per kind and state, to see what waits and what fails. Of the finished ones,\nonly the last 50,000 are counted.",
+        "operationId": "countJobs",
         "responses": {
           "200": {
             "content": {
               "application/json": {
                 "schema": {
-                  "$ref": "#/components/schemas/Person"
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/components/schemas/JobCount"
+                  }
                 }
               }
             }
@@ -609,170 +136,6 @@
             }
           },
           "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          }
-        }
-      },
-      "delete": {
-        "summary": "Deletes a person. Its distinct ids can come back later with a new one.",
-        "operationId": "deletePerson",
-        "parameters": [
-          {
-            "name": "team_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "format": "int64"
-            }
-          },
-          {
-            "name": "id",
-            "in": "path",
-            "description": "Uuid or id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          },
-          {
-            "name": "delete_events",
-            "in": "query",
-            "description": "Also delete the events up to now, in the background",
-            "required": false,
-            "schema": {
-              "type": "boolean"
-            }
-          }
-        ],
-        "responses": {
-          "202": {
-            "description": "The person is gone"
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "404": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          }
-        }
-      },
-      "patch": {
-        "summary": "Sets properties. The answer already has them.",
-        "operationId": "updatePerson",
-        "parameters": [
-          {
-            "name": "team_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "format": "int64"
-            }
-          },
-          {
-            "name": "id",
-            "in": "path",
-            "description": "Uuid or id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/PersonUpdate"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Person"
-                }
-              }
-            }
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "404": {
             "content": {
               "application/json": {
                 "schema": {
@@ -784,59 +147,23 @@
         }
       }
     },
-    "/api/projects/{team_id}/persons/{id}/delete_property": {
+    "/api/instance/jobs/{id}/cancel": {
       "post": {
-        "summary": "Removes properties. Keys that the person does not have are ignored.",
-        "operationId": "deletePersonProperty",
+        "summary": "Fails a job that is not finished. A running one is told to stop, and stays in\nthe state `running` until it has.",
+        "operationId": "cancelJob",
         "parameters": [
           {
-            "name": "team_id",
+            "name": "id",
             "in": "path",
             "required": true,
             "schema": {
               "type": "integer",
               "format": "int64"
             }
-          },
-          {
-            "name": "id",
-            "in": "path",
-            "description": "Uuid or id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
           }
         ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/PropertyDeletion"
-              }
-            }
-          },
-          "required": true
-        },
         "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Person"
-                }
-              }
-            }
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
+          "204": {},
           "401": {
             "content": {
               "application/json": {
@@ -856,6 +183,16 @@
             }
           },
           "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "409": {
+            "description": "It is already finished",
             "content": {
               "application/json": {
                 "schema": {
@@ -867,59 +204,23 @@
         }
       }
     },
-    "/api/projects/{team_id}/persons/{id}/split": {
+    "/api/instance/jobs/{id}/retry": {
       "post": {
-        "summary": "Undoes merges: distinct ids get persons of their own, without properties. Their\nevents move with them.",
-        "operationId": "splitPerson",
+        "summary": "Runs a failed or cancelled job again, or a waiting one now.",
+        "operationId": "retryJob",
         "parameters": [
           {
-            "name": "team_id",
+            "name": "id",
             "in": "path",
             "required": true,
             "schema": {
               "type": "integer",
               "format": "int64"
             }
-          },
-          {
-            "name": "id",
-            "in": "path",
-            "description": "Uuid or id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
           }
         ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/PersonSplit"
-              }
-            }
-          },
-          "required": true
-        },
         "responses": {
-          "201": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Success"
-                }
-              }
-            }
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
+          "204": {},
           "401": {
             "content": {
               "application/json": {
@@ -946,82 +247,9 @@
                 }
               }
             }
-          }
-        }
-      }
-    },
-    "/api/projects/{team_id}/persons/{id}/update_property": {
-      "post": {
-        "summary": "Sets one property or several.",
-        "operationId": "updatePersonProperty",
-        "parameters": [
-          {
-            "name": "team_id",
-            "in": "path",
-            "required": true,
-            "schema": {
-              "type": "integer",
-              "format": "int64"
-            }
           },
-          {
-            "name": "id",
-            "in": "path",
-            "description": "Uuid or id",
-            "required": true,
-            "schema": {
-              "type": "string"
-            }
-          }
-        ],
-        "requestBody": {
-          "content": {
-            "application/json": {
-              "schema": {
-                "$ref": "#/components/schemas/PropertyUpdate"
-              }
-            }
-          },
-          "required": true
-        },
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/Person"
-                }
-              }
-            }
-          },
-          "400": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "401": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "403": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "$ref": "#/components/schemas/ErrorBody"
-                }
-              }
-            }
-          },
-          "404": {
+          "409": {
+            "description": "It is running or done, or a newer one with its key waits",
             "content": {
               "application/json": {
                 "schema": {
@@ -1036,56 +264,6 @@
   },
   "components": {
     "schemas": {
-      "BulkDeletion": {
-        "type": "object",
-        "description": "Either `ids` or `distinct_ids`, at most 1,000.",
-        "properties": {
-          "delete_events": {
-            "type": "boolean",
-            "description": "Also delete the events up to now, in the background."
-          },
-          "distinct_ids": {
-            "type": [
-              "array",
-              "null"
-            ],
-            "items": {
-              "type": "string"
-            }
-          },
-          "ids": {
-            "type": [
-              "array",
-              "null"
-            ],
-            "items": {
-              "type": "string"
-            },
-            "description": "Uuids or ids of persons."
-          }
-        }
-      },
-      "BulkDeletionResult": {
-        "type": "object",
-        "required": [
-          "persons_found",
-          "persons_deleted",
-          "events_queued_for_deletion"
-        ],
-        "properties": {
-          "events_queued_for_deletion": {
-            "type": "boolean"
-          },
-          "persons_deleted": {
-            "type": "integer",
-            "minimum": 0
-          },
-          "persons_found": {
-            "type": "integer",
-            "minimum": 0
-          }
-        }
-      },
       "ErrorBody": {
         "type": "object",
         "required": [
@@ -1115,117 +293,6 @@
           }
         }
       },
-      "Group": {
-        "type": "object",
-        "required": [
-          "group_type_index",
-          "group_key",
-          "group_properties",
-          "created_at"
-        ],
-        "properties": {
-          "created_at": {
-            "type": "string",
-            "format": "date-time"
-          },
-          "group_key": {
-            "type": "string"
-          },
-          "group_properties": {
-            "type": "object",
-            "additionalProperties": {},
-            "propertyNames": {
-              "type": "string"
-            }
-          },
-          "group_type_index": {
-            "type": "integer",
-            "format": "int32"
-          }
-        }
-      },
-      "GroupPage": {
-        "type": "object",
-        "required": [
-          "results"
-        ],
-        "properties": {
-          "next": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Address of the next page. Null on the last one."
-          },
-          "previous": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Always null: pages only go forward."
-          },
-          "results": {
-            "type": "array",
-            "items": {
-              "$ref": "#/components/schemas/Group"
-            }
-          }
-        }
-      },
-      "GroupType": {
-        "type": "object",
-        "required": [
-          "group_type",
-          "group_type_index"
-        ],
-        "properties": {
-          "group_type": {
-            "type": "string",
-            "description": "As the SDK sends it."
-          },
-          "group_type_index": {
-            "type": "integer",
-            "format": "int32"
-          },
-          "name_plural": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "name_singular": {
-            "type": [
-              "string",
-              "null"
-            ]
-          }
-        }
-      },
-      "GroupTypeNames": {
-        "type": "object",
-        "required": [
-          "group_type_index"
-        ],
-        "properties": {
-          "group_type_index": {
-            "type": "integer",
-            "format": "int32"
-          },
-          "name_plural": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "name_singular": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Null removes the name. Left out, it stays."
-          }
-        }
-      },
       "Health": {
         "type": "object",
         "required": [
@@ -1243,67 +310,97 @@
           }
         }
       },
-      "Keys": {
-        "oneOf": [
-          {
-            "type": "string"
-          },
-          {
-            "type": "array",
-            "items": {
-              "type": "string"
-            }
-          }
-        ]
-      },
-      "Person": {
+      "Job": {
         "type": "object",
+        "description": "The payload is left out, since it can contain customer data.",
         "required": [
           "id",
-          "uuid",
-          "name",
-          "distinct_ids",
-          "properties",
-          "is_identified",
+          "kind",
+          "state",
+          "run_at",
+          "attempt",
+          "max_attempts",
           "created_at"
         ],
         "properties": {
+          "attempt": {
+            "type": "integer",
+            "format": "int32"
+          },
           "created_at": {
             "type": "string",
             "format": "date-time"
           },
-          "distinct_ids": {
-            "type": "array",
-            "items": {
-              "type": "string"
-            },
-            "description": "The first ones: up to 10 in a list, and 2,500 for one person."
+          "finished_at": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time"
           },
           "id": {
             "type": "integer",
             "format": "int64"
           },
-          "is_identified": {
-            "type": "boolean"
+          "kind": {
+            "type": "string"
           },
-          "name": {
+          "last_error": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Of the last attempt that failed, also if a later one worked. Written by the\njob, which must not put customer data in it."
+          },
+          "max_attempts": {
+            "type": "integer",
+            "format": "int32"
+          },
+          "run_at": {
             "type": "string",
-            "description": "E-mail address, name or user name, or else a distinct id."
+            "format": "date-time",
+            "description": "When it can start, or could."
           },
-          "properties": {
-            "type": "object",
-            "additionalProperties": {},
-            "propertyNames": {
-              "type": "string"
-            }
+          "state": {
+            "$ref": "#/components/schemas/JobState"
           },
-          "uuid": {
-            "type": "string",
-            "format": "uuid"
+          "unique_key": {
+            "type": [
+              "string",
+              "null"
+            ]
           }
         }
       },
-      "PersonPage": {
+      "JobCount": {
+        "type": "object",
+        "required": [
+          "kind",
+          "state",
+          "jobs"
+        ],
+        "properties": {
+          "jobs": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "kind": {
+            "type": "string"
+          },
+          "late_seconds": {
+            "type": [
+              "number",
+              "null"
+            ],
+            "format": "double",
+            "description": "For waiting jobs: how long the first one has been due."
+          },
+          "state": {
+            "$ref": "#/components/schemas/JobState"
+          }
+        }
+      },
+      "JobPage": {
         "type": "object",
         "required": [
           "results"
@@ -1311,112 +408,28 @@
         "properties": {
           "next": {
             "type": [
-              "string",
+              "integer",
               "null"
             ],
-            "description": "Address of the next page. Null on the last one."
-          },
-          "previous": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Always null: pages only go forward."
+            "format": "int64",
+            "description": "Pass as `before` for the next page. Null on the last one. With filters a page\ncan be short or empty and still have a next one."
           },
           "results": {
             "type": "array",
             "items": {
-              "$ref": "#/components/schemas/Person"
+              "$ref": "#/components/schemas/Job"
             }
           }
         }
       },
-      "PersonSplit": {
-        "type": "object",
-        "description": "Give one of the two, or none to keep only one distinct id.",
-        "properties": {
-          "distinct_ids_to_split": {
-            "type": [
-              "array",
-              "null"
-            ],
-            "items": {
-              "type": "string"
-            },
-            "description": "Gives only these persons of their own."
-          },
-          "main_distinct_id": {
-            "type": [
-              "string",
-              "null"
-            ],
-            "description": "Keeps this one, and gives all others persons of their own."
-          }
-        }
-      },
-      "PersonUpdate": {
-        "type": "object",
-        "required": [
-          "properties"
-        ],
-        "properties": {
-          "properties": {
-            "type": "object",
-            "description": "Only these are set. The others stay.",
-            "additionalProperties": {},
-            "propertyNames": {
-              "type": "string"
-            }
-          }
-        }
-      },
-      "PropertyDeletion": {
-        "type": "object",
-        "required": [
-          "$unset"
-        ],
-        "properties": {
-          "$unset": {
-            "$ref": "#/components/schemas/Keys",
-            "description": "The key, or several."
-          }
-        }
-      },
-      "PropertyUpdate": {
-        "type": "object",
-        "description": "Either `key` and `value`, or `properties`.",
-        "properties": {
-          "key": {
-            "type": [
-              "string",
-              "null"
-            ]
-          },
-          "properties": {
-            "type": [
-              "object",
-              "null"
-            ],
-            "additionalProperties": {},
-            "propertyNames": {
-              "type": "string"
-            }
-          },
-          "value": {
-            "description": "Any JSON value."
-          }
-        }
-      },
-      "Success": {
-        "type": "object",
-        "required": [
-          "success"
-        ],
-        "properties": {
-          "success": {
-            "type": "boolean"
-          }
-        }
+      "JobState": {
+        "type": "string",
+        "enum": [
+          "ready",
+          "running",
+          "done",
+          "failed"
+        ]
       }
     }
   }
