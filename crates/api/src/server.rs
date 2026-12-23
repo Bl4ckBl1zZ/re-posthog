@@ -10,7 +10,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 
-use anyhow::{Context as _, bail};
+use anyhow::{Context as _, anyhow, bail};
 use app_capture::disk_log::{self, DiskLog};
 use app_core::clickhouse::ClickHouse;
 use app_core::config::Config;
@@ -238,6 +238,28 @@ fn connection(
     })
 }
 
+/// Runs a part on a thread of its own. The compiler cannot prove that some of them may
+/// move between threads, and this way they do not have to.
+async fn on_thread<F>(
+    name: &'static str,
+    start: impl FnOnce() -> F + Send + 'static,
+) -> (&'static str, anyhow::Result<()>)
+where
+    F: Future<Output = anyhow::Result<()>>,
+{
+    let runtime = tokio::runtime::Handle::current();
+    let (send, done) = tokio::sync::oneshot::channel();
+    let thread = std::thread::Builder::new().name(name.to_owned());
+    let spawned = thread.spawn(move || {
+        let _ = send.send(runtime.block_on(start()));
+    });
+    if let Err(error) = spawned {
+        return (name, Err(error.into()));
+    }
+    let result = done.await.unwrap_or_else(|_| Err(anyhow!("panicked")));
+    (name, result)
+}
+
 /// Waits for both databases, updates them, then runs the work of all modules.
 async fn background(
     context: Context,
@@ -264,22 +286,22 @@ async fn background(
     handlers.extend(app_replay::jobs());
 
     let mut parts = JoinSet::new();
-    let part = |name, work| async move { (name, work) };
     macro_rules! start {
-        ($name:literal, $work:expr) => {
-            parts.spawn(async { part($name, $work.await).await });
+        ($name:literal, $run:path $(, $handlers:ident)?) => {
+            let (context, stop) = (context.clone(), stop.clone());
+            parts.spawn(on_thread($name, move || $run(context, $($handlers,)? stop)));
         };
     }
-    start!("accounts", accounts::run(context.clone(), stop.clone()));
-    start!("capture", app_capture::run(context.clone(), stop.clone()));
-    start!("flags", app_flags::run(context.clone(), stop.clone()));
-    start!("ingestion", app_ingest::run(context.clone(), stop.clone()));
-    start!("persons", app_persons::run(context.clone(), stop.clone()));
-    start!("queries", app_query::run(context.clone(), stop.clone()));
-    start!("recordings", app_replay::run(context.clone(), stop.clone()));
-    start!("jobs", app_jobs::run(context, handlers, stop.clone()));
+    start!("accounts", accounts::run);
+    start!("capture", app_capture::run);
+    start!("flags", app_flags::run);
+    start!("ingestion", app_ingest::run);
+    start!("persons", app_persons::run);
+    start!("queries", app_query::run);
+    start!("recordings", app_replay::run);
+    start!("jobs", app_jobs::run, handlers);
     while let Some(ended) = parts.join_next().await {
-        let (name, result): (&str, anyhow::Result<()>) = ended.context("a part panicked")?;
+        let (name, result): (&str, _) = ended.context("a part panicked")?;
         result.with_context(|| name)?;
         if !stop.is_cancelled() {
             bail!("{name} ended");
