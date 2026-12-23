@@ -1,5 +1,6 @@
 //! Answers to the queries of insights.
 
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
 use app_core::context::Context;
@@ -15,6 +16,12 @@ use tokio_util::sync::CancellationToken;
 
 /// Larger answers are calculated each time.
 const MAX_BYTES: usize = 2 << 20;
+
+/// What the stored results of one dashboard may take in memory. The page asks for the rest one
+/// by one, and events of strangers decide how large they are.
+pub const ROOM: usize = 48 << 20;
+/// The same for a single one. The largest that is stored takes about half of it.
+pub const ALONE: usize = 96 << 20;
 
 /// PostHog's `refresh`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -44,6 +51,8 @@ pub struct Question<'a> {
     pub variables: Option<Value>,
     /// Who asks, if it is a member.
     pub user: Option<UserId>,
+    /// What is left for stored results. More than that count as if they were not there.
+    pub room: &'a AtomicUsize,
 }
 
 /// The filters of a dashboard with those of one tile on top. `None` if there are none.
@@ -75,6 +84,7 @@ pub async fn answer(
         filters,
         variables,
         user,
+        room,
     } = question;
     let blank = |value: &Option<Value>| {
         value
@@ -89,13 +99,19 @@ pub async fn answer(
     let key = Sha256::digest(key.as_bytes()).to_vec();
     if refresh == Refresh::Stored {
         let found = sqlx::query_scalar(
-            "SELECT answer FROM insight_results WHERE team_id = $1 AND key = $2",
+            "SELECT answer::text FROM insight_results WHERE team_id = $1 AND key = $2",
         );
-        let found: Option<Value> = found
+        let found: Option<String> = found
             .bind(team)
             .bind(&key)
             .fetch_optional(&context.postgres)
             .await?;
+        let found = found.filter(|text| {
+            let left = |room: usize| room.checked_sub(app_core::json::weight(text));
+            let left = room.try_update(Ordering::Relaxed, Ordering::Relaxed, left);
+            left.is_ok()
+        });
+        let found = found.and_then(|text| serde_json::from_str(&text).ok());
         return Ok(match found {
             Some(Value::Object(mut answer)) => {
                 answer.insert("is_cached".into(), true.into());
@@ -143,11 +159,11 @@ pub async fn answer(
         "hasMore": response.has_more,
         "last_refresh": response.calculated_at,
     }));
-    let stored = Value::Object(answer.clone());
-    if stored.to_string().len() <= MAX_BYTES {
+    let stored = serde_json::to_string(&answer).map_err(ApiError::internal)?;
+    if stored.len() <= MAX_BYTES {
         let insert = sqlx::query(
             "INSERT INTO insight_results (team_id, key, answer, calculated_at)
-             VALUES ($1, $2, $3, $4) ON CONFLICT (team_id, key)
+             VALUES ($1, $2, $3::jsonb, $4) ON CONFLICT (team_id, key)
              DO UPDATE SET answer = excluded.answer, calculated_at = excluded.calculated_at
              WHERE insight_results.calculated_at < excluded.calculated_at",
         );

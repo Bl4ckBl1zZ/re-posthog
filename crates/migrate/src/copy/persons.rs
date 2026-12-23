@@ -89,6 +89,7 @@ pub async fn persons(copy: &Copy<'_>) -> Result<(), CopyError> {
     let Some(pages) = copy.keyset(&table, 1000) else {
         return copy.end(PERSONS).await;
     };
+    let pages = pages.of_strangers();
     let Some(mut at) = copy.start(PERSONS).await? else {
         return Ok(());
     };
@@ -190,6 +191,7 @@ pub async fn groups(copy: &Copy<'_>) -> Result<(), CopyError> {
     let Some(pages) = copy.keyset("posthog_group", 500) else {
         return copy.end(GROUPS).await;
     };
+    let pages = pages.of_strangers();
     let Some(mut at) = copy.start(GROUPS).await? else {
         return Ok(());
     };

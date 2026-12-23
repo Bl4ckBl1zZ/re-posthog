@@ -1,5 +1,7 @@
 //! What the endpoints of our own API share: how they read requests and answer lists.
 
+use std::sync::{Arc, Mutex, PoisonError};
+
 use axum::body::Bytes;
 use axum::extract::{FromRequest, FromRequestParts, Path, Query, Request};
 use axum::http::Uri;
@@ -7,6 +9,7 @@ use axum::http::request::Parts;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tokio::sync::{Semaphore, SemaphorePermit};
 use utoipa::ToSchema;
 use utoipa_axum::router::{OpenApiRouter, UtoipaMethodRouter};
 
@@ -14,6 +17,59 @@ use crate::context::Context;
 use crate::error::ApiError;
 
 const MAX_DEPTH: usize = 100;
+const KIB: usize = 1024;
+/// The JSON of one request may take this once it is read. The filters of a large dashboard take
+/// 20 times their text, and 2 MB of the smallest values 90 times.
+const MOST: usize = 64 * 1024 * KIB;
+/// The same for all requests with a session or a key together, in KiB. The app has 768 MB in
+/// deploy/compose.yml.
+static MEMBERS: Semaphore = Semaphore::const_new(96 * 1024);
+/// And for all others, who can only use this up for each other.
+static STRANGERS: Semaphore = Semaphore::const_new(32 * 1024);
+
+/// What the JSON of a request takes, until its answer is ready. The server gives one to each
+/// request, since a handler can wait for a database while it has the values.
+#[derive(Clone)]
+pub struct Held {
+    room: &'static Semaphore,
+    place: Arc<Mutex<Option<SemaphorePermit<'static>>>>,
+}
+
+impl Held {
+    /// `is_known`: the session or the key of the request was checked.
+    pub fn new(is_known: bool) -> Self {
+        Self {
+            room: if is_known { &MEMBERS } else { &STRANGERS },
+            place: Arc::default(),
+        }
+    }
+}
+
+/// Whether there is memory for the JSON of a request. Call this when all of it is there, so
+/// that a slow client takes nothing, and before it is read.
+pub fn check_room(held: Option<&Held>, body: &[u8]) -> Result<(), ApiError> {
+    let invalid = |detail: &str| ApiError::Invalid {
+        code: "parse_error",
+        detail: detail.into(),
+        attr: None,
+    };
+    let text = std::str::from_utf8(body);
+    let text = text.map_err(|_| invalid("The body is not valid UTF-8."))?;
+    let weight = crate::json::weight(text);
+    if weight > MOST {
+        return Err(invalid("The JSON has too many values. Send less at once."));
+    }
+    let Some(held) = held else {
+        return Ok(());
+    };
+    let size = u32::try_from(weight.div_ceil(KIB)).unwrap_or(u32::MAX);
+    let place = held.room.try_acquire_many(size).map_err(|_| {
+        let detail = "The server is busy. Try again in a moment.";
+        ApiError::Unavailable(detail.into())
+    })?;
+    *held.place.lock().unwrap_or_else(PoisonError::into_inner) = Some(place);
+    Ok(())
+}
 
 /// PostHog's paths end in a slash. Both forms work, the one without is documented.
 pub fn with_slash(
@@ -41,8 +97,10 @@ impl<T: DeserializeOwned, S: Send + Sync> FromRequest<S> for Input<T> {
             detail,
             attr: None,
         };
+        let held = request.extensions().get::<Held>().cloned();
         let body = Bytes::from_request(request, state).await;
         let body = body.map_err(|error| invalid(error.body_text()))?;
+        check_room(held.as_ref(), &body)?;
         let value: Value = serde_json::from_slice(&body)
             .map_err(|error| invalid(format!("JSON parse error - {error}")))?;
         if !is_storable(&value, MAX_DEPTH) {
@@ -204,4 +262,32 @@ macro_rules! user_json {
             ")"
         )
     };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn json_of_requests_has_a_limit_and_a_room() {
+        let small = |bytes: usize| format!("[{}0]", r#"{"":1},"#.repeat(bytes / 7));
+        // Text takes about what it is long. The file of a cohort can have 20 MB.
+        let long = format!(r#"{{"csv":"{}"}}"#, "a".repeat(20 << 20));
+        check_room(None, long.as_bytes()).unwrap();
+        let error = check_room(None, small(1 << 20).as_bytes()).unwrap_err();
+        assert!(matches!(error, ApiError::Invalid { .. }), "{error}");
+        assert!(check_room(None, b"[\"\xff\"]").is_err());
+
+        // Together they get no more than there is, until the first is done. Strangers cannot use
+        // up what members have.
+        let body = small(64 << 10);
+        let fit = |held: &Held| check_room(Some(held), body.as_bytes()).is_ok();
+        let held: Vec<_> = (0..50).map(|_| Held::new(false)).collect();
+        let count = held.iter().filter(|held| fit(held)).count();
+        assert!((3..10).contains(&count), "{count}");
+        assert!(fit(&Held::new(true)));
+        assert!(!fit(&Held::new(false)));
+        drop(held);
+        assert!(fit(&Held::new(false)));
+    }
 }

@@ -51,7 +51,7 @@ fn html(text: &str) -> String {
     out
 }
 
-fn cut(text: String, max: usize) -> String {
+pub(crate) fn cut(text: String, max: usize) -> String {
     if text.chars().count() <= max {
         return text;
     }

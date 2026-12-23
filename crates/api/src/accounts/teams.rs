@@ -5,6 +5,7 @@ use std::time::Duration;
 
 use app_core::error::ApiError;
 use app_core::ids::{ProjectId, TeamId};
+use app_core::json::weight;
 use app_core::teams::{Team, TeamDirectory};
 use async_trait::async_trait;
 use moka::future::Cache;
@@ -107,14 +108,14 @@ impl Weight for i64 {
     }
 }
 
-/// About what a team takes in memory. JSON values take more than their text.
+/// About what a team takes in memory.
 fn team_weight(team: &Team) -> usize {
     let json = [
         &team.settings,
         &team.test_account_filters,
         &team.path_cleaning_filters,
     ];
-    let json: usize = json.iter().map(|value| 4 * value.to_string().len()).sum();
+    let json: usize = json.iter().map(|value| weight(&value.to_string())).sum();
     let urls: usize = team.app_urls.iter().map(|url| 24 + url.len()).sum();
     512 + json + urls
 }

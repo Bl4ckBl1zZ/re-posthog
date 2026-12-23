@@ -7,6 +7,7 @@ use std::time::Duration;
 use app_capture::{Arriving, Counted};
 use app_core::client::ClientAddress;
 use app_core::error::{ApiError, ErrorBody};
+use app_core::http::{Held, check_room};
 use axum::Json;
 use axum::body::HttpBody;
 use axum::extract::{
@@ -68,14 +69,19 @@ pub async fn remember_peer(mut request: Request, next: Next) -> Response {
 
 /// The largest body from someone who is not signed in and has no key.
 const STRANGER: usize = 64 * 1024;
+/// The largest body of forms that people fill in before they are signed in.
+const FORM: usize = 16 * 1024;
+/// How many seconds a client should wait when the server is busy.
+const WAIT: HeaderValue = HeaderValue::from_static("5");
 /// Between two parts of a body.
 const PAUSE: Duration = Duration::from_secs(60);
 /// First parts of the paths for events, logs and the like, which limit bodies themselves.
 const INTAKE: [&str; 8] = ["batch", "capture", "e", "engage", "i", "s", "track", "v1"];
 
 /// Handlers read the body before they ask who sent it, and a list of numbers takes 30 times
-/// the memory of its text. So the sender of a large one has to be known first. All bodies
-/// count against one budget while they arrive, see `app_capture::arriving`.
+/// the memory of its text. So the sender of a large one has to be known first, and what others
+/// send has a room of its own once it is read: see [`Held`]. All bodies count against one budget
+/// while they arrive, see `app_capture::arriving`.
 pub async fn check_large(mut request: Request, next: Next) -> Response {
     let path = request.uri().path();
     let is_ours = path.starts_with("/api/") || path.trim_end_matches('/') == "/mcp";
@@ -87,10 +93,16 @@ pub async fn check_large(mut request: Request, next: Next) -> Response {
     let is_file = path == "/api/error_tracking/symbol_set_file";
     let size = HttpBody::size_hint(request.body()).upper();
     let is_large = size.is_none_or(|size| size > STRANGER as u64);
-    if is_ours && !is_file && is_large {
+    let mut is_known = false;
+    if is_ours && !is_file && !HttpBody::is_end_stream(request.body()) {
         let accounts = request.extensions().get::<Arc<Accounts>>().cloned();
-        if let Some(accounts) = accounts
-            && let Err(error) = accounts.check_known(request.headers()).await
+        let known = match accounts {
+            Some(accounts) => accounts.check_known(request.headers()).await,
+            None => Ok(()),
+        };
+        is_known = known.is_ok();
+        if let Err(error) = known
+            && is_large
         {
             if size.is_some() {
                 return hang_up(error.into_response());
@@ -113,9 +125,16 @@ pub async fn check_large(mut request: Request, next: Next) -> Response {
     };
     let address = request.extensions().get::<ClientAddress>();
     let address = address.map(|address| address.network());
-    let (parts, body) = request.into_parts();
+    let held = Held::new(is_known);
+    let (mut parts, body) = request.into_parts();
+    parts.extensions.insert(held.clone());
     let (body, outcome) = Arriving::body(body, address, counted);
-    let response = next.run(Request::from_parts(parts, body)).await;
+    let mut response = next.run(Request::from_parts(parts, body)).await;
+    drop(held);
+    if response.status() == StatusCode::SERVICE_UNAVAILABLE {
+        let wait = response.headers_mut().entry(header::RETRY_AFTER);
+        wait.or_insert(WAIT);
+    }
     if outcome.is_read() {
         return response;
     }
@@ -124,8 +143,7 @@ pub async fn check_large(mut request: Request, next: Next) -> Response {
     }
     let detail = "The server is busy, or the request came too slowly. Try again.";
     let mut response = ApiError::Unavailable(detail.into()).into_response();
-    let seconds = HeaderValue::from_static("5");
-    response.headers_mut().insert(header::RETRY_AFTER, seconds);
+    response.headers_mut().insert(header::RETRY_AFTER, WAIT);
     hang_up(response)
 }
 
@@ -161,31 +179,56 @@ impl<T: DeserializeOwned, S: Send + Sync> FromRequest<S> for Body<T> {
     type Rejection = ApiError;
 
     async fn from_request(request: Request, state: &S) -> Result<Self, ApiError> {
-        let invalid = |code, detail: String, attr| ApiError::Invalid { code, detail, attr };
-        let kind = request.headers().get(header::CONTENT_TYPE);
-        let kind = kind.and_then(|kind| kind.to_str().ok()).unwrap_or_default();
-        let kind = kind.split(';').next().unwrap_or_default().trim();
-        if !kind.eq_ignore_ascii_case("application/json") {
-            let detail = "Send the body as application/json.";
-            return Err(invalid("unsupported_media_type", detail.into(), None));
-        }
-        let bytes = axum::body::Bytes::from_request(request, state).await;
-        let bytes = bytes
-            .map_err(|error: BytesRejection| invalid("parse_error", error.body_text(), None))?;
-        serde_json::from_slice(&bytes).map(Self).map_err(|error| {
-            let detail = error.to_string();
-            let missing = detail.strip_prefix("missing field `");
-            match missing.and_then(|rest| rest.split_once('`')) {
-                Some((field, _)) => invalid(
-                    "required",
-                    "This field is required.".into(),
-                    Some(field.to_owned()),
-                ),
-                None if error.is_data() => invalid("invalid_input", detail, None),
-                None => invalid("parse_error", "The body is not valid JSON.".into(), None),
-            }
-        })
+        let held = request.extensions().get::<Held>().cloned();
+        let check = |bytes: &[u8]| check_room(held.as_ref(), bytes);
+        json_of(request, state, check).await.map(Self)
     }
+}
+
+/// Like `Body`, for forms that anybody can send. Only for types without values of any form: then
+/// it takes about what its text does, and needs no place among the others.
+pub struct Form<T>(pub T);
+
+impl<T: DeserializeOwned, S: Send + Sync> FromRequest<S> for Form<T> {
+    type Rejection = ApiError;
+
+    async fn from_request(request: Request, state: &S) -> Result<Self, ApiError> {
+        let request = request.map(|body| axum::body::Body::new(Limited::new(body, FORM)));
+        json_of(request, state, |_| Ok(())).await.map(Self)
+    }
+}
+
+/// `check` sees the text before it is read.
+async fn json_of<T: DeserializeOwned, S: Send + Sync>(
+    request: Request,
+    state: &S,
+    check: impl FnOnce(&[u8]) -> Result<(), ApiError>,
+) -> Result<T, ApiError> {
+    let invalid = |code, detail: String, attr| ApiError::Invalid { code, detail, attr };
+    let kind = request.headers().get(header::CONTENT_TYPE);
+    let kind = kind.and_then(|kind| kind.to_str().ok()).unwrap_or_default();
+    let kind = kind.split(';').next().unwrap_or_default().trim();
+    if !kind.eq_ignore_ascii_case("application/json") {
+        let detail = "Send the body as application/json.";
+        return Err(invalid("unsupported_media_type", detail.into(), None));
+    }
+    let bytes = axum::body::Bytes::from_request(request, state).await;
+    let bytes =
+        bytes.map_err(|error: BytesRejection| invalid("parse_error", error.body_text(), None))?;
+    check(&bytes)?;
+    serde_json::from_slice(&bytes).map_err(|error| {
+        let detail = error.to_string();
+        let missing = detail.strip_prefix("missing field `");
+        match missing.and_then(|rest| rest.split_once('`')) {
+            Some((field, _)) => invalid(
+                "required",
+                "This field is required.".into(),
+                Some(field.to_owned()),
+            ),
+            None if error.is_data() => invalid("invalid_input", detail, None),
+            None => invalid("parse_error", "The body is not valid JSON.".into(), None),
+        }
+    })
 }
 
 /// Like `Body`, but the request may have none.

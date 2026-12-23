@@ -4,6 +4,7 @@ use app_core::activity::{self, Entry};
 use app_core::auth::{Scope, TeamAccess};
 use app_core::context::Context;
 use app_core::error::ApiError;
+use app_core::http::{Held, check_room};
 use app_core::ids::TeamId;
 use app_core::jobs::JobError;
 use app_core::teams::Team;
@@ -68,8 +69,10 @@ impl<T: DeserializeOwned, S: Send + Sync> FromRequest<S> for Input<T> {
             detail,
             attr: None,
         };
+        let held = request.extensions().get::<Held>().cloned();
         let body = Bytes::from_request(request, state).await;
         let body = body.map_err(|error| invalid(error.body_text()))?;
+        check_room(held.as_ref(), &body)?;
         // Postgres has no NUL.
         if body.windows(6).any(|part| part == br"\u0000") {
             return Err(invalid("Null characters are not allowed.".into()));

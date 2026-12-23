@@ -1,5 +1,7 @@
 //! Dashboards and their tiles.
 
+use std::sync::atomic::AtomicUsize;
+
 use app_core::auth::Scope;
 use app_core::context::Context;
 use app_core::error::{ApiError, ErrorBody};
@@ -19,7 +21,7 @@ use crate::http::{
     Access, Body, HistoryQuery, Params, QueryOf, Window, access, add, contains, history, log,
 };
 use crate::insights::{complete, insert, insight_json, keep_loss, merge, order_by};
-use crate::results::{Question, Refresh, answer, tile_filters};
+use crate::results::{Question, ROOM, Refresh, answer, tile_filters};
 use crate::{looks, templates, tiles};
 
 const TAG: &str = "dashboards";
@@ -216,6 +218,7 @@ pub async fn add_results(
     let (filters, variables) = (dashboard["filters"].clone(), dashboard["variables"].clone());
     let tiles = dashboard["tiles"].as_array().cloned().unwrap_or_default();
     let (filters, variables) = (&filters, &variables);
+    let room = &AtomicUsize::new(ROOM);
     let mut questions = Vec::new();
     for tile in &tiles {
         questions.push(async move {
@@ -227,6 +230,7 @@ pub async fn add_results(
                 filters: tile_filters(filters, &tile["filters_overrides"]),
                 variables: Some(variables.clone()),
                 user: None,
+                room,
             };
             answer(context, team, question, refresh).await.map(Some)
         });

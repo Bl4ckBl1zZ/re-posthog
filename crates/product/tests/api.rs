@@ -837,6 +837,22 @@ async fn shared_links() {
     let tile_path = format!("/api/shared/{token}/tiles/{tile}/");
     let result = api.send(None, "GET", &tile_path, Value::Null).await;
     assert_eq!(result.1["result"], json!([{"count": 7}]));
+    // The page has it, unless its small values would take too much memory: then the page asks for
+    // it alone, as above.
+    let result = async || {
+        let shown = open(&token).await.1;
+        let tiles = shown["dashboard"]["tiles"].as_array().unwrap().clone();
+        let tile = tiles.into_iter().find(|tile| tile["insight"].is_object());
+        tile.unwrap()["insight"]["result"].clone()
+    };
+    assert_eq!(result().await, json!([{"count": 7}]));
+    let heavy = "WITH heavy AS (SELECT jsonb_agg('{\"\": 1}'::jsonb) AS result \
+             FROM generate_series(1, 60000)) \
+         UPDATE insight_results SET answer = jsonb_build_object('result', heavy.result) \
+         FROM heavy WHERE team_id = $1";
+    let heavy = sqlx::query(heavy).bind(api.team.id);
+    heavy.execute(&api.context.postgres).await.unwrap();
+    assert_eq!(result().await, Value::Null);
     // A tile that exists, but on a dashboard that is not shared.
     let private = json!({"name": "Private", "tiles": [{"insight": insight["id"]}]});
     let private = api.ok("POST", "dashboards/", private).await;

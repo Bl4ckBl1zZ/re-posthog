@@ -7,6 +7,7 @@ use app_persons::sync::had;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
+use super::persons::HEAVY;
 use super::teams;
 use crate::check::Ctx;
 use crate::copy::{CopyError, Sent};
@@ -164,7 +165,7 @@ pub async fn compare(
                 Some(_) => {}
             }
         }
-        for part in other.chunks(100) {
+        for part in other.chunks(HEAVY) {
             let was = copied(target, team, part).await?;
             let (kinds, keys) = split(part);
             type Row = (i16, String, String);

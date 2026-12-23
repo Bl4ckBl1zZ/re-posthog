@@ -47,6 +47,8 @@ use crate::source::{Source, SourceError, ident};
 pub const STEP: &str = "verify";
 /// Persons of each environment for whom flags are evaluated.
 const SAMPLE: i64 = 300;
+/// Persons whose properties take more memory than this are left out of it.
+const HEAVIEST: usize = 2 << 20;
 
 /// What the person at the terminal has asked for.
 #[derive(Debug, Clone, Default)]
@@ -345,6 +347,10 @@ async fn sample(ctx: &Ctx<'_>, team: i64) -> Result<Vec<Sampled>, SourceError> {
     let rows = rows
         .into_iter()
         .map(|(id, uuid, created_at, text, distinct_id)| {
+            // All of the sample are in memory together.
+            if app_core::json::weight(&text) > HEAVIEST {
+                return None;
+            }
             Some(Sampled {
                 id,
                 uuid,

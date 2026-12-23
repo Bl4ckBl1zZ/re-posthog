@@ -1,5 +1,7 @@
 //! Saved queries.
 
+use std::sync::atomic::AtomicUsize;
+
 use app_core::auth::Scope;
 use app_core::context::Context;
 use app_core::error::{ApiError, ErrorBody};
@@ -20,7 +22,7 @@ use utoipa_axum::routes;
 use crate::http::{
     Access, Body, HistoryQuery, Params, QueryOf, Window, access, add, contains, history, log,
 };
-use crate::results::{Question, Refresh, answer, tile_filters};
+use crate::results::{ALONE, Question, Refresh, answer, tile_filters};
 
 const TAG: &str = "insights";
 const READ: Scope = Scope::read("insight");
@@ -357,6 +359,7 @@ async fn get(
         filters,
         variables,
         user: access.user,
+        room: &AtomicUsize::new(ALONE),
     };
     let refresh = Refresh::read(query.refresh.as_deref());
     let result = answer(&context, access.team.id, question, refresh).await?;

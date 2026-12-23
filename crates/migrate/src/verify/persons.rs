@@ -20,6 +20,9 @@ use crate::source::ident;
 
 /// Persons in one range.
 const RANGE: i64 = 2000;
+/// Read with all their properties at the same time. Those of one person can take 58 MB, and they
+/// are read from both sides.
+pub(super) const HEAVY: usize = 8;
 
 /// How one side is asked.
 struct Side {
@@ -283,7 +286,7 @@ async fn range(
         .partition(|uuid| copied.contains(uuid));
     found.gone.extend(gone);
     found.new.extend(only_here);
-    for part in other.chunks(100) {
+    for part in other.chunks(HEAVY) {
         let query = source.query(there.data()).bind(team).bind(part.to_vec());
         let old = persons_of(query.all().await?);
         differences(target, here, team, old, found).await?;

@@ -5,6 +5,7 @@ use std::collections::HashMap;
 use app_core::auth::{Scope, TeamAccess};
 use app_core::context::Context;
 use app_core::error::ApiError;
+use app_core::http::{Held, check_room};
 use app_core::ids::TeamId;
 use app_core::teams::Team;
 use axum::Json;
@@ -83,8 +84,10 @@ impl<T: DeserializeOwned, S: Send + Sync> FromRequest<S> for Input<T> {
             detail,
             attr: None,
         };
+        let held = request.extensions().get::<Held>().cloned();
         let body = Bytes::from_request(request, state).await;
         let body = body.map_err(|error| invalid(error.body_text()))?;
+        check_room(held.as_ref(), &body)?;
         let value: Value = serde_json::from_slice(&body)
             .map_err(|error| invalid(format!("JSON parse error - {error}")))?;
         if !model::depth_within(&value, MAX_JSON_DEPTH) || has_null_character(&value) {

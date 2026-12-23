@@ -4,6 +4,7 @@ use app_core::activity::{self, Entry};
 use app_core::auth::{Scope, TeamAccess};
 use app_core::context::Context;
 use app_core::error::ApiError;
+use app_core::http::check_room;
 use app_core::ids::TeamId;
 use app_flags::api::{Input, Page, PageQuery, Params, QueryOf, with_slash};
 use app_flags::record::{ActivityPage, ActivityQuery, activity_of};
@@ -105,6 +106,7 @@ fn body<T: DeserializeOwned + Default>(bytes: &Bytes) -> Result<T, ApiError> {
     if bytes.iter().all(u8::is_ascii_whitespace) {
         return Ok(T::default());
     }
+    check_room(None, bytes)?;
     serde_json::from_slice(bytes).map_err(|error| ApiError::Invalid {
         code: "parse_error",
         detail: format!("JSON parse error - {error}"),

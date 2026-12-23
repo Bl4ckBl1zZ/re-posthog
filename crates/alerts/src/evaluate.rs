@@ -5,9 +5,13 @@ use app_core::query::QueryResponse;
 use serde_json::{Value, json};
 
 use crate::detector::Detector;
+use crate::notice::cut;
 
 /// More than these are only counted.
 const MAX_BREACHES: usize = 5;
+/// Characters of a name. It can be a property of an event, which strangers send, and each check
+/// keeps some of them.
+const MAX_LABEL: usize = 400;
 
 /// Trends that show one number for the whole time.
 const TOTALS: [&str; 8] = [
@@ -337,7 +341,10 @@ impl Plan {
 
     /// The error is for the owner of the alert.
     pub fn evaluate(&self, answer: &QueryResponse) -> Result<Outcome, String> {
-        let (series, is_empty) = self.extract(answer)?;
+        let (mut series, is_empty) = self.extract(answer)?;
+        for one in &mut series {
+            one.label = cut(std::mem::take(&mut one.label), MAX_LABEL);
+        }
         if let Some(detector) = self.detector {
             return Ok(self.detect(&detector, &series));
         }
@@ -903,6 +910,9 @@ mod tests {
         assert_eq!(outcome.breaches.len(), 6);
         assert_eq!(outcome.breaches[5], "... and 2 more");
         assert_eq!(outcome.metadata.unwrap()["breaching_row_count"], 7);
+        let long = answer(json!([series(&"é".repeat(9000), &[5, 0])]), &[]);
+        let kept = case.run(&long).metadata.unwrap()["breaching_rows"][0]["label"].clone();
+        assert_eq!(kept.as_str().unwrap().chars().count(), MAX_LABEL + 1);
     }
 
     #[test]

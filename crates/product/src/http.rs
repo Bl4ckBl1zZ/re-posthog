@@ -6,6 +6,7 @@ use app_core::activity::{self, Entry};
 use app_core::auth::Scope;
 use app_core::context::Context;
 use app_core::error::ApiError;
+use app_core::http::{Held, check_room};
 use app_core::ids::{TeamId, UserId};
 use app_core::teams::Team;
 use axum::extract::{FromRequest, FromRequestParts, Path, Query, Request};
@@ -49,8 +50,10 @@ impl<S: Send + Sync> FromRequest<S> for Body {
             detail: detail.into(),
             attr: None,
         };
+        let held = request.extensions().get::<Held>().cloned();
         let body = Bytes::from_request(request, state).await;
         let body = body.map_err(|error| invalid(&error.body_text()))?;
+        check_room(held.as_ref(), &body)?;
         if body.is_empty() {
             return Ok(Self(Map::new()));
         }

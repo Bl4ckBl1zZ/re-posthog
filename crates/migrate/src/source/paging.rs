@@ -21,6 +21,9 @@ pub type Cursor = Vec<String>;
 
 /// Result of one page. A page that is larger is read in smaller parts.
 const PAGE_BYTES: u64 = 64 << 20;
+/// The same for properties. Everybody who knows the public token can send them, and small values
+/// take up to a hundred times their text in memory.
+const SENT_BYTES: u64 = 4 << 20;
 
 /// Pages of a Postgres table in the order of a unique key. The first page checks that
 /// the key is unique and never null: otherwise rows would be left out.
@@ -33,6 +36,7 @@ pub struct Keyset {
     /// Names of the columns of `key` and `equal`, not quoted.
     names: (Vec<String>, Vec<String>),
     size: usize,
+    bytes: u64,
     checked: OnceCell<()>,
 }
 
@@ -57,6 +61,7 @@ impl Keyset {
                 Vec::new(),
             ),
             size: size.max(1),
+            bytes: PAGE_BYTES,
             checked: OnceCell::new(),
         }
     }
@@ -66,6 +71,12 @@ impl Keyset {
         let mut all = Self::new(table, &[], key, size);
         all.columns = format!("to_jsonb({})::text AS __row", all.table);
         all
+    }
+
+    /// For rows with properties of persons or groups.
+    pub fn of_strangers(mut self) -> Self {
+        self.bytes = SENT_BYTES;
+        self
     }
 
     /// Only rows with this value, such as one team.
@@ -159,7 +170,7 @@ impl Keyset {
             for value in after.into_iter().flatten() {
                 query = query.bind(value.clone());
             }
-            match query.page(PAGE_BYTES).await {
+            match query.page(self.bytes).await {
                 Err(error) if error.is_limit() && size > 1 => size = (size / 4).max(1),
                 Err(error) => return Err(error),
                 // As many as were asked for this time, which can be less than `self.size`.

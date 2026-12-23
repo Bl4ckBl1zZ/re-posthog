@@ -20,7 +20,7 @@ use super::Accounts;
 use super::activity::record_in_organization;
 use super::change::{Hold, Own, hold_caller, lock_organization};
 use super::crypto::{random_token, sha256, totp_step};
-use super::http::{self, Body, Client, Ids, SUCCESS, Service, Success};
+use super::http::{self, Client, Form, Ids, SUCCESS, Service, Success};
 use super::limits::{Place, Shared, place};
 use super::mail::{Mail, is_address};
 use super::organizations::{
@@ -474,7 +474,7 @@ pub async fn sign_up(
     Service(accounts): Service,
     Client(address): Client,
     headers: HeaderMap,
-    Body(input): Body<SignUp>,
+    Form(input): Form<SignUp>,
 ) -> Result<Response, ApiError> {
     accounts.check_foreign_origin(&headers)?;
     if !accounts.signup_enabled && any_user(&accounts.pool).await? {
@@ -606,7 +606,7 @@ pub async fn accept_invite(
     Client(address): Client,
     Ids(token): Ids<String>,
     headers: HeaderMap,
-    Body(input): Body<AcceptInvite>,
+    Form(input): Form<AcceptInvite>,
 ) -> Result<Response, ApiError> {
     accounts.check_foreign_origin(&headers)?;
     accounts.limits.login_address.check(address)?;
@@ -739,7 +739,7 @@ pub async fn login(
     Service(accounts): Service,
     Client(address): Client,
     headers: HeaderMap,
-    Body(input): Body<Login>,
+    Form(input): Form<Login>,
 ) -> Result<Response, ApiError> {
     let start = accounts.clock.now();
     accounts.check_foreign_origin(&headers)?;
@@ -802,7 +802,7 @@ pub async fn second_factor(
     Service(accounts): Service,
     Client(address): Client,
     headers: HeaderMap,
-    Body(input): Body<SecondFactor>,
+    Form(input): Form<SecondFactor>,
 ) -> Result<Response, ApiError> {
     accounts.check_origin(&headers)?;
     let pending = accounts.session_token(&headers);
@@ -872,7 +872,7 @@ pub async fn request_reset(
     Service(accounts): Service,
     Client(address): Client,
     headers: HeaderMap,
-    Body(input): Body<RequestReset>,
+    Form(input): Form<RequestReset>,
 ) -> Result<Json<Success>, ApiError> {
     accounts.check_foreign_origin(&headers)?;
     let email = clean_email("email", &input.email)?;
@@ -1038,7 +1038,7 @@ pub async fn check_reset(
     Service(accounts): Service,
     Client(address): Client,
     headers: HeaderMap,
-    Body(input): Body<CheckReset>,
+    Form(input): Form<CheckReset>,
 ) -> Result<Json<ResetInfo>, ApiError> {
     accounts.check_foreign_origin(&headers)?;
     accounts.limits.reset_address.check(address)?;
@@ -1103,7 +1103,7 @@ pub async fn complete_reset(
     Service(accounts): Service,
     Client(address): Client,
     headers: HeaderMap,
-    Body(input): Body<CompleteReset>,
+    Form(input): Form<CompleteReset>,
 ) -> Result<Json<ResetDone>, ApiError> {
     accounts.check_foreign_origin(&headers)?;
     accounts.limits.reset_address.check(address)?;

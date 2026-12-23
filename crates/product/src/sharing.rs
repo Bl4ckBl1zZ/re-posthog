@@ -3,11 +3,12 @@
 //! Links to recordings are in `app_replay`. Here they are only told apart and unlocked.
 
 use std::net::IpAddr;
-use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::atomic::{AtomicU32, AtomicUsize, Ordering};
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use app_core::auth::Scope;
+use app_core::clickhouse::turn;
 use app_core::client::ClientAddress;
 use app_core::context::Context;
 use app_core::error::ApiError;
@@ -16,19 +17,23 @@ use app_core::password::Hasher;
 use app_core::sharing::{is_open, pass};
 use app_core::teams::check_public_links;
 use axum::Json;
-use axum::extract::State;
+use axum::extract::rejection::BytesRejection;
+use axum::extract::{DefaultBodyLimit, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::{delete, get, post};
+use bytes::Bytes;
 use chrono::{DateTime, Utc};
 use moka::future::Cache;
 use rand::RngExt as _;
 use rand::distr::Alphanumeric;
+use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sqlx::{PgConnection, PgPool};
+use tokio::sync::Semaphore;
 use utoipa_axum::router::OpenApiRouter;
 
 use crate::http::{Access, Body, Params, access, log, user_json};
-use crate::results::{Question, Refresh, answer, tile_filters};
+use crate::results::{ALONE, Question, Refresh, answer, tile_filters};
 use crate::{dashboards, insights, looks};
 
 const READ: Scope = Scope::read("sharing_configuration");
@@ -38,6 +43,11 @@ const WRITE: Scope = Scope::write("sharing_configuration");
 const MAX_WRONG: u32 = 10;
 const MAX_WRONG_TOGETHER: u32 = 1000;
 
+/// Pages of links that are put together at the same time. Each can have large results, and
+/// strangers can ask for as many as they like.
+static PAGES: Semaphore = Semaphore::const_new(2);
+/// The same for single tiles. They have no time limit here, since each may wait for its query.
+static TILES: Semaphore = Semaphore::const_new(4);
 static HASHER: LazyLock<Hasher> = LazyLock::new(|| Hasher::new(2));
 type Tries = Cache<(String, Option<IpAddr>), Arc<AtomicU32>>;
 /// Wrong passwords in the last minutes, by link and address. Without an address: all.
@@ -94,7 +104,10 @@ pub fn routes() -> OpenApiRouter<Context> {
     }
     router
         .route("/api/shared/{token}/", get(open))
-        .route("/api/shared/{token}/unlock/", post(unlock))
+        .route(
+            "/api/shared/{token}/unlock/",
+            post(unlock).layer(DefaultBodyLimit::max(8 * 1024)),
+        )
         .route("/api/shared/{token}/tiles/{tile}/", get(tile))
 }
 
@@ -573,6 +586,7 @@ async fn open(
         let closed = link.passwords.is_empty();
         return Ok(Json(json!({"password_required": true, "closed": closed})));
     }
+    let _turn = turn(&PAGES).await?;
     let team = context
         .teams
         .by_id(link.team_id)
@@ -625,6 +639,7 @@ async fn open(
             filters: None,
             variables: None,
             user: None,
+            room: &AtomicUsize::new(ALONE),
         };
         let result = answer(&context, link.team_id, question, Refresh::Stored).await?;
         insights::merge(&mut insight, result);
@@ -672,7 +687,10 @@ async fn tile(
         filters,
         variables,
         user: None,
+        room: &AtomicUsize::new(ALONE),
     };
+    // The answer has values of its own for each request, also if it was known.
+    let _place = TILES.acquire().await.map_err(ApiError::internal)?;
     // Strangers cannot make us calculate again and again.
     let mut result = answer(&context, link.team_id, question, Refresh::Allowed).await?;
     public_answer(&query, &mut result);
@@ -699,10 +717,24 @@ async fn unlock(
     State(context): State<Context>,
     address: ClientAddress,
     Params(token): Params<String>,
-    body: Body,
+    body: Result<Bytes, BytesRejection>,
 ) -> Result<Json<Value>, ApiError> {
+    #[derive(Default, Deserialize)]
+    struct Given {
+        password: Option<String>,
+    }
     let link = link(&context, &token).await?;
-    let password = body.text("password", 1000)?.unwrap_or_default();
+    let given = match body {
+        Ok(body) if body.is_empty() => Ok(Given::default()),
+        Ok(body) => serde_json::from_slice(&body).map_err(|error| error.to_string()),
+        Err(error) => Err(error.body_text()),
+    };
+    let given = given.map_err(|error| ApiError::invalid("password", error))?;
+    let password = given.password.unwrap_or_default();
+    if password.chars().count() > 1000 {
+        let detail = "Ensure this field has no more than 1000 characters.";
+        return Err(ApiError::invalid("password", detail));
+    }
     if !link.needs_password {
         return Ok(Json(json!({"pass": null})));
     }

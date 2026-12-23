@@ -18,7 +18,7 @@ use super::access::{Caller, Credential, rules_of};
 use super::activity::record_in_organization;
 use super::change::Own;
 use super::crypto::{backup_code, base32, sha256, totp_step};
-use super::http::{Body, Ids, SUCCESS, Service, Success};
+use super::http::{Body, Form, Ids, SUCCESS, Service, Success};
 use super::login::{
     CHANGE_EMAIL, CONFIRM_EMAIL, SETUP_LOCK, clean_email, clean_name, create_link, end_sessions,
     invalid_link, remove_second_factor, set_password, totp_purpose, wrong_code,
@@ -667,7 +667,7 @@ pub async fn verify_email(
     Service(accounts): Service,
     Ids(id): Ids<String>,
     headers: HeaderMap,
-    Body(input): Body<VerifyEmail>,
+    Form(input): Form<VerifyEmail>,
 ) -> Result<Json<Success>, ApiError> {
     let (mut caller, session) = session_of(&accounts, &headers, &id, true).await?;
     let mut own = accounts.change_own(&mut caller, None).await?;
