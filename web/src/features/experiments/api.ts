@@ -329,6 +329,8 @@ export const healthQuery = (teamId: number, { id, version }: Experiment) =>
   queryOptions({
     queryKey: [...listKey(teamId), id, 'health', version],
     queryFn: ({ signal }) => request<{ findings: Finding[] }>('GET', path(teamId, `${id}/health/`), { signal }),
+    // Events that were missing may arrive while somebody waits for them.
+    refetchInterval: ({ state }) => (state.data?.findings.length ? 15_000 : false),
   })
 
 export const historyQuery = (teamId: number, { id, version }: Experiment, metric: string) =>
