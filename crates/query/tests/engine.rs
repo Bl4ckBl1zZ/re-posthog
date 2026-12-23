@@ -451,7 +451,7 @@ async fn events_query() {
 async fn events_and_people_of_a_group() {
     let (context, engine, team) = setup(|_| {}).await;
     let time = "2024-04-01 09:00:00";
-    let of = |name: &str, id: &str, group: &str, who: u32, version: u32| {
+    let of = |name: &str, id: &str, group: &str, who: u128, version: u32| {
         let mut row = event(team.id, name, id, time, json!({}));
         row["group_0"] = json!(group);
         row["person_id"] = json!(person(who));
