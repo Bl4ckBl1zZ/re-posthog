@@ -88,7 +88,7 @@ all)
   RANGES=7 part 3 measure
   RANGES=7,30 MINUTES=3 part 5 web
   RANGES=7,30 MINUTES=1 part 2 web-page
-  part 8 load
+  part 12 load
   # Last, since it adds rows of its own and takes them away again.
   echo "== cohorts, at $((SECONDS / 60)) min"
   timeout --kill-after=60 15m tools/test/cohort-speed || echo "== cohorts ended with $?"
