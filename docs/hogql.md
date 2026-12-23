@@ -237,7 +237,7 @@ endpoint, with the fields and results of PostHog. The code is in `crates/query/s
 | | |
 |---|---|
 | Rows | 100 without `LIMIT`, and at most 50,000. `hasMore` says if there are more |
-| Time | 60 seconds; 180 seconds if the query reads the whole JSON of the properties, as for `$set`, `$insert_id` and other names that `LEFT_OUT` in `hogql/schema.rs` lists |
+| Time | 60 seconds; 120 seconds for insights; 180 seconds if the query reads the whole JSON of the properties, as for `$set`, `$insert_id` and other names that `LEFT_OUT` in `hogql/schema.rs` lists |
 | Memory | 700 MB |
 | Rows read | 2 billion |
 | Size of the result | 10 MB, and 400,000 values (rows x columns) |
