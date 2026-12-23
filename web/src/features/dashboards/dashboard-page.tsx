@@ -412,6 +412,7 @@ export function DashboardView({ dashboard }: { dashboard: Dashboard }) {
               <InsightTile
                 tile={{ ...tile, insight }}
                 spec={spec}
+                dashboardId={dashboard.id}
                 isStoredFor={!overrides.isChanged}
                 actions={menu}
                 movable={arranging}

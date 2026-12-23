@@ -53,12 +53,10 @@
     "display": { "what": "kind of chart that SQL insights do not have here, shown as a table", "same": ["Auto", "ActionsTable", "ActionsLineGraph", "ActionsAreaGraph", "ActionsBar", "ActionsStackedBar", "ActionsPie", "BoldNumber"] }
   },
   "FunnelsFilter": {
-    "annotationsScope": { "what": "annotations that a chart shows: which ones, or none" },
     "breakdownSorting": { "what": "order of the breakdown values" },
     "chartStyle": { "what": "curve and colours of the lines" },
     "legendPosition": { "what": "place of the legend", "same": ["bottom"], "only_with": "showLegend" },
     "resultCustomizations": { "what": "colours, names and hidden results that somebody chose" },
-    "showAnnotations": { "what": "annotations that a chart shows: which ones, or none", "same": [true] },
     "showSummaryOnDashboards": { "what": "summary of a funnel on a dashboard", "same": [false] },
     "showTrendLines": { "what": "trend lines on the chart", "same": [false] },
     "showValuesOnSeries": { "what": "values on the chart", "same": [false] }
@@ -130,7 +128,6 @@
     "transpose": { "what": "rows and columns of a table exchanged", "same": [false] }
   },
   "TrendsFilter": {
-    "annotationsScope": { "what": "annotations that a chart shows: which ones, or none" },
     "annotationsStyle": { "what": "how annotations are drawn", "same": ["markers"] },
     "chartStyle": { "what": "curve and colours of the lines" },
     "detailedResultsAggregationType": { "what": "total, average or median in the table" },
@@ -140,7 +137,6 @@
     "metricColorByDirection": { "what": "colours of a single number", "same": [false] },
     "metricLineDecreaseColor": { "what": "colours of a single number" },
     "metricLineIncreaseColor": { "what": "colours of a single number" },
-    "showAnnotations": { "what": "annotations that a chart shows: which ones, or none", "same": [true] },
     "showLabelsOnSeries": { "what": "names on the lines", "same": [false] },
     "stackBreakdownValues": { "what": "breakdown values stacked in one bar", "same": [false] }
   },

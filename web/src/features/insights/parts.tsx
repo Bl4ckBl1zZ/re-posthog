@@ -5,6 +5,7 @@ import { Button, IconButton } from '@/components/button'
 import { Input } from '@/components/field'
 import { useGroupTypes } from '@/components/property-filter/api'
 import { Select } from '@/components/select'
+import { Switch } from '@/components/switch'
 
 import { type GoalLine, type InsightQuery, without } from './query'
 
@@ -76,6 +77,33 @@ export function NumberBox({ label, value, onChange, min, max, optional = false, 
         onBlur={() => setDraft(null)}
       />
     </div>
+  )
+}
+
+const LEVELS = [
+  { value: 'all', label: 'All' },
+  { value: 'dashboard_item', label: 'Of this insight' },
+  { value: 'dashboard', label: 'Of its dashboards' },
+  { value: 'project', label: 'Of the project' },
+  { value: 'organization', label: 'Of the organisation' },
+]
+
+interface NotesShown {
+  showAnnotations?: boolean | undefined
+  annotationsScope?: string | undefined
+}
+
+export function Notes({ filter, onChange }: { filter: NotesShown; onChange: (next: NotesShown) => void }) {
+  const isOn = filter.showAnnotations !== false
+  return (
+    <>
+      <Switch label="Show annotations" checked={isOn} onChange={(on) => onChange({ showAnnotations: on ? undefined : false })} />
+      {isOn && (
+        <Setting label="Which ones">
+          <Select inline aria-label="Which annotations" options={LEVELS} value={filter.annotationsScope ?? 'all'} onChange={(value) => onChange({ annotationsScope: value === 'all' ? undefined : value })} />
+        </Setting>
+      )}
+    </>
   )
 }
 

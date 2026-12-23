@@ -4,6 +4,7 @@ import { EmptyState } from '@/components/states'
 import { DataTable } from '@/components/table'
 import type { QueryNode } from '@/api/query'
 import {
+  type Annotation,
   BarChart,
   BoxPlot,
   type BoxPlotResult,
@@ -75,6 +76,8 @@ export interface InsightResultProps {
   toolbar?: boolean
   /** The limits of its alerts. */
   lines?: readonly GoalLine[]
+  /** Annotations, for charts over time. */
+  notes?: readonly Annotation[]
   /** Someone wants to see the persons behind a value. */
   onPick?: ((actors: Actors) => void) | undefined
 }
@@ -121,7 +124,7 @@ function goals(lines: { label: string; value: number; displayIfCrossed?: boolean
 }
 
 function Chart(props: PartProps) {
-  const { query, results, title, height, toolbar = true, timezone, computedAt, onPick } = props
+  const { query, results, title, height, toolbar = true, timezone, computedAt, notes = [], onPick } = props
   const chart = { title, toolbar, ...(height !== undefined && { height }) }
   const time = { timezone, ...(computedAt !== undefined && { computedAt }) }
   const interval = periodOf(query) as Interval
@@ -147,6 +150,7 @@ function Chart(props: PartProps) {
             {...time}
             interval={interval}
             results={results as FunnelTrendResult[]}
+            annotations={notes}
             goalLines={goals(goalLines)}
             {...pick(funnelActors.trend)}
           />
@@ -205,7 +209,7 @@ function Chart(props: PartProps) {
   }
 }
 
-function Trends({ query, results, title, height, toolbar = true, timezone, computedAt, lines = [], onPick }: PartProps) {
+function Trends({ query, results, title, height, toolbar = true, timezone, computedAt, lines = [], notes, onPick }: PartProps) {
   const list = useMemo(() => withLooks(query, results as TrendResult[]), [query, results])
   const stored = useMemo(() => hiddenOf(query, list), [query, list])
   // What somebody hides here is for now, until other ones are stored as hidden.
@@ -321,6 +325,7 @@ function Trends({ query, results, title, height, toolbar = true, timezone, compu
           percent={isStacked && filter.showPercentStackView === true}
           log={filter.yAxisScaleType === 'log10'}
           goalLines={[...goals(filter.goalLines), ...(filter.showAlertThresholdLines === true ? lines : [])]}
+          annotations={notes}
           showValues={filter.showValuesOnSeries === true}
           names={names}
           range={range}

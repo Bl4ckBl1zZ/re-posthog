@@ -8,6 +8,7 @@ const note = (id: number, content: string, more: Partial<Annotation> = {}): Anno
   content,
   date_marker: '2026-12-10T09:30:15Z',
   scope: 'project',
+  dashboard_item: null,
   insight_short_id: null,
   insight_name: null,
   dashboard_id: null,
@@ -23,7 +24,7 @@ export const annotations = mockState(() => ({
   items: [
     note(1, 'Version 2 released'),
     note(2, 'Winter sale', { scope: 'organization' }),
-    note(3, 'New question in the form', { scope: 'dashboard_item', insight_short_id: 'abc123', insight_name: 'Sign-ups' }),
+    note(3, 'New question in the form', { scope: 'dashboard_item', dashboard_item: 99, insight_short_id: 'abc123', insight_name: 'Sign-ups' }),
   ],
 }))
 

@@ -11,8 +11,9 @@ import { Banner } from '@/components/banner'
 import { Button, IconButton } from '@/components/button'
 import { ErrorState, Skeleton } from '@/components/states'
 import { TimeAgo } from '@/components/time'
-import type { GoalLine } from '@/charts'
+import type { Annotation, GoalLine } from '@/charts'
 import { useAlertLines } from '@/features/alerts/lines'
+import { useNotes } from '@/features/annotations/on-charts'
 import type { Actors } from '@/features/insights/actors'
 import { InsightResult } from '@/features/insights/insight-result'
 import { LossMark } from '@/features/insights/loss'
@@ -26,6 +27,7 @@ import { widgetsKey } from './widgets/key'
 interface InsightTileProps {
   tile: Tile & { insight: NonNullable<Tile['insight']> }
   spec: QuerySpec
+  dashboardId: number
   /** Whether the stored result was made with these filters. */
   isStoredFor: boolean
   actions?: ReactNode
@@ -33,7 +35,7 @@ interface InsightTileProps {
 }
 
 /** An insight on a dashboard. Calculates it once it comes into sight. */
-export function InsightTile({ tile, spec, isStoredFor, actions, movable = false }: InsightTileProps) {
+export function InsightTile({ tile, spec, dashboardId, isStoredFor, actions, movable = false }: InsightTileProps) {
   const { team } = useCurrentProject()
   const { ref, seen } = useWasSeen()
   const run = useQueryRun(team.id, seen ? spec : null)
@@ -41,6 +43,7 @@ export function InsightTile({ tile, spec, isStoredFor, actions, movable = false 
   const { insight } = tile
   const query = drawnQuery(insight.query, spec.filtersOverride)
   const lines = useAlertLines(team.id, seen ? { id: insight.id, query } : null)
+  const notes = useNotes(team.id, seen ? query : null, { insight: insight.id, dashboards: [dashboardId] })
   const stored = isStoredFor && insight.last_refresh ? insight : null
   const answer: InsightAnswer | null = run.data ? toInsightAnswer(run.data) : stored
   const name = insightName(insight)
@@ -82,7 +85,7 @@ export function InsightTile({ tile, spec, isStoredFor, actions, movable = false 
           </div>
         }
       >
-        {(height) => <TileResult answer={answer} error={run.error} isStopped={run.isCancelled} onRetry={run.refresh} insight={{ query }} lines={lines} name={name} height={height} timezone={team.timezone} onPick={setActors} />}
+        {(height) => <TileResult answer={answer} error={run.error} isStopped={run.isCancelled} onRetry={run.refresh} insight={{ query }} lines={lines} notes={notes} name={name} height={height} timezone={team.timezone} onPick={setActors} />}
       </TileFrame>
       <PersonsPanel teamId={team.id} actors={actors} onClose={() => setActors(null)} overrides={overrides} />
     </div>
@@ -101,11 +104,12 @@ interface TileResultProps {
   height: number
   timezone: string
   lines?: readonly GoalLine[]
+  notes?: readonly Annotation[]
   /** Not on shared pages: visitors must not see persons. */
   onPick?: ((actors: Actors) => void) | undefined
 }
 
-export function TileResult({ answer, error, isStopped = false, onRetry, insight, name, height, timezone, lines = NO_LINES, onPick }: TileResultProps) {
+export function TileResult({ answer, error, isStopped = false, onRetry, insight, name, height, timezone, lines = NO_LINES, notes, onPick }: TileResultProps) {
   const problem = error && explainQueryError(error)
   if (answer) {
     return (
@@ -123,6 +127,7 @@ export function TileResult({ answer, error, isStopped = false, onRetry, insight,
           computedAt={answer.last_refresh ?? undefined}
           toolbar={false}
           lines={lines}
+          {...(notes && { notes })}
           onPick={onPick}
         />
       </div>

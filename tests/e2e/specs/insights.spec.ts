@@ -231,3 +231,34 @@ test("the limits of its alerts are lines in a trend, on its page and on a dashbo
   await expect.poll(over).toBeLessThanOrEqual(1);
   await shot("dashboard-alert-lines", { phone: false });
 });
+
+test("annotations are on the charts of the insight and of its dashboard", async ({ page, data, shot }) => {
+  await data.capture([at(3, "ann", "search"), at(2, "ann", "search"), at(1, "ann", "search")]);
+  const headers = { authorization: `Bearer ${data.accounts.apiKey}` };
+  const post = async (path: string, body: object) => {
+    const answer = await page.request.post(`/api/projects/${data.team.id}/${path}`, { headers, data: body });
+    expect(answer.status(), await answer.text()).toBe(201);
+    return answer.json();
+  };
+  const source = { kind: "TrendsQuery", series: [{ kind: "EventsNode", event: "search" }], dateRange: { date_from: "-7d" }, trendsFilter: { display: "ActionsLineGraph" } };
+  const query = { kind: "InsightVizNode", source };
+  const dashboard = await post("dashboards/", { name: "Noted" });
+  const insight = await post("insights/", { name: "Searches", saved: true, query, dashboards: [dashboard.id] });
+  const other = await post("insights/", { name: "Other searches", saved: true, query });
+  const date_marker = new Date(Date.now() - 2 * 86_400_000).toISOString();
+  await post("annotations/", { content: "Release", date_marker, scope: "project" });
+  await post("annotations/", { content: "Of the dashboard", date_marker, scope: "dashboard", dashboard_id: dashboard.id });
+  await post("annotations/", { content: "Of the other", date_marker, scope: "dashboard_item", dashboard_item: other.id });
+
+  const notes = page.getByRole("button", { name: /^Note, / });
+  await page.goto(`/project/${data.team.id}/insights/${other.short_id}`);
+  await expect(notes).toHaveAccessibleName(/: (Release; Of the other|Of the other; Release)$/);
+  await page.goto(`/project/${data.team.id}/dashboard/${dashboard.id}`);
+  await expect(notes).toHaveAccessibleName(/: (Release; Of the dashboard|Of the dashboard; Release)$/);
+  await page.goto(`/project/${data.team.id}/insights/${insight.short_id}`);
+  await expect(notes).toHaveAccessibleName(/: (Release; Of the dashboard|Of the dashboard; Release)$/);
+  await shot("insight-annotations");
+  await page.getByRole("button", { name: "More looks" }).click();
+  await page.getByRole("switch", { name: "Show annotations" }).click();
+  await expect(notes).toHaveCount(0);
+});

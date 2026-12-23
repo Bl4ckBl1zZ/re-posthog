@@ -59,6 +59,10 @@ export interface TrendsFilter {
   confidenceLevel?: number | undefined
   /** The limits of the alerts on the insight. */
   showAlertThresholdLines?: boolean | undefined
+  /** Default true. */
+  showAnnotations?: boolean | undefined
+  /** Only those of one level. */
+  annotationsScope?: string | undefined
   movingAverageIntervals?: number | undefined
   metricSummary?: string | undefined
   /** Default true. */
@@ -73,6 +77,10 @@ export interface TrendsFilter {
 export type Exclusion = SeriesNode & { funnelFromStep: number; funnelToStep: number }
 
 export interface FunnelsFilter {
+  /** Default true. */
+  showAnnotations?: boolean | undefined
+  /** Only those of one level. */
+  annotationsScope?: string | undefined
   funnelVizType?: string | undefined
   funnelOrderType?: string | undefined
   funnelWindowInterval?: number | undefined
@@ -388,13 +396,15 @@ const DRAWING: Record<string, readonly string[]> = {
     'showConfidenceIntervals',
     'confidenceLevel',
     'showAlertThresholdLines',
+    'showAnnotations',
+    'annotationsScope',
     'movingAverageIntervals',
     'metricSummary',
     'metricShowChange',
     'resultCustomizationBy',
     'resultCustomizations',
   ],
-  funnelsFilter: ['layout', 'funnelStepReference', 'goalLines'],
+  funnelsFilter: ['layout', 'funnelStepReference', 'goalLines', 'showAnnotations', 'annotationsScope'],
   retentionFilter: ['display', 'retentionReference', 'meanRetentionCalculation', 'goalLines'],
   stickinessFilter: ['display'],
   lifecycleFilter: ['toggledLifecycles'],

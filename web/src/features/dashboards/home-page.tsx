@@ -116,7 +116,7 @@ function PrimaryDashboard({ teamId, id }: { teamId: number; id: number }) {
     if (!tile) return null
     const spec = tileSpec(tile, filters, variables)
     return tile.insight && spec ? (
-      <InsightTile tile={{ ...tile, insight: tile.insight }} spec={spec} isStoredFor />
+      <InsightTile tile={{ ...tile, insight: tile.insight }} spec={spec} dashboardId={id} isStoredFor />
     ) : (
       <PlainTile tile={tile} teamId={teamId} />
     )

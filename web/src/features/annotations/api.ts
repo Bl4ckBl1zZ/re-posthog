@@ -9,6 +9,8 @@ export interface Annotation {
   /** The time on the chart. */
   date_marker: string
   scope: AnnotationScope
+  /** Id of the insight. */
+  dashboard_item: number | null
   insight_short_id: string | null
   insight_name: string | null
   dashboard_id: number | null

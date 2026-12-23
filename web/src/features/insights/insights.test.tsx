@@ -1,5 +1,5 @@
 import { screen, waitFor, within } from '@testing-library/react'
-import { expect, test } from 'vitest'
+import { expect, onTestFinished, test, vi } from 'vitest'
 
 import { fail } from '@/testing/mock'
 import { queryAnswers } from '@/testing/query'
@@ -374,4 +374,31 @@ test('a stored insight stays as it is stored', async () => {
   await screen.findByRole('heading', { name: 'Visits per day' })
   await waitFor(() => expect(lastQuery(world)).toBeTruthy())
   expect(lastQuery(world)?.filterTestAccounts).toBeUndefined()
+})
+
+test('annotations are on the chart until somebody switches them off', async () => {
+  // A chart is only drawn if it is in sight and has a width.
+  class InSight {
+    constructor(private readonly tell: IntersectionObserverCallback) {}
+    observe(target: Element) {
+      queueMicrotask(() => this.tell([{ isIntersecting: true, target } as unknown as IntersectionObserverEntry], this as unknown as IntersectionObserver))
+    }
+    disconnect() {}
+  }
+  vi.stubGlobal('IntersectionObserver', InSight)
+  const width = vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(800)
+  onTestFinished(() => {
+    vi.unstubAllGlobals()
+    width.mockRestore()
+  })
+  const { user, world } = renderApp('/project/1/insights/insight1')
+  expect(await screen.findByRole('button', { name: /^Note, .*Version 2 released; Winter sale$/ })).toBeTruthy()
+  const before = sent(world, 'POST', '/api/environments/1/query/').length
+  await user.click(screen.getByRole('button', { name: 'More looks' }))
+  await user.click(screen.getByRole('combobox', { name: 'Which annotations' }))
+  await user.click(await screen.findByRole('option', { name: 'Of the organisation' }))
+  expect(await screen.findByRole('button', { name: /^Note, .*: Winter sale$/ })).toBeTruthy()
+  await user.click(screen.getByRole('switch', { name: 'Show annotations' }))
+  await waitFor(() => expect(screen.queryByRole('button', { name: /^Note,/ })).toBeNull())
+  expect(sent(world, 'POST', '/api/environments/1/query/')).toHaveLength(before)
 })

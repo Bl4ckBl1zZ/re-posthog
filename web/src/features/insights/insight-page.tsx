@@ -20,6 +20,7 @@ import { EmptyState, ErrorState, LoadingState } from '@/components/states'
 import { toast } from '@/components/toast'
 import { UnsavedGuard } from '@/components/unsaved-guard'
 import { useAlertLines } from '@/features/alerts/lines'
+import { useNotes } from '@/features/annotations/on-charts'
 import { MessagesMenu } from '@/features/alerts/messages-menu'
 import { SharingDialog } from '@/features/dashboards/sharing-dialog'
 import { RatesNote } from '@/features/sql/rates-note'
@@ -122,6 +123,7 @@ function InsightEditor({ insight, type, q }: InsightEditorProps) {
   // Only of what is shown in the editor, which may be ahead.
   const isOfDraft = !run.isOutdated && isInsightQuery(source) && same(runnable(source), spec)
   const lines = useAlertLines(teamId, insight && { id: insight.id, query: withSource(stored, settled) })
+  const notes = useNotes(teamId, settled, { insight: insight?.id ?? null, dashboards: insight?.dashboards ?? [] })
   const [actors, setActors] = useState<Actors | null>(null)
   const [open, setOpen] = useState<Open>(null)
   const close = () => setOpen(null)
@@ -299,7 +301,8 @@ function InsightEditor({ insight, type, q }: InsightEditorProps) {
                       timezone={answer.timezone || team.timezone}
                       computedAt={answer.last_refresh}
                       height={360}
-                    lines={lines}
+                      lines={lines}
+                      notes={notes}
                       onPick={setActors}
                     />
                   </ChartCaution>
