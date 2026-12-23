@@ -330,6 +330,23 @@ impl Setup {
         rows(&self.context, &self.team).await
     }
 
+    /// Loses rows of this team, as with a database from a backup. Repeated, because
+    /// ClickHouse can lose one of several deletes, see `remove_rows`.
+    pub async fn lose(&self, table: &str, condition: &str) {
+        let rows = format!("FROM {table} WHERE team_id = {{team:Int64}} AND {condition}");
+        let run = |start: &str| {
+            let statement = self.context.clickhouse.statement(format!("{start} {rows}"));
+            statement.param("team", self.team.id)
+        };
+        loop {
+            run("DELETE").execute().await.unwrap();
+            let left: Vec<Value> = run("SELECT 1 AS left").rows().await.unwrap();
+            if left.is_empty() {
+                break;
+            }
+        }
+    }
+
     pub async fn log_count(&self) -> u64 {
         let count = self.context.clickhouse.statement(
             "SELECT count() AS event_count FROM replay_console_logs FINAL WHERE team_id = {team:Int64}",

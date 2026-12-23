@@ -215,7 +215,7 @@ impl Api {
 }
 
 async fn until(what: &str, mut check: impl AsyncFnMut() -> bool) {
-    for _ in 0..6000 {
+    for _ in 0..1200 {
         if check().await {
             return;
         }
@@ -273,7 +273,8 @@ async fn measure(count: usize) {
     let settings = http.patch(format!("{url}/api/environments/{team}/"));
     let settings = settings.header("cookie", &cookie).header("origin", &url);
     let settings = settings
-        .json(&json!({"settings": {"capture_console_log_opt_in": true}}))
+        .json(&json!({"session_recording_opt_in": true,
+            "settings": {"capture_console_log_opt_in": true}}))
         .send()
         .await
         .unwrap();
@@ -361,9 +362,9 @@ async fn measure(count: usize) {
     .await;
     println!("all stored after {:.1} s", begun.elapsed().as_secs_f64());
     server.report("storing", cpu);
-    let files = walk(&data.path().join("replay"));
+    let files = walk(&data.path().join("blobs"));
     println!(
-        "{} files, {:.1} MB in DATA_DIR/replay",
+        "{} files, {:.1} MB in DATA_DIR/blobs",
         files.0,
         files.1 as f64 / 1e6
     );

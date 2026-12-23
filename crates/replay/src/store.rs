@@ -36,6 +36,9 @@ pub const IDS_PER_QUERY: usize = 500;
 /// The same for names of files.
 pub const FILES_PER_QUERY: usize = 200;
 
+/// Then the job fails, and is repeated later.
+const DELETE_ATTEMPTS: usize = 10;
+
 /// PostHog's rule for ids of recordings. Longer ones could make parameters too large,
 /// and then nothing would go on.
 pub fn is_session_id(id: &str) -> bool {
@@ -565,18 +568,40 @@ pub async fn remove_rows(
                 steps::reached("after the note").await;
                 // Only what was noted. Rows that arrived since then are in other files.
                 for files in files.chunks(FILES_PER_QUERY) {
-                    let delete = statement(format!(
-                        "DELETE FROM {table} WHERE {condition} \
-                         AND location IN {{locations:Array(String)}}"
-                    ));
-                    deletes.push(delete.param_array("locations", files));
+                    deletes.push(files.to_vec());
                 }
             } else {
-                deletes.push(statement(format!("DELETE FROM {table} WHERE {condition}")));
+                deletes.push(vec![]);
             }
-            for delete in deletes {
-                let delete = delete.setting("lightweight_deletes_sync", 1);
-                delete.timeout(Duration::from_secs(600)).execute().await?;
+            for files in deletes {
+                let of_files = match files.is_empty() {
+                    true => "",
+                    false => " AND location IN {locations:Array(String)}",
+                };
+                let rows = format!("FROM {table} WHERE {condition}{of_files}");
+                let statement = |start: &str| {
+                    let statement = statement(format!("{start} {rows}"));
+                    let statement = statement.timeout(Duration::from_secs(600));
+                    match files.is_empty() {
+                        true => statement,
+                        false => statement.param_array("locations", &files),
+                    }
+                };
+                // ClickHouse 26.8 can lose one of several deletes that it does at once,
+                // and says that all are done. Ours wait for each other, but one that was
+                // broken off goes on in ClickHouse.
+                let mut attempts = 0;
+                loop {
+                    let delete = statement("DELETE").setting("lightweight_deletes_sync", 1);
+                    delete.execute().await?;
+                    let left: Vec<Count> = statement("SELECT count() AS rows").rows().await?;
+                    if left.iter().all(|left| left.rows == 0) {
+                        break;
+                    }
+                    attempts += 1;
+                    anyhow::ensure!(attempts < DELETE_ATTEMPTS, "rows are left after a delete");
+                    tracing::warn!(table, "rows are left after a delete, trying again");
+                }
             }
         }
         alone.commit().await?;
