@@ -1,7 +1,8 @@
 name: CI
+# By hand only: with a push every few minutes, each run was cancelled by the next one and
+# only used up the included minutes.
 on:
-  push:
-    branches: [master]
+  workflow_dispatch:
 permissions:
   contents: read
 concurrency:
