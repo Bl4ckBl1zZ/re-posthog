@@ -11,10 +11,11 @@ import pathlib
 import subprocess
 import sys
 import time
+import urllib.request
 
 sys.path.insert(0, str(pathlib.Path(__file__).resolve().parents[1] / "differential"))
 
-from collect import Side, attempt
+from collect import OPENER, Side, attempt
 
 KEY = "score_of_numbers"
 PERSONS = {"five": 5, "large": 1.7e308, "none": None}
@@ -35,8 +36,13 @@ def send(side):
     side.call("POST", f"{side.base}/batch/", {"api_key": side.token, "batch": [
         {"event": "numbers", "distinct_id": f"numbers-{name}", "properties": {"$set": {"numbers": name, **({} if value is None else {KEY: value})}}}
         for name, value in PERSONS.items()]})
-    wait(lambda: side.rows("SELECT count() FROM persons WHERE properties.numbers IN ('five', 'large', 'none')")[0][0] >= len(PERSONS), "the persons")
-    print(side.rows(f"SELECT properties.numbers, properties.{KEY} FROM persons WHERE properties.numbers IS NOT NULL ORDER BY 1"))
+    # Without the web app, which does not run together with ingestion.
+    sql = "SELECT uniqExact(id) FROM posthog.person WHERE JSONExtractString(properties, 'numbers') IN ('five', 'large', 'none')"
+
+    def stored():
+        with OPENER.open(urllib.request.Request(side.clickhouse, data=sql.encode()), timeout=60) as response:
+            return int(response.read()) >= len(PERSONS)
+    wait(stored, "the persons")
 
 
 def members(side, operator):
@@ -64,6 +70,7 @@ def main(what, output=None):
     if what == "send":
         return send(side)
     types = attempt(lambda: [(one["name"], one["property_type"]) for one in side.api("GET", f"/property_definitions/?type=person&search={KEY}")["results"]])
+    print(side.rows(f"SELECT properties.numbers, properties.{KEY} FROM persons WHERE properties.numbers IS NOT NULL ORDER BY 1"))
     answers = {"type": types, **{operator: attempt(lambda operator=operator: members(side, operator)) for operator in OPERATORS}}
     pathlib.Path(output).write_text(json.dumps(answers, ensure_ascii=False, indent=1))
     print(json.dumps(answers, ensure_ascii=False))
