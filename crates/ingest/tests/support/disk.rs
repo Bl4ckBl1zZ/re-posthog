@@ -366,6 +366,7 @@ fn write(change: &PersonChange) -> Value {
     json!({
         "distinct_id": change.distinct_id, "uuid": change.event_uuid, "time": change.timestamp,
         "process": change.process, "identify": change.identify,
+        "always": change.force,
         "source": merge.map(|merge| &merge.source),
         "force": merge.is_some_and(|merge| merge.kind == MergeKind::Force),
         "set": change.set, "set_once": change.set_once, "unset": change.unset,
@@ -385,6 +386,7 @@ fn read(json: &Value) -> PersonChange {
         timestamp: serde_json::from_value(get("time")).unwrap(),
         process: json["process"] == true,
         identify: json["identify"] == true,
+        force: json["always"] == true,
         merge: json["source"].as_str().map(|source| Merge {
             source: source.into(),
             kind,

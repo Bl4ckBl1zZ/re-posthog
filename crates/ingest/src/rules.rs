@@ -446,6 +446,10 @@ pub fn build<'a>(
             process,
             merge,
             identify,
+            force: matches!(
+                &*event.event,
+                "$set" | "$identify" | "$create_alias" | "$merge_dangerously"
+            ),
             set,
             set_once: once,
             unset,
