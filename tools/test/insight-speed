@@ -3,6 +3,7 @@
 # 2 CPUs and the 2 GB of the real one. Needs 25 GB of disk. Inside a lane:
 #   insight-speed fill      # about 10 minutes on 8 cores; EVENTS=5000000 for less
 #   insight-speed measure   # RANGES=7,30  ONLY=retention
+#   insight-speed load      # five people with dashboards while events come in
 #   insight-speed sql "SELECT 1"
 #   insight-speed clean
 set -euo pipefail
@@ -53,8 +54,9 @@ fill)
   size 2 2g
   ;;
 measure) ready; cargo test -q -p app-query --test insight_speed -- --ignored --exact --nocapture measure ;;
+load) ready; cargo test -q -p app-query --test insight_speed -- --ignored --exact --nocapture load ;;
 restart) config; size 2 2g ;;
 sql) sql "$2" ;;
 clean) docker rm -fv "$name"; rm -rf "$state" ;;
-*) sed -n 2,8p "$0"; exit 2 ;;
+*) sed -n 2,9p "$0"; exit 2 ;;
 esac

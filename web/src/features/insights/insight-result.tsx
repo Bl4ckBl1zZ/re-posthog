@@ -3,6 +3,8 @@ import { DataTable } from '@/components/table'
 import type { QueryNode } from '@/api/query'
 import {
   BarChart,
+  BoxPlot,
+  type BoxPlotResult,
   type FunnelStepsResult,
   type FunnelTimeToConvertResult,
   FunnelChart,
@@ -15,6 +17,7 @@ import {
   type LifecycleResult,
   type PathsLink,
   PathsChart,
+  PeriodHeatmap,
   PieChart,
   RetentionCurves,
   type RetentionResult,
@@ -28,6 +31,8 @@ import {
   type TrendResult,
   type ValueFormat,
   type ValueFormatKind,
+  WeekHeatmap,
+  type WeekResult,
   WorldMap,
   breakdownLabel,
 } from '@/charts'
@@ -180,6 +185,7 @@ function Trends({ query, results, title, height, toolbar = true, timezone, compu
   const filter = query.trendsFilter ?? {}
   const format = formatOf(query)
   const chart = { title, toolbar, format, ...(height !== undefined && { height }) }
+  const time = { timezone, ...(computedAt !== undefined && { computedAt }) }
   const choose = (point: TrendPoint) => {
     const actors = trendActors(query, point)
     if (actors) onPick?.(actors)
@@ -211,6 +217,22 @@ function Trends({ query, results, title, height, toolbar = true, timezone, compu
     case 'ActionsPie':
     case 'ActionsDonut':
       return <PieChart {...chart} {...click} results={list} donut={display === 'ActionsDonut'} />
+    case 'BoxPlot':
+      return (
+        <BoxPlot
+          {...chart}
+          {...time}
+          results={results as BoxPlotResult[]}
+          interval={periodOf(query)}
+          outliers={filter.excludeBoxPlotOutliers === false}
+        />
+      )
+    case 'CalendarHeatmap': {
+      const week = (list[0] as { calendar_heatmap_data?: WeekResult } | undefined)?.calendar_heatmap_data
+      return week ? <WeekHeatmap {...chart} result={week} /> : <EmptyState title="No data for this period" />
+    }
+    case 'TwoDimensionalHeatmap':
+      return <PeriodHeatmap {...chart} {...time} {...click} results={list} interval={periodOf(query)} />
     case 'WorldMap':
       return <WorldMap {...chart} {...click} results={list} />
     case 'ActionsTable':

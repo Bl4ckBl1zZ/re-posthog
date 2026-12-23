@@ -1,0 +1,326 @@
+//! Events that somebody asked to erase, there or here. The rules are in 1.9 of
+//! `docs/compat/migration`: too narrow brings back erased data, too wide loses data.
+
+use std::collections::{HashMap, HashSet};
+
+use chrono::{DateTime, Utc};
+use serde::Deserialize;
+use uuid::Uuid;
+
+use super::{History, Result};
+use crate::progress::Severity;
+
+const PER_QUERY: usize = 500;
+
+/// Times are microseconds. Of two requests for the same thing the later one counts, since
+/// it covers all that the earlier one does.
+#[derive(Default)]
+pub struct Deletes {
+    /// By environment and person: events that happened and arrived until then.
+    persons: HashMap<(i64, Uuid), i64>,
+    /// The same for distinct ids that belonged to such a person at that time.
+    distinct_ids: HashMap<(i64, String), i64>,
+    events: HashSet<(i64, Uuid)>,
+    /// `adhoc_events_deletion`: only what had arrived.
+    listed: HashMap<(i64, Uuid), i64>,
+}
+
+/// What decides whether an event is erased.
+pub struct Facts<'a> {
+    pub team: i64,
+    pub uuid: Uuid,
+    pub person_id: Uuid,
+    pub distinct_id: &'a str,
+    pub timestamp: i64,
+    /// `None` if the source does not know it.
+    pub arrived: Option<i64>,
+}
+
+const PERSON: (Severity, &str) = (Severity::Info, "left out: their person was deleted");
+const EVENT: (Severity, &str) = (Severity::Info, "left out: deleted one by one");
+
+fn later<K: std::hash::Hash + Eq>(map: &mut HashMap<K, i64>, key: K, at: i64) {
+    let known = map.entry(key).or_insert(at);
+    *known = at.max(*known);
+}
+
+impl Deletes {
+    pub fn reason(&self, event: &Facts<'_>) -> Option<(Severity, &'static str)> {
+        let arrived_until = |at: i64| event.arrived.is_none_or(|arrived| arrived <= at);
+        let covers = |at: &i64| event.timestamp <= *at && arrived_until(*at);
+        let person = self.persons.get(&(event.team, event.person_id));
+        let merged = || {
+            // Most sources have none, and then no key has to be made.
+            if self.distinct_ids.is_empty() {
+                return None;
+            }
+            self.distinct_ids
+                .get(&(event.team, event.distinct_id.to_owned()))
+        };
+        if person.is_some_and(covers) || merged().is_some_and(covers) {
+            return Some(PERSON);
+        }
+        let key = (event.team, event.uuid);
+        let listed = self.listed.get(&key);
+        if self.events.contains(&key) || listed.is_some_and(|at| arrived_until(*at)) {
+            return Some(EVENT);
+        }
+        None
+    }
+
+    /// All open requests, and those that were made or finished after `since`: the source
+    /// may have erased events that we had read before.
+    pub async fn load(history: &History<'_>, since: Option<DateTime<Utc>>) -> Result<Self> {
+        let mut all = Self::default();
+        all.of_postgres(history, since).await?;
+        all.of_list(history, since).await?;
+        all.of_target(history).await?;
+        Ok(all)
+    }
+
+    async fn of_postgres(
+        &mut self,
+        history: &History<'_>,
+        since: Option<DateTime<Utc>>,
+    ) -> Result<()> {
+        if !history
+            .schema
+            .main
+            .tables
+            .contains_key("posthog_asyncdeletion")
+        {
+            return Ok(());
+        }
+        let sql = "SELECT deletion_type::bigint, team_id::bigint, key::text, \
+             (extract(epoch FROM max(created_at)) * 1000000)::bigint \
+             FROM posthog_asyncdeletion WHERE deletion_type IN (1, 5) \
+             AND (delete_verified_at IS NULL OR created_at >= $1 OR delete_verified_at >= $1) \
+             GROUP BY 1, 2, 3";
+        let since = since.unwrap_or(DateTime::<Utc>::MAX_UTC);
+        // Postgres has no such year.
+        let since = since.min(DateTime::from_timestamp(32_503_680_000, 0).unwrap_or_default());
+        let rows: Vec<(i64, i64, String, i64)> = {
+            let query = history.source.postgres.query(sql).bind(since);
+            query.all().await?
+        };
+        let mut persons: HashMap<i64, Vec<(Uuid, i64)>> = HashMap::new();
+        for (kind, team, key, at) in rows {
+            // `check` reports other keys.
+            let Ok(key) = Uuid::parse_str(&key) else {
+                continue;
+            };
+            if kind == 5 {
+                self.events.insert((team, key));
+            } else {
+                later(&mut self.persons, (team, key), at);
+                persons.entry(team).or_default().push((key, at));
+            }
+        }
+        let Some(overrides) = history
+            .schema
+            .clickhouse
+            .data("person_distinct_id_overrides")
+        else {
+            return Ok(());
+        };
+        // Ids that were merged into the person before the request.
+        let path = overrides.path();
+        let sql = format!(
+            "SELECT distinct_id AS id, request.2 AS at FROM {path} ARRAY JOIN \
+             arrayZip({{keys:Array(UUID)}}, {{times:Array(Int64)}}) AS request \
+             WHERE team_id = {{team:Int64}} AND isValidUTF8(distinct_id) \
+             AND distinct_id IN (SELECT distinct_id FROM {path} WHERE team_id = {{team:Int64}} \
+             AND person_id IN (SELECT arrayJoin({{keys:Array(UUID)}}))) GROUP BY id, request \
+             HAVING argMaxIf(person_id, version, \
+             _timestamp <= fromUnixTimestamp64Micro(request.2, 'UTC')) = request.1"
+        );
+        #[derive(Deserialize)]
+        struct Row {
+            id: String,
+            at: i64,
+        }
+        for (team, requests) in persons {
+            for part in requests.chunks(PER_QUERY) {
+                let times: Vec<String> = part.iter().map(|(_, at)| at.to_string()).collect();
+                let query = history
+                    .source
+                    .clickhouse
+                    .query(sql.clone())
+                    .param("team", team)
+                    .param_array("keys", part.iter().map(|(key, _)| key.to_string()))
+                    .param("times", format!("[{}]", times.join(",")));
+                for row in query.all::<Row>().await? {
+                    later(&mut self.distinct_ids, (team, row.id), row.at);
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn of_list(&mut self, history: &History<'_>, since: Option<DateTime<Utc>>) -> Result<()> {
+        let Some(list) = history.schema.clickhouse.data("adhoc_events_deletion") else {
+            return Ok(());
+        };
+        #[derive(Deserialize)]
+        struct Row {
+            team_id: i64,
+            uuid: Uuid,
+            at: i64,
+        }
+        // A request that was taken back looks like one that is done. Then its event is
+        // still there.
+        let done = match history.schema.clickhouse.data("events") {
+            Some(events) if since.is_some() && list.has("deleted_at") => format!(
+                "OR (max(deleted_at) >= {SINCE} AND uuid NOT IN \
+                 (SELECT uuid FROM {} WHERE uuid IN \
+                 (SELECT uuid FROM {} WHERE is_deleted = 1 AND deleted_at >= {SINCE})))",
+                events.path(),
+                list.path()
+            ),
+            _ => String::new(),
+        };
+        const SINCE: &str = "fromUnixTimestamp64Micro({since:Int64}, 'UTC')";
+        let sql = format!(
+            "SELECT team_id, uuid, toUnixTimestamp64Micro(max(created_at)) AS at FROM {} \
+             GROUP BY team_id, uuid HAVING max(is_deleted) = 0 {done}",
+            list.path()
+        );
+        let since = since.map_or(0, |since| since.timestamp_micros());
+        let rows = history.source.clickhouse.query(sql).param("since", since);
+        let rows = rows.max_rows(5_000_000);
+        for row in rows.all::<Row>().await? {
+            later(&mut self.listed, (row.team_id, row.uuid), row.at);
+        }
+        Ok(())
+    }
+
+    /// Deletes at our side. They are found by the id of the environment there.
+    async fn of_target(&mut self, history: &History<'_>) -> Result<()> {
+        for (team, here) in &history.teams.copied {
+            let persons: Vec<(Uuid, DateTime<Utc>, Vec<String>)> = sqlx::query_as(
+                "SELECT person_uuid, requested_at, distinct_ids FROM person_deletions \
+                 WHERE team_id = $1 AND delete_events",
+            )
+            .bind(here)
+            .fetch_all(&history.postgres)
+            .await?;
+            for (person, at, distinct_ids) in persons {
+                let at = at.timestamp_micros();
+                later(&mut self.persons, (*team, person), at);
+                for id in distinct_ids {
+                    later(&mut self.distinct_ids, (*team, id), at);
+                }
+            }
+            let events: Vec<Uuid> =
+                sqlx::query_scalar("SELECT event_uuid FROM event_deletions WHERE team_id = $1")
+                    .bind(here)
+                    .fetch_all(&history.postgres)
+                    .await?;
+            self.events
+                .extend(events.into_iter().map(|uuid| (*team, uuid)));
+        }
+        Ok(())
+    }
+
+    /// Removes copied events that match, for requests that came while they were copied.
+    pub async fn apply(&self, history: &History<'_>) -> Result<()> {
+        for (team, here) in &history.teams.copied {
+            let of_team = |map: &HashMap<(i64, Uuid), i64>| -> Vec<(String, i64)> {
+                let mine = map.iter().filter(|((id, _), _)| id == team);
+                mine.map(|((_, key), at)| (key.to_string(), *at)).collect()
+            };
+            let mine = self.distinct_ids.iter().filter(|((id, _), _)| id == team);
+            let distinct_ids = mine.map(|((_, key), at)| (key.clone(), *at)).collect();
+            let events = self.events.iter().filter(|(id, _)| id == team);
+            let events = events.map(|(_, key)| (key.to_string(), i64::MAX)).collect();
+            let both = "timestamp <= fromUnixTimestamp64Micro(AT, 'UTC') \
+                        AND created_at <= fromUnixTimestamp64Micro(AT, 'UTC')";
+            let arrived = "created_at <= fromUnixTimestamp64Micro(AT, 'UTC')";
+            for (column, kind, condition, keys) in [
+                ("person_id", "UUID", both, of_team(&self.persons)),
+                ("distinct_id", "String", both, distinct_ids),
+                ("uuid", "UUID", "true", events),
+                ("uuid", "UUID", arrived, of_team(&self.listed)),
+            ] {
+                for part in keys.chunks(PER_QUERY) {
+                    remove(history, *here, column, kind, condition, part).await?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+async fn remove(
+    history: &History<'_>,
+    team: app_core::ids::TeamId,
+    column: &str,
+    kind: &str,
+    condition: &str,
+    keys: &[(String, i64)],
+) -> Result<()> {
+    let at =
+        format!("arrayElement({{times:Array(Int64)}}, indexOf({{keys:Array({kind})}}, {column}))");
+    let filter = format!(
+        "team_id = {{team:Int64}} AND version = 0 AND {column} IN {{keys:Array({kind})}} AND {}",
+        condition.replace("AT", &at)
+    );
+    let times: Vec<String> = keys.iter().map(|(_, at)| at.to_string()).collect();
+    let times = format!("[{}]", times.join(","));
+    let ask = |sql: String| {
+        history
+            .clickhouse
+            .statement(sql)
+            .param("team", team)
+            .param("times", &times)
+            .param_array("keys", keys.iter().map(|(key, _)| key))
+            .timeout(std::time::Duration::from_secs(600))
+    };
+    // Each delete rewrites parts of the table, also if nothing matches.
+    let found = ask(format!(
+        "SELECT 1 AS found FROM events WHERE {filter} LIMIT 1"
+    ));
+    if !found.rows::<serde::de::IgnoredAny>().await?.is_empty() {
+        ask(format!("DELETE FROM events WHERE {filter}"))
+            .execute()
+            .await?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_delete_covers_what_happened_and_arrived_before() {
+        let (person, uuid) = (Uuid::from_u128(1), Uuid::from_u128(2));
+        let mut deletes = Deletes::default();
+        deletes.persons.insert((1, person), 100);
+        deletes.distinct_ids.insert((1, "merged".into()), 100);
+        deletes.listed.insert((1, uuid), 100);
+        let fact = |team, person_id, distinct_id, timestamp, arrived| Facts {
+            team,
+            uuid: Uuid::nil(),
+            person_id,
+            distinct_id,
+            timestamp,
+            arrived,
+        };
+        let is_deleted = |event| deletes.reason(&event).is_some();
+        assert!(is_deleted(fact(1, person, "a", 100, Some(100))));
+        assert!(is_deleted(fact(1, person, "a", 100, None)));
+        assert!(is_deleted(fact(1, Uuid::nil(), "merged", 1, None)));
+        assert!(!is_deleted(fact(2, person, "a", 100, None)));
+        assert!(!is_deleted(fact(1, person, "a", 101, None)));
+        assert!(!is_deleted(fact(1, person, "a", 1, Some(101))));
+        let listed = |arrived| Facts {
+            uuid,
+            ..fact(1, Uuid::nil(), "a", 1000, arrived)
+        };
+        assert!(is_deleted(listed(Some(100))));
+        assert!(!is_deleted(listed(Some(101))));
+        deletes.events.insert((1, uuid));
+        assert!(deletes.reason(&listed(Some(101))).is_some());
+    }
+}

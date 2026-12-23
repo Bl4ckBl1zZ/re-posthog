@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::hash::{DefaultHasher, Hash, Hasher};
 
 use app_core::error::ApiError;
-use app_core::ids::ProjectId;
+use app_core::ids::{ProjectId, TeamId};
 use chrono::{DateTime, Duration, SubsecRound, Timelike, Utc};
 use sqlx::PgPool;
 
@@ -32,9 +32,18 @@ pub struct Definitions {
     events: BTreeMap<(ProjectId, String), DateTime<Utc>>,
     properties: BTreeMap<PropertyKey, Option<&'static str>>,
     pairs: BTreeSet<(ProjectId, String, String)>,
+    /// Teams with their first event since this process started.
+    teams: BTreeSet<TeamId>,
 }
 
 impl Definitions {
+    /// The team has events, which ends the wait of its install page.
+    pub fn arrived(&mut self, team: TeamId) {
+        if self.is_new(&("team", team)) {
+            self.teams.insert(team);
+        }
+    }
+
     /// `group` is the index of the group for `$groupidentify`.
     pub fn add(
         &mut self,
@@ -197,6 +206,14 @@ impl Definitions {
             .execute(postgres)
             .await?;
         }
+        if !self.teams.is_empty() {
+            sqlx::query(
+                "UPDATE teams SET ingested_event = true WHERE id = ANY($1) AND NOT ingested_event",
+            )
+            .bind(self.teams.iter().copied().collect::<Vec<_>>())
+            .execute(postgres)
+            .await?;
+        }
         if self.seen.len() > MAX_SEEN {
             self.seen.clear();
         }
@@ -204,6 +221,7 @@ impl Definitions {
         self.events.clear();
         self.properties.clear();
         self.pairs.clear();
+        self.teams.clear();
         Ok(())
     }
 }

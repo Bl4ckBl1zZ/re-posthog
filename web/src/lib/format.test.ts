@@ -8,6 +8,7 @@ test.each([
   ['2026-12-22T11:59:30Z', 'just now'],
   ['2026-12-22T11:55:00Z', '5m ago'],
   ['2026-12-20T12:00:00Z', '2d ago'],
+  ['2026-11-20T12:00:00Z', 'last month'],
   ['2026-12-22T15:00:00Z', 'in 3h'],
 ])('%s is %s', (value, text) => {
   expect(formatRelative(value, NOW)).toBe(text)

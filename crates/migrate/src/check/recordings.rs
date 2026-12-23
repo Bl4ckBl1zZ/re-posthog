@@ -300,7 +300,7 @@ impl Files {
 }
 
 /// The key in a path or url of an object: `s3://bucket/key?range=...` or `key`.
-fn key_of(path: &str) -> &str {
+pub fn key_of(path: &str) -> &str {
     let key = path
         .strip_prefix("s3://")
         .and_then(|rest| rest.split_once('/'));

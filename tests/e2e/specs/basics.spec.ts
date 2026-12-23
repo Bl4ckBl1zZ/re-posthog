@@ -70,7 +70,7 @@ test("settings are kept", async ({ page, data }) => {
   const name = page.getByLabel("Name", { exact: true });
   await expect(name).toHaveValue("Shop");
   await name.fill("Corner shop");
-  await page.getByRole("button", { name: "Save" }).first().click();
+  await page.getByRole("button", { name: "Rename project" }).click();
   await expect(page.getByRole("button", { name: /Change project/ })).toContainText("Corner shop");
   await page.reload();
   await expect(name).toHaveValue("Corner shop");
@@ -94,7 +94,7 @@ test.describe("visitors", () => {
     await page.getByLabel("E-mail").fill(data.accounts.email);
     await page.getByLabel("Password", { exact: true }).fill("wrong password");
     await page.getByRole("button", { name: "Sign in" }).click();
-    await expect(page.getByRole("alert")).toHaveText("Invalid e-mail or password.");
+    await expect(page.getByRole("alert")).toHaveText(/^Invalid e-?mail or password\.$/);
     await page.getByLabel("Password", { exact: true }).fill(data.accounts.password);
     await page.getByRole("button", { name: "Sign in" }).click();
     await expect(heading(page, "Persons")).toBeVisible();

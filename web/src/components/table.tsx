@@ -176,9 +176,12 @@ function PhoneSort<Row>({
   const descending = sort?.descending ?? false
   return (
     <div className="flex items-center gap-2 border-b border-line px-4 py-2">
+      <span aria-hidden className="text-xs text-muted">
+        Sort by
+      </span>
       <Select
         aria-label="Sort by"
-        placeholder="Sort by"
+        placeholder="Choose"
         inline
         options={sortable.map(({ id, header }) => ({ value: id, label: header }))}
         {...(sort && { value: sort.column })}

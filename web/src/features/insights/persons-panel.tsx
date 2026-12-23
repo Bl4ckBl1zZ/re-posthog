@@ -1,3 +1,4 @@
+import { Link } from '@tanstack/react-router'
 import { useState } from 'react'
 
 import { type QueryNode, useQueryRun } from '@/api/query'
@@ -56,7 +57,17 @@ function Persons({ teamId, source }: { teamId: number; source: QueryNode }) {
             <ul className="flex flex-col divide-y divide-line">
               {results.map(([actor]) => (
                 <li key={actor.id} className="flex flex-col py-2">
-                  <span className="wrap-anywhere">{actorName(actor)}</span>
+                  {actor.group_type_index === undefined && actor.properties ? (
+                    <Link
+                      to="/project/$teamId/persons/$personId"
+                      params={{ teamId, personId: actor.id }}
+                      className="wrap-anywhere text-accent hover:underline"
+                    >
+                      {actorName(actor)}
+                    </Link>
+                  ) : (
+                    <span className="wrap-anywhere">{actorName(actor)}</span>
+                  )}
                   {actor.distinct_ids?.[0] !== undefined && actorName(actor) !== actor.distinct_ids[0] && (
                     <span className="font-mono text-xs wrap-anywhere text-muted">{actor.distinct_ids[0]}</span>
                   )}

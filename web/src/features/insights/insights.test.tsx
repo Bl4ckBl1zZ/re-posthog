@@ -125,3 +125,25 @@ test('results of SQL are rows, and old addresses still work', async () => {
   expect(await screen.findByRole('cell', { name: '4210' })).toBeTruthy()
   expect(router.state.location.pathname).toBe('/project/1/insights/insight7')
 })
+
+test('trends as a box plot and as heat maps', async () => {
+  const { world, user } = renderApp('/project/1/insights/insight1')
+  const choose = async (name: string) => {
+    await user.click(await screen.findByRole('combobox', { name: 'Chart' }))
+    await user.click(await screen.findByRole('option', { name }))
+  }
+  const chart = async () => within(await screen.findByRole('figure', { name: 'Visits per day' }))
+  expect((await chart()).getByRole('button', { name: 'Table' })).toBeTruthy()
+  for (const [name, display] of [
+    ['Hours of the week', 'CalendarHeatmap'],
+    ['Periods by series', 'TwoDimensionalHeatmap'],
+  ] as const) {
+    await choose(name)
+    await waitFor(() => expect(lastQuery(world)).toMatchObject({ trendsFilter: { display } }))
+    // They are tables themselves.
+    await waitFor(async () => expect((await chart()).queryByRole('button', { name: 'Table' })).toBeNull())
+    expect((await chart()).getByRole('button', { name: 'Download as CSV' })).toBeTruthy()
+  }
+  await choose('Spread of a number')
+  expect(await screen.findByText('A numeric property must be selected for box plot.')).toBeTruthy()
+})

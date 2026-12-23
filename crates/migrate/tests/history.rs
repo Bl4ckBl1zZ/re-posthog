@@ -1,0 +1,682 @@
+//! `migrate copy` and `migrate verify` from a source in real databases to a target in the
+//! lane's databases. All data is made up.
+#![allow(clippy::unwrap_used)]
+
+mod common;
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use app_core::clickhouse::{self as target, ClickHouse};
+use app_core::config::Hidden;
+use common::{Fixture, clickhouse, findings, root};
+use serde::Deserialize;
+use serde_json::{Value, json};
+use uuid::Uuid;
+
+/// Their ids differ from those of the source.
+const ONE: i64 = 11;
+const TWO: i64 = 12;
+
+struct History {
+    fixture: Fixture,
+    target: ClickHouse,
+    admin: ClickHouse,
+    files: tempfile::TempDir,
+}
+
+fn client(database: &str) -> ClickHouse {
+    let get = |name: &str| std::env::var(name).unwrap();
+    ClickHouse::new(target::Config {
+        url: get("CLICKHOUSE_URL"),
+        database: database.into(),
+        user: get("CLICKHOUSE_USER"),
+        password: Hidden(get("CLICKHOUSE_PASSWORD")),
+        read_only: false,
+    })
+    .unwrap()
+}
+
+impl History {
+    async fn new(name: &str) -> Self {
+        let mut fixture = Fixture::new(name).await;
+        let database = format!("migrate_{}", fixture.name);
+        let admin = client(&std::env::var("CLICKHOUSE_DATABASE").unwrap());
+        for sql in [
+            format!("DROP DATABASE IF EXISTS {database} SYNC"),
+            format!("CREATE DATABASE {database}"),
+        ] {
+            admin.statement(sql).execute().await.unwrap();
+        }
+        let target = client(&database);
+        app_core::schema::migrate_clickhouse(&target).await.unwrap();
+        fixture.set("CLICKHOUSE_DATABASE", &database);
+        let key = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=";
+        fixture.set("SECRET_KEY", key);
+        let files = tempfile::tempdir().unwrap();
+        fixture.set("DATA_DIR", files.path().to_str().unwrap());
+        let sql = format!(
+            "INSERT INTO organizations (id, name, slug) \
+             VALUES ('00000000-0000-0000-0000-000000000001', 'Test', 'test'); \
+             INSERT INTO projects (id, organization_id, name) \
+             VALUES (1, '00000000-0000-0000-0000-000000000001', 'Test'); \
+             INSERT INTO teams (id, project_id, name, api_token) VALUES \
+             ({ONE}, 1, 'One', 'phc_' || 'FixtureProjectTokenOne'), \
+             ({TWO}, 1, 'Two', 'OldFixtureTokenWithoutAnyPrefixAtAll000000')"
+        );
+        sqlx::raw_sql(sqlx::AssertSqlSafe(sql))
+            .execute(&fixture.target)
+            .await
+            .unwrap();
+        Self {
+            fixture,
+            target,
+            admin,
+            files,
+        }
+    }
+
+    async fn end(self) {
+        let database = self.fixture.get("CLICKHOUSE_DATABASE").to_owned();
+        let sql = format!("DROP DATABASE IF EXISTS {database} SYNC");
+        self.admin.statement(sql).execute().await.unwrap();
+    }
+
+    /// Changes the source.
+    fn source(&self, sql: &str) {
+        clickhouse(&self.fixture.name, sql);
+    }
+
+    async fn sql(&self, sql: &str) {
+        self.target.statement(sql).execute().await.unwrap();
+    }
+
+    async fn rows<T: serde::de::DeserializeOwned>(&self, sql: &str) -> Vec<T> {
+        self.target.statement(sql).rows().await.unwrap()
+    }
+
+    async fn report(&self, args: &[&str]) -> (u8, Value) {
+        let run = self
+            .fixture
+            .run(&[args, &["--format", "json"]].concat())
+            .await;
+        (run.code, run.report())
+    }
+
+    /// The last three characters of the uuids of copied events.
+    async fn copied(&self, team: i64) -> BTreeSet<String> {
+        #[derive(Deserialize)]
+        struct Row {
+            id: String,
+        }
+        let sql = format!(
+            "SELECT DISTINCT right(toString(uuid), 3) AS id FROM events FINAL \
+             WHERE team_id = {team} AND version = 0"
+        );
+        let rows: Vec<Row> = self.rows(&sql).await;
+        rows.into_iter().map(|row| row.id).collect()
+    }
+
+    /// Live events of the second project, as in `target.sql`.
+    async fn live_events(&self) {
+        let sql = std::fs::read_to_string(root().join("clickhouse/target.sql")).unwrap();
+        let insert = sql.split("INSERT INTO target.events").nth(1).unwrap();
+        let insert = insert.split(";\n").next().unwrap();
+        let insert = insert.replace("(2, '", &format!("({TWO}, '"));
+        self.sql(&format!(
+            "INSERT INTO events {}",
+            insert.trim_end_matches(';')
+        ))
+        .await;
+    }
+}
+
+fn ids(list: &str) -> BTreeSet<String> {
+    list.split(' ').map(str::to_owned).collect()
+}
+
+fn has(report: &Value, text: &str) -> bool {
+    findings(report).iter().any(|found| found.contains(text))
+}
+
+#[tokio::test]
+async fn events_are_copied_once_with_their_ids_and_deletes_are_respected() {
+    let history = History::new("history_events").await;
+    let (code, report) = history.report(&["copy", "--events"]).await;
+    // Other environments of the source are not here: that is a warning, not a stop.
+    assert_eq!(code, 3, "{:#?}", findings(&report));
+    let want =
+        "e01 e02 e03 e04 e05 e06 e07 e08 e09 e10 e11 e12 e13 e14 e17 e18 e19 e22 e24 e27 e28";
+    assert_eq!(history.copied(ONE).await, ids(want));
+    for text in [
+        "info events [environment 1] left out: their person was deleted (3)",
+        "info events [environment 1] left out: deleted one by one (3)",
+        "info events [environment 1] properties that are not valid JSON. They were copied as they are (1)",
+        "warning events [environment 3] is being deleted at the source. Nothing of it is copied (1)",
+        "warning events [environment 4] no longer exists at the source, but still has data",
+    ] {
+        assert!(has(&report, text), "{text}: {:#?}", findings(&report));
+    }
+
+    #[derive(Deserialize)]
+    struct Row {
+        event: String,
+        distinct_id: String,
+        properties: String,
+        elements_chain: String,
+        day: String,
+        group_0: String,
+        session_id: String,
+        person_id: Uuid,
+        person_mode: String,
+        micros: i64,
+    }
+    let one = async |id: &str| {
+        let sql = format!(
+            "SELECT event, distinct_id, properties, elements_chain, \
+             toString(toDate(timestamp)) AS day, group_0, session_id, person_id, \
+             toString(person_mode) AS person_mode, toUnixTimestamp64Micro(timestamp) AS micros \
+             FROM events FINAL WHERE team_id = {ONE} AND endsWith(toString(uuid), '{id}') \
+             ORDER BY day, event"
+        );
+        history.rows::<Row>(&sql).await
+    };
+    let first = &one("e01").await[0];
+    assert_eq!(first.micros, 1_772_359_200_123_456);
+    assert!(
+        first.properties.contains(r#""plan":"pro""#),
+        "the newest version counts"
+    );
+    let same: Vec<_> = one("e03").await;
+    let same: Vec<_> = same.iter().map(|row| (&*row.day, &*row.event)).collect();
+    let want = [
+        ("2026-03-01", "signup"),
+        ("2026-03-01", "signup again"),
+        ("2026-03-02", "signup"),
+    ];
+    assert_eq!(same, want);
+    assert_eq!(one("e04").await[0].group_0, "acme");
+    assert_eq!(one("e02").await[0].session_id, "session-a");
+    let odd = &one("e06").await[0];
+    assert_eq!((&*odd.event, &*odd.distinct_id), ("ünïcode 🦔", "usér 🦔"));
+    for text in [
+        r"a\u0000b",
+        r"\ud83d",
+        "9007199254740993",
+        r#""twice":1,"twice":2"#,
+    ] {
+        assert!(odd.properties.contains(text), "{text}");
+    }
+    assert_eq!(one("e07").await[0].properties, r#"{"cut":"of"#);
+    assert_eq!(one("e08").await[0].person_mode, "propertyless");
+    assert!(
+        one("e12").await[0]
+            .elements_chain
+            .ends_with(r#"nth-of-type="2""#)
+    );
+    assert_eq!(one("e18").await[0].day, "2129-11-05");
+    assert!(!one("e17").await[0].person_id.is_nil());
+
+    #[derive(Deserialize, PartialEq, Debug)]
+    struct Person {
+        distinct_id: String,
+        person: String,
+        gone: u8,
+    }
+    let sql = format!(
+        "SELECT distinct_id, right(toString(person_id), 4) AS person, is_deleted AS gone \
+         FROM person_overrides FINAL WHERE team_id = {ONE} ORDER BY distinct_id"
+    );
+    let overrides: Vec<Person> = history.rows(&sql).await;
+    let anon = overrides
+        .iter()
+        .find(|row| row.distinct_id == "anon-1")
+        .unwrap();
+    assert_eq!((&*anon.person, anon.gone), ("3318", 0));
+    let copy = overrides
+        .iter()
+        .find(|row| row.distinct_id == "copy")
+        .unwrap();
+    assert_eq!(copy.gone, 1);
+
+    let marked: Vec<i64> =
+        sqlx::query_scalar("SELECT id FROM teams WHERE ingested_event ORDER BY id")
+            .fetch_all(&history.fixture.target)
+            .await
+            .unwrap();
+    assert_eq!(marked, [ONE, TWO]);
+
+    // The end of the migration waits for the comparison.
+    let open = history.fixture.run(&["cutover"]).await.out;
+    assert!(open.contains("- events: 1 of "), "{open}");
+    assert!(
+        open.contains("- recordings: nothing is copied yet"),
+        "{open}"
+    );
+    let (code, report) = history.report(&["verify", "--events"]).await;
+    assert_eq!(code, 0, "{:#?}", findings(&report));
+    let open = history.fixture.run(&["cutover"]).await.out;
+    assert!(!open.contains("- events: "), "{open}");
+    let totals = &report["sections"][0]["tables"][0]["rows"][0];
+    // 29 uuids of the first project, one of them with three keys.
+    assert_eq!(
+        (&totals[0], &totals[3], &totals[4], &totals[5]),
+        (&json!(1), &json!(29), &json!(6), &json!(0))
+    );
+    history.end().await;
+}
+
+#[tokio::test]
+async fn a_copy_goes_on_after_an_interruption_and_finds_what_came_later() {
+    let history = History::new("history_later").await;
+    let run = history
+        .fixture
+        .run_until(&["copy", "--events"], |line| line.contains("2025-12-24"))
+        .await;
+    assert_eq!(run.code, 5, "{}", run.said);
+    let some = history.copied(ONE).await;
+    assert!(some.contains("e24") && !some.contains("e01"), "{some:?}");
+    let run = history.fixture.run(&["verify", "--events"]).await;
+    assert_eq!(run.code, 1);
+    assert!(
+        run.said.contains("the copy is not finished"),
+        "{}",
+        run.said
+    );
+    let run = history.fixture.run(&["copy", "--events"]).await;
+    assert_eq!(run.code, 3, "{}", run.said);
+    assert!(run.said.contains("going on"), "{}", run.said);
+    assert!(
+        !run.said.contains("2025-12-22"),
+        "a finished day was copied again: {}",
+        run.said
+    );
+
+    // An event for an old day, a deleted event, and a merge.
+    history.source(
+        "INSERT INTO sharded_events (uuid, event, properties, timestamp, team_id, distinct_id, \
+         created_at, person_id, person_mode, _timestamp, inserted_at) VALUES \
+         ('00000000-0000-7000-8000-000000000c01', 'late', '{}', '2026-03-01 07:00:00', 1, 'alice', \
+         now(), '00000000-0000-4000-8000-000000000401', 'full', now(), now()); \
+         INSERT INTO person_distinct_id_overrides (team_id, distinct_id, person_id, is_deleted, \
+         version) VALUES (1, 'visitor-1', '00000000-0000-4000-8000-000000000402', 0, 3);",
+    );
+    history
+        .fixture
+        .sql(
+            "INSERT INTO posthog_asyncdeletion VALUES \
+             (50, 5, 1, '00000000-0000-7000-8000-000000000e05', now() - interval '61 minutes', \
+             now() - interval '60 minutes')",
+        )
+        .await;
+    // As if the first copy was two hours ago: the delete came and was done since.
+    sqlx::query(
+        "UPDATE migration_units SET cursor = jsonb_set(cursor, '{watermark}', \
+         to_jsonb(to_char(now() AT TIME ZONE 'UTC' - interval '2 hours', \
+         'YYYY-MM-DD HH24:MI:SS'))) WHERE entity = 'events' AND unit = 'pass'",
+    )
+    .execute(&history.fixture.target)
+    .await
+    .unwrap();
+    history.source("ALTER TABLE sharded_events DELETE WHERE toString(uuid) LIKE '%000000000e05' SETTINGS mutations_sync = 0;");
+    let (code, report) = history.report(&["verify", "--events"]).await;
+    assert_eq!(code, 4, "{:#?}", findings(&report));
+    assert!(has(
+        &report,
+        "events that have arrived at the source since the last copy"
+    ));
+
+    let run = history.fixture.run(&["copy", "--events"]).await;
+    assert_eq!(run.code, 3, "{}", run.said);
+    let copied = history.copied(ONE).await;
+    assert!(copied.contains("c01"), "{copied:?}");
+    assert!(!copied.contains("e05"), "{copied:?}");
+    #[derive(Deserialize)]
+    struct Count {
+        count: u64,
+    }
+    let sql = "SELECT count() AS count FROM person_overrides FINAL WHERE distinct_id = 'visitor-1'";
+    assert_eq!(history.rows::<Count>(sql).await[0].count, 1);
+    let (code, report) = history.report(&["verify", "--events"]).await;
+    assert_eq!(code, 0, "{:#?}", findings(&report));
+
+    // A lost event is found, and says where.
+    history
+        .sql(&format!(
+            "DELETE FROM events WHERE team_id = {ONE} AND endsWith(toString(uuid), 'e09')"
+        ))
+        .await;
+    let (code, report) = history.report(&["verify", "--events"]).await;
+    assert_eq!(code, 4);
+    assert!(has(&report, "events of the source that are not here (1)"));
+    let row = &report["sections"][0]["tables"][1]["rows"][0];
+    assert_eq!(
+        (&row[0], &row[1], &row[2], &row[6]),
+        (
+            &json!(1),
+            &json!("2026-03-02"),
+            &json!("$pageview"),
+            &json!(1)
+        )
+    );
+    history.end().await;
+}
+
+#[tokio::test]
+async fn live_events_stay_and_forwarded_ones_are_not_copied() {
+    let mut history = History::new("history_mirror").await;
+    history
+        .fixture
+        .set("MIRROR_URL", "https://old.example.test");
+    history.fixture.set("MIRROR_MARKER", "fixture-1");
+    history.live_events().await;
+    let (code, report) = history.report(&["copy", "--events"]).await;
+    assert_eq!(code, 4, "{:#?}", findings(&report));
+    assert_eq!(history.copied(TWO).await, ids("e15 f06 f07 f08 f09 f10"));
+    assert!(has(
+        &report,
+        "[environment 2] left out: we have sent them there (4)"
+    ));
+    assert!(has(
+        &report,
+        "[environment 2] we have sent them there, but they are not here"
+    ));
+
+    #[derive(Deserialize)]
+    struct Row {
+        properties: String,
+    }
+    let sql = "SELECT properties FROM events FINAL WHERE endsWith(toString(uuid), 'f01')";
+    let rows: Vec<Row> = history.rows(sql).await;
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0].properties, r#"{"live":true}"#);
+
+    let (code, report) = history.report(&["verify", "--events"]).await;
+    assert_eq!(code, 4);
+    assert!(
+        has(&report, "but they are not here"),
+        "{:#?}",
+        findings(&report)
+    );
+    // Sent to both sides around midnight.
+    assert!(
+        has(&report, "events that are here twice"),
+        "{:#?}",
+        findings(&report)
+    );
+    // Ours was only late.
+    history
+        .sql(&format!(
+            "INSERT INTO events (team_id, uuid, event, distinct_id, timestamp, version) VALUES \
+             ({TWO}, '00000000-0000-7000-8000-000000000f05', '$pageview', 'bob', \
+             '2026-04-02 09:04:00', 5)"
+        ))
+        .await;
+    let (code, later) = history.report(&["copy", "--events"]).await;
+    assert_eq!(code, 3, "{:#?}", findings(&later));
+    assert!(!has(&later, "but they are not here"));
+    history.end().await;
+}
+
+#[tokio::test]
+async fn an_environment_that_is_not_here_stops_the_migration() {
+    let history = History::new("history_missing").await;
+    sqlx::query("DELETE FROM teams WHERE id = $1")
+        .bind(ONE)
+        .execute(&history.fixture.target)
+        .await
+        .unwrap();
+    let (code, report) = history.report(&["copy", "--events"]).await;
+    assert_eq!(code, 4);
+    assert!(has(&report, "blocker events [environment 1] is not here"));
+    assert!(history.copied(ONE).await.is_empty());
+    assert!(history.copied(TWO).await.contains("e15"));
+    history.end().await;
+}
+
+/// Events can have parts that posthog-js has packed: one character per byte. They are
+/// copied as they are, and the samples show them unpacked.
+fn unpack(event: &mut Value) {
+    if event.as_object_mut().unwrap().remove("cv").is_none() {
+        return;
+    }
+    let open = |value: &mut Value| {
+        let Some(text) = value.as_str() else { return };
+        let bytes: Vec<u8> = text
+            .chars()
+            .map(|c| u8::try_from(u32::from(c)).unwrap())
+            .collect();
+        *value = if bytes.starts_with(&[0x1f, 0x8b]) {
+            serde_json::from_reader(flate2::read::GzDecoder::new(&*bytes)).unwrap()
+        } else {
+            serde_json::from_slice(&zstd::decode_all(&*bytes).unwrap()).unwrap()
+        };
+    };
+    let data = &mut event["data"];
+    open(data);
+    for part in ["adds", "removes", "texts", "attributes"] {
+        if let Some(part) = data.get_mut(part) {
+            open(part);
+        }
+    }
+}
+
+/// By session and window: the events.
+type Recordings = BTreeMap<String, BTreeMap<String, Vec<Value>>>;
+
+impl History {
+    async fn recordings(&self) -> Recordings {
+        #[derive(Deserialize)]
+        struct Row {
+            session_id: String,
+            location: String,
+            offset: usize,
+            length: usize,
+        }
+        let sql = format!(
+            "SELECT session_id, location, offset, length FROM replay_blocks FINAL \
+             WHERE team_id = {ONE} AND is_deleted = 0 ORDER BY session_id, first_timestamp"
+        );
+        let mut found = Recordings::new();
+        for row in self.rows::<Row>(&sql).await {
+            let file = self.files.path().join("blobs").join(&row.location);
+            let data = std::fs::read(file).unwrap();
+            let data = &data[row.offset..row.offset + row.length];
+            let text = zstd::decode_all(data).unwrap();
+            let session = found.entry(row.session_id).or_default();
+            for line in text
+                .split(|byte| *byte == b'\n')
+                .filter(|line| !line.is_empty())
+            {
+                let (window, mut event): (String, Value) = serde_json::from_slice(line).unwrap();
+                unpack(&mut event);
+                session.entry(window).or_default().push(event);
+            }
+        }
+        found
+    }
+}
+
+/// Those that the stores and the index of the fixtures have.
+fn expected() -> Recordings {
+    let mut sessions = samples();
+    // A file and rows in older formats. The rows are only reported.
+    sessions.retain(|id, _| id != "lts" && id != "session-ch");
+    sessions
+}
+
+fn samples() -> Recordings {
+    let text = std::fs::read_to_string(root().join("recordings/expected.json")).unwrap();
+    let mut file: Value = serde_json::from_str(&text).unwrap();
+    let sessions: BTreeMap<String, Option<BTreeMap<String, Vec<Value>>>> =
+        serde_json::from_value(file["sessions"].take()).unwrap();
+    let sessions = sessions.into_iter();
+    sessions
+        .filter_map(|(id, windows)| Some((id, windows?)))
+        .collect()
+}
+
+/// The recordings of the fixtures are older than their retention.
+const KEEP: &str = "INSERT INTO sharded_session_replay_events (session_id, team_id, distinct_id, \
+     min_first_timestamp, max_last_timestamp, retention_period_days) \
+     SELECT session_id, team_id, 'alice', max(min_first_timestamp), max(max_last_timestamp), 3650 \
+     FROM sharded_session_replay_events WHERE distinct_id != '' GROUP BY session_id, team_id;";
+
+#[tokio::test]
+async fn recordings_are_copied_from_all_stores() {
+    let mut history = History::new("history_recordings").await;
+    // A pinned recording that is only in its own file.
+    let store = tempfile::tempdir().unwrap();
+    let file = "posthog/session_recordings_lts/team_id/1/session_id/session-lts";
+    let file = store.path().join(file);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::copy(
+        root().join("recordings/legacy/lts-2022-12-22.json.gz"),
+        &file,
+    )
+    .unwrap();
+    history.fixture.set("MIGRATE_SOURCE_STORE_3_NAME", "third");
+    let url = format!("file://{}", store.path().display());
+    history.fixture.set("MIGRATE_SOURCE_STORE_3_ENDPOINT", &url);
+
+    let (_, report) = history.report(&["copy", "--recordings"]).await;
+    assert!(
+        has(&report, "left out: older than their retention"),
+        "{:#?}",
+        findings(&report)
+    );
+    assert_eq!(
+        history.recordings().await.keys().collect::<Vec<_>>(),
+        ["session-lts"]
+    );
+
+    history.source(KEEP);
+    let (code, report) = history.report(&["copy", "--recordings"]).await;
+    assert_eq!(code, 3, "{:#?}", findings(&report));
+    let mut found = history.recordings().await;
+    let pinned = found.remove("session-lts");
+    assert!(pinned.is_some());
+    assert_eq!(pinned, samples().remove("lts"));
+    let want = expected();
+    assert_eq!(
+        found.keys().collect::<Vec<_>>(),
+        want.keys().collect::<Vec<_>>()
+    );
+    assert_eq!(found, want);
+    assert!(
+        has(&report, "have blocks that are in none of the stores"),
+        "{:#?}",
+        findings(&report)
+    );
+    assert!(
+        has(&report, "left out: deleted at the source (1)"),
+        "{:#?}",
+        findings(&report)
+    );
+
+    // Nothing is stored twice, and a delete at the source counts here.
+    let run = history.fixture.run(&["copy", "--recordings"]).await;
+    assert_eq!(run.code, 3, "{}", run.said);
+    history.source(
+        "INSERT INTO sharded_session_replay_events (session_id, team_id, distinct_id, \
+         min_first_timestamp, max_last_timestamp, is_deleted) \
+         VALUES ('session-b', 1, '', now(), now(), 1);",
+    );
+    let run = history.fixture.run(&["copy", "--recordings"]).await;
+    assert_eq!(run.code, 3, "{}", run.said);
+    // It is noted here, and a job of the server removes it.
+    let noted: Vec<(i64, String)> =
+        sqlx::query_as("SELECT team_id, session_id FROM recording_deletions")
+            .fetch_all(&history.fixture.target)
+            .await
+            .unwrap();
+    assert_eq!(noted, [(ONE, "session-b".to_owned())]);
+    let jobs: Vec<String> =
+        sqlx::query_scalar("SELECT payload::text FROM jobs WHERE kind = 'replay.delete'")
+            .fetch_all(&history.fixture.target)
+            .await
+            .unwrap();
+    assert!(jobs.iter().any(|job| job.contains("session-b")), "{jobs:?}");
+    let mut found = history.recordings().await;
+    let mut want = expected();
+    for id in ["session-lts", "session-b"] {
+        found.remove(id);
+        want.remove(id);
+    }
+    assert_eq!(found, want);
+    history.end().await;
+}
+
+#[tokio::test]
+async fn only_the_part_before_our_own_recording_is_copied() {
+    let history = History::new("history_overlap").await;
+    history.source(KEEP);
+    history
+        .sql(&format!(
+            "INSERT INTO replay_blocks (team_id, session_id, block_id, window_id, distinct_id, \
+             first_timestamp, last_timestamp, location, version, expires_at) VALUES ({ONE}, \
+             'session-a', generateUUIDv4(), 'win-1', 'alice', \
+             fromUnixTimestamp64Milli(1760000060000), fromUnixTimestamp64Milli(1760000120000), \
+             'none', 5, now() + 1000000)"
+        ))
+        .await;
+    let (_, report) = history.report(&["copy", "--recordings"]).await;
+    assert!(
+        has(&report, "were also recorded here"),
+        "{:#?}",
+        findings(&report)
+    );
+    #[derive(Deserialize, PartialEq, Debug)]
+    struct Row {
+        window_id: String,
+        events: u64,
+    }
+    let sql = "SELECT window_id, sum(event_count) AS events FROM replay_blocks FINAL \
+               WHERE session_id = 'session-a' AND version = 0 GROUP BY window_id ORDER BY window_id";
+    let rows: Vec<Row> = history.rows(sql).await;
+    let rows: Vec<_> = rows
+        .iter()
+        .map(|row| (&*row.window_id, row.events))
+        .collect();
+    // Three of five events of the first window came before ours.
+    assert_eq!(rows, [("win-1", 3), ("win-2", 2)]);
+    history.end().await;
+}
+
+#[tokio::test]
+async fn a_recording_that_may_still_arrive_here_is_not_copied_yet() {
+    let mut history = History::new("history_recent").await;
+    history
+        .fixture
+        .set("MIRROR_URL", "https://old.example.test");
+    history.fixture.set("MIRROR_MARKER", "fixture-1");
+    history.source(
+        "INSERT INTO sharded_session_replay_events (session_id, team_id, distinct_id, \
+         min_first_timestamp, max_last_timestamp, block_first_timestamps, block_last_timestamps, \
+         block_urls) SELECT 'session-now', 1, 'alice', now(), now(), [now()], [now()], \
+         ['s3://posthog/session_recordings/30d/1760000009000-00000000000000aa?range=bytes=0-297'];",
+    );
+    let (_, report) = history.report(&["copy", "--recordings"]).await;
+    assert!(has(&report, "are too recent"), "{:#?}", findings(&report));
+    assert!(history.recordings().await.is_empty());
+
+    // Our part has arrived: the second of its two events was also recorded here.
+    history
+        .sql(&format!(
+            "INSERT INTO replay_blocks (team_id, session_id, block_id, window_id, distinct_id, \
+             first_timestamp, last_timestamp, location, version, expires_at) VALUES ({ONE}, \
+             'session-now', generateUUIDv4(), 'win-9', 'alice', \
+             fromUnixTimestamp64Milli(1760000000006), fromUnixTimestamp64Milli(1760000000006), \
+             'none', 5, now() + 1000000)"
+        ))
+        .await;
+    let (_, report) = history.report(&["copy", "--recordings"]).await;
+    assert!(!has(&report, "are too recent"), "{:#?}", findings(&report));
+    #[derive(Deserialize)]
+    struct Row {
+        events: u64,
+    }
+    let sql = "SELECT sum(event_count) AS events FROM replay_blocks FINAL \
+               WHERE session_id = 'session-now' AND version = 0";
+    assert_eq!(history.rows::<Row>(sql).await[0].events, 1);
+    history.end().await;
+}

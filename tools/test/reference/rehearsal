@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Rehearses a migration from a real PostHog that has made-up data:
+# crates/api/tests/rehearsal.rs. Runs in the WSL distro `rewrite`:
+#   bash tools/test/reference/rehearsal <lane>:<port> [events] [recordings]
+# The set `rehearsal` of the reference is made anew each time.
+{ # bash reads all of this before it runs it, so an edit cannot break a running job
+set -euo pipefail
+here=$(dirname "$(readlink -f "$0")")
+repo=$(readlink -f "$here/../../..")
+lane=${1:?a lane and its first port, such as mine:22000}
+events=${2:-2000}
+recordings=${3:-12}
+log=$(mktemp)
+trap 'rm -f "$log"' EXIT
+dev run --mem 3 "$lane" "$repo" -- cargo test -p app-api --test rehearsal --no-run 2>&1 | tee "$log"
+program=$(sed -n 's/^ *Executable .*(\(\/.*\))$/\1/p' "$log")
+[[ -x $program ]] || { echo "cargo did not say where the test is" >&2; exit 1; }
+eval "$(dev lane-env "$lane")"
+fill="python3 -I '$here/source.py' --events $events --recordings $recordings"
+bash "$here/reference" run --set rehearsal --fresh -- \
+  bash -c "$fill && cd '$repo' && '$program' --ignored --nocapture"
+exit 0
+}
