@@ -429,6 +429,8 @@ pub(crate) struct TableUse {
     session: Option<Box<TableUse>>,
     /// Limits on the time of events, as operator and constant.
     bounds: Vec<(&'static str, Sql)>,
+    /// The only person whose events are wanted.
+    only_person: Option<Sql>,
 }
 
 /// Names inside the subquery of a table.
@@ -468,6 +470,7 @@ impl TableUse {
             groups: Default::default(),
             session: None,
             bounds: vec![],
+            only_person: None,
         }
     }
 
@@ -526,6 +529,19 @@ impl TableUse {
         columns
             .map(|(_, name)| Sql::Column(self.name, *name))
             .collect()
+    }
+
+    /// The generated name of the person's id, if the query uses it.
+    pub(crate) fn person_column_name(&self) -> Option<Sql> {
+        let person = merged_person();
+        let is_person = |(sql, _): &&(Sql, Name)| self.view == View::Events && *sql == person;
+        let (_, name) = self.columns.iter().find(is_person)?;
+        Some(Sql::Column(self.name, *name))
+    }
+
+    /// Limits what is read, when the query wants only this person.
+    pub(crate) fn limit_person(&mut self, person: Sql) {
+        self.only_person = Some(person);
     }
 
     /// Limits what is read, when the query filters on a time column.
@@ -837,9 +853,7 @@ impl TableUse {
     /// The person of an event after merges.
     fn person_id(&mut self) -> Sql {
         self.overrides = true;
-        let found = |column| Sql::Column(OVERRIDE, Name::Fixed(column));
-        let merged = func("notEmpty", [found("distinct_id")]);
-        func("if", [merged, found("person_id"), row("person_id")])
+        merged_person()
     }
 
     fn person_column(
@@ -895,8 +909,13 @@ impl TableUse {
     pub(crate) fn finish(mut self, env: &Environment) -> Source {
         let team = env.team;
         let more: Vec<&str> = std::mem::take(&mut self.more).into_iter().collect();
+        let only_person = self.only_person.take();
         let scan = |table| {
             Source::Table(Scan {
+                person: match table {
+                    Table::Events => only_person.clone(),
+                    _ => None,
+                },
                 more: match table {
                     Table::Events => more.clone(),
                     _ => vec![],
@@ -1013,6 +1032,7 @@ pub(crate) fn cohort_members(env: &Environment, cohort: &Cohort) -> Query {
         from: Some(Source::Table(Scan {
             table: Table::CohortMembers,
             more: vec![],
+            person: None,
             team: env.team,
             name: ROW,
         })),
@@ -1027,6 +1047,13 @@ pub(crate) fn group_index(name: &str, env: &Environment) -> Option<u8> {
     let number = number.filter(|index| *index < 5);
     let named = || env.group_types.iter().find(|(other, _)| other == name);
     number.or_else(|| named().map(|(_, index)| *index).filter(|index| *index < 5))
+}
+
+/// Of the override, if there is one.
+fn merged_person() -> Sql {
+    let found = |column| Sql::Column(OVERRIDE, Name::Fixed(column));
+    let merged = func("notEmpty", [found("distinct_id")]);
+    func("if", [merged, found("person_id"), row("person_id")])
 }
 
 fn session_start() -> Sql {

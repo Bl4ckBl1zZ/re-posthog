@@ -222,6 +222,20 @@ async fn filtered(
     Ok((rows.await?, has_more))
 }
 
+/// Ways to search for a part of a name or address, each until its time is up. The index
+/// is fast if few persons have the term. Otherwise the newest persons with it are found
+/// soon by reading them in order.
+const BY_INDEX: &str = begin_search!("300ms");
+const NEWEST_FIRST: &str =
+    begin_search!("500ms", "enable_bitmapscan = off", "enable_sort = off");
+const PATIENT: &str = begin_search!("20s");
+
+/// The index has groups of three letters or digits.
+fn has_index(term: &str) -> bool {
+    let mut words = term.split(|c: char| !c.is_alphanumeric());
+    words.any(|word| word.chars().count() >= 3)
+}
+
 /// One row more than `limit`, if there is one.
 async fn search(
     context: &Context,
@@ -307,9 +321,9 @@ pub(crate) async fn list(
         .filter(|id| !id.is_empty())
         .map(clean);
 
-    // Postgres is slow at terms that its index does not help with, such as two letters
-    // that nobody has. ClickHouse reads only the properties. Its pages have a negative
-    // cursor, so that the next one comes from there too.
+    // Postgres is slow at some terms, such as two letters that nobody has. ClickHouse
+    // reads only the properties. Its pages have a negative cursor, so that the next one
+    // comes from there too.
     let is_plain = filters.properties.is_none() && email.is_none() && distinct_id.is_none();
     let mut properties = given(&filters.properties);
     if is_plain && filters.cursor.is_some_and(|cursor| cursor < 0) {
@@ -319,17 +333,25 @@ pub(crate) async fn list(
     if properties.is_none() {
         // Not in the middle of a list: the two have different orders.
         let can_ask_clickhouse = is_plain && term.is_some() && filters.cursor.is_none();
-        let begin = match can_ask_clickhouse {
-            true => begin_search!("1s"),
-            false => begin_search!("20s"),
-        };
-        let wanted = (&filters, &term, &email, &distinct_id);
-        match search(&context, begin, team, limit, wanted).await {
-            Ok(found) => rows = found,
-            Err(error) if can_ask_clickhouse && is_too_slow(&error) => {
-                properties = Some("[]".into());
+        let ways = [
+            (BY_INDEX, term.as_deref().is_some_and(has_index)),
+            (NEWEST_FIRST, term.is_some()),
+            (PATIENT, !can_ask_clickhouse),
+        ];
+        let mut ways = ways.into_iter().filter(|(_, fits)| *fits).peekable();
+        while let Some((begin, _)) = ways.next() {
+            let wanted = (&filters, &term, &email, &distinct_id);
+            match search(&context, begin, team, limit, wanted).await {
+                Ok(found) => {
+                    rows = found;
+                    break;
+                }
+                Err(error) if is_too_slow(&error) && ways.peek().is_some() => {}
+                Err(error) if is_too_slow(&error) && can_ask_clickhouse => {
+                    properties = Some("[]".into());
+                }
+                Err(error) => return Err(too_slow(error)),
             }
-            Err(error) => return Err(too_slow(error)),
         }
     }
     if let Some(properties) = properties {

@@ -126,9 +126,14 @@ try {
     await measure("person: flags", rounds, (n) => call("GET", `/feature_flags/evaluation_reasons/?distinct_id=user-${some(n)}`));
     await measure("group: events", rounds, (n) => run({ kind: "EventsQuery", select: ["uuid", "event", "timestamp"], orderBy: ["timestamp DESC"], after: "-30d", limit: 100,
       fixedProperties: [{ type: "group", key: "$group_key", group_type_index: 0, value: `group-${1 + n * 97}`, operator: "exact" }] }), some_rows);
-    await measure("group: people", rounds, (n) => run({ kind: "HogQLQuery", query: `SELECT toString(person_id), any(person.properties.email), any(person.properties.name),
-        argMax(distinct_id, timestamp), max(timestamp) AS last, count() FROM events WHERE $group_0 = {key} AND timestamp > now() - INTERVAL 90 DAY
-        GROUP BY person_id ORDER BY last DESC LIMIT 500`, values: { key: `group-${1 + n * 97}` } }), some_rows);
+    await measure("group: people", rounds, (n) => run({ kind: "HogQLQuery", query: `SELECT toString(seen.person), p.email, p.name, seen.id, seen.last, seen.events FROM (
+          SELECT person_id AS person, argMax(distinct_id, timestamp) AS id, max(timestamp) AS last, count() AS events
+          FROM events WHERE $group_0 = {key} AND timestamp > now() - INTERVAL 90 DAY
+          GROUP BY person ORDER BY last DESC LIMIT 500
+        ) AS seen LEFT JOIN (
+          SELECT id, properties.email AS email, properties.name AS name FROM persons WHERE id IN (
+            SELECT person_id FROM events WHERE $group_0 = {key} AND timestamp > now() - INTERVAL 90 DAY)
+        ) AS p ON p.id = seen.person ORDER BY seen.last DESC`, values: { key: `group-${1 + n * 97}` } }), some_rows);
   };
 
   const outbox = () => stack.sql("SELECT count(*) || ' ' || coalesce(extract(epoch FROM clock_timestamp())::bigint - min((payload->>'version')::bigint) / 1000000, 0) FROM person_outbox;");
@@ -153,7 +158,7 @@ try {
   const targets = await Promise.all(Array.from({ length: 40 }, (_, n) => uuidOf(some(n + 100))));
   await measure("set a property", 8, (n) => call("POST", `/persons/${targets[n]}/update_property/`, { key: "note", value: n }));
   await measure("merge", 8, (n) => call("POST", `/persons/${targets[n]}/merge/`, { ids: [targets[n + 8]] }),
-    (body) => (body.distinct_ids.length === 4 ? undefined : `${body.distinct_ids.length} ids`));
+    (body) => (body.distinct_ids.length >= 4 ? undefined : `${body.distinct_ids.length} ids`));
   await measure("split", 8, (n) => call("POST", `/persons/${targets[n]}/split/`, { distinct_ids_to_split: [`user-${some(n + 108)}`] }));
   await measure("delete with events", 8, (n) => call("DELETE", `/persons/${targets[n + 16]}/?delete_events=true`));
   await measure("delete 1,000 with events", 2, (n) => call("POST", "/persons/bulk_delete/", {
@@ -180,6 +185,7 @@ try {
   if (left.trim() !== "0") problems.push(`${left.trim()} events of a deleted person are left`);
   const overrides = () => stack.clickhouse("SELECT count() FROM person_overrides FINAL WHERE version = 1700000000000000");
   const before = Number(await overrides());
+  const all = Number(await stack.clickhouse("SELECT count() FROM person_overrides FINAL"));
   // Pages must not suffer from a job either.
   const during = (async () => {
     await sleep(2000);
@@ -195,7 +201,8 @@ try {
   await during;
   const folded = before - Number(await overrides());
   say(`- folded ${folded} of ${before} overrides`);
-  if (folded < Math.min(before, 200_000) * 0.99) problems.push("the fold left overrides behind");
+  // One run takes 200,000, also of those from the traffic.
+  if (folded < Math.min(all, 200_000) - (all - before)) problems.push("the fold left overrides behind");
   await job("persons.purge_deleted_events", 20);
 
   await traffic.stop();

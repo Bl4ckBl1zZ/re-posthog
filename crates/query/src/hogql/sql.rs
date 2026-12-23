@@ -140,6 +140,9 @@ pub(crate) struct Scan {
     pub more: Vec<&'static str>,
     pub team: TeamId,
     pub name: Name,
+    /// Events: only those of the distinct ids that this person has or had. That can
+    /// still be events of others, so the query must filter too.
+    pub person: Option<Sql>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -538,14 +541,29 @@ impl<'a> Writer<'a> {
                 more,
                 team,
                 name,
+                person,
             }) => {
                 let table = table.name();
                 self.put("(SELECT *");
                 more.iter()
                     .for_each(|column| self.put(format_args!(", {column}")));
-                self.put(format_args!(
-                    " FROM {table} FINAL WHERE team_id = {team}) AS {name}"
-                ));
+                self.put(format_args!(" FROM {table} FINAL"));
+                if let Some(person) = person {
+                    // Before the versions of an event are compared, which is right
+                    // because they all have the same distinct id.
+                    self.put(format_args!(
+                        " PREWHERE distinct_id IN (SELECT distinct_id FROM events \
+                         WHERE team_id = {team} AND person_id = "
+                    ));
+                    self.sql(person);
+                    self.put(format_args!(
+                        " UNION DISTINCT SELECT distinct_id FROM person_overrides FINAL \
+                         WHERE team_id = {team} AND is_deleted = 0 AND person_id = "
+                    ));
+                    self.sql(person);
+                    self.put(")");
+                }
+                self.put(format_args!(" WHERE team_id = {team}) AS {name}"));
             }
             Source::Query(query, name) => {
                 self.put("(");

@@ -143,9 +143,11 @@ pub(crate) async fn delete(
     // The lock also stops whoever adds a flag override at this moment.
     let persons: Vec<(i64, Uuid)> = sqlx::query_as(
         "SELECT id, uuid FROM persons
-         WHERE team_id = $1 AND (id = ANY($2) OR uuid = ANY($3) OR id IN
-             (SELECT person_id FROM person_distinct_ids
-              WHERE team_id = $1 AND distinct_id = ANY($4)))
+         WHERE team_id = $1 AND id = ANY(ARRAY(
+             SELECT id FROM persons WHERE team_id = $1 AND (id = ANY($2) OR uuid = ANY($3))
+             UNION ALL
+             SELECT person_id FROM person_distinct_ids
+             WHERE team_id = $1 AND distinct_id = ANY($4)))
          ORDER BY id FOR UPDATE",
     )
     .bind(team)

@@ -135,10 +135,11 @@ fn escape(value: &str) -> String {
 /// A search can read many rows if few match. It must not hold up everything else. The
 /// best way to search depends on the term, so each one gets its own plan.
 macro_rules! begin_search {
-    ($most:literal) => {
+    ($most:literal $(, $setting:literal)*) => {
         concat!(
-            "BEGIN READ ONLY; SET LOCAL plan_cache_mode = force_custom_plan; \
-             SET LOCAL statement_timeout = '",
+            "BEGIN READ ONLY; SET LOCAL plan_cache_mode = force_custom_plan; ",
+            $("SET LOCAL ", $setting, "; ",)*
+            "SET LOCAL statement_timeout = '",
             $most,
             "'"
         )

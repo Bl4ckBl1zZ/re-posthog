@@ -66,3 +66,9 @@ SELECT sum(count()) FROM events
 SELECT toDate('2024-13-01x') = timestamp, timestamp > 'tomorrow' FROM events
 => `tomorrow` is not a date or time. (line 1, column 55) Write it as `2024-12-31` or `2024-12-31 23:59:59`.
 
+SELECT event FROM events WHERE person_id = '0197c5a0-0000-7000-8000-000000000001' AND event != 'x'
+=> 
+
+SELECT event FROM events WHERE person_id = '0197c5a0-0000-7000-8000-000000000001' OR event = 'x'
+=> 
+

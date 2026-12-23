@@ -429,7 +429,7 @@ impl Compiler<'_> {
         }
         if let Some(filter) = &select.filter {
             let filter = self.without_aggregates("WHERE", |this| this.condition(filter))?;
-            self.limit_time(&filter.sql);
+            self.limit_reading(&filter.sql);
             out.filter = Some(filter.sql);
         }
         let names: Vec<Name> = out.columns.iter().map(|(_, name)| *name).collect();
@@ -749,7 +749,7 @@ impl Compiler<'_> {
 
     /// Passes limits on the time of events to the sessions joined to them, which are
     /// made from all events otherwise.
-    fn limit_time(&mut self, filter: &Sql) {
+    fn limit_reading(&mut self, filter: &Sql) {
         for binding in &mut self.scope().bindings {
             if let Binding::Table(_, table) = binding {
                 let mut bounds = Vec::new();
@@ -757,6 +757,10 @@ impl Compiler<'_> {
                     time_bounds(filter, &column, &mut bounds);
                 }
                 table.limit_time(&bounds);
+                let person = table.person_column_name();
+                if let Some(person) = person.and_then(|column| only_value(filter, &column)) {
+                    table.limit_person(person);
+                }
             }
         }
     }
@@ -2634,6 +2638,19 @@ fn interval_function(unit: ast::IntervalUnit) -> &'static str {
         IntervalUnit::Month => "toIntervalMonth",
         IntervalUnit::Quarter => "toIntervalQuarter",
         IntervalUnit::Year => "toIntervalYear",
+    }
+}
+
+/// The constant that `column` must be equal to, from conditions that all rows must meet.
+fn only_value(filter: &Sql, column: &Sql) -> Option<Sql> {
+    let Sql::Infix(operator, args) = filter else {
+        return None;
+    };
+    match (*operator, args.as_slice()) {
+        ("AND", parts) => parts.iter().find_map(|part| only_value(part, column)),
+        ("=", [left, right]) if left == column => right.is_constant().then(|| right.clone()),
+        ("=", [left, right]) if right == column => left.is_constant().then(|| left.clone()),
+        _ => None,
     }
 }
 

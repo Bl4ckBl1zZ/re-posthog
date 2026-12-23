@@ -12,7 +12,7 @@ use crate::clickhouse::{self, ClickHouse};
 static POSTGRES: Migrator = sqlx::migrate!("../../migrations/postgres");
 
 /// In order. Never change a released file: add another one.
-const CLICKHOUSE: [(&str, &str); 7] = [
+const CLICKHOUSE: [(&str, &str); 8] = [
     (
         "0001_events",
         include_str!("../../../migrations/clickhouse/0001_events.sql"),
@@ -40,6 +40,10 @@ const CLICKHOUSE: [(&str, &str); 7] = [
     (
         "0006_ai_properties",
         include_str!("../../../migrations/clickhouse/0006_ai_properties.sql"),
+    ),
+    (
+        "0009_person_and_group_index",
+        include_str!("../../../migrations/clickhouse/0009_person_and_group_index.sql"),
     ),
 ];
 
