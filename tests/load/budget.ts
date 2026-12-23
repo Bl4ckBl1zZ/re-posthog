@@ -53,7 +53,7 @@ const directory = results("budget");
 const problems: string[] = [];
 const parts: Part[] = [];
 console.log(`budget: ${minutes} min for each part, seed ${seed}, results in ${directory}`);
-const stack = await Stack.start({ ...app, limits: millions ? undefined : LIMITS, diskGb: 30 });
+const stack = await Stack.start({ ...app, gate: true, limits: millions ? undefined : LIMITS, diskGb: 30 });
 
 async function part(name: string, length: number, rate?: number, accounts?: Accounts, team?: Team, asked = team) {
   const own = join(directory, name.replaceAll(" ", "-"));
@@ -159,19 +159,19 @@ const lines = [
   "",
   "Memory in MB, without page cache; in brackets the highest with page cache, which the kernel takes back when it is needed. 100 % is one CPU.",
   "",
-  "| Part | ClickHouse | Postgres | App | All, highest at one time | CPU of all, average | p95 |",
-  "|---|---|---|---|---|---|---|",
+  "| Part | ClickHouse | Postgres | App | Gate | All, highest at one time | CPU of all, average | p95 |",
+  "|---|---|---|---|---|---|---|---|",
   ...parts.map(({ name, usage }) => {
-    const memory = (["clickhouse", "postgres", "app"] as const).map((service) => {
+    const memory = (["clickhouse", "postgres", "app", "gate"] as const).map((service) => {
       const { anonymousPeak, memoryPeak } = usage.services[service];
       return `${round(anonymousPeak, 0)} (${round(memoryPeak, 0)})`;
     });
     return `| ${name} | ${memory.join(" | ")} | ${round(usage.totalAnonymousPeak, 0)} | ${round(usage.totalCpuAverage)} % | ${round(usage.totalCpuP95)} % |`;
   }),
   "",
-  "| CPU, average | ClickHouse | Postgres | App |",
-  "|---|---|---|---|",
-  ...parts.map(({ name, usage: { services: s } }) => `| ${name} | ${round(s.clickhouse.cpuAverage)} % | ${round(s.postgres.cpuAverage)} % | ${round(s.app.cpuAverage)} % |`),
+  "| CPU, average | ClickHouse | Postgres | App | Gate |",
+  "|---|---|---|---|---|",
+  ...parts.map(({ name, usage: { services: s } }) => `| ${name} | ${round(s.clickhouse.cpuAverage)} % | ${round(s.postgres.cpuAverage)} % | ${round(s.app.cpuAverage)} % | ${round(s.gate.cpuAverage)} % |`),
   "",
   "| Events | Offered | Acknowledged | Visible | Missing / doubled / unknown | Seconds after the load until all events and recordings were visible | Age of the newest visible event, median / p95 / highest | Longest waits for CPU |",
   "|---|---|---|---|---|---|---|---|",

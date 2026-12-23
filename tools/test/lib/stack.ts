@@ -22,6 +22,8 @@ export const port = (offset: number) => PORT + offset;
 
 export type Service = "postgres" | "clickhouse" | "app";
 export const SERVICES: Service[] = ["postgres", "clickhouse", "app"];
+/** With the proxy in front of the app, which most suites leave out. */
+export type Part = Service | "gate";
 
 export function run(command: string, args: string[], input?: string): Promise<string> {
   return new Promise((resolve, reject) => {
@@ -44,16 +46,17 @@ interface Container {
   shm_size?: string;
   read_only?: boolean;
   cap_drop?: string[];
+  cap_add?: string[];
   security_opt?: string[];
   tmpfs?: string[];
   ulimits?: Record<string, { soft: number; hard: number }>;
   networks: Record<string, { aliases?: string[] } | null>;
-  volumes: { source: string; target: string }[];
+  volumes?: { source: string; target: string }[];
   configs?: { source: string; target: string }[];
   healthcheck: { test: string[]; interval: string; timeout: string; retries: number; start_period: string; start_interval: string };
 }
 interface Shipped {
-  services: Record<Service, Container>;
+  services: Record<Part, Container>;
   networks: Record<string, { internal?: boolean }>;
   configs: Record<string, { content: string }>;
 }
@@ -100,8 +103,10 @@ export interface Options {
   diskGb?: number;
   /** Lets `setClock` work, with libfaketime. */
   clock?: boolean;
-  /** Limit for the three together. */
+  /** Limit for all together. */
   limits?: { cpus: number; memoryMb: number };
+  /** With the gate, and everything goes through it. */
+  gate?: boolean;
 }
 
 export interface Usage {
@@ -116,11 +121,13 @@ export interface Usage {
 export interface Running {
   /** Without a proxy in between, for load. */
   readonly directUrl: string;
+  /** What is measured, if it is more than SERVICES. */
+  readonly parts?: Part[];
   /** Zeroes while the service is down. */
-  usage(service: Service): Usage;
+  usage(service: Part): Usage;
   pressure(kind: "cpu" | "memory" | "io"): number;
   outOfMemoryKills(): number;
-  diskMb(service: Service): Promise<number>;
+  diskMb(service: Part): Promise<number>;
 }
 
 const dir = join(LANE_DIR, "stack");
@@ -128,17 +135,18 @@ const dir = join(LANE_DIR, "stack");
 const mount = join(dir, "disk");
 const diskOf = (service: Service) => join(mount, service);
 const imageOf = (service: Service) => join(dir, `${service}.img`);
-const name = (service: Service) => `${LANE}-test-${service}`;
+const name = (service: Part) => `${LANE}-test-${service}`;
 /** The networks of deploy/compose.yml, each with half of the addresses. */
 const networkOf = { web: `${LANE}-test`, data: `${LANE}-test-data` };
 const slice = `rwtest_${LANE}.slice`;
 const address = (last: number) => `10.211.${Math.floor(PORT / 100) % 256}.${last}`;
-const addresses = { postgres: address(2), clickhouse: address(3), app: address(132) };
-const inNetwork = { web: { app: addresses.app }, data: { ...addresses, app: address(4) } };
+const addresses = { postgres: address(2), clickhouse: address(3), app: address(132), gate: address(133) };
+const inNetwork = { web: { app: addresses.app, gate: addresses.gate }, data: { postgres: addresses.postgres, clickhouse: addresses.clickhouse, app: address(4) } };
 
 export class Stack implements Running {
-  /** Without a proxy in between, for load. */
-  readonly directUrl = `http://${addresses.app}:8000`;
+  /** Without a proxy in between, for load, or through the gate if there is one. */
+  readonly directUrl: string;
+  readonly parts: Part[];
   /** On localhost, which browsers treat as secure. */
   readonly url = `http://127.0.0.1:${port(0)}`;
   /** Where the app reaches a server of a test, which must listen on this address. */
@@ -146,10 +154,12 @@ export class Stack implements Running {
   private options: Options;
   private killsBefore = 0;
   private clock: string[] = [];
-  private paths: Partial<Record<Service, string>> = {};
+  private paths: Partial<Record<Part, string>> = {};
 
   private constructor(options: Options) {
     this.options = options;
+    this.parts = options.gate ? [...SERVICES, "gate"] : SERVICES;
+    this.directUrl = `http://${options.gate ? addresses.gate : addresses.app}:8000`;
   }
 
   static async start(options: Options): Promise<Stack> {
@@ -167,7 +177,7 @@ export class Stack implements Running {
 
   /** Removes what this or an interrupted run left behind. */
   static async clean(): Promise<void> {
-    await quiet("docker", ["rm", "-f", "-v", ...SERVICES.map(name)]);
+    await quiet("docker", ["rm", "-f", "-v", ...SERVICES.map(name), name("gate")]);
     await quiet("docker", ["network", "rm", ...Object.values(networkOf)]);
     if (!existsSync(dir)) return;
     await unmount();
@@ -197,7 +207,7 @@ export class Stack implements Running {
     for (const [key, { content }] of Object.entries(product.configs)) writeFileSync(join(dir, `${key}.xml`), content);
     await Promise.all([this.container("postgres", product), this.container("clickhouse", product)]);
     await Promise.all([this.ready("postgres", 60), this.ready("clickhouse", 60)]);
-    const settings: Record<string, string> = { ...this.options.env };
+    const settings: Record<string, string> = { ...(this.options.gate && { TRUSTED_PROXIES: "1" }), ...this.options.env };
     if (this.options.clock) {
       const library = (await run("sh", ["-c", "ls /usr/lib/*/faketime/libfaketime.so.1"])).trim();
       writeFileSync(join(dir, "clock"), "+0\n");
@@ -218,6 +228,7 @@ export class Stack implements Running {
       // which any recent image has.
       "--user", "65532:65532", "--entrypoint", "/analytics",
     ], [product.services.postgres.image, "serve"]);
+    if (this.options.gate) await this.container("gate", product);
     await this.ready("app", 90);
     // For seed.ts. Far above the ids that the product gives, so they never meet.
     await this.sql("CREATE SEQUENCE test_ids START 1000000;");
@@ -239,15 +250,15 @@ export class Stack implements Running {
 
   /** As Compose would start it, but on a disk of its own, and without `restart`: a
    * program that ends by itself must not go unnoticed. */
-  private async container(service: Service, product: Shipped, env: Record<string, string> = {}, more: string[] = [], program?: string[]) {
+  private async container(service: Part, product: Shipped, env: Record<string, string> = {}, more: string[] = [], program?: string[]) {
     const shipped = product.services[service];
-    const { healthcheck: health, volumes, networks } = shipped;
+    const { healthcheck: health, volumes = [], networks } = shipped;
     const [kind, ...test] = health.test;
     if (kind !== "CMD" && kind !== "CMD-SHELL") throw new Error(`unknown health check ${kind}`);
     const binds: string[] = [];
     for (const [index, { target }] of volumes.entries()) {
       // The first has the data. Another is the place for backups.
-      const path = join(diskOf(service), index === 0 ? "data" : `more${index}`);
+      const path = join(mount, service, index === 0 ? "data" : `more${index}`);
       if (index > 0) await run("sudo", ["mkdir", "-m", "777", path]);
       binds.push(`${path}:${target}`);
     }
@@ -260,12 +271,13 @@ export class Stack implements Running {
       ...(shipped.shm_size ? ["--shm-size", shipped.shm_size] : []),
       ...(shipped.read_only ? ["--read-only"] : []),
       ...each("--cap-drop", shipped.cap_drop),
+      ...each("--cap-add", shipped.cap_add),
       ...each("--security-opt", shipped.security_opt),
       ...each("--tmpfs", shipped.tmpfs),
       ...each("--ulimit", Object.entries(shipped.ulimits ?? {}).map(([key, { soft, hard }]) => `${key}=${soft}:${hard}`)),
       ...each("--network", Object.entries(networks).map(([key, options]) => {
         const network = key as keyof typeof networkOf;
-        const ip = (inNetwork[network] as Partial<Record<Service, string>>)[service];
+        const ip = (inNetwork[network] as Partial<Record<Part, string>>)[service];
         return [`name=${networkOf[network]}`, `ip=${ip}`, ...(options?.aliases ?? []).map((alias) => `alias=${alias}`)].join(",");
       })),
       ...each("-e", Object.entries({ ...shipped.environment, ...env }).map(([key, value]) => `${key}=${value ?? ""}`)),
@@ -391,7 +403,7 @@ export class Stack implements Running {
     run("docker", ["exec", "-i", name("clickhouse"), "clickhouse-client", "--user", "analytics", "--password", "dev", "-d", "analytics"],
       text.replaceAll("{postgres}", `${addresses.postgres}:5432`));
 
-  async logs(service: Service, lines = 200): Promise<string> {
+  async logs(service: Part, lines = 200): Promise<string> {
     return new Promise((resolve) => {
       const child = spawn("docker", ["logs", "--tail", String(lines), name(service)]);
       let text = "";
@@ -403,7 +415,7 @@ export class Stack implements Running {
   }
 
   /** Zeroes while the service is down. */
-  usage(service: Service): Usage {
+  usage(service: Part): Usage {
     const path = this.paths[service] ?? "";
     const read = (file: string) => {
       try {
@@ -445,7 +457,8 @@ export class Stack implements Running {
     }
   }
 
-  async diskMb(service: Service): Promise<number> {
+  async diskMb(service: Part): Promise<number> {
+    if (service === "gate") return 0;
     const text = await quiet("sudo", ["du", "-sm", join(mount, service)]);
     return Number(text.split("\t")[0] || 0);
   }
