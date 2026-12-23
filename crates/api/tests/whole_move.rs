@@ -613,6 +613,13 @@ impl World {
         assert_eq!(gone, 0, "somebody who was deleted there is still here");
         self.run(&["verify", "--events"]).await;
         self.run(&["verify", "--recordings"]).await;
+        // What this step has caused is copied by now. Without this the findings from above stay
+        // open, and `finish` works only after `ask`.
+        let found = self.run(&["verify"]).await;
+        let mut persons = found
+            .iter()
+            .filter(|one| one.starts_with("blocker persons"));
+        assert_eq!(persons.next(), None, "still open after the last copy");
         json!({"persons": self.persons().await})
     }
 
