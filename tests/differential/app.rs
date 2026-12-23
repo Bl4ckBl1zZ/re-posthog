@@ -42,11 +42,21 @@ async fn sign_up(url: &str) -> Value {
         .unwrap();
     let cookies = answer.headers().get_all("set-cookie").iter();
     let cookies: Vec<_> = cookies
-        .map(|cookie| cookie.to_str().unwrap().split(';').next().unwrap().to_owned())
+        .map(|cookie| {
+            cookie
+                .to_str()
+                .unwrap()
+                .split(';')
+                .next()
+                .unwrap()
+                .to_owned()
+        })
         .collect();
     let cookie = cookies.join("; ");
     assert_eq!(answer.status(), 201, "{}", answer.text().await.unwrap());
-    let projects = http.get(format!("{url}/api/projects/")).header("cookie", &cookie);
+    let projects = http
+        .get(format!("{url}/api/projects/"))
+        .header("cookie", &cookie);
     let projects: Value = projects.send().await.unwrap().json().await.unwrap();
     let project = &projects["results"][0];
     let key = http
@@ -88,18 +98,31 @@ async fn answers_like_posthog() {
     let options = std::env::var("COMPARE").unwrap_or_default();
     let options: Vec<String> = options.split_whitespace().map(str::to_owned).collect();
     let snapshot = std::env::var("SNAPSHOT").unwrap_or("seed1-2000".into());
-    let ours = std::env::var("KEEP").unwrap_or(folder.path().join("ours.json").to_str().unwrap().into());
+    let ours =
+        std::env::var("KEEP").unwrap_or(folder.path().join("ours.json").to_str().unwrap().into());
     let equal = tokio::task::spawn_blocking(move || {
         let here = Path::new(env!("CARGO_MANIFEST_DIR")).join("differential");
         let diff = |arguments: &[&str]| {
             let mut command = Command::new("python3");
-            command.arg("-I").arg(here.join("diff.py")).args(arguments).args(&options);
+            command
+                .arg("-I")
+                .arg(here.join("diff.py"))
+                .args(arguments)
+                .args(&options);
             command.status().unwrap().success()
         };
         let snapshot = here.join(format!("snapshots/{snapshot}.json.gz"));
         let snapshot = snapshot.to_str().unwrap();
         // Only our app's side: the snapshot says what to send.
-        let collected = diff(&["collect", "--to", to.to_str().unwrap(), "-o", &ours, "--like", snapshot]);
+        let collected = diff(&[
+            "collect",
+            "--to",
+            to.to_str().unwrap(),
+            "-o",
+            &ours,
+            "--like",
+            snapshot,
+        ]);
         println!("collected everything: {collected}");
         diff(&["compare", snapshot, &ours])
     })

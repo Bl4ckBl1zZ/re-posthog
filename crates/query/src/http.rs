@@ -159,7 +159,12 @@ async fn run(
     let columns = response.columns.clone().unwrap_or_default();
     let types = response
         .types
-        .map(|types| types.iter().map(|kind| plain_type(kind)).collect::<Vec<_>>())
+        .map(|types| {
+            types
+                .iter()
+                .map(|kind| plain_type(kind))
+                .collect::<Vec<_>>()
+        })
         .map(|types| columns.into_iter().zip(types).collect());
     send(&QueryBodyResponse {
         results: response.results,
@@ -254,7 +259,10 @@ mod tests {
     fn types_do_not_show_how_they_are_stored() {
         for (stored, plain) in [
             ("LowCardinality(String)", "String"),
-            ("Array(LowCardinality(Nullable(String)))", "Array(Nullable(String))"),
+            (
+                "Array(LowCardinality(Nullable(String)))",
+                "Array(Nullable(String))",
+            ),
             ("Tuple(LowCardinality(String), Int8)", "Tuple(String, Int8)"),
             ("DateTime64(6, 'UTC')", "DateTime64(6, 'UTC')"),
         ] {
