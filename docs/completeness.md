@@ -15,7 +15,7 @@ reading code and tests at 7fc77b15 on 2026-12-23. No test was run for this page;
 | Feature | Proof | Gaps | Severity |
 |---|---|---|---|
 | **v1** | | | |
-| Capture | `basics` (live events), `web` (install page until events arrive, live view); `tests/sdk/run.ts` with real SDKs; `crates/capture/tests`, `crates/ingest/tests/pipeline.rs`; loss: `tests/crash/run.ts` | No transformations, heatmaps not stored. [new] No switch for cookieless tracking, though a warning tells people to turn it on in the settings. [new] The switch "Heatmaps" is offered, and its data is then dropped | Annoying |
+| Capture | `basics` (live events), `web` (install page until events arrive, live view); `tests/sdk/run.ts` with real SDKs; `crates/capture/tests`, `crates/ingest/tests/pipeline.rs`; loss: `tests/crash/run.ts` | No transformations, heatmaps not stored | Annoying |
 | Persons | `persons` (find, filter, change, merge, split, delete one or several, export as CSV), `web` (a person with everything that is linked, called by the property that the project chose); `crates/persons/src/tests` | None | - |
 | Groups | `persons` (groups with events and people, the groups of a person); `crates/api/tests/insights`, `crates/flags/tests` | None | - |
 | Trends | `insights` (built in the editor, numbers checked), `pages` (each kind opens without an error), `cohorts` and `dashboards` (one number checked); numbers: `crates/query/tests/trends.rs`, `golden.rs`, `tests/differential`; editor: `web/e2e/insights.spec.ts`, `web/src/features/insights/*.test.tsx` | No choice of single days of the week in the editor; copied ones are kept | Annoying |
@@ -30,7 +30,7 @@ reading code and tests at 7fc77b15 on 2026-12-23. No test was run for this page;
 | Several organisations | `basics` (others stay closed), `web` (a second one apart from the first, invite, new password, new address, account deleted); `crates/api/tests/accounts/{organizations,access,deletion,own}.rs` | No SSO, no roles | Annoying |
 | Projects | `web` (settings, token, deleting, a second environment), `basics`; `crates/api/tests/accounts/teams.rs` | None | - |
 | **v2** | | | |
-| Web analytics | `web-analytics` (numbers, panels, filters, goal, live, web vitals, attribution); `crates/query/tests/web.rs` | No saved filters. [new] No page of sessions | Minor |
+| Web analytics | `web-analytics` (numbers, panels, filters, goal, sessions, live, web vitals, attribution), `cookieless`; `crates/query/tests/web.rs` | No saved filters | Minor |
 | Error tracking | `errors` (source maps of real bundlers, wrong key, rules, resolved and back, spikes), `features`; `crates/errors/src/tests.rs` | No tickets elsewhere, no AI summaries. Large symbols of iOS need more memory than the default. [new] No browser test of symbols of iOS or Android | Minor |
 | Experiments | `experiments` (draft, real SDK, results, shipped); `crates/experiments/tests/{api,statistics}.rs` | [new] Copying to another project only by API | Minor |
 | Surveys | `surveys` (types, targeting, repeating, widget, API, hosted page), `features`; `crates/surveys/tests/api.rs` | No AI summaries. | Minor |
