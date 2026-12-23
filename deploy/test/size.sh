@@ -19,12 +19,12 @@ note "$(nproc) CPUs, $(df -BG --output=avail / | tail -1) free"
 start=$(($(date +%s) - 180 * 86400))
 fill() { # from count total
   ch --param_team=900001 --param_from="$1" --param_count="$2" --param_total="$3" --param_start="$start" --param_seconds=15552000 \
-    --max_execution_time 3000 --max_threads 1 -q "$(cat "$ROOT/crates/query/tests/insight_speed.sql")"
+    --max_execution_time 3000 --max_memory_usage 0 --max_threads 1 -q "$(cat "$ROOT/crates/query/tests/insight_speed.sql")"
 }
 export -f fill ch service
 export ROOT start COMPOSE_PROJECT_NAME
 # shellcheck disable=SC2016
-seq 0 1000000 $((events - 1)) | xargs -P "${FILL_JOBS:-6}" -I{} bash -c "fill {} 1000000 $events"
+seq 0 250000 $((events - 1)) | xargs -P "${FILL_JOBS:-6}" -I{} bash -c "fill {} 250000 $events"
 note "events are in after $SECONDS s"
 pg "INSERT INTO persons (team_id, uuid, properties, created_at) SELECT 1, gen_random_uuid(), jsonb_build_object('email', 'user-' || n || '@example.com', 'plan', 'pro', 'name', md5(n::text)), now() FROM generate_series(1, 500000) n" &
 # shellcheck disable=SC2016

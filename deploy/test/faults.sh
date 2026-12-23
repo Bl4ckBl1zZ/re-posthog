@@ -125,13 +125,20 @@ another_installation_is_refused() {
 
 # The app ends itself after an error of the disk, and must come back.
 the_app_starts_again() {
-  local pid _
+  local pid now _
+  # A backup pauses the app, which must not count as stopped by hand.
+  quietly analytics backup
   load_for 1 "$WORK/acked"
   for _ in {1..6}; do
     pid=$(docker inspect -f '{{.State.Pid}}' "$(service app)")
+    [[ $pid -gt 1 ]] || fail "the app does not run: $(docker inspect -f '{{json .State}}' "$(service app)")"
     docker run --rm --label job=rewrite --label lane=pack --memory 100m --pid host --cap-drop ALL --cap-add KILL --entrypoint bash \
       "$POSTGRES_IMAGE" -c "kill -9 $pid"
-    for _ in {1..100}; do if [[ $(curl -s -o /dev/null -w '%{http_code}' "$URL/_ready") == 200 ]]; then break; fi; sleep 0.2; done
+    for _ in {1..300}; do
+      now=$(docker inspect -f '{{.State.Pid}}' "$(service app)")
+      if [[ $now -gt 1 && $now != "$pid" && $(curl -s -o /dev/null -w '%{http_code}' "$URL/_ready") == 200 ]]; then break; fi
+      sleep 0.2
+    done
   done
   [[ $(docker inspect -f '{{.RestartCount}}' "$(service app)") -ge 5 ]] || fail 'the app was not started again'
   # Restarts of the past are no reason to give up.

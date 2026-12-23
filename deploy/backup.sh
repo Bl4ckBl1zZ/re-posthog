@@ -33,7 +33,7 @@
 #   .partial-<id>/  not complete. A folder without SHA256SUMS is not either.
 
 RCLONE=ghcr.io/rclone/rclone:1.76.1@sha256:62dae32d3bf7a5d665b6bdb184ae8a154f94a4ef3481de0172d9f25768166134
-HELPER='' PREPARING='' WATCHER='' GUARD='' OWNER='' BACKUP_ID='' START_AGAIN=''
+HELPER='' PREPARING='' WATCHER='' OWNER='' BACKUP_ID='' START_AGAIN=''
 # More options for the helper containers. The tests set labels with it.
 read -ra HELPER_OPTIONS <<< "${HELPER_OPTIONS:-}"
 
@@ -71,8 +71,7 @@ helper_stop() {
 
 on_exit() {
   local code=$?
-  if [[ -n $GUARD ]]; then thaw || true; fi
-  if [[ -n $WATCHER ]]; then docker rm -f "$WATCHER" > /dev/null 2>&1 || true; fi
+  if [[ -n $WATCHER ]]; then thaw || true; fi
   if [[ -n $START_AGAIN ]]; then docker start "$APP" > /dev/null || true; fi
   # What is not complete goes at once: the disk may be full, and .backup-* has hard
   # links to files that the app writes to.
@@ -276,7 +275,7 @@ END
   echo "SELECT pg_export_snapshot();" >&"${PG_SESSION[1]}"
   read -r -t 20 PG_SNAPSHOT <&"${PG_SESSION[0]}" || die "Postgres did not give a snapshot"
   [[ $PG_SNAPSHOT =~ ^[0-9A-F-]+$ ]] || die "Postgres: $PG_SNAPSHOT"
-  if [[ -n $GUARD ]]; then
+  if [[ -n $WATCHER ]]; then
     stopped || die "copying the log took too long. Raise PAUSE_LIMIT (seconds)."
     thaw || die "the app does not go on"
   fi
@@ -295,26 +294,22 @@ END
 }
 
 # Stops all threads of the app. Not `docker pause`: that marks the app as
-# unhealthy, and Traefik then stops sending requests to it.
+# unhealthy, and Traefik then stops sending requests to it. Not `docker kill
+# --signal` either: after that, Docker takes the app for stopped by hand, and does
+# not start it again when it ends. So a container sends the signals. It also lets
+# the app go on if this script is killed.
 freeze() {
   local pid
   pid=$(inspect "$APP" '{{.State.Pid}}')
   ((pid)) || return 1
-  # Sees the processes of the app, also if this script runs in a container.
-  WATCHER=$(docker run -d --rm --init --network none --memory 64m "${HELPER_OPTIONS[@]}" --pid "container:$APP" \
-    --entrypoint sleep "$(inspect "$POSTGRES" '{{.Config.Image}}')" 86400) || return 1
-  # If this script is killed, the app still goes on. In a session of its own, so
-  # that it is not killed too.
-  setsid bash -c 'sleep "$1"; until docker kill --signal CONT "$2" || ! docker inspect "$2"; do sleep 1; done' _ \
-    "$(setting PAUSE_LIMIT 30)" "$APP" > /dev/null 2>&1 9>&- &
-  GUARD=$!
-  until [[ $(cut -d' ' -f6 "/proc/$GUARD/stat") == "$GUARD" ]]; do
-    kill -0 "$GUARD" || die "cannot guard the pause"
-    sleep 0.01
-  done
-  if docker kill --signal STOP "$APP" > /dev/null 2>&1; then
-    if stopped 5; then return 0; fi
-  fi
+  WATCHER=$(docker run -d --rm --network none --memory 64m "${HELPER_OPTIONS[@]}" --pid host --cap-drop ALL --cap-add KILL \
+    --entrypoint bash "$(inspect "$POSTGRES" '{{.Config.Image}}')" -c '
+      trap "kill -CONT $1 2> /dev/null; exit" EXIT TERM INT
+      echo "$1" > /tmp/pid
+      sleep "$2" & wait' _ "$pid" "$(setting PAUSE_LIMIT 30)") || return 1
+  # shellcheck disable=SC2016
+  if [[ $(inspect "$APP" '{{.State.Pid}}') == "$pid" ]] &&
+    docker exec "$WATCHER" bash -c 'until [[ -s /tmp/pid ]]; do sleep 0.02; done; kill -STOP "$(< /tmp/pid)"' 2> /dev/null && stopped 5; then return 0; fi
   thaw || true
   if [[ $(inspect "$APP" '{{.State.Pid}} {{.State.Status}}') == "$pid running" ]]; then die "the app could not be paused"; fi
   return 1
@@ -322,19 +317,22 @@ freeze() {
 
 # Every thread of the app stands still, also one that was writing.
 stopped() { # [seconds to wait]
+  # shellcheck disable=SC2016
   docker exec "$WATCHER" timeout $((${1:-0} + 1)) bash -c 'until
-      states=$(sed -n "s/^State:[[:space:]]*//p" /proc/1/task/*/status) && [[ -n $states ]] && ! grep -qv "^T" <<< "$states"
+      states=$(sed -n "s/^State:[[:space:]]*//p" "/proc/$(< /tmp/pid)"/task/*/status) && [[ -n $states ]] && ! grep -qv "^T" <<< "$states"
     do if (($1)); then sleep 0.02; else exit 1; fi; done' _ "${1:-0}" 2> /dev/null
 }
 
-# Lets the app go on. If that fails, the guard keeps trying.
+# Lets the app go on. The container does it too when it ends.
 thaw() {
-  local guard=$GUARD
-  GUARD=''
-  docker kill --signal CONT "$APP" > /dev/null 2>&1 || return 1
-  kill -- "-$guard" 2> /dev/null || true
-  docker rm -f "$WATCHER" > /dev/null 2>&1 || true
+  local watcher=$WATCHER
   WATCHER=''
+  # shellcheck disable=SC2016
+  docker exec "$watcher" bash -c 'kill -CONT "$(< /tmp/pid)"' > /dev/null 2>&1 || {
+    docker stop "$watcher" > /dev/null 2>&1 || true
+    return 1
+  }
+  docker rm -f "$watcher" > /dev/null 2>&1 || true
 }
 
 backup_recordings() {
