@@ -222,7 +222,9 @@ async fn a_reset_asks_what_to_do_with_keys() {
     let key = server.personal_key(person.id, &["*"], None, None).await;
     let token = mailed_link(&server, &person).await;
     let check = server.post(&As::Nobody, "/api/reset/check/", json!({ "token": token }));
-    assert_eq!(check.await.expect(200).body["api_keys"], json!([]));
+    // They are shown, but nobody has to choose.
+    let keys = check.await.expect(200).body["api_keys"].clone();
+    assert_eq!(keys.as_array().unwrap().len(), 1);
     complete(&server, &token, json!({})).await.expect(200);
     server.get(&key, "/api/users/@me/").await.expect(200);
 }

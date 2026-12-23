@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use app_core::error::ApiError;
+use tokio::sync::{Semaphore, SemaphorePermit};
 
 use super::clock::Clock;
 
@@ -155,6 +156,8 @@ pub struct Limits {
     pub reset_account: AccountLimiter,
     pub reset_address: AddressLimiter,
     /// Codes of the second factor. Only counts who knows the password or has a link.
+    /// All together are many, so that others hardly ever stop the user, but far too few
+    /// to find one of a million.
     pub code: AccountLimiter,
     /// Password checks of someone who is signed in, and codes of the set-up.
     pub confirm: Limiter,
@@ -163,6 +166,8 @@ pub struct Limits {
     pub changes: Limiter,
     /// Mails that one user can cause.
     pub mail: Limiter,
+    /// Of these, to confirm their own address.
+    pub confirm_mail: Limiter,
     /// Slow checks for old API keys.
     pub old_keys: AddressLimiter,
 }
@@ -175,10 +180,11 @@ impl Limits {
             login_address: AddressLimiter::new(clock, 50, seconds(5)),
             reset_account: AccountLimiter::new(clock, (3, seconds(600)), (10, seconds(300))),
             reset_address: AddressLimiter::new(clock, 20, seconds(60)),
-            code: AccountLimiter::new(clock, (10, seconds(60)), (50, seconds(60))),
+            code: AccountLimiter::new(clock, (10, seconds(60)), (1000, seconds(300))),
             confirm: Limiter::new(clock, 10, seconds(60)),
             changes: Limiter::new(clock, 5, seconds(30 * 60)),
             mail: Limiter::new(clock, 50, seconds(60)),
+            confirm_mail: Limiter::new(clock, 3, seconds(600)),
             old_keys: AddressLimiter::new(clock, 10, seconds(10)),
         }
     }
@@ -193,6 +199,28 @@ fn network(address: IpAddr, groups: usize) -> IpAddr {
             IpAddr::V6(Ipv6Addr::from(segments))
         }
         address => address,
+    }
+}
+
+/// Lets one at a time in for each customer. Whoever sends a lot waits for themselves,
+/// not in front of the others. A few may share a place by chance.
+pub struct Queues {
+    random: RandomState,
+    places: Box<[Semaphore]>,
+}
+
+impl Queues {
+    pub fn new(places: usize) -> Self {
+        Self {
+            random: RandomState::new(),
+            places: (0..places).map(|_| Semaphore::new(1)).collect(),
+        }
+    }
+
+    pub async fn wait(&self, address: IpAddr) -> Result<SemaphorePermit<'_>, ApiError> {
+        let place = self.random.hash_one(network(address, 3)) as usize % self.places.len();
+        let permit = self.places[place].acquire().await;
+        permit.map_err(ApiError::internal)
     }
 }
 

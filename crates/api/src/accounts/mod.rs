@@ -43,7 +43,8 @@ mod teams;
 
 use clock::{Clock, RealClock};
 pub use http::remember_peer;
-use limits::{Limits, Place, Running};
+use limits::{Limits, Place, Queues, Running};
+pub use login::reset_link;
 use mail::{Mailer, SmtpMailer};
 use password::Hasher;
 
@@ -68,6 +69,8 @@ pub struct Accounts {
     hasher: Hasher,
     /// For old API keys, so that they do not hold up logins.
     key_hasher: Hasher,
+    /// In front of it. No more than can wait there, so that nobody is refused.
+    old_key_queues: Queues,
     limits: Limits,
     logins: Running,
     /// Where users have signed in from. The attempts of others do not slow them down.
@@ -96,7 +99,8 @@ impl Accounts {
             trusted_proxies: config.trusted_proxies,
             signup_enabled: config.signup_enabled,
             hasher: Hasher::new(cpus.div_ceil(2).min(4)),
-            key_hasher: Hasher::new(1),
+            key_hasher: Hasher::new(cpus.div_ceil(4).min(2)),
+            old_key_queues: Queues::new(password::MAX_WAITING),
             limits: Limits::new(&clock),
             clock,
             logins: Running::default(),
@@ -104,6 +108,7 @@ impl Accounts {
             known: Cache::builder()
                 .max_capacity(100_000)
                 .time_to_idle(Duration::from_secs(30 * 24 * 60 * 60))
+                .support_invalidation_closures()
                 .build(),
             unknown_keys: Cache::builder()
                 .max_capacity(5_000)

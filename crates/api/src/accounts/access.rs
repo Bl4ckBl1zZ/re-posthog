@@ -408,6 +408,7 @@ impl Accounts {
         // For each address, so that made-up keys use up nobody else's checks.
         let address = self.address_of(headers, None);
         self.limits.old_keys.check(address)?;
+        let _turn = self.old_key_queues.wait(address).await?;
         for rounds in rounds {
             let secret = key.to_owned();
             let old = move || legacy_key_hash(&secret, rounds);

@@ -9,7 +9,7 @@
 //! wait for someone who waits for them:
 //!
 //! 1. organisations, by id
-//! 2. projects, then environments
+//! 2. projects, then environments, by id
 //! 3. users
 //! 4. all other rows
 //!
@@ -19,21 +19,44 @@
 
 use app_core::error::ApiError;
 use serde_json::Value;
-use sqlx::{PgConnection, Postgres, Transaction};
+use sqlx::{PgConnection, Postgres, Row as _, Transaction};
 use uuid::Uuid;
 
 use super::Accounts;
 use super::access::{Caller, Credential, OrganizationAccess, Reach};
 use super::activity::record_for_user;
 
-/// What happens to the organisation.
+/// What happens to the organisation or project.
 #[derive(Clone, Copy, PartialEq)]
 pub enum Hold {
     /// Only its members must stay as they are.
     Shared,
     /// Its settings, members or invites change.
     Changed,
+    /// It goes, or an environment of it goes or gets another token.
     Deleted,
+}
+
+/// Locks projects and then their environments. `condition` names them by `$1`.
+macro_rules! lock_projects {
+    ($db:expr, $id:expr, $condition:literal, $lock:literal) => {
+        for query in [
+            concat!(
+                "SELECT 1 FROM projects WHERE ",
+                $condition,
+                " ORDER BY id FOR ",
+                $lock
+            ),
+            concat!(
+                "SELECT 1 FROM teams WHERE project_id IN (SELECT id FROM projects WHERE ",
+                $condition,
+                ") ORDER BY id FOR ",
+                $lock
+            ),
+        ] {
+            sqlx::query(query).bind($id).execute(&mut *$db).await?;
+        }
+    };
 }
 
 pub async fn lock_organization(
@@ -112,7 +135,8 @@ impl Accounts {
         let mut organizations = Vec::new();
         for id in all {
             let query = if leaving.contains(&id) {
-                "SELECT id FROM organizations WHERE id = $1 FOR NO KEY UPDATE"
+                // It may be deleted.
+                "SELECT id FROM organizations WHERE id = $1 FOR UPDATE"
             } else {
                 "SELECT id FROM organizations WHERE id = $1 FOR KEY SHARE"
             };
@@ -122,12 +146,20 @@ impl Accounts {
                 .await?;
             organizations.extend(found);
         }
+        for id in organizations.iter().filter(|id| leaving.contains(id)) {
+            lock_projects!(db, id, "organization_id = $1", "UPDATE");
+        }
         if let Some(team) = team {
-            sqlx::query("SELECT 1 FROM teams WHERE id = $1 FOR KEY SHARE")
-                .bind(team)
-                .fetch_optional(&mut *db)
-                .await?
-                .ok_or(ApiError::NotFound)?;
+            // One whose organisation is not held could be deleted at the same time.
+            sqlx::query(
+                "SELECT 1 FROM teams WHERE id = $1 AND project_id IN (
+                     SELECT id FROM projects WHERE organization_id = ANY($2)) FOR KEY SHARE",
+            )
+            .bind(team)
+            .bind(&organizations)
+            .fetch_optional(&mut *db)
+            .await?
+            .ok_or(ApiError::NotFound)?;
         }
         lock_user(&mut db, user_id, true).await?;
         Ok(Own {
@@ -164,13 +196,20 @@ impl Accounts {
         Ok((db, access))
     }
 
-    /// For a project and its environments.
+    /// For a project and its environments, one change at a time. Otherwise a project
+    /// admin who is being removed could still do something.
     pub async fn change_project(
         &self,
         reach: Reach,
+        hold: Hold,
     ) -> Result<(Transaction<'static, Postgres>, Reach), ApiError> {
         let mut db = self.pool.begin().await?;
         lock_organization(&mut db, reach.organization_id, Hold::Shared).await?;
+        if hold == Hold::Deleted {
+            lock_projects!(db, reach.project_id, "id = $1", "UPDATE");
+        } else {
+            lock_projects!(db, reach.project_id, "id = $1", "NO KEY UPDATE");
+        }
         let mut caller = reach.caller;
         hold_caller(&mut db, &mut caller, false).await?;
         let (which, scope, min) = (reach.which, reach.scope, reach.min);
@@ -223,10 +262,22 @@ async fn recheck(db: &mut PgConnection, caller: &mut Caller) -> Result<(), ApiEr
     .bind(caller.user_id)
     .bind(session)
     .bind(key)
-    .fetch_optional(db)
+    .fetch_optional(&mut *db)
     .await?;
     let (is_instance_admin, has_2fa) = row.ok_or(ApiError::NotAuthenticated)?;
     caller.is_instance_admin = is_instance_admin;
     caller.has_2fa = has_2fa;
+    if let Credential::Key(key) = &mut caller.credential {
+        // The user may have taken rights from the key.
+        let limits = sqlx::query(
+            "SELECT scopes, scoped_teams, scoped_organizations
+             FROM personal_api_keys WHERE id = $1",
+        );
+        let limits = limits.bind(&key.id).fetch_optional(db).await?;
+        let limits = limits.ok_or(ApiError::NotAuthenticated)?;
+        key.scopes = limits.try_get("scopes")?;
+        key.teams = limits.try_get("scoped_teams")?;
+        key.organizations = limits.try_get("scoped_organizations")?;
+    }
     Ok(())
 }

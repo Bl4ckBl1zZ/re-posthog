@@ -16,7 +16,7 @@ use uuid::Uuid;
 
 use super::Accounts;
 use super::access::{Caller, TEAM_KEY_PREFIX, Which};
-use super::change::Own;
+use super::change::{Hold, Own};
 use super::crypto::{key_hash, mask, random_token};
 use super::http::{Body, Ids, Service, nullable};
 use super::login::clean_name;
@@ -482,7 +482,7 @@ pub async fn create_secret(
     let scopes = input.scopes.unwrap_or_else(default);
     let scopes = check_scopes(scopes, |scope| TEAM_KEY_SCOPES.contains(&scope))?;
     let key = random_token(TEAM_KEY_PREFIX);
-    let (mut db, reach) = accounts.change_project(reach).await?;
+    let (mut db, reach) = accounts.change_project(reach, Hold::Changed).await?;
     let mut new: SecretKey = sqlx::query_as(
         "INSERT INTO team_secret_keys (team_id, label, secure_value, mask_value, scopes)
          VALUES ($1, $2, $3, $4, $5)
@@ -519,7 +519,7 @@ pub async fn revoke_secret(
     let access = accounts.environment_access(&headers, &id, scope, Level::Admin);
     let (team, reach) = access.await?;
     reach.caller.needs_session()?;
-    let (mut db, reach) = accounts.change_project(reach).await?;
+    let (mut db, reach) = accounts.change_project(reach, Hold::Changed).await?;
     // Kept as revoked, so that a second migration run does not bring it back.
     let revoked = sqlx::query(
         "UPDATE team_secret_keys SET revoked_at = now()

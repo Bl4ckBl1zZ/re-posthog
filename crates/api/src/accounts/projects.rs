@@ -373,7 +373,7 @@ pub async fn update(
         reach.caller.needs_session()?;
     }
     let changes = json!({ "name": name.is_some(), "is_private": input.is_private });
-    let (mut db, reach) = accounts.change_project(reach).await?;
+    let (mut db, reach) = accounts.change_project(reach, Hold::Changed).await?;
     sqlx::query(
         "UPDATE projects SET name = coalesce($2, name), is_private = coalesce($3, is_private)
          WHERE id = $1",
@@ -406,7 +406,7 @@ pub async fn delete(
     if reach.organization_level < Level::Admin {
         return Err(ApiError::Forbidden);
     }
-    let (mut db, reach) = accounts.change_project(reach).await?;
+    let (mut db, reach) = accounts.change_project(reach, Hold::Deleted).await?;
     if reach.organization_level < Level::Admin {
         return Err(ApiError::Forbidden);
     }
@@ -485,7 +485,7 @@ pub async fn put_member(
     let reach = accounts.project_access(&headers, &id, scope, Level::Admin);
     let reach = reach.await?;
     reach.caller.needs_session()?;
-    let (mut db, reach) = accounts.change_project(reach).await?;
+    let (mut db, reach) = accounts.change_project(reach, Hold::Changed).await?;
     // The share lock waits for a removal from the organisation to finish.
     let user: Option<i64> = sqlx::query_scalar(
         "INSERT INTO project_members (project_id, organization_id, user_id, is_admin)
@@ -522,7 +522,7 @@ pub async fn remove_member(
 ) -> Result<StatusCode, ApiError> {
     let scope = Scope::write("project");
     let reach = accounts.project_access(&headers, &id, scope, Level::Member);
-    let (mut db, reach) = accounts.change_project(reach.await?).await?;
+    let (mut db, reach) = accounts.change_project(reach.await?, Hold::Changed).await?;
     let user: Option<i64> = sqlx::query_scalar(
         "DELETE FROM project_members m USING users u
          WHERE u.id = m.user_id AND m.project_id = $1 AND u.uuid = $2 RETURNING u.id",
@@ -588,7 +588,7 @@ pub async fn create_environment(
     let reach = reach.await?;
     let name = clean_name("name", &input.name)?;
     let token = random_token(TOKEN_PREFIX);
-    let (mut db, reach) = accounts.change_project(reach).await?;
+    let (mut db, reach) = accounts.change_project(reach, Hold::Changed).await?;
     let id: i64 = sqlx::query_scalar(
         "INSERT INTO teams (project_id, name, api_token) VALUES ($1, $2, $3) RETURNING id",
     )
@@ -599,7 +599,7 @@ pub async fn create_environment(
     .await?;
     let entry = reach.record(&mut db, Some(id), "Team", id, "created", json!({}));
     entry.await?;
-    let environment = environment(&mut db, id, &reach, false).await?;
+    let environment = environment(&mut db, id, &reach).await?;
     db.commit().await?;
     accounts.directory.forget(id, &[&token]).await;
     Ok((StatusCode::CREATED, Json(environment)))
@@ -649,12 +649,7 @@ async fn environment(
     db: &mut PgConnection,
     id: i64,
     reach: &Reach,
-    lock: bool,
 ) -> Result<Environment, ApiError> {
-    if lock {
-        let lock = sqlx::query("SELECT 1 FROM teams WHERE id = $1 FOR UPDATE").bind(id);
-        lock.execute(&mut *db).await?;
-    }
     let row = sqlx::query(
         "SELECT uuid, name, api_token, timezone, week_starts_monday, anonymize_ips,
              person_properties_current, person_processing_opt_out, cookieless_enabled,
@@ -708,7 +703,7 @@ pub async fn get_environment(
     let access = accounts.environment_access(&headers, &id, scope, Level::Member);
     let (id, reach) = access.await?;
     let mut db = accounts.pool.acquire().await?;
-    environment(&mut db, id, &reach, false).await.map(Json)
+    environment(&mut db, id, &reach).await.map(Json)
 }
 
 #[derive(Deserialize, ToSchema)]
@@ -881,8 +876,8 @@ pub async fn update_environment(
     let scope = Scope::write("project");
     let access = accounts.environment_access(&headers, &id, scope, Level::Admin);
     let (id, reach) = access.await?;
-    let (mut db, reach) = accounts.change_project(reach).await?;
-    let mut new = environment(&mut db, id, &reach, true).await?;
+    let (mut db, reach) = accounts.change_project(reach, Hold::Changed).await?;
+    let mut new = environment(&mut db, id, &reach).await?;
     let changed = input.apply(&mut new)?;
     // Those that may be unreadable are only written if they were sent.
     let sent = |name| changed.contains(&name);
@@ -942,15 +937,10 @@ pub async fn delete_environment(
     let scope = Scope::write("project");
     let access = accounts.environment_access(&headers, &id, scope, Level::Admin);
     let (id, reach) = access.await?;
-    let (mut db, reach) = accounts.change_project(reach).await?;
+    let (mut db, reach) = accounts.change_project(reach, Hold::Deleted).await?;
     if reach.organization_level < Level::Admin {
         return Err(ApiError::Forbidden);
     }
-    // One deletion at a time, or the last two could both go.
-    sqlx::query("SELECT 1 FROM projects WHERE id = $1 FOR UPDATE")
-        .bind(reach.project_id)
-        .execute(&mut *db)
-        .await?;
     let others: i64 =
         sqlx::query_scalar("SELECT count(*) FROM teams WHERE project_id = $1 AND id <> $2")
             .bind(reach.project_id)
@@ -988,15 +978,15 @@ pub async fn reset_token(
     let scope = Scope::write("project");
     let access = accounts.environment_access(&headers, &id, scope, Level::Admin);
     let (id, reach) = access.await?;
-    let (mut db, reach) = accounts.change_project(reach).await?;
-    let old = environment(&mut db, id, &reach, true).await?.api_token;
+    let (mut db, reach) = accounts.change_project(reach, Hold::Deleted).await?;
+    let old = environment(&mut db, id, &reach).await?.api_token;
     let token = random_token(TOKEN_PREFIX);
     sqlx::query("UPDATE teams SET api_token = $2 WHERE id = $1")
         .bind(id)
         .bind(&token)
         .execute(&mut *db)
         .await?;
-    let new = environment(&mut db, id, &reach, false).await?;
+    let new = environment(&mut db, id, &reach).await?;
     let entry = reach.record(&mut db, Some(id), "Team", id, "token_reset", json!({}));
     entry.await?;
     db.commit().await?;

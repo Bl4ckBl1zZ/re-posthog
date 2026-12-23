@@ -4,6 +4,7 @@
 
 mod access;
 mod endpoints;
+mod faults;
 mod keys;
 mod login;
 mod organizations;
