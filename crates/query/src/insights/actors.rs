@@ -19,6 +19,7 @@ use super::funnels::FunnelsQuery;
 use super::range::{DateInput, Interval, Range};
 use super::trends::{Job, TrendsQuery};
 use super::{Insight, Made, bad, hogql, lifecycle, paths, read, retention, stickiness};
+use crate::engine::QueryError;
 use crate::filters::{Scope, unplaced, wrong};
 use crate::hogql::ast::{Body, CompareOp, Expr, ExprKind, JoinKind, Query};
 use crate::hogql::build::*;
@@ -1348,8 +1349,8 @@ async fn groups(
     Ok(groups.collect())
 }
 
-/// The times of the last events. Most people were there in the last month, and it is
-/// much faster to look at that first.
+/// The time of the last event of each person. First in the last month, and older only for
+/// those without one, since most people were there lately.
 async fn last_seen(
     insight: &Insight<'_>,
     ids: &[uuid::Uuid],
@@ -1357,32 +1358,16 @@ async fn last_seen(
     let recent = insight.target.clock.now - chrono::Duration::days(30);
     let mut open: Vec<uuid::Uuid> = ids.to_vec();
     let mut seen = HashMap::new();
-    for op in [CompareOp::GtEq, CompareOp::Lt] {
+    for is_recent in [true, false] {
         if open.is_empty() {
             break;
         }
-        let query = select([
-            field(["person_id"]).named("person"),
-            call("max", [field(["timestamp"])]).named("last"),
-        ])
-        .from("events")
-        .filter(compare(op, field(["timestamp"]), recent))
-        .filter(is_in(
-            field(["person_id"]),
-            open.iter().map(|id| (*id).into()),
-        ))
-        .group_by([field(["person_id"])])
-        .build();
-        for row in insight
-            .run(&query, std::time::Duration::from_secs(60))
-            .await?
-            .rows
-            .rows
-        {
-            if let [Value::String(id), last] = row.as_slice() {
-                open.retain(|other| other.to_string() != *id);
-                seen.insert(id.clone(), last.clone());
-            }
+        let found = insight
+            .engine
+            .last_seen(insight.target, &open, recent, is_recent);
+        for (id, last) in found.await.map_err(QueryError::for_reader)? {
+            open.retain(|other| other.to_string() != id);
+            seen.insert(id, last);
         }
     }
     Ok(seen)
