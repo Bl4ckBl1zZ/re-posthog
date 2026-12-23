@@ -17,6 +17,8 @@ pub struct Limits {
     pub decoded: usize,
     /// Memory that the work needs, as a multiple of the decoded body, with that body.
     pub copies: usize,
+    /// Memory that reading this body takes besides the copies.
+    pub parsed: fn(&[u8]) -> usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -78,8 +80,12 @@ impl Uploads {
             };
             let mut hold = text.hold().another();
             let more = text.as_slice().len() * limits.copies.saturating_sub(1);
-            hold.grow(more).map_err(BodyError::from)?;
-            Ok::<_, BodyError>((work(text.as_slice()), hold))
+            // Before it is read: small values take many times the memory of their text.
+            let parsed = (limits.parsed)(text.as_slice());
+            hold.grow(more + parsed).map_err(BodyError::from)?;
+            let result = work(text.as_slice());
+            hold.shrink_to(more);
+            Ok::<_, BodyError>((result, hold))
         });
         let (result, hold) = done.await.ok_or(UploadError::Busy)??;
         let memory = Memory {

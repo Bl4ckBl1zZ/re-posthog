@@ -281,7 +281,9 @@ impl<'de> Deserialize<'de> for AnyValue {
         struct Fields {
             string_value: Option<String>,
             bool_value: Option<bool>,
+            #[serde(deserialize_with = "optional")]
             int_value: Option<Value>,
+            #[serde(deserialize_with = "optional")]
             double_value: Option<Value>,
             array_value: Option<ArrayValue>,
             kvlist_value: Option<KeyValueList>,
@@ -361,6 +363,41 @@ impl AnyValue {
     }
 }
 
+/// A number, a text or null. Lists and objects take many times their text, and are wrong here.
+fn scalar<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Value, D::Error> {
+    struct Scalar;
+    impl serde::de::Visitor<'_> for Scalar {
+        type Value = Value;
+
+        fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("a number or a text")
+        }
+        fn visit_unit<E>(self) -> Result<Value, E> {
+            Ok(Value::Null)
+        }
+        fn visit_bool<E>(self, value: bool) -> Result<Value, E> {
+            Ok(value.into())
+        }
+        fn visit_u64<E>(self, value: u64) -> Result<Value, E> {
+            Ok(value.into())
+        }
+        fn visit_i64<E>(self, value: i64) -> Result<Value, E> {
+            Ok(value.into())
+        }
+        fn visit_f64<E>(self, value: f64) -> Result<Value, E> {
+            Ok(value.into())
+        }
+        fn visit_str<E>(self, value: &str) -> Result<Value, E> {
+            Ok(value.into())
+        }
+    }
+    deserializer.deserialize_any(Scalar)
+}
+
+fn optional<'de, D: Deserializer<'de>>(deserializer: D) -> Result<Option<Value>, D::Error> {
+    Ok(Some(scalar(deserializer)?).filter(|value| !value.is_null()))
+}
+
 /// null is the same as nothing.
 fn nullable<'de, D: Deserializer<'de>, T: Default + Deserialize<'de>>(
     deserializer: D,
@@ -381,7 +418,7 @@ fn integer(value: &Value) -> Option<i64> {
 }
 
 fn nanos<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
-    let value = Value::deserialize(deserializer)?;
+    let value = scalar(deserializer)?;
     let number = match &value {
         Value::Null => Some(0),
         Value::Number(number) => number.as_u64().or_else(|| {
@@ -396,7 +433,7 @@ fn nanos<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u64, D::Error> {
 }
 
 fn number<'de, D: Deserializer<'de>>(deserializer: D) -> Result<u32, D::Error> {
-    let value = Value::deserialize(deserializer)?;
+    let value = scalar(deserializer)?;
     if value.is_null() {
         return Ok(0);
     }
@@ -424,7 +461,7 @@ fn choice<'de, D: Deserializer<'de>>(
     names: &[&str],
     prefix: &str,
 ) -> Result<i32, D::Error> {
-    let value = Value::deserialize(deserializer)?;
+    let value = scalar(deserializer)?;
     if value.is_null() {
         return Ok(0);
     }
@@ -500,12 +537,143 @@ impl Request for TracesRequest {
     }
 }
 
+/// Lists grow by doubling, so up to half of their memory is empty.
+const fn in_list<T>() -> usize {
+    2 * size_of::<T>()
+}
+const ROW: usize = if in_list::<Span>() > in_list::<LogRecord>() {
+    in_list::<Span>()
+} else {
+    in_list::<LogRecord>()
+};
+/// Room for the first items of a list.
+const LIST: usize = 128;
+
+/// Memory for the messages of a body, besides its texts, without making them: an empty row
+/// has two bytes in protobuf and takes hundreds. Less what twice the body has room for, as
+/// each upload counts that already.
+pub fn parsed_bytes(body: &[u8]) -> usize {
+    let bytes = match is_text(body) {
+        true => json_bytes(body).max(match body[0] {
+            b'\n' => proto_bytes(body),
+            _ => 0,
+        }),
+        false => proto_bytes(body),
+    };
+    bytes.saturating_sub(2 * body.len())
+}
+
+fn is_text(body: &[u8]) -> bool {
+    body.iter().find(|byte| !byte.is_ascii_whitespace()) == Some(&b'{')
+}
+
+fn json_bytes(body: &[u8]) -> usize {
+    let (mut sum, mut depth, mut last) = (0, 0_usize, b' ');
+    let mut bytes = body.iter();
+    while let Some(byte) = bytes.next() {
+        match byte {
+            b'{' => {
+                depth += 1;
+                sum += match (depth, last) {
+                    // Request, resource, scope, and then a log or span.
+                    (4, _) => ROW,
+                    // The value of a field is inside of what has the field.
+                    (_, b':') => 0,
+                    _ => in_list::<SpanEvent>(),
+                };
+            }
+            b'}' => depth = depth.saturating_sub(1),
+            b'[' => sum += LIST,
+            b'"' => {
+                while let Some(byte) = bytes.next() {
+                    match byte {
+                        b'\\' => _ = bytes.next(),
+                        b'"' => break,
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+        if !byte.is_ascii_whitespace() {
+            last = *byte;
+        }
+    }
+    sum
+}
+
+/// The messages that can be there many times, or have such.
+#[derive(Clone, Copy)]
+enum Part {
+    Request,
+    Source,
+    Resource,
+    Group,
+    Row,
+    Event,
+    Link,
+    Field,
+    Value,
+    List,
+    Fields,
+}
+
+fn proto_bytes(mut body: &[u8]) -> usize {
+    /// `None` if it is not valid. `decode` explains that, but has made all before it.
+    fn walk(body: &mut &[u8], part: Part, depth: usize, sum: &mut usize) -> Option<()> {
+        use prost::encoding::{DecodeContext, WireType, decode_key, decode_varint, skip_field};
+
+        while !body.is_empty() {
+            let (tag, kind) = decode_key(body).ok()?;
+            let (inner, bytes) = match (part, tag) {
+                (Part::Request, 1) => (Part::Source, in_list::<ResourceSpans>()),
+                (Part::Source, 1) => (Part::Resource, LIST),
+                (Part::Source, 2) => (Part::Group, in_list::<ScopeSpans>()),
+                (Part::Group, 2) => (Part::Row, ROW),
+                // Attributes of logs and spans have different numbers.
+                (Part::Row, 6 | 9) | (Part::Event, 3) | (Part::Link, 4) => {
+                    (Part::Field, in_list::<KeyValue>())
+                }
+                (Part::Resource | Part::Fields, 1) => (Part::Field, in_list::<KeyValue>()),
+                (Part::Row, 11) => (Part::Event, in_list::<SpanEvent>()),
+                (Part::Row, 13) => (Part::Link, in_list::<Link>()),
+                (Part::Row, 5) | (Part::Field, 2) => (Part::Value, 0),
+                (Part::List, 1) => (Part::Value, in_list::<AnyValue>()),
+                (Part::Value, 5) => (Part::List, LIST),
+                (Part::Value, 6) => (Part::Fields, 2 * LIST),
+                _ => {
+                    skip_field(kind, tag, body, DecodeContext::default()).ok()?;
+                    continue;
+                }
+            };
+            // Such as the kind of a span, which has the number of the attributes of a log.
+            if kind != WireType::LengthDelimited {
+                skip_field(kind, tag, body, DecodeContext::default()).ok()?;
+                continue;
+            }
+            let size = usize::try_from(decode_varint(body).ok()?).ok()?;
+            let (mut own, rest) = body.split_at_checked(size)?;
+            *sum = sum.saturating_add(bytes);
+            // Prost takes 100 levels, and each level of a value has three.
+            if depth < 320 {
+                // A trace id of a log has the number of the attributes of a span, and need
+                // not be valid as such.
+                let _ = walk(&mut own, inner, depth + 1, sum);
+            }
+            *body = rest;
+        }
+        Some(())
+    }
+    let mut sum = 0;
+    let _ = walk(&mut body, Part::Request, 0, &mut sum);
+    sum
+}
+
 /// The content type is often wrong, so the body decides: protobuf starts with the tag of
 /// the first field, or is empty. JSON may also be several objects, one per line.
 pub fn parse<R: Request>(body: &[u8]) -> Result<R, String> {
-    let is_text = body.iter().find(|byte| !byte.is_ascii_whitespace()) == Some(&b'{');
     let proto = |body| R::decode(body).map_err(|error| error.to_string());
-    if !is_text {
+    if !is_text(body) {
         return proto(body);
     }
     // A line break is also the tag of the first field.
@@ -524,6 +692,51 @@ pub fn parse<R: Request>(body: &[u8]) -> Result<R, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn field(tag: u8, inner: &[u8]) -> Vec<u8> {
+        let mut out = vec![tag << 3 | 2];
+        prost::encoding::encode_varint(inner.len() as u64, &mut out);
+        out.extend(inner);
+        out
+    }
+
+    #[test]
+    fn small_messages_count_with_what_they_take() {
+        const MB: usize = 1_000_000;
+        let spans = |rows: &[u8]| field(1, &field(2, rows));
+        let empty = [0x12, 0].repeat(MB);
+        let attributes = field(2, &[0x4a, 0].repeat(MB));
+        let json = |row: &str| {
+            let rows = vec![row; MB / 2].join(",");
+            let body = format!(r#"{{"resourceSpans":[{{"scopeSpans":[{{"spans":[{rows}]}}]}}]}}"#);
+            body.into_bytes()
+        };
+        let one = format!(r#"{{"attributes":[{}]}}"#, vec!["{}"; MB / 2].join(","));
+        let one = format!(r#"{{"resourceSpans":[{{"scopeSpans":[{{"spans":[{one}]}}]}}]}}"#);
+        for (body, least) in [
+            (spans(&empty), MB * size_of::<Span>()),
+            (spans(&attributes), MB * size_of::<KeyValue>()),
+            (json("{}"), MB / 2 * size_of::<Span>()),
+            (one.into_bytes(), MB / 2 * size_of::<KeyValue>()),
+        ] {
+            assert!(parsed_bytes(&body) >= least, "{}", parsed_bytes(&body));
+            // What comes before a mistake is made too.
+            let mut broken = body.clone();
+            broken.extend([0x0a, 200]);
+            assert!(parsed_bytes(&broken) >= least);
+        }
+        // Ordinary ones need nothing besides.
+        let log = r#"{"timeUnixNano":"1700000000000000000","severityText":"INFO","body":{"stringValue":"GET /a took 12 ms"},"attributes":[{"key":"http.method","value":{"stringValue":"GET"}},{"key":"http.status","value":{"intValue":"200"}}]}"#;
+        let logs = vec![log; 1000].join(",");
+        let body = format!(r#"{{"resourceLogs":[{{"scopeLogs":[{{"logRecords":[{logs}]}}]}}]}}"#);
+        assert!(
+            parsed_bytes(body.as_bytes()) < 2 * body.len(),
+            "{}",
+            parsed_bytes(body.as_bytes())
+        );
+        let request: LogsRequest = parse(body.as_bytes()).unwrap();
+        assert!(parsed_bytes(&request.encode_to_vec()) < 8 * body.len());
+    }
 
     #[test]
     fn attributes_are_as_in_posthog() {

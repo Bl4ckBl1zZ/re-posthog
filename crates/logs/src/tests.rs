@@ -489,6 +489,16 @@ async fn bad_uploads_are_refused() {
     }
     let large = vec![b' '; crate::intake::LIMITS.sent + 1];
     assert_eq!(send(&s.context, "/i/v1/logs", token, large).await, 413);
+    // One log with attributes of two bytes, each of which takes a hundred to read.
+    let field = |tag: u8, inner: Vec<u8>| {
+        let mut out = vec![tag << 3 | 2];
+        prost::encoding::encode_varint(inner.len() as u64, &mut out);
+        out.extend(inner);
+        out
+    };
+    let attributes = [0x32, 0].repeat(3_500_000);
+    let bomb = field(1, field(2, field(2, attributes)));
+    assert_eq!(send(&s.context, "/i/v1/logs", token, bomb).await, 413);
     // Small, but it becomes a bomb: each row repeats the source.
     let mut bomb = logs("a", vec![json!({}); 30_000]);
     bomb["resourceLogs"][0]["resource"]["attributes"][0]["value"]["stringValue"] =

@@ -25,6 +25,7 @@ pub const LIMITS: UploadLimits = UploadLimits {
     sent: 8 * 1024 * 1024,
     decoded: 16 * 1024 * 1024,
     copies: 4,
+    parsed: crate::otlp::parsed_bytes,
 };
 /// Memory for all uploads together.
 const IN_FLIGHT: usize = 96 * 1024 * 1024;

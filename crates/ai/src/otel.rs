@@ -29,6 +29,8 @@ const LIMITS: UploadLimits = UploadLimits {
     sent: SENT_BYTES,
     decoded: DECODED_BYTES,
     copies: 4,
+    // Limited by the number of values.
+    parsed: |_| 0,
 };
 /// Of attributes and what is in them, and as many again in the JSON of texts. Each takes about 100 bytes, and can be sent in 2.
 const MAX_VALUES: usize = 300_000;
