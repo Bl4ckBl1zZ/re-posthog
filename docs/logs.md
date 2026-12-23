@@ -61,7 +61,7 @@ WHERE severity_text = 'error' AND timestamp > now() - INTERVAL 1 DAY
 GROUP BY service_name ORDER BY errors DESC
 ```
 
-A name with dots needs the brackets. Attributes are text, and empty if one is missing.
+A name with dots needs the brackets. Attributes are text, and NULL if one is missing.
 As in PostHog, an API key with `query:read` can read logs and spans by SQL without `logs:read`.
 
 ## Columns, patterns and CSV

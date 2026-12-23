@@ -342,7 +342,7 @@ const REPLAYS: &[ColumnInfo] = &[
     column("snapshot_source", Base::String, "web or mobile"),
 ];
 
-/// Attributes are read as `attributes.name`. The text is empty if one is missing.
+/// Attributes are read as `attributes.name`. NULL if one is missing.
 const LOGS: &[ColumnInfo] = &[
     column("uuid", Base::Uuid, "Id of the log line"),
     column("timestamp", Base::UtcTime, "When it was written"),
@@ -1139,8 +1139,11 @@ impl TableUse {
             View::Replays => replay_column(first),
             View::Logs | View::Spans => match (first, rest) {
                 ("attributes" | "resource_attributes", [Key::Name(name)]) => {
+                    // One that is missing is NULL, and not an empty text.
+                    let known = func("mapContains", [row(info.name), shared.text(name)]);
                     let value = func("arrayElement", [row(info.name), shared.text(name)]);
-                    return Ok((value, Type::new(Base::String)));
+                    let value = func("if", [known, value, Sql::Null]);
+                    return Ok((value, Type::nullable(Base::String)));
                 }
                 ("message", _) => row("body"),
                 ("level", _) => row("severity_text"),

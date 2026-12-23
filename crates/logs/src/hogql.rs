@@ -150,7 +150,7 @@ fn leaf(filter: &Value) -> Result<Option<String>, ApiError> {
     let map = |map: &str| {
         let key = quoted(key);
         (
-            format!("{map}[{key}]"),
+            format!("ifNull({map}[{key}], '')"),
             format!("mapContains({map}, {key})"),
         )
     };

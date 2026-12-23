@@ -337,7 +337,7 @@ async fn data_of_another_team_changes_nothing() {
         "SELECT * FROM logs",
         "SELECT count(), uniq(uuid), min(timestamp), max(observed_timestamp) FROM logs",
         "SELECT level, message, attributes.a, attributes['n'] FROM logs WHERE toFloat(attributes.n) >= 2",
-        "SELECT attributes.missing FROM logs WHERE resource_attributes.host = 'own'",
+        "SELECT attributes.missing, attributes.missing IS NULL, attributes.a != 'x' FROM logs WHERE resource_attributes.host = 'own'",
         "SELECT a['a'] FROM (SELECT attributes AS a FROM posthog.logs)",
         "SELECT *, JSONExtractString(events[1], 'name') FROM trace_spans",
         "SELECT l.body, s.name, count() FROM logs l JOIN trace_spans s ON l.trace_id = s.trace_id GROUP BY 1, 2",
