@@ -27,8 +27,6 @@ const WITHOUT_TEAM: [&str; 20] = [
     "disk_log",
     // By what is inside their rows.
     "jobs",
-    // Only a hash and a time of each upload, gone after some hours.
-    "logs_uploads",
     "person_outbox",
     // Hashes of uploads, for some hours.
     "logs_uploads",
@@ -451,7 +449,6 @@ async fn fill_postgres(context: &Context, tenant: &Tenant) {
                     WHEN column_name = 'channel' THEN '''email'''
                     WHEN column_name = 'stage' THEN '''draft'''
                     WHEN column_name = 'product' THEN '''logs'''
-                    WHEN column_name = 'rule_type' THEN '''rate_limit'''
                     WHEN column_name = 'kind' AND t = 'error_rules' THEN '''grouping'''
                     WHEN column_name = 'kind' AND t = 'migration_deletions' THEN '''event'''
                     WHEN data_type IN ('bigint', 'integer', 'numeric') THEN '{team}'
