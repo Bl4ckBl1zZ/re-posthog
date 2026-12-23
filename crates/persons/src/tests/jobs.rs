@@ -677,6 +677,91 @@ async fn sessions_are_made_again_while_events_arrive() {
     setup.finish().await;
 }
 
+/// Each round makes ClickHouse look at the whole table.
+#[tokio::test]
+async fn sessions_of_many_days_are_made_again_in_few_rounds() {
+    let setup = Setup::new().await;
+    let _alone = setup.clickhouse_alone().await;
+    let clickhouse = &setup.context.clickhouse;
+    let team = setup.team();
+    let (person, now) = (Uuid::new_v4(), Utc::now());
+    let run = async |sql: &str| {
+        let statement = clickhouse.statement(sql.replace("TEAM", &team.to_string()));
+        let answer = statement.execute().await.unwrap();
+        String::from_utf8_lossy(&answer).trim().to_owned()
+    };
+    let keep = async || {
+        let kept = sessions::keep(&setup.context, &CancellationToken::new()).await;
+        kept.map_err(|error| error.0).unwrap();
+    };
+    keep().await;
+    // Two people, and one session of each that goes on for 40 days.
+    let events = (0..40).flat_map(|day| {
+        let at = now - TimeDelta::days(day);
+        ["gone", "stays"].map(|id| event(&setup, "$pageview", id, person, at))
+    });
+    insert(&setup, events.collect()).await;
+    let theirs = format!("team_id = {team} AND distinct_id = 'gone'");
+    sessions::mark(clickhouse, &theirs).execute().await.unwrap();
+    // Not one of the marked, so it must not be touched.
+    run("INSERT INTO sessions (day, team_id, session_key, distinct_id) VALUES (today(), TEAM, 5, 'x')").await;
+    run("DELETE FROM events WHERE team_id = TEAM AND distinct_id = 'gone'").await;
+    let changes = "SELECT count() FROM system.mutations WHERE database = currentDatabase()
+        AND table IN ('sessions', 'sessions_changed')";
+    let before: i64 = run(changes).await.parse().unwrap();
+    keep().await;
+    let rounds = run(changes).await.parse::<i64>().unwrap() - before;
+    assert!((1..=6).contains(&rounds), "{rounds} changes");
+    let left = run(
+        "SELECT distinct_id, count() FROM sessions FINAL WHERE team_id = TEAM
+        GROUP BY distinct_id ORDER BY distinct_id FORMAT CSV",
+    );
+    assert_eq!(left.await, "\"stays\",40\n\"x\",1");
+    assert_eq!(run("SELECT count() FROM sessions_changed").await, "0");
+    setup.finish().await;
+}
+
+/// Somebody goes on in a session while its events are deleted.
+#[tokio::test]
+async fn a_session_in_use_does_not_hold_up_the_others() {
+    let setup = Setup::new().await;
+    let _alone = setup.clickhouse_alone().await;
+    let clickhouse = &setup.context.clickhouse;
+    let team = setup.team();
+    let person = Uuid::new_v4();
+    let stop = CancellationToken::new();
+    let keep = async || {
+        let kept = sessions::keep(&setup.context, &stop).await;
+        kept.map_err(|error| error.0)
+    };
+    keep().await.unwrap();
+    let old = Utc::now() - TimeDelta::minutes(5);
+    insert(&setup, vec![event(&setup, "old", "a", person, old)]).await;
+    let theirs = format!("team_id = {team}");
+    sessions::mark(clickhouse, &theirs).execute().await.unwrap();
+    let delete = format!("DELETE FROM events WHERE {theirs}");
+    clickhouse.statement(delete).execute().await.unwrap();
+    let is_over = std::sync::atomic::AtomicBool::new(false);
+    let in_use = async {
+        while !is_over.load(std::sync::atomic::Ordering::Relaxed) {
+            insert(
+                &setup,
+                vec![event(&setup, "$pageview", "a", person, Utc::now())],
+            )
+            .await;
+        }
+    };
+    let again = async {
+        let kept = keep().await;
+        is_over.store(true, std::sync::atomic::Ordering::Relaxed);
+        kept
+    };
+    let (_, kept) = tokio::join!(in_use, again);
+    kept.unwrap();
+    assert_eq!(sessions::wrong(clickhouse, team).await, "0");
+    setup.finish().await;
+}
+
 /// Sessions are marked before their events are stored, and between them, while the tables
 /// are merged. None may be missing afterwards, unless it is still marked.
 #[tokio::test]

@@ -12,6 +12,7 @@ use app_core::context::Context;
 use app_core::jobs::{JobError, JobHandler};
 use app_core::migration;
 use async_trait::async_trait;
+use chrono::Utc;
 use serde::Deserialize;
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
@@ -128,6 +129,19 @@ async fn no_reader(clickhouse: &ClickHouse, stop: &CancellationToken) -> Result<
     Err("queries read the sessions for too long".into())
 }
 
+/// Days whose sessions are made again in one round. ClickHouse looks at the whole table in each
+/// round, so one for every day took minutes for a person with events on many days.
+const DAYS_AT_ONCE: usize = 31;
+
+/// The marks of `days`. Not those that came after the days were read: each day has its own time.
+const MARKED: &str = "day IN {days:Array(Date)} AND marked_at <= fromUnixTimestamp64Micro(
+    toInt64OrZero(arrayElement({until:Array(String)}, indexOf({days:Array(Date)}, day))), 'UTC')";
+
+fn with_days<'a>(statement: Statement<'a>, days: &[Marked]) -> Statement<'a> {
+    let statement = statement.param_array("days", days.iter().map(|one| &one.day));
+    statement.param_array("until", days.iter().map(|one| &one.until))
+}
+
 /// Makes all marked sessions again. Every job that takes the lock does this first, for
 /// marks that a crash has left.
 pub(crate) async fn refresh(
@@ -136,6 +150,7 @@ pub(crate) async fn refresh(
     stop: &CancellationToken,
 ) -> Result<(), Retry> {
     let clickhouse = &context.clickhouse;
+    let marks = format!("SELECT day, team_id, session_key FROM sessions_changed WHERE {MARKED}");
     // Parts of sessions may be there twice while this goes on, which does no harm.
     let marked = clickhouse.statement(
         "SELECT toString(day) AS day, toString(toUnixTimestamp64Micro(max(marked_at))) AS until
@@ -145,30 +160,32 @@ pub(crate) async fn refresh(
     if marked.is_empty() {
         return Ok(());
     }
+    // Events that arrive from now on add rows that are right, also to these sessions.
+    let now = Utc::now().timestamp_micros();
     no_reader(clickhouse, stop).await?;
-    for Marked { day, until } in marked {
-        let marks = "SELECT team_id, session_key FROM sessions_changed
-             WHERE day = {day:Date} AND marked_at <= fromUnixTimestamp64Micro({until:Int64}, 'UTC')";
-        let run = |sql: String| {
-            let statement = limited(clickhouse.statement(sql));
-            statement.param("day", &day).param("until", &until)
-        };
-        let remove = format!("day = {{day:Date}} AND (team_id, session_key) IN ({marks})");
+    for days in marked.chunks(DAYS_AT_ONCE) {
+        let remove =
+            format!("day IN {{days:Array(Date)}} AND (day, team_id, session_key) IN ({marks})");
+        // A session that somebody uses at this moment always has new rows. Older ones that
+        // are left mean that the delete was lost.
+        let gone =
+            format!("{remove} AND started_at <= fromUnixTimestamp64Micro({{now:Int64}}, 'UTC')");
         clickhouse
-            .delete_rows("sessions", &remove, TIMEOUT, |statement| {
-                statement.param("day", &day).param("until", &until)
+            .delete_rows_until("sessions", &remove, &gone, TIMEOUT, |statement| {
+                with_days(statement, days).param("now", now)
             })
             .await?;
         let condition = format!(
-            "toDate(timestamp) = {{day:Date}} AND (team_id, cityHash64(e.session_id)) IN ({marks})"
+            "toDate(timestamp) IN {{days:Array(Date)}}
+             AND (toDate(timestamp), team_id, cityHash64(e.session_id)) IN ({marks})"
         );
         make(clickhouse, &condition, |statement| {
-            statement.param("day", &day).param("until", &until)
+            with_days(statement, days)
         })
         .await?;
-        let done = "ALTER TABLE sessions_changed DELETE WHERE day = {day:Date}
-             AND marked_at <= fromUnixTimestamp64Micro({until:Int64}, 'UTC')";
-        alone.change(run(done.into()), stop).await?;
+        let done = format!("ALTER TABLE sessions_changed DELETE WHERE {MARKED}");
+        let done = with_days(limited(clickhouse.statement(done)), days);
+        alone.change(done, stop).await?;
     }
     Ok(())
 }

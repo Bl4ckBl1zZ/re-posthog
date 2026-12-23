@@ -31,6 +31,20 @@ impl ClickHouse {
         timeout: Duration,
         values: impl for<'a> Fn(Statement<'a>) -> Statement<'a> + Send + Sync,
     ) -> Result<bool, Error> {
+        self.delete_rows_until(table, condition, condition, timeout, values)
+            .await
+    }
+
+    /// The same for a `condition` that also matches rows that are still being added, and that
+    /// may stay. It is done when no row matches `gone`, which has to leave those out.
+    pub async fn delete_rows_until(
+        &self,
+        table: &str,
+        condition: &str,
+        gone: &str,
+        timeout: Duration,
+        values: impl for<'a> Fn(Statement<'a>) -> Statement<'a> + Send + Sync,
+    ) -> Result<bool, Error> {
         let statement = |sql: String| values(self.statement(sql)).timeout(timeout);
         let lock = {
             let mut locks = self
@@ -42,7 +56,8 @@ impl ClickHouse {
         let mut alone = None;
         for attempt in 0..=ATTEMPTS {
             // First of all: a delete costs a lot, also if nothing matches.
-            let left = statement(format!("SELECT 1 FROM {table} WHERE {condition} LIMIT 1"))
+            let left = if attempt == 0 { condition } else { gone };
+            let left = statement(format!("SELECT 1 FROM {table} WHERE {left} LIMIT 1"))
                 .setting("use_query_condition_cache", 0)
                 .execute()
                 .await?;
