@@ -6,15 +6,10 @@
 # a part, all of them or those in PARTS, at the same time.
 if [[ -z ${2:-} ]]; then
   set -euo pipefail
-  out=$(mktemp -d) pids=() failed=0
+  pids=() failed=0
   read -ra parts <<< "${PARTS:-load backup restore broken}"
-  for part in "${parts[@]}"; do bash "$0" "$1" "$part" > "$out/$part" 2>&1 & pids+=($!); done
-  for i in "${!parts[@]}"; do
-    wait "${pids[i]}" || failed=1
-    echo "--- ${parts[i]}"
-    cat "$out/${parts[i]}"
-  done
-  rm -r "$out"
+  for part in "${parts[@]}"; do bash "$0" "$1" "$part" 2>&1 | sed -u "s/^/$part: /" & pids+=($!); done
+  for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
   exit $failed
 fi
 source "$(dirname "$0")/lib.sh"

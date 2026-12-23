@@ -6,14 +6,10 @@
 # part, all at the same time. The old image is a version before migration 0036.
 if [[ -z ${3:-} ]]; then
   set -euo pipefail
-  out=$(mktemp -d) pids=() failed=0 parts=(volume age postgres version)
-  for part in "${parts[@]}"; do bash "$0" "$1" "$2" "$part" > "$out/$part" 2>&1 & pids+=($!); done
-  for i in "${!parts[@]}"; do
-    wait "${pids[i]}" || failed=1
-    echo "--- ${parts[i]}"
-    cat "$out/${parts[i]}"
-  done
-  rm -r "$out"
+  pids=() failed=0
+  parts=(volume age postgres version)
+  for part in "${parts[@]}"; do bash "$0" "$1" "$2" "$part" 2>&1 | sed -u "s/^/$part: /" & pids+=($!); done
+  for pid in "${pids[@]}"; do wait "$pid" || failed=1; done
   exit $failed
 fi
 source "$(dirname "$0")/lib.sh"
