@@ -41,9 +41,9 @@ const LEVEL_OPTIONS = [
 ] as const
 type LevelValue = (typeof LEVEL_OPTIONS)[number]['value']
 
-const toValue = (level: Level) => String(level) as LevelValue
+const toValue = (level: number) => String(level) as LevelValue
 const toLevel = (value: LevelValue) => Number(value) as Level
-const levelLabel = (level: Level) => LEVEL_OPTIONS.find((option) => option.level === level)?.label ?? String(level)
+const levelLabel = (level: number) => LEVEL_OPTIONS.find((option) => option.level === level)?.label ?? String(level)
 
 export function MembersPage() {
   const { organization, isAdmin } = useCurrentProject()

@@ -3,6 +3,7 @@ import { createRootRouteWithContext, createRoute, lazyRouteComponent, notFound, 
 
 import { ApiError } from '@/api/request'
 import { type Me, meQuery, preflightQuery, setCurrentTeam } from '@/features/auth/api'
+import { environmentQuery } from '@/features/settings/api'
 
 import { findRedirect } from './redirects'
 import { NotFound, NotFoundPage, RootLayout } from './root'
@@ -94,10 +95,10 @@ function currentTeam(me: Me) {
 export const projectStartRoute = createRoute({
   getParentRoute: () => projectRoute,
   path: '/',
-  beforeLoad: ({ context: { queryClient }, params }) => {
-    const me = queryClient.getQueryData(meQuery.queryKey)
-    const isNew = me && findTeam(me, params.teamId)?.ingested_event === false
-    throw isNew
+  beforeLoad: async ({ context: { queryClient }, params }) => {
+    // The dashboards open as well if this cannot be read.
+    const environment = await queryClient.fetchQuery(environmentQuery(Number(params.teamId))).catch(() => undefined)
+    throw environment?.ingested_event === false
       ? redirect({ to: '/project/$teamId/settings/install', params })
       : redirect({ to: '/project/$teamId/dashboard', params })
   },
