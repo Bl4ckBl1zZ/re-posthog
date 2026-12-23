@@ -5215,12 +5215,13 @@ export interface components {
             /** Format: int64 */
             value: number;
         };
-        /** @description One of `status` and `assignee`, as `action` says. */
+        /** @description One of `status`, `severity` and `assignee`, as `action` says. */
         BulkChange: {
-            /** @description `set_status` or `assign` */
+            /** @description `set_status`, `set_severity` or `assign` */
             action: string;
             assignee?: components["schemas"]["Assignee"] | null;
             ids: string[];
+            severity?: components["schemas"]["Severity"] | null;
             status?: components["schemas"]["Status"] | null;
         };
         BulkDelete: {
@@ -5373,6 +5374,12 @@ export interface components {
             deleted?: boolean | null;
             description?: string | null;
             filters?: Record<string, never> | null;
+            /**
+             * @description Filters of a dashboard, for a `query` that lists the persons behind one of its tiles.
+             *     They become a part of the stored query, so a later change of the dashboard changes
+             *     nothing here.
+             */
+            filters_override?: Record<string, never> | null;
             /** @description Only when the cohort is made. */
             is_static?: boolean | null;
             name?: string | null;
@@ -6579,6 +6586,7 @@ export interface components {
             name: string;
             /** Format: date-time */
             resolved_at?: string | null;
+            severity?: components["schemas"]["Severity"] | null;
             status: components["schemas"]["Status"];
         };
         /** @description What is missing stays as it is. */
@@ -6752,6 +6760,8 @@ export interface components {
              * @default
              */
             search: string;
+            /** @default null */
+            severity: components["schemas"]["Severity"] | null;
             /** @default null */
             status: components["schemas"]["Status"] | null;
         };
@@ -8643,6 +8653,8 @@ export interface components {
              */
             used_today_bytes?: number | null;
         };
+        /** @enum {string} */
+        Severity: "low" | "medium" | "high" | "critical";
         Share: {
             /** Format: int64 */
             count: number;
@@ -21455,7 +21467,16 @@ export interface operations {
                  *     `date_from`.
                  */
                 session_ids?: string;
-                order?: "start_time" | "duration" | "active_seconds" | "click_count" | "keypress_count" | "mouse_activity_count" | "console_error_count";
+                /** @description Short id of a playlist to choose from, of which 500 recordings count. */
+                playlist?: string;
+                /**
+                 * @description JSON list of property filters in PostHog's format. The session has an event for
+                 *     each of them. For those that exclude, such as `is_not`, it has none that fits.
+                 */
+                properties?: string;
+                /** @description The filters of the project against internal and test users as well. */
+                filter_test_accounts?: boolean;
+                order?: "start_time" | "duration" | "active_seconds" | "click_count" | "keypress_count" | "mouse_activity_count" | "console_error_count" | "activity_score";
                 direction?: "asc" | "desc";
                 /** @description 1 to 100, 50 if missing. */
                 limit?: number;

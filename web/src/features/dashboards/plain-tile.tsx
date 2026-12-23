@@ -6,6 +6,7 @@ import { cx } from '@/lib/cx'
 import type { Tile } from './api'
 import { widgetOf } from './names'
 import { TextTile, TileFrame } from './tile'
+import { hasList, Widget } from './widgets'
 
 /**
  * Only addresses that cannot run anything, and paths of this site. Browsers read `//` and `/\` as
@@ -46,20 +47,20 @@ export function PlainTile({ tile, actions, movable = false, teamId }: PlainTileP
     )
   }
   if (widget) {
-    const { name, page } = widgetOf(widget)
+    const { name } = widgetOf(widget)
+    const all = { ...frame, title: name, description: tile.show_description ? widget.description : undefined }
+    // Public pages get the name and nothing else, as in PostHog.
+    if (teamId !== undefined && hasList(widget.widget_type)) {
+      return <Widget kind={widget.widget_type} teamId={teamId} name={name} settings={widget.config} frame={all} />
+    }
     return (
-      <TileFrame {...frame} title={name} description={tile.show_description ? widget.description : undefined}>
+      <TileFrame {...all}>
         {() => (
-          <div className="flex h-full flex-col items-center justify-center gap-3 p-4 text-center text-muted">
+          <div className="flex h-full flex-col items-center justify-center p-4 text-center text-muted">
             {teamId === undefined ? (
               <p>This is only shown to people with an account.</p>
-            ) : page === undefined ? (
-              <p>This server cannot show this kind of tile.</p>
             ) : (
-              <>
-                <p>Lists like this are not shown on dashboards yet. They have a page of their own.</p>
-                <ButtonAnchor href={`/project/${teamId}/${page}`}>Open {name}</ButtonAnchor>
-              </>
+              <p>This server cannot show this kind of widget. It is kept with its settings.</p>
             )}
           </div>
         )}

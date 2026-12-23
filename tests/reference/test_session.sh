@@ -24,8 +24,7 @@ check() { # name, wanted code, found code, wanted log
   if [[ $2 == "$3" && $(tr '\n' ';' <"$LOG") == "$4" ]]; then echo "ok   $1"; else echo "FAIL $1: $3, $(tr '\n' ';' <"$LOG")"; cat "$T/out"; failed=1; fi
 }
 start="reference run --set rehearsal --fresh --stage load;record;--only-definitions;reference stage ask;refused;reference stage rehearsal;--only-recordings 12;reference stage databases;schema;move copy 1 g;reference stage ingest;move mirror  g;mirror ingest:22600;"
-asking="reference stage databases;move copy 1 g;reference stage ingest;move mirror  g;move history  g;reference stage verify;move ask  g;flags;"
-rest="move history  g;move finish  g;move back  g;$asking"
+rest="move history  g;reference stage verify;move ask  g;flags;reference stage ingest;move finish  g;move back  g;"
 go --fresh; check "everything, in order" 0 $? "$start$rest"
 go; check "nothing twice" 0 $? "reference run --set rehearsal --stage databases;"
 rm "$T/folder/move-finish.done"
@@ -45,7 +44,7 @@ go --fresh; check "the move does not need the schema" 1 $? "$start$rest"
 rm "$T/no-schema"
 
 rm -r "$T/folder"; echo ask >"$T/break"
-go --fresh; check "finish does not need ask" 1 $? "$start$rest"
+go --fresh; check "finish needs ask" 1 $? "${start}move history  g;reference stage verify;move ask  g;flags;"
 rm "$T/break"
 
 rm -r "$T/folder"; echo the-test >"$T/break"

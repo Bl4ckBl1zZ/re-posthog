@@ -779,7 +779,7 @@ impl Copier<'_> {
                 let late = late(&content.parts, live, self.history.config.limits.recent);
                 let since = self.history.finishing.map(|time| time.timestamp_millis());
                 let is_new = |window: &str| {
-                    let first = late.get(window).copied();
+                    let first = late.get(window).copied().flatten();
                     since.is_some_and(|since| first.is_some_and(|first| first > since))
                 };
                 if late.keys().any(|window| !is_new(window)) {
@@ -1438,25 +1438,27 @@ fn stored(key: &str) -> Option<i64> {
 }
 
 /// Windows that are not here, but may still come: those that the source has stored only
-/// now. With the time of their first event.
+/// now. With the time of their first event, unless the clock of the client is ahead: then
+/// nobody knows from when they are.
 fn late(
     parts: &[Part],
     live: Option<&HashMap<String, i64>>,
     recent: std::time::Duration,
-) -> HashMap<String, i64> {
+) -> HashMap<String, Option<i64>> {
     let now = Utc::now();
     let recent = (now - recent).timestamp_millis();
-    let mut windows: HashMap<String, (i64, i64)> = HashMap::new();
+    let mut windows: HashMap<String, (i64, i64, bool)> = HashMap::new();
     for part in parts {
         if live.is_some_and(|live| live.contains_key(&part.window)) {
             continue;
         }
         let window = windows
             .entry(part.window.clone())
-            .or_insert((i64::MAX, i64::MIN));
+            .or_insert((i64::MAX, i64::MIN, false));
         let lines = part.lines.split(|byte| *byte == b'\n');
         for time in lines.filter_map(time_of) {
             window.0 = window.0.min(time);
+            window.2 |= time > part.stored.unwrap_or(now.timestamp_millis());
             // The clock of a client can be wrong.
             if part.stored.is_none() && time <= now.timestamp_millis() {
                 window.1 = window.1.max(time);
@@ -1464,8 +1466,11 @@ fn late(
         }
         window.1 = window.1.max(part.stored.unwrap_or(i64::MIN));
     }
-    let late = windows.into_iter().filter(|(_, (_, last))| *last > recent);
-    late.map(|(window, (first, _))| (window, first)).collect()
+    let late = windows
+        .into_iter()
+        .filter(|(_, (_, last, _))| *last > recent);
+    late.map(|(window, (first, _, is_ahead))| (window, (!is_ahead).then_some(first)))
+        .collect()
 }
 
 /// The time of an event, if it has one.
@@ -1558,4 +1563,25 @@ fn to_blocks(
         block.console_logs = logs.take().unwrap_or_default();
     }
     (blocks, is_cut)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_client_whose_clock_is_ahead_does_not_make_an_old_recording_new() {
+        let now = Utc::now().timestamp_millis();
+        let part = |window: &str, time: i64| Part {
+            window: window.into(),
+            lines: format!("[\"{window}\",{{\"timestamp\":{time}}}]").into(),
+            stored: Some(now - 1000),
+            name: String::new(),
+        };
+        // The first was recorded a minute ago by a clock that is an hour ahead.
+        let parts = [part("ahead", now + 3_540_000), part("right", now - 60_000)];
+        let late = late(&parts, None, std::time::Duration::from_secs(900));
+        assert_eq!(late.get("ahead"), Some(&None));
+        assert_eq!(late.get("right"), Some(&Some(now - 60_000)));
+    }
 }

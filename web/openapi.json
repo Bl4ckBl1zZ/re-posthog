@@ -18731,6 +18731,33 @@
             }
           },
           {
+            "name": "playlist",
+            "in": "query",
+            "description": "Short id of a playlist to choose from, of which 500 recordings count.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "properties",
+            "in": "query",
+            "description": "JSON list of property filters in PostHog's format. The session has an event for\neach of them. For those that exclude, such as `is_not`, it has none that fits.",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "name": "filter_test_accounts",
+            "in": "query",
+            "description": "The filters of the project against internal and test users as well.",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
             "name": "order",
             "in": "query",
             "required": false,
@@ -18743,7 +18770,8 @@
                 "click_count",
                 "keypress_count",
                 "mouse_activity_count",
-                "console_error_count"
+                "console_error_count",
+                "activity_score"
               ]
             }
           },
@@ -24959,7 +24987,7 @@
       },
       "BulkChange": {
         "type": "object",
-        "description": "One of `status` and `assignee`, as `action` says.",
+        "description": "One of `status`, `severity` and `assignee`, as `action` says.",
         "required": [
           "action",
           "ids"
@@ -24967,7 +24995,7 @@
         "properties": {
           "action": {
             "type": "string",
-            "description": "`set_status` or `assign`"
+            "description": "`set_status`, `set_severity` or `assign`"
           },
           "assignee": {
             "oneOf": [
@@ -24985,6 +25013,17 @@
               "type": "string",
               "format": "uuid"
             }
+          },
+          "severity": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Severity",
+                "description": "None: takes it away."
+              },
+              {
+                "type": "null"
+              }
+            ]
           },
           "status": {
             "oneOf": [
@@ -25422,6 +25461,13 @@
               "object",
               "null"
             ]
+          },
+          "filters_override": {
+            "type": [
+              "object",
+              "null"
+            ],
+            "description": "Filters of a dashboard, for a `query` that lists the persons behind one of its tiles.\nThey become a part of the stored query, so a later change of the dashboard changes\nnothing here."
           },
           "is_static": {
             "type": [
@@ -29097,6 +29143,17 @@
             ],
             "format": "date-time"
           },
+          "severity": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Severity",
+                "description": "None: nobody said."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
           "status": {
             "$ref": "#/components/schemas/Status"
           }
@@ -29547,6 +29604,18 @@
             "type": "string",
             "description": "Part of the name or description.",
             "default": ""
+          },
+          "severity": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Severity",
+                "description": "None: all of them."
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
           },
           "status": {
             "oneOf": [
@@ -35458,6 +35527,15 @@
               }
             }
           }
+        ]
+      },
+      "Severity": {
+        "type": "string",
+        "enum": [
+          "low",
+          "medium",
+          "high",
+          "critical"
         ]
       },
       "Share": {

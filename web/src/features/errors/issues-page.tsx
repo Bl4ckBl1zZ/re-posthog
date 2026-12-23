@@ -26,10 +26,11 @@ import {
   mergeIssues,
   type Order,
   refreshIssues,
+  SEVERITIES,
   type Status,
   STATUSES,
 } from './api'
-import { AssigneeMenu, ErrorPages, STATUS_LABELS, StatusBadge, useAssignees } from './parts'
+import { AssigneeMenu, ErrorPages, SEVERITY_LABELS, SeverityBadge, STATUS_LABELS, StatusBadge, useAssignees } from './parts'
 import type { ListSearch } from './routes'
 import { ScopeBar, scopeOf } from './scope-bar'
 
@@ -38,6 +39,10 @@ const route = getRouteApi('/signed-in/project/$teamId/error_tracking')
 const STATUS_OPTIONS = [
   ...STATUSES.map((value) => ({ value, label: STATUS_LABELS[value] })),
   { value: 'all' as const, label: 'Every status' },
+]
+const SEVERITY_OPTIONS = [
+  { value: '' as const, label: 'Any severity' },
+  ...SEVERITIES.map((value) => ({ value, label: SEVERITY_LABELS[value] })),
 ]
 const DEFAULT_STATUS: Status = 'active'
 const NONE: ReadonlySet<string> = new Set()
@@ -66,6 +71,7 @@ export function IssuesPage() {
     issuesQuery(team.id, {
       ...scopeOf(search),
       status: status === 'all' ? null : status,
+      severity: search.severity ?? null,
       assignee: search.assignee === undefined ? null : Number(search.assignee),
       search: search.search ?? '',
       order_by: order,
@@ -123,6 +129,7 @@ export function IssuesPage() {
           </Link>
           <p className="line-clamp-2 text-muted wrap-anywhere">{issue.description}</p>
           <p className="mt-0.5 flex flex-wrap items-center gap-x-2 text-xs text-muted">
+            {issue.severity && <SeverityBadge severity={issue.severity} />}
             {status === 'all' && <StatusBadge status={issue.status} />}
             {issue.source && <span className="font-mono wrap-anywhere">{issue.source}</span>}
             {issue.library && <span>{issue.library}</span>}
@@ -153,7 +160,7 @@ export function IssuesPage() {
       cell: ({ assignee }) => <span className={assignee ? undefined : 'text-muted'}>{nameOf(assignee)}</span>,
     },
   ]
-  const isFiltered = search.search !== undefined || search.filters !== undefined || search.assignee !== undefined
+  const isFiltered = [search.search, search.filters, search.assignee, search.severity].some((one) => one !== undefined)
 
   return (
     <>
@@ -169,6 +176,13 @@ export function IssuesPage() {
           options={STATUS_OPTIONS}
           value={status}
           onChange={(next) => change({ status: next === DEFAULT_STATUS ? undefined : next })}
+        />
+        <Select
+          inline
+          aria-label="Severity"
+          options={SEVERITY_OPTIONS}
+          value={search.severity ?? ''}
+          onChange={(severity) => change({ severity: severity || undefined })}
         />
         <Select
           inline

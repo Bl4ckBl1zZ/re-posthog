@@ -1,6 +1,7 @@
 import { queryOptions } from '@tanstack/react-query'
 
 import type { QueryAnswer } from '@/api/query'
+import type { PropertyFilter } from '@/components/property-filter'
 import { ApiError, environmentPath, projectPath, request, send } from '@/api/request'
 
 import { type Filters, resolveDate } from './filters'
@@ -40,7 +41,19 @@ export interface RecordingPage {
 const path = (teamId: number, rest = '') => projectPath(teamId, `session_recordings${rest}`)
 const recordingPath = (teamId: number, id: string, rest = '') => path(teamId, `/${encodeURIComponent(id)}${rest}`)
 
-export function listRecordings(teamId: number, filters: Filters, timezone: string, after: string | null, signal: AbortSignal) {
+/** A search with what the page of recordings does not offer, for widgets of dashboards. */
+export interface RecordingSearch {
+  filters: Filters
+  limit?: number
+  /** On the events of the session. */
+  properties?: readonly PropertyFilter[]
+  withoutTests?: boolean
+  /** Short id of the playlist to choose from. */
+  playlist?: string
+}
+
+export function listRecordings(teamId: number, search: Filters | RecordingSearch, timezone: string, after: string | null, signal: AbortSignal) {
+  const { filters, limit, properties = [], withoutTests, playlist }: RecordingSearch = 'filters' in search ? search : { filters: search }
   const { from, to, events, active, min, max, errors, ...rest } = filters
   const length = active ? 'active_seconds' : 'duration'
   return request<RecordingPage>('GET', path(teamId), {
@@ -58,6 +71,10 @@ export function listRecordings(teamId: number, filters: Filters, timezone: strin
       order: rest.order,
       direction: rest.direction,
       after,
+      limit,
+      properties: properties.length > 0 ? JSON.stringify(properties) : null,
+      filter_test_accounts: withoutTests || null,
+      playlist,
     },
     signal,
   })

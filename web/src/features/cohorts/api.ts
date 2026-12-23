@@ -29,6 +29,8 @@ export interface Cohort {
 export interface CohortChange {
   name?: string
   description?: string
+  /** Laid over `query` before it is kept. */
+  filters_override?: Record<string, unknown>
   is_static?: boolean
   filters?: Filters
   query?: unknown

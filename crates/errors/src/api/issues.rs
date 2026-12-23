@@ -46,6 +46,31 @@ impl Status {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, ToSchema)]
+#[serde(rename_all = "lowercase")]
+pub enum Severity {
+    Low,
+    Medium,
+    High,
+    Critical,
+}
+
+impl Severity {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Low => "low",
+            Self::Medium => "medium",
+            Self::High => "high",
+            Self::Critical => "critical",
+        }
+    }
+
+    pub fn read(name: &str) -> Option<Self> {
+        let all = [Self::Low, Self::Medium, Self::High, Self::Critical];
+        all.into_iter().find(|one| one.name() == name)
+    }
+}
+
 /// As in PostHog, though only people can be assigned.
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 pub struct Assignee {
@@ -79,6 +104,8 @@ pub struct Issue {
     pub name: String,
     pub description: String,
     pub status: Status,
+    /// None: nobody said.
+    pub severity: Option<Severity>,
     pub assignee: Option<Assignee>,
     pub first_seen: DateTime<Utc>,
     pub resolved_at: Option<DateTime<Utc>>,
@@ -90,6 +117,7 @@ pub struct IssueRow {
     pub name: String,
     pub description: String,
     pub status: String,
+    pub severity: Option<String>,
     pub assignee_id: Option<i64>,
     pub first_seen: DateTime<Utc>,
     pub resolved_at: Option<DateTime<Utc>>,
@@ -102,6 +130,7 @@ impl From<IssueRow> for Issue {
             name: row.name,
             description: row.description,
             status: Status::read(&row.status),
+            severity: row.severity.as_deref().and_then(Severity::read),
             assignee: row.assignee_id.map(Assignee::user),
             first_seen: row.first_seen,
             resolved_at: row.resolved_at,
@@ -126,7 +155,7 @@ pub struct IssueDetail {
 /// The issue, or the one that it was merged into.
 pub async fn find(context: &Context, team: TeamId, id: Uuid) -> Result<Issue, ApiError> {
     let row: IssueRow = sqlx::query_as(
-        "SELECT id, name, description, status, assignee_id, first_seen, resolved_at \
+        "SELECT id, name, description, status, severity, assignee_id, first_seen, resolved_at \
          FROM error_issues WHERE team_id = $1 AND id = coalesce( \
              (SELECT into_id FROM error_merged_issues WHERE team_id = $1 AND id = $2), $2)",
     )
@@ -256,6 +285,28 @@ async fn set_status(
             messages::send(context, db, access.team.id, id, Change::Reopened(None)).await?;
         }
         let detail = json!({"fields": ["status"], "status": status});
+        record(db, access, (SCOPE, &id.to_string()), "updated", detail).await?;
+    }
+    Ok(())
+}
+
+async fn set_severity(
+    db: &mut PgConnection,
+    access: &TeamAccess,
+    ids: &[Uuid],
+    severity: Option<Severity>,
+) -> Result<(), ApiError> {
+    let changed: Vec<Uuid> = sqlx::query_scalar(
+        "UPDATE error_issues SET severity = $3 \
+         WHERE team_id = $1 AND id = ANY($2) AND severity IS DISTINCT FROM $3 RETURNING id",
+    )
+    .bind(access.team.id)
+    .bind(ids)
+    .bind(severity.map(Severity::name))
+    .fetch_all(&mut *db)
+    .await?;
+    for id in changed {
+        let detail = json!({"fields": ["severity"], "severity": severity});
         record(db, access, (SCOPE, &id.to_string()), "updated", detail).await?;
     }
     Ok(())
@@ -433,14 +484,15 @@ pub async fn split(
         let id = Uuid::now_v7();
         // Not announced: a person made it from exceptions that are known.
         sqlx::query(
-            "INSERT INTO error_issues (id, team_id, name, description, first_seen) \
-             VALUES ($1, $2, $3, $4, $5)",
+            "INSERT INTO error_issues (id, team_id, name, description, first_seen, severity) \
+             VALUES ($1, $2, $3, $4, $5, $6)",
         )
         .bind(id)
         .bind(team)
         .bind(&issue.name)
         .bind(&issue.description)
         .bind(first_seen)
+        .bind(issue.severity.map(Severity::name))
         .execute(&mut *transaction)
         .await?;
         sqlx::query(
@@ -461,13 +513,15 @@ pub async fn split(
     Ok(Json(SplitResult { new_issue_ids: new }))
 }
 
-/// One of `status` and `assignee`, as `action` says.
+/// One of `status`, `severity` and `assignee`, as `action` says.
 #[derive(Debug, Deserialize, ToSchema)]
 pub struct BulkChange {
-    /// `set_status` or `assign`
+    /// `set_status`, `set_severity` or `assign`
     action: String,
     ids: Vec<Uuid>,
     status: Option<Status>,
+    /// None: takes it away.
+    severity: Option<Severity>,
     assignee: Option<Assignee>,
 }
 
@@ -501,6 +555,9 @@ pub async fn bulk(
             set_status(&context, &mut transaction, &access, &change.ids, status).await?;
         }
         ("set_status", None) => return Err(ApiError::invalid("status", "Pick a status.")),
+        ("set_severity", _) => {
+            set_severity(&mut transaction, &access, &change.ids, change.severity).await?;
+        }
         ("assign", _) => {
             let assignee = match change.assignee {
                 Some(assignee) => Some(assignee.check(&context, access.team.id).await?),
@@ -508,7 +565,10 @@ pub async fn bulk(
             };
             set_assignee(&mut transaction, &access, &change.ids, assignee).await?;
         }
-        _ => return Err(ApiError::invalid("action", "Use `set_status` or `assign`.")),
+        _ => {
+            let detail = "Use `set_status`, `set_severity` or `assign`.";
+            return Err(ApiError::invalid("action", detail));
+        }
     }
     transaction.commit().await?;
     Ok(Json(Success { success: true }))

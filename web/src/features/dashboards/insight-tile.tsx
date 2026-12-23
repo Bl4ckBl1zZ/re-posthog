@@ -18,6 +18,7 @@ import { PersonsPanel } from '@/features/insights/persons-panel'
 import { type InsightAnswer, type Tile, toInsightAnswer } from './api'
 import { drawnQuery, insightName } from './names'
 import { TileFrame, useWasSeen } from './tile'
+import { widgetsKey } from './widgets/key'
 
 interface InsightTileProps {
   tile: Tile & { insight: NonNullable<Tile['insight']> }
@@ -132,7 +133,8 @@ export function TileResult({ answer, error, isStopped = false, onRetry, insight,
 /** "Refresh all", by hand and every few minutes. The server runs a few at a time and lets the others wait. */
 export function useRefreshAll(teamId: number, specs: readonly QuerySpec[], minutes: number | undefined) {
   const client = useQueryClient()
-  const isRefreshing = useIsFetching({ queryKey: ['query', teamId] }) > 0
+  const running = useIsFetching({ queryKey: ['query', teamId] }) + useIsFetching({ queryKey: widgetsKey(teamId) })
+  const isRefreshing = running > 0
   const key = JSON.stringify(specs)
   const refreshAll = useMemo(() => {
     const all = JSON.parse(key) as QuerySpec[]
@@ -145,6 +147,8 @@ export function useRefreshAll(teamId: number, specs: readonly QuerySpec[], minut
         return next()
       }
       for (let at = 0; at < 4; at++) void next()
+      // Those that nobody has seen yet load when they are.
+      void client.invalidateQueries({ queryKey: widgetsKey(teamId) })
     }
   }, [client, key, teamId])
   useEffect(() => {

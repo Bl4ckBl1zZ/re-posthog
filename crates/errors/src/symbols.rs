@@ -1,8 +1,10 @@
-//! Source maps: uploaded by `posthog-cli`, or loaded from where the script is.
+//! Source maps: uploaded by `posthog-cli`, or loaded from where the script is. And what
+//! apps for phones have in their place.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{HashMap, HashSet, hash_map::Entry};
 use std::io::Read as _;
-use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use app_core::blob::BlobError;
@@ -14,13 +16,12 @@ use futures::StreamExt as _;
 use serde::Deserialize;
 use sha2::{Digest, Sha512};
 use sqlx::Row as _;
-use symbolic::sourcemapcache::{
-    ScopeLookupResult, SourceMapCache, SourceMapCacheWriter, SourcePosition,
-};
+use symbolic::sourcemapcache::{ScopeLookupResult, SourceMapCache, SourcePosition};
 use tokio::sync::Semaphore;
 use uuid::Uuid;
 
 use crate::fetch::Fetcher;
+use crate::reader;
 use crate::stack::{self, Line, Place, ScriptRef, clean, hex};
 
 /// Of the script and its map together. Working on one needs several times as much.
@@ -30,9 +31,16 @@ const CONTEXT_LINES: usize = 15;
 /// For all scripts of a batch, as events wait for it.
 const FETCH_TIME: Duration = Duration::from_secs(10);
 const FETCHES: usize = 8;
+/// How long a server that did not answer is left alone.
+const REST: Duration = Duration::from_secs(10 * 60);
+/// For the scripts of one project in that time, in milliseconds. All projects wait for them.
+const MAX_WAIT: u64 = 60_000;
 /// Of `posthog-cli`: name, version, kind, compression.
 const MAGIC: &[u8] = b"posthog_error_tracking";
 const SOURCE_AND_MAP: u32 = 2;
+pub(crate) const HERMES_MAP: u32 = 3;
+pub(crate) const PROGUARD: u32 = 4;
+const DAMAGED: &str = "The uploaded file is damaged";
 
 pub fn new_key() -> String {
     format!("symbolsets/{}", Uuid::now_v7())
@@ -45,16 +53,20 @@ pub fn pack(script: &str, map: &str) -> std::io::Result<Vec<u8>> {
         plain.extend((part.len() as u64).to_le_bytes());
         plain.extend(part.as_bytes());
     }
+    pack_as(SOURCE_AND_MAP, &plain)
+}
+
+pub(crate) fn pack_as(kind: u32, plain: &[u8]) -> std::io::Result<Vec<u8>> {
     let mut packed = MAGIC.to_vec();
     packed.extend(2u32.to_le_bytes());
-    packed.extend(SOURCE_AND_MAP.to_le_bytes());
+    packed.extend(kind.to_le_bytes());
     packed.push(1);
-    packed.extend(zstd::encode_all(&plain[..], 3)?);
+    packed.extend(zstd::encode_all(plain, 3)?);
     Ok(packed)
 }
 
-fn unpack(data: &[u8]) -> Result<(String, String), &'static str> {
-    const DAMAGED: &str = "The uploaded file is damaged";
+/// The kind and what is in it.
+fn unpack(data: &[u8]) -> Result<(u32, Vec<u8>), &'static str> {
     let data = data
         .strip_prefix(MAGIC)
         .ok_or("The uploaded file is not from posthog-cli")?;
@@ -63,7 +75,7 @@ fn unpack(data: &[u8]) -> Result<(String, String), &'static str> {
         Some(u32::from_le_bytes(bytes.try_into().ok()?))
     };
     let (version, kind) = (number(0).ok_or(DAMAGED)?, number(4).ok_or(DAMAGED)?);
-    if kind != SOURCE_AND_MAP {
+    if ![SOURCE_AND_MAP, HERMES_MAP, PROGUARD].contains(&kind) {
         return Err("Symbols of this kind are not supported");
     }
     let (is_packed, data) = match version {
@@ -82,7 +94,11 @@ fn unpack(data: &[u8]) -> Result<(String, String), &'static str> {
     if plain.len() > MAX_UNPACKED {
         return Err("The source map is too large");
     }
-    let mut rest = &plain[..];
+    Ok((kind, plain))
+}
+
+pub(crate) fn script_and_map(plain: &[u8]) -> Result<(String, String), &'static str> {
+    let mut rest = plain;
     let mut part = || {
         let (length, after) = rest.split_first_chunk::<8>()?;
         let length = usize::try_from(u64::from_le_bytes(*length)).ok()?;
@@ -94,11 +110,37 @@ fn unpack(data: &[u8]) -> Result<(String, String), &'static str> {
     Ok((script, map))
 }
 
-/// A source map in a form that is quick to look into.
-pub struct Map {
-    data: Vec<u8>,
-    /// Sources that the bundler says are not of the app.
-    ignored: HashSet<String>,
+/// Symbols in a form that is quick to look into.
+pub enum Map {
+    Script {
+        data: Vec<u8>,
+        /// Sources that the bundler says are not of the app.
+        ignored: HashSet<String>,
+        starts: Starts,
+    },
+    /// Of React Native.
+    Hermes {
+        map: HermesMap,
+        size: usize,
+        starts: Starts,
+    },
+    /// Of Android.
+    Proguard { data: Vec<u8> },
+}
+
+pub enum HermesMap {
+    WithNames(Box<sourcemap::SourceMapHermes>),
+    /// Made without Metro. It has places only.
+    Places(Box<sourcemap::SourceMap>),
+}
+
+/// What a frame of Java was before ProGuard.
+#[derive(Debug, Clone, PartialEq)]
+pub struct JavaPlace {
+    pub class: String,
+    pub method: String,
+    pub file: Option<String>,
+    pub line: u32,
 }
 
 #[derive(Deserialize)]
@@ -112,31 +154,143 @@ struct Ignored {
 }
 
 impl Map {
-    pub fn read(data: &[u8]) -> Result<Self, &'static str> {
-        let (script, map) = unpack(data)?;
-        Self::new(&script, &map)
+    pub async fn read(packed: Bytes) -> Result<Self, &'static str> {
+        const WRONG: &str = "The uploaded file cannot be read";
+        // A panic in a parser is one bad file, not the end of ingestion.
+        let plain =
+            tokio::task::spawn_blocking(move || -> Result<Result<_, Self>, &'static str> {
+                Ok(match unpack(&packed)? {
+                    (HERMES_MAP, plain) => Err(Self::hermes(&plain)?),
+                    (PROGUARD, plain) => Err(Self::proguard(&plain)?),
+                    (_, plain) => Ok((ignored(&script_and_map(&plain)?.1), plain)),
+                })
+            });
+        let (ignored, plain) = match plain.await.unwrap_or(Err(WRONG))? {
+            Ok(script) => script,
+            Err(map) => return Ok(map),
+        };
+        Ok(Self::Script {
+            data: reader::read(&plain).await?,
+            ignored,
+            starts: Starts::default(),
+        })
     }
 
-    fn new(script: &str, map: &str) -> Result<Self, &'static str> {
-        const WRONG: &str = "The source map cannot be read";
-        let writer = SourceMapCacheWriter::new(script, map).map_err(|_| WRONG)?;
-        let mut data = vec![];
-        writer.serialize(&mut data).map_err(|_| WRONG)?;
-        SourceMapCache::parse(&data).map_err(|_| WRONG)?;
-        let mut ignored = HashSet::new();
-        if (map.contains("\"ignoreList\"") || map.contains("\"x_google_ignoreList\""))
-            && let Ok(list) = serde_json::from_str::<Ignored>(map)
-        {
-            let all = list.new.iter().chain(&list.old);
-            let names = all.filter_map(|index| list.sources.get(*index)?.clone());
-            ignored.extend(names);
+    /// The memory that it takes, more or less.
+    fn size(&self) -> usize {
+        match self {
+            Self::Script { data, .. } | Self::Proguard { data } => data.len(),
+            Self::Hermes { size, .. } => *size,
         }
-        Ok(Self { data, ignored })
+    }
+
+    fn hermes(text: &[u8]) -> Result<Self, &'static str> {
+        #[derive(Deserialize)]
+        struct Marks {
+            x_hermes_function_offsets: Option<serde::de::IgnoredAny>,
+        }
+        const WRONG: &str = "The Hermes source map cannot be read";
+        let map = match sourcemap::decode_slice(text).map_err(|_| WRONG)? {
+            sourcemap::DecodedMap::Hermes(map) => HermesMap::WithNames(Box::new(map)),
+            sourcemap::DecodedMap::Regular(map)
+                if serde_json::from_slice::<Marks>(text)
+                    .is_ok_and(|marks| marks.x_hermes_function_offsets.is_some()) =>
+            {
+                HermesMap::Places(Box::new(map))
+            }
+            _ => return Err("The source map is not from Hermes"),
+        };
+        Ok(Self::Hermes {
+            map,
+            size: text.len(),
+            starts: Starts::default(),
+        })
+    }
+
+    fn proguard(text: &[u8]) -> Result<Self, &'static str> {
+        const WRONG: &str = "The ProGuard mapping cannot be read";
+        let mapping = proguard::ProguardMapping::new(text);
+        if !mapping.is_valid() {
+            return Err(WRONG);
+        }
+        let mut data = vec![];
+        proguard::ProguardCache::write(&mapping, &mut data).map_err(|_| WRONG)?;
+        proguard::ProguardCache::parse(&data).map_err(|_| WRONG)?;
+        data.shrink_to_fit();
+        Ok(Self::Proguard { data })
+    }
+
+    /// Of a position in the code that Hermes made. It counts from 0.
+    pub fn find_in_hermes(&self, position: u32) -> Option<Place> {
+        let Self::Hermes { map, starts, .. } = self else {
+            return None;
+        };
+        let (token, function) = match map {
+            HermesMap::WithNames(map) => (
+                map.lookup_token(0, position)?,
+                map.get_original_function_name(position),
+            ),
+            HermesMap::Places(map) => (map.lookup_token(0, position)?, None),
+        };
+        let line = token.get_src_line();
+        let source = token.get_source_view().map(sourcemap::SourceView::source);
+        Some(Place {
+            line: line.saturating_add(1),
+            column: token.get_src_col().saturating_add(1),
+            source: token.get_source().map(clean),
+            function: function.map(clean),
+            context: source.and_then(|source| starts.around(source, line as usize)),
+            is_ignored: false,
+        })
+    }
+
+    /// Several if functions were put into one. Empty if the mapping does not know it.
+    pub fn find_in_java(
+        &self,
+        class: &str,
+        method: &str,
+        line: u32,
+        file: Option<&str>,
+    ) -> Vec<JavaPlace> {
+        let Self::Proguard { data } = self else {
+            return vec![];
+        };
+        let Ok(cache) = proguard::ProguardCache::parse(data) else {
+            return vec![];
+        };
+        let line = line as usize;
+        let frame = match file {
+            Some(file) => proguard::StackFrame::with_file(class, method, line, file),
+            None => proguard::StackFrame::new(class, method, line),
+        };
+        let places = cache.remap_frame(&frame).map(|place| JavaPlace {
+            class: clean(place.class()),
+            method: clean(place.method()),
+            file: place.file().map(clean),
+            line: u32::try_from(place.line()).unwrap_or(0),
+        });
+        places.collect()
+    }
+
+    pub fn java_class(&self, class: &str) -> Option<String> {
+        let Self::Proguard { data } = self else {
+            return None;
+        };
+        let cache = proguard::ProguardCache::parse(data).ok()?;
+        cache.remap_class(class).map(clean)
     }
 
     /// Of a place in the script. Numbers from 1.
     pub fn find(&self, line: u32, column: u32) -> Option<Place> {
-        let cache = SourceMapCache::parse(&self.data).ok()?;
+        let Self::Script {
+            data,
+            ignored,
+            starts,
+        } = self
+        else {
+            return None;
+        };
+        let cache = SourceMapCache::parse(data).ok()?;
         let position = SourcePosition::new(line.saturating_sub(1), column.saturating_sub(1));
         let found = cache.lookup(position)?;
         let function = match found.scope() {
@@ -147,11 +301,11 @@ impl Map {
         let file = found.file();
         let name = file.as_ref().and_then(|file| file.name());
         let context = file.as_ref().and_then(|file| file.source());
-        let context = context.and_then(|source| around(source, found.line() as usize));
+        let context = context.and_then(|source| starts.around(source, found.line() as usize));
         Some(Place {
             line: found.line() + 1,
             column: found.column() + 1,
-            is_ignored: name.is_some_and(|name| self.ignored.contains(name)),
+            is_ignored: name.is_some_and(|name| ignored.contains(name)),
             source: name.map(clean),
             function,
             context,
@@ -159,25 +313,96 @@ impl Map {
     }
 }
 
-/// `line` from 0.
-fn around(source: &str, line: usize) -> Option<stack::Context> {
-    let first = line.saturating_sub(CONTEXT_LINES);
-    let lines = source.lines().enumerate().skip(first);
-    let mut lines = lines
-        .take(line - first + 1 + CONTEXT_LINES)
-        .map(|(at, text)| Line::new(u32::try_from(at + 1).unwrap_or(u32::MAX), text))
-        .collect::<Vec<_>>();
-    if lines.len() <= line - first {
-        return None;
+fn ignored(map: &str) -> HashSet<String> {
+    let mut ignored = HashSet::new();
+    if (map.contains("\"ignoreList\"") || map.contains("\"x_google_ignoreList\""))
+        && let Ok(list) = serde_json::from_str::<Ignored>(map)
+    {
+        let all = list.new.iter().chain(&list.old);
+        let names = all.filter_map(|index| list.sources.get(*index)?.clone());
+        ignored.extend(names);
     }
-    let after = lines.split_off(line - first + 1);
-    let line = lines.pop()?;
-    let before = lines;
-    Some(stack::Context {
-        before,
-        line,
-        after,
-    })
+    ignored
+}
+
+/// Where lines start in the sources of a map, so that the end of a long source is found as
+/// quickly as its start. By the place of the source in memory, which stays the same.
+#[derive(Default)]
+pub struct Starts(Mutex<HashMap<usize, Arc<Marks>>>);
+
+/// Some lines, from 0, and the byte where each starts: one for every `STEP` bytes or so.
+struct Marks(Vec<(usize, usize)>);
+
+const STEP: usize = 64 << 10;
+
+impl Marks {
+    fn new(source: &str) -> Self {
+        let mut marks = vec![(0, 0)];
+        let mut line = 0;
+        let mut last = 0;
+        for (at, _) in source.match_indices('\n') {
+            line += 1;
+            if at + 1 - last >= STEP {
+                last = at + 1;
+                marks.push((line, last));
+            }
+        }
+        // As if there were one more line after a long last one.
+        if source.len() - last >= STEP {
+            marks.push((line + 1, source.len()));
+        }
+        Self(marks)
+    }
+
+    /// The start of the next line. Never looks further than `STEP`.
+    fn next(&self, source: &str, line: usize, start: usize) -> usize {
+        let after = self.0.partition_point(|(known, _)| *known <= line);
+        match self.0.get(after) {
+            Some((next, at)) if *next == line + 1 => *at,
+            _ => match source[start..].find('\n') {
+                Some(length) => start + length + 1,
+                None => source.len(),
+            },
+        }
+    }
+}
+
+impl Starts {
+    /// `line` from 0.
+    fn around(&self, source: &str, line: usize) -> Option<stack::Context> {
+        let marks = {
+            let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
+            match all.entry(source.as_ptr().addr()) {
+                Entry::Occupied(marks) => marks.get().clone(),
+                Entry::Vacant(place) => place.insert(Arc::new(Marks::new(source))).clone(),
+            }
+        };
+        let first = line.saturating_sub(CONTEXT_LINES);
+        let known = marks.0.partition_point(|(known, _)| *known <= first);
+        let (mut at, mut start) = marks.0.get(known.checked_sub(1)?).copied()?;
+        let mut lines = vec![];
+        while start < source.len() && at <= line + CONTEXT_LINES {
+            let next = marks.next(source, at, start);
+            if at >= first {
+                let text = &source[start..next];
+                let text = text.strip_suffix('\n').unwrap_or(text);
+                let text = text.strip_suffix('\r').unwrap_or(text);
+                lines.push(Line::new(u32::try_from(at + 1).unwrap_or(u32::MAX), text));
+            }
+            at += 1;
+            start = next;
+        }
+        if lines.len() <= line - first {
+            return None;
+        }
+        let after = lines.split_off(line - first + 1);
+        let line = lines.pop()?;
+        Some(stack::Context {
+            before: lines,
+            line,
+            after,
+        })
+    }
 }
 
 /// Why there is no map.
@@ -208,6 +433,10 @@ pub struct Symbols {
     /// Large maps need much memory while they are read.
     reading: Semaphore,
     fetcher: Fetcher,
+    /// Addresses that did not answer in time.
+    late: moka::sync::Cache<(TeamId, String), ()>,
+    /// How long events waited for scripts from the web.
+    waited: moka::sync::Cache<TeamId, Arc<AtomicU64>>,
 }
 
 impl Symbols {
@@ -215,7 +444,7 @@ impl Symbols {
         let maps = moka::future::Cache::builder()
             .max_capacity(context.config.cache_bytes / 8)
             .weigher(|key: &String, map: &Loaded| {
-                let size = map.as_ref().map_or(0, |map| map.data.len()) + key.len() + 200;
+                let size = map.as_ref().map_or(0, |map| map.size()) + key.len() + 200;
                 u32::try_from(size).unwrap_or(u32::MAX)
             })
             .time_to_idle(Duration::from_secs(30 * 60))
@@ -225,6 +454,14 @@ impl Symbols {
             context,
             maps,
             reading: Semaphore::new(1),
+            late: moka::sync::Cache::builder()
+                .max_capacity(100_000)
+                .time_to_live(REST)
+                .build(),
+            waited: moka::sync::Cache::builder()
+                .max_capacity(100_000)
+                .time_to_live(REST)
+                .build(),
         }
     }
 
@@ -270,18 +507,36 @@ impl Symbols {
                 wanted.push(url.clone());
             }
         }
-        let end = tokio::time::Instant::now() + FETCH_TIME;
+        let waited = self.waited.get_with(team, Arc::default);
+        wanted.retain(|url| !self.late.contains_key(&(team, url.clone())));
+        if wanted.is_empty() || waited.load(Ordering::Relaxed) > MAX_WAIT {
+            return Ok(maps);
+        }
+        let start = tokio::time::Instant::now();
+        let end = start + FETCH_TIME;
         let fetched = futures::stream::iter(wanted).map(|url| async move {
+            // Its turn came too late, which says nothing about its server.
+            if tokio::time::Instant::now() >= end {
+                return None;
+            }
             let fetched = tokio::time::timeout_at(end, self.fetcher.script(&url)).await;
-            (url, fetched)
+            Some((url, fetched))
         });
         let mut fetched = std::pin::pin!(fetched.buffer_unordered(FETCHES));
-        while let Some((url, fetched)) = fetched.next().await {
-            // Without an answer in time it is tried again with the next event.
-            let Ok(fetched) = fetched else { continue };
-            let map = self.keep(team, &url, fetched).await?;
-            maps.insert(url, map);
+        while let Some(done) = fetched.next().await {
+            let Some((url, fetched)) = done else { continue };
+            let Ok(fetched) = fetched else {
+                self.late.insert((team, url), ());
+                continue;
+            };
+            // Reading takes time too. The next event tries again.
+            if fetched.is_err() || tokio::time::Instant::now() < end {
+                let map = self.keep(team, &url, fetched).await?;
+                maps.insert(url, map);
+            }
         }
+        let taken = u64::try_from(start.elapsed().as_millis()).unwrap_or(u64::MAX);
+        waited.fetch_add(taken, Ordering::Relaxed);
         Ok(maps)
     }
 
@@ -349,10 +604,7 @@ impl Symbols {
 
     async fn read(&self, data: Bytes) -> Loaded {
         let _turn = self.reading.acquire().await;
-        // A panic in the parser is one bad file, not the end of ingestion.
-        let map = tokio::task::spawn_blocking(move || Map::read(&data)).await;
-        let map = map.unwrap_or(Err("The source map cannot be read"));
-        map.map(Arc::new).map_err(missing)
+        Map::read(data).await.map(Arc::new).map_err(missing)
     }
 
     /// Stores what was found at an address, also that there was nothing.
@@ -433,9 +685,7 @@ pub fn choose<'a>(maps: &'a Maps, script: &ScriptRef) -> Result<&'a Map, Missing
         return Err(missing.clone());
     }
     match &script.chunk_id {
-        Some(id) => Err(missing(&format!(
-            "No source map was uploaded for chunk {id}"
-        ))),
+        Some(id) => Err(missing(&format!("No symbols were uploaded for {id}"))),
         None => Err(missing("The script did not answer in time")),
     }
 }
@@ -449,9 +699,9 @@ mod tests {
         "sourcesContent":["export function vendor() {}","export function app() {}"],
         "names":[],"mappings":"AAAA,UCAA","ignoreList":[0]}"#;
 
-    #[test]
-    fn a_place_is_found_with_its_code() {
-        let map = Map::read(&pack(SCRIPT, MAP).unwrap()).unwrap();
+    #[tokio::test]
+    async fn a_place_is_found_with_its_code() {
+        let map = Map::read(pack(SCRIPT, MAP).unwrap().into()).await.unwrap();
         let vendor = map.find(1, 10).unwrap();
         assert_eq!(vendor.source.as_deref(), Some("vendor.js"));
         assert!(vendor.is_ignored);
@@ -463,17 +713,22 @@ mod tests {
         assert!(map.find(5, 1).is_none());
     }
 
-    #[test]
-    fn damaged_files() {
+    #[tokio::test]
+    async fn damaged_files() {
         let good = pack(SCRIPT, MAP).unwrap();
         for end in 0..good.len() {
-            assert!(unpack(&good[..end]).is_err());
+            let short = Bytes::copy_from_slice(&good[..end]);
+            assert!(Map::read(short).await.is_err());
         }
-        assert!(Map::read(&pack(SCRIPT, "<html>").unwrap()).is_err());
+        assert!(
+            Map::read(pack(SCRIPT, "<html>").unwrap().into())
+                .await
+                .is_err()
+        );
         // Nothing is in it, so nothing is found.
-        let empty = Map::read(&pack(SCRIPT, "{}").unwrap()).unwrap();
+        let empty = Map::read(pack(SCRIPT, "{}").unwrap().into()).await.unwrap();
         assert!(empty.find(1, 1).is_none());
-        assert!(Map::read(&pack(SCRIPT, "").unwrap()).is_err());
+        assert!(Map::read(pack(SCRIPT, "").unwrap().into()).await.is_err());
         // Packed 100 MB of zeros.
         let bomb = pack("", &"0".repeat(100 << 20)).unwrap();
         assert!(bomb.len() < 100_000);
@@ -482,6 +737,7 @@ mod tests {
 
     #[test]
     fn code_at_the_edges() {
+        let around = |text: &str, line| Starts::default().around(text, line);
         let text = (1..=40).map(|n| format!("{n}\n")).collect::<String>();
         let first = around(&text, 0).unwrap();
         assert!(first.before.is_empty());
@@ -491,5 +747,31 @@ mod tests {
         assert!(last.after.is_empty());
         assert!(around(&text, 40).is_none());
         assert!(around(&text, 400).is_none());
+        // Lines longer than a step, at the end too, and many short ones.
+        let long = "x".repeat(3 * STEP);
+        let text = format!("a\r\n{long}\nb\n{}c\n{long}", "\n".repeat(5 * STEP));
+        let lines: Vec<&str> = text.lines().collect();
+        let starts = Starts::default();
+        for line in [
+            0,
+            1,
+            2,
+            3,
+            17,
+            STEP,
+            2 * STEP + 1,
+            lines.len() - 2,
+            lines.len() - 1,
+        ] {
+            let found = starts.around(&text, line).unwrap();
+            let first = line.saturating_sub(CONTEXT_LINES);
+            let last = (line + CONTEXT_LINES + 1).min(lines.len());
+            let expected: Vec<_> = (first..last)
+                .map(|n| Line::new(n as u32 + 1, lines[n]))
+                .collect();
+            let all = [found.before, vec![found.line], found.after].concat();
+            assert_eq!(all, expected, "{line}");
+        }
+        assert!(starts.around(&text, lines.len()).is_none());
     }
 }

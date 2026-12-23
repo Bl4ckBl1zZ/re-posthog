@@ -4,6 +4,12 @@
   "type": "module",
   "dependencies": {
     "@playwright/test": "1.66.1",
-    "posthog-node": "6.13.2"
+    "@posthog/cli": "0.20.3",
+    "@posthog/rollup-plugin": "2.0.1",
+    "@posthog/webpack-plugin": "2.0.1",
+    "posthog-js": "1.467.3",
+    "posthog-node": "6.13.2",
+    "rollup": "4.53.2",
+    "webpack": "5.114.2"
   }
 }

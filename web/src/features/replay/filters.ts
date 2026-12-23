@@ -8,6 +8,7 @@ export const ORDERS = [
   'click_count',
   'keypress_count',
   'console_error_count',
+  'activity_score',
 ] as const
 export type Order = (typeof ORDERS)[number]
 

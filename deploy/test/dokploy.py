@@ -54,7 +54,7 @@ match sys.argv[1:]:
         state[name] = stack["composeId"]
         do("compose.update", composeId=stack["composeId"], sourceType="git", customGitUrl=url, customGitBranch=tag,
            composePath="deploy/compose.yml", env=open(env).read())
-        do("domain.create", composeId=stack["composeId"], domainType="compose", serviceName="app", host=host, port=8000,
+        do("domain.create", composeId=stack["composeId"], domainType="compose", serviceName="gate", host=host, port=8000,
            https=True, certificateType="none", path="/")
         print(stack["appName"])
     case ["deploy", name, *change]:

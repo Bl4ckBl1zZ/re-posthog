@@ -5,7 +5,6 @@ import { useEffect, useMemo, useState } from 'react'
 
 import { useMutation } from '@/api/mutation'
 import { useCurrentProject } from '@/app/session'
-import { Badge } from '@/components/badge'
 import { Banner } from '@/components/banner'
 import { Button, IconButton, LinkButton } from '@/components/button'
 import { CodeBlock } from '@/components/code-block'
@@ -44,13 +43,13 @@ import { VolumeChart } from './chart'
 import { AttributeFilters } from './filters'
 import { formatLogTime, isSet, personOf, sessionOf } from './format'
 import { Install } from './install'
+import { LevelBadge } from './level-badge'
 import { PersonLink } from './person-link'
 import type { LogsSearch } from './routes'
 import { useLiveLogs } from './use-live-logs'
 
 const route = getRouteApi('/signed-in/project/$teamId/logs')
 
-const TONES: Record<string, 'danger' | 'warning' | undefined> = { fatal: 'danger', error: 'danger', warn: 'warning' }
 
 export function LogsPage() {
   const { team } = useCurrentProject()
@@ -268,11 +267,6 @@ export function LogsPage() {
       </SidePanel>
     </>
   )
-}
-
-function LevelBadge({ level }: { level: string }) {
-  const tone = TONES[level]
-  return <Badge {...(tone && { tone })}>{level}</Badge>
 }
 
 function Scope({ label, onClear }: { label: string; onClear: () => void }) {

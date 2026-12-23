@@ -68,7 +68,7 @@ check_server() {
   fi
   address=$(setting HTTP_BIND 127.0.0.1:8000) host=${address%:*} port=${address##*:}
   [[ $address == *:* && $port =~ ^[0-9]+$ ]] || die "HTTP_BIND must look like 127.0.0.1:8000, not '$address'"
-  if [[ -z $(docker ps -q --filter "label=com.docker.compose.project=$PROJECT" --filter label=com.docker.compose.service=app) ]] &&
+  if [[ -z $(docker ps -q --filter "label=com.docker.compose.project=$PROJECT" --filter "publish=$port") ]] &&
     [[ -n $(ss -Hltn "sport = :$port") ]]; then
     die "port $port is in use. Choose another one: --bind $host:PORT"
   fi
@@ -127,8 +127,8 @@ install_stack() {
   fi
   # Whoever reaches the port directly could invent an X-Forwarded-For.
   if [[ $address != 127.* && -z $(setting TRUSTED_PROXIES) ]]; then
-    set_setting TRUSTED_PROXIES 0
-    warn "the port is open to other machines, so X-Forwarded-For is ignored (TRUSTED_PROXIES=0). See docs/install.md."
+    set_setting TRUSTED_PROXIES 1
+    warn "the port is open to other machines, so X-Forwarded-For of clients is ignored (TRUSTED_PROXIES=1). See docs/install.md."
   fi
   say "starting"
   pull "$(setting ANALYTICS_IMAGE)"

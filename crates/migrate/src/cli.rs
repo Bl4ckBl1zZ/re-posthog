@@ -355,7 +355,7 @@ async fn last_recordings(
     say: &Say,
     cancel: &CancellationToken,
 ) -> Result<(), CliError> {
-    let since = chrono::Utc::now();
+    let since = history::source_time(source).await?;
     loop {
         let copied = Step::LastRecordings(since);
         let copied = run_history(copied, config, source, target, say).await?;
@@ -384,7 +384,7 @@ async fn last_events(
     /// Then it is reported.
     const LONGEST: std::time::Duration = std::time::Duration::from_secs(30 * 60);
     let start = std::time::Instant::now();
-    let since = chrono::Utc::now();
+    let since = history::source_time(source).await?;
     loop {
         let copied = Step::LastEvents(since);
         let copied = run_history(copied, config, source, target, say).await?;
@@ -590,6 +590,7 @@ async fn work(
             }
             if finish && open.is_empty() {
                 let source = connect(config, say, cancel.clone()).await?;
+                let since = history::source_time(&source).await?;
                 // The recordings first, since they can take a while.
                 if !without_history {
                     last_recordings(config, &source, &target, say, &cancel).await?;
@@ -616,8 +617,23 @@ async fn work(
                 // The last copy can have found something new.
                 open = cutover::open(&target, without_history).await?;
                 if open.is_empty() {
+                    let ours = config.target.as_ref().ok_or(CliError::Usage(NEED_TARGET))?;
+                    let direct = if without_history {
+                        0
+                    } else {
+                        history::direct(config, ours, &source, &target, since, say).await?
+                    };
                     let started = cutover::finish(&target).await?;
                     writeln!(out, "The migration is finished.\n")?;
+                    if direct > 0 {
+                        writeln!(
+                            out,
+                            "SOME CLIENTS STILL SEND TO THE OLD INSTANCE: {direct} events have come \
+                             there directly since this began. What comes there from now on is not \
+                             here. Run this command again once they have stopped, such as a day \
+                             after a change of DNS. It brings the rest.\n"
+                        )?;
+                    }
                     writeln!(out, "{}", rollback::kept())?;
                     writeln!(
                         out,

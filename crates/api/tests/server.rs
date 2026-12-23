@@ -441,6 +441,18 @@ async fn a_newer_schema_stops_the_work_but_not_the_intake() {
     let body = json!({"api_key": "phc_any", "event": "kept", "distinct_id": "a", "uuid": uuid::Uuid::now_v7()});
     let answer = http.post(format!("{url}/e/")).json(&body).send().await;
     assert_eq!(answer.unwrap().status(), 200);
+    // Events can come with GET, from a client that leaves at once.
+    let (mut read, mut write) = tokio::net::TcpStream::connect(&url[7..])
+        .await
+        .unwrap()
+        .into_split();
+    let event = "%7B%22event%22%3A%22last%22%2C%22distinct_id%22%3A%22a%22%2C%22api_key%22%3A%22phc_any%22%7D";
+    let request = format!("GET /e/?data={event} HTTP/1.1\r\nhost: a\r\nconnection: close\r\n\r\n");
+    write.write_all(request.as_bytes()).await.unwrap();
+    write.shutdown().await.unwrap();
+    let mut answer = String::new();
+    read.read_to_string(&mut answer).await.unwrap();
+    assert!(answer.starts_with("HTTP/1.1 200"), "{answer}");
 
     let repair = "DELETE FROM _sqlx_migrations WHERE version = 9000";
     sqlx::raw_sql(repair).execute(&own).await.unwrap();

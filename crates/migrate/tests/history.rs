@@ -915,6 +915,7 @@ async fn the_end_waits_for_what_is_still_on_its_way() {
     let (end, ()) = tokio::join!(end, arrive);
     assert_eq!(end.code, 0, "{} {}", end.said, end.out);
     assert!(end.out.contains("The migration is finished"), "{}", end.out);
+    assert!(!end.out.contains("STILL SEND"), "{}", end.out);
     assert!(
         !app_core::migration::is_open(&history.fixture.target)
             .await
@@ -932,6 +933,18 @@ async fn the_end_waits_for_what_is_still_on_its_way() {
     let sql = "SELECT sum(event_count) AS events FROM replay_blocks FINAL \
                WHERE session_id = 'session-now' AND version = 0";
     assert_eq!(history.rows::<Row>(sql).await[0].events, 1);
+
+    // A client that has not noticed yet: found while the end is repeated, and copied.
+    history.source(
+        "INSERT INTO sharded_events (uuid, event, properties, timestamp, team_id, distinct_id, \
+         created_at, person_id, person_mode, _timestamp, inserted_at) VALUES \
+         ('00000000-0000-7000-8000-000000000b03', 'last', '{}', now(), 1, 'alice', now(), \
+         '00000000-0000-4000-8000-000000000401', 'full', now() + 60, now() + 60)",
+    );
+    let end = history.fixture.run(&["cutover", "--finish"]).await;
+    assert_eq!(end.code, 0, "{} {}", end.said, end.out);
+    assert!(end.out.contains("STILL SEND"), "{}", end.out);
+    assert!(history.copied(1).await.contains("b03"));
     drop(store);
     history.end().await;
 }

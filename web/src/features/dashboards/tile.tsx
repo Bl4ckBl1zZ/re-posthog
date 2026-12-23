@@ -28,7 +28,7 @@ export function edgeOf(color: string | null): string {
   return TILE_COLORS.find(({ value }) => value === color)?.edge ?? OTHER_COLORS[color] ?? ''
 }
 
-interface TileFrameProps {
+export interface TileFrameProps {
   title?: ReactNode
   description?: string | undefined
   color: string | null

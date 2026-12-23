@@ -37,11 +37,15 @@ when it is solved. No row for what works as in PostHog.
 | Alerts tell by e-mail, Slack, Discord, Teams and webhook, and not when one ends | Not built | No message "back to normal" | - |
 | Experiments: no breakdown of metrics and no quantile metrics | Not built | An error when saving | One metric for each value, with a filter |
 | Surveys: no summaries of answers by AI | Not built | They are missing in the results | Export the answers as CSV |
-| Error tracking reads source maps only: no iOS (dSYM), Android (ProGuard), Hermes or native symbols | Not built | Frames without names, with the reason | Send readable names from the app |
-| Error tracking has no severity, tags, tickets elsewhere, or summaries by AI | Not built | They are missing on the issue | A destination on "issue created" |
+| Error tracking reads source maps, Hermes maps and ProGuard mappings: no iOS (dSYM) and native symbols, and no bundles of Java sources | Not built | Frames without names, with the reason | Send readable names from the app |
+| Error tracking has no rules for severity, no tags, tickets elsewhere, or summaries by AI | Not built | They are missing on the issue | A destination on "issue created" |
 | Recordings: no comments and no summaries by AI | Not built | They are missing in the player | Playlists |
 | AI observability: no evaluations, data sets, clusters or playground | Not built | Those pages do not exist | [ai.md](ai.md) |
 | Web analytics has no saved filters | Not built | They are missing on the page | A bookmark: the address has the filters |
+| Widgets on dashboards for metrics, notebooks, support tickets and canvas apps show no content | Those products do not exist here | The name of the widget and that it cannot be shown. Its settings are kept | - |
+| Widgets on dashboards cannot be added, and their settings cannot be changed | Not built | Copied widgets show their lists, and can only be moved or removed | A tile with an insight |
+| A widget with a setting that does not exist here shows no list. Such are the error status `archived` and `pending_release`, issues by severity or of a role, experiments with frozen exposure, and some parts of saved recording filters | A list without its filter would be wrong | The widget names the setting | Open the page of the product |
+| A widget whose saved filter or view does not exist says so. That includes all saved views of logs after a move, which are not copied | PostHog then shows everything, and nobody notices | No list | Open the page of the product |
 
 ### Accounts
 

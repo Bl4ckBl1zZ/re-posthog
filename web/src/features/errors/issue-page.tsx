@@ -37,7 +37,7 @@ import {
   splitIssue,
   STATUSES,
 } from './api'
-import { AssigneeMenu, STATUS_LABELS, StatusBadge, VolumeBars } from './parts'
+import { AssigneeMenu, SeverityMenu, STATUS_LABELS, StatusBadge, VolumeBars } from './parts'
 import { ScopeBar, scopeOf } from './scope-bar'
 import { readExceptions, StackTrace, stackText } from './stack'
 
@@ -94,6 +94,7 @@ function Header({ issue }: { issue: IssueDetail }) {
         actions={
           <>
             <AssigneeMenu value={issue.assignee} onChange={(assignee) => change.mutate({ assignee })} />
+            <SeverityMenu value={issue.severity} onChange={(severity) => change.mutate({ severity })} />
             <Menu
               align="end"
               trigger={

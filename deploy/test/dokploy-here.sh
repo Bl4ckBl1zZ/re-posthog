@@ -16,8 +16,11 @@ if [[ -z ${KEEP:-} ]]; then trap 'docker rm -fv "$name" > /dev/null 2>&1 || true
 docker run -d --name "$name" --label job=rewrite --label lane=pack --privileged --memory 5g --tmpfs /run -v /var/lib/docker -v /etc/dokploy \
   -v "$PWD:/source:ro" analytics:dokploy-machine bash -c '
     mkdir /sys/fs/cgroup/init
-    xargs -rn1 < /sys/fs/cgroup/cgroup.procs > /sys/fs/cgroup/init/cgroup.procs 2> /dev/null || true
-    sed "s/ / +/g; s/^/+/" < /sys/fs/cgroup/cgroup.controllers > /sys/fs/cgroup/cgroup.subtree_control
+    # Refused as long as a process is left in the first, and new ones can still appear.
+    until grep -q memory /sys/fs/cgroup/cgroup.subtree_control; do
+      while read -r id; do echo "$id" > /sys/fs/cgroup/init/cgroup.procs || true; done < /sys/fs/cgroup/cgroup.procs
+      sed "s/ / +/g; s/^/+/" < /sys/fs/cgroup/cgroup.controllers > /sys/fs/cgroup/cgroup.subtree_control || sleep 0.1
+    done 2> /dev/null
     # The installer refuses containers.
     rm -f /.dockerenv
     exec dockerd --registry-mirror https://mirror.gcr.io' > /dev/null
