@@ -224,10 +224,28 @@ try_slot() {
   return 1
 }
 
+# Lanes in the file `first`, separated by spaces, go before all others that wait.
+yield_first() {
+  local first file other
+  while read -r first 2>/dev/null <"$DIR/first" && [[ -n $first && " $first " != *" $lane "* ]]; do
+    for file in "$DIR"/waiters/*; do
+      read -r _ _ _ other _ 2>/dev/null <"$file" || continue
+      if [[ " $first " == *" $other "* ]]; then
+        set_reason "lane $other goes first"
+        flock -u 8
+        sleep 2 7>&- 8>&-
+        flock 8
+        continue 2
+      fi
+    done
+    return 0
+  done
+}
+
 shown=
 said=0
 dropped=0
-until try_slot; do
+until yield_first; try_slot; do
   now=$(date +%s)
   if [[ $reason != "$shown" ]]; then set_reason "$reason"; shown=$reason; fi
   if ((now - said >= 60)); then
