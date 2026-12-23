@@ -616,7 +616,7 @@ them for a shorter time.
 
 ## State and numbers
 Someone who manages the installation finds "Instance" at the bottom of the menu: versions, how far ingestion is
-behind, the size of the log, disks and jobs. The same as JSON: `GET /api/instance/status`.
+behind, the size of the log, disks and jobs, and which file says where addresses are. The same as JSON: `GET /api/instance/status`.
 
 `GET /_metrics` has the numbers of all modules for Prometheus. It needs a personal API key of an instance admin with
 full access, as a bearer token:

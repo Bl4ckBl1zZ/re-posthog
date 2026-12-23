@@ -126,6 +126,12 @@ function Status({ status }: { status: InstanceStatus }) {
               ],
               ['E-mail', status.can_send_mail ? 'Set up' : 'Not set up'],
               ['Files', status.files_in === 's3' ? 'In S3' : 'On the disk'],
+              [
+                'Countries and cities',
+                status.places.database
+                  ? `${status.places.database}${status.places.made_at ? ` of ${new Date(status.places.made_at * 1000).toISOString().slice(0, 10)}` : ''}, ${status.places.is_built_in ? 'built in' : 'your file'}`
+                  : 'No file',
+              ],
             ]}
           />
         </Panel>

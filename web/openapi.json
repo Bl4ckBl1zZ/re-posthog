@@ -30077,6 +30077,7 @@
           "disks",
           "tables",
           "can_send_mail",
+          "places",
           "files_in"
         ],
         "properties": {
@@ -30115,6 +30116,9 @@
           },
           "persons": {
             "$ref": "#/components/schemas/PersonStatus"
+          },
+          "places": {
+            "$ref": "#/components/schemas/Places"
           },
           "postgres": {
             "$ref": "#/components/schemas/DatabaseStatus"
@@ -34765,6 +34769,42 @@
             "propertyNames": {
               "type": "string"
             }
+          }
+        }
+      },
+      "Places": {
+        "type": "object",
+        "description": "Which file says where an address is, for the countries and cities of new events.",
+        "required": [
+          "is_built_in"
+        ],
+        "properties": {
+          "database": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Such as `DBIP-City-Lite`, or null."
+          },
+          "is_built_in": {
+            "type": "boolean",
+            "description": "It came with the server, and is not from `GEOIP_DATABASE`."
+          },
+          "made_at": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "When it was made, in seconds since 1970.",
+            "minimum": 0
+          },
+          "warning": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What somebody has to do about it, if anything."
           }
         }
       },

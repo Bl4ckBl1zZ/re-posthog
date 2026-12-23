@@ -74,21 +74,25 @@ The number is only safe if nobody can go around the proxies. Never open port 800
 to the internet with a value above 0. Docker's published ports bypass `ufw`.
 
 ## 3. Countries and cities
-PostHog brings a file that says where an address is. Its licence does not allow that here, so new events have
-no country until you add one. Any city or country database in MaxMind's format works. This one needs no account;
-its licence (CC BY 4.0) asks for a link to [db-ip.com](https://db-ip.com) where its data is shown:
+Nothing to do: the image has a database that says where an address is, DB-IP City Lite of the month of the
+release. It knows no codes of regions, so "Regions" in web analytics stays empty. Events that are stored
+already get no place later.
+
+You can use another one in MaxMind's format, for example GeoLite2 City of MaxMind, which has regions and needs a
+free account. Copy it into the data of the app:
 
     app=$(docker ps -q --filter label=com.docker.compose.project=re-posthog --filter label=com.docker.compose.service=app)
-    curl -fsS https://download.db-ip.com/free/dbip-city-lite-$(date +%Y-%m).mmdb.gz | gunzip > /tmp/geoip.mmdb
-    chmod 644 /tmp/geoip.mmdb
-    docker cp /tmp/geoip.mmdb $app:/data/geoip.mmdb
+    chmod 644 GeoLite2-City.mmdb
+    docker cp GeoLite2-City.mmdb $app:/data/geoip.mmdb
 
 Once, add `GEOIP_DATABASE=/data/geoip.mmdb` to `.env` and run `./analytics install`. The log then says "GeoIP
-database loaded". Repeat the four lines each month: the app takes a new file by itself. Backups do not have it.
+database loaded". Copy a new file there from time to time: the app takes it by itself. Backups do not have it. Your file
+takes its own size of the app's memory, and twice that for some seconds when it changes. The built-in one stays on the
+disk. If your file is missing or broken, the built-in one is used, and the log and the page "Instance" say so.
 
-The city file takes 125 MB of the app's memory, and twice that for some seconds when it changes. `dbip-country-lite`
-in place of `dbip-city-lite` takes 8 MB and knows only countries. Neither has the codes
-of regions, so "Regions" in web analytics stays empty; GeoLite2 City of MaxMind has them, and needs a free account. Events that are stored already get no country later.
+The built-in data is [IP Geolocation by DB-IP](https://db-ip.com), CC BY 4.0. Its licence asks for that link where
+its data is shown: the app has it below maps and lists of countries and in the menu of the account. If you show places in a page of your
+own, add it there.
 
 ## 4. Backups
 Every night at 3:15, as root:
@@ -145,8 +149,9 @@ and restart loses events.
 **6.** Press *Deploy*. The app is ready when `https://<domain>/_ready` says so. Then create the first account at once: it
 manages the server.
 
-**7.** For countries, do [step 3](#3-countries-and-cities) in a terminal of the server, with the *App Name* of the service
-in place of `re-posthog`. Then add `GEOIP_DATABASE=/data/geoip.mmdb` under *Environment* and deploy again.
+**7.** Countries and cities work at once, since they are in the image. For a file of your own, do
+[step 3](#3-countries-and-cities) in a terminal of the server, with the *App Name* of the service in place of `re-posthog`.
+Then add `GEOIP_DATABASE=/data/geoip.mmdb` under *Environment* and deploy again.
 
 Port 8000 of the server is taken on 127.0.0.1. If something else has it, set
 `HTTP_BIND=127.0.0.1:8001`. The app is in the network that all stacks of Dokploy share.

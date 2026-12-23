@@ -3,6 +3,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::time::Duration;
 
+use app_core::geoip::GeoIp as _;
 use serde::Deserialize;
 use serde_json::json;
 
@@ -89,6 +90,15 @@ pub async fn connections(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), Che
             let problem = "the logs of the source are in another place, which is not looked at";
             section.unanswered(name, &problem);
         }
+    }
+    // Of the server that the copy goes to. PostHog has one built in.
+    let own = ctx
+        .config
+        .target
+        .as_ref()
+        .and_then(|target| target.geoip_database.as_deref());
+    if let Some(warning) = app_ingest::MaxMind::open(own).status().warning() {
+        section.warn("places of addresses", "", &warning, 1);
     }
     if ctx.source.stores.is_empty() {
         let reason = "no object store is configured, so recordings and files are not checked";

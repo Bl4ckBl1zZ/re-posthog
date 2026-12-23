@@ -6785,6 +6785,7 @@ export interface components {
             /** @description Why the log refuses everything until the server is started again. */
             log_failure?: string | null;
             persons: components["schemas"]["PersonStatus"];
+            places: components["schemas"]["Places"];
             postgres: components["schemas"]["DatabaseStatus"];
             recordings?: components["schemas"]["RecordingStatus"] | null;
             /** @description The largest tables of both databases. */
@@ -8287,6 +8288,20 @@ export interface components {
             results: {
                 [key: string]: components["schemas"]["Person"];
             };
+        };
+        /** @description Which file says where an address is, for the countries and cities of new events. */
+        Places: {
+            /** @description Such as `DBIP-City-Lite`, or null. */
+            database?: string | null;
+            /** @description It came with the server, and is not from `GEOIP_DATABASE`. */
+            is_built_in: boolean;
+            /**
+             * Format: int64
+             * @description When it was made, in seconds since 1970.
+             */
+            made_at?: number | null;
+            /** @description What somebody has to do about it, if anything. */
+            warning?: string | null;
         };
         Plan: {
             baseline_stats?: components["schemas"]["Baseline"] | null;

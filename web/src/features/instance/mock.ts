@@ -48,6 +48,7 @@ const status = (): InstanceStatus => ({
     { database: 'postgres', name: 'persons', rows: 310_000, size_bytes: 0.2 * GB },
   ],
   can_send_mail: true,
+  places: { database: 'DBIP-City-Lite', made_at: 1_796_092_966, is_built_in: true },
   files_in: 'disk',
 })
 

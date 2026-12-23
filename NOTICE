@@ -1,0 +1,8 @@
+re-posthog includes data of others.
+
+IP Geolocation by DB-IP (https://db-ip.com)
+  The database "DB-IP City Lite", which says where an IP address is. It is a part of the
+  program in the image of a release, not changed. Licence: Creative Commons Attribution 4.0 International,
+  https://creativecommons.org/licenses/by/4.0/
+  The month of the data is in the Dockerfile of the version (PLACES_MONTH). It comes without
+  any warranty of its maker.

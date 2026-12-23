@@ -2,6 +2,7 @@
 *
 !Cargo.toml
 !Cargo.lock
+!NOTICE
 !clippy.toml
 !rust-toolchain.toml
 !assets

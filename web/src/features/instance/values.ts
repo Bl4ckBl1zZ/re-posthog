@@ -29,6 +29,7 @@ export function warnings(status: InstanceStatus): string[] {
     else if (level === 'critical') texts.push(`The log for ${stream} is nearly full.`)
     for (const problem of problems) texts.push(`Log for ${stream}: ${problem}`)
   }
+  if (status.places.warning) texts.push(`${status.places.warning[0]!.toUpperCase()}${status.places.warning.slice(1)}.`)
   if (status.unreadable) {
     const { files, bytes, since, deleted_at } = status.unreadable
     texts.push(

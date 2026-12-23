@@ -80,7 +80,7 @@ These are others:
 
 | What | Why | You notice | Instead |
 |---|---|---|---|
-| The place of an address needs a file (`GEOIP_DATABASE`). PostHog has one built in | Its licence | No countries, cities and world map for new events without it. Copied events keep theirs | [Set it up](install.md#3-countries-and-cities) |
+| Places of addresses come from DB-IP City Lite, not from MaxMind | The licence of MaxMind does not allow to pass its file on | Some cities differ from PostHog, there are no codes of regions, and "Regions" in web analytics is empty | [Use a file of MaxMind](install.md#3-countries-and-cities) |
 | Events are not changed when they arrive: no transformations, plugins or apps. Only the place of the address is added | Not built | Events arrive as the SDK sent them, with what a transformation would have removed | Change or drop them in `before_send` of the SDK |
 | No heatmaps, and their data is not stored | Not built | There is no switch for them, and the web SDK is told not to send their data. If your code turns them on (`enable_heatmaps`), there is a warning `heatmap_not_stored` under "Ingestion warnings"; other events are fine. `migrate check` names the projects that have them on | Take the option out of your code |
 | No switch for tracking without cookies | Not built. The setting of a copied project works | A new project drops such events, with the warning "Cookieless tracking is off" | `PATCH /api/environments/<id>/` with `cookieless_enabled` |

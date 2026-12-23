@@ -14,7 +14,7 @@ All settings are environment variables, read once at startup by
 | `LISTEN` | `0.0.0.0:8000` | |
 | `DATA_DIR` | `/data` | Disk log in `log`, recordings and other files in `blobs` |
 | `TRUSTED_PROXIES` | `0` | How many proxies in front add to `X-Forwarded-For`. `compose.yml` sets `1` |
-| `GEOIP_DATABASE` | none | File in MaxMind's format |
+| `GEOIP_DATABASE` | built in | Another file with the places of addresses, in MaxMind's format. See [install.md](install.md#3-countries-and-cities) |
 | `CACHE_BYTES` | 64 MiB | Limit for all in-process caches together |
 | `LOG_MAX_BYTES` | 20 GiB | Size at which the disk log refuses data: two fifths for events, two for recordings, one for logs and traces. See [operations](operations.md) |
 | `SIGNUP_ENABLED` | `false` | Anyone may make an account. The first one always works |
