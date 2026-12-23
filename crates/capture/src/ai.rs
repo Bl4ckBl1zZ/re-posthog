@@ -28,6 +28,7 @@ use crate::timestamp::{Times, parse_sent_at};
 /// Of the body, also when it is unpacked.
 const MAX_BYTES: usize = 25 * 1024 * 1024;
 const MAX_EVENT_PART: usize = 32 * 1024;
+const MAX_PARTS: usize = 10;
 /// PostHog's limits: 12 MB for AI events and 1 MB for others.
 pub const MAX_EVENT: usize = 12_000_000;
 
@@ -122,6 +123,10 @@ async fn parts(headers: &HeaderMap, body: Bytes) -> Result<(Parts, Vec<Value>), 
         let encoding = encoding
             .and_then(|value| value.to_str().ok())
             .map(str::to_owned);
+        // Many empty parts would make an answer much larger than the request.
+        if accepted.len() == MAX_PARTS {
+            return Err(Reject::bad(format!("More than {MAX_PARTS} parts")));
+        }
         match (&*name, &event) {
             ("event", Some(_)) => return Err(Reject::bad("Duplicate 'event' part found")),
             ("event", None) | ("event.properties", Some(_)) => {}
@@ -168,10 +173,11 @@ struct Event<'a> {
     properties: Option<&'a RawValue>,
 }
 
+/// Not read further: a list in place of a name can be as large as the event.
 #[derive(Deserialize)]
-struct Model {
-    #[serde(rename = "$ai_model")]
-    model: Option<Value>,
+struct Model<'a> {
+    #[serde(borrow, rename = "$ai_model")]
+    model: Option<&'a RawValue>,
 }
 
 fn record(
@@ -211,9 +217,10 @@ fn record(
     if id.trim().is_empty() {
         return Err(Reject::bad("distinct_id cannot be empty"));
     }
-    let model: Model = serde_json::from_str(properties.get())
+    let model: Model<'_> = serde_json::from_str(properties.get())
         .map_err(|_| Reject::bad("Event properties must be an object"))?;
-    if !matches!(model.model, Some(Value::String(name)) if !name.is_empty()) {
+    let model = model.model.map_or("", RawValue::get);
+    if !model.starts_with('"') || model == "\"\"" {
         return Err(Reject::bad("Event properties must contain '$ai_model'"));
     }
     let uuid = event
