@@ -7,7 +7,7 @@ use app_core::ids::TeamId;
 use app_core::jobs::{JobError, JobHandler};
 use app_core::migration;
 use async_trait::async_trait;
-use chrono::{DateTime, Days, Utc};
+use chrono::{DateTime, Days, NaiveDate, Utc};
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
@@ -57,19 +57,22 @@ pub(crate) async fn expire(
     )
     .fetch_all(&context.postgres)
     .await?;
-    let old: Vec<String> = limits
+    let old: Vec<(TeamId, NaiveDate)> = limits
         .into_iter()
         .filter_map(|(team, days)| {
             let days = Days::new(u64::try_from(days).ok().filter(|days| *days > 0)?);
             let first = now.date_naive().checked_sub_days(days)?;
-            Some(format!(
-                "(team_id = {team} AND timestamp < toDateTime64('{first} 00:00:00', 6, 'UTC'))"
-            ))
+            Some((team, first))
         })
         .collect();
     let mut alone: Option<Alone> = None;
     for teams in old.chunks(TEAMS) {
-        let old = teams.join(" OR ");
+        let either = |condition: fn(&(TeamId, NaiveDate)) -> String| {
+            teams.iter().map(condition).collect::<Vec<_>>().join(" OR ")
+        };
+        let old = either(|(team, first)| {
+            format!("(team_id = {team} AND timestamp < toDateTime64('{first} 00:00:00', 6, 'UTC'))")
+        });
         let first = context
             .clickhouse
             .statement(format!("SELECT version FROM events WHERE {old} LIMIT 1"))
@@ -89,6 +92,13 @@ pub(crate) async fn expire(
                 alone
             }
         };
+        // First, so that a crash leaves events, and the next run finds them. Sessions have
+        // a row for each day.
+        let days = either(|(team, first)| format!("(team_id = {team} AND day < '{first}')"));
+        let delete = format!("DELETE FROM sessions WHERE {days}");
+        alone
+            .change(context.clickhouse.statement(delete), stop)
+            .await?;
         let delete = format!("DELETE FROM events WHERE {old}");
         alone
             .change(context.clickhouse.statement(delete), stop)

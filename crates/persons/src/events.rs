@@ -134,7 +134,7 @@ async fn end_earlier_changes(context: &Context, stop: &CancellationToken) -> Res
         crate::fold::TABLE
     );
     let condition = "database = currentDatabase() AND NOT is_done
-        AND table IN ('events', 'person_overrides', 'persons')";
+        AND table IN ('events', 'person_overrides', 'persons', 'sessions', 'sessions_changed')";
     for _ in 0..WAIT_SECONDS {
         let running = context.clickhouse.statement(format!(
             "SELECT toString(count()) AS all, toString(countIf({without_table})) AS without_table

@@ -246,8 +246,10 @@ if [[ -z $2 ]]; then
   exchange log "$1"
   exchange ingest "$1"
 else
-  # The plan of a batch that ingestion has gone back from.
+  # The plan of a batch that ingestion has gone back from. The one of the backup may
+  # belong to a batch that is stored only in part.
   rm -f ingest/batch
+  if [[ -e .new-ingest/batch ]]; then cp -l .new-ingest/batch ingest/batch; fi
   # Parked events are nowhere else, and some of the backup were stored since, in the
   # database that is replaced. Linked, so a file is there completely or not at all.
   if [[ -d .new-ingest/parked ]]; then

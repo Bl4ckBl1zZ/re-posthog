@@ -55,6 +55,7 @@ people would get everything twice. `verify` warns about it.
 | Experiments, holdouts, shared metrics | The same. Metrics of the older forms give no result: make them again |
 | Issues, rules, releases and source maps of error tracking | The same. Roles are not assignees here |
 | Surveys | The same, with their public pages. Nobody who has answered is asked again. Summaries by AI are not copied |
+| Web analytics: channels, path cleaning, pinned actions as goals | The same |
 | AI prompts, early access features | The same |
 
 ## What `verify` compares

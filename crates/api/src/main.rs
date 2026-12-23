@@ -38,9 +38,11 @@ async fn main() -> anyhow::Result<()> {
         ["reset-password", email] => reset_password(email).await,
         ["log", "reset", "--to-copy", copy] => reset_log(copy).await,
         ["log", "accept"] => accept_log().await,
+        ["sessions", "rebuild"] => rebuild_sessions().await,
         _ => bail!(
             "unknown command; use `serve`, `health`, `migrate`, `openapi`, \
-             `reset-password <email>`, `log accept` or `log reset --to-copy <directory>`"
+             `reset-password <email>`, `log accept`, `log reset --to-copy <directory>` or \
+             `sessions rebuild`"
         ),
     }
 }
@@ -50,7 +52,12 @@ async fn serve() -> anyhow::Result<()> {
     let listener = tokio::net::TcpListener::bind(&config.listen)
         .await
         .with_context(|| format!("cannot listen on {}", config.listen))?;
-    tracing::info!("listening on {}", listener.local_addr()?);
+    tracing::info!(
+        version = env!("CARGO_PKG_VERSION"),
+        commit = app_api::commit(),
+        "listening on {}",
+        listener.local_addr()?
+    );
     let stop = CancellationToken::new();
     tokio::spawn({
         let stop = stop.clone();
@@ -101,6 +108,18 @@ async fn reset_log(copy: &str) -> anyhow::Result<()> {
         let (stream, offset) = (stream.name(), position.committed);
         writeln!(std::io::stdout(), "{stream}: continues at {offset}")?;
     }
+    Ok(())
+}
+
+/// Sessions are made from the events, so nothing is lost. The server does the work.
+async fn rebuild_sessions() -> anyhow::Result<()> {
+    let config = Config::from_env()?;
+    let clickhouse = app_core::clickhouse::ClickHouse::new(config.clickhouse)?;
+    app_persons::sessions::forget(&clickhouse).await?;
+    eprintln!(
+        "The server makes all sessions again from the events. It begins within five minutes. \
+         Until it is done, queries read the events, which is slower."
+    );
     Ok(())
 }
 

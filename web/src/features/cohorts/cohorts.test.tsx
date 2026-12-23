@@ -100,3 +100,12 @@ test('shows a failed calculation, and criteria that it cannot edit', async () =>
   expect(screen.getByText(/can only be changed there/)).toBeTruthy()
   expect(await screen.findByText('Trial users')).toBeTruthy()
 })
+
+test('shows the last calculations, and a warning about them', async () => {
+  renderApp('/project/1/cohorts/11', (made) => {
+    Object.assign(cohorts(made).items[0] ?? {}, { warning: 'The criteria name what was deleted: action 5.' })
+  })
+  expect(await screen.findByText(/action 5/)).toBeTruthy()
+  const history = await screen.findByRole('table', { name: 'Last calculations' })
+  expect(await within(history).findByText('It took too long.')).toBeTruthy()
+})

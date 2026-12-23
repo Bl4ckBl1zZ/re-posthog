@@ -15,6 +15,7 @@ mod fold;
 mod http;
 mod outbox;
 mod results;
+pub mod sessions;
 mod store;
 pub mod sync;
 #[cfg(test)]
@@ -40,6 +41,8 @@ pub fn jobs() -> Vec<Arc<dyn JobHandler>> {
         Arc::new(erase::Purge),
         Arc::new(expire::Expire),
         Arc::new(fold::Fold),
+        Arc::new(sessions::KeepSessions),
+        Arc::new(sessions::CheckSessions),
     ]
 }
 

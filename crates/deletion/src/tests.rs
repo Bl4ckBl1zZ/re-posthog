@@ -227,6 +227,56 @@ async fn a_cancelled_deletion_deletes_nothing() {
     assert!(listed.any(|row| row["id"] == last.id && row["state"] == "done"));
 }
 
+/// Dashboards and insights of the whole project have the id of its first environment.
+#[tokio::test]
+async fn the_first_environment_goes_only_with_the_others() {
+    let (context, team, _) = start().await;
+    let second: i64 = sqlx::query_scalar(
+        "INSERT INTO teams (project_id, name, api_token)
+         VALUES ($1, 'second', 'phc_' || gen_random_uuid()) RETURNING id",
+    )
+    .bind(team.project_id)
+    .fetch_one(&context.postgres)
+    .await
+    .unwrap();
+    let dashboard = "INSERT INTO dashboards (team_id, name) VALUES ($T, 'of all')";
+    sql(&context, dashboard, &team).await;
+    let dashboards = async || -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM dashboards WHERE team_id = $1")
+            .bind(team.id)
+            .fetch_one(&context.postgres)
+            .await
+            .unwrap()
+    };
+    let first = What::Team(team.id.0);
+    let refused = ask(&context, first).await.unwrap_err();
+    assert!(matches!(refused, ApiError::Conflict(_)), "{refused}");
+    assert!(is_live(&context, &team).await);
+
+    // By hand, or by an older version.
+    let by_hand: i64 = sqlx::query_scalar(
+        "WITH marked AS (UPDATE teams SET deletion_requested_at = now() WHERE id = $1)
+         INSERT INTO data_deletions (kind, target, name, project_ids, team_ids, due_at)
+         VALUES ('team', $1::text, 'first', '{}', ARRAY[$1], now() + interval '1 day') RETURNING id",
+    )
+    .bind(team.id.0)
+    .fetch_one(&context.postgres)
+    .await
+    .unwrap();
+    run(&context, by_hand).await.unwrap();
+    assert_eq!(state(&context, by_hand).await.state, State::Waiting);
+    assert_eq!(dashboards().await, 1);
+
+    // The other one can go, and then this one is the last.
+    let other = ask(&context, What::Team(second)).await.unwrap();
+    run(&context, other.id).await.unwrap();
+    assert_eq!(state(&context, other.id).await.state, State::Done);
+    assert_eq!(dashboards().await, 1);
+    run(&context, by_hand).await.unwrap();
+    assert_eq!(state(&context, by_hand).await.state, State::Done);
+    assert_eq!(dashboards().await, 0);
+}
+
 /// A new table must say whose rows it has, or be named above.
 #[tokio::test]
 async fn every_table_is_deleted_from_or_belongs_to_all() {
@@ -259,7 +309,7 @@ async fn every_table_is_deleted_from_or_belongs_to_all() {
     let known = clickhouse_tables(&context).await.unwrap();
     let all = context.clickhouse.statement(
         "SELECT name FROM system.tables WHERE database = currentDatabase()
-             AND engine LIKE '%MergeTree' AND name NOT IN ('exchange_rates', 'schema_migrations')
+             AND engine LIKE '%MergeTree' AND name NOT IN ('exchange_rates', 'schema_migrations', 'sessions_ready')
          ORDER BY name",
     );
     let all: Vec<Value> = all.rows().await.unwrap();

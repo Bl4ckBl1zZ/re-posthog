@@ -1,7 +1,8 @@
+import { X } from 'lucide-react'
 import { type ReactNode, useState } from 'react'
 
 import { useTeamId } from '@/app/session'
-import { Button } from '@/components/button'
+import { Button, IconButton } from '@/components/button'
 import { Dialog, DialogActions } from '@/components/dialog'
 import { Field, Input, TextField } from '@/components/field'
 import { Form } from '@/components/form'
@@ -12,7 +13,7 @@ import { type Entity, EventPicker } from '@/components/series/event-picker'
 import { SeriesEditor } from '@/components/series/series-editor'
 import { isEditableSeries } from '@/components/series/series'
 
-import type { Metric, Node, TimeUnit } from './api'
+import type { Breakdown, Metric, Node, TimeUnit } from './api'
 import { METRIC_TYPES, metricProblem, newMetric } from './metric'
 
 interface MetricDialogProps {
@@ -74,6 +75,7 @@ function MetricForm({ metric: saved, named = false, onSave, onCancel, pending, e
         </div>
       </div>
       <MetricFields teamId={teamId} metric={metric} onChange={setMetric} />
+      <Breakdowns teamId={teamId} metric={metric} onChange={setMetric} />
       <DialogActions>
         <Button onClick={onCancel}>Cancel</Button>
         <Button type="submit" variant="primary" loading={pending}>
@@ -109,6 +111,29 @@ function MetricFields({ teamId, metric, onChange }: FieldsProps) {
                 onChange(value === 'none' ? rest : { ...rest, upper_bound_percentile: Number(value) })
               }}
             />
+          </Field>
+          <Window metric={metric} onChange={onChange} />
+        </>
+      )
+    case 'quantile':
+      return (
+        <>
+          <Measure teamId={teamId} plain label="Event" node={metric.source} onChange={(source) => onChange({ ...metric, source })} />
+          <Group label="Property to measure">
+            <KeyPicker
+              teamId={teamId}
+              types={['event']}
+              onlyNumbers
+              label="Property to measure"
+              placeholder="Property with a number"
+              filter={metric.source.math_property ? { type: 'event', key: metric.source.math_property, operator: 'exact' } : null}
+              onPick={(filter) => {
+                if (filter.type === 'event') onChange({ ...metric, source: { ...metric.source, math_property: filter.key } })
+              }}
+            />
+          </Group>
+          <Field label="Percentile" hint="This share of the events is not above the value.">
+            <Select options={PERCENTILES} value={String(metric.quantile)} onChange={(value) => onChange({ ...metric, quantile: Number(value) })} />
           </Field>
           <Window metric={metric} onChange={onChange} />
         </>
@@ -309,6 +334,44 @@ function Window({ metric, onChange }: Omit<FieldsProps, 'teamId'>) {
           </>
         )}
       </div>
+    </Group>
+  )
+}
+
+const PERCENTILES = ['0.5', '0.75', '0.9', '0.95', '0.99'].map((value) => ({
+  value,
+  label: value === '0.5' ? '50 (median)' : String(Number(value) * 100),
+}))
+
+/** Results for parts of the people, by what was known when they saw their variant. */
+function Breakdowns({ teamId, metric, onChange }: FieldsProps) {
+  const breakdowns = metric.breakdownFilter?.breakdowns ?? []
+  const set = (next: Breakdown[]) => {
+    const { breakdownFilter: _before, ...rest } = metric
+    onChange((next.length === 0 ? rest : { ...rest, breakdownFilter: { breakdowns: next } }))
+  }
+  return (
+    <Group label="Results by (optional)">
+      {breakdowns.map(({ property }, index) => (
+        <div key={`${property}-${index}`} className="flex items-center gap-2">
+          <span className="font-mono text-xs">{property}</span>
+          <IconButton label={`Remove ${property}`} icon={<X size={14} aria-hidden />} onClick={() => set(breakdowns.toSpliced(index, 1))} />
+        </div>
+      ))}
+      {breakdowns.length < 3 && (
+        <KeyPicker
+          key={breakdowns.length}
+          teamId={teamId}
+          types={['event', 'person', 'group']}
+          label="Property for parts of the results"
+          placeholder="Such as the browser or the country"
+          filter={null}
+          onPick={(filter) => {
+            if (filter.type === 'event' || filter.type === 'person') set([...breakdowns, { type: filter.type, property: filter.key }])
+            if (filter.type === 'group') set([...breakdowns, { type: 'group', property: filter.key, group_type_index: filter.group_type_index }])
+          }}
+        />
+      )}
     </Group>
   )
 }

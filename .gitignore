@@ -1,4 +1,5 @@
 /target/
+/.commit
 target-*/
 node_modules/
 dist/

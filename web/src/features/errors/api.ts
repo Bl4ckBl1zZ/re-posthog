@@ -236,6 +236,22 @@ export const orderRules = (teamId: number, kind: RuleKind, ids: readonly string[
     body: { orders: Object.fromEntries(ids.map((id, index) => [id, index])) },
   })
 
+/** When an issue counts as spiking. */
+export interface SpikeSettings {
+  multiplier: number
+  threshold: number
+  snooze_duration_minutes: number
+}
+
+export const spikesQuery = (teamId: number) =>
+  queryOptions({
+    queryKey: key(teamId, 'spikes'),
+    queryFn: ({ signal }) => request<SpikeSettings>('GET', path(teamId, 'spike_detection_config'), { signal }),
+  })
+
+export const saveSpikes = (teamId: number, body: SpikeSettings) =>
+  request<SpikeSettings>('PATCH', path(teamId, 'spike_detection_config'), { body })
+
 // --- Source maps ---------------------------------------------------------------------
 
 export interface SymbolSet {

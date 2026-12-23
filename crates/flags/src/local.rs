@@ -153,7 +153,7 @@ fn flag(team: &Team, row: FlagRow, filters: Value) -> Value {
         "evaluation_runtime": row.evaluation_runtime,
         "bucketing_identifier": bucketing,
         "evaluation_contexts": row.evaluation_contexts,
-        "has_experiment": false,
+        "has_experiment": row.has_experiment,
     })
 }
 

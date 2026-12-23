@@ -31,6 +31,11 @@ rewrites that table. That took 30 s for a million persons, in which nothing can 
 or written to it. Events are accepted meanwhile and processed afterwards. The table needs
 its own size again as free space on the disk for that time.
 
+If a webhook, another destination or an export to S3 fails after an update with `The address
+is in a private network, which this server does not call`, allow it: set
+`ALLOWED_PRIVATE_HOSTS=ntfy.lan, 10.1.0.0/16` in `.env` and run `./analytics install`, or set it
+under *Environment* in Dokploy and deploy. See [configuration.md](configuration.md).
+
 ## When the databases do not work
 
 Events are accepted and kept on disk while Postgres or ClickHouse is away, slow or
@@ -95,8 +100,8 @@ A restore needs nothing of this: a restored log says which log it is a copy of.
 
 A backup has the disk log and `ingest/` (events that wait for a retry), Postgres,
 ClickHouse and the recordings in `DATA_DIR`.
-The app is paused for a moment, up to a second in tests, while the first
-two are copied; requests wait. It does not have:
+The app is paused for a moment, up to a second in tests, while the first three
+are fixed at one moment; requests wait. It does not have:
 
 - `.env`. Keep a copy elsewhere. **Without `SECRET_KEY`, second factors and
   encrypted flag payloads cannot be restored.**
@@ -190,6 +195,8 @@ Then the job `data.delete_due` deletes everything with the ids of its environmen
 ClickHouse and the files, and counts what is left. The state is `done` only if that is nothing. If
 the server stops or a database is away, it goes on later. It waits while a migration is open.
 
+- The first environment of a project cannot be deleted while it has others, because the dashboards
+  and insights of the whole project are kept with it. Delete the project instead.
 - Recordings can no longer be opened at once. Their files are erased within 7 days.
 - Backups keep the data until they expire. Files that a batch export wrote elsewhere stay there.
 - The row in the list stays, with the name of the project and the id of the user.
@@ -254,6 +261,17 @@ three times in a row is a good sign:
     done
     EOF
     docker stop lost
+
+## Sessions
+
+The ClickHouse table `sessions` makes queries about sessions fast. It is made from `events` and
+has nothing of its own. Every insert into `events` adds to it, a failure there never stops the
+insert, and a job compares the last three days with the events once a day. If it repairs
+something, the log says `sessions differed from their events and are made again`.
+
+After an update from a version without the table, and after a migration from PostHog, the server
+fills it in the background, day by day. Until that is done, queries read the events and are
+slower. To make all of it again: `docker compose exec app /analytics sessions rebuild`.
 
 ## State and numbers
 Someone who manages the installation finds "Instance" at the bottom of the menu: versions, how far ingestion is

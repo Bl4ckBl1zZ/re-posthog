@@ -345,6 +345,25 @@ impl Node {
         found
     }
 
+    pub fn actions(&self) -> Vec<i64> {
+        let mut found = vec![];
+        self.each(&mut |what| {
+            let Criterion::Behaviour(behaviour) = what else {
+                return;
+            };
+            let then = match &behaviour.kind {
+                Kind::Sequence { then, .. } => Some(then),
+                _ => None,
+            };
+            for subject in [Some(&behaviour.event), then].into_iter().flatten() {
+                if let Subject::Action(id) = subject {
+                    found.push(*id);
+                }
+            }
+        });
+        found
+    }
+
     pub fn is_behavioural(&self) -> bool {
         let mut found = false;
         self.each(&mut |what| found |= matches!(what, Criterion::Behaviour(_)));

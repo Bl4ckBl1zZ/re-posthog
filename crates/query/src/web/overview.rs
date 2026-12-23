@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
-use super::{Built, Found, Pick, Results, Web, ask, in_session, is_page, timestamp};
+use super::{Built, Found, Pick, Results, Web, ask, in_session, timestamp};
 use crate::hogql::ast::{Expr, Query};
 use crate::hogql::build::*;
 use crate::insights::Insight;
@@ -43,7 +43,7 @@ fn item(key: &str, unit: Unit, value: &Value, previous: &Value, more_is_bad: boo
 /// One row: each number now and before.
 fn visits(web: &Web) -> Built<(Query, ())> {
     let wanted = ["$session_duration", "$is_bounce"];
-    let inner = web.sessions(is_page(), Pick::All, &wanted, vec![])?;
+    let inner = web.sessions(None, Pick::All, &wanted, vec![])?;
     let numbers = [
         "uniqIf(w_person, {when})",
         "sumIf(w_views, {when})",

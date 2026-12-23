@@ -19,6 +19,8 @@ export interface Cohort {
   last_calculation: string | null
   errors_calculating: number
   last_error_message: string | null
+  /** The last calculation worked, but not as somebody may expect. */
+  warning: string | null
   count: number | null
   last_import_total_count: number | null
   last_import_unmatched_count: number | null
@@ -41,6 +43,15 @@ export interface Member {
   distinct_ids: string[]
   properties: Record<string, unknown>
   created_at: string
+}
+
+export interface Calculation {
+  id: number
+  finished_at: string
+  duration_ms: number
+  /** Null if it failed. */
+  count: number | null
+  error_message: string | null
 }
 
 export interface Uses {
@@ -84,6 +95,18 @@ export const membersQuery = (teamId: number, id: number, page: number, calculate
         query: { limit: MEMBERS_PER_PAGE, offset: (page - 1) * MEMBERS_PER_PAGE },
         signal,
       }),
+  })
+
+/** The newest ones. `calculated` makes it load again after a calculation. */
+export const historyQuery = (teamId: number, id: number, calculated: string | null, errors: number) =>
+  queryOptions({
+    queryKey: ['cohorts', teamId, 'history', id, calculated, errors],
+    queryFn: ({ signal }) =>
+      request<Page<Calculation>>('GET', projectPath(teamId, `cohorts/${id}/calculation_history/`), {
+        query: { limit: 10 },
+        signal,
+      }),
+    placeholderData: (before) => before,
   })
 
 export const usageQuery = (teamId: number, id: number) =>

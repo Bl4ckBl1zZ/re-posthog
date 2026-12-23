@@ -30,6 +30,7 @@ async fn health_reports_the_version() {
     assert_eq!(status, StatusCode::OK);
     let body: serde_json::Value = serde_json::from_slice(&body).unwrap();
     assert_eq!(body["version"], env!("CARGO_PKG_VERSION"));
+    assert_eq!(body["commit"], "unknown");
 }
 
 #[tokio::test]

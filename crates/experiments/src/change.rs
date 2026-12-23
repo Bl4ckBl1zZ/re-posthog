@@ -1,10 +1,13 @@
 //! Creates and changes experiments. Everything that the flag needs happens in the same
 //! transaction, so an experiment and its flag always fit together.
 
+use std::sync::Arc;
+
 use app_core::activity::{self, Entry};
 use app_core::context::Context;
 use app_core::error::ApiError;
 use app_core::ids::UserId;
+use app_core::jobs::NewJob;
 use app_core::teams::Team;
 use app_flags::edit::{self, FlagChange};
 use app_flags::record::Record as Flag;
@@ -16,8 +19,17 @@ use sqlx::{Postgres, Transaction};
 use utoipa::ToSchema;
 
 use crate::holdouts::Holdout;
+use crate::merge::merge;
 use crate::metric::{Criteria, Metric, check_list};
-use crate::record::{Experiment, ExperimentView, State, baseline, show, variant_keys};
+use crate::record::{
+    Experiment, ExperimentView, State, baseline, cannot_freeze, is_frozen, show, variant_keys,
+};
+use crate::results::{Subject, participants};
+
+/// Names of cohorts that only have the people of a frozen experiment start with this.
+const SNAPSHOT: &str = "Exposure snapshot for experiment ";
+const FROZEN: &str =
+    "Added automatically when the experiment exposure was frozen to stop new enrollment.";
 
 type Result<T> = std::result::Result<T, ApiError>;
 
@@ -101,9 +113,13 @@ pub struct ExperimentChange {
     pub tags: Option<Vec<String>>,
     /// Allows metrics on events that this project has not received yet.
     pub allow_unknown_events: bool,
-    /// The version that was edited. If somebody changed the experiment since, the
-    /// change is refused.
+    /// The version that was edited. If somebody changed the experiment since, both
+    /// changes are merged. That needs `original_experiment`, and is refused if both
+    /// changed the same.
     pub version: Option<i32>,
+    /// The experiment as it was loaded, with `saved_metrics_ids`.
+    #[schema(value_type = Option<Object>)]
+    pub original_experiment: Option<Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
@@ -128,6 +144,8 @@ pub struct Work<'a> {
     pub team: &'a Team,
     pub user: Option<UserId>,
     pub db: Transaction<'static, Postgres>,
+    /// Why a change was refused with [`ApiError::Conflict`], for clients.
+    pub conflict: Option<Value>,
 }
 
 fn length(text: &str, most: usize, attr: &str) -> Result<()> {
@@ -138,6 +156,19 @@ fn length(text: &str, most: usize, attr: &str) -> Result<()> {
         }
         false => Ok(()),
     }
+}
+
+/// As they are stored: small letters, sorted, each once.
+pub fn tags(names: &[String]) -> Result<Vec<String>> {
+    let tags = names.iter().map(|tag| tag.trim().to_lowercase());
+    let mut tags: Vec<String> = tags.filter(|tag| !tag.is_empty()).collect();
+    tags.sort();
+    tags.dedup();
+    if tags.len() > 100 || tags.iter().any(|tag| tag.chars().count() > 255) {
+        let detail = "At most 100 tags with at most 255 characters each.";
+        return Err(ApiError::invalid("tags", detail));
+    }
+    Ok(tags)
 }
 
 fn object(value: Value, attr: &str) -> Result<Value> {
@@ -359,6 +390,7 @@ impl<'a> Work<'a> {
             team,
             user,
             db,
+            conflict: None,
         })
     }
 
@@ -369,6 +401,13 @@ impl<'a> Work<'a> {
         self.db.commit().await?;
         store().changed(self.team.id);
         shown.pop().ok_or(ApiError::NotFound)
+    }
+
+    /// For changes of many, whose new state nobody asks for.
+    pub async fn commit(self) -> Result<()> {
+        self.db.commit().await?;
+        store().changed(self.team.id);
+        Ok(())
     }
 
     pub async fn experiment(&mut self, id: i64) -> Result<Experiment> {
@@ -647,15 +686,7 @@ impl<'a> Work<'a> {
         }
         check_conclusion(&next.conclusion, &next.conclusion_comment)?;
         if let Some(tags) = &change.tags {
-            let tags = tags.iter().map(|tag| tag.trim().to_lowercase());
-            let mut tags: Vec<String> = tags.filter(|tag| !tag.is_empty()).collect();
-            tags.sort();
-            tags.dedup();
-            if tags.len() > 100 || tags.iter().any(|tag| tag.chars().count() > 255) {
-                let detail = "At most 100 tags with at most 255 characters each.";
-                return Err(ApiError::invalid("tags", detail));
-            }
-            next.tags = tags;
+            next.tags = self::tags(tags)?;
         }
         Ok(())
     }
@@ -886,16 +917,50 @@ pub fn check_conclusion(conclusion: &Option<String>, comment: &Option<String>) -
 impl Work<'_> {
     pub async fn update(&mut self, id: i64, mut change: ExperimentChange) -> Result<()> {
         let before = self.experiment(id).await?;
+        let flag = self.flag(before.feature_flag_id).await?;
         if change
             .version
             .is_some_and(|version| version != before.version)
         {
-            let detail = "This experiment changed since you started editing it. \
-                          Load the latest version and save again.";
-            return Err(ApiError::Conflict(detail.into()));
+            let links: Value = sqlx::query_scalar(
+                "SELECT coalesce(jsonb_agg(jsonb_build_object('id', saved_metric_id, \
+                 'metadata', metadata) ORDER BY id), '[]') FROM experiment_saved_metric_links \
+                 WHERE team_id = $1 AND experiment_id = $2",
+            )
+            .bind(self.team.id)
+            .bind(id)
+            .fetch_one(&mut *self.db)
+            .await?;
+            if let Err(clash) = merge(&mut change, &before, &links, flag.version) {
+                let detail = match (clash.fields.is_empty(), clash.metrics.is_empty()) {
+                    (false, _) => format!(
+                        "This experiment changed since you loaded it, and your update changes \
+                         fields that can't be merged ({}). Review the latest changes and try \
+                         again.",
+                        clash.fields.join(", ")
+                    ),
+                    (_, false) => "A metric on this experiment changed since you loaded it. \
+                                   Review the latest changes and try again."
+                        .into(),
+                    _ => "This experiment changed since you loaded it. Review the latest \
+                          changes and try again."
+                        .into(),
+                };
+                let mut body = json!({
+                    "type": "validation_error", "code": "conflict", "detail": detail,
+                    "attr": null, "current_version": before.version,
+                });
+                if !clash.fields.is_empty() {
+                    body["conflicting_fields"] = json!(clash.fields);
+                }
+                if !clash.metrics.is_empty() {
+                    body["conflicting_metric_uuids"] = json!(clash.metrics);
+                }
+                self.conflict = Some(body);
+                return Err(ApiError::Conflict(detail));
+            }
         }
         let config = FlagConfig::take(&mut change)?;
-        let flag = self.flag(before.feature_flag_id).await?;
         if change
             .feature_flag_key
             .as_ref()
@@ -1042,6 +1107,181 @@ impl Work<'_> {
         self.log(id, action, detail).await
     }
 
+    /// Why nobody can be kept out now.
+    async fn check_freezing(&mut self, id: i64) -> Result<(Experiment, Flag)> {
+        let experiment = self.experiment(id).await?;
+        Self::check_running(&experiment)?;
+        let flag = self.flag(experiment.feature_flag_id).await?;
+        if !flag.active {
+            return Err(refused(
+                "Cannot freeze a paused experiment. Resume it first.",
+            ));
+        }
+        if is_frozen(&flag.filters) {
+            return Err(refused("Experiment exposure is already frozen."));
+        }
+        match cannot_freeze(experiment.holdout_id, &flag) {
+            Some(detail) => Err(refused(detail)),
+            None => Ok((experiment, flag)),
+        }
+    }
+
+    /// Nobody new comes in, and those who take part keep their variants: every condition
+    /// of the flag also asks for a static cohort with them. The list is made before the
+    /// flag is locked, since that takes a while.
+    pub async fn freeze(
+        context: &Context,
+        team: &Arc<Team>,
+        user: Option<UserId>,
+        id: i64,
+    ) -> Result<()> {
+        let mut work = Work::start(context, team, user).await?;
+        work.check_freezing(id).await?;
+        drop(work);
+        let mut subject = Subject::load(context, team, id).await?;
+        let people = participants(context, &mut subject).await?;
+        let known: Vec<uuid::Uuid> =
+            sqlx::query_scalar("SELECT uuid FROM persons WHERE team_id = $1 AND uuid = ANY($2)")
+                .bind(team.id)
+                .bind(&people)
+                .fetch_all(&context.postgres)
+                .await?;
+        if people.is_empty() {
+            return Err(refused(
+                "No users have been exposed to this experiment yet, so freezing would stop it for \
+                 everyone. Wait until the experiment has recorded exposures.",
+            ));
+        }
+        let unknown = people.len() - known.len();
+        if unknown * 20 > people.len() {
+            return Err(refused(format!(
+                "{unknown} of this experiment's {} exposed users are anonymous or deleted, so they \
+                 have no person profile and cannot be held in a cohort. Freezing would remove \
+                 their variant. Freezing exposure requires an experiment whose exposed users are \
+                 identified.",
+                people.len()
+            )));
+        }
+
+        let mut work = Work::start(context, team, user).await?;
+        let (experiment, flag) = work.check_freezing(id).await?;
+        let name: String = format!("{SNAPSHOT}\"{}\"", experiment.name)
+            .chars()
+            .take(400)
+            .collect();
+        let cohort: i64 = sqlx::query_scalar(
+            "INSERT INTO cohorts (project_id, name, is_static, created_by) \
+             VALUES ($1, $2, true, $3) RETURNING id",
+        )
+        .bind(team.project_id)
+        .bind(name)
+        .bind(user)
+        .fetch_one(&mut *work.db)
+        .await?;
+        sqlx::query(
+            "INSERT INTO static_cohort_members (cohort_id, team_id, person_uuid) \
+             SELECT $1, $2, uuid FROM unnest($3::uuid[]) AS uuid",
+        )
+        .bind(cohort)
+        .bind(team.id)
+        .bind(&known)
+        .execute(&mut *work.db)
+        .await?;
+        // Counts its members, for queries and for the list of cohorts.
+        let mut count = NewJob::new(
+            "cohort_calculate",
+            json!({"cohort": cohort, "team": team.id}),
+        );
+        count.unique_key = Some(format!("{cohort}:{}", team.id));
+        count.max_attempts = 5;
+        context.jobs.enqueue_in(&mut work.db, count).await?;
+
+        let mut groups = flag.filters["groups"].clone();
+        for group in groups.as_array_mut().into_iter().flatten() {
+            let own = json!({"key": "id", "type": "cohort", "value": cohort, "operator": "in"});
+            let mut properties = group["properties"].as_array().cloned().unwrap_or_default();
+            properties.push(own);
+            group["properties"] = properties.into();
+            group["exposure_frozen"] = true.into();
+            group["exposure_frozen_cohort"] = cohort.into();
+            let before = group["description"].as_str().unwrap_or_default();
+            group["description"] = format!("{FROZEN} {before}").trim_end().into();
+        }
+        work.set_groups(&flag, groups).await?;
+        let detail = json!({"name": experiment.name, "changes": []});
+        work.log(id, "exposure_frozen", detail).await?;
+        work.commit().await
+    }
+
+    async fn set_groups(&mut self, flag: &Flag, groups: Value) -> Result<()> {
+        let change = FlagChange {
+            filters: Some(Map::from_iter([("groups".into(), groups)])),
+            ..FlagChange::default()
+        };
+        self.change_flag(flag.id, change).await.map(|_| ())
+    }
+
+    /// Lets new people in again. What was changed in the conditions meanwhile stays.
+    pub async fn unfreeze(&mut self, id: i64) -> Result<()> {
+        let experiment = self.experiment(id).await?;
+        Self::check_running(&experiment)?;
+        let flag = self.flag(experiment.feature_flag_id).await?;
+        if !is_frozen(&flag.filters) {
+            return Err(refused("Experiment exposure is not frozen."));
+        }
+        self.thaw(&flag).await?;
+        let detail = json!({"name": experiment.name, "changes": []});
+        self.log(id, "exposure_unfrozen", detail).await
+    }
+
+    async fn thaw(&mut self, flag: &Flag) -> Result<()> {
+        let mut groups = flag.filters["groups"].clone();
+        let mut cohorts = Vec::new();
+        for group in groups.as_array_mut().into_iter().flatten() {
+            let Some(group) = group.as_object_mut() else {
+                continue;
+            };
+            if group.remove("exposure_frozen") != Some(true.into()) {
+                continue;
+            }
+            let cohort = group.remove("exposure_frozen_cohort");
+            if let Some(cohort) = cohort.and_then(|cohort| cohort.as_i64()) {
+                cohorts.push(cohort);
+                let properties = group.get_mut("properties").and_then(Value::as_array_mut);
+                if let Some(properties) = properties {
+                    properties
+                        .retain(|filter| filter["type"] != "cohort" || filter["value"] != cohort);
+                }
+            }
+            let text = group.get("description").and_then(Value::as_str);
+            let text = text.map(|text| text.replace(FROZEN, "").trim().to_owned());
+            match text {
+                Some(text) if !text.is_empty() => {
+                    group.insert("description".into(), text.into());
+                }
+                _ => {
+                    group.remove("description");
+                }
+            }
+        }
+        self.set_groups(flag, groups).await?;
+        // Only the lists that were made for this, and that no other flag uses.
+        sqlx::query(
+            "UPDATE cohorts c SET deleted_at = now() WHERE c.project_id = $1 AND c.id = ANY($2) \
+             AND starts_with(c.name, $3) AND c.deleted_at IS NULL AND NOT EXISTS (\
+                SELECT FROM feature_flags f WHERE f.team_id = $4 AND f.deleted_at IS NULL \
+                AND f.filters @? format('$.groups[*].properties[*] ? \
+                    (@.type == \"cohort\" && @.value == %s)', c.id)::jsonpath)",
+        )
+        .bind(self.team.project_id)
+        .bind(&cohorts)
+        .bind(SNAPSHOT)
+        .bind(self.team.id)
+        .execute(&mut *self.db)
+        .await?;
+        Ok(())
+    }
+
     /// People keep the variant that they have: the flag does not change.
     pub async fn end(&mut self, id: i64, ending: Ending) -> Result<()> {
         let before = self.experiment(id).await?;
@@ -1166,6 +1406,19 @@ impl Work<'_> {
         self.save(&before, &next).await
     }
 
+    /// The copy of a web experiment changes the same on the page.
+    async fn keep_page(&mut self, source: i64, copy: i64) -> Result<()> {
+        sqlx::query(
+            "UPDATE experiments e SET variants = s.variants FROM experiments s \
+             WHERE s.id = $1 AND e.id = $2 AND s.variants IS NOT NULL",
+        )
+        .bind(source)
+        .bind(copy)
+        .execute(&mut *self.db)
+        .await?;
+        Ok(())
+    }
+
     /// Back to a draft. The flag stays as it is, so people keep their variants.
     pub async fn reset(&mut self, id: i64) -> Result<()> {
         let before = self.experiment(id).await?;
@@ -1180,6 +1433,11 @@ impl Work<'_> {
             conclusion_comment: None,
             ..before.clone()
         };
+        // A new start is for everybody again.
+        let flag = self.flag(before.feature_flag_id).await?;
+        if is_frozen(&flag.filters) && !flag.deleted {
+            self.thaw(&flag).await?;
+        }
         self.save(&before, &next).await
     }
 
@@ -1278,10 +1536,13 @@ impl Work<'_> {
             ..ExperimentChange::default()
         };
         if !is_other {
-            return self.create(change).await;
+            let copy = self.create(change).await?;
+            self.keep_page(source.id, copy).await?;
+            return Ok(copy);
         }
         let mut other = Work::start(self.context, target, self.user).await?;
         let id = other.create(change).await?;
+        other.keep_page(source.id, id).await?;
         other.db.commit().await?;
         store().changed(target.id);
         Ok(id)

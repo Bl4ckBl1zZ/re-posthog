@@ -8,8 +8,11 @@ mod api;
 mod fetch;
 mod fingerprint;
 mod jobs;
+mod messages;
 mod process;
+mod releases;
 mod rules;
+mod spikes;
 mod stack;
 mod symbols;
 #[cfg(test)]
@@ -29,5 +32,5 @@ pub fn knows_filter(filters: &serde_json::Value) -> bool {
 
 /// Handlers for the background jobs of this module.
 pub fn jobs() -> Vec<Arc<dyn JobHandler>> {
-    vec![Arc::new(jobs::Clean)]
+    vec![Arc::new(jobs::Clean), Arc::new(spikes::Spikes)]
 }

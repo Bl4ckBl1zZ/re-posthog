@@ -64,3 +64,11 @@ test('an action that is not there', async () => {
   renderApp('/project/1/actions/99')
   expect(await screen.findByText('Not found.')).toBeTruthy()
 })
+
+test('shows matching events before the action is saved', async () => {
+  const { user, world } = renderApp('/project/1/actions/32')
+  await user.click(await screen.findByRole('button', { name: 'Show events' }))
+  expect(await screen.findByText(/1,204 events match/)).toBeTruthy()
+  expect(within(screen.getByRole('table', { name: 'Matching events' })).getByText('user-1')).toBeTruthy()
+  expect(sent(world, 'POST', '/api/projects/1/actions/preview/')).toEqual([{ steps: [{ event: 'signed up' }] }])
+})

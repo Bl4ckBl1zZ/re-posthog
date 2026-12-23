@@ -746,7 +746,10 @@ pub fn csv(survey: &Survey, responses: &[Response]) -> String {
 
 /// Spreadsheets run what starts like a formula, and anybody can send an answer.
 fn cell_text(text: &str) -> String {
-    let risky = text.starts_with(['=', '+', '-', '@', '\t', '\r']) && text.parse::<f64>().is_err();
+    // Also behind spaces.
+    let is_formula = text.trim_start().starts_with(['=', '+', '-', '@']);
+    let risky = is_formula || text.starts_with(['\t', '\r', '\n']);
+    let risky = risky && text.parse::<f64>().is_err();
     let text = if risky {
         format!("'{text}")
     } else {
@@ -817,7 +820,10 @@ mod tests {
     #[test]
     fn cells() {
         assert_eq!(cell_text("a, \"b\""), "\"a, \"\"b\"\"\"");
-        assert_eq!(cell_text("=1+1"), "'=1+1");
+        for formula in ["=1+1", "  =1+1", "\u{a0}@SUM(A1)", "\t+1", "-1+1"] {
+            assert_eq!(cell_text(formula), format!("'{formula}"));
+        }
+        assert_eq!(cell_text("\n=1"), "\"'\n=1\"");
         assert_eq!(cell_text("-5"), "-5");
     }
 }

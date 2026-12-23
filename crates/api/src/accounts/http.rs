@@ -2,6 +2,7 @@
 
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::sync::Arc;
+use std::time::Duration;
 
 use app_core::client::ClientAddress;
 use app_core::error::{ApiError, ErrorBody};
@@ -12,8 +13,10 @@ use axum::extract::{
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header, request::Parts};
 use axum::middleware::Next;
 use axum::response::{IntoResponse, Response};
+use http_body_util::Limited;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize};
+use tower_http::timeout::TimeoutBody;
 use utoipa::{IntoParams, ToSchema};
 
 use super::Accounts;
@@ -60,6 +63,42 @@ pub async fn remember_peer(mut request: Request, next: Next) -> Response {
         request.extensions_mut().insert(ClientAddress(address));
     }
     PEER.scope(peer, next.run(request)).await
+}
+
+/// The largest body from someone who is not signed in and has no key.
+const STRANGER: usize = 64 * 1024;
+/// Between two parts of a body. The endpoints for events have limits of their own.
+const PAUSE: Duration = Duration::from_secs(60);
+
+/// Handlers read the body before they ask who sent it, and a list of numbers takes 30 times
+/// the memory of its text. So the sender of a large one has to be known first.
+pub async fn check_large(mut request: Request, next: Next) -> Response {
+    let path = request.uri().path();
+    let is_ours = path.starts_with("/api/") || path.trim_end_matches('/') == "/mcp";
+    // Its address is the permission, and it is not kept in memory.
+    let is_file = path == "/api/error_tracking/symbol_set_file";
+    let size = axum::body::HttpBody::size_hint(request.body()).upper();
+    let is_large = size.is_none_or(|size| size > STRANGER as u64);
+    if is_ours && !is_file && is_large {
+        let accounts = request.extensions().get::<Arc<Accounts>>().cloned();
+        if let Some(accounts) = accounts
+            && let Err(error) = accounts.check_known(request.headers()).await
+        {
+            if size.is_some() {
+                return error.into_response();
+            }
+            // It may still be a small one: some proxies do not say.
+            let limited = |body| axum::body::Body::new(Limited::new(body, STRANGER));
+            request = request.map(limited);
+        }
+    }
+    let path = request.uri().path();
+    let is_read_whole = is_ours || path.starts_with("/flags") || path.starts_with("/decide");
+    // Some handlers ask whether there is a body, which this wrapper does not tell.
+    if is_read_whole && !axum::body::HttpBody::is_end_stream(request.body()) {
+        request = request.map(|body| axum::body::Body::new(TimeoutBody::new(PAUSE, body)));
+    }
+    next.run(request).await
 }
 
 /// Each trusted proxy adds one address at the end. What is in front of those

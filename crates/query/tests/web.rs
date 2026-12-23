@@ -92,7 +92,7 @@ fn visits(team: &Team) -> Vec<Value> {
             "/pricing",
             json!({"plan": "pro"}),
         ),
-        add("s2", 2, "$pageview", "11 12:00:00", "/home", safari),
+        add("s2", 2, "$pageview", "11 12:00:00", "/home", safari.clone()),
         add(
             "s3",
             1,
@@ -156,7 +156,8 @@ fn visits(team: &Team) -> Vec<Value> {
             "$web_vitals",
             "11 12:00:00",
             "/home",
-            json!({"$web_vitals_LCP_value": 2000}),
+            // At the same time as the page, so the first event can be this one.
+            with(safari, json!({"$web_vitals_LCP_value": 2000})),
         ),
         add(
             "s3",
@@ -216,7 +217,21 @@ impl Site {
             variables_override: None,
             freshness: Freshness::CacheAllowed,
         };
-        self.engine.run(self.team.id, request).await
+        // Both ways to read sessions must say the same.
+        let again = QueryRequest {
+            query: request.query.clone(),
+            filters_override: None,
+            variables_override: None,
+            freshness: Freshness::CacheAllowed,
+        };
+        self.engine.read_stored_sessions(false);
+        let from_events = self.engine.run(self.team.id, again).await;
+        self.engine.read_stored_sessions(true);
+        let stored = self.engine.run(self.team.id, request).await;
+        if let (Ok(one), Ok(other)) = (&from_events, &stored) {
+            assert_eq!(sorted(&one.results), sorted(&other.results), "{kind}");
+        }
+        stored
     }
 
     async fn overview(&self, more: Value) -> Value {
@@ -251,6 +266,18 @@ impl Site {
         .await
         .unwrap()
     }
+}
+
+/// The most common values of a session have no fixed order if they are equally common.
+fn sorted(value: &Value) -> Value {
+    let Value::Array(list) = value else {
+        return value.clone();
+    };
+    let mut list: Vec<Value> = list.iter().map(sorted).collect();
+    if list.iter().all(Value::is_string) {
+        list.sort_by_key(Value::to_string);
+    }
+    list.into()
 }
 
 /// 1 and 1.0 are the same here.
@@ -325,7 +352,7 @@ async fn overview() {
     let answer = site.engine.run(site.team.id, request).await.unwrap();
     assert_same!(
         answer.results,
-        json!([["/home", [2, null], [2, null], [0.5, null], 1.0]])
+        json!([["/home", [2, 0], [2, 0], [0.5, null], 1.0]])
     );
     let ever = json!({"dateRange": {"date_from": "all"}});
     assert_eq!(visitors(ever).await, json!(["visitors", 3.0, null]));
@@ -411,7 +438,7 @@ async fn pages() {
         "properties": [{"key": "$pathname", "value": "/home", "type": "event"}]});
     assert_same!(
         site.stats("Page", one).await,
-        json!([["site.com/home", [2, null], [2, null], [0.5, null], 1.0]])
+        json!([["site.com/home", [2, 0], [2, 0], [0.5, null], 1.0]])
     );
     assert_eq!(
         site.values("InitialPage").await,
@@ -478,7 +505,8 @@ async fn sources_and_devices() {
         ("City", json!([[["DE", null], 1], [["US", "Boston"], 1]])),
         ("Language", json!([["en-US", 2], [null, 1]])),
         ("Timezone", json!([[-5.0, 1], [null, 2]])),
-        ("ExitClick", json!([["https://docs.site.com/x", 1]])),
+        // The last event of s3 is no click, and only that one counts, as in PostHog.
+        ("ExitClick", json!([])),
     ] {
         let mut found = site.values(breakdown).await;
         let rows = found.as_array_mut().unwrap();
@@ -791,7 +819,7 @@ async fn clicks_and_vitals() {
     // Links to a part of the same site are not to another one.
     assert_same!(
         answer.results,
-        json!([["https://shop.example.org/a", [1, null], [2, null]]])
+        json!([["https://shop.example.org/a", [1, 0], [2, 0]]])
     );
     let answer = site.run(kind, compare()).await.unwrap();
     assert_same!(
@@ -949,7 +977,7 @@ async fn sessions_are_those_of_the_table() {
         let query = format!(
             "SELECT {}, {} FROM (SELECT any(person_id) AS p, min(session.$start_timestamp) AS s,
                 any(session.$session_duration) AS d, count() AS v, any(session.$is_bounce) AS b
-             FROM events WHERE (timestamp {now} OR timestamp {before}) AND $session_id != ''
+             FROM events WHERE timestamp BETWEEN '2024-03-30' AND '2024-04-25' AND $session_id != ''
                 AND event IN ('$pageview', '$screen') AND {condition} GROUP BY $session_id)",
             numbers(now),
             numbers(before)

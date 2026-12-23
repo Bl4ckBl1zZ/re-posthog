@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
-use super::{Built, Found, Pick, Results, Web, ask, columns, is_page, timestamp};
+use super::{Built, Found, Pick, Results, Web, ask, columns, is_page, session_start, timestamp};
 use crate::filters::wrong;
 use crate::hogql::ast::{CompareOp, Expr, ExprKind, JoinKind, Query};
 use crate::hogql::build::*;
@@ -213,19 +213,20 @@ struct Table {
 }
 
 impl Web {
-    /// Each number now and before, as columns.
+    /// Each number now and before, as columns. Without a comparison there is nothing before,
+    /// which some tables of PostHog show as 0: `always`.
     fn pairs(&self, time: &Expr, numbers: &[&str], always: bool) -> Built<Vec<(Expr, String)>> {
         let mut out = vec![];
         for (index, number) in numbers.iter().enumerate() {
+            let of = |when| expr_template(number, &[("when", when)]);
             // Without a comparison, sessions from before the range count too.
             let now = match self.previous.is_some() || always {
-                true => self.now(time),
-                false => true.into(),
+                true => of(self.now(time))?,
+                false => of(true.into())?,
             };
-            let now = expr_template(number, &[("when", now)])?;
-            let before = match self.previous {
-                Some(_) => expr_template(number, &[("when", self.before(time))])?,
-                None => null(),
+            let before = match self.previous.is_some() || always {
+                true => of(self.before(time))?,
+                false => null(),
             };
             out.push((now, format!("m{index}")));
             out.push((before, format!("p{index}")));
@@ -291,7 +292,7 @@ impl Counting {
     }
 }
 
-/// Counts by a property of the events.
+/// Counts by a property of the events, and by their time, as in PostHog.
 fn by_event(web: &Web, breakdown: &Breakdown) -> Built<Table> {
     let goal = web.goal()?;
     let is_shown = match &goal {
@@ -347,10 +348,6 @@ fn by_event(web: &Web, breakdown: &Breakdown) -> Built<Table> {
 fn by_session(web: &Web, breakdown: &Breakdown) -> Built<Table> {
     let goal = web.goal()?;
     let with_bounces = web.node.include_bounce_rate == Some(true) && goal.is_none();
-    let is_shown = match &goal {
-        Some(goal) => or([is_page(), goal.clone()]),
-        None => is_page(),
-    };
     let mut wanted = breakdown.of_session.clone();
     let mut counting = Counting::new(
         goal.is_some(),
@@ -364,15 +361,12 @@ fn by_session(web: &Web, breakdown: &Breakdown) -> Built<Table> {
         counting = counting.with_bounces();
     }
     let mut more = vec![];
-    if let Some(goal) = goal {
-        let of = |text| {
-            let shown = parse_expr("{shown}")?;
-            expr_template(text, &[("goal", goal.clone()), ("shown", shown)])
-        };
-        more.push(("w_goals", of("countIf({shown} AND {goal})")?));
-        more.push(("w_buyer", of("anyIf(person_id, {shown} AND {goal})")?));
+    if let Some(goal) = &goal {
+        more.push(("w_goals", call("countIf", [goal.clone()])));
+        let person = field(["person_id"]);
+        more.push(("w_buyer", call("anyIf", [person, goal.clone()])));
     }
-    let inner = web.sessions(is_shown, Pick::All, &wanted, more)?;
+    let inner = web.sessions(goal.as_ref(), Pick::All, &wanted, more)?;
     let mut query = select([breakdown.value.clone().named("value")]);
     for (column, name) in counting.pairs(web, &field(["w_start"]))? {
         query = query.column(column.named(name));
@@ -394,7 +388,7 @@ fn with_bounces(web: &Web, breakdown: &Breakdown) -> Built<Table> {
     let is_page_table = web.node.breakdown_by.as_deref() == Some("Page");
     let numbers = |query: SelectBuilder, numbers: &[&str], time: &Expr| -> Built<Query> {
         let mut query = query;
-        for (column, name) in web.pairs(time, numbers, true)? {
+        for (column, name) in web.pairs(time, numbers, is_page_table)? {
             query = query.column(column.named(name));
         }
         Ok(query.group_by([field(["value"])]).build())
@@ -407,23 +401,17 @@ fn with_bounces(web: &Web, breakdown: &Breakdown) -> Built<Table> {
     let counts = numbers(
         counts,
         &["uniqIf(person_id, {when})", "countIf({when})"],
-        &time,
+        &session_start(),
     )?;
     let (value, sessions) = if is_page_table {
         let (value, mut wanted) = entry_page(web);
         wanted.push("$is_bounce");
-        let sessions = web.sessions(is_page(), Pick::NoPath, &wanted, vec![])?;
+        let sessions = web.sessions(None, Pick::NoPath, &wanted, vec![])?;
         (value, sessions)
     } else {
-        let first = expr_template(
-            "argMinIf({value}, timestamp, {shown})",
-            &[
-                ("value", breakdown.value.clone()),
-                ("shown", parse_expr("{shown}")?),
-            ],
-        )?;
+        let first = call("argMin", [breakdown.value.clone(), timestamp()]);
         let more = vec![("w_value", first)];
-        let sessions = web.sessions(is_page(), Pick::All, &["$is_bounce"], more)?;
+        let sessions = web.sessions(None, Pick::All, &["$is_bounce"], more)?;
         (field(["w_value"]), sessions)
     };
     let bounces = select([value.named("value")]).from_query(sessions, "w");
@@ -436,7 +424,8 @@ fn with_bounces(web: &Web, breakdown: &Breakdown) -> Built<Table> {
     let mut query = select([from("counts", "value").named("value")])
         .from_query(counts, "counts")
         .join_query(JoinKind::Left, bounces, "bounces", on("bounces"));
-    if is_page_table && web.node.include_avg_time_on_page == Some(true) {
+    let has_time = is_page_table && web.node.include_avg_time_on_page == Some(true);
+    if has_time {
         // The page after knows how long this one was open.
         let path = web.clean(property("$prev_pageview_pathname"));
         let is_after = parse_expr(
@@ -459,7 +448,11 @@ fn with_bounces(web: &Web, breakdown: &Breakdown) -> Built<Table> {
     metrics.push(BOUNCES);
     for (index, (table, at)) in tables.into_iter().enumerate() {
         let now = from(table, &format!("m{at}"));
-        let before = from(table, &format!("p{at}"));
+        let before = match (table, &web.previous) {
+            // So in PostHog, with nothing to compare to.
+            ("spent" | "bounces", None) if has_time => 0.0.into(),
+            _ => from(table, &format!("p{at}")),
+        };
         query = query
             .column(now.named(format!("m{index}")))
             .column(before.named(format!("p{index}")));
@@ -475,7 +468,7 @@ fn frustration(web: &Web, breakdown: &Breakdown) -> Built<Table> {
         "countIf({when} AND event = '$exception')",
     ];
     let mut query = select([breakdown.value.clone().named("value")]);
-    for (column, name) in web.pairs(&timestamp(), &numbers, false)? {
+    for (column, name) in web.pairs(&session_start(), &numbers, false)? {
         query = query.column(column.named(name));
     }
     let kinds = parse_expr("event IN ('$rageclick', '$dead_click', '$exception')")?;
@@ -557,11 +550,7 @@ fn build(web: &Web) -> Built<(Query, Shape)> {
     let is_known = |value| compare(CompareOp::NotEq, value, null());
     outer = match breakdown.missing {
         Missing::Shown => outer,
-        Missing::Hidden => outer.filter(is_known(field(["value"]))).filter(compare(
-            CompareOp::NotEq,
-            field(["value"]),
-            "",
-        )),
+        Missing::Hidden => outer.filter(is_known(field(["value"]))),
         Missing::FirstPart => outer.filter(is_known(part(1))),
         Missing::AnyPart => outer
             .filter(compare(CompareOp::Gt, part(1), 0))

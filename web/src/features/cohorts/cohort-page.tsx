@@ -22,9 +22,11 @@ import { formatNumber, plural } from '@/lib/format'
 import { useEdits } from '@/lib/use-edits'
 
 import {
+  type Calculation,
   type Cohort,
   cohortQuery,
   copyAsStatic,
+  historyQuery,
   type Member,
   MEMBERS_PER_PAGE,
   membersQuery,
@@ -125,6 +127,7 @@ function Details({ cohort }: { cohort: Cohort }) {
             {cohort.last_calculation !== null && ' The persons are those of the one before.'}
           </Banner>
         )}
+        {cohort.warning !== null && <Banner tone="warning">{cohort.warning}</Banner>}
         {unmatched > 0 && (
           <Banner tone="warning">
             {formatNumber(unmatched)} of the {formatNumber(cohort.last_import_total_count ?? 0)} IDs in the last list
@@ -134,6 +137,7 @@ function Details({ cohort }: { cohort: Cohort }) {
         <Settings cohort={cohort} />
         <Members cohort={cohort} />
         <Usage cohort={cohort} />
+        <History cohort={cohort} />
       </div>
       <DeleteCohort
         cohort={deleting ? cohort : null}
@@ -316,6 +320,40 @@ function Members({ cohort }: { cohort: Cohort }) {
           </Button>
         </div>
       )}
+    </Panel>
+  )
+}
+
+const historyColumns: Column<Calculation>[] = [
+  { id: 'finished_at', header: 'Calculated', cell: (row) => <TimeAgo value={row.finished_at} /> },
+  {
+    id: 'count',
+    header: 'Persons',
+    cell: (row) => (row.count === null ? (row.error_message ?? 'Failed') : formatNumber(row.count)),
+  },
+  {
+    id: 'duration_ms',
+    header: 'Took',
+    align: 'right',
+    belowOnPhone: true,
+    cell: (row) => `${formatNumber(Math.round(row.duration_ms / 100) / 10)} s`,
+  },
+]
+
+function History({ cohort }: { cohort: Cohort }) {
+  const teamId = useTeamId()
+  const history = useQuery(historyQuery(teamId, cohort.id, cohort.last_calculation, cohort.errors_calculating))
+  return (
+    <Panel title="Last calculations" flush>
+      <DataTable
+        label="Last calculations"
+        columns={historyColumns}
+        rows={history.data?.results}
+        rowKey={(row) => row.id}
+        error={history.error}
+        onRetry={() => void history.refetch()}
+        empty={<EmptyState title="Not calculated yet" />}
+      />
     </Panel>
   )
 }

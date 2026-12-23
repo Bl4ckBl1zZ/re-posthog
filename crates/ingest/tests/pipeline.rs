@@ -1139,7 +1139,7 @@ async fn live_events_only_for_readers() {
     )
     .await;
     drain(&world.context, fast()).await;
-    let mut reader = world.context.live.subscribe();
+    let mut reader = world.context.live.subscribe(world.team.id);
     append(
         &*world.context.log,
         &[event(&world.team, "seen", "d", 1, &json!({"a": 1}))],
@@ -1153,6 +1153,48 @@ async fn live_events_only_for_readers() {
     );
     assert!(live.properties.contains("\"a\":1"));
     assert!(reader.is_empty());
+}
+
+/// When all teams shared one channel, the burst pushed the event out before a page could
+/// read it, and its live view stayed empty.
+#[tokio::test]
+async fn a_burst_of_another_team_leaves_the_live_view_alone() {
+    let world = world(|_| {}).await;
+    let mut reader = world.context.live.subscribe(world.team.id);
+    let mut events = vec![event(&world.team, "watched", "d", 0, &json!({}))];
+    events.extend((1..=600).map(|n| event(&world.other, "burst", "d", n, &json!({}))));
+    append(&*world.context.log, &events).await;
+    drain(&world.context, fast()).await;
+    let live = reader.recv().await.expect("the event was pushed out");
+    assert_eq!((live.team_id, &*live.event), (world.team.id, "watched"));
+    assert!(reader.is_empty());
+}
+
+/// A page that reads nothing, with more events than there is room for.
+#[tokio::test]
+async fn a_slow_viewer_does_not_slow_the_events_down() {
+    let world = world(|_| {}).await;
+    let large = json!({"text": "x".repeat(100_000)});
+    let mut times = vec![];
+    let mut viewer = None;
+    for (team, is_watched) in [(&world.other, false), (&world.team, true)] {
+        if is_watched {
+            viewer = Some(world.context.live.subscribe(team.id));
+        }
+        let events: Vec<_> = (0..200).map(|n| event(team, "e", "d", n, &large)).collect();
+        append(&*world.context.log, &events).await;
+        let start = std::time::Instant::now();
+        drain(&world.context, fast()).await;
+        times.push(start.elapsed());
+        assert_eq!(stored(&world.context, team).await.len(), 200);
+    }
+    println!("without a viewer, and with a slow viewer: {times:?}");
+    assert!(
+        times[1] < times[0] * 3 + std::time::Duration::from_secs(1),
+        "{times:?}"
+    );
+    let waiting = viewer.unwrap().len();
+    assert!((1..200).contains(&waiting), "{waiting} events wait");
 }
 
 /// The install page of a new project waits for this.

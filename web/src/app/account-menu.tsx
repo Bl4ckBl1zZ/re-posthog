@@ -34,7 +34,14 @@ export function useSignOut() {
 
 function Version() {
   const version = useQuery(versionQuery)
-  return version.data && <p className="px-2 py-1 text-xs text-muted">Version {version.data.version}</p>
+  if (!version.data) return null
+  const { version: number, commit } = version.data
+  return (
+    <p className="px-2 py-1 text-xs text-muted">
+      Version {number}
+      {commit !== 'unknown' && ` (${commit.slice(0, 8)})`}
+    </p>
+  )
 }
 
 export function AccountMenu() {

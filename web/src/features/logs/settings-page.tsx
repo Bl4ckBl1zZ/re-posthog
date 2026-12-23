@@ -23,7 +23,7 @@ export function LogsSettingsPage() {
       <PageHeader
         title="Settings for logs and traces"
         back={
-          <Link to="/project/$teamId/logs" params={{ teamId: team.id }} className="text-accent hover:underline">
+          <Link to="/project/$teamId/logs" params={{ teamId: team.id }} className="hover:underline">
             Logs
           </Link>
         }
