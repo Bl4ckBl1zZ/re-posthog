@@ -25,7 +25,7 @@ use crate::model::{Definitions, FlagRow};
 use crate::record::Record;
 use crate::sdk::settings;
 use crate::store::{self, Deadline, object, store};
-use crate::{filters, matching};
+use crate::{filters, matching, turns};
 
 const TAG: &str = "feature_flags";
 /// Of more persons or groups, only a sample is read.
@@ -135,7 +135,13 @@ async fn count(
         undecodable: None,
     };
     let rows = store::load(context, team).await?;
-    let build = move || Definitions::new(vec![flag], rows.cohorts, rows.group_types);
+    let filters = [&flag.filters].into_iter();
+    let is_large = turns::are_large(filters.chain(rows.cohorts.iter().map(|row| &row.filters)));
+    let turn = turns::build(is_large).await?;
+    let build = move || {
+        let _turn = turn;
+        Definitions::new(vec![flag], rows.cohorts, rows.group_types)
+    };
     let definitions = tokio::task::spawn_blocking(build).await;
     let definitions = definitions.map_err(ApiError::internal)?;
     let settings = settings(team);

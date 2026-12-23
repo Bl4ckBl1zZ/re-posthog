@@ -24,6 +24,7 @@ use crate::local::{self, LocalDefinitions};
 use crate::matching;
 use crate::model::{CohortRow, Definitions, FlagRow, Format};
 use crate::request::COOKIELESS;
+use crate::turns;
 
 /// A change made elsewhere, such as to a cohort, is seen after this time. A
 /// change to a flag is seen at once.
@@ -172,6 +173,9 @@ pub fn store() -> &'static Store {
 /// take long, since patterns are compiled.
 type Build<T> = fn(&Team, Rows) -> (T, usize);
 
+/// Whether this needs a turn, see [`turns`]. Definitions for SDKs have no compiled patterns.
+type IsLarge = fn(&Rows) -> bool;
+
 impl Store {
     pub async fn definitions(
         &'static self,
@@ -187,6 +191,7 @@ impl Store {
         };
         let generation = self.generation(team);
         let cached = &self.evaluated;
+        let build = (Rows::have_large_patterns as IsLarge, build as Build<_>);
         cached.get(context, team, deadline, generation, build).await
     }
 
@@ -203,6 +208,7 @@ impl Store {
         };
         let generation = self.generation(team);
         let cached = &self.local;
+        let build = ((|_| false) as IsLarge, build as Build<_>);
         cached.get(context, team, deadline, generation, build).await
     }
 
@@ -255,7 +261,7 @@ impl<T: Send + Sync + 'static> Cached<T> {
         team: &Team,
         deadline: Deadline,
         generation: u64,
-        build: Build<T>,
+        build: (IsLarge, Build<T>),
     ) -> Result<Arc<T>, ApiError> {
         let known = self.entries(context).get(&team.id.0).await;
         // Not what is known to be outdated: a flag that was switched off must not stay on.
@@ -330,7 +336,7 @@ impl<T: Send + Sync + 'static> Cached<T> {
         context: &Context,
         team: &Team,
         generation: u64,
-        build: Build<T>,
+        build: (IsLarge, Build<T>),
     ) -> Flight<T> {
         let mut flights = lock(&self.flights);
         if let Some(flight) = flights.get(&team.id.0)
@@ -371,7 +377,7 @@ impl<T: Send + Sync + 'static> Cached<T> {
         context: &Context,
         team: &Team,
         generation: u64,
-        build: Build<T>,
+        build: (IsLarge, Build<T>),
         progress: &watch::Sender<Progress<T>>,
     ) -> Result<Arc<T>, ApiError> {
         let id = team.id.0;
@@ -389,8 +395,21 @@ impl<T: Send + Sync + 'static> Cached<T> {
             },
             (Ok((fingerprint, rows)), _) => {
                 progress.send_replace(Progress::Building);
+                let (is_large, build) = build;
+                let look = move || {
+                    let rows = rows.unwrap_or_default();
+                    (is_large(&rows), rows)
+                };
+                let looked = tokio::task::spawn_blocking(look).await;
+                let (is_large, rows) = looked.map_err(ApiError::internal)?;
+                // Old definitions are served meanwhile. The rows wait in memory: only they say
+                // whether there are large patterns.
+                let turn = turns::build(is_large).await?;
                 let team = team.clone();
-                let build = move || build(&team, rows.unwrap_or_default());
+                let build = move || {
+                    let _turn = turn;
+                    build(&team, rows)
+                };
                 let built = tokio::task::spawn_blocking(build).await;
                 let (value, size) = built.map_err(ApiError::internal)?;
                 Entry {
@@ -455,6 +474,13 @@ pub struct Rows {
     pub cohorts: Vec<CohortRow>,
     pub group_types: Vec<(String, i32)>,
     size: usize,
+}
+
+impl Rows {
+    pub fn have_large_patterns(&self) -> bool {
+        let flags = self.flags.iter().map(|flag| &flag.filters);
+        turns::are_large(flags.chain(self.cohorts.iter().map(|cohort| &cohort.filters)))
+    }
 }
 
 pub async fn load(context: &Context, team: &Team) -> Result<Rows, sqlx::Error> {

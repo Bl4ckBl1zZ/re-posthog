@@ -397,6 +397,12 @@ pub fn pattern_size(pattern: &str, allowed: usize) -> Result<usize, PatternError
     Pattern::new(pattern, allowed).map(|(_, size)| size)
 }
 
+/// About the most memory that a pattern can take. Compiles nothing.
+pub fn most_memory(pattern: &Value) -> usize {
+    let estimate = Estimate::new(&text(pattern));
+    estimate.map_or(0, |estimate| estimate.within(MAX_PATTERN_SIZE))
+}
+
 /// The key under which `created_at` of the person is found by `person_metadata` filters.
 pub fn person_created_at_key() -> String {
     format!("{PERSON_METADATA}created_at")

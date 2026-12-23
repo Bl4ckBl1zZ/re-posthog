@@ -15,7 +15,7 @@ use utoipa::ToSchema;
 use crate::record::{Document, Record, columns, log_change};
 use crate::sdk::REDACTED;
 use crate::store::{Deadline, store};
-use crate::{PAYLOAD_PURPOSE, filters, model};
+use crate::{PAYLOAD_PURPOSE, filters, model, turns};
 
 /// As in PostHog.
 const MAX_FLAGS: i64 = 2000;
@@ -519,7 +519,11 @@ impl<'a> Edit<'a> {
         if filters::patterns(&after).is_subset(&filters::patterns(&before)) {
             return Ok(());
         }
-        let sizes = move || (model::pattern_bytes(&before), model::pattern_bytes(&after));
+        let turn = turns::check(turns::are_large([&before, &after])).await?;
+        let sizes = move || {
+            let _turn = turn;
+            (model::pattern_bytes(&before), model::pattern_bytes(&after))
+        };
         let sizes = tokio::task::spawn_blocking(sizes).await;
         let (before, after) = sizes.map_err(ApiError::internal)?;
         let definitions = store()

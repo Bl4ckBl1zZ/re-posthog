@@ -12,6 +12,7 @@ use app_core::testing;
 use app_flags::evaluate::{self, Selection, Subject};
 use app_flags::model::Definitions;
 use app_flags::store::{self, Deadline};
+use app_flags::turns;
 use axum::Router;
 use axum::body::Body;
 use axum::http::Request;
@@ -553,6 +554,50 @@ async fn a_change_during_a_read_is_seen() {
         assert_eq!(gate.definitions(&project.team).await.flags.len(), 3);
         tokio::time::sleep(Duration::from_millis(20)).await;
     }
+}
+
+/// Large patterns wait until others are done, but no request waits for that.
+#[tokio::test]
+async fn old_flags_are_served_while_large_patterns_wait_for_their_turn() {
+    let (project, other) = (Project::start().await, Project::start().await);
+    let load = async |project: &Project| {
+        let start = Instant::now();
+        let deadline = Deadline::default();
+        let found = store::store().definitions(&project.context, &project.team, deadline);
+        (keys(&found.await.unwrap()).len(), start.elapsed())
+    };
+    assert_eq!(load(&project).await.0, 2);
+    let mut turns = vec![];
+    for _ in 0..turns::BUILDS {
+        turns.push(turns::build(true).await.unwrap());
+    }
+    // Look-behinds of varying length are cheap to compile for their size.
+    let properties = ["a", "b", "c"].map(|end| {
+        json!({"key": "a", "type": "person", "operator": "regex",
+               "value": format!("(?<=x{{0,20000}}){end}")})
+    });
+    let large = json!({"groups": [{"properties": properties, "rollout_percentage": 100}]});
+    flag(&project.context, &project.team, "large", large).await;
+    store::store().changed(project.team.id);
+    for _ in 0..3 {
+        let (count, time) = load(&project).await;
+        assert_eq!(count, 2, "there is no turn for the new one yet");
+        assert!(time < Duration::from_millis(600), "{time:?}");
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    // Others have no large patterns, and nothing in memory yet.
+    assert_eq!(load(&other).await.0, 2);
+    flag(&other.context, &other.team, "new", half()).await;
+    store::store().changed(other.team.id);
+    assert_eq!(load(&other).await.0, 3);
+
+    turns.pop();
+    let start = Instant::now();
+    while load(&project).await.0 == 2 {
+        assert!(start.elapsed() < Duration::from_secs(5));
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    assert_eq!(load(&project).await.0, 3);
 }
 
 #[tokio::test]

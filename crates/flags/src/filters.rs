@@ -8,7 +8,7 @@ use serde::de::IgnoredAny;
 use serde_json::{Map, Value, json};
 
 use crate::matching::{self, Operator, PatternError};
-use crate::{dates, model};
+use crate::{dates, model, turns};
 
 /// As in PostHog.
 const MAX_BYTES: usize = 512 * 1024;
@@ -219,7 +219,11 @@ pub async fn check_apart(
     filters: Map<String, Value>,
     stored: Option<Value>,
 ) -> Result<Value, ApiError> {
-    let check = move || check(&filters, stored.as_ref());
+    let turn = turns::check(turns::are_large(filters.values())).await?;
+    let check = move || {
+        let _turn = turn;
+        check(&filters, stored.as_ref())
+    };
     tokio::task::spawn_blocking(check)
         .await
         .map_err(ApiError::internal)?
