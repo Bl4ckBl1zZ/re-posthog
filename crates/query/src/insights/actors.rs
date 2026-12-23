@@ -13,7 +13,7 @@ use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use uuid::Uuid;
 
-use super::breakdown::{Breakdown, Kind};
+use super::breakdown::{Breakdown, Kind, is_other};
 use super::funnels::FunnelsQuery;
 use super::range::{DateInput, Interval, Range};
 use super::trends::{Job, TrendsQuery};
@@ -832,8 +832,12 @@ impl Insight<'_> {
                         let pairs = pairs.map(|(name, value)| ((*name).to_owned(), value.clone()));
                         let mut session = Value::Object(pairs.collect());
                         session["person"] = json!(owner(row).and_then(|id| owners.get(&id)));
-                        let id = session["session_id"].as_str().unwrap_or_default();
-                        known.insert(id.to_owned(), session);
+                        let id = session["session_id"]
+                            .as_str()
+                            .unwrap_or_default()
+                            .to_owned();
+                        session["id"] = id.as_str().into();
+                        known.insert(id, session);
                     }
                 }
                 Ok(known)
@@ -881,6 +885,7 @@ impl Insight<'_> {
         };
         let mut range = whole.clone();
         let is_total = query.is_total();
+        let mut active_until = range.to;
         if !is_total {
             let start = self.point_start(&point.day, &current)?;
             let start = match point.is_previous() {
@@ -894,6 +899,7 @@ impl Insight<'_> {
                     own.unwrap_or(start)
                 }
             };
+            active_until = start;
             range.from = start.max(whole.first());
             range.to = (whole.interval.shift(start, 1) - Duration::microseconds(1)).min(whole.to);
             range.is_widened = false;
@@ -904,8 +910,18 @@ impl Insight<'_> {
             _ => 0,
         };
         if days > 0 {
-            let end = if is_total { range.to } else { range.from };
-            range.from = end.date().and_time(Default::default()) - Duration::days(days - 1);
+            range.from = match is_total || whole.interval >= Interval::Day {
+                true => {
+                    let end = if is_total { range.to } else { range.from };
+                    end.date().and_time(Default::default()) - Duration::days(days - 1)
+                }
+                // As in the chart: so many hours, and the last one is whole.
+                false => {
+                    let end = whole.interval.shift(active_until, 1);
+                    range.to = end - Duration::microseconds(1);
+                    end - Duration::days(days)
+                }
+            };
             range.is_widened = false;
         }
         let job = Job {
@@ -915,7 +931,11 @@ impl Insight<'_> {
             is_previous: point.is_previous(),
             cohort: None,
         };
-        let query = self.trends_actors_query(&query, &job, point);
+        let shown = match is_other(&point.breakdown) {
+            true => self.shown_values(&query, point, place).await?,
+            false => vec![],
+        };
+        let query = self.trends_actors_query(&query, &job, point, &shown);
         let who = match super::trends::is_group_math(node) {
             true => self.who(node.math_group_type_index),
             false => self.person(),
@@ -923,17 +943,39 @@ impl Insight<'_> {
         Ok(Actors::Query(query.map_err(hogql)?.into(), who))
     }
 
+    /// The values with a line of their own. Everyone else is behind "Other".
+    async fn shown_values(
+        &self,
+        query: &TrendsQuery,
+        point: &DataPoint,
+        place: usize,
+    ) -> Result<Vec<Value>, ApiError> {
+        let mut answer = self.trends(&point.source).await?;
+        let lines = answer.results.as_array_mut().into_iter().flatten();
+        let lines = lines.filter(|line| {
+            let is_previous = line["compare_label"] == "previous";
+            // Formulas have the same values in all series.
+            let is_same = query.has_formulas() || line["order"] == place;
+            is_same && is_previous == point.is_previous() && !is_other(&line["breakdown_value"])
+        });
+        Ok(lines.map(|line| line["breakdown_value"].take()).collect())
+    }
+
     fn trends_actors_query(
         &self,
         query: &TrendsQuery,
         job: &Job<'_>,
         point: &DataPoint,
+        shown: &[Value],
     ) -> Result<Query, Error> {
         let mut by = vec![];
         if !point.breakdown.is_null() {
             let filter = query.breakdown_filter.as_ref();
             if let Some(breakdown) = Breakdown::new(filter, self.target, None)? {
                 by = breakdown.matches(&point.breakdown)?;
+                for value in shown {
+                    by.push(not(and(breakdown.matches(value)?)));
+                }
             }
         }
         let actor = self.trends_actor(job.node);
@@ -1197,7 +1239,7 @@ struct Row {
 fn unknown_actor(who: Who, id: &str, distinct_ids: Option<&Value>) -> Value {
     match who {
         Who::Group(index) => json!({"id": id, "group_type_index": index}),
-        Who::Session => json!({"session_id": id}),
+        Who::Session => json!({"id": id, "session_id": id}),
         _ => {
             let mut person = json!({"id": id, "is_unresolved": true});
             if let Some(ids) = distinct_ids {

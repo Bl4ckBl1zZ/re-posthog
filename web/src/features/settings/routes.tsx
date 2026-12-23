@@ -21,6 +21,31 @@ const project = createRoute({
   path: 'project',
   component: lazyRouteComponent(() => import('./project-page'), 'ProjectPage'),
 })
+const filters = createRoute({
+  getParentRoute: () => layout,
+  path: 'filters',
+  component: lazyRouteComponent(() => import('./filters-page'), 'FiltersPage'),
+})
+const autocapture = createRoute({
+  getParentRoute: () => layout,
+  path: 'autocapture',
+  component: lazyRouteComponent(() => import('./capture-pages'), 'AutocapturePage'),
+})
+const recordings = createRoute({
+  getParentRoute: () => layout,
+  path: 'recordings',
+  component: lazyRouteComponent(() => import('./capture-pages'), 'RecordingsPage'),
+})
+const retention = createRoute({
+  getParentRoute: () => layout,
+  path: 'retention',
+  component: lazyRouteComponent(() => import('./retention-page'), 'RetentionPage'),
+})
+const activity = createRoute({
+  getParentRoute: () => layout,
+  path: 'activity',
+  component: lazyRouteComponent(() => import('./activity-page'), 'ActivityPage'),
+})
 const install = createRoute({
   getParentRoute: () => layout,
   path: 'install',
@@ -58,7 +83,22 @@ const apiKeys = createRoute({
 })
 
 export const routes = [
-  layout.addChildren([index, project, install, serverKeys, organization, members, account, security, apiKeys]),
+  layout.addChildren([
+    index,
+    project,
+    filters,
+    autocapture,
+    recordings,
+    retention,
+    install,
+    serverKeys,
+    organization,
+    members,
+    activity,
+    account,
+    security,
+    apiKeys,
+  ]),
 ] as const
 
 declare module '@/app/routes' {

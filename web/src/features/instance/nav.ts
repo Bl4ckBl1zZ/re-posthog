@@ -10,7 +10,7 @@ export const nav: FeatureNav = {
       label: 'Instance',
       to: '/project/$teamId/instance',
       icon: Server,
-      keywords: 'status jobs disk log lag version admin',
+      keywords: 'status jobs disk log lag version admin deleted projects bring back restore',
       instanceAdmin: true,
     },
   ],

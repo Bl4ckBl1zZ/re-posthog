@@ -1,0 +1,183 @@
+#!/usr/bin/env python3
+"""Makes the exchange rates after 2024 again: migrations/clickhouse/0011_new_exchange_rates.{tsv.gz,day}
+
+    python3 -I tools/exchange-rates            download, and write both files
+    python3 -I tools/exchange-rates --from DIR use DIR/ecb.zip and DIR/treasury.json
+
+Commit the two files. Servers load them when they start with the new version, and never
+download anything themselves. Only the standard library is needed.
+
+Sources, both free to use and to pass on, also commercially:
+- European Central Bank, euro foreign exchange reference rates: every working day, about 30
+  currencies. "Free use" if the ECB is named as the source and changes are said:
+  https://www.ecb.europa.eu/services/using-our-site/disclaimer/html/index.en.html
+  Our change: they are divided by the rate of the dollar, and rounded to 7 digits.
+- U.S. Treasury, Fiscal Service, Treasury Reporting Rates of Exchange: every quarter, and in
+  between when a rate moves much. "Free, without restriction":
+  https://fiscaldata.treasury.gov/api-documentation/#license-and-authorization
+
+A day without a rate has that of the day before, as in PostHog's own file for the years until 2024.
+"""
+import argparse
+import csv
+import datetime as dt
+import gzip
+import io
+import json
+import pathlib
+import sys
+import urllib.request
+import zipfile
+
+ECB = "https://www.ecb.europa.eu/stats/eurofxref/eurofxref-hist.zip"
+TREASURY = (
+    "https://api.fiscaldata.treasury.gov/services/api/fiscal_service/v1/accounting/od/rates_of_exchange"
+    "?filter=record_date:gte:2024-12-31&page[size]=10000"
+    "&fields=country_currency_desc,exchange_rate,effective_date"
+)
+FIRST = dt.date(2025, 1, 1)
+MIGRATIONS = pathlib.Path(__file__).resolve().parent.parent / "migrations" / "clickhouse"
+
+# Units of a currency for one euro, fixed by law: the CFA and CFP francs and others that are tied
+# to it, and currencies that the euro has replaced.
+PER_EURO = {
+    "BAM": 1.95583, "CVE": 110.265, "KMF": 491.96775, "STN": 24.5, "XAF": 655.957, "XOF": 655.957,
+    "XPF": 119.331742, "HRK": 7.5345, "LTL": 3.4528, "LVL": 0.702804, "MTL": 0.4293, "SKK": 30.126,
+}  # fmt: skip
+# The lev was replaced on this day. Until then the ECB has it.
+LEV_ENDS, LEV = dt.date(2026, 1, 1), 1.95583
+# Tied to another currency: `(which, how many for one of it)`.
+TIED = {"BND": ("SGD", 1), "BTN": ("INR", 1), "GIP": ("GBP", 1), "LSL": ("ZAR", 1), "NAD": ("ZAR", 1),
+        "SZL": ("ZAR", 1), "MOP": ("HKD", 1.03)}  # fmt: skip
+
+# How the Treasury calls the other currencies that PostHog's file has.
+NAMES = {
+    "AED": "United Arab Emirates-Dirham", "AFN": "Afghanistan-Afghani", "ALL": "Albania-Lek",
+    "AMD": "Armenia-Dram", "ANG": ("Netherlands Antilles-Guilder", "Curacao-Caribbean Guilder"),
+    "AOA": "Angola-Kwanza", "ARS": "Argentina-Peso", "AZN": "Azerbaijan-Manat", "BBD": "Barbados-Dollar",
+    "BDT": "Bangladesh-Taka", "BHD": "Bahrain-Dinar", "BIF": "Burundi-Franc", "BMD": "Bermuda-Dollar",
+    "BOB": "Bolivia-Boliviano", "BSD": "Bahamas-Dollar", "BWP": "Botswana-Pula", "BYN": "Belarus-New Ruble",
+    "BZD": "Belize-Dollar", "CDF": "Democratic Republic Of Congo-Congolese Franc", "CLP": "Chile-Peso",
+    "COP": "Colombia-Peso", "CRC": "Costa Rica-Colon", "DJF": "Djibouti-Franc",
+    "DOP": "Dominican Republic-Peso", "DZD": "Algeria-Dinar", "EGP": "Egypt-Pound", "ERN": "Eritrea-Nakfa",
+    "ETB": "Ethiopia-Birr", "FJD": "Fiji-Dollar", "GEL": "Georgia-Lari", "GHS": "Ghana-Cedi",
+    "GMD": "Gambia-Dalasi", "GNF": "Guinea-Franc", "GTQ": "Guatemala-Quetzal", "GYD": "Guyana-Dollar",
+    "HNL": "Honduras-Lempira", "HTG": "Haiti-Gourde", "IQD": "Iraq-Dinar", "IRR": "Iran-Rial",
+    "JMD": "Jamaica-Dollar", "JOD": "Jordan-Dinar", "KES": "Kenya-Shilling", "KGS": "Kyrgyzstan-Som",
+    "KHR": "Cambodia-Riel", "KWD": "Kuwait-Dinar", "KYD": "Cayman Islands-Dollar", "KZT": "Kazakhstan-Tenge",
+    "LAK": "Laos-Kip", "LBP": "Lebanon-Pound", "LKR": "Sri Lanka-Rupee", "LRD": "Liberia-Dollar",
+    "LYD": "Libya-Dinar", "MAD": "Morocco-Dirham", "MDL": "Moldova-Leu", "MGA": "Madagascar-Ariary",
+    "MKD": "Republic Of North Macedonia-Denar", "MMK": "Myanmar-Kyat", "MNT": "Mongolia-Tugrik",
+    "MRU": "Mauritania-Ouguiya", "MUR": "Mauritius-Rupee", "MVR": "Maldives-Rufiyaa", "MWK": "Malawi-Kwacha",
+    "MZN": "Mozambique-Metical", "NGN": "Nigeria-Naira", "NIO": "Nicaragua-Cordoba", "NPR": "Nepal-Rupee",
+    "OMR": "Oman-Rial", "PAB": "Panama-Dolares", "PEN": "Peru-Sol", "PGK": "Papua New Guinea-Kina",
+    "PKR": "Pakistan-Rupee", "PYG": "Paraguay-Guarani", "QAR": "Qatar-Riyal", "RSD": "Serbia-Dinar",
+    "RUB": "Russia-Ruble", "RWF": "Rwanda-Franc", "SAR": "Saudi Arabia-Riyal", "SBD": "Solomon Islands-Dollar",
+    "SCR": "Seychelles-Rupee", "SDG": "Sudan-Pound", "SRD": "Suriname-Dollar",
+    "SSP": "South Sudan-Sudanese Pound", "SYP": "Syria-Pound", "TJS": "Tajikistan-Somoni",
+    "TMT": "Turkmenistan-New Manat", "TND": "Tunisia-Dinar", "TOP": "Tonga-Pa'Anga",
+    "TTD": "Trinidad & Tobago-Dollar", "TWD": "Taiwan-Dollar", "TZS": "Tanzania-Shilling",
+    "UAH": "Ukraine-Hryvnia", "UGX": "Uganda-Shilling", "UYU": "Uruguay-Peso", "UZS": "Uzbekistan-Som",
+    "VES": "Venezuela-Bolivar Soberano", "VND": "Vietnam-Dong", "VUV": "Vanuatu-Vatu",
+    "WST": "Western Samoa-Tala", "XCD": "Grenada-East Caribbean Dollar", "YER": "Yemen-Rial",
+    "ZMW": "Zambia-New Kwacha",
+}  # fmt: skip
+# No free source has these: they keep the last rate of the file until 2024.
+WITHOUT = {"AWG", "BTC"}
+
+
+def read(url):
+    request = urllib.request.Request(url, headers={"User-Agent": "exchange-rates"})
+    with urllib.request.urlopen(request, timeout=60) as answer:
+        return answer.read()
+
+
+def fill(days, known):
+    """A rate for each day: that of the day, or of the last day before it."""
+    dates, at, last, out = sorted(known), 0, None, []
+    for day in days:
+        while at < len(dates) and dates[at] <= day:
+            last, at = known[dates[at]], at + 1
+        out.append(last)
+    return out
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--from", dest="folder", type=pathlib.Path)
+    folder = parser.parse_args().folder
+    ecb = (folder / "ecb.zip").read_bytes() if folder else read(ECB)
+    treasury = (folder / "treasury.json").read_bytes() if folder else read(TREASURY)
+
+    # The last rate of each currency in the older file.
+    old = {}
+    with gzip.open(MIGRATIONS / "0004_exchange_rates.tsv.gz", "rt") as lines:
+        for line in lines:
+            currency, month, rates = line.rstrip("\n").split("\t")
+            if month == "202412":
+                old[currency] = json.loads(rates)[-1]
+
+    archive = zipfile.ZipFile(io.BytesIO(ecb))
+    table = csv.DictReader(io.TextIOWrapper(archive.open(archive.namelist()[0]), "utf-8"))
+    euro = {}  # Units for one euro, by currency and day.
+    for row in table:
+        day = dt.date.fromisoformat(row.pop("Date"))
+        if day < FIRST - dt.timedelta(days=14):
+            continue
+        for currency, rate in row.items():
+            if currency and rate and rate != "N/A":
+                euro.setdefault(currency.strip(), {})[day] = float(rate)
+    last = max(euro["USD"])
+    if last < dt.date.today() - dt.timedelta(days=7) and not folder:
+        sys.exit(f"The ECB's file ends on {last}.")
+    days = [FIRST + dt.timedelta(days=n) for n in range((last - FIRST).days + 1)]
+    dollar = fill(days, euro["USD"])
+
+    reported = {}
+    for row in json.loads(treasury)["data"]:
+        day = dt.date.fromisoformat(row["effective_date"])
+        reported.setdefault(row["country_currency_desc"], {})[day] = float(row["exchange_rate"])
+
+    rates = {"USD": [1.0] * len(days), "EUR": [1 / one for one in dollar]}
+    for currency, known in euro.items():
+        if currency in old and currency not in rates and max(known) >= FIRST:
+            rates[currency] = [per / one for per, one in zip(fill(days, known), dollar)]
+    rates["BGN"] = [LEV / one if day >= LEV_ENDS else rate for day, one, rate in zip(days, dollar, rates["BGN"])]
+    for currency, per in PER_EURO.items():
+        rates[currency] = [per / one for one in dollar]
+    for currency, (other, per) in TIED.items():
+        rates[currency] = [rate * per for rate in rates[other]]
+    for currency, names in NAMES.items():
+        known = {}
+        for name in [names] if isinstance(names, str) else names:
+            if name not in reported:
+                sys.exit(f"The Treasury has no rate for {name}.")
+            known |= reported[name]
+        rates[currency] = fill(days, known)
+    for currency in WITHOUT:
+        rates[currency] = [old[currency]] * len(days)
+    if set(rates) != set(old):
+        sys.exit(f"Not the same currencies as before: {sorted(set(rates) ^ set(old))}")
+
+    # Changes that a mistake in the lists above would make. Look at them.
+    for currency, own in sorted(rates.items()):
+        if None in own or min(own) <= 0:
+            sys.exit(f"{currency} has days without a rate.")
+        for day, before, now in zip(["2025-01-01", *days[1:]], [old[currency], *own], own):
+            if not 0.8 < now / before < 1.25:
+                print(f"{currency} went from {before:.7g} to {now:.7g} on {day}")
+
+    lines = [f"\t0\t[{last:%Y%m%d}]\n"]
+    for currency, own in sorted(rates.items()):
+        months = {}
+        for day, rate in zip(days, own):
+            months.setdefault(f"{day:%Y%m}", []).append(f"{rate:.7g}")
+        lines += [f"{currency}\t{month}\t[{','.join(list_)}]\n" for month, list_ in months.items()]
+    # Without a time in it, the same rates give the same file.
+    data = gzip.compress("".join(lines).encode(), 9, mtime=0)
+    (MIGRATIONS / "0011_new_exchange_rates.tsv.gz").write_bytes(data)
+    (MIGRATIONS / "0011_new_exchange_rates.day").write_text(f"{last}\n", newline="\n")
+    print(f"{len(rates)} currencies until {last}, {len(data)} bytes")
+
+
+main()

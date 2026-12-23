@@ -242,6 +242,8 @@ class Run:
     def go_on_from(self, loaded):
         """After a stop: the same recording, and the project it was made in."""
         for name, value in self.identity().items():
+            if name == "definitions" and os.environ.get("QUESTIONS"):
+                continue   # new questions to the same project, see broad.py
             if loaded["meta"][name] != value:
                 raise RuntimeError(f"the parts were made with another {name}, delete them to start again")
         if self.traffic.n:

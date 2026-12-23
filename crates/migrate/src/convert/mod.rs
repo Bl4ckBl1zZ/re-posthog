@@ -32,7 +32,7 @@ use serde::Serialize;
 use serde_json::Value;
 
 pub use action::convert_action;
-pub use cohort::{CohortRow, convert_cohort};
+pub use cohort::{CohortRow, cohort_columns, convert_cohort};
 pub use dashboard::{convert_dashboard_filters, convert_tile_overrides};
 pub use flag::{FlagRow, OldForms, convert_flag};
 pub use insight::convert_insight;

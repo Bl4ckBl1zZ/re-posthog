@@ -64,6 +64,8 @@ def show(a, b, args):
     if a["meta"].get("run") == b["meta"].get("run"):
         print("both are the same recording, that proves nothing")
         return True
+    if a["meta"].get("kind") == "mixed":   # its sections are never the usual ones
+        args.sections = args.sections or a["meta"]["sections"]
     failures, fine, notes = judge(a, b, pathlib.Path(args.accepted).read_text(encoding="utf-8"), args.sections)
     if args.only:
         failures = [found for found in failures if any(word in found[0] for word in args.only)]

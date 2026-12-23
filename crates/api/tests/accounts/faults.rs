@@ -216,12 +216,13 @@ async fn a_reset_leaves_an_organisation_with_nobody_else() {
         let leave = json!({ "leave_organizations": [organization] });
         let done = complete(&server, &token, leave).await;
         assert_eq!(done.status, status, "{}", done.body);
-        let exists: bool =
-            sqlx::query_scalar("SELECT EXISTS (SELECT 1 FROM organizations WHERE id = $1)")
-                .bind(organization)
-                .fetch_one(&server.pool)
-                .await
-                .unwrap();
+        let exists: bool = sqlx::query_scalar(
+            "SELECT deletion_requested_at IS NULL FROM organizations WHERE id = $1",
+        )
+        .bind(organization)
+        .fetch_one(&server.pool)
+        .await
+        .unwrap();
         assert_eq!(exists, status == 409);
         if status == 409 {
             // It works without leaving.
@@ -327,4 +328,34 @@ async fn the_operator_makes_a_link() {
         .expect(200);
     let unknown = app_api::accounts::reset_link(&server.pool, site, "nobody@example.com");
     assert!(unknown.await.is_err());
+}
+
+/// Runs the program itself, as someone on the server would.
+#[tokio::test]
+async fn the_command_prints_a_link() {
+    let server = Server::new(false).await;
+    let person = server.person().await;
+    let run = |email: &str| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_analytics"))
+            .args(["reset-password", email])
+            .env("PUBLIC_URL", "https://analytics.example.com")
+            .env("SECRET_KEY", "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=")
+            .output()
+            .unwrap()
+    };
+    let done = run(&person.email);
+    let errors = String::from_utf8(done.stderr).unwrap();
+    assert!(done.status.success(), "{errors}");
+    let link = String::from_utf8(done.stdout).unwrap();
+    assert!(link.starts_with("https://analytics.example.com/reset/"));
+    let token = link_token(link.trim());
+    complete(&server, &token, json!({})).await.expect(200);
+    let body = login(&person.email, NEW);
+    let who = server.post(&As::Nobody, "/api/login/", body).await;
+    who.expect(200);
+
+    let unknown = run("nobody@example.com");
+    assert!(!unknown.status.success() && unknown.stdout.is_empty());
+    let errors = String::from_utf8(unknown.stderr).unwrap();
+    assert!(errors.contains("no active user"), "{errors}");
 }

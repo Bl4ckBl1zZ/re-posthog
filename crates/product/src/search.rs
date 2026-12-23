@@ -35,7 +35,7 @@ struct Entity {
     extra: &'static str,
 }
 
-const ENTITIES: [Entity; 12] = [
+const ENTITIES: [Entity; 13] = [
     Entity {
         name: "insight",
         scope: "insight",
@@ -113,6 +113,15 @@ const ENTITIES: [Entity; 12] = [
         name: "experiment",
         scope: "experiment",
         rows: "experiments WHERE team_id = $2 AND deleted_at IS NULL AND $1 > 0 AND $3 > 0",
+        id: "id::text",
+        title: "name",
+        more: "description",
+        extra: "'name', name, 'description', description",
+    },
+    Entity {
+        name: "survey",
+        scope: "survey",
+        rows: "surveys WHERE team_id = $2 AND $1 > 0 AND $3 > 0",
         id: "id::text",
         title: "name",
         more: "description",

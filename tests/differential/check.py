@@ -48,7 +48,7 @@ class Expected:
                         self.values[distinct_id, key].add(properties[key])
 
     def was_sent(self, person_ids, key, value):
-        return isinstance(value, str) and any(value in self.values[name, key] for name in person_ids)
+        return isinstance(value, (str, int)) and any(value in self.values[name, key] for name in person_ids)
 
 
 def problems(answers, expected, sections, label):

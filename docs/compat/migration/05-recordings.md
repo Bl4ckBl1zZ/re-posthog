@@ -119,4 +119,6 @@ MinIO's files on disk (`xl.meta`) and SeaweedFS volumes cannot be read directly.
 
 Store window id, event JSON unchanged, first and last time, and keep `session_id`, `distinct_id`, counters and `first_url`. Verify per session: number of events, first and last timestamp, and a hash over the sorted list of `(window id, sha256 of the event text)`.
 
+`migrate verify --recordings` reads the blocks at the source again and compares them with those that are kept here. It stops `cutover` when a recording or a part of it is missing, has other content, or was deleted at the source but not here. The next `migrate copy --recordings` does these days again. Copied parts that the source no longer has are only a warning, since recordings expire there. It reads as much from the object store as the copy does, so it takes about as long. Each copy has to be compared again before `cutover` goes on.
+
 Recordings are linked to events by `$session_id` in the event properties, and to notebooks, comments, playlists (`posthog_sessionrecordingplaylist`, `posthog_sessionrecordingplaylistitem`) and `posthog_sharingconfiguration` by session id. Keep the ids.

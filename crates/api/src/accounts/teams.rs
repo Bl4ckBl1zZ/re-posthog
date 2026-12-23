@@ -22,14 +22,14 @@ const MAX_TOKEN: usize = 200;
 macro_rules! team_by {
     ($condition:literal) => {
         concat!(
-            "SELECT t.id, t.project_id, p.organization_id, t.api_token, t.timezone,
+            "SELECT t.id, t.project_id, live.organization_id, t.api_token, t.timezone,
                 t.week_starts_monday, t.anonymize_ips, t.person_properties_current,
                 t.person_processing_opt_out, t.cookieless_enabled,
                 CASE WHEN isfinite(t.drop_events_older_than)
                     THEN extract(epoch FROM t.drop_events_older_than)::bigint END AS drop_seconds,
                 t.replay_enabled, t.replay_retention_days, t.test_account_filters,
                 t.path_cleaning_filters, array_remove(t.app_urls, NULL) AS app_urls, t.settings
-             FROM teams t JOIN projects p ON p.id = t.project_id WHERE ",
+             FROM teams t JOIN live_teams live ON live.id = t.id WHERE ",
             $condition
         )
     };
@@ -183,6 +183,23 @@ impl Directory {
             pool,
             by_token: Lookup::new(bytes / 2),
             by_id: Lookup::new(bytes / 2),
+        }
+    }
+
+    /// The same without the tokens at hand.
+    pub async fn forget_ids(&self, teams: &[TeamId]) {
+        let ids: Vec<i64> = teams.iter().map(|id| id.0).collect();
+        let tokens = sqlx::query_as("SELECT id, api_token FROM teams WHERE id = ANY($1)")
+            .bind(&ids)
+            .fetch_all(&self.pool)
+            .await;
+        // Without them, what is known goes by itself after a few seconds.
+        let tokens: Vec<(i64, String)> = tokens.unwrap_or_default();
+        for id in ids {
+            self.forget(id, &[]).await;
+        }
+        for (id, token) in tokens {
+            self.forget(id, &[&token]).await;
         }
     }
 

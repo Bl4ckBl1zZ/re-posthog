@@ -21,6 +21,17 @@ test('shows the state and runs a failed job again', async () => {
   expect(await screen.findByText('There are no such jobs.')).toBeTruthy()
 })
 
+test('brings a deleted project back while its data is there', async () => {
+  const { user, world } = renderApp('/project/1/instance', asAdmin)
+  const table = within(await screen.findByRole('table', { name: 'Deleted projects and organisations' }))
+  await user.click(await table.findByRole('button', { name: 'Bring back Old shop' }))
+  expect(await screen.findByText('Old shop is back')).toBeTruthy()
+  expect(instance(world).deletions[0]?.state).toBe('cancelled')
+  expect(await table.findByText('Stays')).toBeTruthy()
+  // The other one is gone for good.
+  expect(table.queryByRole('button', { name: /Bring back/ })).toBeNull()
+})
+
 test('says what needs a look', async () => {
   renderApp('/project/1/instance', (world) => {
     asAdmin(world)

@@ -152,7 +152,9 @@ pub(super) async fn run(insight: &Insight<'_>, node: &Value) -> Result<QueryResp
 
     let labels: Vec<String> = starts.iter().map(|(_, start)| range.label(start)).collect();
     let days: Vec<String> = starts.iter().map(|(_, start)| range.day(start)).collect();
-    let results = STATUSES.iter().map(|status| {
+    // Without an interval there is nothing to show, as in PostHog.
+    let statuses = STATUSES.iter().filter(|_| !starts.is_empty());
+    let results = statuses.map(|status| {
         let mut all = vec![0.0; starts.last().map_or(0, |(index, _)| index + 1)];
         for row in rows.iter().filter(|row| row[1] == *status) {
             let place = usize::try_from(int(&row[0])).unwrap_or(usize::MAX);

@@ -23,7 +23,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 
 import check
 import compare
-from broad import Broad
+from broad import Broad, point_of
 import collect
 from collect import Gone, Run, Side, load, save, tidy
 from diff import judge, recognised
@@ -521,6 +521,36 @@ class AddressTest(unittest.TestCase):
                 side.rows("SELECT 1")
 
 
+class WideTest(unittest.TestCase):
+    def differences(self, a, b, accepted=""):
+        meta = {"seed": 1, "events": 1, "namespace": "r~", "sections": ["random"]}
+        sides = [{"meta": meta, "random": {"utc trends 01": {"rows": rows, "has_more": more}}} for rows, more in ((a, None), (b, False))]
+        return [path for path, *_ in compare.compare(*sides, compare.Accepted(accepted))[0]]
+
+    def test_only_equal_values_change_places(self):
+        def rows(*pairs):
+            return [{"breakdown_value": name, "count": count, "data": [count]} for name, count in pairs]
+
+        self.assertEqual(self.differences(rows(("a", 2), ("b", 1), ("c", 1)), rows(("a", 2), ("c", 1), ("b", 1))), [])
+        self.assertTrue(self.differences(rows(("a", 2), ("b", 1)), rows(("b", 1), ("a", 2))))
+        self.assertTrue(self.differences(rows(("a", 2), ("b", 1)), rows(("a", 1), ("b", 2))))
+        self.assertTrue(self.differences(rows(("a", 1), ("b", 1)), rows(("a", 1), ("c", 1))))
+
+    def test_null_is_like_absent_but_not_like_empty(self):
+        self.assertEqual(self.differences([{"label": "a", "data": None}], [{"label": "a"}]), [])
+        self.assertTrue(self.differences([{"label": "a", "data": None}], [{"label": "a", "data": []}]))
+        self.assertTrue(self.differences([{"label": "a", "count": None}], [{"label": "a", "count": 0}]))
+
+    def test_within_and_more(self):
+        rule = '[[accept]]\npath = "random/*/rows/*/{}"\nreason = "only for this test, long enough"\n{}'
+        near = rule.format("count", "within = 1e-6")
+        self.assertEqual(self.differences([{"count": 1.0}], [{"count": 1.0000001}], near), [])
+        self.assertTrue(self.differences([{"count": 1.0}], [{"count": 1.001}], near))
+        more = rule.format("data", "more = true")
+        self.assertEqual(self.differences([{"data": [1, 2, 3]}], [{"data": [3, 1]}], more), [])
+        self.assertTrue(self.differences([{"data": [1, 2]}], [{"data": [1, 4]}], more))
+
+
 class PartsTest(unittest.TestCase):
     """A recording that is stopped goes on, and nothing that a stop broke is kept."""
 
@@ -585,12 +615,38 @@ class PartsTest(unittest.TestCase):
         self.assertEqual(broad.behind({"source": query, "funnelStep": -2, "funnelStepBreakdown": 5})["point"],
                          {"funnelStep": -2, "funnelStepBreakdown": "cohort payers"})
 
+    def test_people_of_the_previous_period_and_sessions(self):
+        rows = [{"compare_label": name, "order": 0, "days": days, "data": data} for name, days, data in (
+            ("current", ["2026-10-08", "2026-10-09"], [1, 2]), ("previous", ["2026-10-01", "2026-10-02"], [9, 3]))]
+        point = point_of({"kind": "TrendsQuery"}, rows)
+        self.assertEqual((point["compare"], point["day"]), ("previous", "2026-10-08"))
+        self.stop_at = 0
+        broad = Broad(self.make(), {"b": "7", "a": "7"})
+        broad.without_profile = {}
+        broad.ask = lambda _: {"results": [[{"session_id": "s1"}], [{"id": "7"}]]}
+        self.assertEqual(broad.behind({"source": {"kind": "FunnelsQuery"}})["people"], ["a", "s1"])
+
+    def test_only_some_questions(self):
+        self.stop_at = 0
+        broad = Broad(self.make(), {})
+        broad.only = {"b"}
+        broad.block = lambda block, _: (dict.fromkeys(block, 1), {})
+        self.assertEqual(broad.all("wide utc", {"a": {}, "b": {}})[0], {"b": 1})
+        self.assertEqual(broad.all("web utc", {"a": {}})[0], {})
+
     def test_parts_of_another_recording(self):
         self.stop_at = 0
         self.assertIsNone(self.make().run("load"))
         self.assertEqual(self.asked, [])
         with self.assertRaisesRegex(RuntimeError, "another users"):
             self.make(users=3).run()
+        run = self.make()
+        loaded = {"meta": {**run.identity(), "definitions": {}}, "sent_at": [], "missing": run.traffic.n}
+        run.count = lambda: 0
+        with self.assertRaisesRegex(RuntimeError, "another definitions"):
+            run.go_on_from(loaded)
+        with mock.patch.dict(os.environ, QUESTIONS="a"), self.assertRaisesRegex(RuntimeError, "has 0 of"):
+            run.go_on_from(loaded)
 
     def test_an_error_is_asked_again(self):
         parts = collect.Parts(self.folder)

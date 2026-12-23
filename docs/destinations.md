@@ -24,8 +24,8 @@ Code: `crates/destinations`, `web/src/features/destinations`, tables in migratio
   is sent when it is switched on again.
 - Deliveries are kept for 7 days, also those that wait.
 
-Private addresses are refused when an address is saved, and when its name is looked up, unless
-`ALLOW_PRIVATE_NETWORK` is set. Redirects are not followed. E-mail needs `SMTP_URL`. Secrets are
+Private addresses are refused, see [configuration.md](configuration.md#requests-to-other-servers).
+Redirects are not followed. E-mail needs `SMTP_URL`. Secrets are
 encrypted, never shown again, and have to be entered again when the address changes to another server.
 
 ## Events of error tracking
@@ -74,3 +74,6 @@ and so on. An event is in the file of the time when it was received. JSON column
 - A run is tried 8 times. After 5 runs in a row that failed, the export is switched off. Switched on
   again, it writes the files that are missing.
 - Events copied from another instance are left out.
+- A run that fails or is stopped removes what it has uploaded. A server that is killed cannot do that:
+  give the bucket a lifecycle rule that aborts multipart uploads that are not finished after a day.
+- Files from before a change of the format or the folder stay where they are.

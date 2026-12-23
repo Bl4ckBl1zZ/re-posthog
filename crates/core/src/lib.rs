@@ -21,6 +21,7 @@ pub mod live;
 pub mod log;
 pub mod mail;
 pub mod migration;
+pub mod network;
 pub mod outgoing;
 pub mod password;
 pub mod persons;

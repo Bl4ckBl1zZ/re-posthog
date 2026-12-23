@@ -3,7 +3,7 @@
 # (crates/api/tests/whole_move.rs) and the mirror (crates/api/tests/rehearsal.rs).
 #   MOVE=<binary> MIRROR=<binary> bash tests/reference/session FOLDER [--fresh]
 # FOLDER, in the distro, keeps what is done. After a stop the same command goes on,
-# without --fresh. ONLY=recording ends after it, the others can follow another day. The binaries must be built before; without one, its steps are left out.
+# without --fresh. QUESTIONS=<names of wide.py, with | between> asks these again. ONLY=recording ends after it, the others can follow another day. The binaries must be built before; without one, its steps are left out.
 # shellcheck disable=SC2317  # called through step
 set -euo pipefail
 here=$(dirname "$(readlink -f "$0")")
@@ -11,11 +11,22 @@ repo=$(readlink -f "$here/../..")
 reference=$repo/tools/test/reference/reference
 failed=0
 
+options=(--kind mixed --seed 4 --events 10000 --ns u~ --sections "events,persons,groups,wide,random,people,web,experiments")
+
+# What the containers said last, before the next stage removes them.
+last_lines() {
+  local container
+  mkdir -p "$folder/logs/$1"
+  for container in $(docker ps -a --filter label=job=rewrite --filter label=reference --format '{{.Names}}'); do
+    docker logs --timestamps --tail 200 "$container" >"$folder/logs/$1/$container.log" 2>&1 || true
+  done
+}
+
 begin() { echo "== $1 at $(date +%T)"; }
 lane() { eval "$(dev lane-env "$1")"; }
 # step <name> <stage> <command...>: once, in this stage. A failure does not end the session.
 step() {
-  local name=$1 stage=$2 code=0
+  local name=$1 stage=$2 code=0 from
   shift 2
   if [[ -e $folder/$name.done ]]; then return 0; fi
   begin "$name"
@@ -24,8 +35,10 @@ step() {
     bash "$reference" stage "$stage" || exit 4
     now=$stage
   fi
+  from=$SECONDS
   ("$@") || code=$?
-  if ((code)); then echo "== FAILED $name: $code"; failed=1; return 1; fi
+  if ((code)); then echo "== FAILED $name: $code after $((SECONDS - from)) s"; failed=1; last_lines "$name"; return 1; fi
+  echo "== done $name after $((SECONDS - from)) s"
   touch "$folder/$name.done"
 }
 move() {
@@ -34,6 +47,20 @@ move() {
   if [[ ! -e $folder/move.started ]]; then fresh=(WHOLE_MOVE_FRESH=1); fi
   touch "$folder/move.started"
   lane g && cd "$repo" && env ${fresh[@]+"${fresh[@]}"} WHOLE_MOVE="$1" "$MOVE" --ignored --exact real --nocapture
+}
+# Experiments that PostHog refused for want of memory, once more. The other answers stay.
+again() {
+  rm -rf "$folder/again" && mkdir "$folder/again" && cp "$folder"/*.json.gz "$folder/again/" &&
+    rm -f "$folder"/again/{answers,experiment-answers-*,section-experiments}.json.gz &&
+    python3 -I "$repo/tests/differential/diff.py" collect --to "$REFERENCE_CREDENTIALS" -o "$folder/again/answers.json.gz" \
+      --parts "$folder/again" --stage ask "${options[@]}"
+}
+# Only the questions in QUESTIONS once more. `answers.json.gz` has nothing else of their sections.
+some() {
+  rm -rf "$folder/some" && mkdir "$folder/some" && cp "$folder"/*.json.gz "$folder/some/" &&
+    rm -f "$folder"/some/{answers,section-wide,section-random,section-people,section-web}.json.gz "$folder"/some/only-* &&
+    python3 -I "$repo/tests/differential/diff.py" collect --to "$REFERENCE_CREDENTIALS" -o "$folder/some/answers.json.gz" \
+      --parts "$folder/some" --stage ask "${options[@]}"
 }
 mirror() { lane ingest:22600 && cd "$repo" && "$MIRROR" --ignored --nocapture; }
 
@@ -52,7 +79,14 @@ if [[ ${1:-} != inside ]]; then
   first=load
   if [[ -e $folder/load.done ]]; then first=prepare; fi
   if [[ -e $folder/prepare.done ]]; then first=ask; fi
-  if [[ -e $folder/recorded.done ]]; then first=databases; fi
+  if [[ -e $folder/recorded.done ]]; then
+    # The stage of the first step that is left.
+    first=databases
+    for next in definitions:prepare refused:ask ${QUESTIONS:+questions:ask} recordings:rehearsal schema:databases move-copy:databases move-mirror:ingest mirror:ingest \
+      move-history:databases move-ask:verify flags:verify move-finish:ingest; do
+      if [[ ! -e $folder/${next%:*}.done ]]; then first=${next#*:}; break; fi
+    done
+  fi
   exec bash "$reference" run --set rehearsal ${fresh[@]+"${fresh[@]}"} --stage "$first" -- bash "$0" inside "$folder"
 fi
 
@@ -62,15 +96,17 @@ definitions=(python3 -I "$repo/tools/test/reference/source.py" --only-definition
 export WITH_PREPARE="${definitions[*]@Q} && touch '$folder/definitions.done'"
 if [[ ! -e $folder/recorded.done ]]; then
   begin recording
-  bash "$repo/tests/differential/record" "$folder" "$folder/answers.json.gz" --kind mixed --seed 4 --events 10000 --ns u~ \
-    --sections events,persons,groups,wide,random,people,web,experiments || echo "== the recording has errors: $?"
+  bash "$repo/tests/differential/record" "$folder" "$folder/answers.json.gz" "${options[@]}" || echo "== the recording has errors: $?"
   # Without the events there is nothing to move. An answer with an error does not matter to the others.
   [[ -e $folder/prepare.done && -s $folder/answers.json.gz ]] || exit 1
   touch "$folder/recorded.done"
 fi
 if [[ ${ONLY:-} == recording ]]; then exit "$failed"; fi
 step definitions prepare "${definitions[@]}" || true
+step refused ask again || true
+[[ -z ${QUESTIONS:-} ]] || step questions ask some || true
 step recordings rehearsal python3 -I "$repo/tools/test/reference/source.py" --only-recordings 12 || true
+step schema databases bash "$here/schema" "$folder/schema" || true
 moving=1
 if [[ -z ${MOVE:-} ]]; then moving=0; fi
 ((!moving)) || step move-copy databases move copy || moving=0
@@ -78,6 +114,7 @@ if [[ -z ${MOVE:-} ]]; then moving=0; fi
 [[ -z ${MIRROR:-} ]] || step mirror ingest mirror || true
 ((!moving)) || step move-history databases move history || moving=0
 ((!moving)) || step move-ask verify move ask || true   # finish does not need it
+step flags verify python3 -I "$here/ask_flags.py" "$folder/flags.json" || true
 ((!moving)) || step move-finish ingest move finish || moving=0
 begin "the end"
 exit "$failed"

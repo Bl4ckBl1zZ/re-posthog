@@ -12,11 +12,13 @@ Every area of v1, v2 and v3 is on master. All 1,371 server tests pass together a
 | Before the switch-over | Who | State 2026-12-23, 07:30 |
 |---|---|---|
 | Disk log: random model, 75 min | A1 | 3,444,000 cases, 0 failed (b74d19ab) |
-| 21 disturbances, 10-minute outages on that version | A1, H2 | running; the comparison of events needs a fix of the suite |
+| 21 disturbances on the shipped settings | H2 | passed: 86,700 events, 867 recordings, none missing or doubled |
+| 10-minute outages: Postgres, ClickHouse, both | A1 | passed: 3 x 183,900 events, 0 missing, 0 doubled |
+| Clock jumps, random kills with more seeds | A1 | running |
 | Broken disk, wrong or missing log, full disk with real images | P1 | open; update, backup, restore, Dokploy pass |
 | Whole move and rollback with the real PostHog | G1, A3, H1 | dry run passes; needs a window with ~15 GB free |
 | Compare with the 4th snapshot (1,800 questions) | H1 | queued |
-| Browser tests on the stack of deploy/compose.yml | H2 | 51 of 54; 3 being fixed |
+| Browser tests on the stack of deploy/compose.yml | H2 | 55 of 55; experiments to be added |
 | Speed at 90 million events, 5 people with 20 tiles | N1, E1, N3, N5 | one command, over an hour; needs a VM or a quiet PC |
 | Resources: full length, 15 million events | D1 | script ready |
 | Soak, 6 hours | C2 | 3-minute trial |

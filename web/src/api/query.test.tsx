@@ -72,6 +72,24 @@ test('stopping ends the request and says so, and running again works', async () 
   expect(await screen.findByText('slow of 1')).toBeTruthy()
 })
 
+test('says when it waits for another long query, and asks no more once it is done', async () => {
+  vi.useFakeTimers({ shouldAdvanceTime: true })
+  try {
+    const { go, world } = setUp(sql('slow'))
+    queryAnswers(world).waits = 'for_long'
+    await act(() => vi.advanceTimersByTimeAsync(5500))
+    expect(await screen.findByText('Waiting until another long query is done…')).toBeTruthy()
+    queryAnswers(world).waits = null
+    await act(() => vi.advanceTimersByTimeAsync(5500))
+    expect(await screen.findByText('Calculating…')).toBeTruthy()
+    await go()
+    await screen.findByText('slow of 1')
+    expect(run.waitsForLong).toBe(false)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
 test('stopping a refresh keeps the numbers', async () => {
   const { rerender, world } = setUp(sql('a'))
   await screen.findByText('a of 1')

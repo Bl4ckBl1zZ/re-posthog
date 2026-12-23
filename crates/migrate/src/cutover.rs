@@ -68,6 +68,8 @@ const NEW: &[(&str, &str, &str)] = &[
     ("insights", "created_at", "insights"),
     ("dashboards", "created_at", "dashboards"),
     ("annotations", "created_at", "annotations"),
+    ("experiments", "created_at", "experiments"),
+    ("surveys", "created_at", "surveys"),
     ("alerts", "created_at", "alerts"),
     ("subscriptions", "created_at", "subscriptions"),
     ("destinations", "created_at", "destinations"),
@@ -78,7 +80,6 @@ const NEW: &[(&str, &str, &str)] = &[
         "created_at",
         "early access features",
     ),
-    ("surveys", "created_at", "surveys"),
     (
         "person_deletions",
         "requested_at",

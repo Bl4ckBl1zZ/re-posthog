@@ -56,6 +56,9 @@ struct Options {
     /// Two persons who turn out to be one, for each event.
     #[arg(long, default_value_t = 0.01)]
     pairs_per_event: f64,
+    /// Exceptions of server SDKs, for each event. They are counted, not in the ledger.
+    #[arg(long, default_value_t = 0.0)]
+    errors_per_event: f64,
     /// Flags are asked for these users in turn, so that each one is checked.
     #[arg(long, default_value_t = 400)]
     flag_users: u64,
@@ -112,6 +115,8 @@ enum Outcome {
     Flags {
         checked: u32,
     },
+    /// An exception was acknowledged.
+    Error,
 }
 
 /// Counts per second since the start.
@@ -210,6 +215,7 @@ async fn main() -> Result<()> {
     report["left_out_events"] = offered.left_out.into();
     report["offered_replays"] = offered.replays.into();
     report["offered_pairs"] = offered.pairs.into();
+    report["offered_errors"] = offered.errors.into();
     report["run"] = options.run.into();
     report["seed"] = options.seed.into();
     report["seconds"] = wall.into();
@@ -239,6 +245,7 @@ struct Offered {
     left_out: u64,
     replays: u64,
     pairs: u64,
+    errors: u64,
 }
 
 /// Events due by `at` seconds into the schedule.
@@ -263,6 +270,7 @@ async fn send(shared: &Arc<Shared>, schedule: &[Segment]) -> Offered {
     let mut recording = (0u64, 0u64);
     let snapshot = snapshot_text(options.seed);
     let mut pairs = (0.0, 0u64);
+    let mut errors = 0.0;
     let mut tick = tokio::time::interval(Duration::from_millis(5));
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Burst);
     // Size and kind of the next request, fixed before it is due.
@@ -315,6 +323,15 @@ async fn send(shared: &Arc<Shared>, schedule: &[Segment]) -> Offered {
                 offered.pairs += 1;
                 spawn(shared, move |shared| async move {
                     merge_pair(&shared, pair).await;
+                });
+            }
+            errors += size as f64 * options.errors_per_event;
+            while errors >= 1.0 {
+                errors -= 1.0;
+                let number = offered.errors;
+                offered.errors += 1;
+                spawn(shared, move |shared| async move {
+                    send_error(&shared, number).await;
                 });
             }
             replays += size as f64 * options.replay_per_event;
@@ -665,6 +682,32 @@ async fn merge_pair(shared: &Shared, pair: u64) {
     shared.settle(Kind::Pair, state, 0, pair, last);
 }
 
+/// One of ten different errors.
+async fn send_error(shared: &Shared, number: u64) {
+    let options = &shared.options;
+    let now = Utc::now();
+    let uuid = event_uuid(options.seed ^ 0xe44, number, now.timestamp_millis() as u64);
+    let kind = number % 10;
+    let frame = json!({"platform": "node:javascript", "filename": format!("/srv/app/part{kind}.js"),
+        "function": format!("work{kind}"), "lineno": 10 + kind, "colno": 5, "in_app": true});
+    let body = json!({"api_key": options.token, "sent_at": iso(now), "batch": [{
+        "event": "$exception", "distinct_id": format!("lt-user-{}", number % 50), "uuid": uuid,
+        "timestamp": iso(now), "properties": {
+            "lt_errors": options.run, "$exception_level": "error", "$lib": "posthog-node",
+            "$exception_list": [{"type": format!("Error{kind}"), "value": "it broke",
+                "mechanism": {"handled": true, "synthetic": false},
+                "stacktrace": {"type": "raw", "frames": [frame]}}],
+        },
+    }]});
+    let work = v0(shared, "/batch/", gzip(&body.to_string()), 0, false);
+    if tokio::time::timeout_at(shared.deadline, work)
+        .await
+        .is_ok_and(|(stored, _)| stored)
+    {
+        shared.report(Outcome::Error);
+    }
+}
+
 /// Every answer is compared with what the documented hash gives.
 async fn ask_flags(shared: &Shared, user: String) {
     let body = json!({"token": shared.options.token, "distinct_id": user}).to_string();
@@ -704,7 +747,7 @@ async fn record(mut inbox: mpsc::UnboundedReceiver<Outcome>, mut ledger: Writer)
     let mut latency: BTreeMap<&str, Histogram> = BTreeMap::new();
     let mut seconds: Vec<Second> = Vec::new();
     let mut violations: BTreeMap<String, u64> = BTreeMap::new();
-    let mut flags = 0u64;
+    let (mut flags, mut errors) = (0u64, 0u64);
     let mut flushed = Instant::now();
     while let Some(outcome) = inbox.recv().await {
         match outcome {
@@ -743,6 +786,7 @@ async fn record(mut inbox: mpsc::UnboundedReceiver<Outcome>, mut ledger: Writer)
                 }
             }
             Outcome::Flags { checked } => flags += u64::from(checked),
+            Outcome::Error => errors += 1,
         }
         if flushed.elapsed() > Duration::from_secs(1) {
             ledger.flush()?;
@@ -765,6 +809,7 @@ async fn record(mut inbox: mpsc::UnboundedReceiver<Outcome>, mut ledger: Writer)
         "open_replays": counts[1][1],
         "acknowledged_pairs": counts[2][0],
         "flags_checked": flags,
+        "acknowledged_errors": errors,
         "statuses": statuses,
         "latency_of_200": latency,
         "violation_count": violations.values().sum::<u64>(),

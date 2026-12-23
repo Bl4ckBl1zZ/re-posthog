@@ -1,23 +1,20 @@
-//! Requests to addresses that users typed in. Private ones are refused, also when a
-//! name points to one, unless `ALLOW_PRIVATE_NETWORK` is set.
+//! Messages to other services, over HTTP or as mails. See [`crate::network`] for the
+//! addresses that are refused.
 
-use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::{Arc, LazyLock};
+use std::collections::HashMap;
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 use chrono::{DateTime, Utc};
-use reqwest::Url;
-use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue, RETRY_AFTER, USER_AGENT};
 
 use crate::config::Config;
-use crate::error::ApiError;
 use crate::mail::{Fate, Mail, Mailer, SmtpMailer};
+use crate::network::{Client, Network, PRIVATE, Redirects, is_refused};
 
 const TIMEOUT: Duration = Duration::from_secs(15);
 /// Of the answer, to show it.
 const KEPT: usize = 1000;
-pub const PRIVATE: &str = "The address is in a private network, which this server does not call.";
 
 /// Something to send, ready made.
 #[derive(Debug, Clone, PartialEq)]
@@ -100,120 +97,18 @@ impl From<Failure> for Outcome {
     }
 }
 
-/// Whether an address belongs to somebody on the internet.
-pub fn is_public(address: IpAddr) -> bool {
-    match address {
-        IpAddr::V4(address) => is_public_v4(address),
-        IpAddr::V6(address) => is_public_v6(address),
-    }
-}
-
-fn is_public_v4(address: Ipv4Addr) -> bool {
-    let [a, b, c, _] = address.octets();
-    !(address.is_private()
-        || address.is_loopback()
-        || address.is_link_local()
-        || address.is_documentation()
-        || a == 0
-        || (a == 100 && (64..128).contains(&b))
-        || (a == 192 && b == 0 && c == 0)
-        || (a == 192 && b == 88 && c == 99)
-        || (a == 198 && (b == 18 || b == 19))
-        // Multicast, reserved and broadcast.
-        || a >= 224)
-}
-
-fn is_public_v6(address: Ipv6Addr) -> bool {
-    let parts = address.segments();
-    let embedded = |high: u16, low: u16| {
-        let [a, b] = high.to_be_bytes();
-        let [c, d] = low.to_be_bytes();
-        is_public_v4(Ipv4Addr::new(a, b, c, d))
-    };
-    match parts {
-        // An address of version 4 in another form.
-        [0, 0, 0, 0, 0, 0xffff, high, low] | [0x64, 0xff9b, 0, 0, 0, 0, high, low] => {
-            embedded(high, low)
-        }
-        [0x2002, high, low, ..] => embedded(high, low),
-        // Tunnels and other special uses, and documentation.
-        [0x2001, second, ..] if second < 0x200 || second == 0xdb8 => false,
-        [0x3fff, second, ..] if second < 0x1000 => false,
-        [first, ..] => first & 0xe000 == 0x2000,
-    }
-}
-
-/// Leaves out private addresses, at the moment of the connection: a check before that
-/// could see another answer.
-struct PublicOnly;
-
-impl Resolve for PublicOnly {
-    fn resolve(&self, name: Name) -> Resolving {
-        Box::pin(async move {
-            let found = tokio::net::lookup_host((name.as_str(), 0)).await?;
-            let public: Vec<SocketAddr> = found.filter(|it| is_public(it.ip())).collect();
-            match public.is_empty() {
-                true => Err(PRIVATE.into()),
-                false => Ok(Box::new(public.into_iter()) as Addrs),
-            }
-        })
-    }
-}
-
-/// Without redirects, since they can lead anywhere, and without a proxy, which would
-/// look up names itself.
-pub fn client(allow_private: bool, timeout: Duration) -> reqwest::Result<reqwest::Client> {
-    let builder = reqwest::Client::builder()
-        .connect_timeout(Duration::from_secs(5))
-        .timeout(timeout)
-        .pool_idle_timeout(Duration::from_secs(20))
-        .redirect(reqwest::redirect::Policy::none())
-        .no_proxy();
-    match allow_private {
-        true => builder,
-        false => builder.dns_resolver(Arc::new(PublicOnly)),
-    }
-    .build()
-}
-
-/// Checks the form of an address, and refuses it if it is written as a private one.
-/// Names are checked when they are looked up.
-pub fn check_url(url: &str, allow_private: bool) -> Result<Url, String> {
-    let url: Url = url
-        .trim()
-        .parse()
-        .map_err(|_| "The address is not valid. It starts with https://.".to_owned())?;
-    if !["http", "https"].contains(&url.scheme()) {
-        return Err("The address must start with https:// or http://.".into());
-    }
-    let host = url.host_str().unwrap_or_default();
-    let ip = host.trim_start_matches('[').trim_end_matches(']').parse();
-    let is_private = ip.is_ok_and(|ip: IpAddr| !is_public(ip));
-    if is_private && !allow_private {
-        return Err(PRIVATE.into());
-    }
-    Ok(url)
-}
-
+#[derive(Default)]
 pub struct Sender {
-    public: reqwest::Client,
-    any: reqwest::Client,
+    /// One for each setting, of which a server has only one, so that connections are
+    /// used again.
+    clients: Mutex<HashMap<Network, Client>>,
     mailer: tokio::sync::OnceCell<Option<SmtpMailer>>,
 }
 
-/// One for the process, so that connections are used again.
-pub fn sender() -> Result<&'static Sender, ApiError> {
-    static SENDER: LazyLock<Result<Sender, String>> = LazyLock::new(|| {
-        let client = |any| client(any, TIMEOUT).map_err(|error| error.to_string());
-        Ok(Sender {
-            public: client(false)?,
-            any: client(true)?,
-            mailer: tokio::sync::OnceCell::new(),
-        })
-    });
-    SENDER
-        .as_ref()
-        .map_err(|error| ApiError::internal(error.as_str()))
+/// One for the process.
+pub fn sender() -> &'static Sender {
+    static SENDER: std::sync::LazyLock<Sender> = std::sync::LazyLock::new(Sender::default);
+    &SENDER
 }
 
 impl Sender {
@@ -224,6 +119,18 @@ impl Sender {
         }
     }
 
+    fn client(&self, network: Network) -> Result<Client, Failure> {
+        let mut clients = self.clients.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(client) = clients.get(&network) {
+            return Ok(client.clone());
+        }
+        let client = network.client(TIMEOUT, Redirects::Refused);
+        let client =
+            client.map_err(|_| Failure::temporary("This server cannot send requests now."))?;
+        clients.insert(network, client.clone());
+        Ok(client)
+    }
+
     async fn http(&self, config: &Config, request: &Request) -> Outcome {
         match self.try_http(config, request).await {
             Ok(outcome) => outcome,
@@ -232,8 +139,8 @@ impl Sender {
     }
 
     async fn try_http(&self, config: &Config, request: &Request) -> Result<Outcome, Failure> {
-        let allow = config.allow_private_network;
-        let url = check_url(&request.url, allow).map_err(Failure::lasting)?;
+        let client = self.client(config.network())?;
+        let (client, url) = client.to(&request.url).map_err(Failure::lasting)?;
         let method = reqwest::Method::from_bytes(request.method.as_bytes());
         let method = method.map_err(|_| Failure::lasting("The method is not valid."))?;
         let mut headers = HeaderMap::new();
@@ -253,7 +160,6 @@ impl Sender {
             let value = HeaderValue::from_str(value.trim()).map_err(|_| bad(()))?;
             headers.insert(parsed, value);
         }
-        let client = if allow { &self.any } else { &self.public };
         let mut call = client.request(method.clone(), url).headers(headers);
         if method != reqwest::Method::GET && method != reqwest::Method::HEAD {
             call = call.body(request.body.clone());
@@ -333,12 +239,8 @@ impl Sender {
 
 /// Without the address, which can hold a secret.
 fn describe(error: &reqwest::Error) -> Failure {
-    let mut source: Option<&dyn std::error::Error> = Some(error);
-    while let Some(cause) = source {
-        if cause.to_string() == PRIVATE {
-            return Failure::lasting(PRIVATE);
-        }
-        source = cause.source();
+    if is_refused(error) {
+        return Failure::lasting(PRIVATE);
     }
     let message = if error.is_timeout() {
         "The other side did not answer in time."
@@ -369,70 +271,21 @@ fn retry_after(value: &HeaderValue) -> Option<Duration> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn private_addresses_are_known_in_all_forms() {
-        for address in [
-            "127.0.0.1",
-            "10.1.2.3",
-            "172.16.0.1",
-            "192.168.1.1",
-            "169.254.169.254",
-            "0.0.0.0",
-            "100.64.0.1",
-            "198.18.0.1",
-            "224.0.0.1",
-            "255.255.255.255",
-            "192.0.0.8",
-            "::1",
-            "::",
-            "fe80::1",
-            "fc00::1",
-            "fd12::1",
-            "ff02::1",
-            "::ffff:127.0.0.1",
-            "::ffff:10.0.0.1",
-            "64:ff9b::a00:1",
-            "2002:7f00:1::",
-            "2001::1",
-            "2001:db8::1",
-            "::7f00:1",
-            "fec0::1",
-        ] {
-            assert!(!is_public(address.parse().unwrap()), "{address}");
-        }
-        for address in [
-            "1.1.1.1",
-            "172.32.0.1",
-            "2606:4700::1111",
-            "2a00:1450::1",
-            "64:ff9b::101:101",
-        ] {
-            assert!(is_public(address.parse().unwrap()), "{address}");
-        }
-    }
-
-    #[test]
-    fn addresses_are_checked_when_saving() {
-        for url in [
-            "http://127.0.0.1/",
-            "http://[::1]:80/",
-            "http://2130706433/",
-            "http://0x7f.1/",
-            "http://169.254.169.254/latest",
-            "ftp://a.example/",
-            "a.example",
-            "",
-        ] {
-            assert!(check_url(url, false).is_err(), "{url}");
-        }
-        assert!(check_url("https://hooks.example.com/x", false).is_ok());
-        assert!(check_url("http://127.0.0.1:9000/", true).is_ok());
-    }
-
     #[tokio::test]
-    async fn a_name_that_points_to_a_private_address_is_refused() {
-        let client = client(false, TIMEOUT).unwrap();
-        let error = client.get("http://localhost:1/").send().await.unwrap_err();
-        assert_eq!(describe(&error), Failure::lasting(PRIVATE));
+    async fn private_addresses_are_not_called() {
+        let config = crate::testing::context().config;
+        let trap = crate::testing::Trap::new().await;
+        for url in trap.urls() {
+            let message = Message::Http(Request::json(url.clone(), &serde_json::json!({})));
+            let outcome = sender().send(&config, &message).await;
+            assert_eq!(outcome, Failure::lasting(PRIVATE).into(), "{url}");
+        }
+        assert_eq!(trap.connections(), 0);
+        let mut open = (*config).clone();
+        open.private_hosts = "127.0.0.0/8".parse().unwrap();
+        let url = format!("http://127.0.0.1:{}/", trap.port());
+        let message = Message::Http(Request::json(url, &serde_json::json!({})));
+        assert_eq!(sender().send(&open, &message).await.status_code, Some(200));
+        assert_eq!(sender().send(&config, &message).await.status_code, None);
     }
 }

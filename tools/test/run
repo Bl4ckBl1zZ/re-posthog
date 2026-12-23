@@ -8,7 +8,10 @@ suite=${1:-help}
 shift || true
 
 # Without it, a run that was cut off leaves containers and a mounted disk.
-clean() { node -e 'import("./tools/test/lib/stack.ts").then((m) => m.Stack.clean())'; }
+clean() {
+  node -e 'import("./tools/test/lib/stack.ts").then((m) => m.Stack.clean())'
+  node -e 'import("./tools/test/lib/compose.ts").then((m) => m.ComposeStack.clean())'
+}
 standin=
 for argument in "$@"; do
   case $argument in --standin | --faults | --faults=*) standin=1 ;; esac
@@ -57,6 +60,16 @@ case $suite in
     trap clean EXIT
     node tests/load/budget.ts "$@"
     ;;
+  soak)
+    cargo build --quiet --release -p app-tests --bin loadgen --bin loadcheck
+    # `--image NAME` takes one that is there, such as a published version.
+    if [[ " $* " != *" --image "* ]]; then
+      docker build --quiet --label job=rewrite --label "lane=$LANE" --build-arg CARGO_BUILD_JOBS=4 -t "$LANE-soak" . >/dev/null
+      set -- "$@" --image "$LANE-soak"
+    fi
+    trap clean EXIT
+    node tests/soak/run.ts "$@"
+    ;;
   sdk)
     build
     packages tests/sdk
@@ -95,8 +108,8 @@ case $suite in
   clean) clean ;;
   *)
     sed -n '2,3p' "$0"
-    echo "suites: sdk, sdk-ai, load [idle|month|bursts|overload|soak], budget, persons, crash, e2e, faults, clean"
-    echo "options: --quick --standin --faults a,b=1 --seed N --minutes N --outage SECONDS --only NAME --cpus N --events MILLIONS"
+    echo "suites: sdk, sdk-ai, load [idle|month|bursts|overload], soak, budget, persons, crash, e2e, faults, clean"
+    echo "options: --quick --standin --faults a,b=1 --seed N --minutes N --outage SECONDS --only NAME --image NAME --cpus N --events MILLIONS"
     exit 2
     ;;
 esac

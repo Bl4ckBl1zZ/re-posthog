@@ -89,7 +89,7 @@
         "tags": [
           "environments"
         ],
-        "summary": "Needs an admin of the organisation. The last environment of a project can only\ngo with the project. Captured events are not removed by this.",
+        "summary": "Needs an admin of the organisation. It is gone at once, and its data is deleted after\na day, in which an instance admin can bring it back. The first environment of a\nproject has the dashboards and insights of all, so it can only go with the project,\nlike the last one.",
         "operationId": "deleteEnvironment",
         "parameters": [
           {
@@ -349,6 +349,18 @@
               "type": "integer",
               "format": "int64"
             }
+          },
+          {
+            "name": "X-Query-Id",
+            "in": "header",
+            "description": "A name for this request, to ask what it waits for",
+            "required": false,
+            "schema": {
+              "type": [
+                "string",
+                "null"
+              ]
+            }
           }
         ],
         "requestBody": {
@@ -487,6 +499,60 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/Schema"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/environments/{team_id}/query/turn/": {
+      "get": {
+        "summary": "Tells what a query of the same person waits for, by the `X-Query-Id` of its request.",
+        "operationId": "getQueryTurn",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "name",
+            "in": "query",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Turn"
                 }
               }
             }
@@ -1179,7 +1245,7 @@
         "tags": [
           "organizations"
         ],
-        "summary": "Deletes the organisation with its projects, settings and tokens. Needs an\nowner with a session. Captured events are not removed by this.",
+        "summary": "Deletes the organisation with its projects, settings and tokens. Needs an\nowner with a session. All of it is gone at once, and its data is deleted after a day,\nin which an instance admin can bring it back.",
         "operationId": "deleteOrganization",
         "parameters": [
           {
@@ -3366,7 +3432,7 @@
         "tags": [
           "projects"
         ],
-        "summary": "Deletes the project with its environments, settings and tokens. Needs an admin\nof the organisation. Captured events are not removed by this.",
+        "summary": "Deletes the project with its environments, settings and tokens. Needs an admin\nof the organisation. All of it is gone at once, and its data is deleted after a day, in\nwhich an instance admin can bring it back.",
         "operationId": "deleteProject",
         "parameters": [
           {
@@ -6771,6 +6837,15 @@
               "application/json": {
                 "schema": {
                   "type": "object"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
                 }
               }
             }
@@ -33783,9 +33858,15 @@
       "Schema": {
         "type": "object",
         "required": [
-          "tables"
+          "tables",
+          "exchange_rates_until"
         ],
         "properties": {
+          "exchange_rates_until": {
+            "type": "string",
+            "format": "date",
+            "description": "The last day for which `convertCurrency` has rates. Later days have the same."
+          },
           "tables": {
             "type": "array",
             "items": {
@@ -35954,6 +36035,22 @@
           }
         }
       },
+      "Turn": {
+        "type": "object",
+        "properties": {
+          "waits": {
+            "oneOf": [
+              {
+                "$ref": "#/components/schemas/Waits",
+                "description": "`null` if the query runs, or if there is none."
+              },
+              {
+                "type": "null"
+              }
+            ]
+          }
+        }
+      },
       "TwoFactorSetup": {
         "type": "object",
         "required": [
@@ -36666,6 +36763,14 @@
             }
           }
         }
+      },
+      "Waits": {
+        "type": "string",
+        "description": "Why a query has not started yet.",
+        "enum": [
+          "for_turn",
+          "for_long"
+        ]
       },
       "WhichSpans": {
         "type": "object",

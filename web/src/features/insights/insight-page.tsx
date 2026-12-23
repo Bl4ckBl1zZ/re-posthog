@@ -19,6 +19,7 @@ import { EmptyState, ErrorState, LoadingState } from '@/components/states'
 import { toast } from '@/components/toast'
 import { UnsavedGuard } from '@/components/unsaved-guard'
 import { SharingDialog } from '@/features/dashboards/sharing-dialog'
+import { RatesNote } from '@/features/sql/rates-note'
 import { useSettled } from '@/lib/use-settled'
 
 import type { Actors } from './actors'
@@ -270,6 +271,7 @@ function InsightEditor({ insight, type, q }: InsightEditorProps) {
                     height={360}
                     onPick={setActors}
                   />
+                  <RatesNote teamId={teamId} query={settled} />
                 </div>
               )}
             </QueryView>

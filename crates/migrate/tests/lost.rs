@@ -568,7 +568,7 @@ async fn a_table_that_is_locked_at_the_start() {
     holder.rollback().await.unwrap();
     assert!(matches!(run.code, 1 | 4), "{}", run.said);
     // All the rest is answered.
-    expect(&run.report(), &["blocker access [environment 2]"]);
+    expect(&run.report(), &["warning access [environment 2]"]);
 }
 
 // Persons and recordings that would not come along.
@@ -716,7 +716,7 @@ async fn a_block_one_byte_beyond_its_object_is_cut_short() {
     fixture.set("MIGRATE_SOURCE_STORE_3_ENDPOINT", &endpoint);
     let report = fixture.check().await;
     std::fs::remove_dir_all(&store).unwrap();
-    expect(&report, &["blocker recordings", "cut short", "(1)"]);
+    expect(&report, &["warning recordings", "cut short", "(1)"]);
     let rows = table(&report, "recordings", "Where the referenced blocks are");
     let third = rows.iter().find(|row| row[0] == "third").unwrap();
     assert_eq!(third[1], 1, "{third}");

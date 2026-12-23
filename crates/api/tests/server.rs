@@ -142,6 +142,35 @@ async fn events_go_in_and_come_out() {
         json!([row("clicked"), row("closed"), row("opened")])
     );
 
+    // Who closes the page stops the query, also if it ran for a while.
+    let clickhouse = app_core::testing::context().clickhouse;
+    let count = async || {
+        let sql = "SELECT count() FROM system.processes \
+                   WHERE query LIKE '%range(1000099)%' AND query NOT LIKE '%processes%'";
+        let count = clickhouse.statement(sql).execute().await.unwrap();
+        String::from_utf8_lossy(&count).trim().to_owned()
+    };
+    let slow = "SELECT count() FROM (SELECT arrayJoin(range(1000000)) AS a) x CROSS JOIN \
+                (SELECT arrayJoin(range(1000099)) AS b) y WHERE cityHash64(a, b) = 1";
+    let request = Client::new()
+        .post(format!("{url}/api/environments/{team}/query/"))
+        .header("cookie", &cookie)
+        .header("origin", &url)
+        .json(&json!({"query": {"kind": "HogQLQuery", "query": slow}}));
+    let request = tokio::spawn(request.send());
+    until("the start of a slow query", async || {
+        (count().await == "1").then_some(())
+    })
+    .await;
+    request.abort();
+    let start = std::time::Instant::now();
+    until("the end of a query that nobody wants", async || {
+        (count().await == "0").then_some(())
+    })
+    .await;
+    // Not only because it took too long.
+    assert!(start.elapsed() < Duration::from_secs(15));
+
     // The person is there, and the page is served with its policy.
     let persons = get(&format!("/api/projects/{team}/persons/")).await;
     assert_eq!(persons["results"][0]["properties"]["plan"], "pro");

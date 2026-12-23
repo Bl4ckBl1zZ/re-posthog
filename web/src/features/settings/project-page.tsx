@@ -18,7 +18,8 @@ import { UnsavedGuard } from '@/components/unsaved-guard'
 import { meQuery } from '@/features/auth/api'
 import { useEdits } from '@/lib/use-edits'
 
-import { deleteProject, environmentQuery, type EnvironmentSettings, updateEnvironment, updateProject } from './api'
+import { deleteProject, environmentQuery, type EnvironmentSettings, updateProject } from './api'
+import { EnvironmentForm, fromLines, toLines } from './environment-form'
 
 /** Browsers list some zones by names that were given up long ago. */
 const RENAMED: Record<string, string> = {
@@ -104,86 +105,68 @@ function NamePanel({ disabled }: { disabled: boolean }) {
 function DataPanel({ settings, disabled }: { settings: EnvironmentSettings; disabled: boolean }) {
   const { team, organization } = useCurrentProject()
   const hasMore = organization.teams.filter(({ project_id }) => project_id === team.project_id).length > 1
-  const queryClient = useQueryClient()
-  const { values, changed, isDirty, edit, onSaved } = useEdits({
-    timezone: settings.timezone,
-    week_start_day: settings.week_start_day,
-    anonymize_ips: settings.anonymize_ips,
-    /** One per line, as it is typed. */
-    app_urls: settings.app_urls.join('\n'),
-  })
-  const save = useMutation({
-    mutationFn: ({ app_urls, ...rest }: typeof changed) =>
-      updateEnvironment(team.id, {
-        ...rest,
-        ...(app_urls !== undefined && { app_urls: app_urls.split('\n').map((line) => line.trim()).filter(Boolean) }),
-      }),
-    onSuccess: (next, sent) => {
-      queryClient.setQueryData(environmentQuery(team.id).queryKey, next)
-      onSaved(sent)
-      void queryClient.invalidateQueries({ queryKey: meQuery.queryKey })
-      toast.success('Project settings saved')
-    },
-  })
   return (
-    <Panel title={hasMore ? `Data in ${team.name}` : 'Data'}>
-      <div className="max-w-lg">
-        <Form onSubmit={() => save.mutate(changed)} error={save.error}>
-          <UnsavedGuard when={isDirty} />
-          <fieldset disabled={disabled} className="flex flex-col gap-4">
-            <legend className="sr-only">Data</legend>
-            <Field
-              label="Time zone"
-              name="timezone"
-              hint="Days in charts begin at midnight in this zone. A change moves past events to other days in charts."
-            >
-              <Combobox
-                aria-label="Time zone"
-                searchPlaceholder="Search time zones"
-                options={ZONES}
-                value={values.timezone}
-                onChange={(timezone) => edit({ timezone })}
-                disabled={disabled}
-              />
-            </Field>
-            <Field label="Weeks start on" name="week_start_day">
-              <Select
-                options={[
-                  { value: '0', label: 'Sunday' },
-                  { value: '1', label: 'Monday' },
-                ]}
-                value={values.week_start_day === 1 ? '1' : '0'}
-                onChange={(day) => edit({ week_start_day: Number(day) })}
-                disabled={disabled}
-              />
-            </Field>
-            <Field label="Web addresses of your app" name="app_urls" hint="One per line, such as https://app.example.com.">
-              <TextArea
-                mono
-                rows={3}
-                value={values.app_urls}
-                onChange={({ target }) => edit({ app_urls: target.value })}
-                disabled={disabled}
-              />
-            </Field>
-            <Switch
-              label="Do not store IP addresses"
-              hint="Applies to new events. Addresses that are already stored stay."
-              checked={values.anonymize_ips}
-              onChange={(anonymize_ips) => edit({ anonymize_ips })}
+    <EnvironmentForm
+      title={hasMore ? `Data in ${team.name}` : 'Data'}
+      disabled={disabled}
+      saved={{
+        timezone: settings.timezone,
+        week_start_day: settings.week_start_day,
+        anonymize_ips: settings.anonymize_ips,
+        app_urls: toLines(settings.app_urls),
+      }}
+      toChange={({ app_urls, ...rest }) => ({ ...rest, ...(app_urls !== undefined && { app_urls: fromLines(app_urls) }) })}
+    >
+      {(values, edit) => (
+        <>
+          <Field
+            label="Time zone"
+            name="timezone"
+            hint="Days in charts begin at midnight in this zone. A change moves past events to other days in charts."
+          >
+            <Combobox
+              aria-label="Time zone"
+              searchPlaceholder="Search time zones"
+              options={ZONES}
+              value={values.timezone}
+              onChange={(timezone) => edit({ timezone })}
               disabled={disabled}
             />
-            {!disabled && (
-              <div>
-                <Button type="submit" variant="primary" loading={save.isPending} disabled={!isDirty}>
-                  Save changes
-                </Button>
-              </div>
-            )}
-          </fieldset>
-        </Form>
-      </div>
-    </Panel>
+          </Field>
+          <Field label="Weeks start on" name="week_start_day">
+            <Select
+              options={[
+                { value: '0', label: 'Sunday' },
+                { value: '1', label: 'Monday' },
+              ]}
+              value={values.week_start_day === 1 ? '1' : '0'}
+              onChange={(day) => edit({ week_start_day: Number(day) })}
+              disabled={disabled}
+            />
+          </Field>
+          <Field
+            label="Web addresses of your app"
+            name="app_urls"
+            hint="One per line, such as https://app.example.com. A * stands for any text."
+          >
+            <TextArea
+              mono
+              rows={3}
+              value={values.app_urls}
+              onChange={({ target }) => edit({ app_urls: target.value })}
+              disabled={disabled}
+            />
+          </Field>
+          <Switch
+            label="Do not store IP addresses"
+            hint="Applies to new events. Addresses that are already stored stay."
+            checked={values.anonymize_ips}
+            onChange={(anonymize_ips) => edit({ anonymize_ips })}
+            disabled={disabled}
+          />
+        </>
+      )}
+    </EnvironmentForm>
   )
 }
 
@@ -198,7 +181,7 @@ function DeletePanel() {
   return (
     <Panel title="Delete project">
       <p className="mb-3 max-w-xl text-muted">
-        Deletes {project.name} with all its events, people, recordings, dashboards and flags. Nobody can bring it back.
+        Deletes {project.name} with all its events, people, recordings, dashboards and flags.
       </p>
       <Button variant="danger" onClick={() => setOpen(true)}>
         Delete project
@@ -213,7 +196,8 @@ function DeletePanel() {
         pending={remove.isPending}
         error={remove.error}
       >
-        All data of this project is deleted for everyone. This cannot be undone.
+        The project is gone for everyone at once, and events sent to it are lost. Its data is deleted after 24 hours. Until
+        then an administrator of the installation can bring it back, and after that nobody can.
       </ConfirmDialog>
     </Panel>
   )

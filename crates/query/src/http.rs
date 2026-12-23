@@ -7,10 +7,10 @@ use app_core::auth::Scope;
 use app_core::context::Context;
 use app_core::error::{ApiError, ErrorBody};
 use app_core::ids::TeamId;
-use app_core::query::{Freshness, QueryRequest};
+use app_core::query::{Freshness, QueryRequest, Waits};
 use axum::Json;
 use axum::body::Body;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, header};
 use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
@@ -29,6 +29,7 @@ use crate::editor::{
 };
 use crate::engine::{self, QueryError};
 use crate::extra;
+use crate::queue::TICKET;
 use crate::work::aside;
 
 const READ: Scope = Scope::read("query");
@@ -133,7 +134,9 @@ fn plain_type(kind: &str) -> String {
 
 /// Runs a query.
 #[utoipa::path(post, path = "/api/environments/{team_id}/query/", operation_id = "runQuery",
-    params(("team_id" = i64, Path)), request_body = QueryBody,
+    params(("team_id" = i64, Path),
+        ("X-Query-Id" = Option<String>, Header, description = "A name for this request, to ask what it waits for")),
+    request_body = QueryBody,
     responses((status = 200, body = QueryBodyResponse), (status = 400, body = ErrorBody),
         (status = 401, body = ErrorBody), (status = 404, body = ErrorBody),
         (status = 503, body = ErrorBody)))]
@@ -163,10 +166,12 @@ async fn run(
             false => Freshness::CacheAllowed,
         },
     };
-    let response = context
+    let name = headers.get(NAME).and_then(|name| name.to_str().ok());
+    let name = name.filter(|name| name.len() <= 100).unwrap_or_default();
+    let work = context
         .query
-        .run_for(access.team.id, access.user_id, request)
-        .await?;
+        .run_for(access.team.id, access.user_id, request);
+    let response = TICKET.scope(name.to_owned(), work).await?;
     let columns = response.columns.clone().unwrap_or_default();
     let types = response
         .types
@@ -187,6 +192,36 @@ async fn run(
         timezone: access.team.timezone.clone(),
         more: response.more,
     })
+}
+
+/// The header with the name of a request.
+const NAME: &str = "x-query-id";
+
+#[derive(Debug, Deserialize)]
+struct Named {
+    name: String,
+}
+
+#[derive(Debug, Serialize, ToSchema)]
+struct Turn {
+    /// `null` if the query runs, or if there is none.
+    waits: Option<Waits>,
+}
+
+/// Tells what a query of the same person waits for, by the `X-Query-Id` of its request.
+#[utoipa::path(get, path = "/api/environments/{team_id}/query/turn/",
+    operation_id = "getQueryTurn", params(("team_id" = i64, Path), ("name" = String, Query)),
+    responses((status = 200, body = Turn), (status = 401, body = ErrorBody),
+        (status = 404, body = ErrorBody)))]
+async fn turn(
+    State(context): State<Context>,
+    Path(team): Path<TeamId>,
+    Query(Named { name }): Query<Named>,
+    headers: HeaderMap,
+) -> Result<Json<Turn>, ApiError> {
+    let access = context.auth.team(&headers, team, READ).await?;
+    let waits = context.query.waits(access.team.id, access.user_id, &name);
+    Ok(Json(Turn { waits }))
 }
 
 /// Checks a HogQL text without running it.
@@ -233,6 +268,8 @@ async fn autocomplete(
 #[derive(Debug, Serialize, ToSchema)]
 struct Schema {
     tables: Vec<SchemaTable>,
+    /// The last day for which `convertCurrency` has rates. Later days have the same.
+    exchange_rates_until: chrono::NaiveDate,
 }
 
 /// The tables and columns that a HogQL text can use.
@@ -248,12 +285,16 @@ async fn schema(
     let access = context.auth.team(&headers, team, READ).await?;
     let group_types = context.persons.group_types(access.team.project_id).await?;
     let tables = editor::schema(&group_types);
-    Ok(Json(Schema { tables }))
+    Ok(Json(Schema {
+        tables,
+        exchange_rates_until: app_core::schema::exchange_rates_until(),
+    }))
 }
 
 pub(crate) fn routes() -> OpenApiRouter<Context> {
     OpenApiRouter::new()
         .routes(routes!(run))
+        .routes(routes!(turn))
         .routes(routes!(validate))
         .routes(routes!(autocomplete))
         .routes(routes!(schema))

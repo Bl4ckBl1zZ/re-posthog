@@ -192,6 +192,28 @@ fn plain(value: &Value) -> String {
     }
 }
 
+/// Whether there is anything in it but noughts, names and empty rows.
+fn has_numbers(results: &Value) -> bool {
+    const COUNTS: &[&str] = &[
+        "data",
+        "count",
+        "aggregated_value",
+        "values",
+        "value",
+        "bins",
+    ];
+    match results {
+        Value::Object(fields) => COUNTS
+            .iter()
+            .filter_map(|name| fields.get(*name))
+            .any(has_numbers),
+        Value::Array(list) => list.iter().any(has_numbers),
+        Value::Number(number) => number.as_f64() != Some(0.0),
+        Value::String(text) => !text.is_empty(),
+        _ => false,
+    }
+}
+
 /// The rows or series without their order, which is open where numbers are equal.
 fn numbers(results: &Value) -> Vec<String> {
     let mut parts: Vec<String> = match results {
@@ -246,7 +268,7 @@ pub async fn insights(
     let period = period(options);
     section.fact("compared from", period.0.to_string());
     section.fact("compared to", period.1.to_string());
-    let mut kinds: BTreeMap<String, [i64; 3]> = BTreeMap::new();
+    let mut kinds: BTreeMap<String, [i64; 4]> = BTreeMap::new();
     let mut found: BTreeMap<&str, Vec<i64>> = BTreeMap::new();
     for (n, (team, id, kind, query)) in saved.into_iter().enumerate() {
         if n > 0 && n % 20 == 0 {
@@ -271,8 +293,14 @@ pub async fn insights(
         let what = match (before, after) {
             (Answer::Yes(before), Answer::Yes(after)) => {
                 row[1] += 1;
+                let is_filled = has_numbers(&before["results"]) || has_numbers(&after["results"]);
+                row[3] += i64::from(is_filled);
                 if numbers(&before["results"]) == numbers(&after["results"]) {
                     row[2] += 1;
+                    if is_filled {
+                        continue;
+                    }
+                    found.entry("empty").or_default().push(id);
                     continue;
                 }
                 if is_closed { "other" } else { "open" }
@@ -283,12 +311,28 @@ pub async fn insights(
         };
         found.entry(what).or_default().push(id);
     }
+    let differ = [
+        ("other", "other numbers"),
+        ("fails", "works there, fails here"),
+        ("open", "other rows, without a closed time"),
+    ];
+    let differ = differ.into_iter().filter_map(|(what, text)| {
+        let list = found.get(what)?;
+        Some(vec![json!(text), json!(list)])
+    });
+    let differ: Vec<Vec<Value>> = differ.collect();
+    if !differ.is_empty() {
+        section.table("Insights that differ", &["how", "ids"], differ);
+    }
     let mut take = |what: &str| Found::of(found.remove(what).unwrap_or_default());
     let reason = "give other numbers than at the source for the same closed time. Is the history \
                   of events copied for it?";
     section.block(ENTITY, "", reason, take("other"));
     let reason = "work at the source and fail here";
     section.block(ENTITY, "", reason, take("fails"));
+    let reason = "are equal, but empty on both sides, which proves nothing. Compare a time that \
+                  has events for them, with --from and --to";
+    section.warn(ENTITY, "", reason, take("empty"));
     let reason = "with SQL that has no `{filters}` give other rows than at the source. They can \
                   ask for the time until now, so this can be right";
     section.warn(ENTITY, "", reason, take("open"));
@@ -298,10 +342,18 @@ pub async fn insights(
     section.warn(ENTITY, "", reason, take("there"));
     let reason = "were not compared: they have no query";
     section.info(ENTITY, "", reason, take("query"));
-    let rows = kinds.into_iter().map(|(kind, [all, compared, equal])| {
-        vec![json!(kind), json!(all), json!(compared), json!(equal)]
-    });
-    let columns = ["kind", "insights", "compared", "equal"];
+    let rows = kinds
+        .into_iter()
+        .map(|(kind, [all, compared, equal, filled])| {
+            vec![
+                json!(kind),
+                json!(all),
+                json!(compared),
+                json!(equal),
+                json!(filled),
+            ]
+        });
+    let columns = ["kind", "insights", "compared", "equal", "not empty"];
     section.table("Numbers of insights", &columns, rows.collect());
     Ok(())
 }
@@ -314,14 +366,20 @@ async fn cancellable(
     ctx.source.gate.run(async { Ok(answer.await) }).await
 }
 
-/// Results of flags at the old server: value and payload by key. None: no use.
+/// What the old server says about a flag, and why.
+pub struct OldFlag {
+    pub result: Value,
+    pub reason: String,
+}
+
+/// Results of flags at the old server by key. None: no use.
 pub async fn old_flags(
     ctx: &Ctx<'_>,
     old: &Server<'_>,
     token: &str,
     distinct_id: &str,
     groups: &Map<String, Value>,
-) -> Result<Option<BTreeMap<String, Value>>, CopyError> {
+) -> Result<Option<BTreeMap<String, OldFlag>>, CopyError> {
     // About five in a second at most.
     ctx.source.gate.wait().await?;
     tokio::time::sleep(Duration::from_millis(200)).await;
@@ -339,12 +397,15 @@ pub async fn old_flags(
     }
     let flags = answer["flags"].as_object();
     Ok(flags.map(|flags| {
-        let flags = flags.iter().map(|(key, flag)| {
+        // One that failed says off, which is no result.
+        let flags = flags.iter().filter(|(_, flag)| flag["failed"] != true);
+        let flags = flags.map(|(key, flag)| {
             let payload = &flag["metadata"]["payload"];
-            (
-                key.clone(),
-                result(flag["enabled"] == true, flag["variant"].as_str(), payload),
-            )
+            let known = OldFlag {
+                result: result(flag["enabled"] == true, flag["variant"].as_str(), payload),
+                reason: flag["reason"]["code"].as_str().unwrap_or("").to_owned(),
+            };
+            (key.clone(), known)
         });
         flags.collect()
     }))
@@ -361,6 +422,25 @@ pub fn result(enabled: bool, variant: Option<&str>, payload: &Value) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn noughts_are_empty() {
+        for empty in [
+            json!([]),
+            json!([{"data": [0, 0.0], "count": 0, "label": "Signups", "breakdown_value": "a", "order": 1}]),
+            json!([[null, 0]]),
+        ] {
+            assert!(!has_numbers(&empty), "{empty}");
+        }
+        for full in [
+            json!([{"data": [0, 1]}]),
+            json!([{"values": [{"count": 2}]}]),
+            json!([[{"count": 3, "order": 0}]]),
+            json!([["a", 0]]),
+        ] {
+            assert!(has_numbers(&full), "{full}");
+        }
+    }
 
     #[test]
     fn only_numbers_count() {

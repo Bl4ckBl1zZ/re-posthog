@@ -5,6 +5,7 @@ are tried, so all of these sections are read in one pass and then given out.
 import collections
 import concurrent.futures
 import functools
+import os
 import re
 import time
 
@@ -63,7 +64,14 @@ def point_of(query, results):
         if not size(row):
             return None
         order = row.get("order") if row.get("order") is not None else (row.get("action") or {}).get("order", 0)
-        return {**source, "series": order, **({"day": row["days"][largest(row["data"])]} if row.get("data") else {}),
+        days = row.get("days")
+        if row.get("compare_label") == "previous":
+            # The API wants the day of the current line, and goes back from there itself.
+            days = next((other["days"] for other in results if other.get("compare_label") == "current"), days)
+        place = largest(row["data"]) if row.get("data") else None
+        if place is not None and place >= len(days):
+            return None
+        return {**source, "series": order, **({"day": days[place]} if place is not None else {}),
                 **({"breakdown": row["breakdown_value"]} if "breakdown_value" in row else {}),
                 **({"compare": row["compare_label"]} if row.get("compare_label") else {})}
     if kind == "FunnelsQuery":
@@ -114,6 +122,7 @@ def point_of(query, results):
 class Broad:
     def __init__(self, run, people):
         self.run, self.side, self.ns = run, run.side, run.ns
+        self.only = set(filter(None, os.environ.get("QUESTIONS", "").split("|")))   # instead of all wide, random and web ones
         self.names = collections.defaultdict(list)
         for distinct_id, person_id in people.items():
             self.names[person_id].append(distinct_id)
@@ -203,7 +212,8 @@ class Broad:
             return {"refused": found["refused"]}
         who = []
         for actor, *_ in found["results"]:
-            number = str(actor.get("id") if isinstance(actor, dict) else actor)
+            # PostHog's sessions have no `id`.
+            number = str(actor.get("id") or actor.get("session_id") if isinstance(actor, dict) else actor)
             names = self.names.get(number)
             who.append(min(names) if names else self.run.traffic.sessions.get(number) or self.without_profile.get(number, number))
         return {"point": shown, "people": sorted(who), "has_more": found.get("hasMore")}
@@ -212,6 +222,8 @@ class Broad:
 
     def all(self, label, questions, with_people=lambda name: False):
         """name -> answer, and name -> people, saved in blocks."""
+        if self.only:
+            questions, label = {name: query for name, query in questions.items() if name in self.only}, f"only {label}"
         names, answers, people = list(questions), {}, {}
         for start in range(0, len(names), BLOCK):
             block = {name: questions[name] for name in names[start:start + BLOCK]}

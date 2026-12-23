@@ -49,8 +49,10 @@ export interface paths {
         put?: never;
         post?: never;
         /**
-         * Needs an admin of the organisation. The last environment of a project can only
-         *     go with the project. Captured events are not removed by this.
+         * Needs an admin of the organisation. It is gone at once, and its data is deleted after
+         *     a day, in which an instance admin can bring it back. The first environment of a
+         *     project has the dashboards and insights of all, so it can only go with the project,
+         *     like the last one.
          */
         delete: operations["deleteEnvironment"];
         options?: never;
@@ -160,6 +162,23 @@ export interface paths {
         };
         /** The tables and columns that a HogQL text can use. */
         get: operations["getQuerySchema"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/api/environments/{team_id}/query/turn/": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Tells what a query of the same person waits for, by the `X-Query-Id` of its request. */
+        get: operations["getQueryTurn"];
         put?: never;
         post?: never;
         delete?: never;
@@ -394,7 +413,8 @@ export interface paths {
         post?: never;
         /**
          * Deletes the organisation with its projects, settings and tokens. Needs an
-         *     owner with a session. Captured events are not removed by this.
+         *     owner with a session. All of it is gone at once, and its data is deleted after a day,
+         *     in which an instance admin can bring it back.
          */
         delete: operations["deleteOrganization"];
         options?: never;
@@ -811,7 +831,8 @@ export interface paths {
         post?: never;
         /**
          * Deletes the project with its environments, settings and tokens. Needs an admin
-         *     of the organisation. Captured events are not removed by this.
+         *     of the organisation. All of it is gone at once, and its data is deleted after a day, in
+         *     which an instance admin can bring it back.
          */
         delete: operations["deleteProject"];
         options?: never;
@@ -8100,6 +8121,11 @@ export interface components {
             scheduled_at: string | null;
         };
         Schema: {
+            /**
+             * Format: date
+             * @description The last day for which `convertCurrency` has rates. Later days have the same.
+             */
+            exchange_rates_until: string;
             tables: components["schemas"]["SchemaTable"][];
         };
         SchemaColumn: {
@@ -8810,6 +8836,9 @@ export interface components {
             has_more: boolean;
             results: components["schemas"]["Trace"][];
         };
+        Turn: {
+            waits?: components["schemas"]["Waits"] | null;
+        };
         TwoFactorSetup: {
             /** @description To show as a QR code. */
             otpauth_url: string;
@@ -9024,6 +9053,11 @@ export interface components {
             previous?: string | null;
             results: components["schemas"]["View"][];
         };
+        /**
+         * @description Why a query has not started yet.
+         * @enum {string}
+         */
+        Waits: "for_turn" | "for_long";
         WhichSpans: {
             /** @description All that is kept, if this is missing. */
             dateRange?: Record<string, never>;
@@ -9300,7 +9334,10 @@ export interface operations {
     runQuery: {
         parameters: {
             query?: never;
-            header?: never;
+            header?: {
+                /** @description A name for this request, to ask what it waits for */
+                "X-Query-Id"?: string | null;
+            };
             path: {
                 team_id: number;
             };
@@ -9412,6 +9449,45 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["Schema"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getQueryTurn: {
+        parameters: {
+            query: {
+                name: string;
+            };
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Turn"];
                 };
             };
             401: {
@@ -13473,6 +13549,14 @@ export interface operations {
                 };
                 content: {
                     "application/json": Record<string, never>;
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
                 };
             };
         };

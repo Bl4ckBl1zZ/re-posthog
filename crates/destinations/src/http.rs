@@ -329,6 +329,15 @@ fn prepare(
     }
     let secret_keys = template.inputs.iter().filter(|input| input.secret);
     let secret_keys: Vec<&str> = secret_keys.map(|input| input.key).collect();
+    // The form sends all fields. Who makes one with the API and leaves some out gets what the
+    // form starts with, and not an empty message. Null is empty on purpose.
+    if old.is_none() {
+        for field in &template.inputs {
+            if !field.secret && !field.default.is_null() && !new.contains_key(field.key) {
+                new.insert(field.key.to_owned(), field.default.clone());
+            }
+        }
+    }
     // Unreadable secrets are the same as none.
     let kept = old.and_then(|old| old.secrets(&context.secrets).ok());
     let mut kept = kept.unwrap_or_default();
@@ -355,7 +364,7 @@ fn prepare(
         let detail = "The address belongs to another server now. Enter the secrets again.";
         return Err(ApiError::invalid("inputs.url", detail));
     }
-    let checked = template.check(&new, context.config.allow_private_network);
+    let checked = template.check(&new, &context.config.network());
     let checked =
         checked.map_err(|(key, detail)| ApiError::invalid(&format!("inputs.{key}"), detail))?;
     Ok(checked
@@ -499,6 +508,7 @@ async fn update(
              disabled_reason = CASE WHEN $7 IS NULL THEN disabled_reason END,
              failures = CASE WHEN $8 THEN 0 ELSE failures END,
              failing_since = CASE WHEN $8 THEN NULL ELSE failing_since END,
+             paused_until = CASE WHEN $8 OR $9 THEN NULL ELSE paused_until END,
              updated_at = now()
          WHERE id = $1",
     )
@@ -510,6 +520,8 @@ async fn update(
     .bind(change.filters.map(Value::from))
     .bind(change.enabled)
     .bind(is_switched_on)
+    // It can be another address now.
+    .bind(fields.contains(&"inputs"))
     .execute(&mut *transaction)
     .await?;
     if is_switched_on {

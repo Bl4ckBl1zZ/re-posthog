@@ -221,7 +221,7 @@ impl Symbols {
             .time_to_idle(Duration::from_secs(30 * 60))
             .build();
         Self {
-            fetcher: Fetcher::new(context.config.allow_private_network),
+            fetcher: Fetcher::new(&context.config.network()),
             context,
             maps,
             reading: Semaphore::new(1),

@@ -4,6 +4,7 @@ use app_core::activity::{Entry, record};
 use app_core::auth::{Level, Scope};
 use app_core::error::{ApiError, ErrorBody};
 use app_core::ids::{TeamId, UserId};
+use app_deletion::What;
 use axum::Json;
 use axum::http::{HeaderMap, StatusCode};
 use chrono::{DateTime, Utc};
@@ -102,7 +103,8 @@ impl Accounts {
             "SELECT t.id, t.uuid, t.project_id, p.organization_id AS organization, t.name,
                  t.api_token, t.timezone
              FROM teams t JOIN projects p ON p.id = t.project_id
-             WHERE p.id = ANY($1) ORDER BY p.id, t.id <> p.id, t.id",
+             WHERE p.id = ANY($1) AND t.deletion_requested_at IS NULL
+             ORDER BY p.id, t.id <> p.id, t.id",
         )
         .bind(ids)
         .fetch_all(&self.pool)
@@ -391,7 +393,8 @@ pub async fn update(
 }
 
 /// Deletes the project with its environments, settings and tokens. Needs an admin
-/// of the organisation. Captured events are not removed by this.
+/// of the organisation. All of it is gone at once, and its data is deleted after a day, in
+/// which an instance admin can bring it back.
 #[utoipa::path(delete, path = "/api/projects/{project}/", operation_id = "deleteProject",
     tag = "projects", params(("project" = String, Path, description = "Id, or `@current`")),
     responses((status = 204), (status = "4XX", body = ErrorBody)))]
@@ -413,11 +416,8 @@ pub async fn delete(
     let teams = accounts
         .team_tokens(&mut *db, Some(reach.project_id), None)
         .await?;
-    sqlx::query("DELETE FROM projects WHERE id = $1")
-        .bind(reach.project_id)
-        .execute(&mut *db)
-        .await?;
-    let item = reach.project_id;
+    let (item, user) = (reach.project_id, reach.caller.user_id);
+    app_deletion::request(&mut db, What::Project(item), Some(user)).await?;
     let entry = reach.record(&mut db, None, "Project", item, "deleted", json!({}));
     entry.await?;
     db.commit().await?;
@@ -845,6 +845,23 @@ impl UpdateEnvironment {
             target.app_urls = urls;
             changed.push("app_urls");
         }
+        if self
+            .test_account_filters
+            .iter()
+            .flatten()
+            .any(|f| !f.is_object())
+        {
+            let detail = "Each filter must be an object.";
+            return Err(ApiError::invalid("test_account_filters", detail));
+        }
+        for rule in self.path_cleaning_filters.iter().flatten() {
+            // One that cannot be read would break every chart that uses the rules.
+            let regex = rule["regex"].as_str().filter(|regex| !regex.is_empty());
+            if regex.is_none_or(|regex| !is_regex(regex)) {
+                let detail = "Each rule needs a valid regular expression.";
+                return Err(ApiError::invalid("path_cleaning_filters", detail));
+            }
+        }
         for (name, input, field) in [
             (
                 "test_account_filters",
@@ -868,11 +885,53 @@ impl UpdateEnvironment {
                 let detail = format!("`{name}` is not one of the settings.");
                 return Err(ApiError::invalid("settings", detail));
             }
+            check_known(&settings)?;
             merge(&mut target.settings, settings);
             check_json("settings", &target.settings)?;
             changed.push("settings");
         }
         Ok(changed)
+    }
+}
+
+/// Bytes instead of characters, since the tables for those are not built in.
+fn is_regex(text: &str) -> bool {
+    let mut parser = regex_syntax::ParserBuilder::new();
+    let parser = parser.unicode(false).utf8(false);
+    parser.build().parse(text).is_ok()
+}
+
+/// SDKs get these settings as they are. A wrong one could stop recording, or record all.
+fn check_known(settings: &Map<String, Value>) -> Result<(), ApiError> {
+    let is_known = |name: &str, value: &Value| match name {
+        "autocapture_opt_out"
+        | "autocapture_exceptions_opt_in"
+        | "autocapture_web_vitals_opt_in"
+        | "capture_console_log_opt_in"
+        | "capture_dead_clicks"
+        | "capture_performance_opt_in"
+        | "heatmaps_opt_in" => value.is_boolean(),
+        "session_recording_sample_rate" => {
+            let text = value.as_str().and_then(|text| text.parse().ok());
+            let rate: Option<f64> = value.as_f64().or(text);
+            rate.is_some_and(|rate| (0.0..=1.0).contains(&rate))
+        }
+        "session_recording_minimum_duration_milliseconds" => value
+            .as_i64()
+            .is_some_and(|time| (0..=30_000).contains(&time)),
+        "session_recording_masking_config" | "session_replay_config" => value.is_object(),
+        "recording_domains" => value
+            .as_array()
+            .is_some_and(|all| all.iter().all(Value::is_string)),
+        _ => true,
+    };
+    let wrong = |(name, value): &(&String, &Value)| !value.is_null() && !is_known(name, value);
+    match settings.iter().find(wrong) {
+        Some((name, _)) => {
+            let detail = format!("The value of `{name}` is not valid.");
+            Err(ApiError::invalid("settings", detail))
+        }
+        None => Ok(()),
     }
 }
 
@@ -952,8 +1011,10 @@ pub async fn update_environment(
     Ok(Json(new))
 }
 
-/// Needs an admin of the organisation. The last environment of a project can only
-/// go with the project. Captured events are not removed by this.
+/// Needs an admin of the organisation. It is gone at once, and its data is deleted after
+/// a day, in which an instance admin can bring it back. The first environment of a
+/// project has the dashboards and insights of all, so it can only go with the project,
+/// like the last one.
 #[utoipa::path(delete, path = "/api/environments/{environment}/",
     operation_id = "deleteEnvironment", tag = "environments",
     params(("environment" = String, Path, description = "Id, or `@current`")),
@@ -971,7 +1032,7 @@ pub async fn delete_environment(
         return Err(ApiError::Forbidden);
     }
     let others: i64 =
-        sqlx::query_scalar("SELECT count(*) FROM teams WHERE project_id = $1 AND id <> $2")
+        sqlx::query_scalar("SELECT count(*) FROM live_teams WHERE project_id = $1 AND id <> $2")
             .bind(reach.project_id)
             .bind(id)
             .fetch_one(&mut *db)
@@ -980,16 +1041,23 @@ pub async fn delete_environment(
         let detail = "This is the only environment. Delete the project instead.";
         return Err(ApiError::Conflict(detail.into()));
     }
-    let token: Option<String> =
-        sqlx::query_scalar("DELETE FROM teams WHERE id = $1 RETURNING api_token")
-            .bind(id)
-            .fetch_optional(&mut *db)
-            .await?;
-    let token = token.ok_or(ApiError::NotFound)?;
+    // The same one as in `app_product::http::access`.
+    let first: i64 = sqlx::query_scalar(
+        "SELECT id FROM teams WHERE project_id = $1 ORDER BY id <> project_id, id LIMIT 1",
+    )
+    .bind(reach.project_id)
+    .fetch_one(&mut *db)
+    .await?;
+    if id == first {
+        let detail = "Dashboards and insights of the whole project belong to its first \
+                      environment. Delete the whole project, or keep this environment.";
+        return Err(ApiError::invalid("environment", detail));
+    }
+    app_deletion::request(&mut db, What::Team(id), Some(reach.caller.user_id)).await?;
     let entry = reach.record(&mut db, Some(id), "Team", id, "deleted", json!({}));
     entry.await?;
     db.commit().await?;
-    accounts.directory.forget(id, &[&token]).await;
+    accounts.directory.forget_ids(&[TeamId(id)]).await;
     Ok(StatusCode::NO_CONTENT)
 }
 

@@ -116,7 +116,8 @@ function DeletePanel() {
         pending={remove.isPending}
         error={remove.error}
       >
-        Every project of this organisation is deleted for everyone. This cannot be undone.
+        The organisation and all its projects are gone for everyone at once, and events sent to them are lost. The data is
+        deleted after 24 hours. Until then an administrator of the installation can bring it back, and after that nobody can.
       </ConfirmDialog>
     </Panel>
   )

@@ -23,7 +23,7 @@ async fn accept(fixture: &Fixture) {
 }
 
 async fn step(fixture: &Fixture, name: &str) -> Vec<String> {
-    let run = fixture.run(&[name, "--format", "json"]).await;
+    let run = Box::pin(fixture.run(&[name, "--format", "json"])).await;
     assert!([0, 3, 4].contains(&run.code), "{} {}", run.code, run.said);
     common::findings(&run.report())
 }
@@ -106,19 +106,6 @@ CREATE TABLE posthog_llmpromptlabel (id uuid PRIMARY KEY, team_id int, name varc
 INSERT INTO posthog_llmpromptlabel VALUES ('00000000-0000-4000-8000-000000000971', 1, 'production', 'greeting', '00000000-0000-4000-8000-000000000961', '2025-01-01Z', '2025-01-01Z');
 CREATE TABLE posthog_earlyaccessfeature (id uuid PRIMARY KEY, team_id int, name varchar(200), description text, stage varchar(40), documentation_url varchar(800), created_at timestamptz, feature_flag_id int, payload jsonb);
 INSERT INTO posthog_earlyaccessfeature VALUES ('00000000-0000-4000-8000-000000000981', 1, 'New editor', 'Faster', 'beta', 'https://example.test', '2025-01-01Z', 1, '{"a": 1}');
-ALTER TABLE posthog_team ADD COLUMN IF NOT EXISTS surveys_opt_in boolean;
-UPDATE posthog_team SET surveys_opt_in = true WHERE id = 1;
-INSERT INTO posthog_featureflag (id, team_id, key, name, filters, active, created_at) VALUES
-  (30, 1, 'survey-targeting-88af4df282-custom', 'Internal', '{"groups": [{"variant": "", "properties": [{"key": "$survey_dismissed/00000000-0000-4000-8000-000000000b01", "type": "person", "value": "is_not_set", "operator": "is_not_set"}, {"key": "$survey_responded/00000000-0000-4000-8000-000000000b01", "type": "person", "value": "is_not_set", "operator": "is_not_set"}], "rollout_percentage": 100}]}', true, '2025-01-01Z');
-CREATE TABLE posthog_survey (id uuid PRIMARY KEY, team_id int, name varchar(400), description text, type varchar(40), linked_flag_id int, targeting_flag_id int, internal_targeting_flag_id int, linked_insight_id int, conditions jsonb, questions jsonb, appearance jsonb, created_at timestamptz, created_by_id int, updated_at timestamptz, start_date timestamptz, end_date timestamptz, archived boolean, responses_limit int, response_sampling_start_date timestamptz, response_sampling_interval_type varchar(6), response_sampling_interval int, response_sampling_limit int, iteration_count int, iteration_frequency_days int, current_iteration int, current_iteration_start_date timestamptz, repeat_until_stopped boolean, schedule varchar(40), enable_partial_responses boolean, enable_iframe_embedding boolean, headline_summary text, base_language varchar(20), translations jsonb);
-INSERT INTO posthog_survey VALUES
-  ('00000000-0000-4000-8000-000000000b01', 1, 'Running', 'Notes', 'popover', NULL, NULL, 30, NULL, '{"url": "/a", "actions": {"values": [{"id": 77, "name": "Old", "created_by": {"email": "a@example.test"}}]}}', '[{"id": "q1", "type": "open", "question": "Why?"}]', '{"position": "right"}', '2025-01-01Z', 1, '2025-01-02Z', '2025-01-02Z', NULL, false, 0, '2025-01-02Z', 'week', 1, 70, NULL, NULL, NULL, NULL, false, 'once', true, false, 'People like it', 'en', '{"es": {"name": "Uno"}}'),
-  ('00000000-0000-4000-8000-000000000b02', 1, '', '', 'external_survey', 1, NULL, NULL, NULL, NULL, NULL, NULL, '2025-01-01Z', NULL, '2025-01-02Z', '2025-01-02Z', NULL, false, 9, NULL, 'week', NULL, NULL, 2, 30, 2, '2025-02-01Z', NULL, NULL, NULL, true, NULL, 'de', NULL);
-CREATE TABLE posthog_survey_actions (id int PRIMARY KEY, survey_id uuid, action_id int);
-CREATE TABLE posthog_surveyresponsearchive (id uuid PRIMARY KEY, team_id int, survey_id uuid, response_uuid uuid, archived_at timestamptz);
-INSERT INTO posthog_surveyresponsearchive VALUES
-  ('00000000-0000-4000-8000-000000000b11', 1, '00000000-0000-4000-8000-000000000b01', '00000000-0000-4000-8000-000000000b21', '2025-01-03Z'),
-  ('00000000-0000-4000-8000-000000000b12', 1, '00000000-0000-4000-8000-000000000b99', '00000000-0000-4000-8000-000000000b22', '2025-01-03Z');
 CREATE TABLE posthog_errortrackingissue (id uuid PRIMARY KEY, team_id int, name text, description text, status text, severity text, created_at timestamptz, state_updated_at timestamptz, resolved_at timestamptz);
 INSERT INTO posthog_errortrackingissue VALUES
   ('00000000-0000-4000-8000-000000000a01', 1, 'TypeError', NULL, 'active', 'high', '2025-01-05Z', NULL, NULL),
@@ -145,11 +132,378 @@ INSERT INTO posthog_errortrackingsymbolset VALUES
   ('00000000-0000-4000-8000-000000000a61', 1, 'chunk-1', '00000000-0000-4000-8000-000000000a51', 'symbolsets/one', 'made-up-hash', NULL, '2025-01-01Z', NULL),
   ('00000000-0000-4000-8000-000000000a62', 1, 'chunk-2', NULL, 'symbolsets/lost', 'other-hash', NULL, '2025-01-01Z', NULL),
   ('00000000-0000-4000-8000-000000000a63', 1, 'https://example.test/a.js', NULL, NULL, NULL, 'not found', '2025-01-01Z', NULL);
+INSERT INTO posthog_hogfunction VALUES
+  ('00000000-0000-4000-8000-000000000938', 1, 'Log', '', 'internal_destination', 'template-discord', true, false, '', '{}', NULL, '{"events": [{"id": "$activity_log_entry_created", "type": "events"}]}', NULL, NULL, '2025-01-01Z', '2025-01-01Z', 1),
+  ('00000000-0000-4000-8000-000000000937', 1, 'New issue', '', 'internal_destination', 'template-discord', true, false, '', '{"webhookUrl": {"value": "https://discord.com/api/webhooks/3/made-up"}, "content": {"value": "{event.properties.name}"}}', NULL, '{"source": "internal-events", "events": [{"id": "$error_tracking_issue_created", "type": "events"}]}', NULL, NULL, '2025-01-01Z', '2025-01-01Z', 1);
+CREATE TABLE posthog_experimentholdout (id serial PRIMARY KEY, team_id int, name varchar(400), filters jsonb, created_at timestamptz);
+INSERT INTO posthog_experimentholdout VALUES (3, 1, 'Tenth', '[{"properties": [], "rollout_percentage": 10, "variant": "holdout-3"}]', '2025-01-01Z');
+CREATE TABLE posthog_experiment (id serial PRIMARY KEY, team_id int, name varchar(400), feature_flag_id int, holdout_id int, filters jsonb, parameters jsonb, metrics jsonb, start_date timestamptz, end_date timestamptz, conclusion varchar(30), archived bool, deleted bool, created_at timestamptz);
+INSERT INTO posthog_experiment VALUES
+  (4, 1, 'Button', 1, 3, '{}', '{"excluded_variants": ["b"]}', '[{"kind": "ExperimentMetric", "metric_type": "mean", "source": {"kind": "EventsNode", "event": "purchase"}}]', '2025-01-02Z', '2025-01-02Z', 'won', false, false, '2025-01-01Z'),
+  (5, 1, 'Old form', 1, NULL, '{"insight": "TRENDS", "events": [{"id": "purchase"}]}', NULL, '[]', NULL, NULL, NULL, false, false, '2025-01-01Z');
+CREATE TABLE posthog_experimentsavedmetric (id serial PRIMARY KEY, team_id int, name varchar(400), query jsonb, created_at timestamptz);
+INSERT INTO posthog_experimentsavedmetric VALUES
+  (6, 1, 'Sales', '{"kind": "ExperimentMetric", "metric_type": "mean", "source": {"kind": "EventsNode", "event": "purchase"}}', '2025-01-01Z'),
+  (7, 1, 'Sales', '{"kind": "ExperimentTrendsQuery"}', '2025-01-01Z');
+CREATE TABLE posthog_experimenttosavedmetric (id serial PRIMARY KEY, experiment_id int, saved_metric_id int, metadata jsonb, created_at timestamptz);
+INSERT INTO posthog_experimenttosavedmetric VALUES (8, 4, 6, '{"type": "primary"}', '2025-01-01Z');
+CREATE TABLE posthog_survey (id uuid PRIMARY KEY, team_id int, name varchar(400), description text, type varchar(40), questions jsonb, conditions jsonb, linked_flag_id int, schedule varchar(40), responses_limit int, response_sampling_limit int, start_date timestamptz, archived bool, created_at timestamptz);
+INSERT INTO posthog_survey VALUES
+  ('00000000-0000-4000-8000-000000000b01', 1, 'Feedback', '', 'popover', '[{"id": "q", "type": "open", "question": "Well?"}]', '{"url": "/a"}', 1, 'once', 0, 5, '2025-01-01Z', false, '2025-01-01Z'),
+  ('00000000-0000-4000-8000-000000000b02', 1, 'Feedback', '', 'api', '[]', NULL, 999, NULL, 9, NULL, NULL, true, '2025-01-01Z');
+ALTER TABLE posthog_survey ADD targeting_flag_id int, ADD internal_targeting_flag_id int, ADD end_date timestamptz, ADD response_sampling_start_date timestamptz, ADD response_sampling_interval_type varchar(6), ADD response_sampling_interval int, ADD iteration_count int, ADD iteration_frequency_days int, ADD current_iteration int, ADD enable_iframe_embedding boolean, ADD headline_summary text, ADD base_language varchar(20);
+ALTER TABLE posthog_team ADD COLUMN IF NOT EXISTS surveys_opt_in boolean;
+UPDATE posthog_team SET surveys_opt_in = true WHERE id = 1;
+INSERT INTO posthog_featureflag (id, team_id, key, name, filters, active, created_at) VALUES
+  (30, 1, 'survey-targeting-88af4df282-custom', 'Internal', '{"groups": [{"variant": "", "properties": [{"key": "$survey_dismissed/00000000-0000-4000-8000-000000000c01", "type": "person", "value": "is_not_set", "operator": "is_not_set"}, {"key": "$survey_responded/00000000-0000-4000-8000-000000000c01", "type": "person", "value": "is_not_set", "operator": "is_not_set"}], "rollout_percentage": 100}]}', true, '2025-01-01Z');
+INSERT INTO posthog_survey (id, team_id, name, type, conditions, linked_flag_id, internal_targeting_flag_id, start_date, archived, created_at, schedule, response_sampling_start_date, response_sampling_interval_type, response_sampling_interval, response_sampling_limit, iteration_count, iteration_frequency_days, current_iteration, enable_iframe_embedding, headline_summary, base_language) VALUES
+  ('00000000-0000-4000-8000-000000000c01', 1, 'Running', 'popover', '{"url": "/a", "actions": {"values": [{"id": 77, "name": "Old", "created_by": {"email": "a@example.test"}}]}}', NULL, 30, '2025-01-02Z', false, '2025-01-01Z', 'once', '2025-01-02Z', 'week', 1, 70, NULL, NULL, NULL, false, 'People like it', 'en'),
+  ('00000000-0000-4000-8000-000000000c02', 1, '', 'external_survey', NULL, 1, NULL, '2025-01-02Z', false, '2025-01-01Z', NULL, NULL, 'week', NULL, NULL, 2, 30, 2, true, NULL, 'de');
+CREATE TABLE posthog_survey_actions (id serial PRIMARY KEY, survey_id uuid, action_id int);
+INSERT INTO posthog_survey_actions (survey_id, action_id) VALUES ('00000000-0000-4000-8000-000000000b01', 1);
+CREATE TABLE posthog_surveyresponsearchive (id uuid PRIMARY KEY, team_id int, survey_id uuid, response_uuid uuid, archived_at timestamptz);
+INSERT INTO posthog_surveyresponsearchive VALUES ('00000000-0000-4000-8000-000000000b11', 1, '00000000-0000-4000-8000-000000000b01', '00000000-0000-4000-8000-000000000b99', '2025-01-01Z');
 "#;
 
 const SENDS: &str = "SELECT 'alerts' AS what, id::text, enabled FROM alerts UNION ALL \
     SELECT 'destinations', id::text, enabled FROM destinations UNION ALL \
     SELECT 'subscriptions', id::text, enabled FROM subscriptions ORDER BY 1, 2";
+
+// Apart, or their JSON would be too much for the stack of one test.
+async fn alerts_and_destinations(fixture: &Fixture, found: &[String]) {
+    let alerts = "SELECT right(id::text, 3) AS id, insight_id, name, enabled, state, calculation_interval AS every, \
+                  threshold #> '{configuration,bounds,upper}' AS upper, skip_weekend FROM alerts ORDER BY id";
+    assert_eq!(
+        rows(fixture, alerts).await,
+        json!([
+            {"id": "911", "insight_id": 1, "name": "Views", "enabled": false, "state": "Firing",
+             "every": "hourly", "upper": 10, "skip_weekend": true},
+            {"id": "912", "insight_id": 1, "name": "Off", "enabled": false, "state": "Not firing",
+             "every": "daily", "upper": 10, "skip_weekend": false},
+            {"id": "913", "insight_id": 1, "name": "Forest", "enabled": false,
+             "state": "Not firing", "every": "daily", "upper": null, "skip_weekend": false},
+        ])
+    );
+    has(found, "warning alerts", "unusual values");
+    let people = "SELECT user_id FROM alert_subscribers";
+    assert_eq!(rows(fixture, people).await, json!([{"user_id": 1}]));
+
+    // Secrets have our seal now.
+    let ours = Secrets::new(fixture.get("SECRET_KEY")).unwrap();
+    let channels = "SELECT type, host, sealed_url FROM alert_destinations";
+    let channels = rows(fixture, channels).await;
+    assert_eq!(channels.as_array().unwrap().len(), 1);
+    assert_eq!(channels[0]["type"], "discord");
+    let url = channels[0]["sealed_url"].as_str().unwrap();
+    assert_eq!(
+        ours.open_text("alert_url", url).unwrap(),
+        "https://discord.com/api/webhooks/1/made-up"
+    );
+    let sent = "SELECT right(id::text, 3) AS id, template_id, enabled, inputs, filters, \
+                secret_inputs FROM destinations ORDER BY id";
+    let sent = rows(fixture, sent).await;
+    let kinds = sent.as_array().unwrap().iter();
+    let kinds: Vec<_> = kinds
+        .map(|row| (&row["id"], &row["template_id"], &row["enabled"]))
+        .collect();
+    let off = json!(false);
+    assert_eq!(
+        kinds,
+        [
+            (&json!("931"), &json!("webhook"), &off),
+            (&json!("932"), &json!("slack"), &off),
+            (&json!("936"), &json!("discord"), &off),
+            (&json!("937"), &json!("discord"), &off),
+        ]
+    );
+    assert_eq!(sent[0]["inputs"]["body"], json!({"e": "{event.event}"}));
+    assert_eq!(
+        sent[0]["filters"],
+        json!({"events": [{"id": "$pageview", "type": "events"}]})
+    );
+    let id = "00000000-0000-4000-8000-000000000931";
+    let text = sent[0]["secret_inputs"].as_str().unwrap();
+    let text = ours.open_text(&format!("destination:{id}"), text).unwrap();
+    let text: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(
+        text,
+        json!({"secret_headers": {"Authorization": "Bearer made-up"}})
+    );
+    has(
+        found,
+        "warning destinations [template-hubspot]",
+        "no template",
+    );
+    has(
+        found,
+        "warning destinations [template-slack]",
+        "incoming webhook",
+    );
+    has(
+        found,
+        "warning destinations [template-geoip]",
+        "change events",
+    );
+}
+
+async fn reports_exports_and_prompts(fixture: &Fixture, found: &[String]) {
+    let ours = Secrets::new(fixture.get("SECRET_KEY")).unwrap();
+    let reports = "SELECT id, insight_id, dashboard_id, dashboard_export_insights AS chosen, \
+                   target_value AS \"to\", enabled FROM subscriptions ORDER BY id";
+    assert_eq!(
+        rows(fixture, reports).await,
+        json!([
+            {"id": 1, "insight_id": 1, "dashboard_id": null, "chosen": [],
+             "to": "a@example.test,b@example.test", "enabled": false},
+            {"id": 3, "insight_id": null, "dashboard_id": 1, "chosen": [1, 2],
+             "to": "a@example.test", "enabled": false},
+        ])
+    );
+    has(found, "warning subscriptions", "incoming webhook");
+    has(found, "warning subscriptions", "written by AI");
+
+    let export = "SELECT id, name, \"interval\", format, bucket, region, prefix, exclude_events, \
+                  enabled, credentials FROM batch_exports";
+    let export = rows(fixture, export).await;
+    assert_eq!(export.as_array().unwrap().len(), 1, "{export}");
+    let mut export = export[0].clone();
+    let keys = export["credentials"].take();
+    assert_eq!(
+        export,
+        json!({"id": "00000000-0000-4000-8000-000000000941", "name": "To S3", "interval": "hour",
+            "format": "parquet", "bucket": "exports", "region": "eu-central-1", "prefix": "events",
+            "exclude_events": ["$pageview"], "enabled": false, "credentials": null})
+    );
+    let purpose = "batch_export:00000000-0000-4000-8000-000000000941";
+    let keys = ours.open_text(purpose, keys.as_str().unwrap()).unwrap();
+    let keys: Value = serde_json::from_str(&keys).unwrap();
+    let expected = json!({"access_key_id": "made-up-id", "secret_access_key": "made-up-key"});
+    assert_eq!(keys, expected);
+    has(found, "warning batch_exports [S3]", "stay switched off");
+    has(found, "warning batch_exports [Snowflake]", "does not have");
+
+    let prompts = "SELECT p.version, p.prompt, p.config, l.label FROM ai_prompts p \
+                   LEFT JOIN ai_prompt_labels l ON l.prompt_id = p.id ORDER BY version";
+    assert_eq!(
+        rows(fixture, prompts).await,
+        json!([
+            {"version": 1, "prompt": "Hello", "config": null, "label": "production"},
+            {"version": 2, "prompt": "Hello {{name}}", "config": {"model": "m"}, "label": null},
+        ])
+    );
+    let features = "SELECT name, stage, flag_id, payload FROM early_access_features";
+    let expected = json!([{"name": "New editor", "stage": "beta", "flag_id": 1,
+                           "payload": {"a": 1}}]);
+    assert_eq!(rows(fixture, features).await, expected);
+}
+
+async fn issues_and_symbols(fixture: &Fixture, found: &[String], data: &std::path::Path) -> String {
+    let issues = "SELECT right(id::text, 3) AS id, name, status, assignee_id AS who, first_seen::date AS seen, \
+                  resolved_at::date AS resolved FROM error_issues ORDER BY id";
+    assert_eq!(
+        rows(fixture, issues).await,
+        json!([
+            {"id": "a01", "name": "TypeError", "status": "active", "who": 1,
+             "seen": "2025-01-03", "resolved": null},
+            {"id": "a02", "name": "", "status": "resolved", "who": null,
+             "seen": "2025-01-05", "resolved": "2025-01-06"},
+            {"id": "a03", "name": "Quiet", "status": "suppressed", "who": null,
+             "seen": "2025-01-05", "resolved": null},
+        ])
+    );
+    let prints = "SELECT fingerprint, is_moved FROM error_fingerprints ORDER BY 1";
+    let expected = json!([{"fingerprint": "one", "is_moved": false},
+                          {"fingerprint": "two", "is_moved": true}]);
+    assert_eq!(rows(fixture, prints).await, expected);
+    let rules = "SELECT kind, description, right(id::text, 3) AS id FROM error_rules";
+    let expected = json!([{"kind": "grouping", "description": "Types", "id": "a31"}]);
+    assert_eq!(rows(fixture, rules).await, expected);
+    has(found, "warning error_assignment_rules", "role");
+    has(found, "warning error_symbol_sets", "no file");
+    let symbols = "SELECT ref, size, content_hash, file_key, release_id IS NOT NULL AS released \
+                   FROM error_symbol_sets";
+    let symbols = rows(fixture, symbols).await;
+    assert_eq!(symbols.as_array().unwrap().len(), 1, "{symbols}");
+    assert_eq!(symbols[0]["size"], 12);
+    assert_eq!(symbols[0]["released"], true);
+    let key = symbols[0]["file_key"].as_str().unwrap().to_owned();
+    let stored = std::fs::read(data.join("blobs").join(&key)).unwrap();
+    assert_eq!(stored, b"a source map");
+    key
+}
+
+async fn experiments_and_surveys(fixture: &Fixture, found: &[String]) {
+    let experiments = "SELECT id, holdout_id, feature_flag_id AS flag, end_date > start_date AS ended, conclusion, \
+                       excluded_variants AS without, jsonb_array_length(metrics) AS metrics FROM experiments ORDER BY id";
+    assert_eq!(
+        rows(fixture, experiments).await,
+        json!([
+            {"id": 4, "holdout_id": 3, "flag": 1, "ended": true, "conclusion": "won",
+             "without": ["b"], "metrics": 1},
+            {"id": 5, "holdout_id": null, "flag": 1, "ended": null, "conclusion": null,
+             "without": [], "metrics": 0},
+        ])
+    );
+    has(found, "warning experiments [metrics]", "(1)");
+    has(found, "warning experiment_saved_metrics", "(1)");
+    let shared = "SELECT m.name, l.experiment_id AS used FROM experiment_saved_metrics m \
+                  LEFT JOIN experiment_saved_metric_links l ON l.saved_metric_id = m.id ORDER BY m.id";
+    let expected = json!([{"name": "Sales", "used": 4}, {"name": "Sales (7)", "used": null}]);
+    assert_eq!(rows(fixture, shared).await, expected);
+
+    let surveys = "SELECT name, conditions, linked_flag_id AS flag, responses_limit AS most, archived, \
+                   (SELECT count(*) FROM survey_response_archives a WHERE a.survey_id = s.id) AS hidden \
+                   FROM surveys s WHERE id::text LIKE '%b0_' ORDER BY id";
+    assert_eq!(
+        rows(fixture, surveys).await,
+        json!([
+            {"name": "Feedback", "conditions": {"url": "/a", "actions": {"values": [{"id": 1}]}},
+             "flag": 1, "most": null, "archived": false, "hidden": 1},
+            {"name": "Feedback (00000000)", "conditions": null, "flag": null, "most": 9,
+             "archived": true, "hidden": 0},
+        ])
+    );
+    let more = "SELECT name, type, internal_targeting_flag_id AS internal, linked_flag_id AS linked, \
+                conditions, schedule, iteration_count AS repeats, current_iteration AS now, \
+                response_sampling_limit AS pace, base_language AS lang, \
+                enable_iframe_embedding AS embed, resumed_at::date AS resumed \
+                FROM surveys WHERE id::text LIKE '%c0_' ORDER BY id";
+    assert_eq!(
+        rows(fixture, more).await,
+        json!([
+            {"name": "Running", "type": "popover", "internal": 30, "linked": null,
+             "conditions": {"url": "/a", "actions": {"values": [{"id": 77}]}},
+             "schedule": "once", "repeats": null, "now": null, "pace": 70,
+             "lang": "en", "embed": false, "resumed": null},
+            {"name": "Untitled", "type": "external_survey", "internal": null, "linked": null,
+             "conditions": null, "schedule": "recurring", "repeats": 2, "now": 2,
+             "pace": null, "lang": "de", "embed": true, "resumed": "2025-03-03"},
+        ])
+    );
+    has(found, "info surveys [summaries]", "(1)");
+    // Whoever has answered there has this property, and is not asked again.
+    let asked = "SELECT active, p->>'key' AS key, p->>'operator' AS operator FROM feature_flags, \
+                 jsonb_path_query(filters, '$.groups[*].properties[*]') p WHERE id = 30 ORDER BY key";
+    let id = "00000000-0000-4000-8000-000000000c01";
+    assert_eq!(
+        rows(fixture, asked).await,
+        json!([
+            {"active": true, "key": format!("$survey_dismissed/{id}"), "operator": "is_not_set"},
+            {"active": true, "key": format!("$survey_responded/{id}"), "operator": "is_not_set"},
+        ])
+    );
+    let switch = "SELECT settings->'surveys_opt_in' AS surveys FROM teams WHERE id = 1";
+    assert_eq!(rows(fixture, switch).await, json!([{"surveys": true}]));
+}
+
+async fn a_second_copy(fixture: &Fixture, key: &str) {
+    // Nothing is said about a second copy, except of what somebody has changed here.
+    change(
+        fixture,
+        "UPDATE alerts SET name = 'Mine' WHERE id::text LIKE '%912'",
+    )
+    .await;
+    fixture
+        .sql(
+            "UPDATE posthog_alertconfiguration SET enabled = false WHERE id::text LIKE '%911'; \
+             UPDATE posthog_alertconfiguration SET enabled = true WHERE id::text LIKE '%912'",
+        )
+        .await;
+    let found = step(fixture, "copy").await;
+    assert!(
+        !found.iter().any(|f| f.contains("on both sides")),
+        "{found:#?}"
+    );
+    // The same file is not stored again.
+    let again = rows(fixture, "SELECT file_key FROM error_symbol_sets").await;
+    assert_eq!(again, json!([{"file_key": key}]));
+    let waits = "SELECT what, right(id, 3) AS id FROM migration_paused ORDER BY 1, 2";
+    assert_eq!(
+        rows(fixture, waits).await,
+        json!([{"what": "alerts", "id": "912"}, {"what": "destinations", "id": "931"},
+               {"what": "destinations", "id": "937"},
+               {"what": "subscriptions", "id": "1"}])
+    );
+    let name = "SELECT name FROM alerts WHERE id::text LIKE '%912'";
+    assert_eq!(rows(fixture, name).await, json!([{"name": "Mine"}]));
+}
+
+async fn something_is_lost(fixture: &Fixture, data: &std::path::Path, key: &str) {
+    // The file of a source map is lost, and a secret of a destination is from another key.
+    std::fs::remove_file(data.join("blobs").join(key)).unwrap();
+    let broken = "UPDATE destinations SET secret_inputs = 'AAAA' WHERE id = \
+                  (SELECT id FROM destinations ORDER BY id LIMIT 1); \
+                  UPDATE ai_prompts SET prompt = '\"other\"'";
+    change(fixture, broken).await;
+    let found = step(fixture, "verify").await;
+    has(
+        &found,
+        "blocker error_symbol_sets",
+        "have no file in the store",
+    );
+    has(&found, "blocker destinations", "SECRET_KEY");
+    has(&found, "blocker ai_prompts", "not as they were copied");
+}
+
+async fn the_cutover(fixture: &Fixture, data: &std::path::Path, key: &str) {
+    // Somebody is too fast.
+    let early = "UPDATE subscriptions SET enabled = true WHERE id = 1";
+    change(fixture, early).await;
+    let found = step(fixture, "verify").await;
+    has(&found, "warning subscriptions", "before the cutover");
+    assert!(
+        !found.iter().any(|f| f.contains("SECRET_KEY")),
+        "{found:#?}"
+    );
+    assert!(
+        !found
+            .iter()
+            .any(|f| f.contains("have no file in the store")),
+        "{found:#?}"
+    );
+    Box::pin(something_is_lost(fixture, data, key)).await;
+    change(fixture, "UPDATE subscriptions SET enabled = false").await;
+    step(fixture, "verify").await;
+
+    accept(fixture).await;
+    let args = ["cutover", "--finish", "--without-history"];
+    let mut done = Box::pin(fixture.run(&args)).await;
+    if done.code != 0 {
+        // The last copy has its own findings.
+        accept(fixture).await;
+        done = Box::pin(fixture.run(&args)).await;
+    }
+    assert_eq!(done.code, 0, "{} {}", done.said, done.out);
+    let said = "Started: 1 alerts, 1 subscriptions, 2 destinations";
+    assert!(done.out.contains(said), "{}", done.out);
+    let on: Vec<String> = rows(fixture, SENDS)
+        .await
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["enabled"] == true)
+        .map(|row| {
+            let id = row["id"].as_str().unwrap();
+            format!(
+                "{} {}",
+                row["what"].as_str().unwrap(),
+                &id[id.len().saturating_sub(3)..]
+            )
+        })
+        .collect();
+    assert_eq!(
+        on,
+        [
+            "alerts 912",
+            "destinations 931",
+            "destinations 937",
+            "subscriptions 1"
+        ]
+    );
+    // Not the reports of the past.
+    let next = "SELECT next_delivery_date > now() AS later FROM subscriptions WHERE id = 1";
+    assert_eq!(rows(fixture, next).await, json!([{"later": true}]));
+}
 
 #[tokio::test(flavor = "multi_thread")]
 async fn newer_products_arrive_and_wait_for_the_cutover() {
@@ -181,291 +535,22 @@ async fn newer_products_arrive_and_wait_for_the_cutover() {
         .await;
     let found = step(&fixture, "check").await;
     has(&found, "warning destinations [template-hubspot]", "(1)");
-    has(&found, "warning destinations [internal]", "(1)");
+    has(
+        &found,
+        "warning destinations [internal]",
+        "other than alerts and issues",
+    );
+    has(&found, "info destinations []", "(4)");
     has(&found, "info destinations []", "cutover --finish");
     has(&found, "info alerts []", "(2)");
     has(&found, "warning batch_exports", "(2)");
     accept(&fixture).await;
     let found = step(&fixture, "copy").await;
 
-    let alerts = "SELECT right(id::text, 3) AS id, insight_id, name, enabled, state, calculation_interval AS every, \
-                  threshold #> '{configuration,bounds,upper}' AS upper, skip_weekend FROM alerts ORDER BY id";
-    assert_eq!(
-        rows(&fixture, alerts).await,
-        json!([
-            {"id": "911", "insight_id": 1, "name": "Views", "enabled": false, "state": "Firing",
-             "every": "hourly", "upper": 10, "skip_weekend": true},
-            {"id": "912", "insight_id": 1, "name": "Off", "enabled": false, "state": "Not firing",
-             "every": "daily", "upper": 10, "skip_weekend": false},
-            {"id": "913", "insight_id": 1, "name": "Forest", "enabled": false,
-             "state": "Not firing", "every": "daily", "upper": null, "skip_weekend": false},
-        ])
-    );
-    has(&found, "warning alerts", "unusual values");
-    let people = "SELECT user_id FROM alert_subscribers";
-    assert_eq!(rows(&fixture, people).await, json!([{"user_id": 1}]));
-
-    // Secrets have our seal now.
-    let ours = Secrets::new(fixture.get("SECRET_KEY")).unwrap();
-    let channels = "SELECT type, host, sealed_url FROM alert_destinations";
-    let channels = rows(&fixture, channels).await;
-    assert_eq!(channels.as_array().unwrap().len(), 1);
-    assert_eq!(channels[0]["type"], "discord");
-    let url = channels[0]["sealed_url"].as_str().unwrap();
-    assert_eq!(
-        ours.open_text("alert_url", url).unwrap(),
-        "https://discord.com/api/webhooks/1/made-up"
-    );
-    let sent = "SELECT right(id::text, 3) AS id, template_id, enabled, inputs, filters, \
-                secret_inputs FROM destinations ORDER BY id";
-    let sent = rows(&fixture, sent).await;
-    let kinds = sent.as_array().unwrap().iter();
-    let kinds: Vec<_> = kinds
-        .map(|row| (&row["id"], &row["template_id"], &row["enabled"]))
-        .collect();
-    let off = json!(false);
-    assert_eq!(
-        kinds,
-        [
-            (&json!("931"), &json!("webhook"), &off),
-            (&json!("932"), &json!("slack"), &off),
-            (&json!("936"), &json!("discord"), &off),
-        ]
-    );
-    assert_eq!(sent[0]["inputs"]["body"], json!({"e": "{event.event}"}));
-    assert_eq!(
-        sent[0]["filters"],
-        json!({"events": [{"id": "$pageview", "type": "events"}]})
-    );
-    let id = "00000000-0000-4000-8000-000000000931";
-    let text = sent[0]["secret_inputs"].as_str().unwrap();
-    let text = ours.open_text(&format!("destination:{id}"), text).unwrap();
-    let text: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(
-        text,
-        json!({"secret_headers": {"Authorization": "Bearer made-up"}})
-    );
-    has(
-        &found,
-        "warning destinations [template-hubspot]",
-        "no template",
-    );
-    has(
-        &found,
-        "warning destinations [template-slack]",
-        "incoming webhook",
-    );
-    has(
-        &found,
-        "warning destinations [template-geoip]",
-        "change events",
-    );
-
-    let reports = "SELECT id, insight_id, dashboard_id, dashboard_export_insights AS chosen, \
-                   target_value AS \"to\", enabled FROM subscriptions ORDER BY id";
-    assert_eq!(
-        rows(&fixture, reports).await,
-        json!([
-            {"id": 1, "insight_id": 1, "dashboard_id": null, "chosen": [],
-             "to": "a@example.test,b@example.test", "enabled": false},
-            {"id": 3, "insight_id": null, "dashboard_id": 1, "chosen": [1, 2],
-             "to": "a@example.test", "enabled": false},
-        ])
-    );
-    has(&found, "warning subscriptions", "incoming webhook");
-    has(&found, "warning subscriptions", "written by AI");
-
-    let export = "SELECT id, name, \"interval\", format, bucket, region, prefix, exclude_events, \
-                  enabled, credentials FROM batch_exports";
-    let export = rows(&fixture, export).await;
-    assert_eq!(export.as_array().unwrap().len(), 1, "{export}");
-    let mut export = export[0].clone();
-    let keys = export["credentials"].take();
-    assert_eq!(
-        export,
-        json!({"id": "00000000-0000-4000-8000-000000000941", "name": "To S3", "interval": "hour",
-            "format": "parquet", "bucket": "exports", "region": "eu-central-1", "prefix": "events",
-            "exclude_events": ["$pageview"], "enabled": false, "credentials": null})
-    );
-    let purpose = "batch_export:00000000-0000-4000-8000-000000000941";
-    let keys = ours.open_text(purpose, keys.as_str().unwrap()).unwrap();
-    let keys: Value = serde_json::from_str(&keys).unwrap();
-    let expected = json!({"access_key_id": "made-up-id", "secret_access_key": "made-up-key"});
-    assert_eq!(keys, expected);
-    has(&found, "warning batch_exports [S3]", "stay switched off");
-    has(&found, "warning batch_exports [Snowflake]", "does not have");
-
-    let prompts = "SELECT p.version, p.prompt, p.config, l.label FROM ai_prompts p \
-                   LEFT JOIN ai_prompt_labels l ON l.prompt_id = p.id ORDER BY version";
-    assert_eq!(
-        rows(&fixture, prompts).await,
-        json!([
-            {"version": 1, "prompt": "Hello", "config": null, "label": "production"},
-            {"version": 2, "prompt": "Hello {{name}}", "config": {"model": "m"}, "label": null},
-        ])
-    );
-    let features = "SELECT name, stage, flag_id, payload FROM early_access_features";
-    let expected = json!([{"name": "New editor", "stage": "beta", "flag_id": 1,
-                           "payload": {"a": 1}}]);
-    assert_eq!(rows(&fixture, features).await, expected);
-
-    let surveys = "SELECT name, type, internal_targeting_flag_id AS internal, linked_flag_id AS linked, \
-                   conditions, schedule, iteration_count AS repeats, current_iteration AS now, \
-                   responses_limit AS stop, response_sampling_limit AS pace, base_language AS lang, \
-                   enable_iframe_embedding AS embed, resumed_at::date AS resumed \
-                   FROM surveys ORDER BY id";
-    assert_eq!(
-        rows(&fixture, surveys).await,
-        json!([
-            {"name": "Running", "type": "popover", "internal": 30, "linked": null,
-             "conditions": {"url": "/a", "actions": {"values": [{"id": 77}]}},
-             "schedule": "once", "repeats": null, "now": null, "stop": null, "pace": 70,
-             "lang": "en", "embed": false, "resumed": null},
-            {"name": "Untitled 00000000", "type": "external_survey", "internal": null, "linked": null,
-             "conditions": null, "schedule": "recurring", "repeats": 2, "now": 2, "stop": 9,
-             "pace": null, "lang": "de", "embed": true, "resumed": "2025-03-03"},
-        ])
-    );
-    // Whoever has answered there has this property, and is not asked again.
-    let asked = "SELECT active, p->>'key' AS key, p->>'operator' AS operator FROM feature_flags, \
-                 jsonb_path_query(filters, '$.groups[*].properties[*]') p WHERE id = 30 ORDER BY key";
-    let id = "00000000-0000-4000-8000-000000000b01";
-    assert_eq!(
-        rows(&fixture, asked).await,
-        json!([
-            {"active": true, "key": format!("$survey_dismissed/{id}"), "operator": "is_not_set"},
-            {"active": true, "key": format!("$survey_responded/{id}"), "operator": "is_not_set"},
-        ])
-    );
-    let switch = "SELECT settings->'surveys_opt_in' AS surveys FROM teams WHERE id = 1";
-    assert_eq!(rows(&fixture, switch).await, json!([{"surveys": true}]));
-    let left_out = "SELECT right(survey_id::text, 3) AS survey, \
-                    right(response_uuid::text, 3) AS response FROM survey_response_archives";
-    let expected = json!([{"survey": "b01", "response": "b21"}]);
-    assert_eq!(rows(&fixture, left_out).await, expected);
-
-    let issues = "SELECT right(id::text, 3) AS id, name, status, assignee_id AS who, first_seen::date AS seen, \
-                  resolved_at::date AS resolved FROM error_issues ORDER BY id";
-    assert_eq!(
-        rows(&fixture, issues).await,
-        json!([
-            {"id": "a01", "name": "TypeError", "status": "active", "who": 1,
-             "seen": "2025-01-03", "resolved": null},
-            {"id": "a02", "name": "", "status": "resolved", "who": null,
-             "seen": "2025-01-05", "resolved": "2025-01-06"},
-            {"id": "a03", "name": "Quiet", "status": "suppressed", "who": null,
-             "seen": "2025-01-05", "resolved": null},
-        ])
-    );
-    let prints = "SELECT fingerprint, is_moved FROM error_fingerprints ORDER BY 1";
-    let expected = json!([{"fingerprint": "one", "is_moved": false},
-                          {"fingerprint": "two", "is_moved": true}]);
-    assert_eq!(rows(&fixture, prints).await, expected);
-    let rules = "SELECT kind, description, right(id::text, 3) AS id FROM error_rules";
-    let expected = json!([{"kind": "grouping", "description": "Types", "id": "a31"}]);
-    assert_eq!(rows(&fixture, rules).await, expected);
-    has(&found, "warning error_assignment_rules", "role");
-    has(&found, "warning error_symbol_sets", "no file");
-    let symbols = "SELECT ref, size, content_hash, file_key, release_id IS NOT NULL AS released \
-                   FROM error_symbol_sets";
-    let symbols = rows(&fixture, symbols).await;
-    assert_eq!(symbols.as_array().unwrap().len(), 1, "{symbols}");
-    assert_eq!(symbols[0]["size"], 12);
-    assert_eq!(symbols[0]["released"], true);
-    let key = symbols[0]["file_key"].as_str().unwrap().to_owned();
-    let stored = std::fs::read(data.join("blobs").join(&key)).unwrap();
-    assert_eq!(stored, b"a source map");
-
-    // Nothing is said about a second copy, except of what somebody has changed here.
-    change(
-        &fixture,
-        "UPDATE alerts SET name = 'Mine' WHERE id::text LIKE '%912'",
-    )
-    .await;
-    fixture
-        .sql(
-            "UPDATE posthog_alertconfiguration SET enabled = false WHERE id::text LIKE '%911'; \
-             UPDATE posthog_alertconfiguration SET enabled = true WHERE id::text LIKE '%912'",
-        )
-        .await;
-    let found = step(&fixture, "copy").await;
-    assert!(
-        !found.iter().any(|f| f.contains("on both sides")),
-        "{found:#?}"
-    );
-    // The same file is not stored again.
-    let again = rows(&fixture, "SELECT file_key FROM error_symbol_sets").await;
-    assert_eq!(again, json!([{"file_key": key}]));
-    let waits = "SELECT what, right(id, 3) AS id FROM migration_paused ORDER BY 1, 2";
-    assert_eq!(
-        rows(&fixture, waits).await,
-        json!([{"what": "alerts", "id": "912"}, {"what": "destinations", "id": "931"},
-               {"what": "subscriptions", "id": "1"}])
-    );
-    let name = "SELECT name FROM alerts WHERE id::text LIKE '%912'";
-    assert_eq!(rows(&fixture, name).await, json!([{"name": "Mine"}]));
-
-    // Somebody is too fast.
-    let early = "UPDATE subscriptions SET enabled = true WHERE id = 1";
-    change(&fixture, early).await;
-    let found = step(&fixture, "verify").await;
-    has(&found, "warning subscriptions", "before the cutover");
-    assert!(
-        !found.iter().any(|f| f.contains("SECRET_KEY")),
-        "{found:#?}"
-    );
-    assert!(
-        !found
-            .iter()
-            .any(|f| f.contains("have no file in the store")),
-        "{found:#?}"
-    );
-
-    // The file of a source map is lost, and a secret of a destination is from another key.
-    std::fs::remove_file(data.join("blobs").join(&key)).unwrap();
-    let broken = "UPDATE destinations SET secret_inputs = 'AAAA' WHERE id = \
-                  (SELECT id FROM destinations ORDER BY id LIMIT 1); \
-                  UPDATE ai_prompts SET prompt = '\"other\"'";
-    change(&fixture, broken).await;
-    let found = step(&fixture, "verify").await;
-    has(
-        &found,
-        "blocker error_symbol_sets",
-        "have no file in the store",
-    );
-    has(&found, "blocker destinations", "SECRET_KEY");
-    has(&found, "blocker ai_prompts", "not as they were copied");
-    change(&fixture, "UPDATE subscriptions SET enabled = false").await;
-    step(&fixture, "verify").await;
-
-    accept(&fixture).await;
-    let args = ["cutover", "--finish", "--without-history"];
-    let mut done = fixture.run(&args).await;
-    if done.code != 0 {
-        // The last copy has its own findings.
-        accept(&fixture).await;
-        done = fixture.run(&args).await;
-    }
-    assert_eq!(done.code, 0, "{} {}", done.said, done.out);
-    let said = "Started: 1 alerts, 1 subscriptions, 1 destinations";
-    assert!(done.out.contains(said), "{}", done.out);
-    let on: Vec<String> = rows(&fixture, SENDS)
-        .await
-        .as_array()
-        .unwrap()
-        .iter()
-        .filter(|row| row["enabled"] == true)
-        .map(|row| {
-            let id = row["id"].as_str().unwrap();
-            format!(
-                "{} {}",
-                row["what"].as_str().unwrap(),
-                &id[id.len().saturating_sub(3)..]
-            )
-        })
-        .collect();
-    assert_eq!(on, ["alerts 912", "destinations 931", "subscriptions 1"]);
-    // Not the reports of the past.
-    let next = "SELECT next_delivery_date > now() AS later FROM subscriptions WHERE id = 1";
-    assert_eq!(rows(&fixture, next).await, json!([{"later": true}]));
+    Box::pin(alerts_and_destinations(&fixture, &found)).await;
+    Box::pin(reports_exports_and_prompts(&fixture, &found)).await;
+    let key = Box::pin(issues_and_symbols(&fixture, &found, &data)).await;
+    Box::pin(experiments_and_surveys(&fixture, &found)).await;
+    Box::pin(a_second_copy(&fixture, &key)).await;
+    Box::pin(the_cutover(&fixture, &data, &key)).await;
 }

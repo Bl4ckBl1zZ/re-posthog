@@ -13,7 +13,12 @@ use crate::source::{SourceError, ident};
 pub async fn persons(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckError> {
     let name = ctx.schema.person_table.as_str();
     let Some(table) = ctx.schema.postgres(name) else {
-        section.block("persons", name, "there is no person table", 1);
+        section.block(
+            "persons",
+            name,
+            "there is no person table. Is it the right database, and may the login read it?",
+            1,
+        );
         return Ok(());
     };
     let person = ident(name);
@@ -371,7 +376,8 @@ async fn groups(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckError> 
         let odd = ctx
             .found(TYPES, "group_type_index NOT BETWEEN 0 AND 4")
             .await?;
-        let reason = "group types with an index above 4, which the new instance cannot hold";
+        let reason = "group types with an index above 4, which the new instance cannot hold. They would be lost: \
+                      remove one that is not used, or accept it";
         section.block("groups", TYPES, reason, odd);
     }
     Ok(())

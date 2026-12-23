@@ -1,0 +1,91 @@
+# Differences from PostHog
+
+What is different or missing here, compared with a self-hosted PostHog. Checked against the code on
+2026-12-23. More detail is in the pages that are named.
+
+To add one, add a row: what, why, what a user notices, what to do instead (`-`: nothing). Delete a row
+when it is solved. No row for what works as in PostHog.
+
+## You will notice
+
+### Data and queries
+
+| What | Why | You notice | Instead |
+|---|---|---|---|
+| Heatmap data is not stored | No page shows it | A warning `heatmap_not_stored` under "Ingestion warnings"; other events are fine | Turn heatmaps off in the SDK |
+| Events are not changed when they arrive: no transformations, plugins or apps. Only the place of the address is added | Not built | Events arrive as the SDK sent them, with what a transformation would have removed | Change or drop them in `before_send` of the SDK |
+| The place of an address needs a file (`GEOIP_DATABASE`) | Its licence | No countries and no world map without it | Set it, see [configuration.md](configuration.md) |
+| SQL has no `system.*`, `posthog.*`, `person_distinct_ids`, `raw_cohort_people`, `log_entries`, `heatmaps` and warehouse tables | They belong to parts that do not exist, or could show more than the project | An error with the position | `events`, `persons`, `sessions`, `groups`, `cohort_people` |
+| SQL functions that do not exist: `matchesInsight`, `getTrafficType`, `isLikelyBot`, `embedText`, `languageCodeToName`, `explainCSPReport`, `tumble`, `hop`, edit distances, `geo*`, `h3*`, `bitmap*`; also `{% %}` templates and the `$virt_` columns of persons | Not built, or they ignore the time limit | An error that names the function | [hogql.md](hogql.md#differences-from-posthog) |
+| A subquery in SQL cannot use columns of the query around it | Not built | An error | A join |
+| Exchange rates from 2025 on are others: ECB each working day, and U.S. Treasury each quarter for rare currencies. They end with the day of the release | PostHog pays a service, and a server here never downloads anything | Converted sums differ a little, for rare currencies more. The page says up to which day there are rates | Update to a newer version, [insights.md](insights.md#currencies) |
+| Insights cannot use tables of a data warehouse | No data warehouse | Such a series is an error | Send the data as events |
+| Two queries run at the same time, each with up to 60 s | Made for a small server | A large dashboard fills up tile by tile | Results are kept for some minutes, so the next person waits less |
+| Filters on some `$` properties read all of the JSON: `$set`, `$insert_id`, `$device_id`, `$pageview_id`, `$groups`, stack traces, texts of AI and settings of the SDK. The full list is `LEFT_OUT` in `crates/query/src/hogql/schema.rs` | Nobody filters by most of them, and a copy would need much disk | The results are the same, but months of events take minutes, with up to 180 s | A property of your own, or a shorter time |
+
+### Products
+
+| What | Why | You notice | Instead |
+|---|---|---|---|
+| Subscriptions send tables and no pictures | There is no browser on the server | Mails and messages with numbers and a link | Open the link, or download a PNG in the insight |
+| Destinations: webhook, HTTP request, Slack, Discord, Teams, Mattermost, Telegram, ntfy and e-mail | Others need their own logins and programs | No ready template for CRMs, ads or data stores | "HTTP request" with a template |
+| No Hog programs in destinations, and no filters by SQL, group, session or element | Not built | An error when saving; copied ones are left out and listed | Filter by event or person, and compute in the receiver |
+| Batch exports go to S3 and the like only | Not built | No BigQuery, Snowflake, Postgres or Redshift | Load the files from S3 there |
+| Alerts tell by e-mail, Slack, Discord, Teams and webhook, and not when one ends | Not built | No message "back to normal" | - |
+| Experiments: no breakdown of metrics and no quantile metrics | Not built | An error when saving | One metric for each value, with a filter |
+| Surveys: no summaries of answers by AI | Not built | They are missing in the results | Export the answers as CSV |
+| Error tracking reads source maps only: no iOS (dSYM), Android (ProGuard), Hermes or native symbols | Not built | Frames without names, with the reason | Send readable names from the app |
+| Error tracking has no severity, tags, tickets elsewhere, or summaries by AI | Not built | They are missing on the issue | A destination on "issue created" |
+| Recordings: no comments and no summaries by AI | Not built | They are missing in the player | Playlists |
+| AI observability: no evaluations, data sets, clusters or playground | Not built | Those pages do not exist | [ai.md](ai.md) |
+| Web analytics has no saved filters | Not built | They are missing on the page | A bookmark: the address has the filters |
+
+### Accounts
+
+| What | Why | You notice | Instead |
+|---|---|---|---|
+| Login with address, password and second factor only: no SSO, SAML, Google, GitHub or passkeys | Not built | Who only used SSO has no password here | "Forgot password" |
+| Access by organisation role and private projects only: no roles, and no rights per dashboard, flag or property | Simple, see [architecture.md](architecture.md#projects-and-environments) | `migrate check` stops if such rules are in use, since access would widen | A private project |
+| An API key cannot invite, change members, make a project public or change the rule for second factors | A stolen key should not give access to people | 403 | Do it in the app |
+| No switches such as "members may not invite" or "no public links" | Not built | They are missing in the settings | - |
+
+## Rarely matters
+
+| What | Why | You notice | Instead |
+|---|---|---|---|
+| Tables of web analytics about pages, devices, countries and goals count by the time of the event | Much faster than the time of the session | Other numbers only for sessions that are open when a period ends | [hogql.md](hogql.md#web-analytics) |
+| Bots are known by their user agent only | PostHog also knows networks of crawlers and rules of the project | Some bots count as people | A property filter |
+| Some addresses of PostHog's REST API do not exist, such as `?format=csv`, `persons/funnel/` and a key in the address | Rarely used, or not safe | 404, or 401 for the key | [rest-api.md](compat/rest-api.md) |
+| `event_retention_months` is not taken over | Its default would delete events that nobody chose to delete | Events stay | `event_retention_days` |
+| Text from JSON has its escapes resolved | A user wants the text | `a"b` where PostHog shows `a\"b` | - |
+| `raw_events`, `raw_sessions` and the like are the tables without `raw_`; a recording is one row | No wrong double counting | `argMinMerge(first_url)` fails | The column alone |
+| `modifiers` and `samplingFactor` are ignored | Not needed for speed | Exact numbers where PostHog estimates | - |
+| A wrong date in a filter is an error | PostHog takes the current time, and nobody sees it | An error | Correct the date |
+| Sessions are looked for up to 3 days around the range | Speed | A "session" that lasted for weeks is cut | - |
+| `actionId`, `actionSteps` and `source` do not work in an `EventsQuery` | Not used by our pages | An error from the API | `matchesAction` in `where` |
+| Persons behind stickiness are those of one series; paths of funnels do not name recordings | Not built | A shorter list, no link to a recording | Open the person |
+| Column names that you did not choose are written as in your SQL | Clearer | Another title in a CSV file | Use `AS` |
+| `created_at` of a person has milliseconds | PostHog cuts them | Differences below a second | - |
+| A batch with an event that is too large keeps all others | PostHog loses those after it | 413, but the rest is stored | Send smaller events |
+| Only negative criteria are allowed in a cohort; persons without a profile are never members; a deleted cohort or action in a criterion is an error | Clearer | Other members than PostHog in such cohorts | [cohorts.md](cohorts.md) |
+| Flags whose conditions are in version 2 have no answer | PostHog still tries that format out | The flag is missing for SDKs, which keep the last value | Save it in the usual form |
+| A flag belongs to one environment | As for SDKs of PostHog, but its list shows them together | After a move the flag is only there | Make it in the other one too |
+| `$ai_` costs come from a price list in the program | No download | New models have no cost until an update | Send `$ai_input_token_price` |
+| The MCP server has no sessions, so no `switch-project` | Simpler | Each tool takes a `project_id` | - |
+| Logs have no columns of your own in the list | Not built | An error from the API | Open the entry |
+
+## Not built
+
+Whole products. Nothing in the menu points to them. `migrate check` lists what the old instance has of them.
+
+| What | Instead |
+|---|---|
+| Toolbar on your own site, heatmaps, product tours, web experiments without code | Actions by selector, typed by hand |
+| Data warehouse: sources, saved views, models, revenue analytics | SQL on events |
+| Workflows and messaging | Destinations |
+| Notebooks and comments | Text tiles on dashboards, annotations |
+| Assistant in the app (PostHog AI, Max) | The [MCP server](ai.md#mcp-server) with an assistant of yours |
+| Metrics of OpenTelemetry | Logs and traces work |
+| Conversations, support, user interviews, links, live debugger, endpoints | - |
+| Managed proxies, billing, approvals of changes, sidebar folders, own colours for charts | A proxy of yours |
+| Site apps: code that runs in the browser of visitors | Put it in your site |

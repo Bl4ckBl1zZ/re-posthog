@@ -1,0 +1,89 @@
+// What leaves the server: destinations and alerts, received here like by a customer.
+import { createServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { expect, test as base } from "../fixtures.ts";
+
+interface Received {
+  path: string;
+  headers: Record<string, unknown>;
+  body: string;
+}
+
+const test = base.extend<{ hook: { url: string; received: Received[] } }>({
+  hook: async ({}, use) => {
+    const received: Received[] = [];
+    const server = createServer(async (request, response) => {
+      const parts: Buffer[] = [];
+      for await (const part of request) parts.push(part);
+      received.push({ path: request.url ?? "", headers: request.headers, body: Buffer.concat(parts).toString() });
+      response.end("ok");
+    });
+    const host = process.env.E2E_OUTSIDE ?? "127.0.0.1";
+    await new Promise<void>((resolve) => server.listen(0, host, resolve));
+    await use({ url: `http://${host}:${(server.address() as AddressInfo).port}`, received });
+    server.closeAllConnections();
+    server.close();
+  },
+});
+
+test("a destination sends each new event", async ({ page, data, hook, shot }) => {
+  test.setTimeout(90_000);
+  await page.goto(`/project/${data.team.id}/destinations/new`);
+  await page.getByRole("link", { name: /Webhook/ }).click();
+  await page.getByRole("textbox", { name: "Address" }).fill(`${hook.url}/events`);
+  await page.getByRole("textbox", { name: /^Secret headers/ }).fill("Authorization: Bearer synthetic");
+  await page.getByRole("button", { name: "Create destination" }).click();
+  await expect(page.getByRole("heading", { level: 1, name: "Webhook" })).toBeVisible();
+
+  // It may take a moment until the ingestion knows it.
+  await expect(async () => {
+    await data.capture([{ event: "order completed", distinct_id: "ann", properties: { total: 12 } }]);
+    await expect.poll(() => hook.received.length, { timeout: 5000 }).toBeGreaterThan(0);
+  }).toPass({ timeout: 40_000 });
+  const { path, headers, body } = hook.received[0];
+  expect(path).toBe("/events");
+  expect(headers.authorization).toBe("Bearer synthetic");
+  expect(JSON.parse(body).event).toMatchObject({ event: "order completed", distinct_id: "ann", properties: { total: 12 } });
+  await page.goto(`${page.url().split("?")[0]}?tab=deliveries`);
+  await expect(page.getByRole("table", { name: "Deliveries" }).getByText("order completed").first()).toBeVisible();
+  await shot("destination");
+});
+
+test("an alert fires and tells a webhook", async ({ page, data, hook, shot }) => {
+  test.setTimeout(90_000);
+  const headers = { authorization: `Bearer ${data.accounts.apiKey}` };
+  const api = `/api/projects/${data.team.id}`;
+  const yesterday = new Date(Date.now() - 86_400_000);
+  await data.capture(["ann", "bob", "eve"].map((distinct_id) => ({ event: "refund", distinct_id, timestamp: yesterday })));
+  const source = { kind: "TrendsQuery", series: [{ kind: "EventsNode", event: "refund" }], dateRange: { date_from: "-7d" } };
+  const made = await page.request.post(`${api}/insights/`, { headers, data: { name: "Refunds", saved: true, query: { kind: "InsightVizNode", source } } });
+  expect(made.status()).toBe(201);
+
+  await page.goto(`/project/${data.team.id}/alerts`);
+  await page.getByRole("button", { name: "New alert" }).click();
+  const dialog = page.getByRole("dialog");
+  await dialog.getByLabel("Name", { exact: true }).fill("Many refunds");
+  await dialog.getByLabel("Insight").click();
+  await page.getByRole("option", { name: "Refunds" }).click();
+  await dialog.getByLabel("Above").fill("1000");
+  await dialog.getByRole("button", { name: "Create alert" }).click();
+  const panel = page.getByRole("dialog", { name: "Many refunds" });
+  await expect(panel.getByRole("list", { name: "History" }).getByRole("listitem")).toHaveCount(1, { timeout: 30_000 });
+  await panel.getByLabel("Send to").click();
+  await page.getByRole("option", { name: "Webhook" }).click();
+  await panel.getByLabel("Webhook address").fill(`${hook.url}/alert`);
+  await panel.getByRole("button", { name: "Add", exact: true }).click();
+  await expect(panel.getByRole("list", { name: "Chats and webhooks" }).getByRole("listitem")).toHaveCount(1);
+  expect(hook.received).toEqual([]);
+
+  const id = new URL(page.url()).searchParams.get("alert");
+  const threshold = { configuration: { type: "absolute", bounds: { lower: null, upper: 2 } } };
+  const changed = await page.request.patch(`${api}/alerts/${id}/`, { headers, data: { threshold } });
+  expect(changed.status()).toBe(200);
+  await expect.poll(() => hook.received.length, { timeout: 30_000 }).toBeGreaterThan(0);
+  expect(hook.received[0].path).toBe("/alert");
+  expect(hook.received[0].body).toContain("Many refunds");
+  await page.reload();
+  await expect(panel.getByText("Firing").first()).toBeVisible();
+  await shot("alert");
+});

@@ -48,6 +48,9 @@ is behind a data point), `web` and `experiments`, all in `wide.py`. The project'
 and first day of the week change while they are asked. A question that PostHog refuses is
 stored as refused, and then not compared.
 
+    COMPARE="--sections random --only trends" SNAPSHOT=seed4-10000-mixed cargo test -p app-tests --test differential -- --ignored --nocapture
+    python3 tests/differential/wide.py "utc trends 45"      # shows the question
+
 After a change to `traffic.py` or `definitions.py` the snapshots must be recorded
 again with the real PostHog.
 

@@ -48,10 +48,11 @@ pub async fn connections(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), Che
     section.fact("ClickHouse version", row.version);
     section.fact("ClickHouse clock (UTC)", row.time);
     if row.readonly == "0" {
-        section.block("clickhouse", "", "the session is not read-only", 1);
+        section.block("clickhouse", "", NOT_READ_ONLY, 1);
     }
     for (table, shards) in ctx.schema.clickhouse.split_over_shards() {
-        let reason = "rows are spread over several servers; only one would be read";
+        let reason = "rows are spread over several servers; only one would be read, and the others \
+                      lost. Bring them onto one server first";
         section.block(
             "clickhouse",
             &table,
@@ -131,7 +132,7 @@ async fn postgres(section: &mut Section, database: &ReadOnlyPostgres) -> Result<
         ),
     );
     if read_only != "on" {
-        section.block("postgres", &name, "the session is not read-only", 1);
+        section.block("postgres", &name, NOT_READ_ONLY, 1);
     }
     let reason =
         "the login could write. This program never does, but a role with only SELECT is safer";
@@ -170,7 +171,8 @@ async fn persons_location(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), Ch
         return Ok(());
     }
     if !ctx.schema.persons_apart {
-        let reason = "the persons database has no person table; the main one is used";
+        let reason = "the persons database has no person table, so the main one is used. Check \
+                      the address of the persons database, or leave it out";
         section.block("persons", table, reason, 1);
         return Ok(());
     }
@@ -258,7 +260,8 @@ async fn newest_person(
     // Postgres prints times in one zone, so the text can be compared.
     if apart.0 <= main.0 || apart.1 <= main.1 {
         let reason = "both databases have persons, and the main one does not look older. \
-                      Find out which is in use";
+                      Find out which is in use. If it is the main one, leave out the address of the \
+                      persons database, otherwise accept it";
         section.block("persons", table, reason, 1);
     } else {
         let reason = "the main database has an old copy of the persons, which is not read";
@@ -266,6 +269,9 @@ async fn newest_person(
     }
     Ok(())
 }
+
+const NOT_READ_ONLY: &str = "the session is not read-only, so nothing keeps this program from \
+                             writing to the source. Use a login that can only read";
 
 /// Tables that are copied. A column that we do not know is only looked at here.
 pub const COPIED: &[&str] = &[
@@ -326,6 +332,13 @@ pub const COPIED: &[&str] = &[
     "posthog_llmpromptlabel",
     // Read again from the text of the prompt.
     "posthog_llmpromptdependency",
+    "posthog_survey",
+    "posthog_survey_actions",
+    "posthog_surveyresponsearchive",
+    "posthog_experiment",
+    "posthog_experimentholdout",
+    "posthog_experimentsavedmetric",
+    "posthog_experimenttosavedmetric",
     "posthog_errortrackingissue",
     "posthog_errortrackingissuefingerprintv2",
     "posthog_errortrackingissueassignment",
@@ -501,6 +514,8 @@ pub async fn shape(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckErro
                 let reason = "has another type than we know";
                 section.fact(format!("type of {item}"), shape.kind.clone());
                 if table.primary_key.contains(column) || column.ends_with("id") {
+                    let reason = "has another type than we know, so rows could be lost or mixed \
+                                  up. Upgrade the source first, or change it back";
                     section.block("schema", &item, reason, 1);
                 } else {
                     section.warn("schema", &item, reason, 1);
@@ -647,8 +662,7 @@ pub const EVENT_KEY: &str =
 
 async fn clickhouse_shape(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckError> {
     let Some(events) = ctx.schema.clickhouse.data("events") else {
-        let reason = "there is no events table that we can read";
-        section.block("schema", "clickhouse events", reason, 1);
+        section.block("schema", "clickhouse events", super::events::NO_EVENTS, 1);
         return Ok(());
     };
     section.fact("events are read from", events.name.clone());
@@ -662,8 +676,8 @@ async fn clickhouse_shape(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), Ch
         }
     }
     if events.sorting_key != EVENT_KEY || !events.engine.contains("Replacing") {
-        let reason =
-            "events have another key or engine than we know, so pages and duplicates differ";
+        let reason = "events have another key or engine than we know, so some could be lost or doubled. \
+             Upgrade the source first";
         section.block("schema", &events.name, reason, 1);
     }
     let unknown = events.columns.iter().filter(|(name, column)| {

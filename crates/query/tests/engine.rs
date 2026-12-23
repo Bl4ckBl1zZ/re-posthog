@@ -1230,6 +1230,8 @@ async fn schema_of_the_editor() {
     assert_eq!(status, StatusCode::OK);
     let body = body.collect().await.unwrap().to_bytes();
     let schema: Value = serde_json::from_slice(&body).unwrap();
+    let until = app_core::schema::exchange_rates_until().to_string();
+    assert_eq!(schema["exchange_rates_until"], until);
     let events = &schema["tables"][0];
     assert_eq!(events["name"], "events");
     let column = |name: &str| {
@@ -1244,6 +1246,21 @@ async fn schema_of_the_editor() {
         events["joins"][0],
         json!({"name": "person", "table": "persons", "group_type_index": null})
     );
+    assert_eq!(get(&context, &path, None).await.0, StatusCode::UNAUTHORIZED);
+    let stranger = get(&context, &path, Some("Test 1")).await.0;
+    assert_eq!(stranger, StatusCode::NOT_FOUND);
+}
+
+/// The unit tests of the queue have what it says while something waits.
+#[tokio::test]
+async fn what_a_query_waits_for() {
+    let (context, _, team) = setup(|_| {}).await;
+    let path = format!("/api/environments/{}/query/turn/?name=a-name", team.id);
+    let auth = format!("Test {} member readonly", team.id);
+    let (status, body) = get(&context, &path, Some(&auth)).await;
+    assert_eq!(status, StatusCode::OK);
+    let body = body.collect().await.unwrap().to_bytes();
+    assert_eq!(body, r#"{"waits":null}"#);
     assert_eq!(get(&context, &path, None).await.0, StatusCode::UNAUTHORIZED);
     let stranger = get(&context, &path, Some("Test 1")).await.0;
     assert_eq!(stranger, StatusCode::NOT_FOUND);

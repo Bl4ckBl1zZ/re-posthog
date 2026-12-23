@@ -112,6 +112,9 @@ pub(super) struct Plan {
     starts: Vec<i64>,
     /// The texts of each event end with its uuid, session and window.
     has_sessions: bool,
+    /// The breakdown gives a text and not a list of texts. Then those without the step of
+    /// the breakdown have the empty text, as in PostHog.
+    is_plain: bool,
 }
 
 /// What is needed besides the numbers.
@@ -354,6 +357,13 @@ impl Plan {
                 .map(|texts| texts.split_off(texts.len().saturating_sub(3)))
                 .collect();
         }
+        if self.drops_repeated() {
+            let kept = without_repeated(&events);
+            let mut own = kept.iter();
+            events.retain(|_| own.next() == Some(&true));
+            let mut own = kept.iter();
+            sessions.retain(|_| own.next() == Some(&true));
+        }
         let count = self.rules.count;
         let made = |(place, event): (usize, &Found), has_value| Event {
             time: event.0,
@@ -384,7 +394,11 @@ impl Plan {
         let values = match self.attribution {
             // Any event can be the first step.
             Attribution::Step(step) if self.rules.order != StepOrder::Unordered => {
-                distinct(Some(step))
+                let mut values = distinct(Some(step));
+                if self.is_plain && events.iter().any(|event| event.1 & (1 << step) == 0) {
+                    values.insert(vec![String::new(); self.width]);
+                }
+                values
             }
             _ => distinct(None),
         };
@@ -401,6 +415,12 @@ impl Plan {
             walked: walked.collect(),
             sessions,
         })
+    }
+
+    /// PostHog leaves out the middle one of three equal events before it counts, to send
+    /// less. In an unordered funnel this changes which first event is still in the window.
+    fn drops_repeated(&self) -> bool {
+        self.rules.order == StepOrder::Unordered && self.show != Show::Trend
     }
 
     pub fn reached(&self, one: &Walked) -> Option<Reached> {
@@ -461,6 +481,21 @@ impl Plan {
     pub fn window(&self) -> Duration {
         Duration::microseconds(self.rules.window)
     }
+}
+
+/// Which events stay: not those with the same step and value before and after them.
+fn without_repeated(events: &[Found]) -> Vec<bool> {
+    let is_same = |a: &Found, b: &Found| a.1 == b.1 && a.2 == b.2;
+    let last = events.len().saturating_sub(1);
+    let kept = events.iter().enumerate().map(|(at, event)| {
+        if at == 0 || at == last || event.1.count_ones() > 1 {
+            return true;
+        }
+        let (before, after) = (&events[at - 1], &events[at + 1]);
+        let is_between = before.0 < event.0 && event.0 < after.0;
+        !(is_between && is_same(event, before) && is_same(event, after))
+    });
+    kept.collect()
 }
 
 impl FunnelsQuery {
@@ -562,7 +597,7 @@ impl FunnelsQuery {
                 if step >= count {
                     return Err(bad("The breakdown is by a step that does not exist."));
                 }
-                if order == StepOrder::Unordered && step != 0 {
+                if order == StepOrder::Unordered && step != 0 && show == Show::Steps {
                     return Err(bad(
                         "Only the first step can be used for breakdown attribution in unordered funnels.",
                     ));
@@ -601,7 +636,14 @@ impl FunnelsQuery {
             to: usize::try_from(to).unwrap_or_default(),
             starts: vec![],
             has_sessions: false,
+            is_plain: false,
         })
+    }
+
+    fn plan_by(&self, by: Option<&By>) -> Result<Plan, ApiError> {
+        let mut plan = self.plan(width(by))?;
+        plan.is_plain = by.is_some_and(|by| !by.breakdown.is_multiple);
+        Ok(plan)
     }
 
     fn check_exclusions(&self, order: StepOrder, last: i64) -> Result<(), ApiError> {
@@ -663,7 +705,7 @@ impl Insight<'_> {
         let query: FunnelsQuery = read(node)?;
         let by = self.funnel_breakdown(&query)?;
         let (range, previous) = self.funnel_ranges(&query).await?;
-        let mut plan = query.plan(width(by.as_ref()))?;
+        let mut plan = query.plan_by(by.as_ref())?;
         let current = self.count_funnel(&query, &mut plan, by.as_ref(), &range);
         let (current, mut made) = current.await?;
         let mut more = serde_json::Map::new();
@@ -826,7 +868,7 @@ impl Insight<'_> {
             compare(CompareOp::GtEq, time(), range.start()),
             compare(CompareOp::LtEq, time(), range.end()),
         ];
-        all.extend(range.weekdays(&time()));
+        all.extend(range.gaps(&time()));
         all.extend(self.shared_filters(&query.properties, query.filter_test_accounts)?);
         if actor.to_string() != field(["person_id"]).to_string() {
             let known = compare(CompareOp::NotEq, call("toString", [actor.clone()]), "");
@@ -890,7 +932,9 @@ impl Insight<'_> {
                     _ => "argMaxIf",
                 };
                 let filled = if is_list { filled } else { true.into() };
-                (None, call(name, [values, time(), filled]))
+                // To know which events are equal.
+                let own = plan.drops_repeated().then(|| values.clone());
+                (own, call(name, [values, time(), filled]))
             }
             (Some(values), _) => (Some(values), call("any", [none()])),
         };
@@ -1011,7 +1055,7 @@ impl Insight<'_> {
         }
         let (range, previous) = self.funnel_ranges(query).await?;
         let range = if point.is_previous() { previous } else { range };
-        let mut plan = query.plan(width(by.as_ref()))?;
+        let mut plan = query.plan_by(by.as_ref())?;
         plan.has_sessions = only.is_some();
         let pick = if plan.show == Show::Trend {
             let day = json!(point.funnel_trends_entrance_period_start);
@@ -1238,9 +1282,10 @@ impl Insight<'_> {
             let counts: Vec<(u64, u64)> = counts.map(Option::unwrap_or_default).collect();
             let rates = counts.iter().map(|(from, to)| match from {
                 0 => 0.into(),
+                // A half goes to the even number, as in ClickHouse.
                 _ => {
                     let percent = *to as f64 / *from as f64 * 100.0;
-                    super::json_number((percent * 100.0).round() / 100.0)
+                    super::json_number((percent * 100.0).round_ties_even() / 100.0)
                 }
             });
             let mut one = json!({
@@ -1302,8 +1347,9 @@ fn histogram(seconds: &[f64], edges: &[i64]) -> Value {
             *count += 1;
         }
     }
-    let average = seconds.iter().sum::<f64>() / seconds.len() as f64;
-    let average = (!seconds.is_empty()).then_some(average);
+    // As in PostHog: 0 if nobody came through, and null if there is no chart at all.
+    let average = seconds.iter().sum::<f64>() / seconds.len().max(1) as f64;
+    let average = (!edges.is_empty()).then_some(average);
     json!({
         "bins": bins, "average_conversion_time": average,
         "median_conversion_time": median(seconds),
@@ -1330,6 +1376,26 @@ mod tests {
     }
 
     #[test]
+    fn repeated_events() {
+        let event = |time: i64, bits: u64, value: &str| (time, bits, vec![value.to_owned()]);
+        let kept = |events: &[Found]| -> String {
+            let kept = without_repeated(events).into_iter();
+            kept.map(|stays| if stays { '+' } else { '-' }).collect()
+        };
+        assert_eq!(kept(&[]), "");
+        let same: Vec<_> = (0..5).map(|time| event(time, 1, "")).collect();
+        assert_eq!(kept(&same), "+---+");
+        // Another step, two steps at once, another value, and the same time.
+        for (time, bits, value) in [(2, 2, ""), (2, 3, ""), (2, 1, "x"), (1, 1, "")] {
+            let mut events = same[..4].to_vec();
+            events[2] = event(time, bits, value);
+            assert_eq!(kept(&events), "++++", "{time} {bits} {value}");
+        }
+        let both: Vec<_> = (0..3).map(|time| event(time, 3, "")).collect();
+        assert_eq!(kept(&both), "+++");
+    }
+
+    #[test]
     fn bins() {
         let query = |count: Value| -> FunnelsQuery {
             serde_json::from_value(json!({"funnelsFilter": {"binCount": count}}))
@@ -1348,5 +1414,10 @@ mod tests {
         let own = edges(&[&twenty_seven], &query(Value::Null));
         assert_eq!(own, Some(vec![5, 65, 125, 185]));
         assert_eq!(edges(&[&list], &query(json!(1))), Some(vec![10, 71]));
+        assert_eq!(
+            histogram(&[], &[0, 60])["average_conversion_time"],
+            json!(0.0)
+        );
+        assert_eq!(histogram(&[], &[])["average_conversion_time"], Value::Null);
     }
 }

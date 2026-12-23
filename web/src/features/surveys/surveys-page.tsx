@@ -47,7 +47,7 @@ export function SurveysPage() {
       />
       <div className="flex flex-col gap-4">
         <TurnOn />
-        <div className="w-full max-w-72">
+        <div className="w-full sm:max-w-72">
           <Input type="search" aria-label="Search surveys" placeholder="Search surveys" value={text} onValueChange={setText} />
         </div>
         <Tabs

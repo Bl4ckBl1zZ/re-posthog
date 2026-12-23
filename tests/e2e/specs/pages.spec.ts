@@ -164,3 +164,125 @@ test("an experiment with results, and destinations", async ({ data, look }) => {
   await look("export-new", `${project}/batch_exports/new`);
   for (const list of ["experiments", "destinations"]) await look(`list-${list}`, `${project}/${list}`);
 });
+
+test("a survey with answers, logs, traces, an error and an AI call", async ({ page, data, look }) => {
+  test.setTimeout(240_000);
+  const project = `/project/${data.team.id}`;
+  const minutes = (ago: number) => new Date(Date.now() - ago * 60_000);
+  const survey = await make(data, "surveys", {
+    name: "After the order",
+    type: "popover",
+    start_date: minutes(3000).toISOString(),
+    questions: [
+      { id: "q1", type: "rating", question: "How likely are you to recommend us?", scale: 10, display: "number", isNpsQuestion: true },
+      { id: "q2", type: "open", question: "What can we do better?" },
+    ],
+  });
+  const people = Array.from({ length: 12 }, (_, user) => ({ distinct_id: `shopper-${user}`, timestamp: minutes(100 - user) }));
+  await data.capture([
+    ...people.map((one) => ({ ...one, event: "survey shown", properties: { $survey_id: survey.id } })),
+    ...people.slice(0, 8).map((one, user) => ({
+      ...one,
+      event: "survey sent",
+      properties: { $survey_id: survey.id, $survey_response_q1: String(3 + user), $survey_response_q2: user % 2 ? "Faster delivery" : "More colours", $survey_completed: true },
+    })),
+    ...people.slice(0, 5).map((one) => ({
+      ...one,
+      event: "$exception",
+      properties: {
+        $exception_list: [
+          {
+            type: "TypeError",
+            value: "Cannot read properties of undefined (reading 'price')",
+            mechanism: { handled: false, type: "onerror" },
+            stacktrace: { type: "raw", frames: [{ platform: "web:javascript", filename: "https://shop.example.test/cart.js", function: "total", lineno: 12, colno: 8, in_app: true }] },
+          },
+        ],
+        $current_url: "https://shop.example.test/cart",
+      },
+    })),
+    ...people.slice(0, 3).map((one, call) => ({
+      ...one,
+      event: "$ai_generation",
+      properties: {
+        $ai_trace_id: `trace-${call}`,
+        $ai_model: "gpt-4o",
+        $ai_provider: "openai",
+        $ai_input: [{ role: "user", content: "Which shoes fit a wide foot?" }],
+        $ai_output_choices: [{ role: "assistant", content: "Look for the letter E in the size." }],
+        $ai_input_tokens: 120,
+        $ai_output_tokens: 40,
+        $ai_latency: 1.2,
+      },
+    })),
+  ]);
+
+  const nanos = (time: Date, more = 0) => String((time.getTime() + more) * 1_000_000);
+  const text = (key: string, stringValue: string) => ({ key, value: { stringValue } });
+  const resource = { attributes: [text("service.name", "shop-api")] };
+  const send = async (path: string, body: unknown) => {
+    const headers = { authorization: `Bearer ${data.team.token}`, "content-type": "application/json" };
+    const answer = await fetch(`${data.api.url}${path}`, { method: "POST", headers, body: JSON.stringify(body) });
+    expect(answer.status, path).toBe(200);
+  };
+  const traceId = "0af7651916cd43dd8448eb211c80319c";
+  await send("/i/v1/logs", {
+    resourceLogs: [
+      {
+        resource,
+        scopeLogs: [
+          {
+            logRecords: Array.from({ length: 30 }, (_, line) => ({
+              timeUnixNano: nanos(minutes(line)),
+              severityText: ["info", "info", "warn", "error"][line % 4],
+              body: { stringValue: ["Order received", "Mail sent", "Payment is slow", "Payment failed"][line % 4] },
+              attributes: [text("order", `A-${line}`)],
+              ...(line === 3 && { traceId, spanId: "b7ad6b7169203331" }),
+            })),
+          },
+        ],
+      },
+    ],
+  });
+  const at = minutes(3);
+  const span = (spanId: string, parentSpanId: string, name: string, from: number, to: number, code: number) => ({
+    traceId, spanId, parentSpanId, name, kind: 2, startTimeUnixNano: nanos(at, from), endTimeUnixNano: nanos(at, to), status: { code },
+  });
+  await send("/i/v1/traces", {
+    resourceSpans: [
+      {
+        resource,
+        scopeSpans: [
+          {
+            spans: [
+              span("b7ad6b7169203331", "", "POST /orders", 0, 420, 2),
+              span("b7ad6b7169203332", "b7ad6b7169203331", "SELECT stock", 20, 90, 1),
+              span("b7ad6b7169203333", "b7ad6b7169203331", "Pay by card", 100, 400, 2),
+            ],
+          },
+        ],
+      },
+    ],
+  });
+  for (const [path, seen] of [["logs", "Payment failed"], ["traces", "POST /orders"]] as const) {
+    await expect(async () => {
+      await page.goto(`${project}/${path}`);
+      await expect(page.getByText(seen).first()).toBeVisible({ timeout: 3000 });
+    }).toPass({ timeout: 40_000 });
+  }
+
+  await look("survey", `${project}/surveys/${survey.id}`);
+  await look("survey-edit", `${project}/surveys/${survey.id}/edit`);
+  await look("survey-new", `${project}/surveys/new`);
+  await look("logs-filled", `${project}/logs`);
+  await look("logs-settings", `${project}/logs/settings`);
+  await look("traces-filled", `${project}/traces`);
+  await look("trace", `${project}/traces/${traceId}`);
+  await look("ai-filled", `${project}/ai`);
+  await look("ai-trace", `${project}/ai/traces/trace-0`);
+  await look("issues-filled", `${project}/error_tracking`);
+  await page.getByRole("link", { name: /TypeError/ }).first().click();
+  await expect(page).toHaveURL(/error_tracking\/[0-9a-f-]{36}/);
+  await look("issue", new URL(page.url()).pathname);
+  await look("list-surveys", `${project}/surveys`);
+});

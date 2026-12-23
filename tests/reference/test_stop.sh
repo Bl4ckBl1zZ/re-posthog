@@ -156,6 +156,15 @@ check "  stops what the next does not need" grep -qE ' stop -t 30 capture worker
 check "  when the worker has nothing left to do" test "$(wc -l <"$T/polls")" = 3
 check "  then starts the rest" grep -qE 'small.yaml up .* web proxy personhog-replica personhog-router$' "$T/docker.log"
 check "  and stops all" stopped
+echo 'raise SystemExit("setup asked")' >"$T/repo/tools/test/reference/setup.py"
+set=(--stage databases)
+: >"$T/docker.log"; echo 'echo jobstart' >"$T/job"
+go; wait "$pid"
+check "a start without web asks it nothing" test $? = 0
+set=(--stage load)
+go; wait "$pid"
+check "  and one with web does" test $? != 0
+echo pass >"$T/repo/tools/test/reference/setup.py"
 bash "$R" stage ask >/dev/null 2>&1
 check "a stage without a run is refused" test $? = 2
 : >"$T/docker.log"

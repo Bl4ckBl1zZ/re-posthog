@@ -1109,7 +1109,7 @@ async fn all_history(
 #[utoipa::path(get, path = "/api/projects/{team_id}/dashboards/{id}/activity/",
     operation_id = "getDashboardActivity", tag = TAG,
     params(("team_id" = i64, Path), ("id" = i64, Path)),
-    responses((status = 200, body = Object)))]
+    responses((status = 200, body = Object), (status = 404, body = ErrorBody)))]
 async fn one_history(
     State(context): State<Context>,
     Params((team, id)): Params<(i64, i64)>,
@@ -1117,6 +1117,12 @@ async fn one_history(
     headers: HeaderMap,
 ) -> Result<Json<Value>, ApiError> {
     let access = access(&context, &headers, team, READ).await?;
+    // Also of a deleted one.
+    let exists = "SELECT EXISTS (SELECT FROM dashboards WHERE team_id = $1 AND id = $2)";
+    let exists = sqlx::query_scalar(exists).bind(access.owner).bind(id);
+    if !exists.fetch_one(&context.postgres).await? {
+        return Err(ApiError::NotFound);
+    }
     let page = history(&context.postgres, &access, SCOPE, Some(id), &query).await?;
     Ok(Json(page))
 }

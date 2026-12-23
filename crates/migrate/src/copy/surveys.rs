@@ -9,6 +9,7 @@ use super::tables::{AUTHOR, Cx, Spec, TEAM, given, one, side};
 use super::write::{Need, PLAIN, Ref, Row, Target};
 use crate::progress::Severity::{Info, Warning};
 
+const TABLE: &str = "posthog_survey";
 const ACTIONS: &str = "posthog_survey_actions";
 
 const fn flag(column: &'static str) -> Ref {
@@ -22,8 +23,11 @@ const fn flag(column: &'static str) -> Ref {
 
 pub const SPECS: &[Spec] = &[
     Spec {
-        source: "posthog_survey",
-        sides: &[side(ACTIONS, "survey_id", "id")],
+        source: TABLE,
+        sides: &[
+            side(TABLE, "name", "name"),
+            side(ACTIONS, "survey_id", "id"),
+        ],
         make: survey,
         target: Target {
             entity: "surveys",
@@ -100,6 +104,12 @@ fn survey(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
     let is_page = kind == "external_survey";
     let linked = |name: &str| (!is_page).then(|| old.get(name).clone());
 
+    if is_page {
+        let reason = "have a page of their own. Links to it lead to the old instance until its \
+                      address is moved";
+        cx.notes.add(Info, "", reason, &id);
+    }
+
     let repeating = |value: Value| if repeats { value } else { Value::Null };
 
     let pace = above_zero("response_sampling_limit")
@@ -119,10 +129,12 @@ fn survey(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
         cx.notes.add(Info, "summaries", reason, &id);
     }
 
-    let name = old.text("name").map_or_else(
-        || format!("Untitled {}", id.get(..8).unwrap_or(&id)),
-        str::to_owned,
-    );
+    // Names are unique here. The first one keeps it.
+    let mut name = old.text("name").unwrap_or("Untitled").to_owned();
+    let mut same = cx.side(TABLE, "name", old).iter();
+    if same.any(|other| other.number("team_id") == old.number("team_id") && other.id("id") < id) {
+        name = format!("{name} ({})", id.get(..8).unwrap_or(&id));
+    }
     one(json!({
         "id": id,
         "team_id": old.get("team_id"),

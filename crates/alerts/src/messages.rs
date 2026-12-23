@@ -222,8 +222,7 @@ async fn send(context: &Context, message: &Message) -> Result<(), (Fate, String)
         let url = url.map_err(|_| refused("The address cannot be read. Enter it again."))?;
         Out::Http(Request::json(url, &message.body))
     };
-    let sender = sender().map_err(|_| (Fate::NotSent, "The server cannot send now.".into()))?;
-    match sender.send(&context.config, &out).await.error {
+    match sender().send(&context.config, &out).await.error {
         None => Ok(()),
         Some(failure) if failure.may_have_arrived => Err((Fate::Unknown, failure.message)),
         Some(failure) if failure.is_temporary => Err((Fate::NotSent, failure.message)),

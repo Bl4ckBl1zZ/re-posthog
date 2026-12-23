@@ -13,10 +13,10 @@
 #[path = "../../migrate/tests/common/mod.rs"]
 mod common;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io::Read as _;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use app_core::clickhouse::{self, ClickHouse};
@@ -34,6 +34,80 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 const NAME: &str = "whole_move";
+/// The only blockers that this test accepts: step, how it starts, what is in it, and why
+/// it is there. Any other one fails its step.
+type Expected = &'static [(&'static str, &'static str, &'static str, &'static str)];
+
+/// The number of each is compared in `history`.
+const CAUSED: Expected = &[
+    (
+        "history",
+        "blocker persons [environment 1]",
+        "are not here. New at the source",
+        "persons that were made at the old address in the step `mirror`, by this test and by the \
+         rehearsal of the mirror",
+    ),
+    (
+        "history",
+        "blocker persons [environment 1]",
+        "lack a property that they have at the source",
+        "two persons that this test has changed at the source",
+    ),
+];
+
+const EXPECTED: Expected = &[(
+    "copy",
+    "blocker products [",
+    "not all of it is copied",
+    "scores, data sets and evaluations of AI, logs, traces and metrics are not copied",
+)];
+
+/// The fixtures hold what stops a migration on purpose.
+const EXPECTED_DRY: Expected = &[
+    (
+        "copy",
+        "blocker access [environment 1, single dashboard, viewer]",
+        "access would widen",
+        "a rule for a dashboard",
+    ),
+    (
+        "copy",
+        "blocker cohorts [5]",
+        "",
+        "a cohort whose oldest form means nothing",
+    ),
+    (
+        "copy",
+        "blocker files [pinned recordings]",
+        "in none of the stores",
+        "a pinned recording without its file",
+    ),
+    (
+        "copy",
+        "blocker flags [7]",
+        "",
+        "a flag with rules, which nothing here evaluates",
+    ),
+    (
+        "copy",
+        "blocker users [users 2, 5]",
+        "same e-mail address",
+        "two users whose addresses differ by case",
+    ),
+    (
+        "",
+        "blocker users []",
+        "does not allow them",
+        "the second one of these two users, at each copy",
+    ),
+    (
+        "",
+        "blocker insight numbers []",
+        "give other numbers",
+        "the stand-in for the old server answers every question with no rows",
+    ),
+];
+
 const STEPS: [&str; 5] = ["copy", "mirror", "history", "ask", "finish"];
 
 fn client(url: &str, database: &str, user: &str, password: &str) -> ClickHouse {
@@ -127,6 +201,18 @@ async fn command(environment: &[(String, String)], args: &[&str]) -> (u8, String
     (code, out, findings)
 }
 
+/// Those that nobody expects in this step. A copy of a later step finds the same again.
+fn unexpected(is_real: bool, step: &str, blockers: &[String]) -> Vec<String> {
+    let lists = [CAUSED, if is_real { EXPECTED } else { EXPECTED_DRY }];
+    let is_expected = |text: &String| {
+        lists.iter().copied().flatten().any(|(of, start, part, _)| {
+            (of.is_empty() || *of == step) && text.starts_with(start) && text.contains(part)
+        })
+    };
+    let list = blockers.iter().filter(|text| !is_expected(text));
+    list.cloned().collect()
+}
+
 async fn accept_all(environment: &[(String, String)], target: &PgPool) {
     let sql = "SELECT id FROM migration_findings WHERE severity <> 'info' AND accepted_at IS NULL";
     let ids: Vec<i64> = sqlx::query_scalar(sql).fetch_all(target).await.unwrap();
@@ -155,6 +241,10 @@ struct World {
     ours: ClickHouse,
     target: PgPool,
     dir: PathBuf,
+    /// Of this step.
+    blockers: Mutex<BTreeSet<String>>,
+    /// The step that runs.
+    now: Mutex<String>,
 }
 
 /// Our server while a step needs it.
@@ -263,6 +353,8 @@ impl World {
             ours,
             target,
             dir,
+            blockers: Mutex::default(),
+            now: Mutex::default(),
         }
     }
 
@@ -289,16 +381,32 @@ impl World {
     async fn run(&self, args: &[&str]) -> Vec<String> {
         let args = [args, &["--format", "json"]].concat();
         let (code, _, found) = command(&self.environment, &args).await;
-        let allowed: &[u8] = if self.is_real && args[0] == "copy" {
-            &[0, 3]
+        // One session with the real one shall find all there is. The blockers are in the result.
+        let allowed: &[u8] = if self.is_real {
+            &[0, 1, 3, 4]
         } else {
             &[0, 3, 4]
         };
         assert!(allowed.contains(&code), "{args:?}: {:#?}", blockers(&found));
+        let mut all = self.blockers.lock().unwrap();
+        all.extend(blockers(&found).into_iter().cloned());
         found
     }
 
+    /// Warnings, and the blockers that are expected.
     async fn accept(&self) {
+        let sql = "SELECT 'blocker ' || entity || ' [' || item || '] ' || reason || ' (' || count || ')' \
+                   FROM migration_findings WHERE severity = 'blocker' AND accepted_at IS NULL";
+        let open: Vec<String> = sqlx::query_scalar(sql)
+            .fetch_all(&self.target)
+            .await
+            .unwrap();
+        let step = self.now.lock().unwrap().clone();
+        let unexpected = unexpected(self.is_real, &step, &open);
+        assert!(
+            unexpected.is_empty(),
+            "nobody expects these in {step}, so they are not accepted: {unexpected:#?}"
+        );
         accept_all(&self.environment, &self.target).await;
     }
 
@@ -320,6 +428,8 @@ impl World {
             println!("STEP {name} was done before: {}", state[name]);
             return;
         }
+        self.blockers.lock().unwrap().clear();
+        name.clone_into(&mut self.now.lock().unwrap());
         let start = Instant::now();
         let more = match name {
             "copy" => self.copy().await,
@@ -330,7 +440,15 @@ impl World {
         };
         let seconds = start.elapsed().as_secs();
         println!("STEP {name} done in {seconds} s: {more}");
-        state[name] = json!({"seconds": seconds, "result": more});
+        let blockers = self.blockers.lock().unwrap().clone();
+        println!("STEP {name} blockers: {blockers:#?}");
+        let list: Vec<String> = blockers.iter().cloned().collect();
+        let unexpected = unexpected(self.is_real, name, &list);
+        assert!(
+            unexpected.is_empty(),
+            "nobody expects these in {name}: {unexpected:#?}"
+        );
+        state[name] = json!({"seconds": seconds, "result": more, "blockers": blockers});
         // As a whole, so that a stop leaves the old one.
         let path = self.dir.join("state.new");
         std::fs::write(&path, state.to_string()).unwrap();
@@ -390,6 +508,23 @@ impl World {
         json!({"there": there.len(), "here": here.len()})
     }
 
+    /// Persons of the source that are not here, with one of their distinct ids.
+    async fn only_there(&self) -> Vec<(Uuid, String)> {
+        let sql = "SELECT p.uuid, min(d.distinct_id) FROM posthog_person p \
+                   JOIN posthog_persondistinctid d ON d.person_id = p.id \
+                   WHERE p.team_id = 1 AND NOT p.is_deleted GROUP BY 1";
+        let there: Vec<(Uuid, String)> =
+            sqlx::query_as(sql).fetch_all(&self.postgres).await.unwrap();
+        let here: BTreeSet<Uuid> = sqlx::query_scalar("SELECT uuid FROM persons")
+            .fetch_all(&self.target)
+            .await
+            .unwrap()
+            .into_iter()
+            .collect();
+        let there = there.into_iter();
+        there.filter(|(person, _)| !here.contains(person)).collect()
+    }
+
     /// The history, then weeks later: changes at the source without an event.
     async fn history(&self) -> Value {
         for part in ["--events", "--recordings"] {
@@ -405,9 +540,33 @@ impl World {
         let changed = changed.bind(format!("changed_{}", Uuid::now_v7().simple()));
         let changed = changed.execute(&self.postgres).await.unwrap();
         assert_eq!(changed.rows_affected(), 2);
+        let new = self.only_there().await;
+        let odd = new.iter().filter(|(_, id)| {
+            // This test, and the rehearsal of the mirror.
+            let ours = ["late-", "new-", "ann", "bob", "person-"];
+            !ours.iter().any(|start| id.starts_with(start))
+        });
+        let odd: Vec<&Uuid> = odd.map(|(person, _)| person).collect();
+        assert!(
+            odd.is_empty(),
+            "persons that this test did not make are not here: {odd:?}"
+        );
         let found = self.run(&["verify"]).await;
-        let is_found = |found: &String| found.contains("lack a property");
-        assert!(found.iter().any(is_found), "{found:#?}");
+        for (text, number) in [("are not here", new.len()), ("lack a property", 2)] {
+            let is_it = |found: &String| {
+                found.starts_with("blocker persons")
+                    && found.contains(text)
+                    && found.ends_with(&format!("({number})"))
+            };
+            assert!(
+                found.iter().any(is_it),
+                "{number} persons {text}: {found:#?}"
+            );
+        }
+        println!(
+            "CAUSED {} persons that are only at the source, 2 changed there",
+            new.len()
+        );
 
         // Copied, and then deleted at the source.
         self.run(&["copy"]).await;
@@ -434,12 +593,13 @@ impl World {
             .await
             .unwrap();
         assert_eq!(gone, 0, "somebody who was deleted there is still here");
-        let found = self.run(&["verify", "--events"]).await;
-        assert!(!self.is_real || blockers(&found).is_empty(), "{found:#?}");
+        self.run(&["verify", "--events"]).await;
+        self.run(&["verify", "--recordings"]).await;
         json!({"persons": self.persons().await})
     }
 
-    /// Insights and flags, asked at both servers.
+    /// Insights and flags, asked at both servers: for today, and for the time in which the
+    /// reference has most of its events.
     async fn ask(&self) -> Value {
         let server = self.server(false).await;
         let mut environment = self.environment.clone();
@@ -450,18 +610,86 @@ impl World {
             environment.push((name.into(), value.clone()));
         }
         let today = chrono::Utc::now().date_naive().to_string();
-        let args = ["verify", "--old-flags", "--to", &today, "--format", "json"];
-        let (code, _, found) = command(&environment, &args).await;
-        assert!([0, 3, 4].contains(&code), "verify: {code}");
+        let mut all = Vec::new();
+        // The last one stays, and the cutover looks at it. So that one asks for flags.
+        for time in [
+            &["--to", &today][..],
+            &["--from", "2026-10-12", "--to", "2026-11-03", "--old-flags"],
+        ] {
+            let args = [&["verify", "--format", "json"], time].concat();
+            let (code, out, found) = command(&environment, &args).await;
+            assert!([0, 1, 3, 4].contains(&code), "verify: {code}");
+            for text in ["were not compared: that needs", "was not asked"] {
+                assert!(!found.iter().any(|f| f.contains(text)), "{found:#?}");
+            }
+            { self.blockers.lock().unwrap() }.extend(blockers(&found).into_iter().cloned());
+            let report: Value = serde_json::from_str(&out).unwrap();
+            all.push(self.compared(&report, time.contains(&"--old-flags")));
+        }
         server.stop().await;
-        assert!(
-            !found
-                .iter()
-                .any(|f| f.contains("were not compared: that needs"))
+        json!(all)
+    }
+
+    /// Prints what verify has compared, and wants that it was something.
+    fn compared(&self, report: &Value, has_old_flags: bool) -> Value {
+        let table = |id: &str, title: &str| -> Vec<Value> {
+            let sections = report["sections"].as_array().into_iter().flatten();
+            let of = sections.filter(|section| section["id"] == id);
+            let tables = of.flat_map(|section| section["tables"].as_array().into_iter().flatten());
+            let rows = tables.filter(|table| table["title"] == title);
+            rows.flat_map(|table| table["rows"].as_array().cloned().unwrap_or_default())
+                .collect()
+        };
+        let sum = |rows: &[Value], column: usize| -> i64 {
+            rows.iter().map(|row| row[column].as_i64().unwrap()).sum()
+        };
+        let kinds = table("insights", "Numbers of insights");
+        for row in &kinds {
+            println!("insights (kind, all, compared, equal, not empty): {row}");
+        }
+        let flags = table("flags", "Flags");
+        let insights = [1, 2, 3, 4].map(|n| sum(&kinds, n));
+        let flags = [2, 3, 5, 6].map(|n| sum(&flags, n));
+        println!(
+            "COMPARED {} of {} insights, {} equal, {} not empty; {} flags for {} persons with the \
+             rows of the source, and at the old server for {} persons, {} results",
+            insights[1],
+            insights[0],
+            insights[2],
+            insights[3],
+            flags[0],
+            flags[1],
+            flags[2],
+            flags[3]
         );
-        assert!(!found.iter().any(|f| f.contains("was not asked")));
-        let found: Vec<&String> = found.iter().filter(|f| !f.starts_with("info")).collect();
-        json!({"to look at": found})
+        let mut differ = Vec::new();
+        for (id, title) in [
+            ("flags", "Flags with another result"),
+            ("insights", "Insights that differ"),
+        ] {
+            for row in table(id, title) {
+                println!("{title}: {row}");
+                differ.push(format!("{title}: {row}"));
+            }
+        }
+        // Also those which verify only warns of. The stand-in answers with no rows.
+        assert!(
+            !self.is_real || differ.is_empty(),
+            "other answers than at the source: {differ:#?}"
+        );
+        assert!(
+            insights[1] > 0 && flags[0] > 0 && flags[1] > 0,
+            "nothing was compared"
+        );
+        if has_old_flags {
+            assert!(flags[2] > 0, "the old server gave no results of flags");
+            // The stand-in for it knows no flags, and has no events in that time.
+            assert!(
+                !self.is_real || flags[3] > 0 && insights[3] > 0,
+                "no flag was compared at the old server, or all insights are empty"
+            );
+        }
+        json!({"insights": insights, "flags": flags})
     }
 
     async fn finish(&self) -> Value {
@@ -575,6 +803,7 @@ async fn take(State(old): State<StandIn>, body: axum::body::Bytes) -> Json<Value
                  SELECT (SELECT max(id) + 1 FROM posthog_person), $2, 1, now(), $3, false, 0, false \
                  WHERE NOT EXISTS (SELECT 1 FROM old) RETURNING id, uuid), \
              named AS (INSERT INTO posthog_persondistinctid \
+                 (id, distinct_id, person_id, team_id, version, is_deleted) \
                  SELECT (SELECT max(id) + 1 FROM posthog_persondistinctid), $1, id, 1, 0, false \
                  FROM made) \
              SELECT uuid FROM old UNION ALL SELECT uuid FROM made",
@@ -622,7 +851,7 @@ async fn take(State(old): State<StandIn>, body: axum::body::Bytes) -> Json<Value
 
 #[tokio::test(flavor = "multi_thread")]
 async fn dry_run() {
-    let fixture = common::Fixture::new("whole_move").await;
+    let fixture = common::Fixture::real("whole_move").await;
     let old = StandIn {
         postgres: fixture.postgres.clone(),
         clickhouse: fixture.get("MIGRATE_SOURCE_CLICKHOUSE_URL").to_owned(),
@@ -644,6 +873,12 @@ async fn dry_run() {
     let url = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
+    // The key of this test, which our server must know after the copy.
+    let key = "UPDATE posthog_personalapikey SET scopes = '{*}', scoped_teams = NULL, \
+               scoped_organizations = NULL, secure_value = \
+               'sha256$' || encode(sha256('phx_made_up'), 'hex') WHERE id = 'key-sha256'";
+    fixture.sql(key).await;
+
     let mut source = fixture.environment.clone();
     source.retain(|(name, _)| name.starts_with("MIGRATE_SOURCE_"));
     source.push(("MIGRATE_SOURCE_API_KEY".into(), "phx_made_up".into()));
@@ -652,6 +887,9 @@ async fn dry_run() {
     for step in STEPS {
         world.step(step).await;
     }
+    let asked = world.saved()["ask"].to_string();
+    assert!(!asked.contains("fail here"), "{asked}");
+
     // Everything is done, so nothing is done again.
     let before = world.saved();
     world.step("copy").await;
