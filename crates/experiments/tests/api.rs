@@ -1730,7 +1730,11 @@ async fn metrics_of_older_versions() {
     // Beside them others can change, and each can be removed. But there are no new ones.
     let new = mean(event("buy"));
     let more = api
-        .ok("PATCH", &path, json!({"metrics": [trends, funnel, new], "allow_unknown_events": true}))
+        .ok(
+            "PATCH",
+            &path,
+            json!({"metrics": [trends, funnel, new], "allow_unknown_events": true}),
+        )
         .await;
     assert_eq!(more["metrics"].as_array().unwrap().len(), 3);
     let less = api.ok("PATCH", &path, json!({"metrics": [funnel]})).await;
