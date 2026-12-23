@@ -2500,6 +2500,12 @@ async fn logs_and_spans_are_copied_once_and_compared() {
         ids: 12_002,
     };
     assert_eq!(history.logs("is_copy").await, all);
+    // ClickHouse was killed when it knew the token of a page, and the rows were not in their
+    // place. The next copy asks for the same page.
+    history.sql("DELETE FROM logs WHERE is_copy").await;
+    history.sql("DELETE FROM trace_spans WHERE is_copy").await;
+    history.report(&["copy", "--logs"]).await;
+    assert_eq!(history.logs("is_copy").await, all);
     let (code, report) = history.report(&["verify", "--logs"]).await;
     assert_eq!(code, 3, "{:#?}", findings(&report));
     history.end().await;

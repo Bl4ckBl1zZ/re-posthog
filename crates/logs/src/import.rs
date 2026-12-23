@@ -69,8 +69,13 @@ pub async fn retention(postgres: &PgPool, team: TeamId) -> sqlx::Result<(u32, u3
     Ok((settings.retention_days, settings.traces_retention_days))
 }
 
-/// Stores them as copies. The caller has left out those that are here already. The same
-/// call again, also at the same time, changes nothing.
+/// Waits for inserts of a copy that was killed. Before it is asked what is here.
+pub async fn wait_for_inserts(clickhouse: &ClickHouse) -> anyhow::Result<()> {
+    consumer::wait_for_insert(clickhouse, "copy:").await
+}
+
+/// Stores them as copies. The caller has left out those that are here already, and only one
+/// copy runs at a time.
 pub async fn insert(
     clickhouse: &ClickHouse,
     team: TeamId,
@@ -106,7 +111,12 @@ pub async fn insert(
         ("logs", rows.logs),
         ("trace_spans", rows.spans),
     ] {
-        consumer::insert(clickhouse, table, rows, &token, Known::ByToken).await?;
+        // ClickHouse can know the token of a page whose rows it has lost, and would drop it.
+        let known = match table {
+            "log_attributes" => Known::ByToken,
+            _ => Known::ByRows,
+        };
+        consumer::insert(clickhouse, table, rows, &token, known).await?;
     }
     Ok(())
 }

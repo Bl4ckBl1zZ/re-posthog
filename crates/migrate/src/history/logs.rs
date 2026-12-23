@@ -796,6 +796,8 @@ pub async fn copy(history: &History<'_>) -> Result<Section> {
     let id = UnitId::new(DAYS, PASS);
     history.progress.save(&id, &pass(false), STEP, &[]).await?;
     save_pass(history, COMPARED, STEP, false).await?;
+    let waited = import::wait_for_inserts(&history.clickhouse).await;
+    waited.map_err(not_stored)?;
     for kind in [Kind::Logs, Kind::Spans] {
         let old = Old::find(history, kind);
         old.note_unusable(&mut notes);
