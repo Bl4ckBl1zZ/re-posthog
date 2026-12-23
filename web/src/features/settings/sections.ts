@@ -17,6 +17,30 @@ export const SECTIONS: Section[] = [
   },
   {
     group: 'Project',
+    label: 'Filters',
+    to: '/project/$teamId/settings/filters',
+    keywords: 'internal test users accounts path cleaning url regex',
+  },
+  {
+    group: 'Project',
+    label: 'Autocapture',
+    to: '/project/$teamId/settings/autocapture',
+    keywords: 'clicks heatmaps web vitals performance errors exceptions dead clicks',
+  },
+  {
+    group: 'Project',
+    label: 'Recordings',
+    to: '/project/$teamId/settings/recordings',
+    keywords: 'session replay sample masking privacy console canvas domains',
+  },
+  {
+    group: 'Project',
+    label: 'Data retention',
+    to: '/project/$teamId/settings/retention',
+    keywords: 'delete keep days old events recordings',
+  },
+  {
+    group: 'Project',
     label: 'Install and token',
     to: '/project/$teamId/settings/install',
     keywords: 'sdk snippet javascript python node project api key',
@@ -38,6 +62,12 @@ export const SECTIONS: Section[] = [
     label: 'Members and invites',
     to: '/project/$teamId/settings/members',
     keywords: 'people team users roles invite',
+  },
+  {
+    group: 'Organisation',
+    label: 'Activity',
+    to: '/project/$teamId/settings/activity',
+    keywords: 'audit log history changes who',
   },
   { group: 'You', label: 'Your account', to: '/project/$teamId/settings/account', keywords: 'name password profile' },
   {

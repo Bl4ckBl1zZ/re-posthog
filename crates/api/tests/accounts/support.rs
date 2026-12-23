@@ -202,7 +202,13 @@ impl Server {
     pub async fn send(&self, request: Request<Body>) -> Reply {
         let response = self.router.clone().oneshot(request).await.unwrap();
         let (status, headers) = (response.status(), response.headers().clone());
-        let bytes = response.into_body().collect().await.unwrap().to_bytes();
+        // A stream of events goes on for minutes.
+        let kind = headers.get(header::CONTENT_TYPE);
+        let bytes = if kind.is_some_and(|kind| kind.as_bytes().starts_with(b"text/event-stream")) {
+            Default::default()
+        } else {
+            response.into_body().collect().await.unwrap().to_bytes()
+        };
         let body = serde_json::from_slice(&bytes).unwrap_or(Value::Null);
         Reply {
             status,

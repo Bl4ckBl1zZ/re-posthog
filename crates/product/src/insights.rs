@@ -727,7 +727,7 @@ async fn viewed(
     headers: HeaderMap,
     body: Body,
 ) -> Result<StatusCode, ApiError> {
-    let access = access(&context, &headers, team, READ).await?;
+    let access = access(&context, &headers, team, WRITE).await?;
     let ids = body.ids("insight_ids")?;
     let ids = ids.ok_or_else(|| ApiError::invalid("insight_ids", "This field is required."))?;
     if let Some(user) = access.user {

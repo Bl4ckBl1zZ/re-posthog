@@ -1,7 +1,8 @@
-import { queryOptions } from '@tanstack/react-query'
+import { infiniteQueryOptions, queryOptions } from '@tanstack/react-query'
 
 import { api, unwrap } from '@/api/client'
 import type { components } from '@/api/schema'
+import type { PropertyFilter } from '@/components/property-filter'
 import type { Level, Me, Organization, ProjectSummary } from '@/features/auth/api'
 
 type Schemas = components['schemas']
@@ -13,29 +14,60 @@ const ME = { path: { user: '@me' } }
 
 // --- Project -------------------------------------------------------------------------
 
+/** Replaces a part of a path, such as an id, so that charts show one page. */
+export interface PathCleaning {
+  regex: string
+  alias?: string
+  order?: number
+}
+
+/** The parts that the document only calls objects. */
+interface Shapes {
+  test_account_filters: PropertyFilter[]
+  path_cleaning_filters: PathCleaning[]
+  /** All settings that are no field of their own, with PostHog's names. */
+  settings: Record<string, unknown>
+}
+
 /** The environment whose id is in the address. It has the token and all data settings. */
 export type EnvironmentSettings = Pick<
   Schemas['Environment'],
-  'id' | 'name' | 'api_token' | 'timezone' | 'week_start_day' | 'anonymize_ips' | 'app_urls' | 'ingested_event'
->
+  | 'id'
+  | 'name'
+  | 'api_token'
+  | 'timezone'
+  | 'week_start_day'
+  | 'anonymize_ips'
+  | 'app_urls'
+  | 'ingested_event'
+  | 'drop_events_older_than_seconds'
+  | 'event_retention_days'
+  | 'session_recording_opt_in'
+  | 'replay_retention_days'
+> &
+  Shapes
+
+/** `settings` are merged: a null removes one. */
+export type EnvironmentChange = Omit<Schemas['UpdateEnvironment'], keyof Shapes> & Partial<Shapes>
+
+const toSettings = (environment: Schemas['Environment']) => environment as unknown as EnvironmentSettings
 
 /** `ingested_event` is false until the first event arrived. */
 export const environmentQuery = (teamId: number) =>
   queryOptions({
     queryKey: ['environment', teamId],
-    queryFn: ({ signal }): Promise<EnvironmentSettings> =>
-      unwrap(api.GET('/api/environments/{environment}/', { params: environmentOf(teamId), signal })),
+    queryFn: async ({ signal }) =>
+      toSettings(await unwrap(api.GET('/api/environments/{environment}/', { params: environmentOf(teamId), signal }))),
   })
 
-export const updateEnvironment = (
-  teamId: number,
-  body: Schemas['UpdateEnvironment'],
-): Promise<EnvironmentSettings> =>
-  unwrap(api.PATCH('/api/environments/{environment}/', { params: environmentOf(teamId), body }))
+export const updateEnvironment = async (teamId: number, change: EnvironmentChange) => {
+  const body = change as unknown as Schemas['UpdateEnvironment']
+  return toSettings(await unwrap(api.PATCH('/api/environments/{environment}/', { params: environmentOf(teamId), body })))
+}
 
 /** The old token stops working at once. */
-export const resetToken = (teamId: number): Promise<EnvironmentSettings> =>
-  unwrap(api.PATCH('/api/environments/{environment}/reset_token/', { params: environmentOf(teamId) }))
+export const resetToken = async (teamId: number) =>
+  toSettings(await unwrap(api.PATCH('/api/environments/{environment}/reset_token/', { params: environmentOf(teamId) })))
 
 /** The new project has one environment. */
 export const createProject = (organizationId: string, name: string): Promise<ProjectSummary> =>
@@ -140,6 +172,25 @@ export const invitesQuery = (organizationId: string) =>
       const params = { ...organizationOf(organizationId), query: PEOPLE }
       return (await unwrap(api.GET('/api/organizations/{organization}/invites/', { params, signal }))).results
     },
+  })
+
+/** `detail` has ids and the names of fields, never values. */
+export type Activity = Omit<Schemas['Activity'], 'detail'> & { detail: Record<string, unknown> }
+
+const ACTIVITY_PAGE = 50
+
+/** Newest first. Admins only. */
+export const activityQuery = (organizationId: string, scope: string | null) =>
+  infiniteQueryOptions({
+    queryKey: ['activity', organizationId, scope],
+    queryFn: async ({ pageParam, signal }) => {
+      const query = { limit: ACTIVITY_PAGE, ...(scope !== null && { scope }), ...(pageParam !== null && { before: pageParam }) }
+      const params = { ...organizationOf(organizationId), query }
+      const list = await unwrap(api.GET('/api/organizations/{organization}/activity_log/', { params, signal }))
+      return list.results as unknown as Activity[]
+    },
+    initialPageParam: null as number | null,
+    getNextPageParam: (last) => (last.length < ACTIVITY_PAGE ? null : (last.at(-1)?.id ?? null)),
   })
 
 export const createInvite = (organizationId: string, body: Schemas['CreateInvite']) =>

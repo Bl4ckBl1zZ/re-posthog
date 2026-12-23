@@ -845,6 +845,23 @@ impl UpdateEnvironment {
             target.app_urls = urls;
             changed.push("app_urls");
         }
+        if self
+            .test_account_filters
+            .iter()
+            .flatten()
+            .any(|f| !f.is_object())
+        {
+            let detail = "Each filter must be an object.";
+            return Err(ApiError::invalid("test_account_filters", detail));
+        }
+        for rule in self.path_cleaning_filters.iter().flatten() {
+            // One that cannot be read would break every chart that uses the rules.
+            let regex = rule["regex"].as_str().filter(|regex| !regex.is_empty());
+            if regex.is_none_or(|regex| !is_regex(regex)) {
+                let detail = "Each rule needs a valid regular expression.";
+                return Err(ApiError::invalid("path_cleaning_filters", detail));
+            }
+        }
         for (name, input, field) in [
             (
                 "test_account_filters",
@@ -868,11 +885,53 @@ impl UpdateEnvironment {
                 let detail = format!("`{name}` is not one of the settings.");
                 return Err(ApiError::invalid("settings", detail));
             }
+            check_known(&settings)?;
             merge(&mut target.settings, settings);
             check_json("settings", &target.settings)?;
             changed.push("settings");
         }
         Ok(changed)
+    }
+}
+
+/// Bytes instead of characters, since the tables for those are not built in.
+fn is_regex(text: &str) -> bool {
+    let mut parser = regex_syntax::ParserBuilder::new();
+    let parser = parser.unicode(false).utf8(false);
+    parser.build().parse(text).is_ok()
+}
+
+/// SDKs get these settings as they are. A wrong one could stop recording, or record all.
+fn check_known(settings: &Map<String, Value>) -> Result<(), ApiError> {
+    let is_known = |name: &str, value: &Value| match name {
+        "autocapture_opt_out"
+        | "autocapture_exceptions_opt_in"
+        | "autocapture_web_vitals_opt_in"
+        | "capture_console_log_opt_in"
+        | "capture_dead_clicks"
+        | "capture_performance_opt_in"
+        | "heatmaps_opt_in" => value.is_boolean(),
+        "session_recording_sample_rate" => {
+            let text = value.as_str().and_then(|text| text.parse().ok());
+            let rate: Option<f64> = value.as_f64().or(text);
+            rate.is_some_and(|rate| (0.0..=1.0).contains(&rate))
+        }
+        "session_recording_minimum_duration_milliseconds" => value
+            .as_i64()
+            .is_some_and(|time| (0..=30_000).contains(&time)),
+        "session_recording_masking_config" | "session_replay_config" => value.is_object(),
+        "recording_domains" => value
+            .as_array()
+            .is_some_and(|all| all.iter().all(Value::is_string)),
+        _ => true,
+    };
+    let wrong = |(name, value): &(&String, &Value)| !value.is_null() && !is_known(name, value);
+    match settings.iter().find(wrong) {
+        Some((name, _)) => {
+            let detail = format!("The value of `{name}` is not valid.");
+            Err(ApiError::invalid("settings", detail))
+        }
+        None => Ok(()),
     }
 }
 

@@ -249,6 +249,7 @@ dependencies = [
  "pbkdf2",
  "proptest",
  "rand 0.10.5",
+ "regex-syntax",
  "reqwest",
  "rust-embed",
  "rustix",

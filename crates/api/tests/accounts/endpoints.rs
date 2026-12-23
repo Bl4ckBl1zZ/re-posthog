@@ -273,6 +273,13 @@ fn cases() -> Vec<Case> {
                 json!({ "app_urls": ["shop.example.com"] }),
                 json!({ "settings": { "api_token": "phc_mine" } }),
                 json!({ "settings": { "x": "\0" } }),
+                json!({ "app_urls": ["example.com"] }),
+                json!({ "test_account_filters": ["x"] }),
+                json!({ "path_cleaning_filters": [{ "alias": "x" }] }),
+                json!({ "path_cleaning_filters": [{ "regex": "(" }] }),
+                json!({ "settings": { "autocapture_opt_out": "yes" } }),
+                json!({ "settings": { "session_recording_sample_rate": "1.5" } }),
+                json!({ "settings": { "recording_domains": [1] } }),
             ]),
         case("DELETE", "/api/environments/{environment}/", empty(), 204),
         case(

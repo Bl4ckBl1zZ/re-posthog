@@ -29,7 +29,7 @@ const MAX_LIST: usize = 100;
 
 /// PostHog's names. Those of features that we do not have are left out, so that
 /// nobody makes a key that seems to do more than it does.
-const SCOPE_OBJECTS: [&str; 34] = [
+pub const SCOPE_OBJECTS: [&str; 34] = [
     "action",
     "activity_log",
     "annotation",

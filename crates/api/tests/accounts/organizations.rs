@@ -342,7 +342,7 @@ async fn environment_settings() {
         "cookieless_enabled": true, "drop_events_older_than_seconds": 3600,
         "event_retention_days": 400,
         "session_recording_opt_in": true, "replay_retention_days": 90,
-        "test_account_filters": [{ "key": "email" }], "path_cleaning_filters": [{ "alias": "x" }],
+        "test_account_filters": [{ "key": "email" }], "path_cleaning_filters": [{ "alias": "x", "regex": "\\d+" }],
         "app_urls": ["https://a.example"],
         "settings": { "autocapture_opt_out": true, "surveys_opt_in": true },
     });
