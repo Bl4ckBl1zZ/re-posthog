@@ -6,6 +6,7 @@ use std::collections::BTreeSet;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::instance::COPIED;
 use super::{CheckError, Ctx, answer};
 use crate::report::{Found, Section, bytes};
 use crate::schema::ChTable;
@@ -16,7 +17,8 @@ const IN_USE_DAYS: i64 = 7;
 
 pub struct Product {
     pub name: &'static str,
-    since: &'static str,
+    /// Its events or rows are copied, and only the things in Postgres are not.
+    is_copied: bool,
     /// Which ClickHouse tables hold its data.
     pub tables: fn(&str) -> bool,
     /// SQL condition on `event`, for the part in the events table.
@@ -35,7 +37,7 @@ pub fn numbered(name: &str, prefix: &str) -> bool {
 pub const PRODUCTS: &[Product] = &[
     Product {
         name: "AI",
-        since: "v3",
+        is_copied: true,
         tables: |name| matches!(name, "sharded_ai_events" | "ai_events"),
         events: Some("startsWith(event, '$ai_')"),
         postgres: |name| {
@@ -50,11 +52,12 @@ pub const PRODUCTS: &[Product] = &[
             .any(|start| name.starts_with(start))
         },
         left_behind: "its events are copied with the prompts and answers that the source still \
-                      has, its scores, data sets and evaluations are not",
+                      has, and so are managed prompts with their labels. Scores, data sets, \
+                      evaluations and conversations with the assistant are not",
     },
     Product {
         name: "logs",
-        since: "v3",
+        is_copied: false,
         tables: |name| name == "logs" || numbered(name, "logs"),
         events: None,
         postgres: |name| name.starts_with("logs_"),
@@ -62,7 +65,7 @@ pub const PRODUCTS: &[Product] = &[
     },
     Product {
         name: "traces",
-        since: "v3",
+        is_copied: false,
         tables: |name| name == "trace_spans" || numbered(name, "trace_spans"),
         events: None,
         postgres: |name| name.starts_with("tracing_"),
@@ -70,7 +73,7 @@ pub const PRODUCTS: &[Product] = &[
     },
     Product {
         name: "metrics",
-        since: "later",
+        is_copied: false,
         tables: |name| {
             let samples = name.strip_suffix("_samples");
             matches!(name, "metrics" | "metric_samples")
@@ -164,7 +167,9 @@ pub async fn left_behind(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), Che
         }
         let mut objects = 0;
         let settings = ctx.schema.main.tables.iter();
-        for (table, _) in settings.filter(|(name, _)| (product.postgres)(name)) {
+        let settings = settings
+            .filter(|(name, _)| (product.postgres)(name) && !COPIED.contains(&name.as_str()));
+        for (table, _) in settings {
             let count = answer(section, table, ctx.count(table, "true").await)?;
             let Some(count) = count else {
                 known = false;
@@ -175,10 +180,14 @@ pub async fn left_behind(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), Che
                 leftover.push(vec![json!(product.name), json!(table), count.into()]);
             }
         }
-        if recent > 0 {
+        if product.is_copied && objects == 0 {
+            let reason = "is in use. All that it has here is copied";
+            section.info("products", product.name, reason, Found::about(all, &users));
+        } else if recent > 0 {
             let reason = format!(
-                "is in use and comes in {}: {}. Keep the old instance for it, or accept that it stops",
-                product.since, product.left_behind
+                "is in use, and not all of it is copied: {}. Keep the old instance for the rest, or \
+                 accept that it is lost",
+                product.left_behind
             );
             // Accepting it is about these environments, not about each new row.
             section.block(
@@ -189,8 +198,8 @@ pub async fn left_behind(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), Che
             );
         } else if all > 0 || objects > 0 {
             let reason = format!(
-                "has data but none from the last {IN_USE_DAYS} days, and comes in {}: {}",
-                product.since, product.left_behind
+                "has data but none from the last {IN_USE_DAYS} days, and not all of it is copied: {}",
+                product.left_behind
             );
             let tables = leftover.iter().map(|row| row[1].to_string());
             let about = users.iter().map(i64::to_string).chain(tables);

@@ -51,7 +51,7 @@ const VITAL: &[(&str, &[&str])] = &[
             "evaluation_contexts",
         ],
     ),
-    ("cohorts", &["project_id", "filters", "is_static"]),
+    ("cohorts", &["project_id", "filters", "query", "is_static"]),
     // Clients read these.
     (
         "ai_prompts",
