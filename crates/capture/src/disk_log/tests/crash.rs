@@ -2,6 +2,7 @@
 
 use std::panic::AssertUnwindSafe;
 use std::sync::atomic::{AtomicU64, Ordering::Relaxed};
+use std::time::Duration;
 
 use app_core::log::{DurableLog, LogError, Start, Stream};
 use futures::FutureExt;
@@ -135,7 +136,10 @@ fn the_recovery_crashes_too() {
 /// still shows everything. Then the power goes off during the recovery, so whatever
 /// the recovery relied on must have been made durable first.
 async fn restart_then_crash(first: (u64, Option<Op>, Fault), again: u64, seed: u64) -> bool {
-    let config = small();
+    let mut config = small();
+    // The keeper can turn the power off while the check reads. Without patience, what
+    // cannot be read then counts as lost.
+    config.read_patience = Duration::from_secs(3600);
     let fs = SimFs::new();
     fs.set_rng(Rng::new(seed));
     let (skip, op, fault) = first;
@@ -173,8 +177,18 @@ fn a_restart_and_then_a_power_loss() {
             (Some(Op::SyncDir), Fault::Eio),
         ] {
             let mut skip = 0;
-            while restart_then_crash((skip, op, fault), again, skip * 100 + again).await {
-                skip += 1;
+            loop {
+                let seed = skip * 100 + again;
+                let round = restart_then_crash((skip, op, fault), again, seed);
+                // Its place in the output is otherwise lost among eight threads.
+                match AssertUnwindSafe(round).catch_unwind().await {
+                    Ok(true) => skip += 1,
+                    Ok(false) => break,
+                    Err(why) => {
+                        eprintln!("failed at {op:?} {fault:?}, skip {skip}, again {again}");
+                        std::panic::resume_unwind(why);
+                    }
+                }
             }
             assert!(skip > 10, "{op:?} {fault:?}: {skip}");
         }
