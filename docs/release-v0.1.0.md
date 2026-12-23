@@ -1,21 +1,24 @@
 # Report on v0.1.0
 
-**Draft of 2026-12-23. There is no version 0.1.0 yet, and nothing here is ready to be installed.** What the program does, what was tested, and what is not
+**Draft of 2026-12-24. There is no version 0.1.0 yet, and nothing here is ready to be installed.** What the program does, what was tested, and what is not
 known. It is for somebody who wants to decide whether to use it.
 
 Most tests ran on commit `1107cf16`. Unless a line names another one, results are from it.
 **OPEN** marks what has no result yet. All data in the tests was made up.
 
-The last candidate was `7b5c74ca`. It will not become v0.1.0, since serious security findings came up after it was built. **OPEN:** the commit of v0.1.0. The
-results of the candidate are in [The candidate 7b5c74ca](#the-candidate-7b5c74ca), all others stay those of `1107cf16`.
+The last candidate was `7b5c74ca`. It will not become v0.1.0, since serious security findings came up after it was built. Its
+results are in [The candidate 7b5c74ca](#the-candidate-7b5c74ca), all others stay those of `1107cf16`.
+
+The fixes for these findings, and much that was planned for v0.1.1, are on `master` (`6515b2ad`). **Together they were not built or tested yet.** One build and
+one round of tests follow, see [What comes next](#what-comes-next). **OPEN:** the commit of v0.1.0.
 
 ## In short
 
 - The features of all three stages of the [plan](../PLAN.md) are built, with the gaps below.
 - In the tests that stopped programs, cut the power, filled disks or sent too much, no acknowledged event was lost or stored twice.
 - It stays within its budget of memory and CPU.
-- **Do not install it yet. A stranger can end the app** with a small upload that takes many times its size in memory, and it ends again after each restart.
-  One such way is fixed, and [several are open](#small-uploads-that-grow-in-memory).
+- **Do not install it yet. In the candidate, a stranger can end the app** with a small upload that takes many times its size in memory, and it ends again
+  after each restart. Nearly all known ways are [fixed on `master`](#small-uploads-that-grow-in-memory). **OPEN:** the same attacks on the final build.
 - Three other serious findings in `1107cf16` were fixed after it: a stranger or a member could use up the memory of the server, and a member could end
   the app. **OPEN:** the attacks that show that the fixes hold.
 - Of the server tests, **one failed again when repeated**: large results took a little more memory than its limit, which was then raised. Six others failed first and passed when repeated.
@@ -106,21 +109,44 @@ tests stopped, events of others were accepted and not stored. Then 38 different 
 reached its limit of 768 MB** without being seen to end it. With 2 GB of memory the app got past it in 3 seconds. What an operator can do:
 [operations.md](operations.md#the-app-restarts-again-and-again-killed-for-lack-of-memory).
 
-| Where | Memory | State |
-|---|---|---|
-| Suggested values of logs and spans | Ended the running app | Fixed after the candidate, on `master` (`debc1b5f`). That it also covers spans is known from reading only. **OPEN:** the test |
-| Texts of logs, and spans with very many small parts | Reached the limit of 768 MB for logs, only calculated for spans | **OPEN**, being fixed |
-| AI calls sent as spans | About 350 MB for one very small upload, part of which may be left from the tests before it | **OPEN**, being measured |
-| Events with a long name | 359 MB for one upload | **OPEN**, a fix is planned |
-| Many events that each set a long property | 484 MB for one upload, probably with something else still running beside it, and others waited for up to 28 s. It did not end the app | **OPEN**, to be tested with two and four such uploads at once on the commit that becomes v0.1.0. If that ends the app, it is fixed before the release. If not, v0.1.0 has it as a known delay, and v0.1.1 fixes it |
-| Large AI events | About 1.1 GB for one event, only calculated | **OPEN**, being fixed |
-| Properties of persons and groups | 1,122 MB for a few events, measured. This one ended the running app | **OPEN**, being fixed |
-| Names of new properties | 438 MB for one batch, measured | **OPEN**, being fixed |
-| Destinations, only if one is switched on | About 1,420 MB for one round of 500 events | **OPEN**, being fixed |
-| Lists of persons and groups | Only calculated | **OPEN**, being measured |
+**State on 24 December, `master` at `6515b2ad`.** "Before" and "after" are the highest memory in tests of single parts, done by those who wrote the
+fixes, before all was put together. For AI events and properties of persons the log was looked at for this page, the other numbers are
+as reported. "Read" means that nothing was measured. **OPEN for all rows:** the attack on the real container.
 
-The numbers of this table were reported by those who work on it, and are not checked for this page. **OPEN:** the same attack after the fixes, and the list of all
-places that were searched for the same fault.
+| Where | Before | After | State on `master` |
+|---|---|---|---|
+| Suggested values of logs and spans | Ended the running app | Read | Fixed (`debc1b5f`) |
+| Logs | 918 MB and 173 MB, in two ways | 28 MB, and refused | Fixed |
+| Spans and their events | Only calculated | Read | Fixed |
+| Properties of persons and groups | 869 MB. This one ended the running app | 127 MB | Fixed |
+| Names of new properties | 438 MB for one batch | Read | Fixed: at most 50,000 new names at a time |
+| Large AI events | 3,379 MB | 145 MB | Fixed |
+| Many different names in one AI event | 724 MB | Not measured | Changed. The round has a test with a limit of 450 MB |
+| Exceptions | 493 MB | 52 MB | Fixed |
+| Destinations, only if one is switched on | 814 MB to find the events, 375 MB to send them | 71 MB each | Fixed |
+| Feature flags, 64 requests at once | 774 MB, and 679 MB if a flag uses the property | 9 MB, and 99 MB | Fixed. In the second case 57 of the 64 said that the flag failed |
+| A project with 6 very large flags | 241 MB | 44 MB | Fixed |
+| Requests to the API before it is known who sends them | 698 MB for 100 at once, 2,481 MB for 400 | 184 and 214 MB, at most 282 MB for 800 | Fixed. Requests of a member all worked meanwhile, the slowest took 0.8 s |
+| Lists of persons and groups | Not measured | 79 MB | Fixed |
+| All other pages that show such data, and what members store: flags, cohorts, dashboards, reports | Read | Read | Limited, with the gaps below |
+| AI calls sent as spans | About 350 MB for one very small upload | Not known | **OPEN**: no result was reported |
+| Events with a long name | 359 MB for one upload | Not known | **OPEN**: no fix was reported |
+| Many events that each set a long property | 484 MB for one upload, probably with something else beside it. Others waited for up to 28 s. It did not end the app | Not changed | **OPEN**: tested in the round with two and four such uploads at once. If that ends the app, it is fixed before the release. If not, it is a known delay |
+
+There is also a second line of defence. If the app is started for the third time with the same events, it takes less memory for them and says so in its log (`d56a5a80`). That
+this saves a real server is not shown.
+
+What a user can notice of the new limits is in [differences.md](differences.md). Mostly: a page says that something is too large to show, or has fewer rows, and a server that is busy
+answers 503. The limits are meant to leave room for usual data.
+
+Where the same fault was looked for: all data of strangers that the server stores, the pages that show it, the bodies of requests, what members store, and the move.
+Known gaps:
+
+- Only members can cause it: long lists of insights, templates, experiments, surveys, actions, alerts and variables, and dashboards with 300 tiles.
+- The clicked elements in one very large AI event can take 100 to 200 MB, by calculation.
+- During a move, one AI event of up to 25 MB can need 2.2 GB. The copy then stops, and can go on.
+- **Not looked at:** memory inside libraries, ClickHouse and Postgres, and the web app.
+- **Not measured:** slow senders, a move of full size, and how long ordinary large requests get a 503 while there is no room.
 
 #### All other findings
 
@@ -239,10 +265,29 @@ single slow queries of up to 8.6 s.
 It does not say everything about the release. 86 commits lie between `96e1db1b` and `1107cf16`, also in how events are
 stored and tried again. It also does not show the log on disk being trimmed, which happens after 48 hours or at 8 GiB.
 
+## What comes next
+
+All changes come first, then one build and one round of tests on the commit that becomes v0.1.0. After it only what failed runs again.
+
+Since the candidate, `master` changed how persons are changed and events are put together before they are stored (`crates/ingest`, `crates/persons`). **So the tests that look for
+lost and doubled events must pass again**, and those above do not count for v0.1.0. What takes events in (`crates/capture`), the
+code that stores recordings, and the migrations are the same as in `1107cf16`. The web app has one small change, for flags.
+
+**Not repeated in the round**, and what stands for it:
+
+| Test | What stands for it |
+|---|---|
+| Long tests of the log on disk, of recordings, and of deletion in S3 | Passed on `1107cf16`. That code is the same, but for one function that the deletion shares with others. By reading, it does the same there |
+| Power cuts and dying disks in the moment a recording is stored | Passed on `1107cf16`. The crash suite of the round still cuts the power while recordings arrive, but seldom in that moment |
+| SDKs of servers that catch up during an attack | Passed on `1107cf16` with 8 CPUs, **failed twice with 4**. It needs a large machine. What takes events in is the same, what stores them is not |
+| The load of a month | Passed on `1107cf16` |
+| 6 hours without a break | [Cut short](#the-6-hour-run), on `96e1db1b` |
+| Restore on ARM | **Not proven.** Passed only on `83b45b01`, under emulation |
+
 ## The candidate 7b5c74ca
 
 **This is not v0.1.0, and its files must not be installed.** The branch `release-v0.1.0` is still at this commit and will move on. The results here count only for it.
-**OPEN:** the same tests on the commit that becomes v0.1.0.
+No more tests run on it, so what is not known here stays so.
 
 What differs from `1107cf16`:
 
@@ -257,20 +302,16 @@ What ran on it:
 
 | Suite | Result |
 |---|---|
-| Kills, power cuts, full disks and databases away | **OPEN** |
-| Bursts | **OPEN** |
-| Browser tests | **106 of 107 passed, 1 failed: the export of persons as a CSV file breaks off**, 5 of 5 times when repeated. This is a fault of the server, new since `1107cf16` (`09362f73`): the end of the file did not work together with the compression of answers. No data is lost. Fixed after the candidate, on `master` (`e0715dfa`): the test then passed 40 of 40 times, with a build for development. **OPEN:** all browser tests on the commit that becomes v0.1.0 |
-| Real SDKs | **OPEN** |
-| Server tests | **OPEN.** On `409ad064`, which lacks only the last fix, 1,061 of 1,061 passed in the parts that ran |
+| Kills, power cuts, full disks and databases away | Did not run |
+| Bursts | Did not run |
+| Browser tests | **106 of 107 passed, 1 failed: the export of persons as a CSV file breaks off**, 5 of 5 times when repeated. This is a fault of the server, new since `1107cf16` (`09362f73`): the end of the file did not work together with the compression of answers. No data is lost. Fixed after the candidate, on `master` (`e0715dfa`): the test then passed 40 of 40 times, with a build for development. |
+| Real SDKs | Did not run |
+| Server tests | No run is known. On `409ad064`, which lacks only the last fix, 1,061 of 1,061 passed in the parts that ran |
 | Attacks | Passed: rights of others (14 routes are not proven, as before), 44,943 requests with bad input to 442 routes, 5 minutes of requests from many (at most 259 MB, others waited at most 0.7 s, 12,200 of 12,200 events), dense bodies, long survey answers, rules with many patterns, and requests to others. The endless answer of a storage server, which had ended the app at 767 MB, now takes 18 MB. **Failed: small uploads that grow in memory**, [see above](#small-uploads-that-grow-in-memory). Correlations and flags with large patterns first failed for a fault of the test, and passed when repeated on another machine. Slow connections and proxies did not run |
 | The images start, answer and pass their self-test | Passed for both, ARM under emulation. Countries and cities: passed on x86, not run on ARM |
 | Install, backup, restore, and the update from `1107cf16` and back, under load, on x86 | Passed, no event lost or stored twice |
-| The same on a whole emulated ARM machine with 4 GB, without Dokploy itself | Passed: install of `1107cf16`, update to the candidate under load, backup, and a new install after everything was lost. No event was lost or stored twice. **OPEN: the restore.** The machine was stopped from outside during it, without a failure until then. On ARM a restore has passed only with the earlier `83b45b01`. The way back to the old version did not run there |
+| The same on a whole emulated ARM machine with 4 GB, without Dokploy itself | Passed: install of `1107cf16`, update to the candidate under load, backup, and a new install after everything was lost. No event was lost or stored twice. **Not proven: the restore.** The machine was stopped from outside during it, without a failure until then. On ARM a restore has passed only with the earlier `83b45b01`. The way back to the old version did not run there |
 | Install page, data that does not fit together, full disks, Dokploy | Not repeated. [Passed on `1107cf16`](#install-backup-and-update) |
-
-The part of the attack suite in which SDKs catch up is not repeated. It needs a large machine. On `1107cf16` it passed with 8 CPUs, and failed twice
-with 4. After that the rules changed that decide which logs, spans and exceptions are stored (`eb456773`, `0cd70517`), but not the parts that take
-in and store events. **OPEN:** the fixes that still come will change those too, so it must be decided again if this part is repeated.
 
 ## Memory and CPU
 
@@ -314,7 +355,8 @@ More in [operations.md](operations.md#memory-and-cpu).
 - **A large join in SQL** by somebody who is signed in can end after 60 s without an answer.
 
 **Speed with much data**, with 2 CPUs and 2 GB for ClickHouse and 90 million events in 180 days. The first four rows are from `1107cf16`. The dashboards were
-measured twice, all else once. The machines lost CPU time to others, so the times are rough.
+measured twice, all else once. The machines lost CPU time to others, so the times are rough. After that,
+questions of insights got 300 s in place of 120 (`46267eaa`), and questions about sessions another setting that was faster in a trial (`cd03b7be`, [numbers](hogql.md#insights-over-90-million-events)). The table does not show either.
 
 | What | Measured |
 |---|---|
@@ -357,7 +399,7 @@ How it works, mostly from reading the code:
 - If a session of an erased person keeps getting new events, this can fail and is tried again later, and other erasing on the server
   waits. It ends when the session goes quiet, or at the end of the day (UTC).
 
-A faster version is planned for the first update.
+A faster version is on `master` (`ecdc3914`, `7aa2a68f`). It should also no longer wait for a session that is still in use. **OPEN:** it was not measured with much data.
 
 **An exception without its issue.** In one server test, 2 of 2 times on one machine, an exception was stored but belonged to no issue.
 It passed 13 of 13 times on another machine. The cause is not found.
@@ -370,21 +412,21 @@ minutes. If ClickHouse's disk dies in the moment of a write, the events of about
 
 ## Known and open beside that
 
-Planned for v0.1.1 so far. **OPEN:** which of them v0.1.0 will already have.
+These were planned for v0.1.1. Most are now on `master`, and **not tested together yet**.
 
-| What can happen in the candidate | Who can cause it | How sure |
+| What could happen in the candidate | Who can cause it | On `master` |
 |---|---|---|
-| Several pages with very long survey answers or AI traces, opened at the same time, can take much memory. For recordings it was measured: four at once took at most 230 of 768 MB | A stranger sends the data, members open the pages | Recordings measured, the others calculated |
-| The list of events beside a recording is not shown if their texts are very long. The recording itself plays | A stranger, for a recording they send | Found by reading |
-| A malformed AI call can break off the request that carries it. Other requests go on | Whoever sends it | Found by reading |
-| The export of a survey is slow after very long answers | A stranger sends the answers | Found by reading |
-| An answer to an assistant (MCP) with very many values can take much memory | Members | Found by reading |
-| Low: unusual logs can take more memory than is counted for them | Whoever sends them | Found by reading |
-| Low: a survey with an impossible start date can make the list of surveys of its project fail | Members | Found by reading, not tried |
-| Two exports of persons that stand still block those of others for 6 hours | Members | Found by reading |
-| Several saved flags with large patterns can hold connections to the database for 10 to 20 s each | Members of many projects | Found by reading |
-| Erasing the events of many persons takes long, see [Limits](#known-limits). A faster way is written, but not measured | - | Measured |
-| The four low points on requests that the server sends to others, see [Security review](#security-review) | Members, and strangers for source maps | From the review |
+| Several pages with very long survey answers, AI traces or recordings, opened at the same time, take much memory | A stranger sends the data, members open the pages | Changed: less at once |
+| The list of events beside a recording is not shown if their texts are very long | A stranger, for a recording they send | Changed: shows the start of each text, in smaller pages |
+| A malformed AI call breaks off the request that carries it | Whoever sends it | Fixed |
+| The export of a survey is slow after very long answers | A stranger sends the answers | Changed: only the pages near them stay small. Not measured |
+| An answer to an assistant (MCP) with very many values takes much memory | Members | Fixed: it is refused |
+| Low: unusual logs take more memory than is counted for them | Whoever sends them | Fixed |
+| Low: a survey with an impossible start date makes the list of surveys of its project fail | Members | Fixed |
+| Erasing the events of many persons takes long, see [Limits](#known-limits) | - | Changed, not measured |
+| Two exports of persons that stand still block those of others for 6 hours | Members | **Open** |
+| Several saved flags with large patterns can hold connections to the database for 10 to 20 s each | Members of many projects | **Open**, as far as known |
+| The four low points on requests that the server sends to others, see [Security review](#security-review) | Members, and strangers for source maps | **Open** |
 
 ## Install, back up, move
 
@@ -404,11 +446,11 @@ The copy takes about 3.3 minutes for each million events, measured up to 6 milli
 
 ## Open before the release
 
-- [ ] **OPEN** The fixes for [small uploads that grow in memory](#small-uploads-that-grow-in-memory), and the search for more of them
-- [ ] **OPEN** The commit of v0.1.0, its files, and all tests on it
+- [ ] **OPEN** Two rows of [small uploads that grow in memory](#small-uploads-that-grow-in-memory) without a reported fix: AI calls sent as spans, and events with a long name
+- [ ] **OPEN** The commit of v0.1.0, its files, and the round of tests on it
 - [ ] **OPEN** The attacks on it, with all high findings that were fixed last
 - [ ] **OPEN** A complete run of the test of persons under load that passes
 - [ ] **OPEN, a condition:** a first run on a real ARM server. The [early check](move-early-check.md) can give it, if that server is
       ARM. It shows that the program runs there, not yet the whole stack with its databases and proxy
-- [ ] **OPEN** Clean-up: the rented machines and the saved one, containers, volumes and folders of the tests on the development
-      machine, worktrees and branches. Volumes without a label of this project have an unknown owner and must stay
+- [ ] **OPEN** Clean-up after the round. Until 24 December all rented machines and the saved one were deleted, and the containers, volumes and networks
+      of the 6-hour run too, as reported. Missing: worktrees and branches. Volumes without a label of this project have an unknown owner and must stay

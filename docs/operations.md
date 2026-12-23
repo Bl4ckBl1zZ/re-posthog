@@ -204,6 +204,9 @@ Events are on the disk before the app works on them. If something in there needs
 kernel ends the app, Docker starts it again, and it begins with the same events. New events are still accepted while it
 runs, but none are stored, and pages work only now and then.
 
+From the third start with the same events on, the app takes less memory for them and writes `the server was started again and again before these events were stored`
+to its log. If that is enough, it goes on by itself. This was not tried on a real server yet.
+
 Run the commands in the folder `deploy`. To see if it is this:
 
     app=$(docker compose ps -aq app)
