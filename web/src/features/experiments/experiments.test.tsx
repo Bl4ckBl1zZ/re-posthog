@@ -1,11 +1,12 @@
 import { screen, within } from '@testing-library/react'
-import { expect, test } from 'vitest'
+import { expect, test, vi } from 'vitest'
 
 import { renderApp } from '@/testing/render'
 import { sent } from '@/testing/world'
 
 import type { ComparedVariant, Metric } from './api'
 import { experiments } from './mock'
+import { sizingOf } from './planning'
 import { valueOf, verdict } from './results'
 import { split, variantsProblem } from './variants-editor'
 
@@ -119,9 +120,55 @@ test('settings send only what changed, and a conflict is shown', async () => {
   if (item) item.version = 9
   await user.click(screen.getByRole('button', { name: 'Save settings' }))
   expect(await screen.findByText(/changed since you started/)).toBeTruthy()
-  expect(sent(world, 'PATCH', `${API}1/`)).toEqual([
-    { stats_config: { method: 'frequentist' }, version: 3, allow_unknown_events: true },
+  const [change, ...more] = sent(world, 'PATCH', `${API}1/`)
+  // What was loaded is there too, so that the server can merge both changes.
+  expect(change).toEqual({
+    stats_config: { method: 'frequentist' },
+    version: 3,
+    allow_unknown_events: true,
+    original_experiment: expect.objectContaining({ id: 1, stats_config: { method: 'bayesian' }, saved_metrics_ids: [] }),
+  })
+  expect(more).toEqual([])
+})
+
+test('divides the result, and shows it day by day', async () => {
+  const { user } = renderApp(`${LIST}/1`, (world) => {
+    const metric = experiments(world).items[0]?.metrics[0]
+    if (metric) metric.breakdownFilter = { breakdowns: [{ type: 'event', property: '$browser' }] }
+  })
+  const metric = await screen.findByRole('region', { name: 'Order placed' })
+  expect(await within(metric).findByRole('table', { name: 'Results of Order placed for Chrome' })).toBeTruthy()
+  await user.click(within(metric).getByRole('button', { name: 'Day by day' }))
+  expect(await within(metric).findByText(/No day has a comparison yet/)).toBeTruthy()
+  await user.click(within(metric).getByRole('button', { name: 'Calculate all days' }))
+  expect(await within(metric).findByRole('button', { name: 'Hide days' })).toBeTruthy()
+  await vi.waitFor(() => expect(within(metric).queryByText(/No day has a comparison yet/)).toBeNull())
+})
+
+test('makes a metric of a percentile, for parts of the people', async () => {
+  const { user } = renderApp(`${LIST}/2`)
+  await user.click(await screen.findByRole('button', { name: 'Add to goal metrics' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'New metric' }))
+  await user.click(await screen.findByRole('combobox', { name: 'Type' }))
+  await user.click(await screen.findByRole('option', { name: 'Percentile' }))
+  await user.click(screen.getByRole('button', { name: 'Save metric' }))
+  expect(await screen.findByText('Choose the property to measure.')).toBeTruthy()
+})
+
+test('says what is wrong, plans, and keeps new people out', async () => {
+  const { user, world } = renderApp(`${LIST}/1`, (world) => {
+    experiments(world).findings.push({ code: 'no_metric', severity: 'warning', title: 'Something is off', detail: 'Do this.' })
+  })
+  expect(await screen.findByText('Something is off')).toBeTruthy()
+  await user.click(screen.getByRole('button', { name: 'Estimate' }))
+  expect(await screen.findByText(/About 23,467 people in all variants together, which takes 101 days\. 3,049 have taken part/)).toBeTruthy()
+  expect(sent(world, 'POST', `${API}calculate_running_time/`)).toMatchObject([
+    { metric_type: 'funnel', minimum_detectable_effect: 10, number_of_variants: 2, baseline_stats: { number_of_samples: 1520 } },
   ])
+  await user.click(screen.getByRole('button', { name: 'More actions' }))
+  await user.click(await screen.findByRole('menuitem', { name: 'Let nobody new in' }))
+  await user.click(await screen.findByRole('button', { name: 'Freeze experiment' }))
+  expect(await screen.findByText('Frozen')).toBeTruthy()
 })
 
 test('makes a holdout', async () => {
@@ -143,6 +190,9 @@ test('reads results as people mean them', () => {
   expect(verdict(metric, row)).toBe('better')
   expect(verdict({ ...metric, goal: 'decrease' }, row)).toBe('worse')
   expect(verdict(metric, { ...row, significant: false })).toBeNull()
+  expect(valueOf({ ...metric, metric_type: 'quantile', quantile: 0.9 }, { ...row, quantile_grid: [301, 1, 2] })).toBe(301)
+  expect(sizingOf(metric)).toBe('mean_count')
+  expect(sizingOf({ ...metric, threshold: 2 })).toBe('funnel')
   const three = split([1, 2, 3].map((key) => ({ key: `v${key}`, rollout_percentage: 0 })))
   expect(three.map((variant) => variant.rollout_percentage)).toEqual([34, 33, 33])
   expect(variantsProblem([...three, ...three])).toMatch(/same key/)

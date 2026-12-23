@@ -190,7 +190,7 @@ function SettingsForm({ experiment, onSave, onCancel, pending, error }: Omit<Set
       )}
       <Switch
         label="Use what people did before (CUPED)"
-        hint="Makes the result of mean metrics more exact."
+        hint="Makes the results of means and of funnels in order more exact."
         checked={stats.cuped?.enabled ?? false}
         onChange={(enabled) => setStats({ ...stats, cuped: { ...stats.cuped, enabled } })}
       />

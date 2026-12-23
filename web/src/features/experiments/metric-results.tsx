@@ -1,15 +1,17 @@
 import { Ellipsis, Pencil, Trash2 } from 'lucide-react'
+import { useState } from 'react'
 
 import { useQueryRun } from '@/api/query'
 import { useTeamId } from '@/app/session'
 import { Badge } from '@/components/badge'
-import { IconButton } from '@/components/button'
+import { Button, IconButton } from '@/components/button'
 import { Menu, MenuItem } from '@/components/menu'
 import { QueryView } from '@/components/query-view'
 import { type Column, DataTable } from '@/components/table'
 import { formatNumber } from '@/lib/format'
 
 import { type ComparedVariant, type Experiment, type Metric, type MetricResult, metricSpec, type VariantResult } from './api'
+import { History } from './history'
 import { metricName } from './metric'
 import { changeOf, formatChance, formatChange, formatMetric, formatP, intervalOf, valueOf, verdict, whyNot } from './results'
 
@@ -52,6 +54,8 @@ export function MetricCard({ experiment, metric, shared, onEdit, onRemove }: Met
 
 function Results({ experiment, metric }: { experiment: Experiment; metric: Metric }) {
   const teamId = useTeamId()
+  const [byDay, setByDay] = useState(false)
+  const relative = isRelative(experiment)
   const { exposure_criteria, stats_config, excluded_variants, end_date, start_date } = experiment
   const run = useQueryRun<MetricResult>(teamId, {
     query: {
@@ -61,11 +65,36 @@ function Results({ experiment, metric }: { experiment: Experiment; metric: Metri
     },
   })
   return (
-    <QueryView run={run} minHeight="9rem">
-      {({ results }) => <ResultTable metric={metric} result={results} relative={isRelative(experiment)} />}
-    </QueryView>
+    <>
+      <QueryView run={run} minHeight="9rem">
+        {({ results }) => (
+          <>
+            <ResultTable metric={metric} result={results} relative={relative} />
+            {(results.breakdown_results ?? []).map(({ breakdown_value: value, baseline, variants }) => {
+              const part = value.map((name) => (name === NO_VALUE ? '(none)' : name)).join(', ')
+              return (
+                <section key={part} aria-label={part} className="border-t border-line pt-2">
+                  <h4 className="px-4 text-xs font-medium">{part}</h4>
+                  <ResultTable metric={metric} result={{ baseline, variant_results: variants }} relative={relative} part={part} />
+                </section>
+              )
+            })}
+          </>
+        )}
+      </QueryView>
+      {metric.uuid !== undefined && (
+        <div className="border-t border-line">
+          <Button size="sm" variant="ghost" aria-expanded={byDay} onClick={() => setByDay(!byDay)}>
+            {byDay ? 'Hide days' : 'Day by day'}
+          </Button>
+          {byDay && <History experiment={experiment} metric={metric} relative={relative} />}
+        </div>
+      )}
+    </>
   )
 }
+
+const NO_VALUE = '$$_posthog_breakdown_null_$$'
 
 function isRelative({ stats_config: config }: Experiment) {
   const own = (config.method === 'frequentist' ? config.frequentist : config.bayesian) as { difference_type?: string } | undefined
@@ -74,7 +103,15 @@ function isRelative({ stats_config: config }: Experiment) {
 
 type Row = VariantResult & Partial<ComparedVariant>
 
-export function ResultTable({ metric, result, relative }: { metric: Metric; result: MetricResult; relative: boolean }) {
+interface ResultTableProps {
+  metric: Metric
+  result: MetricResult
+  relative: boolean
+  /** Which people these are, if not all. */
+  part?: string
+}
+
+export function ResultTable({ metric, result, relative, part }: ResultTableProps) {
   const { baseline, variant_results: others } = result
   const isFrequentist = others[0]?.method === 'frequentist'
   // One scale for all variants of the metric, with zero in the middle.
@@ -130,7 +167,7 @@ export function ResultTable({ metric, result, relative }: { metric: Metric; resu
       },
     },
   ]
-  return <DataTable label={`Results of ${metricName(metric)}`} columns={columns} rows={[baseline, ...others]} rowKey={(row) => row.key} />
+  return <DataTable label={`Results of ${metricName(metric)}${part === undefined ? '' : ` for ${part}`}`} columns={columns} rows={[baseline, ...others]} rowKey={(row) => row.key} />
 }
 
 function Verdict({ metric, row }: { metric: Metric; row: ComparedVariant | undefined }) {

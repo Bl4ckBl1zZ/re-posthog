@@ -17,9 +17,11 @@ import { formatDateTime } from '@/lib/format'
 import {
   type Action,
   actOn,
+  deleteExperiment,
   type Experiment,
   type ExperimentChange,
   experimentQuery,
+  healthQuery,
   keys,
   type Metric,
   type Role,
@@ -28,10 +30,12 @@ import {
   variantsOf,
 } from './api'
 import { ExposuresPanel } from './exposures'
+import { Findings } from './findings'
 import { Lifecycle } from './lifecycle'
 import { metricName } from './metric'
 import { MetricDialog } from './metric-dialog'
 import { MetricCard } from './metric-results'
+import { PlanningPanel } from './planning'
 import { SettingsDialog } from './settings-dialog'
 import { conclusionLabel, StatusBadge } from './status'
 
@@ -41,6 +45,8 @@ const DONE: Record<Action['action'], string> = {
   launch: 'Experiment launched',
   pause: 'Experiment paused',
   resume: 'Experiment resumed',
+  freeze_exposure: 'Nobody new comes in',
+  unfreeze_exposure: 'New people come in again',
   end: 'Experiment ended',
   ship_variant: 'Variant shipped',
   archive: 'Experiment archived',
@@ -66,6 +72,7 @@ function Detail({ experiment }: { experiment: Experiment }) {
   const { team } = useCurrentProject()
   const client = useQueryClient()
   const [settings, setSettings] = useState(false)
+  const health = useQuery(healthQuery(team.id, experiment))
   const changed = async (next: Experiment) => {
     client.setQueryData(experimentQuery(team.id, next.id).queryKey, next)
     await client.invalidateQueries({ queryKey: keys.all(team.id) })
@@ -78,7 +85,7 @@ function Detail({ experiment }: { experiment: Experiment }) {
     },
   })
   const update = useMutation({
-    mutationFn: (change: ExperimentChange) => updateExperiment(team.id, experiment.id, { ...change, version: experiment.version }),
+    mutationFn: (change: ExperimentChange) => updateExperiment(team.id, experiment, change),
     onSuccess: async (next) => {
       await changed(next)
       setSettings(false)
@@ -86,7 +93,7 @@ function Detail({ experiment }: { experiment: Experiment }) {
     },
   })
   const remove = useMutation({
-    mutationFn: () => updateExperiment(team.id, experiment.id, { deleted: true }),
+    mutationFn: () => deleteExperiment(team.id, experiment.id),
     onSuccess: () => client.invalidateQueries({ queryKey: [...keys.all(team.id), 'list'] }),
   })
   const { start_date: start, end_date: end, conclusion, conclusion_comment: comment, holdout } = experiment
@@ -138,7 +145,11 @@ function Detail({ experiment }: { experiment: Experiment }) {
         {experiment.status === 'paused' && (
           <Banner tone="warning">The flag is disabled, so nobody gets a variant until you resume.</Banner>
         )}
+        {experiment.status === 'exposure_frozen' && <Banner>Nobody new gets a variant. Those who have one keep it, and still count.</Banner>}
+        {/* The banner above says that a paused one has a disabled flag. */}
+        <Findings findings={(health.data?.findings ?? []).filter(({ code }) => experiment.status !== 'paused' || code !== 'flag_off_while_running')} />
         {start !== null && <ExposuresPanel experiment={experiment} />}
+        {end === null && <PlanningPanel experiment={experiment} />}
         <Metrics role="primary" title="Goal metrics" experiment={experiment} onChanged={changed} />
         <Metrics role="secondary" title="Secondary metrics" experiment={experiment} onChanged={changed} />
       </div>
@@ -180,7 +191,7 @@ function Metrics({ role, title, experiment, onChanged }: MetricsProps) {
   const own = experiment[FIELD[role]]
   const links = experiment.saved_metrics.filter(({ metadata }) => metadata.type === role)
   const save = useMutation({
-    mutationFn: (change: ExperimentChange) => updateExperiment(team.id, experiment.id, { ...change, version: experiment.version }),
+    mutationFn: (change: ExperimentChange) => updateExperiment(team.id, experiment, change),
     onSuccess: async (next) => {
       await onChanged(next)
       setEditing(null)
