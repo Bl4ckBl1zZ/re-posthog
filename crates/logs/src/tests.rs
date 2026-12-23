@@ -825,7 +825,9 @@ async fn a_crash_neither_loses_nor_repeats() {
                 send(&s.context, "/i/v1/logs", &s.team.api_token, body).await,
                 200
             );
-            let spans = json!([span(1, 0, "a", 0, 5), span(2, 1, "b", 0, 5)]);
+            // Not the same each time, or they would be repeats.
+            let name = format!("a{upload}");
+            let spans = json!([span(1, 0, &name, 0, 5), span(2, 1, "b", 0, 5)]);
             let body = json!({"resourceSpans": [{"scopeSpans": [{"spans": spans}]}]});
             let body = body.to_string();
             assert_eq!(
@@ -1473,7 +1475,10 @@ async fn a_crash_does_not_take_an_upload_for_its_own_repeat() {
 #[tokio::test]
 async fn equal_lines_without_an_exact_time_are_all_kept() {
     let s = setup().await;
-    for time in [Value::Null, format!("{}000000000", Utc::now().timestamp()).into()] {
+    for time in [
+        Value::Null,
+        format!("{}000000000", Utc::now().timestamp()).into(),
+    ] {
         let mut line = log(1, "info", "tick", json!({}));
         line["timeUnixNano"] = time;
         for _ in 0..2 {

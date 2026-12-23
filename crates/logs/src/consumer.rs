@@ -141,7 +141,10 @@ async fn process(
         // Before anything is stored, and the same again after a crash.
         let repeats = repeats::find(&context.postgres, Reader::Store, &uploads).await?;
         if !repeats.is_empty() {
-            tracing::info!(count = repeats.len(), "left out uploads of logs that were sent again");
+            tracing::info!(
+                count = repeats.len(),
+                "left out uploads of logs that were sent again"
+            );
         }
         for entry in batch.entries {
             match entry {

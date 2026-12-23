@@ -213,7 +213,7 @@ pub struct Estimate {
 }
 
 fn is_exact(nanos: u64) -> bool {
-    nanos % 1_000_000_000 != 0
+    !nanos.is_multiple_of(1_000_000_000)
 }
 
 pub fn estimate(signal: Signal, body: &[u8]) -> Result<Estimate, String> {
@@ -231,8 +231,8 @@ pub fn estimate(signal: Signal, body: &[u8]) -> Result<Estimate, String> {
                 for scope in &source.scope_logs {
                     for log in &scope.log_records {
                         add(&source.resource, &scope.scope, otlp_size(log));
-                        is_unique |= is_exact(log.time_unix_nano)
-                            || is_exact(log.observed_time_unix_nano);
+                        is_unique |=
+                            is_exact(log.time_unix_nano) || is_exact(log.observed_time_unix_nano);
                     }
                 }
             }

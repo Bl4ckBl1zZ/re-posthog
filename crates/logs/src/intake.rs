@@ -18,8 +18,8 @@ use utoipa_axum::router::OpenApiRouter;
 use uuid::Uuid;
 
 use crate::record::{Head, Signal};
-use crate::{repeats, rows};
 use crate::settings::Usage;
+use crate::{repeats, rows};
 
 pub const LIMITS: UploadLimits = UploadLimits {
     sent: 8 * 1024 * 1024,

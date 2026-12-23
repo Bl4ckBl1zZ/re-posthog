@@ -31,11 +31,16 @@ pub fn id_of(token: &str, signal: Signal, max_age_days: u32, body: &[u8]) -> Uui
         Signal::Traces => "traces",
     };
     let mut hash = Sha256::new();
-    hash.update(format!("{kind}\0{max_age_days}\0{}\0{token}\0", token.len()));
+    hash.update(format!(
+        "{kind}\0{max_age_days}\0{}\0{token}\0",
+        token.len()
+    ));
     hash.update(body);
     let hash = hash.finalize();
     let mut id = [0; 16];
-    id.iter_mut().zip(hash.iter()).for_each(|(to, from)| *to = *from);
+    id.iter_mut()
+        .zip(hash.iter())
+        .for_each(|(to, from)| *to = *from);
     uuid::Builder::from_custom_bytes(id).into_uuid()
 }
 
