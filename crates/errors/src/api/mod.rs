@@ -48,6 +48,7 @@ pub fn routes() -> OpenApiRouter<Context> {
         .routes(routes!(symbols::start))
         .routes(routes!(symbols::finish))
         .routes(routes!(symbols::download))
+        .layer(axum::middleware::from_fn(app_core::http::weigh_json))
         .merge(symbols::files())
 }
 

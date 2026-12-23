@@ -53,7 +53,7 @@ pub fn routes() -> OpenApiRouter<Context> {
             .route(&format!("{name}/duplicate{slash}"), post(duplicate))
             .route(&format!("{name}/archive{slash}"), post(archive));
     }
-    router
+    router.layer(axum::middleware::from_fn(app_core::http::weigh_json))
 }
 
 #[derive(Debug, Serialize, ToSchema, sqlx::FromRow)]

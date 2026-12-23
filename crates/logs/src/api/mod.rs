@@ -123,7 +123,7 @@ pub fn routes() -> OpenApiRouter<Context> {
     for (path, methods) in slashes {
         router = router.route(&format!("/api/projects/{{team_id}}/{path}"), methods);
     }
-    router
+    router.layer(axum::middleware::from_fn(app_core::http::weigh_json))
 }
 
 const LOGS: Scope = Scope::read("logs");

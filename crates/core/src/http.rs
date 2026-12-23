@@ -4,8 +4,10 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use axum::body::Bytes;
 use axum::extract::{FromRequest, FromRequestParts, Path, Query, Request};
-use axum::http::Uri;
 use axum::http::request::Parts;
+use axum::http::{Uri, header};
+use axum::middleware::Next;
+use axum::response::Response;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -69,6 +71,26 @@ pub fn check_room(held: Option<&Held>, body: &[u8]) -> Result<(), ApiError> {
     })?;
     *held.place.lock().unwrap_or_else(PoisonError::into_inner) = Some(place);
     Ok(())
+}
+
+/// Calls [`check_room`] for routes whose handlers read their JSON with [`axum::Json`]. A layer.
+pub async fn weigh_json(request: Request, next: Next) -> Result<Response, ApiError> {
+    let kind = request.headers().get(header::CONTENT_TYPE);
+    let kind = kind.and_then(|kind| kind.to_str().ok()).unwrap_or_default();
+    // Axum takes it in any case.
+    if !kind.to_ascii_lowercase().contains("json") {
+        return Ok(next.run(request).await);
+    }
+    let held = request.extensions().get::<Held>().cloned();
+    let (parts, body) = request.into_parts();
+    let body = Bytes::from_request(Request::from_parts(parts.clone(), body), &()).await;
+    let body = body.map_err(|error| ApiError::Invalid {
+        code: "parse_error",
+        detail: error.body_text(),
+        attr: None,
+    })?;
+    check_room(held.as_ref(), &body)?;
+    Ok(next.run(Request::from_parts(parts, body.into())).await)
 }
 
 /// PostHog's paths end in a slash. Both forms work, the one without is documented.

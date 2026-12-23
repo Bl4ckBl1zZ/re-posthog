@@ -93,6 +93,7 @@ pub(crate) fn routes() -> OpenApiRouter<Context> {
             &format!("{groups}_types/update_metadata/"),
             patch(groups::rename_types),
         )
+        .layer(axum::middleware::from_fn(app_core::http::weigh_json))
 }
 
 /// Of properties, as text. One person can have 640 KB.

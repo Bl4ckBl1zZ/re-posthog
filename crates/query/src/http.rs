@@ -302,6 +302,7 @@ pub(crate) fn routes() -> OpenApiRouter<Context> {
         // PostHog's other name for it, which most clients use.
         .route("/api/projects/{team_id}/query/", post(run))
         .route("/api/projects/{team_id}/query", post(run))
+        .layer(axum::middleware::from_fn(app_core::http::weigh_json))
 }
 
 #[cfg(test)]

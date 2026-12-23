@@ -45,7 +45,8 @@ pub fn routes() -> OpenApiRouter<Context> {
         routes!(playlists::recordings),
         routes!(playlists::add, playlists::remove),
     ];
-    endpoints.into_iter().fold(OpenApiRouter::new(), with_slash)
+    let router = endpoints.into_iter().fold(OpenApiRouter::new(), with_slash);
+    router.layer(axum::middleware::from_fn(app_core::http::weigh_json))
 }
 
 /// The most that one answer of the database can have, since anybody can send long texts.

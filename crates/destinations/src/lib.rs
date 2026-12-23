@@ -26,7 +26,9 @@ use utoipa_axum::router::OpenApiRouter;
 
 /// All HTTP endpoints of this module.
 pub fn routes() -> OpenApiRouter<Context> {
-    http::routes().merge(export_http::routes())
+    http::routes()
+        .merge(export_http::routes())
+        .layer(axum::middleware::from_fn(app_core::http::weigh_json))
 }
 
 /// Handlers for the background jobs of this module.

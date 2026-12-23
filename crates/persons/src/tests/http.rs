@@ -1483,3 +1483,33 @@ async fn an_export_is_whole_with_and_without_compression() {
     }
     api.setup.finish().await;
 }
+
+/// Small values take many times the memory of their text, so they are not read at all.
+#[tokio::test]
+async fn json_with_too_many_values_is_refused_before_it_is_read() {
+    let api = Api::new().await;
+    let many = format!("[{}0]", r#"{"":1},"#.repeat(150_000));
+    let small = r#"{"distinct_ids": []}"#.to_owned();
+    for (kind, body, expected) in [
+        ("application/json", small.clone(), 200),
+        ("Application/JSON; charset=utf-8", small, 200),
+        ("application/json", many.clone(), 400),
+        ("Application/JSON", many, 400),
+        ("application/json", " ".repeat(3 << 20), 400),
+    ] {
+        let team = api.setup.team();
+        let uri = format!("/api/projects/{team}/persons/batch_by_distinct_ids/");
+        let request = Request::post(uri)
+            .header("content-type", kind)
+            .header("authorization", &api.credentials)
+            .body(Body::from(body))
+            .unwrap();
+        let answer = api.app.clone().oneshot(request).await.unwrap();
+        assert_eq!(answer.status(), expected, "{kind}");
+        let body = answer.into_body().collect().await.unwrap().to_bytes();
+        let body: Value = serde_json::from_slice(&body).unwrap();
+        if expected == 400 {
+            assert_eq!(body["code"], "parse_error", "{body}");
+        }
+    }
+}
