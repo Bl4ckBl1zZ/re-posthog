@@ -16,6 +16,7 @@ The command builds what it needs and exits with 0 if all is well. It works in Gi
 | `load quick` | 45 s at 200 to 500 events a second | Before each merge | 1 min | 1 slot |
 | `crash --quick` | Each kind of disturbance once, databases away for 8 s | Before each merge | 6 min | 1 slot |
 | `e2e --quick` | Browser tests without those marked `@slow` | Before each merge | 0.5 min and more | 1 slot |
+| `survey-move` | The real posthog-js in browsers that were asked at a stand-in for PostHog: after `migrate copy` nobody is asked twice, and whoever was not asked is | After changes to surveys, flags or the copy of persons | 3 min | 1 slot |
 | `crash` | Disturbances in random order, databases away for up to 2 min | Every night, and after changes to the disk log or the writer | 35 min | 1 slot |
 | `load bursts`, `load idle`, `load overload` | Budgets of [architecture.md](architecture.md) | Before a release | 16, 12, 5 min | **Alone** |
 | `persons` | A million persons and 15 million events: how long people wait on the person pages, and whether the jobs and the outbox keep up, while 500 events a second arrive | After changes to persons, groups or their jobs | 15 min | A VM |

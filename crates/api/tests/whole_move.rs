@@ -14,6 +14,8 @@
 mod back;
 #[path = "../../migrate/tests/common/mod.rs"]
 mod common;
+#[path = "whole_move/surveys.rs"]
+mod surveys;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -286,16 +288,17 @@ fn our_clickhouse(database: &str) -> ClickHouse {
 }
 
 impl World {
-    /// `source` has the settings of the old instance.
+    /// `source` has the settings of the old instance. `kind` keeps tests apart.
     async fn open(
         is_real: bool,
+        kind: &str,
         source: Vec<(String, String)>,
         (old_url, token): (String, String),
     ) -> Self {
         let name = if is_real {
             NAME.to_owned()
         } else {
-            format!("{NAME}_dry_{}", lane("CLICKHOUSE_DATABASE"))
+            format!("{NAME}_{kind}_{}", lane("CLICKHOUSE_DATABASE"))
         };
         let dir = PathBuf::from(lane("LANE_DIR")).join(&name);
         let is_fresh = !is_real || std::env::var("WHOLE_MOVE_FRESH").is_ok();
@@ -785,7 +788,7 @@ async fn real() {
         ("API_KEY", of("api_key")),
     ];
     let source = source.map(|(name, value)| (format!("MIGRATE_SOURCE_{name}"), value));
-    let world = World::open(true, source.to_vec(), (of("base_url"), of("token"))).await;
+    let world = World::open(true, "", source.to_vec(), (of("base_url"), of("token"))).await;
     let wanted = std::env::var("WHOLE_MOVE").unwrap_or_else(|_| STEPS.join(","));
     let unknown = wanted.split(',').find(|one| !STEPS.contains(one));
     assert!(
@@ -994,7 +997,7 @@ async fn dry_run() {
         source.push((format!("MIGRATE_SOURCE_STORE_3_{name}"), value));
     }
     let token = "phc_FixtureProjectTokenOne".to_owned();
-    let world = World::open(false, source, (url, token)).await;
+    let world = World::open(false, "dry", source, (url, token)).await;
     for step in STEPS {
         world.step(step).await;
     }
