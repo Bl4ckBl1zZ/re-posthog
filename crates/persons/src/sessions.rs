@@ -98,6 +98,7 @@ fn limited(statement: Statement<'_>) -> Statement<'_> {
 struct Marked {
     day: String,
     until: String,
+    marks: u32,
 }
 
 /// Queries read the events while there are marks: `has_sessions` in
@@ -132,6 +133,23 @@ async fn no_reader(clickhouse: &ClickHouse, stop: &CancellationToken) -> Result<
 /// Days whose sessions are made again in one round. ClickHouse looks at the whole table in each
 /// round, so one for every day took minutes for a person with events on many days.
 const DAYS_AT_ONCE: usize = 31;
+/// Marks of a round, unless one day alone has more: ClickHouse has all of them in memory.
+const MARKS_AT_ONCE: u64 = 500_000;
+
+/// The days of each round.
+fn rounds(mut marked: &[Marked]) -> impl Iterator<Item = &[Marked]> {
+    std::iter::from_fn(move || {
+        let mut marks = 0;
+        let fits = marked.iter().take(DAYS_AT_ONCE).take_while(|one| {
+            marks += u64::from(one.marks);
+            marks <= MARKS_AT_ONCE
+        });
+        let days = fits.count().max(1).min(marked.len());
+        let (round, rest) = marked.split_at(days);
+        marked = rest;
+        (!round.is_empty()).then_some(round)
+    })
+}
 
 /// The marks of `days`. Not those that came after the days were read: each day has its own time.
 const MARKED: &str = "day IN {days:Array(Date)} AND marked_at <= fromUnixTimestamp64Micro(
@@ -153,7 +171,8 @@ pub(crate) async fn refresh(
     let marks = format!("SELECT day, team_id, session_key FROM sessions_changed WHERE {MARKED}");
     // Parts of sessions may be there twice while this goes on, which does no harm.
     let marked = clickhouse.statement(
-        "SELECT toString(day) AS day, toString(toUnixTimestamp64Micro(max(marked_at))) AS until
+        "SELECT toString(day) AS day, toString(toUnixTimestamp64Micro(max(marked_at))) AS until,
+             toUInt32(least(count(), 1000000000)) AS marks
          FROM sessions_changed GROUP BY day ORDER BY day DESC",
     );
     let marked = marked.rows::<Marked>().await?;
@@ -163,7 +182,7 @@ pub(crate) async fn refresh(
     // Events that arrive from now on add rows that are right, also to these sessions.
     let now = Utc::now().timestamp_micros();
     no_reader(clickhouse, stop).await?;
-    for days in marked.chunks(DAYS_AT_ONCE) {
+    for days in rounds(&marked) {
         let remove =
             format!("day IN {{days:Array(Date)}} AND (day, team_id, session_key) IN ({marks})");
         // A session that somebody uses at this moment always has new rows. Older ones that
@@ -404,4 +423,29 @@ pub(crate) async fn check(context: &Context, stop: &CancellationToken) -> Result
         refresh(context, &mut alone, stop).await?;
     }
     Ok(wrong)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_round_has_few_days_and_marks() {
+        let sizes = |marks: &[u32]| -> Vec<usize> {
+            let marked: Vec<_> = marks
+                .iter()
+                .map(|marks| Marked {
+                    day: String::new(),
+                    until: String::new(),
+                    marks: *marks,
+                })
+                .collect();
+            rounds(&marked).map(<[Marked]>::len).collect()
+        };
+        assert!(sizes(&[]).is_empty());
+        assert_eq!(sizes(&[1; 70]), [31, 31, 8]);
+        assert_eq!(sizes(&[200_000; 5]), [2, 2, 1]);
+        // A day with too many has its own round, and holds up none.
+        assert_eq!(sizes(&[1, 900_000, 900_000, 1, 1]), [1, 1, 1, 2]);
+    }
 }
