@@ -8,9 +8,12 @@ use serde_json::{Value, json};
 use super::actors::Selection;
 use super::breakdown::written;
 use super::nodes::Node;
-use super::places::{Common, check_group, count_operator, group_key, has_group, int};
+use super::places::{
+    Common, MAX_BITS, bits, check_group, count_operator, group_key, has_group, int,
+};
 use super::range::{DateInput, Range};
 use super::{Insight, Made, bad, hogql, read, resolved};
+use crate::filters::wrong;
 use crate::hogql::Error;
 use crate::hogql::ast::{CompareOp, Expr, Query};
 use crate::hogql::build::*;
@@ -116,11 +119,28 @@ impl Stickiness {
         };
         let criteria = self.settings.stickiness_filter.as_ref();
         let criteria = criteria.and_then(|filter| filter.stickiness_criteria.as_ref());
-        let mut query = select([actor.named("actor_id"), interval.named("place")])
+        let places = Range {
+            days_of_week: None,
+            ..range.clone()
+        };
+        let places = places.buckets().map_err(wrong)?.len();
+        // Without a criterion it does not matter how often they did it in an interval.
+        let has_bits = criteria.is_none() && places <= MAX_BITS;
+        let columns = match has_bits {
+            true => {
+                let active = call("bitCount", [bits(interval, None)?]);
+                [actor.named("actor_id"), active.named("active")]
+            }
+            false => [actor.named("actor_id"), interval.named("place")],
+        };
+        let mut query = select(columns)
             .from("events")
             .filter(and(range.conditions(&time())))
             .filter(series.condition(target)?)
-            .group_by([field(["actor_id"]), field(["place"])]);
+            .group_by([field(["actor_id"])]);
+        if !has_bits {
+            query = query.group_by([field(["place"])]);
+        }
         for condition in
             insight.shared_filters(&self.common.properties, self.common.filter_test_accounts)?
         {
@@ -132,6 +152,9 @@ impl Stickiness {
         if let Some(criteria) = criteria {
             let op = count_operator(criteria.operator.as_deref())?;
             query = query.having(compare(op, call("count", []), criteria.value));
+        }
+        if has_bits {
+            return Ok(query.build());
         }
         Ok(select([
             field(["actor_id"]).named("actor_id"),

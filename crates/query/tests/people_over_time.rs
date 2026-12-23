@@ -56,10 +56,14 @@ async fn server(change: impl FnOnce(&mut Team), events: &[Seen<'_>]) -> Server {
                 Value::Null => "{}".to_owned(),
                 about => about.to_string(),
             };
+            let mode = match properties["$process_person_profile"] {
+                Value::Bool(false) => "propertyless",
+                _ => "full",
+            };
             with(
                 event(team.id, name, &format!("u{who}"), time, properties.clone()),
                 json!({"person_id": person(*who), "group_0": group, "person_created_at": first.2,
-                    "session_id": session, "person_properties": about}),
+                    "session_id": session, "person_properties": about, "person_mode": mode}),
             )
         })
         .collect();
