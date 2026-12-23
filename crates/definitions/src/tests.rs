@@ -405,3 +405,106 @@ async fn ingestion_warnings() {
     }
     api.denied("GET", "ingestion_warnings", Value::Null).await;
 }
+
+#[tokio::test]
+async fn stored_events() {
+    let api = Api::new().await;
+    let (team, other) = (api.team.id, api.other.id);
+    api.sql(
+        "INSERT INTO persons (team_id, uuid, properties, version)
+             VALUES ($T, '0197c5a0-0000-7000-8000-0000000000aa', '{\"email\": \"a@example.com\", \"age\": 5}', 1);
+         INSERT INTO person_distinct_ids (team_id, distinct_id, person_id, version)
+             SELECT team_id, 'it''s a', id, 1 FROM persons WHERE team_id = $T",
+    )
+    .await;
+    let person = "0197c5a0-0000-7000-8000-0000000000aa";
+    let now = chrono::Utc::now();
+    let uuid = |n: i64| format!("0197c5a0-0000-7000-8000-{n:012}");
+    let row = |team, n: i64, id: &str, minutes: i64| {
+        let time = now - chrono::Duration::minutes(minutes);
+        let time = time.format("%Y-%m-%d %H:%M:%S.250000").to_string();
+        json!({"team_id": team, "uuid": uuid(n), "event": if n % 2 == 0 { "even" } else { "odd" },
+            "distinct_id": id, "timestamp": time, "created_at": time, "version": 1,
+            "properties": json!({"n": n}).to_string(), "person_id": if id == "b" { uuid(999) } else { person.into() },
+            "elements_chain": if n == 1 { "a.x:href=\"/\"" } else { "" }})
+        .to_string()
+    };
+    let rows = [
+        row(team, 1, "it's a", 1),
+        // Both at the same moment.
+        row(team, 2, "it's a", 2),
+        row(team, 3, "it's a", 2),
+        row(team, 4, "b", 3),
+        row(team, 5, "b", 3 * 1440),
+        row(other, 6, "b", 1),
+    ];
+    let insert = "INSERT INTO events FORMAT JSONEachRow";
+    let insert = api.context.clickhouse.statement(insert);
+    insert.insert(rows.join("\n").into(), None).await.unwrap();
+    let numbers = |page: &Value| -> Vec<i64> {
+        let events = page["results"].as_array().unwrap().iter();
+        events.map(|event| event["properties"]["n"].as_i64().unwrap()).collect()
+    };
+    let id = {
+        let sql = "SELECT id FROM persons WHERE team_id = $1";
+        let id = sqlx::query_scalar::<_, i64>(sql).bind(team);
+        id.fetch_one(&api.context.postgres).await.unwrap()
+    };
+    let old = now - chrono::Duration::days(2);
+    let old = old.format("%Y-%m-%dT%H:%M:%SZ").to_string();
+    for (query, expected) in [
+        ("".to_owned(), vec![1, 3, 2, 4]),
+        ("?limit=&offset=1&event=".into(), vec![3, 2, 4]),
+        ("?event=even".into(), vec![2, 4]),
+        ("?distinct_id=it%27s%20a&orderBy=[%22timestamp%22]".into(), vec![2, 3, 1]),
+        (format!("?person_id={person}"), vec![1, 3, 2]),
+        (format!("?person_id={id}"), vec![1, 3, 2]),
+        ("?person_id=0".into(), vec![]),
+        ("?limit=0".into(), vec![]),
+        ("?after=-30d".into(), vec![1, 3, 2, 4, 5]),
+        (format!("?before={old}"), vec![5]),
+        (
+            "?properties=[{%22key%22:%22n%22,%22value%22:3,%22operator%22:%22gte%22,%22property_type%22:%22x%22}]".into(),
+            vec![3, 4],
+        ),
+    ] {
+        let page = api.get(&format!("events/{query}")).await;
+        assert_eq!(numbers(&page), expected, "{query}");
+    }
+    // Every event once, also two of the same moment.
+    let mut page = api.get("events?limit=2&after=-30d").await;
+    let mut seen = numbers(&page);
+    while let Some(next) = page["next"].as_str() {
+        let (_, path) = next.split_once(&format!("/projects/{team}/")).unwrap();
+        page = api.get(path).await;
+        seen.extend(numbers(&page));
+    }
+    assert_eq!(seen, [1, 3, 2, 4, 5]);
+
+    let one = api.get(&format!("events/{}/?include_person=true", uuid(1))).await;
+    assert_eq!((&one["id"], &one["event"]), (&json!(uuid(1)), &json!("odd")));
+    assert_eq!(
+        one["person"],
+        json!({"is_identified": false, "distinct_ids": ["it's a"], "properties": {"email": "a@example.com"}})
+    );
+    assert_eq!(one["elements"][0]["href"], "/");
+    assert!(one["timestamp"].as_str().unwrap().ends_with(".250000+00:00"), "{one}");
+    let bare = api.get(&format!("events/{}", uuid(5))).await;
+    assert_eq!(bare["person"], Value::Null);
+
+    for (path, expected) in [
+        (format!("events/{}", uuid(6)), 404),
+        ("events/x".into(), 400),
+        ("events?limit=-1".into(), 400),
+        ("events?offset=60000".into(), 400),
+        ("events?person_id=x".into(), 400),
+        ("events?properties=x".into(), 400),
+        ("events?orderBy=x".into(), 400),
+        ("events?before=yesterday".into(), 400),
+    ] {
+        let (status, body) = api.call("GET", &path, Value::Null).await;
+        assert_eq!(status, expected, "{path}: {body}");
+    }
+    api.denied("GET", "events", Value::Null).await;
+    api.denied("GET", &format!("events/{}", uuid(1)), Value::Null).await;
+}

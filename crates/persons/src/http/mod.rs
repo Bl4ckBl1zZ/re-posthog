@@ -23,6 +23,9 @@ pub(crate) fn routes() -> OpenApiRouter<Context> {
         .routes(routes!(persons::list))
         .routes(routes!(persons::read, persons::update, persons::delete))
         .routes(routes!(persons::bulk_delete))
+        .routes(routes!(persons::by_distinct_ids))
+        .routes(routes!(persons::by_uuids))
+        .routes(routes!(persons::deletions))
         .routes(routes!(persons::update_property))
         .routes(routes!(persons::delete_property))
         .routes(routes!(persons::split))
@@ -44,6 +47,18 @@ pub(crate) fn routes() -> OpenApiRouter<Context> {
         .route(
             &format!("{persons}/bulk_delete/"),
             post(persons::bulk_delete),
+        )
+        .route(
+            &format!("{persons}/batch_by_distinct_ids/"),
+            post(persons::by_distinct_ids),
+        )
+        .route(
+            &format!("{persons}/batch_by_uuids/"),
+            post(persons::by_uuids),
+        )
+        .route(
+            &format!("{persons}/deletion_status/"),
+            get(persons::deletions),
         )
         .route(
             &format!("{persons}/{{id}}/update_property/"),

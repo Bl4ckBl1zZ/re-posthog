@@ -3,13 +3,14 @@ use std::collections::HashMap;
 use app_core::auth::{Scope, TeamAccess};
 use app_core::context::Context;
 use app_core::error::{ApiError, ErrorBody};
+use app_core::http::{Page, PageQuery};
 use app_core::ids::TeamId;
 use app_core::persons::Properties;
 use app_core::query::{Freshness, QueryRequest};
 use axum::Json;
 use axum::extract::rejection::{JsonRejection, QueryRejection};
 use axum::extract::{Path, Query, State};
-use axum::http::{HeaderMap, StatusCode};
+use axum::http::{HeaderMap, StatusCode, Uri};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -32,7 +33,7 @@ const MANY_IDS: i64 = 2_500;
 /// Persons per bulk deletion, and properties per change, as in PostHog.
 const MAX_ITEMS: usize = 1_000;
 
-#[derive(Debug, Serialize, Deserialize, ToSchema)]
+#[derive(Debug, Clone, Serialize, Deserialize, ToSchema)]
 #[schema(as = Person)]
 pub(crate) struct PersonBody {
     pub id: i64,
@@ -664,6 +665,170 @@ pub(crate) async fn bulk_delete(
         events_queued_for_deletion: deletion.delete_events && deleted > 0,
     };
     Ok((StatusCode::ACCEPTED, Json(result)))
+}
+
+/// At most this many persons at once. PostHog too leaves out the others.
+const MAX_BATCH: usize = 200;
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub(crate) struct DistinctIds {
+    /// The first 200 count.
+    #[serde(default)]
+    distinct_ids: Vec<String>,
+}
+
+#[derive(Debug, Deserialize, ToSchema)]
+pub(crate) struct Uuids {
+    /// The first 200 count.
+    #[serde(default)]
+    uuids: Vec<Uuid>,
+}
+
+/// Persons by what was asked for. Unknown ones are missing.
+#[derive(Debug, Serialize, ToSchema)]
+pub(crate) struct PersonsByKey {
+    results: HashMap<String, PersonBody>,
+}
+
+/// The persons of many distinct ids.
+#[utoipa::path(post, path = "/api/projects/{team_id}/persons/batch_by_distinct_ids",
+    operation_id = "getPersonsByDistinctIds", params(("team_id" = i64, Path)),
+    request_body = DistinctIds,
+    responses((status = 200, body = PersonsByKey), (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
+        (status = 404, body = ErrorBody)))]
+pub(crate) async fn by_distinct_ids(
+    State(context): State<Context>,
+    headers: HeaderMap,
+    Path(team_id): Path<String>,
+    wanted: Result<Json<DistinctIds>, JsonRejection>,
+) -> Result<Json<PersonsByKey>, ApiError> {
+    let team = team(&team_id)?;
+    context.auth.team(&headers, team, READ).await?;
+    let ids = body(wanted)?.distinct_ids;
+    let ids: Vec<String> = ids.iter().take(MAX_BATCH).map(|id| clean(id)).collect();
+    let owners: Vec<(String, Uuid)> = sqlx::query_as(
+        "SELECT d.distinct_id, p.uuid FROM person_distinct_ids d
+         JOIN persons p ON p.team_id = d.team_id AND p.id = d.person_id
+         WHERE d.team_id = $1 AND d.distinct_id = ANY($2)",
+    )
+    .bind(team)
+    .bind(ids)
+    .fetch_all(&context.postgres)
+    .await?;
+    let uuids = owners.iter().map(|(_, uuid)| *uuid).collect();
+    let persons = by_uuid(&context, team, uuids).await?;
+    let results = owners.into_iter();
+    let results = results.filter_map(|(id, uuid)| Some((id, persons.get(&uuid)?.clone())));
+    let results = results.collect();
+    Ok(Json(PersonsByKey { results }))
+}
+
+/// Many persons at once.
+#[utoipa::path(post, path = "/api/projects/{team_id}/persons/batch_by_uuids",
+    operation_id = "getPersonsByUuids", params(("team_id" = i64, Path)),
+    request_body = Uuids,
+    responses((status = 200, body = PersonsByKey), (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
+        (status = 404, body = ErrorBody)))]
+pub(crate) async fn by_uuids(
+    State(context): State<Context>,
+    headers: HeaderMap,
+    Path(team_id): Path<String>,
+    wanted: Result<Json<Uuids>, JsonRejection>,
+) -> Result<Json<PersonsByKey>, ApiError> {
+    let team = team(&team_id)?;
+    context.auth.team(&headers, team, READ).await?;
+    let mut uuids = body(wanted)?.uuids;
+    uuids.truncate(MAX_BATCH);
+    let persons = by_uuid(&context, team, uuids).await?.into_iter();
+    let results = persons.map(|(uuid, person)| (uuid.to_string(), person));
+    let results = results.collect();
+    Ok(Json(PersonsByKey { results }))
+}
+
+async fn by_uuid(
+    context: &Context,
+    team: TeamId,
+    uuids: Vec<Uuid>,
+) -> Result<HashMap<Uuid, PersonBody>, ApiError> {
+    let rows = sqlx::query_as(
+        "SELECT id, uuid, created_at, is_identified, properties FROM persons
+         WHERE team_id = $1 AND uuid = ANY($2)",
+    );
+    let rows = rows.bind(team).bind(uuids).fetch_all(&context.postgres);
+    let persons = with_ids(context, team, rows.await?, FEW_IDS).await?;
+    let persons = persons.into_iter().map(|person| (person.uuid, person));
+    Ok(persons.collect())
+}
+
+#[derive(Debug, Deserialize, IntoParams)]
+#[into_params(parameter_in = Query)]
+pub(crate) struct DeletionFilter {
+    /// `pending`, `completed` or `all`, which is the default.
+    status: Option<String>,
+    /// Only of this person.
+    person_uuid: Option<Uuid>,
+    limit: Option<i64>,
+    offset: Option<i64>,
+}
+
+/// A person whose events someone asked to delete.
+#[derive(Debug, Serialize, Deserialize, ToSchema, sqlx::FromRow)]
+pub(crate) struct Deletion {
+    person_uuid: Uuid,
+    created_at: DateTime<Utc>,
+    /// `pending` or `completed`.
+    status: String,
+    /// When the events were gone.
+    delete_verified_at: Option<DateTime<Utc>>,
+}
+
+/// How far the deletion of events is, newest first.
+#[utoipa::path(get, path = "/api/projects/{team_id}/persons/deletion_status",
+    operation_id = "listPersonDeletions", params(("team_id" = i64, Path), DeletionFilter),
+    responses((status = 200, body = Page<Deletion>), (status = 400, body = ErrorBody),
+        (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
+        (status = 404, body = ErrorBody)))]
+pub(crate) async fn deletions(
+    State(context): State<Context>,
+    headers: HeaderMap,
+    uri: Uri,
+    Path(team_id): Path<String>,
+    filter: Result<Query<DeletionFilter>, QueryRejection>,
+) -> Result<Json<Page<Deletion>>, ApiError> {
+    let team = team(&team_id)?;
+    context.auth.team(&headers, team, READ).await?;
+    let filter = query(filter)?;
+    let is_done = match filter.status.as_deref() {
+        None | Some("" | "all") => None,
+        Some("pending") => Some(false),
+        Some("completed") => Some(true),
+        Some(_) => {
+            let detail = "Must be `pending`, `completed` or `all`.";
+            return Err(ApiError::invalid("status", detail));
+        }
+    };
+    let page = PageQuery::new(filter.limit, filter.offset)?;
+    let count = sqlx::query_scalar(
+        "SELECT count(*) FROM person_deletions WHERE team_id = $1 AND delete_events
+             AND ($2::boolean IS NULL OR (events_deleted_at IS NOT NULL) = $2)
+             AND ($3::uuid IS NULL OR person_uuid = $3)",
+    );
+    let count = count.bind(team).bind(is_done).bind(filter.person_uuid);
+    let count = count.fetch_one(&context.postgres).await?;
+    let rows = sqlx::query_as(
+        "SELECT person_uuid, requested_at AS created_at, events_deleted_at AS delete_verified_at,
+             CASE WHEN events_deleted_at IS NULL THEN 'pending' ELSE 'completed' END AS status
+         FROM person_deletions WHERE team_id = $1 AND delete_events
+             AND ($2::boolean IS NULL OR (events_deleted_at IS NOT NULL) = $2)
+             AND ($3::uuid IS NULL OR person_uuid = $3)
+         ORDER BY requested_at DESC, person_uuid LIMIT $4 OFFSET $5",
+    );
+    let rows = rows.bind(team).bind(is_done).bind(filter.person_uuid);
+    let rows = rows.bind(page.limit).bind(page.offset);
+    let rows = rows.fetch_all(&context.postgres).await?;
+    Ok(Json(page.answer(&context, &uri, count, rows)))
 }
 
 /// Give one of the two, or none to keep only one distinct id.
