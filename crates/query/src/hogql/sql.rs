@@ -141,6 +141,9 @@ pub(crate) struct Scan {
     pub team: TeamId,
     pub name: Name,
     pub only: Option<Only>,
+    /// Limits on the time of the events that `only` looks for, as operator and constant.
+    /// An event that the query wants is within them itself, so its id is found.
+    pub bounds: Vec<(&'static str, Sql)>,
 }
 
 /// Events: only those of some distinct ids. That can still be events of others, so the
@@ -550,6 +553,7 @@ impl<'a> Writer<'a> {
                 team,
                 name,
                 only,
+                bounds,
             }) => {
                 let table = table.name();
                 self.put("(SELECT *");
@@ -568,6 +572,10 @@ impl<'a> Writer<'a> {
                          WHERE team_id = {team} AND {column} = "
                     ));
                     self.sql(value);
+                    for (operator, limit) in bounds {
+                        self.put(format_args!(" AND timestamp {operator} "));
+                        self.sql(limit);
+                    }
                     if let Only::Person(id) = only {
                         self.put(format_args!(
                             " UNION DISTINCT SELECT distinct_id FROM person_overrides FINAL \
