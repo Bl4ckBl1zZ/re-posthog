@@ -1,0 +1,3 @@
+# Its script only prints a message.
+allowBuilds:
+  core-js: false

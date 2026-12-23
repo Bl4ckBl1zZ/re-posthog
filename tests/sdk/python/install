@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# One virtual environment per SDK version, outside the synced sources.
+set -euo pipefail
+here=$(dirname "$(readlink -f "$0")")
+for version in 8.20.1 3.25.0; do
+  target=$LANE_DIR/python/posthog-$version
+  [[ -x $target/bin/python ]] || uv venv -q "$target"
+  uv pip install -q --python "$target/bin/python" -r "$here/posthog-$version.txt"
+done

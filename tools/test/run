@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# Builds what a suite needs and runs it. Only inside a lane, see docs/testing.md:
+#   wsl -d rewrite -e dev run <lane>:<port> . -- bash tools/test/run <suite> [options]
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+[[ -n ${LANE_DIR:-} ]] || { echo "run this through: dev run <lane> . -- bash tools/test/run ..." >&2; exit 2; }
+suite=${1:-help}
+shift || true
+
+# Without it, a run that was cut off leaves containers and a mounted disk.
+clean() { node -e 'import("./tools/test/lib/stack.ts").then((m) => m.Stack.clean())'; }
+standin=
+for argument in "$@"; do
+  case $argument in --standin | --faults | --faults=*) standin=1 ;; esac
+done
+
+build() {
+  # The lock file here is a copy that the next sync removes.
+  cargo build --quiet --release -p app-tests --bins
+  if [[ -z $standin ]]; then
+    pnpm --dir web install --frozen-lockfile --silent
+    pnpm --dir web build >/dev/null
+    cargo build --quiet --release --bin analytics
+  fi
+}
+packages() { pnpm --dir "$1" install --frozen-lockfile --silent; }
+
+case $suite in
+  load | crash)
+    build
+    trap clean EXIT
+    node "tests/$suite/run.ts" "$@"
+    ;;
+  sdk)
+    build
+    packages tests/sdk
+    tests/sdk/python/install
+    trap clean EXIT
+    node tests/sdk/run.ts "$@"
+    ;;
+  e2e)
+    build
+    packages tests/e2e
+    trap clean EXIT
+    node tests/e2e/run.ts "$@"
+    ;;
+  faults)
+    standin=1 build
+    packages tests/sdk
+    tests/sdk/python/install
+    trap clean EXIT
+    node --test --test-reporter=dot tools/test/lib/sampler.test.ts
+    node tools/test/faults.ts "$@"
+    ;;
+  clean) clean ;;
+  *)
+    sed -n '2,3p' "$0"
+    echo "suites: sdk, load [idle|month|bursts|overload|soak], crash, e2e, faults, clean"
+    echo "options: --quick --standin --faults a,b=1 --seed N --minutes N --only NAME"
+    exit 2
+    ;;
+esac

@@ -1,0 +1,37 @@
+// Starts the built binary with new databases and runs the Playwright tests on it.
+import { spawn } from "node:child_process";
+import { existsSync, readdirSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { app, finish, only, quick, standin } from "../../tools/test/lib/options.ts";
+import { results, SERVICES, Stack } from "../../tools/test/lib/stack.ts";
+
+const directory = results("e2e");
+console.log(`e2e: results in ${directory}`);
+const stack = await Stack.start(app);
+let code: number;
+try {
+  const filter = [...(only ? ["--grep", only] : []), ...(quick ? ["--grep-invert", "@slow"] : [])];
+  // The stand-in has two pages of its own and none of the product.
+  const project = standin ? ["specs/standin.spec.ts"] : ["--grep-invert", quick ? "@slow|@standin" : "@standin"];
+  code = await new Promise((resolve, reject) => {
+    const child = spawn("node_modules/.bin/playwright", ["test", ...filter, ...project], {
+      cwd: import.meta.dirname,
+      stdio: "inherit",
+      env: { ...process.env, E2E_URL: stack.url, E2E_RESULTS: directory },
+    });
+    child.on("error", reject);
+    child.on("close", (code) => resolve(code ?? 1));
+  });
+  for (const service of SERVICES) writeFileSync(join(directory, `${service}.log`), await stack.logs(service, 2000));
+} finally {
+  await Stack.clean();
+}
+const pictures = join(directory, "screenshots");
+if (existsSync(pictures)) {
+  const names = readdirSync(pictures).filter((name) => name.endsWith(".png")).sort();
+  const items = names.map((name) => `<figure><figcaption>${name}</figcaption><img loading="lazy" src="screenshots/${name}"></figure>`);
+  const style = "body{font:14px sans-serif;margin:2rem}figure{display:inline-block;margin:1rem;vertical-align:top}img{max-width:40rem;max-height:40rem;border:1px solid #999}";
+  writeFileSync(join(directory, "screenshots.html"), `<!doctype html><meta charset="utf-8"><title>Screenshots</title><style>${style}</style>${items.join("")}`);
+  console.log(`${names.length} screenshots: ${join(directory, "screenshots.html")}`);
+}
+finish("e2e", code === 0 ? [] : ["Playwright reported failures, see above"], directory);

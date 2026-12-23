@@ -1,0 +1,12 @@
+{
+  "name": "sdk-tests",
+  "private": true,
+  "type": "module",
+  "dependencies": {
+    "playwright-core": "1.66.1",
+    "posthog-js": "1.467.5",
+    "posthog-js-1150": "npm:posthog-js@1.150.0",
+    "posthog-node": "6.13.3",
+    "posthog-node-4": "npm:posthog-node@4.18.0"
+  }
+}

@@ -1,0 +1,333 @@
+// The whole product in three containers: Postgres, ClickHouse and one app binary,
+// on a small disk of their own, so that tests can cut the power, fill the disk and
+// limit CPU and memory of all three together.
+import { execFile, spawn } from "node:child_process";
+import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
+import { cpus } from "node:os";
+import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+
+export const POSTGRES_IMAGE = "postgres:18.7-trixie";
+export const CLICKHOUSE_IMAGE = "clickhouse/clickhouse-server:26.8.72.6";
+
+const env = (name: string) => {
+  const value = process.env[name];
+  if (!value) throw new Error(`${name} is not set. Run this with: dev run <lane> . -- bash tools/test/run ...`);
+  return value;
+};
+
+export const LANE = env("LANE");
+export const LANE_DIR = env("LANE_DIR");
+const PORT = Number(env("LANE_PORT_FIRST"));
+/** Ports for proxies and pages of the tests, next to the one of the app. */
+export const port = (offset: number) => PORT + offset;
+
+export type Service = "postgres" | "clickhouse" | "app";
+export const SERVICES: Service[] = ["postgres", "clickhouse", "app"];
+
+export function run(command: string, args: string[], input?: string): Promise<string> {
+  return new Promise((resolve, reject) => {
+    const child = execFile(command, args, { maxBuffer: 64 << 20 }, (error, stdout, stderr) => {
+      if (error) reject(new Error(`${command} ${args.slice(0, 6).join(" ")}: ${stderr.trim() || error.message}`));
+      else resolve(stdout);
+    });
+    // A program that ends before it reads its input: the exit code says how it went.
+    child.stdin?.on("error", () => {});
+    child.stdin?.end(input);
+  });
+}
+
+const quiet = (command: string, args: string[]) => run(command, args).catch(() => "");
+
+export async function until<T>(what: string, seconds: number, test: () => Promise<T>): Promise<NonNullable<T>> {
+  const end = Date.now() + seconds * 1000;
+  let last: unknown;
+  for (;;) {
+    try {
+      const value = await test();
+      if (value) return value;
+    } catch (error) {
+      last = error;
+    }
+    if (Date.now() > end) {
+      const cause = last instanceof Error ? `: ${last.message}` : "";
+      throw new Error(`${what} did not happen within ${seconds} s${cause}`);
+    }
+    await sleep(100);
+  }
+}
+
+export interface Options {
+  binary: string;
+  /** Extra settings of the app, such as FAULTS. */
+  env?: Record<string, string>;
+  /** Directory served under /static/ by the stand-in. */
+  assets?: string;
+  diskGb?: number;
+  /** Limit for the three together. */
+  limits?: { cpus: number; memoryMb: number };
+}
+
+export interface Usage {
+  cpuSeconds: number;
+  memoryMb: number;
+  /** Without page cache, which the kernel takes back when needed. */
+  anonymousMb: number;
+  writtenMb: number;
+}
+
+const dir = join(LANE_DIR, "stack");
+const mount = join(dir, "disk");
+const image = join(dir, "disk.img");
+const name = (service: Service) => `${LANE}-test-${service}`;
+const network = `${LANE}-test`;
+const slice = `rwtest_${LANE}.slice`;
+const address = (last: number) => `10.211.${Math.floor(PORT / 100) % 256}.${last}`;
+const addresses = { postgres: address(2), clickhouse: address(3), app: address(4) };
+
+export class Stack {
+  /** Without a proxy in between, for load. */
+  readonly directUrl = `http://${addresses.app}:8000`;
+  /** On localhost, which browsers treat as secure. */
+  readonly url = `http://127.0.0.1:${port(0)}`;
+  private options: Options;
+  private killsBefore = 0;
+  private paths: Partial<Record<Service, string>> = {};
+
+  private constructor(options: Options) {
+    this.options = options;
+  }
+
+  static async start(options: Options): Promise<Stack> {
+    await Stack.clean();
+    const stack = new Stack(options);
+    try {
+      await stack.create();
+    } catch (error) {
+      console.error(await stack.logs("app", 20));
+      await Stack.clean();
+      throw error;
+    }
+    return stack;
+  }
+
+  /** Removes what this or an interrupted run left behind. */
+  static async clean(): Promise<void> {
+    await quiet("docker", ["rm", "-f", "-v", ...SERVICES.map(name)]);
+    await quiet("docker", ["network", "rm", network]);
+    if (!existsSync(dir)) return;
+    await unmount();
+    await run("sudo", ["rm", "-rf", "--one-file-system", dir]);
+  }
+
+  private async create() {
+    const { diskGb = 8, limits } = this.options;
+    mkdirSync(mount, { recursive: true });
+    await run("truncate", ["-s", `${diskGb}G`, image]);
+    await run("mkfs.ext4", ["-q", "-m", "0", image]);
+    await run("sudo", ["mount", "-o", "loop", image, mount]);
+    await run("sudo", ["mkdir", "-m", "777", join(mount, "postgres"), join(mount, "clickhouse"), join(mount, "app")]);
+    const memory = limits ? `${limits.memoryMb}M` : "infinity";
+    await run("sudo", [
+      "systemctl", "set-property", "--runtime", slice,
+      `CPUQuota=${limits ? `${limits.cpus * 100}%` : ""}`, `MemoryMax=${memory}`,
+      `MemorySwapMax=${limits ? "0" : "infinity"}`,
+      // Programs choose their number of threads by the CPUs they see, and a quota
+      // does not show. These are two threads of one core, like 2 vCPU of a server.
+      `AllowedCPUs=${limits ? `${cpus().length - limits.cpus}-${cpus().length - 1}` : ""}`,
+    ]);
+    this.killsBefore = this.countKills();
+    await run("docker", [
+      "network", "create", "--label", "job=rewrite", "--label", `lane=${LANE}`,
+      "--subnet", `${address(0)}/24`, network,
+    ]);
+    const config = join(dir, "clickhouse.xml");
+    writeFileSync(config, readFileSync(new URL("./clickhouse.xml", import.meta.url)));
+    await Promise.all([
+      this.container("postgres", "1g", [
+        "--shm-size", "256m",
+        "-e", "POSTGRES_USER=dev", "-e", "POSTGRES_PASSWORD=dev", "-e", "POSTGRES_DB=analytics",
+        "-v", `${mount}/postgres:/var/lib/postgresql`,
+        POSTGRES_IMAGE, "postgres", "-c", "shared_buffers=128MB", "-c", "max_connections=60",
+      ]),
+      this.container("clickhouse", "3g", [
+        "--ulimit", "nofile=262144:262144",
+        "-e", "CLICKHOUSE_USER=dev", "-e", "CLICKHOUSE_PASSWORD=dev", "-e", "CLICKHOUSE_DB=analytics",
+        "-v", `${mount}/clickhouse:/var/lib/clickhouse`,
+        "-v", `${config}:/etc/clickhouse-server/config.d/small.xml:ro`,
+        CLICKHOUSE_IMAGE,
+      ]),
+    ]);
+    await Promise.all([this.ready("postgres", 60), this.ready("clickhouse", 60)]);
+    const settings = {
+      LISTEN: "0.0.0.0:8000",
+      PUBLIC_URL: this.url,
+      SECRET_KEY: Buffer.alloc(32, 7).toString("base64"),
+      DATA_DIR: "/data",
+      DATABASE_URL: `postgres://dev:dev@${addresses.postgres}:5432/analytics`,
+      CLICKHOUSE_URL: `http://${addresses.clickhouse}:8123`,
+      CLICKHOUSE_DATABASE: "analytics",
+      CLICKHOUSE_USER: "dev",
+      CLICKHOUSE_PASSWORD: "dev",
+      ...this.options.env,
+    };
+    const assets = this.options.assets ? ["-v", `${realpathSync(this.options.assets)}:/assets:ro`, "-e", "ASSETS_DIR=/assets"] : [];
+    await this.container("app", "1g", [
+      // Docker's default of 1024 is less than the connections of an overload.
+      "--ulimit", "nofile=65536:65536",
+      ...Object.entries(settings).flatMap(([key, value]) => ["-e", `${key}=${value}`]),
+      ...assets,
+      "-p", `127.0.0.1:${port(0)}:8000`,
+      "-v", `${mount}/app:/data`,
+      "-v", `${realpathSync(this.options.binary)}:/server:ro`,
+      // Any image with a recent glibc runs the binary; this one is here already.
+      "--entrypoint", "/server", POSTGRES_IMAGE,
+    ]);
+    await this.ready("app", 60);
+    // For seed.ts. Far above the ids that the product gives, so they never meet.
+    await this.sql("CREATE SEQUENCE test_ids START 1000000;");
+  }
+
+  private async container(service: Service, memory: string, args: string[]) {
+    const id = await run("docker", [
+      "run", "-d", "--name", name(service), "--label", "job=rewrite", "--label", `lane=${LANE}`,
+      "--memory", memory, "--network", network, "--ip", addresses[service], "--cgroup-parent", slice, ...args,
+    ]);
+    this.paths[service] = `/sys/fs/cgroup/${slice}/docker-${id.trim()}.scope`;
+  }
+
+  async healthy(service: Service): Promise<boolean> {
+    if (service === "postgres") {
+      const answer = await quiet("docker", ["exec", name(service), "pg_isready", "-h", addresses.postgres, "-U", "dev", "-d", "analytics"]);
+      return answer.includes("accepting");
+    }
+    const url = service === "app" ? `${this.directUrl}/_health` : `http://${addresses.clickhouse}:8123/ping`;
+    const response = await fetch(url, { signal: AbortSignal.timeout(2000) });
+    return response.ok;
+  }
+
+  ready(service: Service, seconds: number) {
+    return until(`${service} is ready`, seconds, () => this.healthy(service));
+  }
+
+  kill = (service: Service) => run("docker", ["kill", "-s", "KILL", name(service)]);
+  startService = (service: Service) => run("docker", ["start", name(service)]);
+  pause = (service: Service) => run("docker", ["pause", name(service)]);
+  resume = (service: Service) => run("docker", ["unpause", name(service)]);
+
+  async running(service: Service): Promise<boolean> {
+    return (await run("docker", ["inspect", "-f", "{{.State.Running}}", name(service)])).trim() === "true";
+  }
+
+  /** Makes the set-up durable. The Postgres image writes pg_hba.conf without fsync, so
+   * a power cut seconds after its first start would leave it unusable. */
+  settle = () => run("sync", ["-f", mount]);
+
+  /** Everything that was not fsynced is gone, as when the power fails: the file
+   * system stops at once without writing its cache, then all processes are killed. */
+  async cutPower() {
+    const stop = "import fcntl,os,struct,sys;fcntl.ioctl(os.open(sys.argv[1],os.O_RDONLY),0x8004587D,struct.pack('I',2))";
+    await run("sudo", ["python3", "-c", stop, mount]);
+    await Promise.all(SERVICES.map((service) => this.kill(service).catch(() => "")));
+    await unmount();
+    await run("sudo", ["mount", "-o", "loop", image, mount]);
+  }
+
+  async fillDisk() {
+    const free = async () => Number((await run("df", ["--output=avail", "-B1", mount])).split("\n")[1]);
+    // Several times, because what is running frees some space again.
+    for (let part = 0; part < 20; part++) {
+      const left = await free();
+      if (left < 1 << 20) return;
+      await quiet("sudo", ["fallocate", "-l", String(left), join(mount, `filler${part}`)]);
+      await quiet("sudo", ["dd", "if=/dev/zero", `of=${join(mount, `rest${part}`)}`, "bs=4k"]);
+    }
+    throw new Error(`the disk still has ${await free()} bytes, so it is not full`);
+  }
+
+  async freeDisk() {
+    await run("sudo", ["sh", "-c", `rm -f "${mount}"/filler* "${mount}"/rest*`]);
+  }
+
+  sql = sql;
+
+  async logs(service: Service, lines = 200): Promise<string> {
+    return new Promise((resolve) => {
+      const child = spawn("docker", ["logs", "--tail", String(lines), name(service)]);
+      let text = "";
+      child.stdout.on("data", (data) => (text += data));
+      child.stderr.on("data", (data) => (text += data));
+      child.on("close", () => resolve(text));
+      child.on("error", () => resolve(""));
+    });
+  }
+
+  /** Zeroes while the service is down. */
+  usage(service: Service): Usage {
+    const path = this.paths[service] ?? "";
+    const read = (file: string) => {
+      try {
+        return readFileSync(join(path, file), "utf8");
+      } catch {
+        return "";
+      }
+    };
+    const field = (text: string, key: string) => Number(text.match(new RegExp(`^${key} (\\d+)`, "m"))?.[1] ?? 0);
+    const written = [...read("io.stat").matchAll(/wbytes=(\d+)/g)].map((match) => Number(match[1]));
+    return {
+      cpuSeconds: field(read("cpu.stat"), "usage_usec") / 1e6,
+      memoryMb: Number(read("memory.current")) / 2 ** 20,
+      anonymousMb: field(read("memory.stat"), "anon") / 2 ** 20,
+      // One write is counted for the loop device and for the disk below it.
+      writtenMb: Math.max(0, ...written) / 2 ** 20,
+    };
+  }
+
+  /** How long tasks of the stack waited, in % of the last 10 seconds. */
+  pressure(kind: "cpu" | "memory" | "io"): number {
+    try {
+      const text = readFileSync(`/sys/fs/cgroup/${slice}/${kind}.pressure`, "utf8");
+      return Number(text.match(/some avg10=([\d.]+)/)?.[1] ?? 0);
+    } catch {
+      return 0;
+    }
+  }
+
+  /** Since the start of this stack. The counter itself outlives it. */
+  outOfMemoryKills = () => this.countKills() - this.killsBefore;
+
+  private countKills(): number {
+    try {
+      const text = readFileSync(`/sys/fs/cgroup/${slice}/memory.events`, "utf8");
+      return Number(text.match(/^oom_kill (\d+)/m)?.[1] ?? 0);
+    } catch {
+      return 0;
+    }
+  }
+
+  async diskMb(service: Service): Promise<number> {
+    const text = await quiet("sudo", ["du", "-sm", join(mount, service)]);
+    return Number(text.split("\t")[0] || 0);
+  }
+}
+
+/** Also works in another process than the one that started the stack. */
+export const sql = (text: string) =>
+  run("docker", ["exec", "-i", name("postgres"), "psql", "-qAt", "-v", "ON_ERROR_STOP=1", "-U", "dev", "-d", "analytics"], text);
+
+async function unmount() {
+  for (let attempt = 0; attempt < 100; attempt++) {
+    const mounted = await quiet("findmnt", ["-n", mount]);
+    if (!mounted) return;
+    await quiet("sudo", ["umount", mount]);
+    await sleep(100);
+  }
+  throw new Error(`${mount} is still in use`);
+}
+
+/** A place for results that the next sync does not delete. */
+export function results(suite: string): string {
+  const path = join(LANE_DIR, "results", suite, new Date().toISOString().replace(/[:.]/g, "-"));
+  mkdirSync(path, { recursive: true });
+  return path;
+}

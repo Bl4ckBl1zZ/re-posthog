@@ -203,6 +203,14 @@ mod tests {
     use proptest::prelude::*;
     use serde_json::json;
 
+    /// Needs the feature `float_roundtrip` of serde_json.
+    #[test]
+    fn numbers_are_not_rounded() {
+        let json = r#"{"a":97.82000000000001,"b":0.1,"c":31.025751740752998}"#;
+        let raw = RawValue::from_string(json.into()).unwrap();
+        assert_eq!(serde_json::to_string(&read_properties(&raw)).unwrap(), json);
+    }
+
     #[test]
     fn properties_survive_byte_for_byte() {
         // Large numbers, NUL, binary text, key order and duplicate keys.
