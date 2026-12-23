@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# Two jobs for one real VM, to test boat-clean. Never on this machine.
+#   boat-run --size small <lane> <worktree> -- tools/dev/test-clean mess
+#   boat-run --size small <lane> <worktree> -- tools/dev/test-clean check   the next one there
+# `mess` leaves on purpose what jobs have left, and a file by which `check` knows the VM.
+set -euo pipefail
+[[ -e /opt/rewrite/ready && $(uname -r) != *[Mm]icrosoft* ]] || { echo "only on a VM of boat-run" >&2; exit 2; }
+mark=/home/dev/lanes/vm/test-clean.mark
+image=$(docker inspect -f '{{.Config.Image}}' rewrite-postgres)
+case ${1:-} in
+  mess)
+    touch "$mark"
+    docker network create zz-left >/dev/null
+    docker volume create zz-left >/dev/null
+    docker run -d --name zz-port --restart always --network zz-left -v zz-left:/left -p 127.0.0.1:21000:5432 -e POSTGRES_PASSWORD=x "$image" >/dev/null
+    docker run -d --name zz-paused "$image" sleep 1000 >/dev/null
+    docker pause zz-paused >/dev/null
+    mkdir -p "$LANE_DIR/zz-disk"
+    truncate -s 64M "$LANE_DIR/zz-disk.img"
+    mkfs.ext4 -q "$LANE_DIR/zz-disk.img"
+    sudo mount -o loop "$LANE_DIR/zz-disk.img" "$LANE_DIR/zz-disk"
+    # A service that started now has a copy of that mount.
+    sudo systemd-run --quiet --unit=zz-left --property=PrivateMounts=yes python3 -m http.server 21005
+    sudo useradd zz-left || true
+    sudo systemd-run --quiet --scope --unit=zz-other setsid -f sudo -u zz-left sleep 1000 >/dev/null 2>&1 </dev/null
+    setsid -f python3 -m http.server 21010 >/dev/null 2>&1 </dev/null
+    sleep 1
+    echo "left: $(docker ps -q | wc -l) containers, $(losetup -nl | grep -c zz-disk) disk, $(ss -Hltn | grep -c ':210[01][05] ') ports" ;;
+  check)
+    failed=
+    same() { if [[ $2 == "$3" ]]; then echo "ok    $1"; else echo "FAIL  $1: got '$2', want '$3'"; failed=1; fi; }
+    same "this is the VM of the job before" "$(ls "$mark")" "$mark"
+    same "only the shared databases run" "$(docker ps -a --format '{{.Names}}' | sort | xargs)" "rewrite-clickhouse rewrite-postgres"
+    same "only their volumes are there" "$(docker volume ls -q | sort | xargs)" "rewrite-clickhouse-data rewrite-postgres-data"
+    same "only their network" "$(docker network ls -q --filter type=custom | wc -l)" 1
+    same "Postgres is not process 1 there" "$(docker inspect -f '{{.HostConfig.Init}}' rewrite-postgres)" true
+    same "no disk" "$(losetup -nl | grep -c zz-disk) $(grep -c zz-disk /proc/mounts)" "0 0"
+    same "no port" "$(ss -Hltn | grep -c ':2[0-9][0-9][0-9][0-9] ')" 0
+    same "no process, no unit" "$(pgrep -fc 'sleep 1000|http.server') $(systemctl list-units --all --no-legend 'zz-*' | wc -l)" "0 0"
+    same "sccache runs, and the image is kept" "$(systemctl is-active rewrite-sccache) $(docker image inspect "$image" >/dev/null && echo kept)" "active kept"
+    [[ -z $failed ]] ;;
+  *) echo "usage: test-clean mess|check" >&2; exit 2 ;;
+esac

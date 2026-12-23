@@ -1,0 +1,67 @@
+#!/usr/bin/env bash
+# Runs as root on a boat VM, sent there by `boat-run`: removes all that a job left, so that
+# the next one starts as on a new VM. Images, build folders and sccache stay.
+#   boat-clean        exit 0 if nothing is left, 20 if something could not be removed
+# The caller has stopped the scope of the job. This finds what broke away from it.
+set -uo pipefail
+# It removes every container of the machine it runs on. In WSL that would be those of the user.
+if [[ $(uname -r) == *[Mm]icrosoft* || -e /mnt/c/Windows || $(id -u) != 0 || -z ${BOAT_VM:-} || ! -e /opt/rewrite/ready ]]; then
+  echo "boat-clean: this is not a VM of boat-run, doing nothing" >&2
+  exit 21
+fi
+
+# Units that a job made with systemd-run. Not those of Docker and of logins.
+units() { find /run/systemd/transient -maxdepth 1 -type f -printf '%f\n' 2>/dev/null | grep -vE '^(docker-|session-|user|boat-job)' || true; }
+# Processes of `dev`, and of users that a job made, which come after it.
+processes() {
+  local dev
+  dev=$(id -u dev)
+  # shellcheck disable=SC2009
+  ps -eo uid=,pid=,cgroup=,args= | awk -v dev="$dev" '$1 >= dev && $1 < 60000 && $3 !~ /rewrite-sccache\.service/ && $3 !~ /\/docker-/'
+}
+containers() { timeout 20 docker ps -aq; }
+networks() { timeout 20 docker network ls -q --filter type=custom; }
+volumes() { timeout 20 docker volume ls -q; }
+mounts() { awk '($1 ~ "^/dev/loop" || $2 ~ "^/(home/dev|mnt|media|tmp)/") && $2 !~ "^/snap/" {print $2}' /proc/mounts | tac; }
+loops() { losetup -nlO NAME,BACK-FILE | awk '$2 !~ "^/(var/lib/snapd|snap)/" {print $1}'; }
+# Those of the lanes and of the shared databases.
+ports() { ss -Hltnp | awk '{n = split($4, a, ":"); p = a[n]} (p >= 20000 && p < 30000) || p == 15432 || p == 18123 || p == 19000'; }
+
+remove() {
+  local list unit path device pid
+  systemctl start docker rewrite-sccache || true   # a job may have stopped them
+  while read -r unit; do timeout 20 systemctl stop "$unit"; systemctl reset-failed "$unit"; done < <(units)
+  processes | awk '{print $2}' | xargs -r kill -9
+  list=$(containers); [[ -z $list ]] || xargs timeout 60 docker rm -f -v <<<"$list"
+  list=$(networks); [[ -z $list ]] || xargs timeout 20 docker network rm <<<"$list"
+  list=$(volumes); [[ -z $list ]] || xargs timeout 60 docker volume rm -f <<<"$list"
+  while read -r path; do umount "$path" || umount -l "$path"; done < <(mounts)
+  # A service with mounts of its own got a copy of ours when it started, and keeps the disk.
+  while read -r device; do
+    grep -lsF " $device " /proc/[0-9]*/mountinfo | cut -d/ -f3 | while read -r pid; do
+      while read -r path; do nsenter -t "$pid" -m umount "$path"; done < <(awk -v d="$device" 'index($0, " " d " ") {print $5}' "/proc/$pid/mountinfo" 2>/dev/null)
+    done
+    losetup -d "$device"
+  done < <(loops)
+}
+# What is there, one line each. If Docker does not answer, that counts as something left.
+left() {
+  units | sed 's/^/unit /'
+  processes | cut -c1-150 | sed 's/^/process /'
+  containers | sed 's/^/container /' || echo "docker does not answer"
+  networks | sed 's/^/network /'
+  volumes | sed 's/^/volume /'
+  mounts | sed 's/^/mount /'
+  loops | sed 's/^/disk /' || echo "cannot list the loop disks"
+  ports | sed 's/^/port /'
+}
+
+for wait in 0 1 1 2 3; do
+  sleep "$wait"
+  remove >/dev/null 2>&1
+  found=$(left 2>/dev/null)
+  [[ -n $found ]] || exit 0
+done
+echo "boat-clean: could not remove what the job before left:" >&2
+head -20 <<<"$found" >&2
+exit 20

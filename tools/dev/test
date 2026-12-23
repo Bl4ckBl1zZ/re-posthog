@@ -428,6 +428,8 @@ END
 #   slow-<id>      seconds until it is answered, with the value from before
 #   old-source     the source on the VM is another one      no-send   sending fails
 #   bad-list       so many times `boat list` fails
+#   slow-vms       so many times a VM turns out to be slow
+#   dirty-<id>     what a job left there cannot be removed
 fake_boat() {
   export BOAT_RUN_TEST=$tmp/$1 BOAT_RUN_TEST_SIZE=large   # for calls without --size
   B=$BOAT_RUN_TEST
@@ -488,10 +490,19 @@ case $1 in
     if [[ $script == *exec\ ./boat-setup* ]]; then
       if [[ -e $B/bad-setup ]]; then script='exit 1'; else script="touch $V/ready"; fi
     fi
+    # Never the real one: it removes every container of the machine.
+    if [[ $script == *"END OF BOAT-CLEAN"* ]]; then
+      echo "clean $2" >>"$B/log"
+      printf 'echo "cleaned %s" >>%s/log\n' "$2" "$B" | sudo -n tee "$V/clean" >/dev/null
+      n=$(cat "$B/slow-vms" 2>/dev/null || echo 0)
+      if ((n > 0)); then echo $((n - 1)) >"$B/slow-vms"; echo '{"type":"exit","exitCode":30}'; exit; fi
+      if [[ -e $B/dirty-$2 ]]; then echo '{"type":"exit","exitCode":20}'; else echo '{"type":"exit","exitCode":0}'; fi
+      exit
+    fi
     if [[ $script == num=* && -e $B/slow-start ]]; then touch "$B/starting"; sleep 2; fi
     file=$(mktemp "$B/script.XXXXXX")
     unit=$(basename "$B")$(cat "$B/unit")-${2#bx_}
-    sed "s#df -m --output=avail /#cat $B/room-$2#g; s#/tmp/#$V/#g; s#/run/boat-job#$V/job#g; s#/opt/rewrite#$V#g; s#/home/dev/lanes#$V/lanes#g
+    sed "s#df -m --output=avail /#cat $B/room-$2#g; s#/tmp/#$V/#g; s#/run/boat-job#$V/job#g; s#/run/boat-clean#$V/clean#g; s#/opt/rewrite#$V#g; s#/home/dev/lanes#$V/lanes#g
       s#boat-job\.scope#$unit.scope#g; s#--unit=boat-job#--unit=$unit#g
       s#PATH=/usr/local/bin#PATH=$V/bin:/usr/local/bin#g" <<<"$script" >"$file"
     if [[ $script == num=* && -e $B/old-source ]]; then echo old | sudo -n tee "$V/src.tar.xz" >/dev/null; fi
@@ -646,7 +657,7 @@ t_boat_cancel() {
   until_true 10 in_db || fail "boat-run: setup"
   kill -TERM $pid
   code=0; wait $pid || code=$?
-  equal "boat-run: cancel during preparation" "$code $(grep -c ' 130 .* cancelled$' "$B/jobs.log")" "130 1"
+  equal "boat-run: cancel during preparation" "$code $(grep -c ' 130 .* cancelled ' "$B/jobs.log")" "130 1"
   refused "boat-run: ends the preparation" in_db
   "$here/boat-run" zz-t:21900 "$tree" -- touch "$B/vm-bx_new/lane/ran2" >/dev/null 2>&1 & pid=$!
   until_true 10 in_db || fail "boat-run: setup"
@@ -662,7 +673,29 @@ t_boat_cancel() {
   kill -TERM $pid
   wait $pid
   sleep 3
+  equal "boat-run: cleans before each job, and after one that is cancelled or killed" "$(grep -c '^clean bx_new' "$B/log") $(grep -c '^cleaned bx_new' "$B/log")" "4 3"
   equal "boat-run: no cancelled command ever ran" "$(cd "$B/vm-bx_new/lane" && find . -name 'ran*')" ""
+  boat_clean
+}
+
+# What a job left on a VM must not meet the next one.
+t_boat_clean() {
+  local B tree
+  equal "boat-clean: does nothing on this machine" "$(sudo -n env BOAT_VM=1 "$here/boat-clean" >/dev/null 2>&1; echo $?)" 21
+  boat_repo boatcl
+  fake_boat boatclean
+  boat_vm bx_a
+  equal "boat-run: a VM is cleaned before and after a job" "$(boat_code zz-t:21900 "$tree" -- true) $(grep -oE '^clean(ed)? .*' "$B/log" | xargs)" "0 clean bx_a cleaned bx_a"
+  equal "boat-run: also after one that failed" "$(boat_code zz-t:21900 "$tree" -- false) $(grep -c '^cleaned' "$B/log")" "1 2"
+  touch "$B/dirty-bx_a"
+  equal "boat-run: one that cannot be cleaned is deleted, and the job runs on a new one" \
+    "$(BOAT_RUN_TEST_CREATE=1 boat_code zz-t:21900 "$tree" -- true) $(grep -c 'deleted the large VM bx_a' "$B/out") $(ls "$B/up")" "0 1 bx_new"
+  echo 2 >"$B/slow-vms"
+  equal "boat-run: slow VMs are changed for others" \
+    "$(BOAT_RUN_TEST_CREATE=1 boat_code zz-t:21900 "$tree" -- true) $(grep -c 'taking another VM' "$B/out") $(find "$B/up" -type f | wc -l)" "0 2 1"
+  echo 9 >"$B/slow-vms"
+  equal "boat-run: twice at most" \
+    "$(BOAT_RUN_TEST_CREATE=1 boat_code zz-t:21900 "$tree" -- true) $(grep -c 'taking another VM' "$B/out") $(grep -c 'third slow VM' "$B/out")" "0 2 1"
   boat_clean
 }
 
@@ -863,7 +896,7 @@ t_boat_sizes() {
   equal "boat-run: a job without a successor deletes its VM, whatever its code" \
     "$(BOAT_RUN_TEST_IDLE=3 boat_code --start zz-t:21900 "$tree" -- bash -c 'sleep 3; exit 7') $(find "$B/up" -type f | wc -l)" "7 0"
   equal "boat-run: and writes down what it used" \
-    "$(tail -1 "$B/jobs.log" | grep -Ec '^[^ ]+ zz-t large [0-9]+ 7 [0-9]+ [0-9]+\.[0-9] [0-9]+ [0-9]{3,} [0-9]{3,} 0 bx_new[0-9]* ended$')" 1
+    "$(tail -1 "$B/jobs.log" | grep -Ec '^[^ ]+ zz-t large [0-9]+ 7 [0-9]+ [0-9]+\.[0-9] [0-9]+ [0-9]{3,} [0-9]{3,} 0 bx_new[0-9]* ended [0-9]+$')" 1
   {
     echo "2026-12-23T01:00:00 big large 600 0 1200 7.0 80 9000 30000 0 bx_1 ended"
     echo "2026-12-23T01:00:00 wide large 600 0 1200 2.0 5 6000 30000 0 bx_1 ended"
@@ -963,7 +996,7 @@ t_boat_dead() {
   fake_boat boatdead
   job() { boat_code zz-t:21900 "$tree" -- "$@"; }
   boat_vm bx_a; boat_vm bx_b
-  equal "boat-run: a VM that dies during a job is exit 3" "$(job touch "$B/dead-bx_a") $(grep -c 'lost the VM' "$B/out") $(grep -c ' - - - - - bx_a lost$' "$B/jobs.log")" "3 1 1"
+  equal "boat-run: a VM that dies during a job is exit 3" "$(job touch "$B/dead-bx_a") $(grep -c 'lost the VM' "$B/out") $(grep -c ' - - - - - bx_a lost -$' "$B/jobs.log")" "3 1 1"
   equal "boat-run: the next job goes elsewhere, though it is still listed" "$(job true) $(grep -c 'on bx_b$' "$B/out")" "0 1"
   "$B/up.sh" bx_a 3600 error
   equal "boat-run: also when it is listed as broken" "$(job true) $(grep -c 'on bx_b$' "$B/out")" "0 1"
@@ -1222,11 +1255,11 @@ t_boat_hidden() {
 }
 
 # Each can be run alone too: dev test boat_choice
-t_boat() { t_boat_limits & t_boat_jobs & t_boat_cancel & t_boat_choice & t_boat_sizes & t_boat_track & t_boat_parallel & t_boat_dead & t_boat_pending & t_boat_flaky & t_boat_disk & t_boat_first & t_boat_room & t_boat_hidden & wait; }
+t_boat() { t_boat_limits & t_boat_jobs & t_boat_cancel & t_boat_clean & t_boat_choice & t_boat_sizes & t_boat_track & t_boat_parallel & t_boat_dead & t_boat_pending & t_boat_flaky & t_boat_disk & t_boat_first & t_boat_room & t_boat_hidden & wait; }
 
 t_static() {
   local out
-  out=$(cd "$here" && shellcheck -x dev lib.sh slot sync run lane-env lane-db lane-clean shared watch-load boat-run boat-setup test test-net rewrite-net provision.sh provision-lib.sh 2>&1)
+  out=$(cd "$here" && shellcheck -x dev lib.sh slot sync run lane-env lane-db lane-clean shared watch-load boat-run boat-setup boat-clean test-clean test test-net rewrite-net provision.sh provision-lib.sh 2>&1)
   equal "shellcheck" "$out" ""
   equal "native docker, not Docker Desktop" "$(command -v docker) $(docker info -f '{{.OperatingSystem}}' | cut -d' ' -f1)" "/usr/bin/docker Ubuntu"
 }

@@ -39,6 +39,8 @@ TTL=3600
 MIN_LEFT=3500        # a job starts with at least this many seconds left, else its VM is extended to TTL
 FULL=1024            # under this many free MB a disk is full
 MIN_ROOM=12288       # and this many free MB; a lane's folder takes 2 to 9 GB
+MOST_STEAL=20        # a VM whose host takes more than this % of its CPU time is changed for another
+slow_vms=0           # how many this job had
 JOB_LIMIT=$((TTL + 60))   # no VM lives longer than this after a job starts
 # One place for every caller, whatever REWRITE_STATE says: the lock and the hours
 # only work if all share them. A test replaces the directory and `boat` together.
@@ -364,11 +366,50 @@ create_vm() {
   VM=$id
 }
 
+# clean_vm: remove what the job before left on VM, whatever way it ended, and start new
+# databases while the source is on its way. A VM with something that cannot be removed
+# would spoil the next result, so it is deleted.
+# On a VM that never had a job there is nothing to remove, and its databases are new.
+clean_vm() {
+  local code=0 STEAL=$MOST_STEAL
+  [[ $mode == run ]] || STEAL=0
+  vm_exec "exec 9>/run/boat-job.lock; flock 9
+cat >/run/boat-clean <<'END OF BOAT-CLEAN'
+$(cat "$here/boat-clean")
+END OF BOAT-CLEAN
+if [[ -e /run/boat-job.now ]]; then
+echo $(date +%s%N) >/run/boat-job.new && mv -fT /run/boat-job.new /run/boat-job.now || exit 1
+systemctl stop boat-job.scope 2>/dev/null
+bash /run/boat-clean 9>&- || exit 20
+fi
+if (($STEAL)); then
+  # What others on the host take while all cores here are busy.
+  stat() { awk '/^cpu /{print \$2+\$3+\$4+\$5+\$6+\$7+\$8+\$9, \$9}' /proc/stat; }
+  read -r all0 lost0 < <(stat)
+  for _ in \$(seq \$(nproc)); do timeout 3 bash -c 'while :; do :; done' & done; wait
+  read -r all1 lost1 < <(stat)
+  lost=\$(((lost1 - lost0) * 100 / (all1 - all0 + 1)))
+  if ((lost > $STEAL)); then echo \"boat-run: others on its host take \$lost % of the CPU time of this VM\" >&2; exit 30; fi
+fi
+cd / && sudo -H -u dev env -i HOME=/home/dev USER=dev LANG=C.UTF-8 PATH=/usr/local/bin:/usr/bin:/bin setsid -f dev shared up </dev/null >/dev/null 2>&1 9>&-" 150 || code=$?
+  ((code)) || return 0
+  if ((code == 30)); then
+    if ((slow_vms == 2)); then say "the third slow VM, using it all the same: do not compare the times of this job"; return 0; fi
+    slow_vms=$((slow_vms + 1))
+    say "deleting $VM and taking another VM"
+  else
+    say "VM $VM is not clean after the job before, deleting it"
+  fi
+  # In a process of its own: if that fails, the job still goes to another VM.
+  ( admin; list_vms && delete_vm "$VM" ) || true
+  return 1
+}
+
 # prepare_vm [--start]: check that VM answers and is set up, or set it up.
 prepare_vm() {
   local code=0
   vm_exec 'test -e /opt/rewrite/ready' 30 || code=$?
-  ((code)) || return 0
+  if ((!code)); then clean_vm; return; fi
   if ((code != 1)); then say "VM $VM does not answer"; return 1; fi
   if [[ ${1:-} != --start ]]; then say "VM $VM is not set up, run boat-run --start"; return 1; fi
   # What boat-setup and a job use there, and nothing else that may lie around here.
@@ -378,6 +419,7 @@ prepare_vm() {
   vm_exec 'set -e; rm -rf /opt/rewrite/tools; mkdir -p /opt/rewrite/tools; cd /opt/rewrite/tools
     tar --no-same-owner -xzf /tmp/tools.tgz; chmod -R a+rX,a+x .; exec ./boat-setup' 600 ||
     fail "setup of $VM failed. Fix it and repeat --start, or delete the VM with --stop"
+  clean_vm
 }
 
 # start_vms <n>: make sure there are n, all set up.
@@ -580,6 +622,8 @@ if [[ ${1:-} != in-scope ]]; then
   used() { awk "/^MemTotal/{t=\$2} /^MemAvailable/{a=\$2} END{printf \"%d\", (t-a)/1024}" /proc/meminfo; }
   disk() { df -m --output=used / | tail -n 1 | tr -d " "; }
   rm -f /run/boat-job.used
+  stolen() { awk "/^cpu /{print \$9}" /proc/stat; }
+  stolen0=$(stolen)
   oom() { awk "/^oom_kill /{print \$2}" /proc/vmstat; }
   killed=$(oom)
   (
@@ -594,7 +638,7 @@ if [[ ${1:-} != in-scope ]]; then
       all=$all1 idle=$idle1
       now=$(used); if ((now > mem)); then mem=$now; fi
       now=$(disk); if ((now > most)); then most=$now; fi
-      echo "$n $busy $((all - all0)) $((idle - idle0)) $mem $most $(($(oom) - killed)) $(nproc)" >/run/boat-job.used.new
+      echo "$n $busy $((all - all0)) $((idle - idle0)) $mem $most $(($(oom) - killed)) $(nproc) $((($(stolen) - stolen0) * 100 / (all - all0 + 1)))" >/run/boat-job.used.new
       mv -f /run/boat-job.used.new /run/boat-job.used
     done
   ) >/dev/null 2>&1 &
@@ -607,6 +651,9 @@ if [[ ${1:-} != in-scope ]]; then
     cores=$(nproc)
     tenths=$(((all - idle) * cores * 10 / all))
     echo "boat-run: used $((tenths / 10)).$((tenths % 10)) of $cores cores on average, all of them $((busy * 100 / n)) % of the time; at most $mem of $(free -m | awk "/^Mem/{print \$2}") MB of memory, $((most / 1024)) GB of disk" >&2
+    # Time that other machines of the same host had. Without it, build times say little.
+    stolen=$((($(stolen) - stolen0) * 100 / all))
+    if ((stolen >= 10)); then echo "boat-run: this VM lost $stolen % of its CPU time to others on its host (steal): do not compare the times of this job" >&2; fi
   fi
   if ((killed > 0)); then echo "boat-run: $killed processes were KILLED FOR LACK OF MEMORY" >&2; fi
   if [[ -e /run/boat-job.full ]] || full 2>/dev/null; then
@@ -615,11 +662,16 @@ if [[ ${1:-} != in-scope ]]; then
   fi
   exec 9>/run/boat-job.lock
   flock 9
-  if [[ $(cat /run/boat-job.now) == "$num" ]]; then stop; fi   # background processes the job left
+  if [[ $(cat /run/boat-job.now) == "$num" ]]; then
+    stop   # background processes the job left
+    # The next job looks again, and only then does it matter if something is left.
+    if [[ -e /run/boat-clean ]]; then bash /run/boat-clean 9>&- || true; fi
+  fi
   exit "$code"
 fi
 [[ $(cat /run/boat-job.now) == "$num" ]] || exit 130
 [[ -e /opt/rewrite/ready ]] || { echo "boat-run: the VM is not set up, run boat-run --start" >&2; exit 3; }
+cd /   # `dev` may not read the folder that this starts in, and docker compose wants to
 as_dev() { sudo -H -u dev env -i HOME=/home/dev USER=dev LANG=C.UTF-8 PATH=/usr/local/bin:/usr/bin:/bin "$@"; }
 exports=$(as_dev dev lane-env "$spec")
 # One folder for all lanes, so that what a VM has built is of use to each of them: cargo
@@ -864,17 +916,17 @@ printf -v head 'num=%s\nsum=%s\nfull=%s\nspec=%q\ncmd=%q\n' "$num" "$sum" "$FULL
 # write_down <exit code> <ended|cancelled>: a line in jobs.log: when, lane, size, seconds on
 # the VM without its setup, exit code; the seconds billed with it; cores used on average,
 # % of the time with all of them busy, most memory and disk in MB, processes killed for
-# lack of memory; VM, and how it ended. `-` is not known, as after the loss of the VM.
+# lack of memory; VM, how it ended, and the % of its CPU time that others on the host took. `-` is not known, as after the loss of the VM.
 write_down() {
-  local how=$2 n busy all idle mem most killed cores used='- - - - -'
-  if read -r n busy all idle mem most killed cores < <(timeout -k 1 10 "$BOAT" --no-update --json exec "$VM" --timeout 8 -- \
+  local how=$2 n busy all idle mem most killed cores steal used='- - - - -'
+  if read -r n busy all idle mem most killed cores steal < <(timeout -k 1 10 "$BOAT" --no-update --json exec "$VM" --timeout 8 -- \
     cat /run/boat-job.used </dev/null | jq -j 'select(.exitCode == 0) | .stdout'; echo) && [[ -n $cores ]] && ((all > 0)); then
     n=$((busy * 100 / n)) busy=$(((all - idle) * cores * 10 / all))
     used="$((busy / 10)).$((busy % 10)) $n $mem $most $killed"
   elif [[ $1 == 3 && $how == ended ]]; then
     how=lost
   fi
-  echo "$(date +%FT%T) $LANE $SIZE $((SECONDS - began - waited)) $1 $(((SECONDS - taken) * HOUR[$SIZE] / 3600)) $used $VM $how" >>"$DIR/jobs.log" || true
+  echo "$(date +%FT%T) $LANE $SIZE $((SECONDS - began - waited)) $1 $(((SECONDS - taken) * HOUR[$SIZE] / 3600)) $used $VM $how ${steal:--}" >>"$DIR/jobs.log" || true
 }
 
 # In the background, so that a signal is handled at once and ends the job there.
@@ -886,7 +938,9 @@ cancel() {
   say "stopping the job on the VM"
   vm_exec "exec 9>/run/boat-job.lock; flock 9
     code=0; { echo $((num + 1)) >/run/boat-job.new && mv -fT /run/boat-job.new /run/boat-job.now; } || code=1
-    systemctl stop boat-job.scope 2>/dev/null; exit \$code" ||
+    systemctl stop boat-job.scope 2>/dev/null
+    if [[ -e /run/boat-clean ]]; then bash /run/boat-clean 9>&- || true; fi
+    exit \$code" ||
     say "could not stop it for sure. It may go on until $VM gets another job or is deleted"
   write_down 130 cancelled
   exit 130

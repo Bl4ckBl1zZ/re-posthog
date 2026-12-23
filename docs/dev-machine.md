@@ -138,6 +138,12 @@ Those were VMs with 4 CPUs. A new VM is ready after about 30 s, and the source i
 - If a VM's disk has under 1 GB free at any time during a job, the script says so,
   and a job that failed exits with 3 instead of its own code. Run it again.
 - A job runs only on the source that was just sent; the VM checks its sha256.
+- After a job, and again before the next one, `boat-clean` removes on the VM what the job left: processes, units,
+  all containers, networks, volumes and loop disks. The shared databases are then made anew. Images, build folders and
+  sccache stay. If something cannot be removed, or holds a port from 20000 to 29999, the VM is deleted
+  and the job takes another. `tools/dev/test-clean` proves it on a real VM.
+- Before a job, all cores of the VM are kept busy for 3 seconds. If others on its host take more than 20 % of that time
+  (steal), the job takes another VM, twice at most. From 10 % during the job, the script says so at the end: do not compare such times.
   plan. The last 40 of the 345 are for the final round: from 305 on, only lanes in
   `/home/dev/state/boat/first` get a new VM or more time on one. The script refuses to start or extend a VM beyond these. The time that
   running VMs have left counts as used. If it cannot create one, the job waits for
@@ -157,7 +163,7 @@ Those were VMs with 4 CPUs. A new VM is ready after about 30 s, and the source i
 - `jobs.log` beside it has a line for each job, also for those that were cancelled or lost their VM: when,
   lane, size, seconds, exit code, seconds billed, cores used on average, % of the time with all
   cores busy, most memory and disk in MB, processes killed for lack of memory, VM, and `ended`,
-  `cancelled` or `lost`. `-` is not known. Lines from before 23 December, 15:30, end after the exit code.
+  `cancelled` or `lost`, and the % of its CPU time that others took. `-` is not known. Lines from before 23 December, 15:30, end after the exit code.
 - A `pending-` line in `vms-v2` is a creation whose VM is not known yet. It counts as a VM
   and an hour. The next call finds the VM by its name; if none shows up, the line
   goes away after 65 minutes.

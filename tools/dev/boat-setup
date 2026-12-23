@@ -25,6 +25,10 @@ ln -sfn "$here" /opt/rewrite/dev
 ln -sf /opt/rewrite/dev/dev /usr/local/bin/dev
 
 databases() {
+  # Without it Postgres is process 1, takes a health check that was cut off on a busy VM for
+  # a crash of its own, and ends all connections. Only here: on the PC this would make the
+  # shared Postgres anew, under the lanes that use it.
+  grep -q '^    init: true' "$here/compose.yaml" || sed -i 's/^    container_name: .*-postgres$/&\n    init: true/' "$here/compose.yaml"
   as_dev dev shared up 2>&1 | grep -vE 'Pull|Extract|Download|Wait|Verif' || true
   # A slow first start counts as unhealthy for some seconds.
   for _ in {1..30}; do if as_dev dev shared status >/dev/null; then break; fi; sleep 2; done
