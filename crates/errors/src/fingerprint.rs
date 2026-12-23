@@ -17,8 +17,24 @@ pub struct Fingerprint {
     pub value: String,
     /// `None` if a person or a rule decided.
     pub version: Option<&'static str>,
-    /// What went into it, for the web app.
-    pub record: Value,
+    decided_by: Value,
+}
+
+impl Fingerprint {
+    /// What went into it, for the web app. `list` and `lib` are what it was made of. It is as
+    /// long as the list, so it is only made for the one that counts.
+    pub fn record(&self, list: &[Exception], lib: Option<&str>) -> Value {
+        let Some(version) = self.version else {
+            return self.decided_by.clone();
+        };
+        let old = version.ends_with("_legacy").then(|| old_order(list, lib));
+        let old = old.flatten();
+        let mut record = vec![];
+        compute(old.as_deref().unwrap_or(list), lib, version, |one| {
+            record.push(one());
+        });
+        record.into()
+    }
 }
 
 /// Given by the client.
@@ -27,11 +43,10 @@ pub fn manual(value: &str) -> Fingerprint {
         true => hex(&Sha512::digest(value)),
         false => value.replace('\0', "\u{fffd}"),
     };
-    let record = json!([{"type": "manual"}]);
     Fingerprint {
         value,
         version: None,
-        record,
+        decided_by: json!([{"type": "manual"}]),
     }
 }
 
@@ -39,7 +54,7 @@ pub fn custom(rule: Uuid) -> Fingerprint {
     Fingerprint {
         value: format!("custom-rule:{rule}"),
         version: None,
-        record: json!([{"type": "custom", "rule_id": rule}]),
+        decided_by: json!([{"type": "custom", "rule_id": rule}]),
     }
 }
 
@@ -47,17 +62,23 @@ pub fn custom(rule: Uuid) -> Fingerprint {
 pub fn automatic(list: &[Exception], lib: Option<&str>) -> Vec<Fingerprint> {
     let old = old_order(list, lib);
     let old = old.as_deref();
-    let mut all = vec![compute(list, lib, "v2")];
-    all.extend(old.map(|old| compute(old, lib, "v2_legacy")));
-    all.push(compute(list, lib, "v1"));
-    all.extend(old.map(|old| compute(old, lib, "v1_legacy")));
+    let one = |list, version| compute(list, lib, version, |_| {});
+    let mut all = vec![one(list, "v2")];
+    all.extend(old.map(|old| one(old, "v2_legacy")));
+    all.push(one(list, "v1"));
+    all.extend(old.map(|old| one(old, "v1_legacy")));
     all
 }
 
-fn compute(list: &[Exception], lib: Option<&str>, version: &'static str) -> Fingerprint {
+/// `record` can ask for each part of the record.
+fn compute(
+    list: &[Exception],
+    lib: Option<&str>,
+    version: &'static str,
+    mut record: impl FnMut(&dyn Fn() -> Value),
+) -> Fingerprint {
     let is_new = version.starts_with("v2");
     let mut hash = Sha512::new();
-    let mut record = vec![];
     for exception in list {
         let kind = match version == "v2" && lib == Some("posthog-elixir") {
             true => without_process(&exception.kind),
@@ -73,7 +94,7 @@ fn compute(list: &[Exception], lib: Option<&str>, version: &'static str) -> Fing
             }
             pieces.push("Exception Message");
         }
-        record.push(json!({"type": "exception", "id": exception.id, "pieces": pieces}));
+        record(&|| json!({"type": "exception", "id": exception.id, "pieces": pieces}));
         let frames = exception.frames();
         let chosen = match is_new {
             true => frames.iter().collect(),
@@ -81,13 +102,13 @@ fn compute(list: &[Exception], lib: Option<&str>, version: &'static str) -> Fing
         };
         for frame in chosen {
             let pieces = add_frame(&mut hash, frame, is_new);
-            record.push(json!({"type": "frame", "raw_id": frame.raw_id, "pieces": pieces}));
+            record(&|| json!({"type": "frame", "raw_id": frame.raw_id, "pieces": pieces}));
         }
     }
     Fingerprint {
         value: hex(&hash.finalize()),
         version: Some(version),
-        record: record.into(),
+        decided_by: Value::Null,
     }
 }
 
@@ -187,7 +208,7 @@ mod tests {
     }
 
     fn list(kind: &str, value: &str, frames: Option<Value>) -> Vec<Exception> {
-        let mut list = parse(&json!([{"type": kind, "value": value}])).unwrap();
+        let (mut list, _) = parse(&json!([{"type": kind, "value": value}])).unwrap();
         list[0].stack = frames.map(|frames| Stack::Resolved {
             frames: serde_json::from_value(frames).unwrap(),
         });

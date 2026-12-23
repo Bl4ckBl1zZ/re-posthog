@@ -19,7 +19,7 @@ use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 use tokio::process::Command;
 use zip::ZipArchive;
 
-use crate::symbols::{FULL_NAME, Quick, rust_name, script_and_map, unpack};
+use crate::symbols::{FULL_NAME, Quick, ignored, rust_name, script_and_map, unpack};
 
 /// What the program is started with to be the reader.
 pub const COMMAND: &str = "read-source-map";
@@ -66,8 +66,16 @@ fn answer() -> Option<()> {
         Quick::SCRIPT => {
             let (script, map) = script_and_map(&file).ok()?;
             drop(file);
+            let ignored = serde_json::to_vec(&ignored(&map)).ok()?;
+            Quick::start(&mut data, Quick::SCRIPT, &ignored).ok()?;
             let writer = SourceMapCacheWriter::new(&script, &map).ok()?;
             writer.serialize(&mut data).ok()?;
+        }
+        Quick::PROGUARD => {
+            let mapping = proguard::ProguardMapping::new(&file);
+            mapping.is_valid().then_some(())?;
+            Quick::start(&mut data, Quick::PROGUARD, b"null").ok()?;
+            proguard::ProguardCache::write(&mapping, &mut data).ok()?;
         }
         _ => program(file, &mut data)?,
     }
@@ -203,13 +211,18 @@ fn command() -> std::io::Result<Command> {
     Ok(command)
 }
 
-/// The quick form of a file. A script and its map are one text after the other.
+/// The quick form of a file, as [`Quick`] says. A script and its map are one text after the other.
 pub async fn read(kind: u8, file: Vec<u8>) -> Result<Vec<u8>, &'static str> {
     let (time, failed, too_long) = match kind {
         Quick::SCRIPT => (
             TIME,
             "The source map cannot be read",
             "The source map takes too long to read",
+        ),
+        Quick::PROGUARD => (
+            LONG_TIME,
+            "The ProGuard mapping cannot be read",
+            "The ProGuard mapping takes too long to read",
         ),
         _ => (
             LONG_TIME,

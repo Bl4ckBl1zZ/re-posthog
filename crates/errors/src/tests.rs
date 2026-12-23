@@ -312,7 +312,7 @@ async fn the_client_can_choose_the_fingerprint() {
 #[tokio::test]
 async fn issues_copied_from_posthog_go_on() {
     let s = setup().await;
-    let list = crate::stack::parse(&error("Old", "id 12")["$exception_list"]).unwrap();
+    let (list, _) = crate::stack::parse(&error("Old", "id 12")["$exception_list"]).unwrap();
     let old = crate::fingerprint::automatic(&list, None).pop().unwrap();
     assert_eq!(old.version, Some("v1"));
     let id = Uuid::now_v7();
@@ -672,6 +672,189 @@ async fn names_that_refer_to_themselves() {
         assert_eq!(frames[0]["resolved_name"], expected);
         assert_eq!(frames[1400]["resolved_name"], name);
     }
+}
+
+/// Little from outside must not become much.
+#[tokio::test]
+async fn many_small_frames() {
+    let s = setup().await;
+    let event = |frames: Vec<Value>| {
+        json!({"$exception_list": [{"type": "E", "value": "v",
+            "stacktrace": {"type": "raw", "frames": frames}}]})
+    };
+    let mut frames = vec![json!({}); 300_000];
+    frames[0] = json!({"platform": "custom", "function": "first"});
+    frames[299_999] = json!({"platform": "custom", "function": "last"});
+    let done = s.process(&event(frames), Utc::now()).await.unwrap();
+    assert!(done.to_string().len() < 2_000_000);
+    assert!(
+        done["$cymbal_errors"][0]
+            .as_str()
+            .unwrap()
+            .contains("too long")
+    );
+    let kept = done["$exception_list"][0]["stacktrace"]["frames"].as_array();
+    let kept = kept.unwrap();
+    assert_eq!(kept.len(), 2000);
+    assert_eq!(kept[0]["mangled_name"], "first");
+    assert_eq!(kept[1999]["mangled_name"], "last");
+
+    let list = json!({"$exception_list": vec![json!({"type": "E"}); 100_000]});
+    let done = s.process(&list, Utc::now()).await.unwrap();
+    assert_eq!(done["$exception_list"].as_array().unwrap().len(), 100);
+
+    // Each is within the limit of one event.
+    let item = |event: &Value| Item {
+        uuid: Uuid::new_v4(),
+        timestamp: Utc::now(),
+        is_historical: false,
+        properties: event.to_string(),
+    };
+    let many: Vec<Item> = (0..100)
+        .map(|_| item(&event(vec![json!({}); 1000])))
+        .collect();
+    let outcomes = s.processor.process(s.team.id, &many).await.unwrap();
+    let texts = outcomes.iter().map(|outcome| match outcome {
+        Outcome::Stored(text) => text,
+        _ => panic!("every event is stored"),
+    });
+    let (done, late): (Vec<_>, Vec<_>) =
+        texts.partition(|text| text.contains("$exception_issue_id"));
+    assert_eq!(done.len(), 59);
+    // Even without names they are too long for what they were.
+    assert!(
+        done.iter()
+            .all(|text| text.len() < 5000 && text.contains("as it came"))
+    );
+    assert!(
+        late.iter()
+            .all(|text| text.len() < 5000 && text.contains("same time"))
+    );
+}
+
+/// Also what nobody has thought of holds the others for a moment only, and once.
+#[tokio::test]
+async fn an_exception_that_does_not_end() {
+    let s = setup().await;
+    let values = ["one", "takes too long", "two", "ends its thread", "three"];
+    let items: Vec<Item> = values
+        .iter()
+        .map(|value| Item {
+            uuid: Uuid::new_v4(),
+            timestamp: Utc::now(),
+            is_historical: false,
+            properties: json!({"$exception_list": [{"type": "E", "value": value}]}).to_string(),
+        })
+        .collect();
+    let check = async |bad: &str| {
+        let start = std::time::Instant::now();
+        let outcomes = s.processor.process(s.team.id, &items).await.unwrap();
+        for (n, outcome) in outcomes.iter().enumerate() {
+            let Outcome::Stored(text) = outcome else {
+                panic!("every event is stored");
+            };
+            assert!(text.contains(values[n]), "{text}");
+            assert_eq!(text.contains("$exception_issue_id"), n % 2 == 0, "{text}");
+            assert_eq!(text.contains(bad), n % 2 == 1, "{text}");
+        }
+        start.elapsed()
+    };
+    assert!(check("not work on it in time").await < Duration::from_secs(8));
+    let count = async || -> i64 {
+        sqlx::query_scalar("SELECT count(*) FROM error_attempts WHERE team_id = $1")
+            .bind(s.team.id)
+            .fetch_one(&s.context.postgres)
+            .await
+            .unwrap()
+    };
+    assert_eq!(count().await, 2);
+
+    // As if the server had ended with the same batch, once and then again.
+    for tries in [1, 5] {
+        sqlx::query(
+            "INSERT INTO error_attempts (team_id, event, is_batch, tries) VALUES ($1, $2, true, $3)",
+        )
+        .bind(s.team.id)
+        .bind(items[0].uuid)
+        .bind(tries)
+        .execute(&s.context.postgres)
+        .await
+        .unwrap();
+        let time = check("the server ended while").await;
+        assert!(time < Duration::from_secs(1), "{time:?}");
+        assert_eq!(count().await, 2);
+    }
+}
+
+/// The id of an image and what a map says are in every frame that uses them.
+#[tokio::test]
+async fn long_names_for_many_frames() {
+    let s = setup().await;
+    let frame = |column: u32| {
+        json!({"platform": "web:javascript", "chunk_id": "long", "function": "t",
+            "filename": "https://a.test/a.js", "lineno": 1, "colno": column})
+    };
+    let map = json!({"version": 3, "sources": ["s".repeat(3 << 20)], "names": [],
+        "sourcesContent": [format!("{}\n", "x".repeat(400)).repeat(40)],
+        "mappings": "AAoBA"});
+    let packed = pack("a()", &map.to_string()).unwrap();
+    s.upload("long", packed, "long").await;
+    let event = |from: u32| {
+        json!({"$exception_list": [{"type": "E", "value": "v", "stacktrace": {"type": "raw",
+            "frames": (from..from + 1900).map(frame).collect::<Vec<_>>()}}]})
+    };
+    let item = |event: Value| Item {
+        uuid: Uuid::new_v4(),
+        timestamp: Utc::now(),
+        is_historical: false,
+        properties: event.to_string(),
+    };
+    let many: Vec<Item> = (0..8).map(|n| item(event(1 + n * 1900))).collect();
+    let outcomes = s.processor.process(s.team.id, &many).await.unwrap();
+    let texts: Vec<_> = outcomes
+        .iter()
+        .map(|outcome| match outcome {
+            Outcome::Stored(text) => text.as_str(),
+            _ => panic!("every event is stored"),
+        })
+        .collect();
+    // However it gets long.
+    for (item, text) in many.iter().zip(&texts) {
+        assert!(text.len() <= (64 << 10) + 20 * item.properties.len());
+        assert!(text.contains("$exception_issue_id"));
+    }
+    assert!(texts[0].contains(&"s".repeat(4096)));
+    assert!(texts[0].contains("Too many frames"));
+
+    // One byte of the map is six in the event.
+    let map = json!({"version": 3, "sources": ["\u{1}".repeat(5000)], "names": [],
+        "sourcesContent": ["a()"], "mappings": "AAAA"});
+    let packed = pack("a()", &map.to_string()).unwrap();
+    s.upload("odd", packed, "odd").await;
+    let mut event = event(1);
+    for frame in event["$exception_list"][0]["stacktrace"]["frames"]
+        .as_array_mut()
+        .unwrap()
+    {
+        frame["chunk_id"] = "odd".into();
+    }
+    let done = s.process(&event, Utc::now()).await.unwrap();
+    assert!(
+        done["$cymbal_errors"][0]
+            .as_str()
+            .unwrap()
+            .contains("as it came")
+    );
+    assert_eq!(done["$exception_list"], event["$exception_list"]);
+    assert!(done["$exception_issue_id"].is_string());
+
+    let native = json!({"platform": "native", "function": "f", "instruction_addr": "0x5010",
+        "image_addr": "0x5000"});
+    let event = json!({"$debug_images": [{"debug_id": "i".repeat(900_000), "image_addr": "0x5000"}],
+        "$exception_list": [{"type": "E", "value": "v", "stacktrace": {"type": "raw",
+            "frames": vec![native; 1900]}}]});
+    let done = s.process(&event, Utc::now()).await.unwrap();
+    assert!(done.to_string().len() < 4_000_000);
 }
 
 #[tokio::test]

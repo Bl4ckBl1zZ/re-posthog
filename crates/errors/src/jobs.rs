@@ -42,6 +42,7 @@ impl JobHandler for Clean {
             "DELETE FROM error_symbol_sets \
              WHERE is_fetched AND last_used < now() - interval '30 days'",
             "DELETE FROM error_frames WHERE seen_at < now() - interval '90 days' AND NOT is_copied",
+            "DELETE FROM error_attempts WHERE created_at < now() - interval '7 days'",
         ] {
             let done = sqlx::query(sql).execute(&context.postgres).await;
             done.map_err(retry)?;
