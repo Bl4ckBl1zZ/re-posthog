@@ -87,6 +87,7 @@ when it is solved. No row for what works as in PostHog.
 | Funnels have no correlation analysis | Not built | No list of the events and properties that go with converting or not | Break the funnel down by a property, or open the paths of those who got lost |
 | Persons behind stickiness are those of one series; paths of funnels do not name recordings | Not built | A shorter list, no link to a recording | Open the person |
 | Column names that you did not choose are written as in your SQL | Clearer | Another title in a CSV file | Use `AS` |
+| `person.id` in SQL keeps people without a profile apart | PostHog gives them all the same empty id, so it counts them as one person | `count(DISTINCT person.id)` is larger here, and groups by `person.id` have no large one for all of them. `person_id` counts the same in both | - |
 | `created_at` of a person has milliseconds | PostHog cuts them | Differences below a second | - |
 | A batch with an event that is too large keeps all others | PostHog loses those after it | 413, but the rest is stored | Send smaller events |
 | Only negative criteria are allowed in a cohort; persons without a profile are never members; a new criterion cannot name a deleted cohort or action, or have a number above 1e308 | Clearer | Other members than PostHog in such cohorts, or an error when saving. PostHog saves the number and then never calculates the cohort | [cohorts.md](cohorts.md) |

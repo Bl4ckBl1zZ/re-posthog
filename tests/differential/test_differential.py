@@ -152,7 +152,11 @@ class CompareTest(unittest.TestCase):
                                  ("more/x/n", None, 40.7535, False),
                                  ("persons/x/t", "2026-11-10T17:21:12.000+00:00", "2026-11-10T17:21:12.860+00:00", True),
                                  ("persons/x/t", "2026-11-10T17:21:13.000+00:00", "2026-11-10T17:21:12.860+00:00", False),
-                                 ("persons/x/t", "2026-11-10T17:21:12.860+00:00", "2026-11-10T17:21:12.000+00:00", False)):
+                                 ("persons/x/t", "2026-11-10T17:21:12.860+00:00", "2026-11-10T17:21:12.000+00:00", False),
+                                 ("persons/x/t", "2026-11-10T17:21:12Z", "2026-11-10T17:21:12.860000Z", True),
+                                 ("persons/x/t", "2026-11-10T17:21:13Z", "2026-11-10T17:21:12.860000Z", False),
+                                 ("persons/x/t", "2026-11-10T17:21:12.86Z", "2026-11-10T17:21:12.860000Z", False),
+                                 ("persons/x/t", "2026-11-10T17:21:12.8Z", "2026-11-10T17:21:12.860000Z", False)):
             self.assertEqual(bool(rules.find(path, a, b)), fine, (path, a, b))
         self.assertFalse(list(compare.differences({"has_more": None}, {"has_more": False}, "more/x")))
         self.assertTrue(list(compare.differences({"has_more": None}, {"has_more": True}, "more/x")))
@@ -673,6 +677,38 @@ class WideTest(unittest.TestCase):
         failures = compare.compare({"meta": meta, "random": theirs}, {"meta": meta, "random": ours}, rules)[0]
         self.assertEqual(compare.tally({"random": theirs}, failures, rules), [
             "random: 6 questions, 2 equal (1 but for the order of ties), 1 equal by a rule, 1 refused by a, 2 different", "       1 by random/*/rows"])
+
+    def test_json_in_sql_may_have_its_keys_in_another_order(self):
+        text = '{"n": 1, "a": [1, "x"], "o": {"p": null, "q": true}}'
+        for other, same in (('{"o":{"q":true,"p":null},"a":[1,"x"],"n":1}', True), (text.replace(" ", ""), True), ('{"n":1.0,"a":[1,"x"],"o":{"p":null,"q":true}}', True),
+                            (text.replace('"n": 1', '"n": "1"'), False), (text.replace('"n": 1', '"n": true'), False),
+                            (text.replace('"p": null, ', ""), False), (text.replace('[1, "x"]', '["x", 1]'), False),
+                            (text.replace('"q": true', '"q": 1'), False), (text.replace("null", '"null"'), False),
+                            (text.replace('"n": 1', '"n": 1, "n": 1'), False), (text[:-1], False), ("[1]", False)):
+            self.assertEqual(compare.same_json(text, other), same, other)
+        self.assertFalse(compare.same_json("1", "1.0"), "neither an object nor a list")
+        self.assertFalse(compare.same_json('{"a": 1}', {"a": 1}), "text on both sides")
+
+        def compared(section, theirs, ours):
+            meta, rules = {"seed": 1, "events": 1, "namespace": "r~", "sections": [section]}, compare.Accepted()
+            sides = [{"meta": meta, section: {"x": {"rows": rows}}} for rows in (theirs, ours)]
+            kept = json.dumps(sides[1])
+            failures = compare.compare(*sides, rules)[0]
+            self.assertEqual(json.dumps(sides[1]), kept, "the recording itself stays")
+            return failures, compare.tally({section: sides[0][section]}, failures, rules)[0]
+
+        rows = [["e", '{"a":1,"b":2}'], ["f", "x"]], [["e", '{"b":2,"a":1}'], ["f", "x"]]
+        self.assertEqual(compared("sql", *rows), ([], "sql: 1 questions, 1 equal (0 but for the order of ties, 1 but for the order of JSON keys), "
+                                                      "0 equal by a rule, 0 refused by a, 0 different"))
+        self.assertEqual(len(compared("queries", *rows)[0]), 1, "only in sql")
+        self.assertEqual(len(compared("sql", rows[0], [*rows[1][:1], ["f", "y"]])[0]), 1)
+
+    def test_a_counted_answer_in_sql(self):
+        rule = '[[accept]]\npath = "sql/x/rows"\nours = "{}"\nreason = "only for this test, long enough"\n'.format(compare.fingerprint([[67]]))
+        meta = {"seed": 1, "events": 1, "namespace": "r~", "sections": ["sql"]}
+        for ours, count in (([[67]], 0), ([[66]], 1)):
+            sides = [{"meta": meta, "sql": {"x": {"rows": rows, "count": 1}}} for rows in ([[63]], ours)]
+            self.assertEqual(len(compare.compare(*sides, compare.Accepted(rule))[0]), count)
 
     def test_people_of_a_refused_question(self):
         meta = {"seed": 1, "events": 1, "namespace": "r~", "sections": ["random", "people"]}

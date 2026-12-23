@@ -57,7 +57,10 @@ it again:
 
     python3 -I tests/differential/sql_questions.py --to FILE -o sql.json.gz --parts FOLDER
 
-It compares rows, the names of columns, types and the number of rows. Floats may differ by 1 in 10^11.
+It compares rows, the names of columns, types and the number of rows. Floats may differ by 1 in 10^11,
+and JSON text may have its keys in another order: the last line says in how many questions.
+`sql_questions_next.json` collects questions for the next recording. Nothing reads it yet: changing
+`sql_questions.json` makes the present one useless.
 
 After a change to `traffic.py` or `definitions.py` the snapshots must be recorded
 again with the real PostHog.
