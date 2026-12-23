@@ -12,7 +12,7 @@ use std::sync::Arc;
 
 use app_core::config::Config;
 use app_core::ids::TeamId;
-use app_errors::{Item, Outcome, Processor};
+use app_errors::{Item, Outcome, Patience, Processor};
 use common::Fixture;
 use serde_json::{Value, json};
 use uuid::Uuid;
@@ -77,6 +77,7 @@ async fn last_frame(processor: &Processor, properties: Value) -> Value {
         timestamp: chrono::Utc::now(),
         is_historical: false,
         properties: properties.to_string(),
+        patience: Patience::Here,
     }];
     let outcome = processor
         .process(TeamId(1), &items)
