@@ -151,9 +151,9 @@ test('a page of its own has a link and no conditions', async () => {
   await user.click(screen.getByRole('switch', { name: /Spread the responses/ }))
   await user.click(screen.getByRole('button', { name: 'Save' }))
   expect(await screen.findByText(`${window.location.origin}/external_surveys/0190aaaa-0000-7000-8000-000000000002`)).toBeTruthy()
-  expect(world.requests.find(({ method }) => method === 'PATCH')?.body).toMatchObject({
+  // The draft had no conditions, so there is nothing to clear.
+  expect(world.requests.find(({ method }) => method === 'PATCH')?.body).toEqual({
     type: 'external_survey',
-    conditions: {},
     enable_iframe_embedding: true,
     response_sampling_limit: 100,
     response_sampling_interval: 1,

@@ -207,12 +207,19 @@ pub async fn page(context: &Context, id: Uuid) -> Result<Option<Arc<Page>>, ApiE
         let Some(team) = context.teams.by_id(TeamId(row.team_id)).await? else {
             return Ok(None);
         };
+        let (language, is_open) = (row.base_language.clone(), row.is_open);
+        let can_embed = row.enable_iframe_embedding;
+        let mut survey = show(row);
+        // The page asks for no flags.
+        if let Some(survey) = survey.as_object_mut() {
+            survey.retain(|name, _| !name.ends_with("_flag_key"));
+        }
         Ok(Some(Arc::new(Page {
             token: team.api_token.clone(),
-            language: row.base_language.clone(),
-            is_open: row.is_open,
-            can_embed: row.enable_iframe_embedding,
-            survey: show(row),
+            language,
+            is_open,
+            can_embed,
+            survey,
         })))
     };
     let found = PAGES.try_get_with(id, read).await;
