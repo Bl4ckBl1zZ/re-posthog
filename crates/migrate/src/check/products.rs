@@ -34,14 +34,6 @@ pub fn numbered(name: &str, prefix: &str) -> bool {
 
 pub const PRODUCTS: &[Product] = &[
     Product {
-        name: "error tracking",
-        since: "v2",
-        tables: |_| false,
-        events: Some("event = '$exception'"),
-        postgres: |name| name.starts_with("posthog_errortracking"),
-        left_behind: "its events are copied, its issues, rules and source maps are not",
-    },
-    Product {
         name: "AI",
         since: "v3",
         tables: |name| matches!(name, "sharded_ai_events" | "ai_events"),

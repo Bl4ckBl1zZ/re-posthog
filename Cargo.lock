@@ -255,6 +255,7 @@ dependencies = [
  "utoipa",
  "utoipa-axum",
  "uuid",
+ "wiremock",
 ]
 
 [[package]]
@@ -562,8 +563,11 @@ name = "app-migrate"
 version = "0.1.0"
 dependencies = [
  "anyhow",
+ "app-alerts",
  "app-capture",
  "app-core",
+ "app-destinations",
+ "app-errors",
  "app-flags",
  "app-ingest",
  "app-jobs",

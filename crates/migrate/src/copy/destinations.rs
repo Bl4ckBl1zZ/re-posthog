@@ -271,8 +271,9 @@ fn convert(old: &Old, given: &Map<String, Value>) -> Option<Converted> {
                     .push("have a version in HTML. The new instance only sends the text");
             }
             if !field("cc").is_empty() || !field("bcc").is_empty() {
-                made.hints
-                    .push("have more recipients as copies, who get nothing. Add them to the others");
+                made.hints.push(
+                    "have more recipients as copies, who get nothing. Add them to the others",
+                );
             }
             if !made.inputs.contains_key("text") {
                 made.problem = Some(
@@ -312,7 +313,10 @@ fn convert(old: &Old, given: &Map<String, Value>) -> Option<Converted> {
 /// What the function has around its template.
 fn unfit(old: &Old) -> Option<&'static str> {
     let filters = old.get("filters");
-    if filters["source"].as_str().is_some_and(|name| name != "events") {
+    if filters["source"]
+        .as_str()
+        .is_some_and(|name| name != "events")
+    {
         return Some("wait for something else than events. They stay switched off");
     }
     if !is_blank(old.get("mappings")) {
@@ -333,7 +337,9 @@ fn unfit(old: &Old) -> Option<&'static str> {
         id.as_i64().or_else(|| id.as_str()?.trim().parse().ok())
     });
     // Only the form counts here, so any step does.
-    let actions: HashMap<i64, Value> = ids.map(|id| (id, json!([{"event": "$pageview"}]))).collect();
+    let actions: HashMap<i64, Value> = ids
+        .map(|id| (id, json!([{"event": "$pageview"}])))
+        .collect();
     let is_known = Filter::parse(&filter_of(old), &actions, &Value::Null).is_ok();
     (!is_known).then_some(UNKNOWN)
 }
@@ -401,7 +407,8 @@ fn destination(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
     }
     let code = old.any_text(&["hog"]).trim();
     let mut known = cx.side(TEMPLATES, "template_id", old).iter();
-    let has_own = !code.is_empty() && known.len() > 0 && !known.any(|t| t.any_text(&["code"]).trim() == code);
+    let has_own =
+        !code.is_empty() && known.len() > 0 && !known.any(|t| t.any_text(&["code"]).trim() == code);
     if has_own {
         let reason = "have code that differs from their template, from an older version or by \
                       hand. Only their inputs were copied: compare a message of each";
@@ -409,7 +416,9 @@ fn destination(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
     }
     let sealed = (!made.secret.is_empty()).then(|| {
         let text = Value::Object(made.secret).to_string();
-        cx.env.secrets.seal_text(&format!("destination:{id}"), &text)
+        cx.env
+            .secrets
+            .seal_text(&format!("destination:{id}"), &text)
     });
     // The first says that it starts by itself.
     let reason = match made.problem {
@@ -462,7 +471,10 @@ mod tests {
     #[test]
     fn liquid_with_names_only_becomes_ours() {
         let text = liquid("Hi {{ person.properties.$name }}, {x}");
-        assert_eq!(text.as_deref(), Some(r"Hi {person.properties.$name}, \{x\}"));
+        assert_eq!(
+            text.as_deref(),
+            Some(r"Hi {person.properties.$name}, \{x\}")
+        );
         assert_eq!(liquid("{{ event.event | upcase }}"), None);
         assert_eq!(liquid("{% if x %}"), None);
         assert_eq!(liquid("{{ open"), None);
@@ -480,7 +492,10 @@ mod tests {
         assert_eq!(made.problem, None);
         assert_eq!(made.template, "webhook");
         assert_eq!(made.inputs["headers"], json!({"X-A": "1"}));
-        assert_eq!(made.secret["secret_headers"]["Authorization"], "Bearer {made-up}");
+        assert_eq!(
+            made.secret["secret_headers"]["Authorization"],
+            "Bearer {made-up}"
+        );
         let text = converted(json!({"template_id": "template-webhook", "inputs": {
             "url": {"value": "https://example.test"}, "body": {"value": "a={event.event}"},
             "headers": {"value": {"content-type": "text/plain"}},
@@ -497,7 +512,9 @@ mod tests {
         let teams = |more: Value| {
             let mut row = json!({"template_id": "template-microsoft-teams", "inputs": {
                 "webhookUrl": {"value": "https://example.test/a"}, "text": {"value": "x"}}});
-            row.as_object_mut().expect("a map").extend(more.as_object().cloned().unwrap_or_default());
+            row.as_object_mut()
+                .expect("a map")
+                .extend(more.as_object().cloned().unwrap_or_default());
             converted(row).expect("teams").problem.is_some()
         };
         assert!(!teams(json!({})));
@@ -513,8 +530,14 @@ mod tests {
 
     #[test]
     fn names_in_findings_are_never_what_somebody_typed() {
-        assert_eq!(template_of(&old(json!({"template_id": "template-hubspot"}))), "template-hubspot");
-        assert_eq!(template_of(&old(json!({"template_id": "My Secret"}))), "own code");
+        assert_eq!(
+            template_of(&old(json!({"template_id": "template-hubspot"}))),
+            "template-hubspot"
+        );
+        assert_eq!(
+            template_of(&old(json!({"template_id": "My Secret"}))),
+            "own code"
+        );
         assert_eq!(template_of(&old(json!({}))), "own code");
     }
 }

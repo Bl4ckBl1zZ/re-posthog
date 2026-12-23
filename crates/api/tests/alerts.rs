@@ -84,7 +84,10 @@ impl Person {
 async fn insights_over_their_limit_send_one_message_each() {
     let receiver = MockServer::start().await;
     let ok = || ResponseTemplate::new(200);
-    Mock::given(method("POST")).respond_with(ok()).mount(&receiver).await;
+    Mock::given(method("POST"))
+        .respond_with(ok())
+        .mount(&receiver)
+        .await;
 
     let data = tempfile::tempdir().unwrap();
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -144,23 +147,51 @@ async fn insights_over_their_limit_send_one_message_each() {
     let sql = person.insight("All", "DataVisualizationNode", count).await;
 
     let absolute = json!({"type": "absolute_value"});
-    let limits = |kind: &str, lower: Value, upper: Value| {
-        json!({"configuration": {"type": kind, "bounds": {"lower": lower, "upper": upper}}})
-    };
+    let limits = |kind: &str, lower: Value, upper: Value| json!({"configuration": {"type": kind, "bounds": {"lower": lower, "upper": upper}}});
     let mut alerts = vec![];
     for (name, insight, condition, threshold) in [
-        ("trend", trend, absolute.clone(), limits("absolute", Value::Null, json!(3))),
-        ("funnel", funnel, absolute.clone(), limits("absolute", json!(30), Value::Null)),
-        ("sql", sql, absolute.clone(), limits("absolute", Value::Null, json!(9))),
-        ("rise", trend, json!({"type": "relative_increase"}), limits("percentage", Value::Null, json!(0.5))),
-        ("quiet", trend, absolute, limits("absolute", json!(1), json!(4))),
+        (
+            "trend",
+            trend,
+            absolute.clone(),
+            limits("absolute", Value::Null, json!(3)),
+        ),
+        (
+            "funnel",
+            funnel,
+            absolute.clone(),
+            limits("absolute", json!(30), Value::Null),
+        ),
+        (
+            "sql",
+            sql,
+            absolute.clone(),
+            limits("absolute", Value::Null, json!(9)),
+        ),
+        (
+            "rise",
+            trend,
+            json!({"type": "relative_increase"}),
+            limits("percentage", Value::Null, json!(0.5)),
+        ),
+        (
+            "quiet",
+            trend,
+            absolute,
+            limits("absolute", json!(1), json!(4)),
+        ),
     ] {
         // With the address first, so that the check at once has somebody to tell.
         let alert = json!({"name": name, "insight": insight, "subscribed_users": [],
             "condition": condition, "threshold": threshold, "enabled": false});
-        let id = person.post("alerts", alert).await["id"].as_str().unwrap().to_owned();
+        let id = person.post("alerts", alert).await["id"]
+            .as_str()
+            .unwrap()
+            .to_owned();
         let hook = json!({"type": "webhook", "webhook_url": format!("{}/{name}", receiver.uri())});
-        person.post(&format!("alerts/{id}/destinations"), hook).await;
+        person
+            .post(&format!("alerts/{id}/destinations"), hook)
+            .await;
         let one = format!("/api/projects/{}/alerts/{id}/", person.project);
         person.send("PATCH", &one, json!({"enabled": true})).await;
         alerts.push((name, one));
@@ -173,7 +204,11 @@ async fn insights_over_their_limit_send_one_message_each() {
         })
         .await;
         let value = &alert["checks"][0]["calculated_value"];
-        let state = if *name == "quiet" { "Not firing" } else { "Firing" };
+        let state = if *name == "quiet" {
+            "Not firing"
+        } else {
+            "Firing"
+        };
         assert_eq!(alert["state"], state, "{alert}");
         let expected = match *name {
             "trend" | "quiet" => json!(4.0),
@@ -192,7 +227,10 @@ async fn insights_over_their_limit_send_one_message_each() {
         });
         bodies.collect::<Vec<_>>()
     };
-    until("four messages", async || (messages().await.len() >= 4).then_some(())).await;
+    until("four messages", async || {
+        (messages().await.len() >= 4).then_some(())
+    })
+    .await;
     // Another look, as after a restart, finds nothing that is due.
     let config = std::env::var("DATABASE_URL").unwrap();
     let pool = sqlx::PgPool::connect(&config).await.unwrap();
@@ -206,7 +244,12 @@ async fn insights_over_their_limit_send_one_message_each() {
     let paths: Vec<_> = sent.iter().map(|(path, _)| path.as_str()).collect();
     assert_eq!(paths, ["/funnel", "/rise", "/sql", "/trend"], "{sent:?}");
     assert_eq!(sent[0].1["calculated_value"], 25.0);
-    assert!(sent[3].1["breaches"][0].as_str().unwrap().contains("(4) is more than"));
+    assert!(
+        sent[3].1["breaches"][0]
+            .as_str()
+            .unwrap()
+            .contains("(4) is more than")
+    );
 
     // A report shows the same numbers as a table.
     let report = json!({"insight": trend, "target_type": "slack", "frequency": "daily",
@@ -220,7 +263,9 @@ async fn insights_over_their_limit_send_one_message_each() {
     })
     .await;
     assert!(text.contains("opened") && text.contains("4"), "{text}");
-    let yesterday = (now - chrono::Duration::days(1)).format("%Y-%m-%d").to_string();
+    let yesterday = (now - chrono::Duration::days(1))
+        .format("%Y-%m-%d")
+        .to_string();
     let row = text.lines().find(|line| line.starts_with(&yesterday));
     assert!(row.is_some_and(|row| row.ends_with('4')), "{text}");
     let path = format!("subscriptions/{}/deliveries", report["id"]);

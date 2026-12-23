@@ -15,12 +15,14 @@ mod batch_exports;
 mod destinations;
 mod early_access;
 mod env;
+mod errors;
 mod media;
 pub mod paused;
 mod persons;
 mod prompts;
 mod row;
 mod subscriptions;
+mod symbols;
 pub mod tables;
 pub mod write;
 
@@ -32,8 +34,8 @@ use sqlx::{AssertSqlSafe, PgPool, Row as _};
 use uuid::Uuid;
 
 use self::access::Project;
-use self::env::Env;
 pub use self::destinations::{OUR_TEMPLATES, template_name};
+use self::env::Env;
 pub use self::row::Old;
 use self::row::plain;
 use self::tables::{ACCOUNTS, Cx, NUMBERED, PROJECT_MEMBERS, Side, Spec, THINGS};
@@ -98,7 +100,8 @@ pub fn entities() -> Vec<String> {
         .chain(of(THINGS))
         .chain([persons::GROUPS, persons::PERSONS])
         .chain(tables::product().map(|spec| spec.target.entity))
-        .chain([persons::MEMBERS, persons::OVERRIDES, tables::MEDIA.entity]);
+        .chain([persons::MEMBERS, persons::OVERRIDES, tables::MEDIA.entity])
+        .chain([symbols::SYMBOLS.entity]);
     all.map(|name| format!("{PREFIX}{name}")).collect()
 }
 
@@ -126,6 +129,11 @@ pub fn sources(ctx: &Ctx<'_>) -> Vec<(String, &'static str, String)> {
             "posthog_featureflaghashkeyoverride",
         ),
         (tables::MEDIA.entity, tables::MEDIA.table, media::TABLE),
+        (
+            symbols::SYMBOLS.entity,
+            symbols::SYMBOLS.table,
+            symbols::TABLE,
+        ),
     ];
     specs
         .chain(others)
@@ -323,7 +331,8 @@ impl Copy<'_> {
         }
         persons::static_members(self).await?;
         persons::overrides(self).await?;
-        media::copy(self).await
+        media::copy(self).await?;
+        symbols::copy(self).await
     }
 
     /// Whole rows of a table in the order of its primary key. None: there is no such table.

@@ -322,6 +322,14 @@ pub const COPIED: &[&str] = &[
     "posthog_earlyaccessfeature",
     "posthog_llmprompt",
     "posthog_llmpromptlabel",
+    "posthog_errortrackingissue",
+    "posthog_errortrackingissuefingerprintv2",
+    "posthog_errortrackingissueassignment",
+    "posthog_errortrackinggroupingrule",
+    "posthog_errortrackingsuppressionrule",
+    "posthog_errortrackingassignmentrule",
+    "posthog_errortrackingrelease",
+    "posthog_errortrackingsymbolset",
 ];
 
 /// Without these the source is too old or not a PostHog. 2.4.

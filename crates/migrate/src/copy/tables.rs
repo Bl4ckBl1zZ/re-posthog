@@ -718,6 +718,7 @@ const LATER: &[&[Spec]] = &[
     super::batch_exports::SPECS,
     super::prompts::SPECS,
     super::early_access::SPECS,
+    super::errors::SPECS,
 ];
 
 /// Everything after the persons.

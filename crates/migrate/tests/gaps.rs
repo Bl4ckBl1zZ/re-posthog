@@ -233,7 +233,7 @@ async fn clickhouse_tables_that_the_login_may_not_see() {
         .map(|table| format!("GRANT SELECT ON {name}.`{table}` TO {user}; "))
         .collect();
     let system = format!("GRANT SELECT ON system.* TO {user}; ");
-    clickhouse(&name, &environment_of(&user, &(system.clone() + &grants)));
+    clickhouse(&name, &environment_of(&user, &(system.clone() + grants.as_str())));
     fixture.set("MIGRATE_SOURCE_CLICKHOUSE_USER", &user);
     let run = fixture.run(&["check", "--format", "json"]).await;
     assert_eq!(run.code, 1);
@@ -248,7 +248,7 @@ async fn clickhouse_tables_that_the_login_may_not_see() {
     assert!(help.contains(grant), "{help}");
     let grant = grant.replace("posthog", &name).replace("migrate", &user);
     let hidden = format!("REVOKE SELECT ON system.asynchronous_metrics FROM {user};");
-    clickhouse(&name, &environment_of(&user, &(system + &grant + &hidden)));
+    clickhouse(&name, &environment_of(&user, &(system + grant.as_str() + hidden.as_str())));
     let run = fixture.run(&["check", "--format", "json"]).await;
     let report = run.report();
     assert_eq!(unanswered(&report, "products"), "[]");
@@ -498,7 +498,7 @@ async fn tables_that_nothing_copies_are_named() {
                CREATE TABLE fork_project_access (id int); INSERT INTO fork_project_access VALUES (1); \
                CREATE TABLE fork_empty (id int); "
                 .to_owned()
-                + &more),
+                + more.as_str()),
         )
         .await;
     let report = fixture.check().await;

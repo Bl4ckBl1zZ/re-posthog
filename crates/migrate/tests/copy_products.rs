@@ -106,6 +106,32 @@ CREATE TABLE posthog_llmpromptlabel (id uuid PRIMARY KEY, team_id int, name varc
 INSERT INTO posthog_llmpromptlabel VALUES ('00000000-0000-4000-8000-000000000971', 1, 'production', 'greeting', '00000000-0000-4000-8000-000000000961', '2025-01-01Z', '2025-01-01Z');
 CREATE TABLE posthog_earlyaccessfeature (id uuid PRIMARY KEY, team_id int, name varchar(200), description text, stage varchar(40), documentation_url varchar(800), created_at timestamptz, feature_flag_id int, payload jsonb);
 INSERT INTO posthog_earlyaccessfeature VALUES ('00000000-0000-4000-8000-000000000981', 1, 'New editor', 'Faster', 'beta', 'https://example.test', '2025-01-01Z', 1, '{"a": 1}');
+CREATE TABLE posthog_errortrackingissue (id uuid PRIMARY KEY, team_id int, name text, description text, status text, severity text, created_at timestamptz, state_updated_at timestamptz, resolved_at timestamptz);
+INSERT INTO posthog_errortrackingissue VALUES
+  ('00000000-0000-4000-8000-000000000a01', 1, 'TypeError', NULL, 'active', 'high', '2025-01-05Z', NULL, NULL),
+  ('00000000-0000-4000-8000-000000000a02', 1, NULL, NULL, 'archived', NULL, '2025-01-05Z', '2025-01-06Z', NULL),
+  ('00000000-0000-4000-8000-000000000a03', 1, 'Quiet', 'x', 'suppressed', NULL, '2025-01-05Z', NULL, NULL);
+CREATE TABLE posthog_errortrackingissuefingerprintv2 (id uuid PRIMARY KEY, team_id int, issue_id uuid, fingerprint text, version bigint, first_seen timestamptz, created_at timestamptz);
+INSERT INTO posthog_errortrackingissuefingerprintv2 VALUES
+  ('00000000-0000-4000-8000-000000000a11', 1, '00000000-0000-4000-8000-000000000a01', 'one', 0, '2025-01-04Z', '2025-01-05Z'),
+  ('00000000-0000-4000-8000-000000000a12', 1, '00000000-0000-4000-8000-000000000a01', 'two', 1, '2025-01-03Z', '2025-01-05Z');
+CREATE TABLE posthog_errortrackingissueassignment (id uuid PRIMARY KEY, issue_id uuid, user_id int, role_id uuid);
+INSERT INTO posthog_errortrackingissueassignment VALUES
+  ('00000000-0000-4000-8000-000000000a21', '00000000-0000-4000-8000-000000000a01', 1, NULL),
+  ('00000000-0000-4000-8000-000000000a22', '00000000-0000-4000-8000-000000000a03', NULL, '00000000-0000-4000-8000-000000000a99');
+CREATE TABLE posthog_errortrackinggroupingrule (id uuid PRIMARY KEY, team_id int, filters jsonb, description text, user_id int, order_key int, disabled_data jsonb, created_at timestamptz, updated_at timestamptz);
+INSERT INTO posthog_errortrackinggroupingrule VALUES
+  ('00000000-0000-4000-8000-000000000a31', 1, '{"type": "AND", "values": [{"key": "$exception_types", "type": "event", "operator": "icontains", "value": "Type"}]}', 'Types', NULL, 0, NULL, '2025-01-01Z', '2025-01-01Z'),
+  ('00000000-0000-4000-8000-000000000a32', 1, '{}', 'Broken', NULL, 1, '{"message": "x"}', '2025-01-01Z', '2025-01-01Z');
+CREATE TABLE posthog_errortrackingassignmentrule (id uuid PRIMARY KEY, team_id int, filters jsonb, user_id int, role_id uuid, order_key int, disabled_data jsonb, created_at timestamptz, updated_at timestamptz);
+INSERT INTO posthog_errortrackingassignmentrule VALUES ('00000000-0000-4000-8000-000000000a41', 1, '{"type": "AND", "values": []}', NULL, '00000000-0000-4000-8000-000000000a99', 0, NULL, '2025-01-01Z', '2025-01-01Z');
+CREATE TABLE posthog_errortrackingrelease (id uuid PRIMARY KEY, team_id int, hash_id text, version text, project text, metadata jsonb, created_at timestamptz);
+INSERT INTO posthog_errortrackingrelease VALUES ('00000000-0000-4000-8000-000000000a51', 1, 'abc', '1.0', 'web', NULL, '2025-01-01Z');
+CREATE TABLE posthog_errortrackingsymbolset (id uuid PRIMARY KEY, team_id int, ref text, release_id uuid, storage_ptr text, content_hash text, failure_reason text, created_at timestamptz, last_used timestamptz);
+INSERT INTO posthog_errortrackingsymbolset VALUES
+  ('00000000-0000-4000-8000-000000000a61', 1, 'chunk-1', '00000000-0000-4000-8000-000000000a51', 'symbolsets/one', 'made-up-hash', NULL, '2025-01-01Z', NULL),
+  ('00000000-0000-4000-8000-000000000a62', 1, 'chunk-2', NULL, 'symbolsets/lost', 'other-hash', NULL, '2025-01-01Z', NULL),
+  ('00000000-0000-4000-8000-000000000a63', 1, 'https://example.test/a.js', NULL, NULL, NULL, 'not found', '2025-01-01Z', NULL);
 "#;
 
 const SENDS: &str = "SELECT 'alerts' AS what, id::text, enabled FROM alerts UNION ALL \
@@ -114,7 +140,17 @@ const SENDS: &str = "SELECT 'alerts' AS what, id::text, enabled FROM alerts UNIO
 
 #[tokio::test(flavor = "multi_thread")]
 async fn newer_products_arrive_and_wait_for_the_cutover() {
-    let fixture = Fixture::new("copy_products").await;
+    let mut fixture = Fixture::new("copy_products").await;
+    let files = tempfile::tempdir().unwrap();
+    let old = files.path().join("old/posthog/symbolsets");
+    std::fs::create_dir_all(&old).unwrap();
+    std::fs::write(old.join("one"), b"a source map").unwrap();
+    let endpoint = format!("file://{}", files.path().join("old").display());
+    fixture.set("MIGRATE_SOURCE_STORE_3_NAME", "symbols");
+    fixture.set("MIGRATE_SOURCE_STORE_3_ENDPOINT", &endpoint);
+    fixture.set("MIGRATE_SOURCE_STORE_3_BUCKETS", "posthog");
+    let data = files.path().join("new");
+    fixture.set("DATA_DIR", data.to_str().unwrap());
     let secret = json!({"secret_headers": {"value": {"Authorization": "Bearer made-up"}}});
     fixture
         .sql(&TABLES.replace("SEALED", &sealed(&secret.to_string())))
@@ -171,7 +207,9 @@ async fn newer_products_arrive_and_wait_for_the_cutover() {
                 secret_inputs FROM destinations ORDER BY id";
     let sent = rows(&fixture, sent).await;
     let kinds = sent.as_array().unwrap().iter();
-    let kinds: Vec<_> = kinds.map(|row| (&row["id"], &row["template_id"], &row["enabled"])).collect();
+    let kinds: Vec<_> = kinds
+        .map(|row| (&row["id"], &row["template_id"], &row["enabled"]))
+        .collect();
     let off = json!(false);
     assert_eq!(
         kinds,
@@ -182,15 +220,33 @@ async fn newer_products_arrive_and_wait_for_the_cutover() {
         ]
     );
     assert_eq!(sent[0]["inputs"]["body"], json!({"e": "{event.event}"}));
-    assert_eq!(sent[0]["filters"], json!({"events": [{"id": "$pageview", "type": "events"}]}));
+    assert_eq!(
+        sent[0]["filters"],
+        json!({"events": [{"id": "$pageview", "type": "events"}]})
+    );
     let id = "00000000-0000-4000-8000-000000000931";
     let text = sent[0]["secret_inputs"].as_str().unwrap();
     let text = ours.open_text(&format!("destination:{id}"), text).unwrap();
     let text: Value = serde_json::from_str(&text).unwrap();
-    assert_eq!(text, json!({"secret_headers": {"Authorization": "Bearer made-up"}}));
-    has(&found, "warning destinations [template-hubspot]", "no template");
-    has(&found, "warning destinations [template-slack]", "incoming webhook");
-    has(&found, "warning destinations [template-geoip]", "change events");
+    assert_eq!(
+        text,
+        json!({"secret_headers": {"Authorization": "Bearer made-up"}})
+    );
+    has(
+        &found,
+        "warning destinations [template-hubspot]",
+        "no template",
+    );
+    has(
+        &found,
+        "warning destinations [template-slack]",
+        "incoming webhook",
+    );
+    has(
+        &found,
+        "warning destinations [template-geoip]",
+        "change events",
+    );
 
     let reports = "SELECT id, insight_id, dashboard_id, dashboard_export_insights AS chosen, \
                    target_value AS \"to\", enabled FROM subscriptions ORDER BY id";
@@ -240,8 +296,44 @@ async fn newer_products_arrive_and_wait_for_the_cutover() {
                            "payload": {"a": 1}}]);
     assert_eq!(rows(&fixture, features).await, expected);
 
+    let issues = "SELECT right(id::text, 3) AS id, name, status, assignee_id AS who, first_seen::date AS seen, \
+                  resolved_at::date AS resolved FROM error_issues ORDER BY id";
+    assert_eq!(
+        rows(&fixture, issues).await,
+        json!([
+            {"id": "a01", "name": "TypeError", "status": "active", "who": 1,
+             "seen": "2025-01-03", "resolved": null},
+            {"id": "a02", "name": "", "status": "resolved", "who": null,
+             "seen": "2025-01-05", "resolved": "2025-01-06"},
+            {"id": "a03", "name": "Quiet", "status": "suppressed", "who": null,
+             "seen": "2025-01-05", "resolved": null},
+        ])
+    );
+    let prints = "SELECT fingerprint, is_moved FROM error_fingerprints ORDER BY 1";
+    let expected = json!([{"fingerprint": "one", "is_moved": false},
+                          {"fingerprint": "two", "is_moved": true}]);
+    assert_eq!(rows(&fixture, prints).await, expected);
+    let rules = "SELECT kind, description, right(id::text, 3) AS id FROM error_rules";
+    let expected = json!([{"kind": "grouping", "description": "Types", "id": "a31"}]);
+    assert_eq!(rows(&fixture, rules).await, expected);
+    has(&found, "warning error_assignment_rules", "role");
+    has(&found, "warning error_symbol_sets", "no file");
+    let symbols = "SELECT ref, size, content_hash, file_key, release_id IS NOT NULL AS released \
+                   FROM error_symbol_sets";
+    let symbols = rows(&fixture, symbols).await;
+    assert_eq!(symbols.as_array().unwrap().len(), 1, "{symbols}");
+    assert_eq!(symbols[0]["size"], 12);
+    assert_eq!(symbols[0]["released"], true);
+    let key = symbols[0]["file_key"].as_str().unwrap().to_owned();
+    let stored = std::fs::read(data.join("blobs").join(&key)).unwrap();
+    assert_eq!(stored, b"a source map");
+
     // Nothing is said about a second copy, except of what somebody has changed here.
-    change(&fixture, "UPDATE alerts SET name = 'Mine' WHERE id::text LIKE '%912'").await;
+    change(
+        &fixture,
+        "UPDATE alerts SET name = 'Mine' WHERE id::text LIKE '%912'",
+    )
+    .await;
     fixture
         .sql(
             "UPDATE posthog_alertconfiguration SET enabled = false WHERE id::text LIKE '%911'; \
@@ -253,6 +345,9 @@ async fn newer_products_arrive_and_wait_for_the_cutover() {
         !found.iter().any(|f| f.contains("on both sides")),
         "{found:#?}"
     );
+    // The same file is not stored again.
+    let again = rows(&fixture, "SELECT file_key FROM error_symbol_sets").await;
+    assert_eq!(again, json!([{"file_key": key}]));
     let waits = "SELECT what, right(id, 3) AS id FROM migration_paused ORDER BY 1, 2";
     assert_eq!(
         rows(&fixture, waits).await,
@@ -289,7 +384,11 @@ async fn newer_products_arrive_and_wait_for_the_cutover() {
         .filter(|row| row["enabled"] == true)
         .map(|row| {
             let id = row["id"].as_str().unwrap();
-            format!("{} {}", row["what"].as_str().unwrap(), &id[id.len().saturating_sub(3)..])
+            format!(
+                "{} {}",
+                row["what"].as_str().unwrap(),
+                &id[id.len().saturating_sub(3)..]
+            )
         })
         .collect();
     assert_eq!(on, ["alerts 912", "destinations 931", "subscriptions 1"]);

@@ -162,7 +162,10 @@ const FIRES: [&str; 2] = ["$insight_alert_firing", "$insight_alert_incident_open
 
 /// The names of the events that a function waits for.
 fn events(old: &Old) -> impl Iterator<Item = &str> {
-    let events = old.get("filters")["events"].as_array().into_iter().flatten();
+    let events = old.get("filters")["events"]
+        .as_array()
+        .into_iter()
+        .flatten();
     events.filter_map(|event| event["id"].as_str())
 }
 
@@ -224,17 +227,24 @@ fn channel(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
         return left("have no address that can be used. Not copied");
     };
     let headers = |name: &str| {
-        let headers = inputs.get(name).and_then(|input| input["value"].as_object());
+        let headers = inputs
+            .get(name)
+            .and_then(|input| input["value"].as_object());
         let own = |name: &str| !["content-type", "x-posthog-webhook-version"].contains(&name);
         headers.is_some_and(|headers| headers.keys().any(|name| own(&name.to_lowercase())))
     };
-    let signs = inputs.get("signing_secret").is_some_and(|input| input["value"] != "");
+    let signs = inputs
+        .get("signing_secret")
+        .is_some_and(|input| input["value"] != "");
     if headers("headers") || headers("secret_headers") || signs {
         let reason = "send headers of their own or sign the message. Alerts here do neither, so \
                       check that the receiver takes them";
         cx.notes.add(Warning, &template_of(old), reason, &id);
     }
-    let sealed = cx.env.secrets.seal_text(app_alerts::URL_PURPOSE, address.as_str());
+    let sealed = cx
+        .env
+        .secrets
+        .seal_text(app_alerts::URL_PURPOSE, address.as_str());
     one(json!({
         "id": id,
         "alert_id": alert,

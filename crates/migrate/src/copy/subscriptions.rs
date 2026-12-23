@@ -76,9 +76,12 @@ fn subscription(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
         cx.notes.add(Info, "", reason, &id);
     }
     let chosen = cx.side(CHOSEN, "subscription_id", old).iter();
-    let mut chosen: Vec<i64> = chosen.filter_map(|link| link.number("insight_id")).collect();
+    let mut chosen: Vec<i64> = chosen
+        .filter_map(|link| link.number("insight_id"))
+        .collect();
     chosen.sort_unstable();
-    let days = Some(old.get("byweekday")).filter(|days| !old.list("byweekday").is_empty() && days.is_array());
+    let days = Some(old.get("byweekday"))
+        .filter(|days| !old.list("byweekday").is_empty() && days.is_array());
     one(json!({
         "id": old.get("id"),
         "team_id": old.get("team_id"),

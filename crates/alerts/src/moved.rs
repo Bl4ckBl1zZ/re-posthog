@@ -43,11 +43,13 @@ pub async fn start_subscriptions(
     let waiting: Vec<Waiting> = sqlx::query_as(FIND).bind(ids).fetch_all(&mut *db).await?;
     for Waiting { record, timezone } in &waiting {
         let next = record.rule(timezone).after(Utc::now());
-        sqlx::query("UPDATE subscriptions SET enabled = true, next_delivery_date = $2 WHERE id = $1")
-            .bind(record.id)
-            .bind(next)
-            .execute(&mut *db)
-            .await?;
+        sqlx::query(
+            "UPDATE subscriptions SET enabled = true, next_delivery_date = $2 WHERE id = $1",
+        )
+        .bind(record.id)
+        .bind(next)
+        .execute(&mut *db)
+        .await?;
     }
     Ok(waiting.len())
 }

@@ -160,13 +160,18 @@ async fn sending(target: &TargetProgress, section: &mut Section) -> Result<(), C
                       same: people can get messages twice";
         section.warn(&what, "", reason, Found::of(ids));
     }
-    let sql = "SELECT what, count(*), count(started_at) FROM migration_paused GROUP BY 1 ORDER BY 1";
+    let sql =
+        "SELECT what, count(*), count(started_at) FROM migration_paused GROUP BY 1 ORDER BY 1";
     let rows: Vec<(String, i64, i64)> = sqlx::query_as(sql).fetch_all(target.pool()).await?;
     let rows = rows
         .into_iter()
         .map(|(what, all, started)| vec![json!(what), json!(all), json!(started)]);
     let columns = ["what", "on at the source", "started here by the cutover"];
-    section.table("Alerts, subscriptions and destinations", &columns, rows.collect());
+    section.table(
+        "Alerts, subscriptions and destinations",
+        &columns,
+        rows.collect(),
+    );
     Ok(())
 }
 

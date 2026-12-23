@@ -46,7 +46,10 @@ fn prompt(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
         return Vec::new();
     }
     let id = old.id("id");
-    if !cx.side("posthog_llmpromptdependency", "prompt_id", old).is_empty() {
+    if !cx
+        .side("posthog_llmpromptdependency", "prompt_id", old)
+        .is_empty()
+    {
         let reason = "contain other prompts. The new instance does not put them in: programs get \
                       the reference as it is written";
         cx.notes.add(Warning, "", reason, &id);

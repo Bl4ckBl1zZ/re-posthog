@@ -15,7 +15,7 @@ pub const TABLE: &str = "posthog_uploadedmedia";
 const LARGEST: u64 = 64 << 20;
 
 /// The first store that has the file wins, in the order of the configuration.
-async fn read(copy: &Copy<'_>, key: &str) -> Result<Option<Bytes>, SourceError> {
+pub async fn read(copy: &Copy<'_>, key: &str, largest: u64) -> Result<Option<Bytes>, SourceError> {
     /// Read at once.
     const PART: u64 = 8 << 20;
     for store in &copy.ctx.source.stores {
@@ -23,7 +23,7 @@ async fn read(copy: &Copy<'_>, key: &str) -> Result<Option<Bytes>, SourceError> 
             let Some(size) = store.size(bucket, key).await? else {
                 continue;
             };
-            if size > LARGEST {
+            if size > largest {
                 return Err(SourceError::TooLarge {
                     server: store.name().to_owned(),
                 });
@@ -72,7 +72,7 @@ pub async fn copy(copy: &Copy<'_>) -> Result<(), CopyError> {
                 Some((row, place.trim_start_matches('/').to_owned()))
             }) {
                 let location = format!("media/{}/{id}", row.id("team_id"));
-                match read(copy, &place).await {
+                match read(copy, &place, LARGEST).await {
                     Ok(Some(data)) => {
                         let stored = blobs.put(&location, data).await;
                         stored.map_err(|_| {

@@ -105,7 +105,9 @@ pub async fn acting(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckErr
                       nobody gets the same from both instances";
         section.info(what, "", reason, *count);
     }
-    let rows = waiting.iter().map(|(what, count)| vec![json!(what), json!(count)]);
+    let rows = waiting
+        .iter()
+        .map(|(what, count)| vec![json!(what), json!(count)]);
     section.table("Waits for the cutover", &["what", "on now"], rows.collect());
     Ok(())
 }

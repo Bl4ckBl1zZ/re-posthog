@@ -40,7 +40,9 @@ fn export(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
     }
     let id = old.id("id");
     let place = cx.side(PLACES, "id", old).first();
-    let kind = place.map_or("", |place| place.any_text(&["type"])).to_owned();
+    let kind = place
+        .map_or("", |place| place.any_text(&["type"]))
+        .to_owned();
     let config = place.map(|place| cx.env.field_keys.open_json(place.get("config")));
     let severity = if old.is("paused") { Info } else { Warning };
     // Only names that PostHog has, never what a fork or somebody has written.
@@ -87,7 +89,10 @@ fn export(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
         cx.env.secrets.seal_text(&purpose, &keys.to_string())
     };
     if !is_blank(old.get("filters")) {
-        note(severity, "only export some events by their properties. Here they export all of them");
+        note(
+            severity,
+            "only export some events by their properties. Here they export all of them",
+        );
     }
     let interval = match old.any_text(&["interval"]) {
         "day" => "day",
@@ -103,7 +108,10 @@ fn export(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
     };
     let names = |name: &str| {
         let names = config[name].as_array().into_iter().flatten();
-        names.filter(|name| name.is_string()).cloned().collect::<Vec<Value>>()
+        names
+            .filter(|name| name.is_string())
+            .cloned()
+            .collect::<Vec<Value>>()
     };
     let region = Some(word("region")).filter(|region| !region.is_empty());
     one(json!({

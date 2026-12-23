@@ -65,6 +65,70 @@ const LEFT: &[(&str, &str)] = &[
     ),
     ("posthog_experimentholdout", "holdout groups of experiments"),
     ("posthog_buttontile", "buttons on dashboards"),
+    (
+        "posthog_errortrackingstackframe",
+        "source lines next to old errors",
+    ),
+    (
+        "posthog_errortrackingissuefingerprint",
+        "fingerprints of an older version",
+    ),
+    ("posthog_errortrackinggroup", "issues of an older version"),
+    (
+        "posthog_errortrackingbypassrule",
+        "rules of error tracking that let events pass",
+    ),
+    (
+        "posthog_errortrackingseverityrule",
+        "rules for the severity of issues",
+    ),
+    ("posthog_errortrackingissuetag", "tags of issues"),
+    (
+        "posthog_errortrackingissuetagrule",
+        "rules for tags of issues",
+    ),
+    (
+        "posthog_errortrackingissuecohort",
+        "links between issues and cohorts",
+    ),
+    (
+        "posthog_errortrackingexternalreference",
+        "links from issues to tickets elsewhere",
+    ),
+    (
+        "posthog_errortrackingautocapturecontrols",
+        "settings of the SDKs for errors",
+    ),
+    ("posthog_errortrackingsettings", "limits of error tracking"),
+    (
+        "posthog_errortrackingspikedetectionconfig",
+        "settings for sudden increases of errors",
+    ),
+    (
+        "posthog_errortrackingspikeevent",
+        "history of sudden increases of errors",
+    ),
+    (
+        "posthog_errortrackingalert",
+        "alerts of error tracking. Make a destination for them",
+    ),
+    (
+        "posthog_errortrackingalertdestination",
+        "channels of the alerts of error tracking",
+    ),
+    (
+        "posthog_errortrackingalertthread",
+        "threads of the alerts of error tracking",
+    ),
+    ("posthog_errortrackingissuechange", "history of issues"),
+    (
+        "posthog_errortrackingissuesummary",
+        "summaries of issues written by AI",
+    ),
+    (
+        "posthog_errortrackingrecommendation",
+        "advice about error tracking",
+    ),
     ("posthog_dashboardtemplate", "own templates for dashboards"),
     ("posthog_datacolortheme", "own colours for charts"),
     ("posthog_filesystem", "folders of the sidebar"),
