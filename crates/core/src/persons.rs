@@ -185,6 +185,8 @@ pub struct Room {
     pub weight: usize,
     /// Persons that are shown without their properties.
     pub hidden: usize,
+    /// The process ended again and again with this batch, so it goes on in smaller parts.
+    pub is_careful: bool,
 }
 
 impl Default for Room {
@@ -193,6 +195,7 @@ impl Default for Room {
             bytes: 64 << 20,
             weight: 128 << 20,
             hidden: 0,
+            is_careful: false,
         }
     }
 }
@@ -201,6 +204,18 @@ impl Room {
     /// Persons that need less memory are shown even without room: a batch has only so many
     /// events.
     const SMALL: usize = 8 << 10;
+
+    /// An eighth of the usual one.
+    #[must_use]
+    pub fn careful() -> Self {
+        let usual = Self::default();
+        Self {
+            bytes: usual.bytes / 8,
+            weight: usual.weight / 8,
+            is_careful: true,
+            ..usual
+        }
+    }
 
     #[must_use]
     pub fn is_full(&self) -> bool {

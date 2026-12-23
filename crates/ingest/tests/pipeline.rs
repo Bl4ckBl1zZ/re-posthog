@@ -459,6 +459,32 @@ async fn many_names_of_an_ai_event_do_not_fill_the_memory() {
     }
 }
 
+/// The process ends four times at the same point. Returns how often the batch was then found
+/// unfinished.
+async fn repeats_at(point: usize) -> u64 {
+    let (world, persons) = mixed_world().await;
+    for _ in 0..4 {
+        drain_until_crash(&world.context, fast(), point).await;
+    }
+    let file = world.context.config.data_dir.join("ingest/repeats");
+    let count = std::fs::read(file).ok().map_or(0, |json| {
+        let json: Value = serde_json::from_slice(&json).unwrap();
+        json["count"].as_u64().unwrap()
+    });
+    drain(&world.context, fast()).await;
+    check_mixed(&world, &persons).await;
+    count
+}
+
+/// From the third start on it goes on with less in memory, and all of it comes out the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_batch_with_which_the_process_ends_again_and_again() {
+    let points = futures::stream::iter((2..60).step_by(4));
+    let counts: Vec<u64> = points.map(repeats_at).buffer_unordered(6).collect().await;
+    println!("{counts:?}");
+    assert!(counts.iter().any(|count| *count >= 2), "{counts:?}");
+}
+
 /// Changes that stay a text until their person is worked on, between others of the same person.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn large_changes_keep_their_order() {

@@ -109,6 +109,8 @@ pub struct Consumer {
     pub marked: HashSet<TeamId>,
     pub errors: app_errors::Processor,
     pub plan_file: PlanFile,
+    /// The process ended again and again with this batch, maybe for lack of memory.
+    pub is_careful: bool,
     /// Known group types. The index of a type never changes.
     pub group_types: HashMap<ProjectId, HashMap<String, u8>>,
     /// Start of the last batch.
@@ -195,6 +197,7 @@ impl Consumer {
         tracing::info!(events = window.len(), "ingestion starts");
         Self {
             plan_file,
+            is_careful: false,
             errors: app_errors::Processor::new(context.clone()),
             context,
             options,

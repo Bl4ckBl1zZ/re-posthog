@@ -37,6 +37,9 @@ const EVENTS_PER_TURN: usize = 100;
 const MOST_MARKED: usize = 100_000;
 /// Lookups of persons at the same time.
 const LOOKUPS: usize = 4;
+/// From this repeat of the same batch on, so with the third start, less of it is in memory at a
+/// time.
+const MANY_REPEATS: u32 = 2;
 
 /// Events that are stored together.
 pub struct Batch {
@@ -119,6 +122,7 @@ impl Consumer {
             waited,
         } = batch;
         let retry = self.options.retry;
+        self.is_careful = is_repeat && self.is_stuck(&token).await;
         let is_parked = found.is_some();
         let mut events = vec![];
         let mut unreadable = vec![];
@@ -252,6 +256,32 @@ impl Consumer {
         .await;
         COUNTERS.events_stored.fetch_add(stored, Relaxed);
         Some(stored)
+    }
+
+    /// Counts the repeats of a batch. Whether there were many: then something in it may need more
+    /// memory than there is.
+    async fn is_stuck(&self, token: &str) -> bool {
+        let count = match self.plan_file.count_repeat(token).await {
+            Ok(count) => count,
+            Err(error) => {
+                // The batch can go on without it.
+                tracing::warn!(
+                    cause = error.reason(),
+                    "cannot count how often a batch began"
+                );
+                return false;
+            }
+        };
+        let is_stuck = count >= MANY_REPEATS;
+        if is_stuck {
+            tracing::error!(
+                starts = u64::from(count) + 1,
+                "the server was started again and again before these events were stored, so it goes \
+                 on with less in memory. If it was killed for lack of memory and this does not \
+                 help, give it more until they are stored"
+            );
+        }
+        is_stuck
     }
 
     /// Marks teams that have their first events. Only for the setup pages, so if it
@@ -397,7 +427,11 @@ impl Consumer {
                 may_wait,
             )
             .await;
-        let mut room = Room::default();
+        // What a repeat shows of persons that are changed already stays as it was.
+        let mut room = match self.is_careful {
+            true => Room::careful(),
+            false => Room::default(),
+        };
         for (team, wanted) in wanted {
             if failing.contains(&team) {
                 continue;
@@ -935,8 +969,9 @@ impl Consumer {
                 }));
             }
         }
-        // A later attempt can have rows of another size, from another GeoIP database.
-        if !plan.is_closed && (insert > 0 || rows.len() > limit / 2) {
+        // A later attempt can have rows of another size, from another GeoIP database, or because it
+        // shows more persons than a careful one.
+        if !plan.is_closed && (insert > 0 || rows.len() > limit / 2 || self.is_careful) {
             plan.is_closed = true;
             let save = async |_| self.plan_file.save(token, plan).await;
             until_done("plan", self.options.retry, save).await;

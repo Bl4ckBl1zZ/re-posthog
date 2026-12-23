@@ -64,7 +64,14 @@ struct Stored<T> {
     plan: T,
 }
 
-/// One file, which each batch replaces.
+/// How often a batch was found unfinished.
+#[derive(Serialize, Deserialize)]
+struct Repeats {
+    batch: String,
+    count: u32,
+}
+
+/// One file, which each batch replaces. Another one beside it counts the repeats of a batch.
 #[derive(Clone)]
 pub struct PlanFile {
     path: PathBuf,
@@ -136,6 +143,23 @@ impl PlanFile {
         }
     }
 
+    /// Counts that this batch is begun again after a restart, before anything is done for it.
+    /// Returns how often that was, with this time. A damaged file counts as none.
+    pub async fn count_repeat(&self, batch: &str) -> std::io::Result<u32> {
+        let batch = batch.to_owned();
+        self.blocking(move |path| {
+            let path = path.with_file_name("repeats");
+            let last = std::fs::read(&path).ok();
+            let last = last.and_then(|json| serde_json::from_slice::<Repeats>(&json).ok());
+            let last = last.filter(|last| last.batch == batch);
+            let count = last.map_or(0, |last| last.count).saturating_add(1);
+            let json = serde_json::to_vec(&Repeats { batch, count })?;
+            files::write(&path, &[&json])?;
+            Ok(count)
+        })
+        .await
+    }
+
     async fn blocking<T: Send + 'static>(
         &self,
         work: impl FnOnce(&Path) -> std::io::Result<T> + Send + 'static,
@@ -161,6 +185,24 @@ fn checksum(bytes: &[u8]) -> [u8; 8] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn repeats_of_the_same_batch_are_counted() {
+        let directory = tempfile::tempdir().unwrap();
+        let file = PlanFile::new(&directory.path().join("new"));
+        file.save("a", &Plan::default()).await.unwrap();
+        for expected in 1..4 {
+            // By another process each time.
+            let file = PlanFile::new(&directory.path().join("new"));
+            assert_eq!(file.count_repeat("a").await.unwrap(), expected);
+        }
+        assert_eq!(file.count_repeat("b").await.unwrap(), 1);
+        assert_eq!(file.count_repeat("a").await.unwrap(), 1);
+        let path = directory.path().join("new").join("repeats");
+        std::fs::write(path, "{\"batch\":\"a").unwrap();
+        assert_eq!(file.count_repeat("a").await.unwrap(), 1);
+        assert_eq!(file.load("a").await.unwrap(), Some(Plan::default()));
+    }
 
     #[tokio::test]
     async fn only_a_whole_plan_of_the_same_batch_counts() {
