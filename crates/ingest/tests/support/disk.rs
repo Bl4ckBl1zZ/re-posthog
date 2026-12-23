@@ -160,7 +160,12 @@ impl DurableLog for OpenLog {
         })
     }
 
-    async fn prepare(&self, s: Stream, consumer: Consumer, end: Offset) -> Result<(), LogError> {
+    async fn prepare(
+        &self,
+        s: Stream,
+        consumer: Consumer,
+        end: Offset,
+    ) -> Result<String, LogError> {
         let position = self.position(s, consumer).await?;
         assert!(end > position.committed && position.prepared.is_none_or(|p| p == end));
         let prepared = Some(end);
@@ -170,7 +175,9 @@ impl DurableLog for OpenLog {
                 prepared,
                 ..position
             },
-        )
+        )?;
+        let (id, start) = (self.log_id(), position.committed);
+        Ok(format!("{id}:{}:{}:{start}-{end}", s.name(), consumer.name()))
     }
 
     async fn commit(&self, s: Stream, consumer: Consumer, next: Offset) -> Result<(), LogError> {
@@ -267,8 +274,11 @@ impl DurableLog for NamedLog {
         self.log.position(s, c).await
     }
 
-    async fn prepare(&self, s: Stream, c: Consumer, end: Offset) -> Result<(), LogError> {
-        self.log.prepare(s, c, end).await
+    async fn prepare(&self, s: Stream, c: Consumer, end: Offset) -> Result<String, LogError> {
+        let start = self.log.position(s, c).await?.committed;
+        self.log.prepare(s, c, end).await?;
+        let (id, stream, consumer) = (&self.id, s.name(), c.name());
+        Ok(format!("{id}:{stream}:{consumer}:{start}-{end}"))
     }
 
     async fn commit(&self, s: Stream, c: Consumer, next: Offset) -> Result<(), LogError> {

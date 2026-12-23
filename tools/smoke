@@ -4,9 +4,13 @@
 # Usage: tools/smoke <binary> [port]
 set -euo pipefail
 binary=$1 port=${2:-8000} url=http://127.0.0.1:${2:-8000}
+data=$(mktemp -d)
+# It must start, and accept events, while no database can be reached.
+export PUBLIC_URL=$url SECRET_KEY=AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA= DATA_DIR=$data
+export DATABASE_URL=postgres://none:none@127.0.0.1:1/none CLICKHOUSE_URL=http://127.0.0.1:1
 LISTEN=127.0.0.1:$port "$binary" &
 server=$!
-trap 'kill -9 $server 2>/dev/null || true' EXIT
+trap 'kill -9 $server 2>/dev/null || true; rm -rf "${data:?}"' EXIT
 fail() { echo "smoke: $1" >&2; exit 1; }
 curl -fsS --retry 20 --retry-delay 1 --retry-connrefused "$url/_health" | grep -q '"version"' || fail health
 page=$(curl -fsS -H 'Accept: text/html' "$url/person/jo@example.com") || fail page

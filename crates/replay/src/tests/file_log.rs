@@ -148,9 +148,12 @@ impl DurableLog for TestLog {
         stream: Stream,
         consumer: Consumer,
         end: Offset,
-    ) -> Result<(), LogError> {
+    ) -> Result<String, LogError> {
+        let start = self.position(stream, consumer).await?.committed;
         self.memory.prepare(stream, consumer, end).await?;
-        self.save(stream, consumer).await
+        self.save(stream, consumer).await?;
+        let (id, stream, consumer) = (&self.id, stream.name(), consumer.name());
+        Ok(format!("{id}:{stream}:{consumer}:{start}-{end}"))
     }
 
     async fn commit(

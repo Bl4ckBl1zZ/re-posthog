@@ -12,7 +12,7 @@ use std::time::Duration;
 use app_core::context::Context;
 use app_core::event::{CapturedReplay, LogRecord, RecordError};
 use app_core::ids::TeamId;
-use app_core::log::{Batch, Consumer, Entry, Offset, Record, Start, Stream, batch_token};
+use app_core::log::{Batch, Consumer, Entry, Offset, Record, Start, Stream};
 use app_core::teams::Team;
 use tokio::task::spawn_blocking;
 use tokio::time::sleep;
@@ -115,8 +115,7 @@ async fn next_batch(context: &Context, settings: Settings, hurry: bool) -> anyho
         return Ok(false);
     }
     // Also for a batch that a crash interrupted.
-    log.prepare(STREAM, CONSUMER, end).await?;
-    let token = batch_token(log.as_ref(), STREAM, start..end);
+    let token = log.prepare(STREAM, CONSUMER, end).await?;
     steps::reached("after prepare").await;
     process(context, settings, start..end, token, batch).await?;
     Ok(position.prepared.is_none() && end < known_end)

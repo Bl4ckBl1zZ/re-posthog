@@ -7,6 +7,7 @@ use utoipa::{OpenApi, ToSchema};
 use utoipa_axum::{router::OpenApiRouter, routes};
 
 pub mod accounts;
+pub mod server;
 mod web;
 
 #[derive(OpenApi)]
@@ -54,8 +55,7 @@ pub fn openapi() -> utoipa::openapi::OpenApi {
     doc
 }
 
-/// The whole server. Without a context it only has the health check and the web
-/// app: `main` runs it that way until the modules are merged.
+/// The whole server. Without a context it only has the health check and the web app.
 pub fn router(context: Option<Context>) -> Router {
     let mut router = base().split_for_parts().0;
     if let Some(context) = context {

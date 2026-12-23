@@ -1,0 +1,4 @@
+[env]
+# Read when the memory allocator is built: without it, a flood of large requests
+# leaves twice as much memory behind.
+JEMALLOC_SYS_WITH_MALLOC_CONF = "narenas:2,dirty_decay_ms:500,muzzy_decay_ms:0"

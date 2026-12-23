@@ -91,7 +91,7 @@ impl DurableLog for TestLog {
         self.inner.position(stream, consumer).await
     }
 
-    async fn prepare(&self, s: Stream, c: Consumer, end: Offset) -> Result<(), LogError> {
+    async fn prepare(&self, s: Stream, c: Consumer, end: Offset) -> Result<String, LogError> {
         self.inner.prepare(s, c, end).await
     }
 

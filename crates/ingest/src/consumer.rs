@@ -18,7 +18,7 @@ use app_core::context::Context;
 use app_core::event::{CapturedEvent, LogRecord, RecordError};
 use app_core::ids::ProjectId;
 use app_core::log::{
-    Consumer as Name, DurableLog, Entry, LogError, Offset, Record, Start, Stream, batch_token,
+    Consumer as Name, DurableLog, Entry, LogError, Offset, Record, Start, Stream,
 };
 use app_core::teams::Team;
 use chrono::{DateTime, Utc};
@@ -181,7 +181,7 @@ impl Consumer {
         let start = position.committed;
         let (range, token, entries) = match position.prepared {
             Some(end) => {
-                let prepare = async |_| self.prepare(start, end).await;
+                let prepare = async |_| self.prepare(end).await;
                 let token = until_done("prepare", retry, prepare).await;
                 let entries = self.read(start..end).await;
                 if let Some((_, offset, version)) = newer(&entries) {
@@ -351,10 +351,9 @@ impl Consumer {
     }
 
     /// Fixes the batch. Returns its token, which is the same after a restart.
-    async fn prepare(&self, start: Offset, end: Offset) -> Result<String, LogError> {
+    async fn prepare(&self, end: Offset) -> Result<String, LogError> {
         let log = &self.context.log;
-        log.prepare(Stream::Events, Name::Ingest, end).await?;
-        Ok(batch_token(&**log, Stream::Events, start..end))
+        log.prepare(Stream::Events, Name::Ingest, end).await
     }
 
     /// Waits for records and prepares a batch of them. `None`: it cannot go on now.
@@ -396,7 +395,7 @@ impl Consumer {
             batch.entries.truncate(index);
         }
         self.plan_file.clear().await?;
-        let token = self.prepare(start, batch.next).await?;
+        let token = self.prepare(batch.next).await?;
         Ok(Some((start..batch.next, token, batch.entries)))
     }
 

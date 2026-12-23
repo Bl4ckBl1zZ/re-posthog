@@ -1,35 +1,52 @@
 use std::io::Write as _;
+use std::path::PathBuf;
 
 use anyhow::{Context as _, bail};
+use app_core::config::Config;
 use tokio_util::sync::CancellationToken;
 
-/// Time for open requests to finish at shutdown.
-const DRAIN: std::time::Duration = std::time::Duration::from_secs(5);
+/// The usual one keeps the memory of a flood of requests.
+#[cfg(not(target_env = "msvc"))]
+#[global_allocator]
+static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
 #[tokio::main]
 async fn main() -> anyhow::Result<()> {
+    let filter = tracing_subscriber::EnvFilter::try_from_default_env();
+    // Standard output is for results, such as those of `migrate`.
     tracing_subscriber::fmt()
-        .with_env_filter(
-            tracing_subscriber::EnvFilter::try_from_default_env().unwrap_or_else(|_| "info".into()),
-        )
+        .with_env_filter(filter.unwrap_or_else(|_| "info".into()))
+        .with_writer(std::io::stderr)
         .init();
-    match std::env::args().nth(1).as_deref() {
-        None | Some("serve") => serve().await,
-        Some("openapi") => {
+    // Without the message, which can hold data of customers.
+    std::panic::set_hook(Box::new(|panic| {
+        let place = panic.location().map(ToString::to_string);
+        tracing::error!(place, "panic");
+    }));
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    let words: Vec<_> = args.iter().map(String::as_str).collect();
+    match words[..] {
+        [] | ["serve"] => serve().await,
+        ["health"] => health().await,
+        ["openapi"] => {
             let doc = app_api::openapi().to_pretty_json()?;
             writeln!(std::io::stdout(), "{doc}")?;
             Ok(())
         }
-        Some("migrate") => app_migrate::cli(std::env::args().skip(2).collect()).await,
-        Some(other) => bail!("unknown command `{other}`; use `serve`, `migrate` or `openapi`"),
+        ["migrate", ..] => app_migrate::cli(args[1..].to_vec()).await,
+        ["log", "reset", "--to-copy", copy] => reset_log(copy).await,
+        _ => bail!(
+            "unknown command; use `serve`, `health`, `migrate`, `openapi` or \
+             `log reset --to-copy <directory>`"
+        ),
     }
 }
 
 async fn serve() -> anyhow::Result<()> {
-    let address = std::env::var("LISTEN").unwrap_or_else(|_| "0.0.0.0:8000".into());
-    let listener = tokio::net::TcpListener::bind(&address)
+    let config = Config::from_env()?;
+    let listener = tokio::net::TcpListener::bind(&config.listen)
         .await
-        .with_context(|| format!("cannot listen on {address}"))?;
+        .with_context(|| format!("cannot listen on {}", config.listen))?;
     tracing::info!("listening on {}", listener.local_addr()?);
     let stop = CancellationToken::new();
     tokio::spawn({
@@ -40,17 +57,28 @@ async fn serve() -> anyhow::Result<()> {
             stop.cancel();
         }
     });
-    let server = axum::serve(listener, app_api::router(None))
-        .with_graceful_shutdown(stop.clone().cancelled_owned());
-    // A client that never finishes its request must not hold up the shutdown:
-    // container runtimes kill the process after 10 seconds.
-    let deadline = async {
-        stop.cancelled().await;
-        tokio::time::sleep(DRAIN).await;
-    };
-    tokio::select! {
-        result = server => result?,
-        () = deadline => tracing::warn!("closed the remaining connections"),
+    app_api::server::run(config, listener, stop).await
+}
+
+/// For the container runtime: is the server on this machine up? The image has no curl.
+async fn health() -> anyhow::Result<()> {
+    let listen = std::env::var("LISTEN").unwrap_or_default();
+    let port = listen.rsplit(':').next().filter(|port| !port.is_empty());
+    let url = format!("http://127.0.0.1:{}/_health", port.unwrap_or("8000"));
+    let time = std::time::Duration::from_secs(4);
+    let client = reqwest::Client::builder().no_proxy().timeout(time).build()?;
+    client.get(url).send().await?.error_for_status()?;
+    Ok(())
+}
+
+/// After a backup of the databases was restored: processes again what came later.
+async fn reset_log(copy: &str) -> anyhow::Result<()> {
+    let data = std::env::var("DATA_DIR").unwrap_or_default();
+    let data = PathBuf::from(if data.is_empty() { "/data" } else { &data });
+    let positions = app_capture::disk_log::reset_to_copy(data.join("log"), copy).await?;
+    for (stream, position) in positions {
+        let (stream, offset) = (stream.name(), position.committed);
+        writeln!(std::io::stdout(), "{stream}: continues at {offset}")?;
     }
     Ok(())
 }

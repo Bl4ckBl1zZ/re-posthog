@@ -1,0 +1,311 @@
+//! Puts all modules together and serves them.
+//!
+//! The server accepts events as soon as the log on disk is open. The databases may come
+//! later: it waits for them, updates their schema, and then starts the background work.
+
+use std::convert::Infallible;
+use std::net::SocketAddr;
+use std::pin::pin;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
+
+use anyhow::{Context as _, bail};
+use app_capture::disk_log::{self, DiskLog};
+use app_core::clickhouse::ClickHouse;
+use app_core::config::Config;
+use app_core::context::Context;
+use app_core::live::LiveEvents;
+use app_core::schema;
+use app_core::secrets::Secrets;
+use app_ingest::MaxMind;
+use app_jobs::PgQueue;
+use app_persons::PgPersons;
+use app_query::engine::Engine;
+use app_query::execute::Database;
+use axum::Router;
+use axum::extract::{ConnectInfo, Request};
+use axum::http::{HeaderName, HeaderValue, StatusCode, header};
+use axum::routing::get;
+use hyper::service::service_fn;
+use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
+use hyper_util::server::conn::auto;
+use hyper_util::server::graceful::GracefulShutdown;
+use tokio::net::TcpListener;
+use tokio::task::JoinSet;
+use tokio_util::sync::CancellationToken;
+use tower::ServiceExt as _;
+use tower_http::compression::CompressionLayer;
+use tower_http::set_header::SetResponseHeaderLayer;
+
+use crate::accounts::{self, Accounts};
+
+/// Time for open requests to finish at shutdown. Compose gives 40 seconds in all.
+const DRAIN: Duration = Duration::from_secs(5);
+/// Then, for the background work.
+const FINISH: Duration = Duration::from_secs(20);
+/// For clients that connect and send no request.
+const HEADER_TIME: Duration = Duration::from_secs(30);
+const RETRY: Duration = Duration::from_secs(2);
+
+/// The app has no scripts from elsewhere and none in the page itself. Styles set by
+/// scripts are allowed, because charts and lists place their parts that way.
+const CONTENT_POLICY: &str = "default-src 'self'; script-src 'self'; \
+    style-src 'self' 'unsafe-inline'; img-src 'self' data: blob: https:; \
+    font-src 'self' data: https:; media-src 'self' data: blob: https:; connect-src 'self'; \
+    worker-src 'self' blob:; frame-src 'self' blob:; object-src 'none'; base-uri 'none'; \
+    form-action 'self'; frame-ancestors 'self'";
+
+/// What all modules share. Needs the log and the files, but no database yet.
+pub async fn context(config: Config) -> anyhow::Result<(Context, Arc<Accounts>)> {
+    let config = Arc::new(config);
+    let secrets = Secrets::new(&config.secret_key.0).context("SECRET_KEY")?;
+    let postgres = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(20)
+        .acquire_timeout(Duration::from_secs(10))
+        .connect_lazy(&config.database_url.0)
+        .context("DATABASE_URL")?;
+    let clickhouse = ClickHouse::new(config.clickhouse.clone())?;
+    let clickhouse_read = ClickHouse::new(config.clickhouse_read.clone())?;
+    let log = disk_log::Config::new(config.data_dir.join("log"), config.log_max_bytes);
+    let log = DiskLog::open(log).await.context("the log in DATA_DIR")?;
+    let accounts = Arc::new(Accounts::new(postgres.clone(), &config, secrets.clone())?);
+    let persons = Arc::new(PgPersons::new(postgres.clone()));
+    let database = Database {
+        read: clickhouse_read.clone(),
+        control: clickhouse.clone(),
+    };
+    let query = Engine::new(
+        postgres.clone(),
+        database,
+        accounts.clone(),
+        persons.clone(),
+        config.cache_bytes / 4,
+    );
+    let context = Context {
+        secrets,
+        clickhouse,
+        clickhouse_read,
+        log: Arc::new(log),
+        blobs: app_replay::blob::open(&config)?,
+        auth: accounts.clone(),
+        teams: accounts.clone(),
+        geoip: Arc::new(MaxMind::open(config.geoip_database.as_deref())),
+        persons,
+        jobs: Arc::new(PgQueue(postgres.clone())),
+        query: Arc::new(query),
+        live: LiveEvents::default(),
+        postgres,
+        config,
+    };
+    Ok((context, accounts))
+}
+
+/// Runs until `stop`. An error in any part ends all of it, so that the process is
+/// started again.
+pub async fn run(
+    config: Config,
+    listener: TcpListener,
+    stop: CancellationToken,
+) -> anyhow::Result<()> {
+    let (context, accounts) = context(config).await?;
+    let is_migrated = Arc::new(AtomicBool::new(false));
+    let router = router(context.clone(), accounts, is_migrated.clone());
+    let mut work = tokio::spawn(background(context, is_migrated, stop.clone()));
+    let mut early = None;
+    {
+        let mut http = pin!(serve(listener, router, stop.clone()));
+        tokio::select! {
+            () = &mut http => {}
+            ended = &mut work => {
+                stop.cancel();
+                early = Some(ended);
+                http.await;
+            }
+        }
+    }
+    let ended = match early {
+        Some(ended) => ended,
+        None => match tokio::time::timeout(FINISH, &mut work).await {
+            Ok(ended) => ended,
+            Err(_) => {
+                tracing::warn!("background work did not end in time");
+                work.abort();
+                return Ok(());
+            }
+        },
+    };
+    ended.context("background work")?
+}
+
+fn router(context: Context, accounts: Arc<Accounts>, is_migrated: Arc<AtomicBool>) -> Router {
+    let ready = {
+        let context = context.clone();
+        move || {
+            let (context, is_migrated) = (context.clone(), is_migrated.clone());
+            async move {
+                match is_ready(&context, &is_migrated).await {
+                    Ok(()) => (StatusCode::OK, "ready\n"),
+                    Err(what) => (StatusCode::SERVICE_UNAVAILABLE, what),
+                }
+            }
+        }
+    };
+    let set = |name: HeaderName, value: &'static str| {
+        SetResponseHeaderLayer::if_not_present(name, HeaderValue::from_static(value))
+    };
+    crate::router(Some(context))
+        .route("/_ready", get(ready))
+        .layer(axum::Extension(accounts))
+        .layer(CompressionLayer::new())
+        .layer(set(header::CONTENT_SECURITY_POLICY, CONTENT_POLICY))
+        .layer(set(header::X_CONTENT_TYPE_OPTIONS, "nosniff"))
+        // Links to a password reset have a secret in their path.
+        .layer(set(header::REFERRER_POLICY, "same-origin"))
+}
+
+async fn is_ready(context: &Context, is_migrated: &AtomicBool) -> Result<(), &'static str> {
+    if !is_migrated.load(Ordering::Relaxed) {
+        return Err("the databases are not ready yet\n");
+    }
+    let limit = Duration::from_secs(3);
+    let postgres = sqlx::query("SELECT 1").execute(&context.postgres);
+    if !matches!(tokio::time::timeout(limit, postgres).await, Ok(Ok(_))) {
+        return Err("Postgres does not answer\n");
+    }
+    let clickhouse = context.clickhouse.statement("SELECT 1").timeout(limit);
+    if clickhouse.execute().await.is_err() {
+        return Err("ClickHouse does not answer\n");
+    }
+    Ok(())
+}
+
+/// `axum::serve` cannot set `half_close`. Without it hyper drops the request of a
+/// browser that leaves the page while it sends its last events.
+async fn serve(listener: TcpListener, router: Router, stop: CancellationToken) {
+    let mut builder = auto::Builder::new(TokioExecutor::new());
+    builder
+        .http1()
+        .half_close(true)
+        .timer(TokioTimer::new())
+        .header_read_timeout(HEADER_TIME);
+    builder.http2().timer(TokioTimer::new());
+    let graceful = GracefulShutdown::new();
+    loop {
+        let accepted = tokio::select! {
+            () = stop.cancelled() => break,
+            accepted = listener.accept() => accepted,
+        };
+        let (stream, peer) = match accepted {
+            Ok(accepted) => accepted,
+            Err(error) => {
+                // Such as too many open files, which ends when others are closed.
+                tracing::warn!(%error, "cannot accept a connection");
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
+        };
+        let _ = stream.set_nodelay(true);
+        let service = connection(router.clone(), peer);
+        let connection = builder.serve_connection_with_upgrades(TokioIo::new(stream), service);
+        let connection = graceful.watch(connection.into_owned());
+        tokio::spawn(async move {
+            // Clients that went away. Nothing to do about them.
+            let _ = connection.await;
+        });
+    }
+    drop(listener);
+    if tokio::time::timeout(DRAIN, graceful.shutdown())
+        .await
+        .is_err()
+    {
+        tracing::warn!("closed the remaining connections");
+    }
+}
+
+fn connection(
+    router: Router,
+    peer: SocketAddr,
+) -> impl hyper::service::Service<
+    Request<hyper::body::Incoming>,
+    Response = axum::response::Response,
+    Error = Infallible,
+    Future: Send + 'static,
+> + Clone {
+    service_fn(move |mut request: Request<hyper::body::Incoming>| {
+        request.extensions_mut().insert(ConnectInfo(peer));
+        router.clone().oneshot(request)
+    })
+}
+
+/// Waits for both databases, updates them, then runs the work of all modules.
+async fn background(
+    context: Context,
+    is_migrated: Arc<AtomicBool>,
+    stop: CancellationToken,
+) -> anyhow::Result<()> {
+    if stop
+        .run_until_cancelled(migrate(&context))
+        .await
+        .is_none()
+    {
+        return Ok(());
+    }
+    is_migrated.store(true, Ordering::Relaxed);
+    tracing::info!("ready");
+
+    let mut handlers = accounts::jobs();
+    handlers.extend(app_capture::jobs());
+    handlers.extend(app_flags::jobs());
+    handlers.extend(app_ingest::jobs());
+    handlers.extend(app_jobs::jobs());
+    handlers.extend(app_persons::jobs());
+    handlers.extend(app_query::jobs());
+    handlers.extend(app_replay::jobs());
+
+    let mut parts = JoinSet::new();
+    let part = |name, work| async move { (name, work) };
+    macro_rules! start {
+        ($name:literal, $work:expr) => {
+            parts.spawn(async { part($name, $work.await).await });
+        };
+    }
+    start!("accounts", accounts::run(context.clone(), stop.clone()));
+    start!("capture", app_capture::run(context.clone(), stop.clone()));
+    start!("flags", app_flags::run(context.clone(), stop.clone()));
+    start!("ingestion", app_ingest::run(context.clone(), stop.clone()));
+    start!("persons", app_persons::run(context.clone(), stop.clone()));
+    start!("queries", app_query::run(context.clone(), stop.clone()));
+    start!("recordings", app_replay::run(context.clone(), stop.clone()));
+    start!("jobs", app_jobs::run(context, handlers, stop.clone()));
+    while let Some(ended) = parts.join_next().await {
+        let (name, result): (&str, anyhow::Result<()>) = ended.context("a part panicked")?;
+        result.with_context(|| name)?;
+        if !stop.is_cancelled() {
+            bail!("{name} ended");
+        }
+    }
+    Ok(())
+}
+
+async fn migrate(context: &Context) {
+    let mut last = String::new();
+    loop {
+        let result = async {
+            schema::migrate_postgres(&context.postgres)
+                .await
+                .context("Postgres")?;
+            schema::migrate_clickhouse(&context.clickhouse)
+                .await
+                .context("ClickHouse")
+        };
+        let Err(error) = result.await else { return };
+        // Once for each cause, as this repeats until the database is there.
+        let error = format!("{error:#}");
+        if error != last {
+            tracing::warn!(error, "waiting for the databases");
+            last = error;
+        }
+        tokio::time::sleep(RETRY).await;
+    }
+}

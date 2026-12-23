@@ -238,9 +238,11 @@ impl DurableLog for Generated {
         Ok(*self.position.lock().await)
     }
 
-    async fn prepare(&self, _: Stream, _: Consumer, end: Offset) -> Result<(), LogError> {
-        self.position.lock().await.prepared = Some(end);
-        Ok(())
+    async fn prepare(&self, s: Stream, c: Consumer, end: Offset) -> Result<String, LogError> {
+        let mut position = self.position.lock().await;
+        position.prepared = Some(end);
+        let (id, start) = (self.log_id(), position.committed);
+        Ok(format!("{id}:{}:{}:{start}-{end}", s.name(), c.name()))
     }
 
     async fn commit(&self, _: Stream, _: Consumer, next: Offset) -> Result<(), LogError> {
