@@ -399,6 +399,7 @@ expect 'The migration is finished'
 deploy "PUBLIC_URL=http://127.0.0.1:$port/" "$geoip"
 step close
 follow 'migrate close'
+[[ -z $(docker ps -aq --filter "label=analytics.migrate=$new") ]] || fail 'a container with the old passwords is still there'
 sed -i "s/-q 'DROP USER/-d $database -q 'DROP USER/" "$(block 'DROP ROLE')"
 follow 'DROP ROLE'
 [[ ! -e $stack/migrate.env ]] || fail 'the settings are still there'
