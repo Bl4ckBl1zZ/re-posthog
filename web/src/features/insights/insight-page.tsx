@@ -8,7 +8,7 @@ import { type QueryNode, useQueryRun } from '@/api/query'
 import { ApiError } from '@/api/request'
 import { useCurrentProject, useTeamId } from '@/app/session'
 import { Badge } from '@/components/badge'
-import { Button, IconButton } from '@/components/button'
+import { Button, IconButton, LinkButton } from '@/components/button'
 import { CodeEditor } from '@/components/code-editor'
 import { ConfirmDialog } from '@/components/dialog'
 import { Menu, MenuItem, MenuSeparator } from '@/components/menu'
@@ -236,7 +236,7 @@ function InsightEditor({ insight, type, q }: InsightEditorProps) {
                 <QueryEditor teamId={teamId} query={source} onChange={change} />
               </Panel>
             ) : source.kind === 'HogQLQuery' ? (
-              <SqlEditor query={source} onChange={change} />
+              <SqlEditor teamId={teamId} shortId={insight?.short_id} query={source} onChange={change} />
             ) : (
               <Panel title="Query">
                 <p className="text-muted">This kind of insight ({source.kind}) can be shown, but not edited here.</p>
@@ -369,7 +369,14 @@ function DisplayPicker({ query, onChange }: { query: InsightQuery; onChange: (qu
   return <Select<string> inline aria-label="Chart" options={options} value={display} onChange={(next) => onChange(withDisplay(query, next))} />
 }
 
-function SqlEditor({ query, onChange }: { query: QueryNode; onChange: (query: QueryNode) => void }) {
+interface SqlEditorProps {
+  teamId: number
+  shortId: string | undefined
+  query: QueryNode
+  onChange: (query: QueryNode) => void
+}
+
+function SqlEditor({ teamId, shortId, query, onChange }: SqlEditorProps) {
   const saved = typeof query.query === 'string' ? query.query : ''
   const [text, setText] = useState(saved)
   const run = () => onChange({ ...query, query: text })
@@ -383,6 +390,13 @@ function SqlEditor({ query, onChange }: { query: QueryNode; onChange: (query: Qu
       }
     >
       <CodeEditor label="SQL" value={text} onChange={setText} onSubmit={run} height="20rem" />
+      {shortId !== undefined && (
+        <div className="pt-3">
+          <LinkButton size="sm" to="/project/$teamId/sql" params={{ teamId }} search={{ insight: shortId }}>
+            Open in the SQL editor
+          </LinkButton>
+        </div>
+      )}
     </Panel>
   )
 }
