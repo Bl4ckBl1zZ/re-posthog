@@ -642,7 +642,7 @@ async fn a_place_is_free_when_clickhouse_has_stopped() {
     let stubborn = |mark: u32| {
         format!(
             "SELECT sum(length(replaceRegexpAll(repeat('ab', 90000), '(a|b)', toString(a + {mark})))) \
-             FROM (SELECT arrayJoin(range(300)) AS a) GROUP BY {mark} > 0"
+             FROM (SELECT arrayJoin(range(600)) AS a) GROUP BY {mark} > 0"
         )
     };
     let count = async || {
