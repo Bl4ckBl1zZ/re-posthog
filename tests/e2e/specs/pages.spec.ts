@@ -290,6 +290,8 @@ test("a survey with answers, logs, traces, an error and an AI call", async ({ pa
   await look("ai-filled", `${project}/ai`);
   await look("ai-trace", `${project}/ai/traces/trace-0`);
   await look("issues-filled", `${project}/error_tracking`);
+  // The pictures have tabs of their own.
+  await page.goto(`${project}/error_tracking`);
   await page.getByRole("link", { name: /TypeError/ }).first().click();
   await expect(page).toHaveURL(/error_tracking\/[0-9a-f-]{36}/);
   await look("issue", new URL(page.url()).pathname);

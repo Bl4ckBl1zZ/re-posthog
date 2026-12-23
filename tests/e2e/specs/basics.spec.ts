@@ -16,6 +16,8 @@ function errorsOf(page: Page): string[] {
 }
 
 test("every page in the menu opens", async ({ page, data }) => {
+  // More than twenty pages, one after the other. Each has its own limit.
+  test.setTimeout(90_000);
   await data.shop(8);
   const errors = errorsOf(page);
   const failed: string[] = [];
