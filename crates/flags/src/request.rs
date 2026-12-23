@@ -3,6 +3,7 @@
 use std::collections::{HashMap, HashSet};
 use std::io::Read;
 
+use app_core::persons::MAX_ID_CHARS;
 use axum::http::{HeaderMap, header};
 use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
@@ -173,6 +174,8 @@ impl FlagsRequest {
         let device_id = [self.device_id.as_deref(), sent("$device_id")];
         let anonymous_id = [self.anon_distinct_id.as_deref(), sent("$anon_distinct_id")];
         let owned = |id: Option<&str>| id.map(str::to_owned);
+        // It is stored for every flag with continuity.
+        let cut = |id: &str| id.chars().take(MAX_ID_CHARS).collect();
         let device_id = { device_id }
             .into_iter()
             .flatten()
@@ -183,7 +186,7 @@ impl FlagsRequest {
             .find(|id| *id != COOKIELESS);
         let mut subject = Subject {
             device_id: owned(device_id),
-            anonymous_id: owned(anonymous_id),
+            anonymous_id: anonymous_id.map(cut),
             distinct_id,
             person_properties,
             groups: self.groups.clone().unwrap_or_default(),

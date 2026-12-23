@@ -7,6 +7,7 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use app_core::context::Context;
+use app_core::persons::MAX_ID_CHARS;
 use app_core::teams::Team;
 use app_core::testing;
 use app_flags::evaluate::{self, Selection, Subject};
@@ -650,6 +651,114 @@ async fn remember(project: &Project, person: i64, key: &str, id: &str) {
         .execute(&project.context.postgres)
         .await
         .unwrap();
+}
+
+/// An id of this many characters, of which every one takes two bytes. Its first
+/// [`MAX_ID_CHARS`] give another result for "one" than "user" and than all of it.
+fn long(characters: usize) -> String {
+    let ids = (0..).map(|number| {
+        let start = format!("anon-{number}-");
+        let rest = characters - start.len();
+        start + &"é".repeat(rest)
+    });
+    let mut ids = ids.filter(|id| {
+        let kept = expected("one", &cut(id));
+        kept != expected("one", "user") && (kept != expected("one", id) || cut(id) == *id)
+    });
+    ids.next().unwrap()
+}
+
+fn cut(id: &str) -> String {
+    id.chars().take(MAX_ID_CHARS).collect()
+}
+
+/// Strangers choose it, and it is stored once for each flag.
+#[tokio::test]
+async fn an_id_before_login_is_stored_up_to_the_limit() {
+    let project = Project::start().await;
+    for characters in [20, MAX_ID_CHARS, MAX_ID_CHARS + 1, 1_000_000] {
+        let (user, id) = (format!("user-{characters}"), long(characters));
+        let person = project.person(&[&user]).await;
+        let answer = project.ask(&user, Some(&id)).await;
+        let kept = cut(&id);
+        assert_eq!(kept == id, characters <= MAX_ID_CHARS);
+        let stored = project.overrides(person).await;
+        let right = [("one".into(), kept.clone()), ("two".into(), kept.clone())];
+        assert!(stored == right, "{characters}");
+        for answer in [answer, project.ask(&user, None).await] {
+            assert_eq!(is_on(&answer, "one"), expected("one", &kept));
+            assert_eq!(is_on(&answer, "two"), expected("two", &kept));
+        }
+        // Without a person nothing is stored, and the result is the same.
+        let answer = project.ask("nobody", Some(&id)).await;
+        assert_eq!(is_on(&answer, "one"), expected("one", &kept));
+    }
+}
+
+#[tokio::test]
+async fn every_way_to_send_an_id_before_login_has_the_limit() {
+    let project = Project::start().await;
+    let id = long(5000);
+    let paths = [
+        "/flags/",
+        "/flags/?v=1",
+        "/flags/?v=2",
+        "/decide/",
+        "/decide/?v=1",
+        "/decide/?v=2",
+        "/decide/?v=3",
+        "/decide/?v=4",
+    ];
+    for (number, path) in paths.into_iter().enumerate() {
+        for in_properties in [false, true] {
+            let user = format!("user-{number}-{in_properties}");
+            let person = project.person(&[&user]).await;
+            let mut body = json!({"token": project.team.api_token, "distinct_id": user});
+            match in_properties {
+                true => body["person_properties"] = json!({"$anon_distinct_id": id}),
+                false => body["$anon_distinct_id"] = id.as_str().into(),
+            }
+            let request = Request::post(path).header("content-type", "application/json");
+            let request = request.body(Body::from(body.to_string())).unwrap();
+            let response = project.router.clone().oneshot(request).await.unwrap();
+            assert_eq!(response.status(), 200, "{path}");
+            let stored = project.overrides(person).await;
+            let right = [("one".into(), cut(&id)), ("two".into(), cut(&id))];
+            assert!(stored == right, "{path} {in_properties}");
+        }
+    }
+}
+
+/// Older versions stored ids of any length. They are not read whole.
+#[tokio::test]
+async fn a_stored_id_is_read_up_to_the_limit() {
+    let project = Project::start().await;
+    let person = project.person(&["user"]).await;
+    let (id, fits) = (long(1_000_000), long(MAX_ID_CHARS));
+    remember(&project, person, "one", &id).await;
+    remember(&project, person, "two", &fits).await;
+
+    let definitions = store::store()
+        .definitions(&project.context, &project.team, Deadline::default())
+        .await
+        .unwrap();
+    let mut subject = Subject {
+        distinct_id: "user".into(),
+        ..Subject::default()
+    };
+    subject.complete();
+    let needs = evaluate::needs(&definitions, &Selection::default(), &subject);
+    let (postgres, team) = (&project.context.postgres, project.team.id);
+    let deadline = Deadline::default();
+    let stored = store::read_stored(postgres, team, &definitions, &subject, &needs, deadline).await;
+    assert!(!stored.ids_failed);
+    assert!(stored.ids["one"] == cut(&id) && stored.ids["two"] == fits);
+
+    for earlier in [None, Some("later"), Some(&*id)] {
+        let answer = project.ask("user", earlier).await;
+        assert_eq!(is_on(&answer, "one"), expected("one", &cut(&id)));
+        assert_eq!(is_on(&answer, "two"), expected("two", &fits));
+    }
 }
 
 /// All visitors without cookies share this id, so stored it is nobody's.

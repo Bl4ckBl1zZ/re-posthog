@@ -9,6 +9,7 @@ use app_core::context::Context;
 use app_core::error::ApiError;
 use app_core::ids::TeamId;
 use app_core::json::weight;
+use app_core::persons::MAX_ID_CHARS;
 use app_core::teams::Team;
 use chrono::{DateTime, Utc};
 use moka::future::Cache;
@@ -652,7 +653,8 @@ struct Read<'a> {
 
 /// `$1` team, `$2` distinct id, `$3` with properties, `$4` static cohorts, `$5`
 /// and `$6` groups, `$7` the id before login or null, `$8` flags with continuity, `$9`
-/// what stands for visitors without cookies: stored, it is nobody's id.
+/// what stands for visitors without cookies: stored, it is nobody's id. `$10` the
+/// longest id: older versions stored longer ones, and requests are cut in the same way.
 const PERSON: &str = "\
     WITH owners AS MATERIALIZED ( \
       SELECT d.person_id, bool_or(d.distinct_id = $2) AS main \
@@ -663,7 +665,8 @@ const PERSON: &str = "\
       FROM persons p JOIN owners ON p.id = owners.person_id \
       WHERE p.team_id = $1 AND owners.main AND $3 \
     ), existing AS MATERIALIZED ( \
-      SELECT o.person_id, o.flag_key, o.hash_key FROM flag_hash_key_overrides o \
+      SELECT o.person_id, o.flag_key, left(o.hash_key, $10) AS hash_key \
+      FROM flag_hash_key_overrides o \
       WHERE o.team_id = $1 AND o.flag_key = ANY($8) AND o.hash_key <> $9 \
       AND o.person_id IN (SELECT person_id FROM owners) \
     )";
@@ -745,6 +748,7 @@ impl Read<'_> {
             .bind(anonymous_id.filter(|_| needs.stored_ids))
             .bind(&continuity)
             .bind(COOKIELESS)
+            .bind(MAX_ID_CHARS as i32)
             .fetch_one(self.postgres)
             .await?;
 
