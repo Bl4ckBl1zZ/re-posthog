@@ -110,8 +110,8 @@ A reload of nginx, Caddy or Traefik makes no pause, a restart does. If there mus
 
 Do not start from zero. The copies know what they have brought.
 
-1. `migrate copy`, `copy --events` and `copy --recordings`: they bring only what is new.
-2. `migrate verify`, `verify --events` and `verify --recordings`. The results from the first
+1. `migrate copy`, `copy --events`, `copy --recordings` and `copy --logs`: they bring only what is new.
+2. `migrate verify`, `verify --events`, `verify --recordings` and `verify --logs`. The results from the first
    time do not count any more.
 3. Switch the clients, with the mirror on, then `migrate cutover --finish`. It starts again what
    the rollback has switched off, but not what somebody has switched off by hand.

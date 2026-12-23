@@ -430,8 +430,8 @@ Nothing was deleted at the old instance, so it can take over again:
 6. Dashboards, insights and cohorts that were made or changed here must be made again there.
 
 To come here again later, do not start from zero. Run `migrate copy`, `copy --events`,
-`copy --recordings`, `verify`, `verify --events` and `verify --recordings`, move the clients,
-and then `cutover --finish`, as the first time. Only what is new is copied. Of a setting that
+`copy --recordings`, `copy --logs`, then `verify` alone and with the same three options, move
+the clients, and then `cutover --finish`, as the first time. Only what is new is copied. Of a setting that
 was changed on both sides the old instance's value counts, and yours is kept in the table
 migration_replaced. What was made only here stays. Who was deleted or locked out here stays so.
 
