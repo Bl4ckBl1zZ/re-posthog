@@ -350,8 +350,9 @@ impl Post<'_> {
         }
         let rows = self.history.clickhouse.statement(
             "SELECT uuid, event, distinct_id, toUnixTimestamp64Micro(timestamp) AS at, \
-             properties, elements_chain FROM events FINAL WHERE team_id = {team:Int64} \
-             AND toDate(timestamp) = {day:Date} AND version > 0 AND uuid IN {uuids:Array(UUID)} \
+             properties, elements_chain FROM events FINAL \
+             PREWHERE uuid IN {uuids:Array(UUID)} WHERE team_id = {team:Int64} \
+             AND toDate(timestamp) = {day:Date} AND version > 0 \
              ORDER BY created_at, uuid",
         );
         let rows = rows

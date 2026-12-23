@@ -717,8 +717,8 @@ async fn our_sizes(
     for part in ids.chunks(AT_ONCE) {
         let rows = history.clickhouse.statement(
             "SELECT uuid AS id, toUInt64(length(properties)) AS size FROM events FINAL \
-             WHERE team_id = {team:Int64} AND toDate(timestamp) = {day:Date} \
-             AND startsWith(event, '$ai_') AND uuid IN {uuids:Array(UUID)} AND version = 0",
+             PREWHERE uuid IN {uuids:Array(UUID)} WHERE team_id = {team:Int64} \
+             AND toDate(timestamp) = {day:Date} AND startsWith(event, '$ai_') AND version = 0",
         );
         let rows = rows
             .param("team", team)
@@ -771,10 +771,12 @@ async fn ours(
         id: Uuid,
         properties: String,
     }
+    // Without `PREWHERE`, `FINAL` reads the texts of the whole day each time. All versions of an
+    // event have its uuid, so the condition can come first.
     let rows = history.clickhouse.statement(
-        "SELECT uuid AS id, properties FROM events FINAL WHERE team_id = {team:Int64} \
-         AND toDate(timestamp) = {day:Date} AND startsWith(event, '$ai_') \
-         AND uuid IN {uuids:Array(UUID)} AND version = 0",
+        "SELECT uuid AS id, properties FROM events FINAL PREWHERE uuid IN {uuids:Array(UUID)} \
+         WHERE team_id = {team:Int64} AND toDate(timestamp) = {day:Date} \
+         AND startsWith(event, '$ai_') AND version = 0",
     );
     let rows = rows
         .param("team", team)
@@ -887,7 +889,8 @@ impl Source<'_> {
             "SELECT uuid AS id, if({LARGE}, '', properties) AS small, [{}] AS texts, \
              if({LARGE}, 0, cityHash64(texts)) AS sum, \
              toUInt8(if({LARGE}, multiSearchAny(properties, [{}]), \
-             arrayExists(x -> x != '', texts))) AS has_text, toUInt8(version = 0) AS is_copy FROM events FINAL WHERE team_id = {{team:Int64}} \
+             arrayExists(x -> x != '', texts))) AS has_text, \
+             toUInt8(version = 0) AS is_copy FROM events FINAL WHERE team_id = {{team:Int64}} \
              AND toDate(timestamp) = {{day:Date}} AND startsWith(event, '$ai_')",
             texts.join(", "),
             names.join(", ")
