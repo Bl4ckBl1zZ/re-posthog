@@ -644,6 +644,12 @@ async fn dry_run() {
     let url = format!("http://{}", listener.local_addr().unwrap());
     tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
 
+    // The key of this test, which our server must know after the copy.
+    let key = "UPDATE posthog_personalapikey SET scopes = '{*}', scoped_teams = NULL, \
+               scoped_organizations = NULL, secure_value = \
+               'sha256$' || encode(sha256('phx_made_up'), 'hex') WHERE id = 'key-sha256'";
+    fixture.sql(key).await;
+
     let mut source = fixture.environment.clone();
     source.retain(|(name, _)| name.starts_with("MIGRATE_SOURCE_"));
     source.push(("MIGRATE_SOURCE_API_KEY".into(), "phx_made_up".into()));
@@ -652,6 +658,9 @@ async fn dry_run() {
     for step in STEPS {
         world.step(step).await;
     }
+    let asked = world.saved()["ask"].to_string();
+    assert!(!asked.contains("fail here"), "{asked}");
+
     // Everything is done, so nothing is done again.
     let before = world.saved();
     world.step("copy").await;
