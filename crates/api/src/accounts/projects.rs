@@ -58,6 +58,8 @@ pub struct EnvironmentBasic {
     /// Public. SDKs send it with every event.
     api_token: String,
     timezone: String,
+    /// New insights and lists leave out internal and test users.
+    test_account_filters_default_checked: bool,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -101,7 +103,9 @@ impl Accounts {
         // The one that was made with the project comes first.
         let teams: Vec<EnvironmentBasic> = sqlx::query_as(
             "SELECT t.id, t.uuid, t.project_id, p.organization_id AS organization, t.name,
-                 t.api_token, t.timezone
+                 t.api_token, t.timezone,
+                 coalesce(t.settings->>'test_account_filters_default_checked' = 'true', false)
+                     AS test_account_filters_default_checked
              FROM teams t JOIN projects p ON p.id = t.project_id
              WHERE p.id = ANY($1) AND t.deletion_requested_at IS NULL
              ORDER BY p.id, t.id <> p.id, t.id",
@@ -937,7 +941,8 @@ fn check_known(settings: &Map<String, Value>) -> Result<(), ApiError> {
         | "capture_console_log_opt_in"
         | "capture_dead_clicks"
         | "capture_performance_opt_in"
-        | "heatmaps_opt_in" => value.is_boolean(),
+        | "heatmaps_opt_in"
+        | "test_account_filters_default_checked" => value.is_boolean(),
         "session_recording_sample_rate" => {
             let text = value.as_str().and_then(|text| text.parse().ok());
             let rate: Option<f64> = value.as_f64().or(text);

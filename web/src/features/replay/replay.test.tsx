@@ -264,3 +264,21 @@ test('triggers are set, and groups of PostHog are shown and can be removed', asy
   })
   expect(toBody({ sample: '12.5' }, saved).settings?.session_recording_sample_rate).toBe('0.125')
 })
+
+test('leaves out test users if that is usual in the project, but not when it is about one person', async () => {
+  const { user, world, router } = renderApp(base, (start) => {
+    start.organizations[0]!.teams[0]!.test_account_filters_default_checked = true
+  })
+  const last = () => new URLSearchParams(world.requests.findLast(({ path }) => path.endsWith('/session_recordings'))?.query).get('filter_test_accounts')
+  await waitFor(() => expect(last()).toBe('true'))
+  await user.click(screen.getByRole('button', { name: 'Filters' }))
+  await user.click(screen.getByRole('checkbox', { name: 'Leave out internal and test users' }))
+  await user.click(screen.getByRole('button', { name: 'Apply filters' }))
+  await waitFor(() => expect(last()).toBeNull())
+  expect(router.state.location.search).toMatchObject({ withoutTests: false })
+  await user.click(screen.getByRole('button', { name: 'Clear filters' }))
+  await screen.findByRole('button', { name: 'Filters' })
+  expect(router.state.location.search).not.toHaveProperty('withoutTests')
+  await router.navigate({ to: '/project/$teamId/replay', params: { teamId: 1 }, search: { distinct_id: 'ann' } })
+  await waitFor(() => expect(last()).toBeNull())
+})

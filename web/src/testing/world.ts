@@ -60,6 +60,7 @@ export function createWorld(): World {
     name,
     api_token: `phc_test${String(id).padStart(4, '0')}abcdefghijklmnopqrstuvwxyzABCDEFGH`,
     timezone: 'Europe/Berlin',
+    test_account_filters_default_checked: false,
   })
   const content = (projects: { id: number; name: string; teams: TeamSummary[] }[], level: Level = LEVELS.owner) => ({
     projects: projects.map(({ id, name, teams }) => ({

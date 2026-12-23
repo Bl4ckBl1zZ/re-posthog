@@ -27824,7 +27824,8 @@
           "organization",
           "name",
           "api_token",
-          "timezone"
+          "timezone",
+          "test_account_filters_default_checked"
         ],
         "properties": {
           "api_token": {
@@ -27846,6 +27847,10 @@
           "project_id": {
             "type": "integer",
             "format": "int64"
+          },
+          "test_account_filters_default_checked": {
+            "type": "boolean",
+            "description": "New insights and lists leave out internal and test users."
           },
           "timezone": {
             "type": "string"

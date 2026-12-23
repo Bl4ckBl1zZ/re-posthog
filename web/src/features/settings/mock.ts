@@ -153,6 +153,7 @@ export const mock: MockFeature = (world) => {
         name: String(body.name),
         api_token: `phc_environment${id}abcdefghijklmnopqrstuvwxyzAB`,
         timezone: 'UTC',
+        test_account_filters_default_checked: false,
       }
       world.newTeams.add(id)
       project.environments.push(team)
@@ -226,6 +227,7 @@ export const mock: MockFeature = (world) => {
         name: 'Default',
         api_token: `phc_project${id}abcdefghijklmnopqrstuvwxyzABCDEF`,
         timezone: 'UTC',
+        test_account_filters_default_checked: false,
       }
       world.newTeams.add(id)
       const project = {

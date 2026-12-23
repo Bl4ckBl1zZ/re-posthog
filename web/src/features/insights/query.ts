@@ -54,6 +54,11 @@ export interface TrendsFilter {
   showMultipleYAxes?: boolean | undefined
   showTrendLines?: boolean | undefined
   showMovingAverage?: boolean | undefined
+  showConfidenceIntervals?: boolean | undefined
+  /** Percent. */
+  confidenceLevel?: number | undefined
+  /** The limits of the alerts on the insight. */
+  showAlertThresholdLines?: boolean | undefined
   movingAverageIntervals?: number | undefined
   metricSummary?: string | undefined
   /** Default true. */
@@ -230,6 +235,12 @@ export const typeLabel = (type: InsightType): string =>
 const PAGEVIEW: SeriesNode = { kind: 'EventsNode', event: '$pageview', name: '$pageview' }
 const VISIT: RetentionEntity = { id: '$pageview', name: '$pageview', type: 'events' }
 
+/** What a new insight starts with. `withoutTests` is the usual of the project. */
+export const newQuery = (kind: InsightKind, withoutTests: boolean): InsightQuery => ({
+  ...defaultQuery(kind),
+  ...(withoutTests && { filterTestAccounts: true }),
+})
+
 export function defaultQuery(kind: InsightKind): InsightQuery {
   switch (kind) {
     case 'TrendsQuery':
@@ -344,6 +355,9 @@ export function withFormulas({ formula: _one, formulas: _many, ...filter }: Tren
   return without({ ...filter, formulaNodes: nodes.length > 0 ? nodes : undefined })
 }
 
+/** Percent, when nobody chose another one. */
+export const CONFIDENCE = 95
+
 /** Periods of a moving average when nobody chose a number, as in PostHog. */
 const MOVING_AVERAGE: Record<string, number> = { second: 300, minute: 10, hour: 6, day: 7, week: 4, month: 3, quarter: 4, year: 3 }
 
@@ -371,6 +385,9 @@ const DRAWING: Record<string, readonly string[]> = {
     'showMultipleYAxes',
     'showTrendLines',
     'showMovingAverage',
+    'showConfidenceIntervals',
+    'confidenceLevel',
+    'showAlertThresholdLines',
     'movingAverageIntervals',
     'metricSummary',
     'metricShowChange',

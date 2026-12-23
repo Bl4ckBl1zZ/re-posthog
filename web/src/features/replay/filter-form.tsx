@@ -50,7 +50,7 @@ export function FilterForm({ filters, onApply }: { filters: Filters; onApply: (f
       distinct_id: toSearch(text.distinct_id),
       url: toSearch(text.url),
       properties: done.length > 0 ? done.slice(0, MAX_PROPERTIES) : undefined,
-      withoutTests: withoutTests || undefined,
+      withoutTests,
     })
   }
   return (

@@ -145,6 +145,7 @@ export const mock: MockFeature = (world) => ({
       name: 'Default',
       api_token: 'phc_project1abcdefghijklmnopqrstuvwxyzABCDEFGHIJ',
       timezone: 'UTC',
+      test_account_filters_default_checked: false,
     }
     world.organizations = [
       {
@@ -262,7 +263,7 @@ export const mock: MockFeature = (world) => ({
   'POST /api/organizations/': ({ body }) => {
     if (!world.instanceAdmin) throw fail(403, 'permission_denied', 'Only those who manage this server can create organizations.')
     const id = 100 + world.organizations.length
-    const team = { id, project_id: id, name: String(body.project_name), api_token: `phc_organization${id}`, timezone: 'UTC' }
+    const team = { id, project_id: id, name: String(body.project_name), api_token: `phc_organization${id}`, timezone: 'UTC', test_account_filters_default_checked: false }
     const organization = {
       id: `0195bbbb-0000-7000-8000-000000000${id}`,
       name: String(body.name),

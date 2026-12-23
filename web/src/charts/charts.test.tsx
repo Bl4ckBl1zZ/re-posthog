@@ -26,7 +26,7 @@ import { boxes, byBrowser, countries, days, funnel, lifecycle, paths, retention,
 import { meanRetention, readRetention } from './retention'
 import { layoutPaths } from './sankey'
 import { layoutSeries, nearestSeries, type ChartSeries, type LayoutInput } from './series/layout'
-import { cumulate, movingAverage, toSeries, trendLine } from './series/trends'
+import { confidenceBand, cumulate, movingAverage, toSeries, trendLine } from './series/trends'
 
 let onScreen: (() => void)[] = []
 
@@ -105,6 +105,14 @@ describe('layout', () => {
     expect(ticks({ fromZero: false, min: 400, max: 600 })).toEqual([400, 600])
     // Nothing between them.
     expect(ticks({ fromZero: false, min: 600, max: 400 })[0]).toBe(0)
+  })
+  test('a confidence band is as wide as the values vary', () => {
+    const { data, to } = confidenceBand([10, 20, null, 30], 0.95)
+    // 1.96 * the deviation of 8.165 / the root of 3 values.
+    expect(to.map((value) => value && Math.round(value * 100) / 100)).toEqual([19.24, 29.24, null, 39.24])
+    expect(Math.round(data[0]! * 100) / 100).toBe(0.76)
+    expect(confidenceBand([0, 9], 0.95).data[0]).toBe(0)
+    expect(confidenceBand([5], 0.95).data).toEqual([null])
   })
   test('trends and averages leave out what is not complete', () => {
     expect(trendLine([1, 2, 3, 0], 3).map((value) => Math.round(value!))).toEqual([1, 2, 3, 4])

@@ -1,0 +1,72 @@
+// A project can say that new insights and lists leave out its own people. Then all of them start so.
+import { sessionId } from "../fixtures.ts";
+import { expect, test } from "../watched.ts";
+
+const LEAVE_OUT = "Leave out internal and test users";
+const HOUR = 3_600_000;
+
+test("what is new leaves out internal and test users, once the project says so", async ({ page, data, shot }) => {
+  test.setTimeout(90_000);
+  const headers = { authorization: `Bearer ${data.accounts.apiKey}` };
+  const project = `/project/${data.team.id}`;
+  const own = [{ type: "event", key: "staff", operator: "is_not_set", value: "is_not_set" }];
+  const saved = await page.request.patch(`/api/environments/${data.team.id}/`, { headers, data: { test_account_filters: own } });
+  expect(saved.status()).toBe(200);
+  const now = Date.now();
+  const visit = (person: string, number: number, properties: object = {}) => ({
+    event: "$pageview",
+    distinct_id: person,
+    timestamp: new Date(now - HOUR),
+    properties: { $session_id: sessionId(now - HOUR, number), $current_url: "https://shop.example.test/", $host: "shop.example.test", $pathname: "/", ...properties },
+  });
+  // Two customers, and one of the team who looks three times.
+  await data.capture([visit("bob", 1), visit("cid", 2), visit("ann", 3, { staff: "yes" }), visit("ann", 3, { staff: "yes" }), visit("ann", 3, { staff: "yes" })]);
+
+  await page.goto(`${project}/insights/new`);
+  const leaveOut = page.getByRole("switch", { name: LEAVE_OUT });
+  await expect(leaveOut).not.toBeChecked();
+
+  await page.goto(`${project}/settings/filters`);
+  await page.getByRole("switch", { name: "Leave them out of new insights and lists" }).click();
+  await page.getByRole("button", { name: "Save changes" }).click();
+  await expect(page.getByText("Project settings saved")).toBeVisible();
+  await shot("test-users-setting");
+
+  // A single number, so that the hour does not matter.
+  const total = { kind: "TrendsQuery", series: [{ kind: "EventsNode", event: "$pageview" }], dateRange: { date_from: "-7d" }, trendsFilter: { display: "BoldNumber" } };
+  await page.goto(`${project}/insights/new`);
+  await expect(leaveOut).toBeChecked();
+  await page.getByRole("combobox", { name: "Chart" }).click();
+  await page.getByRole("option", { name: "Number", exact: true }).click();
+  const figure = page.getByRole("figure");
+  await expect(figure.getByRole("button", { name: "2", exact: true })).toBeVisible();
+  await leaveOut.click();
+  await expect(figure.getByRole("button", { name: "5", exact: true })).toBeVisible();
+  for (const type of ["FUNNELS", "RETENTION", "PATHS", "STICKINESS", "LIFECYCLE"]) {
+    await page.goto(`${project}/insights/new?type=${type}`);
+    await expect(leaveOut).toBeChecked();
+  }
+
+  await page.goto(`${project}/web`);
+  await expect(leaveOut).toBeChecked();
+  await expect(page.getByRole("region", { name: "Summary" }).getByRole("button", { name: /^Visitors 2/ })).toBeVisible();
+  await leaveOut.click();
+  await expect(page.getByRole("region", { name: "Summary" }).getByRole("button", { name: /^Visitors 3/ })).toBeVisible();
+
+  await page.goto(`${project}/activity/explore`);
+  await expect(leaveOut).toBeChecked();
+  const events = page.getByRole("table", { name: "Events" });
+  await expect(events.getByRole("cell", { name: "$pageview" })).toHaveCount(2);
+  await leaveOut.click();
+  await expect(events.getByRole("cell", { name: "$pageview" })).toHaveCount(5);
+
+  await page.goto(`${project}/replay`);
+  await page.getByRole("button", { name: "Filters", exact: true }).click();
+  await expect(page.getByRole("checkbox", { name: LEAVE_OUT })).toBeChecked();
+
+  // What is stored says itself what it counts.
+  const made = await page.request.post(`/api/projects/${data.team.id}/insights/`, { headers, data: { name: "All visits", saved: true, query: { kind: "InsightVizNode", source: total } } });
+  await page.goto(`${project}/insights/${(await made.json()).short_id}`);
+  await expect(leaveOut).not.toBeChecked();
+  await expect(figure.getByRole("button", { name: "5", exact: true })).toBeVisible();
+});

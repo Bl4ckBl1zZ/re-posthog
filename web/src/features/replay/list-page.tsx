@@ -20,16 +20,20 @@ const route = getRouteApi('/signed-in/project/$teamId/replay')
 
 export function ListPage() {
   const { team } = useCurrentProject()
-  const filters = route.useSearch()
+  const own = route.useSearch()
+  // Whoever asks for one person wants to see that one, a colleague as well.
+  const usual = ({ person, distinct_id }: Partial<Filters>) => team.test_account_filters_default_checked && !person && !distinct_id
+  const filters = { ...own, withoutTests: own.withoutTests ?? usual(own) }
   const navigate = route.useNavigate()
-  const count = countFilters(filters)
+  const isUsual = filters.withoutTests === usual(own)
+  const count = countFilters({ ...own, withoutTests: undefined }) + (isUsual ? 0 : 1)
   const [isOpen, setIsOpen] = useState(false)
   const [isSaving, setIsSaving] = useState(false)
   const [isDeleting, setIsDeleting] = useState(false)
   const [picked, setPicked] = useState<ReadonlySet<string>>(new Set())
   const change = (next: Partial<Filters>) => {
     setPicked(new Set())
-    void navigate({ search: { ...filters, ...next } })
+    void navigate({ search: { ...own, ...next } })
   }
   const list = useInfiniteQuery({
     queryKey: ['recordings', team.id, 'list', filters, team.timezone],
@@ -91,7 +95,7 @@ export function ListPage() {
           key={JSON.stringify(filters)}
           filters={filters}
           onApply={(next) => {
-            change(next)
+            change({ ...next, withoutTests: next.withoutTests === usual(next) ? undefined : next.withoutTests })
             setIsOpen(false)
           }}
         />

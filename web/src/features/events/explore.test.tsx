@@ -149,3 +149,13 @@ test('exports with the filters of the page', async () => {
   await waitFor(() => expect(saved).toHaveLength(2))
   expect((JSON.parse((await saved[1]?.text()) ?? '') as unknown[])[0]).toMatchObject({ event: 'order placed', properties: { $os: 'Windows' } })
 })
+
+test('leaves out test users if that is usual in the project', async () => {
+  const { user, world, router } = renderApp(EXPLORE, (start) => {
+    start.organizations[0]!.teams[0]!.test_account_filters_default_checked = true
+  })
+  await waitFor(() => expect(queries(world)[0]).toMatchObject({ filterTestAccounts: true }))
+  await user.click(screen.getByRole('switch', { name: 'Leave out internal and test users' }))
+  await waitFor(() => expect(queries(world).at(-1)).not.toHaveProperty('filterTestAccounts'))
+  expect(router.state.location.search).toMatchObject({ without_tests: false })
+})

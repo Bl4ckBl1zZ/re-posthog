@@ -86,7 +86,7 @@ export function ExplorePage() {
     action: search.action ?? null,
     properties: search.filters ?? [],
     range,
-    withoutTests: search.without_tests ?? false,
+    withoutTests: search.without_tests ?? team.test_account_filters_default_checked,
     sort: search.sort ?? null,
     ascending: search.ascending ?? false,
   }
@@ -158,7 +158,7 @@ export function ExplorePage() {
           <Switch
             label="Leave out internal and test users"
             checked={wanted.withoutTests}
-            onChange={(on) => change({ without_tests: on || undefined })}
+            onChange={(on) => change({ without_tests: on === team.test_account_filters_default_checked ? undefined : on })}
           />
           <ColumnsButton
             teamId={team.id}

@@ -122,10 +122,31 @@ function drawAxes(context: CanvasRenderingContext2D, theme: Theme, layout: Layou
   }
 }
 
+/** One area for each run of periods without a gap. */
+function fillBetween(context: CanvasRenderingContext2D, layout: Layout, from: Float64Array, to: Float64Array, count: number) {
+  for (let start = 0; start < count; start++) {
+    if (Number.isNaN(from[start]!)) continue
+    let end = start
+    while (end + 1 < count && !Number.isNaN(from[end + 1]!)) end++
+    context.beginPath()
+    for (let index = start; index <= end; index++) context.lineTo(layout.x(index), from[index]!)
+    for (let index = end; index >= start; index--) context.lineTo(layout.x(index), to[index]!)
+    context.fill()
+    start = end
+  }
+}
+
 function drawOverlays(context: CanvasRenderingContext2D, theme: Theme, { layout, series, highlight, count }: DrawInput) {
   context.save()
-  for (const { series: s, kind, y } of layout.overlays) {
-    context.globalAlpha = highlight !== null && highlight !== series[s]!.key ? 0.15 : 0.8
+  for (const { series: s, kind, y, to } of layout.overlays) {
+    const isDim = highlight !== null && highlight !== series[s]!.key
+    if (to) {
+      context.globalAlpha = isDim ? 0.04 : 0.16
+      context.fillStyle = theme.series[series[s]!.slot % theme.series.length]!
+      fillBetween(context, layout, y, to, count)
+      continue
+    }
+    context.globalAlpha = isDim ? 0.15 : 0.8
     context.strokeStyle = theme.series[series[s]!.slot % theme.series.length]!
     context.lineWidth = 1.5
     context.setLineDash(kind === 'trend' ? [8, 4] : [])

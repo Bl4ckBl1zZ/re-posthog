@@ -20,7 +20,9 @@ export interface Overlay {
   /** Position in `series`. */
   series: number
   data: readonly (number | null)[]
-  kind: 'trend' | 'average'
+  kind: 'trend' | 'average' | 'band'
+  /** The other edge of a band. */
+  to?: readonly (number | null)[]
 }
 
 export type Display = 'line' | 'area' | 'bar'
@@ -74,7 +76,7 @@ export interface Layout {
   yLabels: string[]
   rightAxes: RightAxis[]
   /** Pixels, for each of `overlays`. */
-  overlays: { series: number; kind: Overlay['kind']; y: Float64Array }[]
+  overlays: { series: number; kind: Overlay['kind']; y: Float64Array; to: Float64Array | null }[]
   x: (index: number) => number
   xTicks: Tick[]
   /** Top and bottom of each value in pixels, per series. NaN is a gap. */
@@ -143,8 +145,8 @@ export function layoutSeries(input: LayoutInput): Layout {
         include(value, axisOf(s))
       }
     })
-    for (const { series: s, data } of overlays) {
-      for (const value of data) if (value !== null && (!log || value > 0)) include(value, axisOf(s))
+    for (const { series: s, data, to = [] } of overlays) {
+      for (const value of [...data, ...to]) if (value !== null && (!log || value > 0)) include(value, axisOf(s))
     }
   }
   const goals = input.goals.filter(
@@ -219,11 +221,10 @@ export function layoutSeries(input: LayoutInput): Layout {
     y,
     yLabels,
     rightAxes,
-    overlays: overlays.map(({ series: s, kind, data }) => ({
-      series: s,
-      kind,
-      y: Float64Array.from(data, (value) => (value === null ? NaN : scales[axisOf(s)]!.at(value))),
-    })),
+    overlays: overlays.map(({ series: s, kind, data, to }) => {
+      const place = (values: readonly (number | null)[]) => Float64Array.from(values, (value) => (value === null ? NaN : scales[axisOf(s)]!.at(value)))
+      return { series: s, kind, y: place(data), to: to ? place(to) : null }
+    }),
     x,
     xTicks: input.ticks(x),
     high,

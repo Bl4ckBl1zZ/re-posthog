@@ -14,7 +14,7 @@ import { Plot, type Move, type Tip } from '../ui/Plot'
 import type { SwatchSpec } from '../ui/Swatch'
 import { drawSeries } from './draw'
 import { type AxisNames, layoutSeries, nearestSeries, type ChartSeries, type Display, type Overlay } from './layout'
-import { movingAverage, trendLine } from './trends'
+import { confidenceBand, movingAverage, trendLine } from './trends'
 
 export interface SeriesAxis {
   count: number
@@ -43,6 +43,8 @@ export interface SeriesExtras {
   trends?: boolean
   /** The mean of so many periods, for each line. */
   average?: number | undefined
+  /** A band around each line, which would hold its mean in so many percent of cases. */
+  confidence?: number | undefined
 }
 
 interface SeriesChartProps extends ChartProps, LegendProps, SeriesExtras {
@@ -185,7 +187,7 @@ interface DrawingProps {
 function Drawing(props: DrawingProps) {
   const { series, visible, axis, display, stacked, percent, log, goals, annotations } = props
   const { format, locale, highlight, width, height } = props
-  const { showValues = false, range, names, trends = false, average } = props.extras
+  const { showValues = false, range, names, trends = false, average, confidence } = props.extras
   const canvas = useRef<HTMLCanvasElement>(null)
   const themeVersion = useThemeVersion()
   const shown = useMemo(() => visible.map((s) => series[s]!), [series, visible])
@@ -199,10 +201,11 @@ function Drawing(props: DrawingProps) {
       !canOverlay
         ? NONE
         : shown.flatMap(({ data, previous }, s): Overlay[] => [
+            ...(confidence ? [{ series: s, kind: 'band' as const, ...confidenceBand(data, confidence / 100) }] : []),
             ...(trends ? [{ series: s, kind: 'trend' as const, data: trendLine(data, previous ? count : incompleteFrom) }] : []),
             ...(average ? [{ series: s, kind: 'average' as const, data: movingAverage(data, average) }] : []),
           ]),
-    [canOverlay, shown, trends, average, count, incompleteFrom],
+    [canOverlay, shown, trends, average, confidence, count, incompleteFrom],
   )
   const layout = useMemo(
     () =>

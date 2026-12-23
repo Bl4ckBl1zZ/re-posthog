@@ -26,7 +26,7 @@ export interface Filters {
   events?: string[] | undefined
   /** The session has an event for each of them. */
   properties?: PropertyFilter[] | undefined
-  /** Without internal and test users, as the project says who they are. */
+  /** Without internal and test users, as the project says who they are. If missing, the usual of the project. */
   withoutTests?: boolean | undefined
   /** Only with console errors. */
   errors?: boolean | undefined
@@ -58,7 +58,7 @@ export function readFilters(search: Record<string, unknown>): Filters {
     active: searchFlag(search.active) || undefined,
     events: names.length > 0 ? (names.slice(0, 10) as string[]) : undefined,
     properties: conditions.length > 0 ? conditions : undefined,
-    withoutTests: searchFlag(search.withoutTests) || undefined,
+    withoutTests: searchFlag(search.withoutTests),
     errors: searchFlag(search.errors) || undefined,
     console: searchText(search.console),
     person: searchText(search.person),
@@ -71,7 +71,7 @@ export function readFilters(search: Record<string, unknown>): Filters {
 
 /** How many filters are set, without the dates and the order. */
 export const countFilters = ({ from: _f, to: _t, order: _o, direction: _d, active: _a, properties = [], ...rest }: Filters) =>
-  properties.length + Object.values(rest).filter((value) => value !== undefined).length
+  properties.length + Object.values(rest).filter((value) => value !== undefined && value !== false).length
 
 // --- Dates ---------------------------------------------------------------------------------
 

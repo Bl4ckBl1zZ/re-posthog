@@ -221,3 +221,11 @@ test('new backup codes cannot be closed while the server makes them', async () =
   await user.keyboard('{Escape}')
   expect(screen.getByRole('dialog')).toBeTruthy()
 })
+
+test('what new insights start with is a setting', async () => {
+  const { user, world } = renderApp(settings('filters'))
+  await user.click(await screen.findByRole('switch', { name: 'Leave them out of new insights and lists' }))
+  await user.click(screen.getByRole('button', { name: 'Save changes' }))
+  await screen.findByText('Project settings saved')
+  expect(sent(world, 'PATCH', PROJECT)).toEqual([{ settings: { test_account_filters_default_checked: true } }])
+})

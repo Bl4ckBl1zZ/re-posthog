@@ -366,3 +366,32 @@ async fn the_settings_need_a_session() {
         set(&server, organization, &owner, change).await;
     }
 }
+
+/// The web app starts new insights with it, so it is where the app finds its projects.
+#[tokio::test]
+async fn whether_new_insights_leave_out_test_users() {
+    let server = Server::new(false).await;
+    let organization = server.organization().await;
+    let admin = server.member(organization, 8).await;
+    let path = format!("/api/organizations/{organization}/projects/");
+    let made = server.post(&admin.cookie, &path, json!({ "name": "Shop" }));
+    let id = made.await.expect(201).body["id"].as_i64().unwrap();
+    let path = format!("/api/environments/{id}/");
+    let usual = async || {
+        let me = server.get(&admin.cookie, "/api/users/@me/").await;
+        let teams = me.expect(200).body["organization"]["teams"].clone();
+        let mut teams = teams.as_array().unwrap().iter();
+        let team = teams.find(|team| team["id"] == id).unwrap();
+        team["test_account_filters_default_checked"].clone()
+    };
+    assert_eq!(usual().await, false);
+    for (value, expected) in [(json!(true), true), (json!(false), false), (Value::Null, false)] {
+        let change = json!({ "settings": { "test_account_filters_default_checked": value } });
+        let changed = server.call(&admin.cookie, "PATCH", &path, change).await;
+        changed.expect(200);
+        assert_eq!(usual().await, expected);
+    }
+    let wrong = json!({ "settings": { "test_account_filters_default_checked": "yes" } });
+    let refused = server.call(&admin.cookie, "PATCH", &path, wrong).await;
+    refused.expect(400);
+}

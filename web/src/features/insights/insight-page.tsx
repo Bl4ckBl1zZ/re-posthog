@@ -19,6 +19,7 @@ import { Select } from '@/components/select'
 import { EmptyState, ErrorState, LoadingState } from '@/components/states'
 import { toast } from '@/components/toast'
 import { UnsavedGuard } from '@/components/unsaved-guard'
+import { useAlertLines } from '@/features/alerts/lines'
 import { MessagesMenu } from '@/features/alerts/messages-menu'
 import { SharingDialog } from '@/features/dashboards/sharing-dialog'
 import { RatesNote } from '@/features/sql/rates-note'
@@ -34,7 +35,6 @@ import { LOSS_TEXT, LossBanner } from './loss'
 import { LostLooks } from './lost-looks'
 import { PersonsPanel } from './persons-panel'
 import {
-  defaultQuery,
   describeQuery,
   displayOf,
   DISPLAYS,
@@ -42,6 +42,7 @@ import {
   type InsightQuery,
   isInsightQuery,
   KINDS,
+  newQuery,
   runnable,
   sourceOf,
   switchKind,
@@ -93,6 +94,7 @@ interface InsightEditorProps {
 function InsightEditor({ insight, type, q }: InsightEditorProps) {
   const teamId = useTeamId()
   const { team } = useCurrentProject()
+  const withoutTests = team.test_account_filters_default_checked
   const navigate = useNavigate()
   const client = useQueryClient()
   const stored = insight?.query ?? null
@@ -100,8 +102,8 @@ function InsightEditor({ insight, type, q }: InsightEditorProps) {
   const storedText = JSON.stringify(stored && sourceOf(stored))
   const start = useMemo<QueryNode>(() => {
     const query = JSON.parse(storedText) as QueryNode | null
-    return query ?? defaultQuery(KINDS.find((item) => item.type === type)?.kind ?? 'TrendsQuery')
-  }, [storedText, type])
+    return query ?? newQuery(KINDS.find((item) => item.type === type)?.kind ?? 'TrendsQuery', withoutTests)
+  }, [storedText, type, withoutTests])
   /** What was changed and not saved, or `null`. */
   const [draft, setDraft] = useState<QueryNode | null>(() => (q ? sourceOf(q) : null))
   const source = draft ?? start
@@ -119,6 +121,7 @@ function InsightEditor({ insight, type, q }: InsightEditorProps) {
   const run = useQueryRun(teamId, spec && { query: spec })
   // Only of what is shown in the editor, which may be ahead.
   const isOfDraft = !run.isOutdated && isInsightQuery(source) && same(runnable(source), spec)
+  const lines = useAlertLines(teamId, insight && { id: insight.id, query: withSource(stored, settled) })
   const [actors, setActors] = useState<Actors | null>(null)
   const [open, setOpen] = useState<Open>(null)
   const close = () => setOpen(null)
@@ -296,6 +299,7 @@ function InsightEditor({ insight, type, q }: InsightEditorProps) {
                       timezone={answer.timezone || team.timezone}
                       computedAt={answer.last_refresh}
                       height={360}
+                    lines={lines}
                       onPick={setActors}
                     />
                   </ChartCaution>

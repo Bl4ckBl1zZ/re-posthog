@@ -347,3 +347,27 @@ test('finds lost looks deep in a SQL insight, and none that look the same', () =
   expect(lostLooks(chart(same))).toEqual([])
   expect(lostLooks(null)).toEqual([])
 })
+
+test('new insights start with what is usual in the project', async () => {
+  const { user, world } = renderApp('/project/1/insights/new', (start) => {
+    start.organizations[0]!.teams[0]!.test_account_filters_default_checked = true
+  })
+  await waitFor(() => expect(lastQuery(world)).toMatchObject({ kind: 'TrendsQuery', filterTestAccounts: true }))
+  const box = () => screen.getByRole<HTMLInputElement>('switch', { name: 'Leave out internal and test users' })
+  expect(box().getAttribute('aria-checked')).toBe('true')
+  for (const kind of ['Retention', 'Paths', 'Stickiness', 'Lifecycle']) {
+    await user.click(screen.getByRole('button', { name: kind }))
+    await waitFor(() => expect(lastQuery(world)).toMatchObject({ kind: `${kind}Query`, filterTestAccounts: true }))
+  }
+  await user.click(box())
+  await waitFor(() => expect(lastQuery(world)).toMatchObject({ filterTestAccounts: false }))
+})
+
+test('a stored insight stays as it is stored', async () => {
+  const { world } = renderApp('/project/1/insights/insight1', (start) => {
+    start.organizations[0]!.teams[0]!.test_account_filters_default_checked = true
+  })
+  await screen.findByRole('heading', { name: 'Visits per day' })
+  await waitFor(() => expect(lastQuery(world)).toBeTruthy())
+  expect(lastQuery(world)?.filterTestAccounts).toBeUndefined()
+})

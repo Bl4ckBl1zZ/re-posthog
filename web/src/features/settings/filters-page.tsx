@@ -5,6 +5,7 @@ import { useCurrentProject } from '@/app/session'
 import { Button, IconButton } from '@/components/button'
 import { Input, TextField } from '@/components/field'
 import { describeFilter, isComplete, PropertyFilterEditor } from '@/components/property-filter'
+import { Switch } from '@/components/switch'
 
 import type { PathCleaning } from './api'
 import { EnvironmentForm, EnvironmentPage } from './environment-form'
@@ -21,9 +22,11 @@ export function FiltersPage() {
           saved={{
             test_account_filters: settings.test_account_filters,
             path_cleaning_filters: settings.path_cleaning_filters,
+            usual: settings.settings.test_account_filters_default_checked === true,
           }}
-          toChange={({ path_cleaning_filters: rules, ...rest }) => ({
+          toChange={({ path_cleaning_filters: rules, usual, ...rest }) => ({
             ...rest,
+            ...(usual !== undefined && { settings: { test_account_filters_default_checked: usual } }),
             ...(rules && { path_cleaning_filters: rules.map((rule, order) => ({ ...rule, order })) }),
           })}
           problem={(values) => {
@@ -53,6 +56,12 @@ export function FiltersPage() {
                     onChange={(test_account_filters) => edit({ test_account_filters })}
                   />
                 )}
+                <Switch
+                  label="Leave them out of new insights and lists"
+                  checked={values.usual}
+                  onChange={(usual) => edit({ usual })}
+                  disabled={disabled}
+                />
               </section>
               <PathRules
                 rules={values.path_cleaning_filters}

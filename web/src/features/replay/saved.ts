@@ -107,7 +107,8 @@ export function savedFilterOf({ filters, recording_count: count }: Pick<Playlist
   const search: Filters = {
     ...value.filters,
     ...(value.properties && value.properties.length > 0 && { properties: [...value.properties] }),
-    ...(value.withoutTests && { withoutTests: true }),
+    // Always said, or the usual of the project would count.
+    withoutTests: value.withoutTests || value.filters?.withoutTests === true,
   }
   // Collections of PostHog can carry the usual filters, which say nothing.
   if (count > 0 && !filters.search && countFilters({ ...search, min: undefined, max: undefined }) === 0 && unknown.length === 0) return null

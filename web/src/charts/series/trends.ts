@@ -170,6 +170,38 @@ export function movingAverage(data: readonly (number | null)[], window: number):
   })
 }
 
+/** How many standard deviations around the mean hold this share of a normal distribution. */
+function deviations(share: number): number {
+  // Its distribution function, after Abramowitz and Stegun 7.1.26.
+  const within = (z: number) => {
+    const x = z / Math.SQRT2
+    const t = 1 / (1 + 0.3275911 * x)
+    const sum = t * (0.254829592 + t * (-0.284496736 + t * (1.421413741 + t * (-1.453152027 + t * 1.061405429))))
+    return 1 - sum * Math.exp(-x * x)
+  }
+  let [low, high] = [0, 8]
+  for (let round = 0; round < 40; round++) {
+    const middle = (low + high) / 2
+    if (within(middle) < share) low = middle
+    else high = middle
+  }
+  return low
+}
+
+/** The same distance above and below each value, from how much all of them vary, as in PostHog. */
+export function confidenceBand(data: readonly (number | null)[], share: number): { data: (number | null)[]; to: (number | null)[] } {
+  const known = data.filter((value) => value !== null)
+  if (known.length < 2) return { data: data.map(() => null), to: data.map(() => null) }
+  const mean = known.reduce((sum, value) => sum + value, 0) / known.length
+  const spread = Math.sqrt(known.reduce((sum, value) => sum + (value - mean) ** 2, 0) / known.length)
+  const distance = (deviations(share) * spread) / Math.sqrt(known.length)
+  const lowest = known.some((value) => value < 0) ? -Infinity : 0
+  return {
+    data: data.map((value) => (value === null ? null : Math.max(lowest, value - distance))),
+    to: data.map((value) => (value === null ? null : value + distance)),
+  }
+}
+
 const MOST_AXES = 4
 
 /**

@@ -11,6 +11,8 @@ import { Banner } from '@/components/banner'
 import { Button, IconButton } from '@/components/button'
 import { ErrorState, Skeleton } from '@/components/states'
 import { TimeAgo } from '@/components/time'
+import type { GoalLine } from '@/charts'
+import { useAlertLines } from '@/features/alerts/lines'
 import type { Actors } from '@/features/insights/actors'
 import { InsightResult } from '@/features/insights/insight-result'
 import { LossMark } from '@/features/insights/loss'
@@ -37,6 +39,8 @@ export function InsightTile({ tile, spec, isStoredFor, actions, movable = false 
   const run = useQueryRun(team.id, seen ? spec : null)
   const [actors, setActors] = useState<Actors | null>(null)
   const { insight } = tile
+  const query = drawnQuery(insight.query, spec.filtersOverride)
+  const lines = useAlertLines(team.id, seen ? { id: insight.id, query } : null)
   const stored = isStoredFor && insight.last_refresh ? insight : null
   const answer: InsightAnswer | null = run.data ? toInsightAnswer(run.data) : stored
   const name = insightName(insight)
@@ -78,12 +82,14 @@ export function InsightTile({ tile, spec, isStoredFor, actions, movable = false 
           </div>
         }
       >
-        {(height) => <TileResult answer={answer} error={run.error} isStopped={run.isCancelled} onRetry={run.refresh} insight={{ query: drawnQuery(insight.query, spec.filtersOverride) }} name={name} height={height} timezone={team.timezone} onPick={setActors} />}
+        {(height) => <TileResult answer={answer} error={run.error} isStopped={run.isCancelled} onRetry={run.refresh} insight={{ query }} lines={lines} name={name} height={height} timezone={team.timezone} onPick={setActors} />}
       </TileFrame>
       <PersonsPanel teamId={team.id} actors={actors} onClose={() => setActors(null)} overrides={overrides} />
     </div>
   )
 }
+
+const NO_LINES: GoalLine[] = []
 
 interface TileResultProps {
   answer: InsightAnswer | null
@@ -94,11 +100,12 @@ interface TileResultProps {
   name: string
   height: number
   timezone: string
+  lines?: readonly GoalLine[]
   /** Not on shared pages: visitors must not see persons. */
   onPick?: ((actors: Actors) => void) | undefined
 }
 
-export function TileResult({ answer, error, isStopped = false, onRetry, insight, name, height, timezone, onPick }: TileResultProps) {
+export function TileResult({ answer, error, isStopped = false, onRetry, insight, name, height, timezone, lines = NO_LINES, onPick }: TileResultProps) {
   const problem = error && explainQueryError(error)
   if (answer) {
     return (
@@ -115,6 +122,7 @@ export function TileResult({ answer, error, isStopped = false, onRetry, insight,
           timezone={timezone}
           computedAt={answer.last_refresh ?? undefined}
           toolbar={false}
+          lines={lines}
           onPick={onPick}
         />
       </div>

@@ -16,7 +16,7 @@ export interface WebSearch {
   goal?: Goal | undefined
   /** Whether paths are shown with the replacements of the project. On if missing. */
   clean?: boolean | undefined
-  /** Leaves out the team's own people. */
+  /** Leaves out the team's own people. The usual of the project if missing. */
   external?: boolean | undefined
   /** The open tabs of the panels. */
   pages?: string | undefined

@@ -182,3 +182,44 @@ test("paths", async ({ page, data, shot }) => {
   await shot("insight-paths");
   await expect.poll(steps).toEqual([["1. /home", "2. /pricing", "1"], ["2. /pricing", "3. /signup", "1"]]);
 });
+
+test("the limits of its alerts are lines in a trend, on its page and on a dashboard", async ({ page, data, shot }) => {
+  await data.capture([at(3, "ann", "search"), at(2, "ann", "search"), at(2, "bob", "search"), at(1, "ann", "search")]);
+  const headers = { authorization: `Bearer ${data.accounts.apiKey}` };
+  const api = `/api/projects/${data.team.id}`;
+  const post = async (path: string, body: object) => {
+    const answer = await page.request.post(`${api}/${path}`, { headers, data: body });
+    expect(answer.status(), await answer.text()).toBe(201);
+    return answer.json();
+  };
+  const source = { kind: "TrendsQuery", series: [{ kind: "EventsNode", event: "search" }], dateRange: { date_from: "-7d" }, trendsFilter: { display: "ActionsLineGraph" } };
+  const dashboard = await post("dashboards/", { name: "Watched" });
+  const insight = await post("insights/", { name: "Searches", saved: true, query: { kind: "InsightVizNode", source }, dashboards: [dashboard.id] });
+  await post("alerts/", {
+    insight: insight.id,
+    name: "Many searches",
+    subscribed_users: [],
+    condition: { type: "absolute_value" },
+    threshold: { configuration: { type: "absolute", bounds: { lower: 1, upper: 8 } } },
+    config: { type: "TrendsAlertConfig", series_index: 0 },
+    calculation_interval: "daily",
+  });
+  const chart = page.getByRole("figure").locator("canvas").first();
+  await page.goto(`/project/${data.team.id}/insights/${insight.short_id}`);
+  await expect(chart).toBeVisible();
+  const before = await chart.screenshot({ animations: "disabled" });
+  const asked = page.waitForResponse((answer) => answer.url().includes(`/alerts/?insight=${insight.id}`));
+  await page.getByRole("switch", { name: "Show the limits of its alerts" }).click();
+  expect((await (await asked).json()).results).toHaveLength(1);
+  await expect.poll(async () => (await chart.screenshot({ animations: "disabled" })).equals(before)).toBe(false);
+  await page.getByRole("switch", { name: "Show confidence bands" }).click();
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByRole("button", { name: "Save", exact: true })).toBeDisabled();
+  await shot("insight-alert-lines");
+
+  const again = page.waitForResponse((answer) => answer.url().includes(`/alerts/?insight=${insight.id}`));
+  await page.goto(`/project/${data.team.id}/dashboard/${dashboard.id}`);
+  await again;
+  await expect(chart).toBeVisible();
+  await shot("dashboard-alert-lines");
+});

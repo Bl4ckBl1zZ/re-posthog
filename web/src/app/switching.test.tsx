@@ -110,7 +110,7 @@ test('the project switcher finds projects by name', async () => {
   const { user, router } = renderApp('/project/1/insights', ({ organizations: [first] }) => {
     if (!first) return
     for (let id = 100; id < 160; id++) {
-      const team = { id, project_id: id, name: 'Default', api_token: `phc_${id}`, timezone: 'UTC' }
+      const team = { id, project_id: id, name: 'Default', api_token: `phc_${id}`, timezone: 'UTC', test_account_filters_default_checked: false }
       first.projects.push({ id, name: `Project number ${id}`, effective_membership_level: 15, environments: [team] })
       first.teams.push(team)
     }

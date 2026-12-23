@@ -17,6 +17,7 @@ import { type EditorProps, Goals, NumberBox, Section, Setting } from './parts'
 import { isStacked as isStack } from './looks'
 import { PathSettings } from './path-settings'
 import {
+  CONFIDENCE,
   displayOf,
   type FormulaNode,
   formulasOf,
@@ -211,6 +212,13 @@ function TrendsLook({ query, onChange, results }: EditorProps) {
               <span className="text-muted">periods</span>
             </Setting>
           )}
+          <Switch label="Show confidence bands" checked={filter.showConfidenceIntervals ?? false} onChange={(on) => change({ showConfidenceIntervals: on || undefined })} />
+          {filter.showConfidenceIntervals && (
+            <Setting label="Confidence">
+              <NumberBox label="Confidence in percent" whole={false} min={1} max={99.9} value={filter.confidenceLevel ?? CONFIDENCE} onChange={(confidenceLevel) => change({ confidenceLevel })} />
+              <span className="text-muted">%</span>
+            </Setting>
+          )}
         </>
       )}
       {hasRange && (
@@ -243,6 +251,9 @@ function TrendsLook({ query, onChange, results }: EditorProps) {
           </Setting>
           <Switch label="Show the change" checked={filter.metricShowChange !== false} onChange={(on) => change({ metricShowChange: on ? undefined : false })} />
         </>
+      )}
+      {hasAxes && (
+        <Switch label="Show the limits of its alerts" checked={filter.showAlertThresholdLines ?? false} onChange={(on) => change({ showAlertThresholdLines: on || undefined })} />
       )}
       {overTime && <Goals goals={filter.goalLines ?? []} onChange={(goals) => change({ goalLines: goals.length > 0 ? goals : undefined })} />}
       {Array.isArray(results) && !WITHOUT_LOOKS.includes(display) && <ResultLooks query={query} onChange={onChange} results={results as TrendResult[]} />}

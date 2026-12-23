@@ -45,6 +45,7 @@ import { SqlChart, storedChart } from '@/features/sql/sql-chart'
 import { type Actors, funnelActors, lifecycleActors, pathActors, retentionActors, stickinessActors, trendActors } from './actors'
 import { hiddenOf, isStacked as isStack, withLooks } from './looks'
 import {
+  CONFIDENCE,
   displayOf,
   type InsightQuery,
   isInsightQuery,
@@ -72,6 +73,8 @@ export interface InsightResultProps {
   height?: number | undefined
   /** Buttons for the table and for CSV and PNG. */
   toolbar?: boolean
+  /** The limits of its alerts. */
+  lines?: readonly GoalLine[]
   /** Someone wants to see the persons behind a value. */
   onPick?: ((actors: Actors) => void) | undefined
 }
@@ -202,7 +205,7 @@ function Chart(props: PartProps) {
   }
 }
 
-function Trends({ query, results, title, height, toolbar = true, timezone, computedAt, onPick }: PartProps) {
+function Trends({ query, results, title, height, toolbar = true, timezone, computedAt, lines = [], onPick }: PartProps) {
   const list = useMemo(() => withLooks(query, results as TrendResult[]), [query, results])
   const stored = useMemo(() => hiddenOf(query, list), [query, list])
   // What somebody hides here is for now, until other ones are stored as hidden.
@@ -317,11 +320,12 @@ function Trends({ query, results, title, height, toolbar = true, timezone, compu
           stacked={isStacked}
           percent={isStacked && filter.showPercentStackView === true}
           log={filter.yAxisScaleType === 'log10'}
-          goalLines={goals(filter.goalLines)}
+          goalLines={[...goals(filter.goalLines), ...(filter.showAlertThresholdLines === true ? lines : [])]}
           showValues={filter.showValuesOnSeries === true}
           names={names}
           range={range}
           trends={filter.showTrendLines === true}
+          confidence={filter.showConfidenceIntervals === true ? (filter.confidenceLevel ?? CONFIDENCE) : undefined}
           average={filter.showMovingAverage === true ? movingAverageOf(query) : undefined}
         />
       )
