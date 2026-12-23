@@ -80,6 +80,9 @@ struct Options {
     /// More open requests than this, and events are left out and counted.
     #[arg(long, default_value_t = 4000)]
     max_open: usize,
+    /// Seconds after which a request without an answer is given up.
+    #[arg(long, default_value_t = 20)]
+    timeout: u64,
 }
 
 #[derive(Deserialize)]
@@ -192,7 +195,7 @@ async fn main() -> Result<()> {
     ensure!(!schedule.is_empty(), "the schedule is empty");
     let total: f64 = schedule.iter().map(|segment| segment.seconds).sum();
     let http = reqwest::Client::builder()
-        .timeout(Duration::from_secs(20))
+        .timeout(Duration::from_secs(options.timeout))
         .connect_timeout(Duration::from_secs(5))
         .pool_max_idle_per_host(512)
         .redirect(reqwest::redirect::Policy::none())
@@ -864,6 +867,8 @@ async fn record(mut inbox: mpsc::UnboundedReceiver<Outcome>, mut ledger: Writer)
     let mut seconds: Vec<Second> = Vec::new();
     // Milliseconds since the start, path, events.
     let mut unanswered: Vec<(u64, &str, u32)> = Vec::new();
+    // Of the requests sent in each second: how many, the slowest in ms, those without a 200.
+    let mut sent: Vec<(u32, u64, u32)> = Vec::new();
     let mut violations: BTreeMap<String, u64> = BTreeMap::new();
     let (mut flags, mut errors) = (0u64, 0u64);
     let mut others: BTreeMap<&str, Vec<Uuid>> = BTreeMap::new();
@@ -885,6 +890,14 @@ async fn record(mut inbox: mpsc::UnboundedReceiver<Outcome>, mut ledger: Writer)
                 if status == 200 {
                     latency.entry(path).or_default().add(micros);
                 }
+                let began = at.saturating_sub(Duration::from_micros(micros)).as_secs() as usize;
+                if sent.len() <= began {
+                    sent.resize(began + 1, (0, 0, 0));
+                }
+                let (requests, slowest, others) = &mut sent[began];
+                *requests += 1;
+                *slowest = (*slowest).max(micros / 1000);
+                *others += u32::from(status != 200);
                 let index = at.as_secs() as usize;
                 if seconds.len() <= index {
                     seconds.resize(index + 1, Second::default());
@@ -944,6 +957,7 @@ async fn record(mut inbox: mpsc::UnboundedReceiver<Outcome>, mut ledger: Writer)
         "timeline_columns": ["acknowledged", "refused", "unanswered"],
         "timeline": timeline,
         "unanswered": unanswered,
+        "sent": sent,
     }))
 }
 
