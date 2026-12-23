@@ -34,10 +34,12 @@ query) only -p app-query -E 'binary(memory) + binary(performance)' ;;
 persons) only --release -p app-persons -E 'test(measure::)' ;;
 replay) only --release -p app-replay -E 'test(sizes::)' ;;
 list)
+  names=$(cargo nextest list --locked --workspace --run-ignored only --message-format oneline)
+  [[ -n $names ]] || { echo "no skipped tests at all?" >&2; exit 1; }
   missing=0
   while read -r binary name; do
     grep -qF "\`$binary $name\`" docs/testing.md || { echo "not in docs/testing.md: $binary $name"; missing=1; }
-  done < <(cargo nextest list --locked --workspace --run-ignored only --message-format oneline)
+  done <<<"$names"
   exit $missing
   ;;
 *) sed -n 2,11p "$0"; exit 2 ;;

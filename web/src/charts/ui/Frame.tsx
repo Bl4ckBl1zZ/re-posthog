@@ -18,11 +18,13 @@ interface FrameProps {
   empty?: boolean
   /** The drawing already is a table, so there is nothing to switch to. */
   isTable?: boolean
+  /** It can be wider than a phone, so the keyboard must be able to scroll it. */
+  scrolls?: boolean
   children: (width: number, height: number) => ReactNode
 }
 
 /** Everything around a drawing: legend, table view, export, and waiting until it is on screen. */
-export function Frame({ chart, table, legend, notes = [], empty = false, isTable = false, children }: FrameProps) {
+export function Frame({ chart, table, legend, notes = [], empty = false, isTable = false, scrolls = false, children }: FrameProps) {
   const { title, height = DEFAULT_HEIGHT, loading = false, toolbar = true } = chart
   const root = useRef<HTMLElement>(null)
   const body = useRef<HTMLDivElement>(null)
@@ -67,7 +69,13 @@ export function Frame({ chart, table, legend, notes = [], empty = false, isTable
           )}
         </div>
       )}
-      <div className="chart-body" ref={body} style={{ height }} data-loading={loading}>
+      <div
+        className="chart-body"
+        ref={body}
+        style={{ height }}
+        data-loading={loading}
+        {...(scrolls && !empty && { tabIndex: 0, role: 'group', 'aria-label': title })}
+      >
         {empty ? (
           <div className="chart-empty">{loading ? 'Loading…' : 'No data for this period'}</div>
         ) : !seen || width === 0 ? null : asTable ? (
