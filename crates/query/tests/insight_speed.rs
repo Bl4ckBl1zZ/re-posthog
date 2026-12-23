@@ -43,6 +43,8 @@ async fn try_write(
         statement = statement.param(name, value);
     }
     statement
+        // Whoever stops waiting sends it again, and then ClickHouse has two of them.
+        .timeout(Duration::from_secs(1800))
         .setting("max_execution_time", 1800)
         // Whoever gives up sooner sends again what the server still works on.
         .timeout(Duration::from_secs(1800))
