@@ -1,8 +1,8 @@
 import type { QueryNode } from '@/api/query'
 
-export type Fields = Record<string, unknown>
-export const fields = (value: unknown): Fields => (typeof value === 'object' && value !== null ? (value as Fields) : {})
-export const text = (value: unknown): string | undefined => (typeof value === 'string' ? value : undefined)
+type Fields = Record<string, unknown>
+const fields = (value: unknown): Fields => (typeof value === 'object' && value !== null ? (value as Fields) : {})
+const text = (value: unknown): string | undefined => (typeof value === 'string' ? value : undefined)
 
 /** The query without the nodes that only say how to show it. */
 export function innerQuery(query: QueryNode): QueryNode {

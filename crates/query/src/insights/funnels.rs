@@ -10,6 +10,7 @@ use futures::stream::{self, StreamExt as _, TryStreamExt as _};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::actors::DataPoint;
 use super::breakdown::{Breakdown, BreakdownInput, Kind};
 use super::nodes::Node;
 use super::range::{Bucket, DateInput, Interval, Range};
@@ -108,6 +109,29 @@ pub(super) struct Plan {
     to: usize,
     /// When each interval starts, in microseconds.
     starts: Vec<i64>,
+    /// The texts of each event end with its uuid, session and window.
+    has_sessions: bool,
+}
+
+/// What is needed besides the numbers.
+#[derive(Debug, Clone, Copy, Default)]
+struct Wanted<'a> {
+    ids: bool,
+    /// Only these actors.
+    only: Option<&'a [String]>,
+}
+
+/// An actor behind a number of a funnel.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+pub(super) struct Someone {
+    pub id: String,
+    /// The time of the step, or of the last one before the drop, in microseconds. Not
+    /// known for optional steps and in trends.
+    pub time: Option<i64>,
+    /// The time of the step before that one.
+    pub before: Option<i64>,
+    /// The uuid, session and window of the event of the step, if they were asked for.
+    pub event: Vec<String>,
 }
 
 /// The time in microseconds, the bits of its steps and exclusions, and its value.
@@ -125,6 +149,14 @@ struct Row(String, Vec<Found>, Vec<String>);
 pub(super) struct Walked {
     pub value: Vec<String>,
     events: Vec<Event>,
+}
+
+/// An actor as ClickHouse gives them.
+struct Actor {
+    id: String,
+    walked: Vec<Walked>,
+    /// The uuid, session and window of each event.
+    sessions: Vec<Vec<String>>,
 }
 
 /// Numbers of which the average and the median are wanted.
@@ -254,8 +286,7 @@ impl Counted {
     }
 
     fn add(&mut self, plan: &Plan, line: &[u8]) -> Result<(), RunError> {
-        let (_, all) = plan.read(line)?;
-        for one in all {
+        for one in plan.read(line)?.walked {
             if plan.show == Show::Trend {
                 let entered = plan.entrances(&one);
                 if entered.is_empty() {
@@ -303,18 +334,26 @@ impl Counted {
 }
 
 impl Plan {
-    /// The id of the actor, and their events for each value that counts for them.
-    pub fn read(&self, line: &[u8]) -> Result<(String, Vec<Walked>), RunError> {
+    /// The events of an actor for each value that counts for them.
+    fn read(&self, line: &[u8]) -> Result<Actor, RunError> {
         let row: Row = serde_json::from_slice(line)
             .map_err(|error| RunError::Other(app_core::clickhouse::Error::Result(error)))?;
-        let Row(actor, mut events, value) = row;
+        let Row(id, mut events, value) = row;
         events.sort_by_key(|(time, steps, _)| (*time, *steps));
+        let mut sessions = vec![];
+        if self.has_sessions {
+            let texts = events.iter_mut().map(|event| &mut event.2);
+            sessions = texts
+                .map(|texts| texts.split_off(texts.len().saturating_sub(3)))
+                .collect();
+        }
         let count = self.rules.count;
-        let made = |event: &Found, has_value| Event {
+        let made = |(place, event): (usize, &Found), has_value| Event {
             time: event.0,
             steps: (event.1 & ((1 << count) - 1)) as u32,
             excludes: ((event.1 >> count) << 1) as u32,
             has_value,
+            place,
         };
         let distinct = |step: Option<usize>| {
             let of_step = |event: &&Found| step.is_none_or(|step| event.1 & (1 << step) != 0);
@@ -326,8 +365,13 @@ impl Plan {
                 true => vec![String::new(); self.width],
                 false => value,
             };
-            let events = events.iter().map(|event| made(event, true)).collect();
-            return Ok((actor, vec![Walked { value, events }]));
+            let events = events.iter().enumerate();
+            let events = events.map(|event| made(event, true)).collect();
+            return Ok(Actor {
+                id,
+                walked: vec![Walked { value, events }],
+                sessions,
+            });
         }
         let is_all = self.attribution == Attribution::All;
         let values = match self.attribution {
@@ -338,14 +382,18 @@ impl Plan {
             _ => distinct(None),
         };
         let walked = values.into_iter().map(|value| {
-            let own = events.iter().map(|event| made(event, event.2 == value));
+            let own = events.iter().enumerate();
+            let own = own.map(|event| made(event, event.1.2 == value));
             Walked {
                 events: own.filter(|event| !is_all || event.has_value).collect(),
                 value,
             }
         });
-        let walked = walked.collect();
-        Ok((actor, walked))
+        Ok(Actor {
+            id,
+            walked: walked.collect(),
+            sessions,
+        })
     }
 
     pub fn reached(&self, one: &Walked) -> Option<Reached> {
@@ -370,6 +418,39 @@ impl Plan {
         Some((end - start) as f64 / MICROS)
     }
 
+    /// The actor if they belong to the number, and the place of the event of the step.
+    fn pick(&self, pick: Pick, one: &Walked) -> Option<(Someone, Option<usize>)> {
+        let is_optional = |step: usize| self.rules.optional & (1 << step) != 0;
+        let (step, reached) = match pick {
+            Pick::Entrance(interval, is_done) => {
+                let entrances = self.entrances(one);
+                let found = entrances.get(&interval) == Some(&is_done);
+                return found.then(|| (Someone::default(), None));
+            }
+            Pick::Did(step) => {
+                let reached = self.reached(one)?;
+                (reached.steps & (1 << step) != 0).then_some((step, reached))?
+            }
+            Pick::Left(step) => {
+                let reached = self.reached(one)?;
+                let before = (0..step).rev().find(|step| !is_optional(*step))?;
+                let did = |step: usize| reached.steps & (1 << step) != 0;
+                (did(before) && !did(step)).then_some((before, reached))?
+            }
+        };
+        let mut someone = Someone::default();
+        let mut place = None;
+        if !is_optional(step) {
+            let at = (0..step).filter(|step| !is_optional(*step)).count();
+            someone.time = reached.times.get(at).copied();
+            place = reached.places.get(at).copied();
+            someone.before = at
+                .checked_sub(1)
+                .and_then(|at| reached.times.get(at).copied());
+        }
+        Some((someone, place))
+    }
+
     fn window(&self) -> Duration {
         Duration::microseconds(self.rules.window)
     }
@@ -385,6 +466,13 @@ impl FunnelsQuery {
         filter
             .and_then(|filter| filter.exclusions.as_deref())
             .unwrap_or_default()
+    }
+
+    /// The expression that is counted instead of persons.
+    pub fn aggregate_by(&self) -> Option<&str> {
+        let by = self.funnels_filter.as_ref()?.aggregate_by.as_deref()?;
+        let is_used = !by.is_empty() && by != "person_id" && self.group.is_none();
+        is_used.then_some(by)
     }
 
     pub fn show(&self) -> Show {
@@ -505,6 +593,7 @@ impl FunnelsQuery {
             from: usize::try_from(from).unwrap_or_default(),
             to: usize::try_from(to).unwrap_or_default(),
             starts: vec![],
+            has_sessions: false,
         })
     }
 
@@ -542,6 +631,16 @@ impl FunnelsQuery {
         }
         Ok(())
     }
+}
+
+/// Which people of a funnel are wanted.
+#[derive(Debug, Clone, Copy)]
+enum Pick {
+    Did(usize),
+    /// Those who did the step before this one, but not this one.
+    Left(usize),
+    /// Those who entered in this interval, and whether they came to the last step.
+    Entrance(usize, bool),
 }
 
 /// The breakdown of a funnel, which has its own rules for them.
@@ -663,11 +762,9 @@ impl Insight<'_> {
 
     /// What one actor of the funnel is.
     pub(super) fn funnel_actor(&self, query: &FunnelsQuery) -> Result<Expr, Error> {
-        let filter = query.funnels_filter.as_ref();
-        let by = filter.and_then(|filter| filter.aggregate_by.as_deref());
-        match by.filter(|by| !by.is_empty() && *by != "person_id") {
-            Some(by) if query.group.is_none() => super::breakdown::written(by),
-            _ => Ok(self.actor(query.group)),
+        match query.aggregate_by() {
+            Some(by) => super::breakdown::written(by),
+            None => Ok(self.actor(query.group)),
         }
     }
 
@@ -714,7 +811,7 @@ impl Insight<'_> {
         by: Option<&By>,
         part: Part,
         range: &Range,
-        with_ids: bool,
+        wanted: Wanted<'_>,
     ) -> Result<Query, Error> {
         let time = || field(["timestamp"]);
         let actor = self.funnel_actor(query)?;
@@ -728,6 +825,10 @@ impl Insight<'_> {
             let known = compare(CompareOp::NotEq, call("toString", [actor.clone()]), "");
             all.push(compare(CompareOp::NotEq, actor.clone(), null()));
             all.push(known);
+        }
+        if let Some(only) = wanted.only {
+            let only = only.iter().map(|id| id.as_str().into());
+            all.push(is_in(call("toString", [actor.clone()]), only));
         }
         match part.cohort {
             None | Some(0) => {}
@@ -786,9 +887,20 @@ impl Insight<'_> {
             }
             (Some(values), _) => (values, call("any", [none()])),
         };
-        let id = match with_ids {
+        let id = match wanted.ids {
             true => call("toString", [actor.clone()]),
             false => "".into(),
+        };
+        let own = match plan.has_sessions {
+            true => {
+                let texts = ["uuid", "$session_id", "$window_id"];
+                let texts = texts.map(|name| {
+                    let text = call("toString", [field([name])]);
+                    call("ifNull", [text, "".into()])
+                });
+                call("arrayConcat", [own, array(texts)])
+            }
+            false => own,
         };
         let event = tuple([
             call("toUnixTimestamp64Micro", [time()]),
@@ -824,7 +936,7 @@ impl Insight<'_> {
         let parts = by.map_or(&everyone[..], |by| &by.parts);
         let mut jobs = vec![];
         for part in parts {
-            let events = self.funnel_events(query, plan, by, *part, range, false);
+            let events = self.funnel_events(query, plan, by, *part, range, Wanted::default());
             jobs.push(self.count_part(events.map_err(hogql)?, plan.clone(), *part, range));
         }
         let done: Vec<_> = stream::iter(jobs).buffered(2).try_collect().await?;
@@ -855,6 +967,94 @@ impl Insight<'_> {
             }
         }
         Ok((counted, made))
+    }
+
+    /// The actors behind a number, sorted by their id. `only` some of them, or all.
+    pub(super) async fn funnel_people(
+        &self,
+        query: &FunnelsQuery,
+        point: &DataPoint,
+        only: Option<&[String]>,
+    ) -> Result<Vec<Someone>, ApiError> {
+        let mut by = match point.funnel_step_breakdown {
+            // Everyone, whatever their value is.
+            Value::Null => None,
+            _ => self.funnel_breakdown(query)?,
+        };
+        let texts = |value: &Value| -> Vec<String> {
+            let text = |value: &Value| match value {
+                Value::String(text) => text.clone(),
+                other => other.to_string(),
+            };
+            match value {
+                Value::Array(list) => list.iter().map(text).collect(),
+                one => vec![text(one)],
+            }
+        };
+        let wanted = texts(&point.funnel_step_breakdown);
+        let mut part = Part { cohort: None };
+        if let Some(by) = &mut by
+            && let Kind::Cohorts(_) = by.breakdown.kind
+        {
+            let id = wanted[0].parse::<i64>().ok();
+            let id = id.or((wanted[0] == "all").then_some(0));
+            let known = by.parts.iter().find(|part| part.cohort == id);
+            part = *known.ok_or_else(|| bad("The breakdown does not have this cohort."))?;
+        }
+        let (range, previous) = self.funnel_ranges(query).await?;
+        let range = if point.is_previous() { previous } else { range };
+        let mut plan = query.plan(width(by.as_ref()))?;
+        plan.has_sessions = only.is_some();
+        let pick = if plan.show == Show::Trend {
+            let day = json!(point.funnel_trends_entrance_period_start);
+            let start = self.point_start(&day, &range)?;
+            let buckets = range.buckets().map_err(bad)?;
+            let moment = |bucket: &Bucket| range.moment(bucket.start).timestamp_micros();
+            plan.starts = buckets.iter().map(moment).collect();
+            let interval = buckets.iter().position(|bucket| bucket.start == start);
+            let interval = interval.ok_or_else(|| bad("The funnel does not have this day."))?;
+            Pick::Entrance(interval, point.funnel_trends_drop_off != Some(true))
+        } else {
+            let count = plan.rules.count;
+            let step = point.funnel_step.ok_or_else(|| {
+                bad("Choose a step: 1 for who did the first one, -2 for who left after it.")
+            })?;
+            let place = usize::try_from(step.unsigned_abs()).unwrap_or(usize::MAX);
+            match step {
+                1.. if place <= count => Pick::Did(place - 1),
+                ..=-2 if place <= count => Pick::Left(place - 1),
+                _ => return Err(bad("The funnel does not have this step.")),
+            }
+        };
+        let is_property = plan.width > 0;
+        let breakdown = by.as_ref().map(|by| by.breakdown.clone());
+        let who = Wanted { ids: true, only };
+        let events = self.funnel_events(query, &plan, by.as_ref(), part, &range, who);
+        let rules = format!("{plan:?} {pick:?} {wanted:?}");
+        let add = move |all: &mut Vec<Someone>, line: &[u8]| {
+            let actor = plan.read(line)?;
+            let found = actor.walked.iter().find_map(|one| {
+                let is_wanted = !is_property
+                    || breakdown
+                        .as_ref()
+                        .is_some_and(|breakdown| texts(&breakdown.result(&one.value)) == wanted);
+                is_wanted.then(|| plan.pick(pick, one)).flatten()
+            });
+            if let Some((mut someone, place)) = found {
+                someone.id = actor.id;
+                let mut sessions = actor.sessions;
+                if let Some(place) = place.filter(|place| *place < sessions.len()) {
+                    someone.event = sessions.swap_remove(place);
+                }
+                all.push(someone);
+            }
+            Ok(())
+        };
+        let age = self.age(&range);
+        let folded = self.fold(&events.map_err(hogql)?, age, rules, add).await?;
+        let mut people = folded.0;
+        people.sort_by(|a, b| a.id.cmp(&b.id));
+        Ok(people)
     }
 
     /// The breakdown of a result, and its underlying value.

@@ -158,7 +158,7 @@ function Goals() {
     },
   })
   return (
-    <Panel title="Goals" description="How many visitors did each action. The five changed last are shown." flush>
+    <Panel title="Goals" description="How many visitors did each action. Pinned actions come first, and five are shown." flush>
       <QueryView run={run} minHeight="12rem">
         {({ results }) => (
           <DataTable
@@ -181,55 +181,41 @@ function Goals() {
   )
 }
 
-const WEEKS = 8
-/** Earlier visits in this time mean that someone is not new. */
-const LOOK_BACK = '-26w'
-
 function Retention() {
   const teamId = useTeamId()
   const { team } = useCurrentProject()
   const { search } = useWebState()
-  const sql = `SELECT first, dateDiff('week', first, seen) AS week, count() AS people
-FROM (
-    SELECT person_id, toStartOfWeek(min(timestamp)) AS first, arrayJoin(groupUniqArray(toStartOfWeek(timestamp))) AS seen
-    FROM events
-    WHERE ${IS_PAGE} AND {filters}
-    GROUP BY person_id
-)
-WHERE first >= toStartOfWeek(now()) - INTERVAL ${WEEKS - 1} WEEK
-GROUP BY first, week
-ORDER BY first, week`
-  const query = hogql('retention', sql, search, { date_from: LOOK_BACK, date_to: null })
-  const run = useQueryRun<[string, number, number][]>(teamId, { query })
+  const { dateRange, properties, filterTestAccounts } = common(search)
+  const retentionFilter = {
+    retentionType: 'retention_first_time',
+    retentionReference: 'total',
+    totalIntervals: 8,
+    period: 'Week',
+  }
+  const query = { kind: 'RetentionQuery', dateRange, properties, filterTestAccounts, retentionFilter, tags: { productKey: 'web_analytics' } }
+  const run = useQueryRun<RetentionResult[]>(teamId, { query })
   return (
     <Panel
       title="Retention"
-      description="Of the people who came for the first time in a week, how many came back in the weeks after. First means not seen in the half year before."
+      description="Of the people who saw a page for the first time in a week, how many came back in the weeks after."
       flush
     >
       <QueryView run={run}>
-        {({ results, last_refresh }) => {
-          const firsts = [...new Set(results.map(([first]) => first))]
-          const newest = Math.max(...results.map(([first]) => Date.parse(first)))
-          const cohorts = firsts.map((date): RetentionResult => {
-            const weeks = Math.round((newest - Date.parse(date)) / (7 * 86_400_000))
-            const own = new Map(results.filter(([first]) => first === date).map(([, week, people]) => [week, people]))
-            const values = Array.from({ length: weeks + 1 }, (_, week) => ({ count: own.get(week) ?? 0, label: `Week ${week}` }))
-            return { date, label: date.slice(0, 10), values }
-          })
-          if (cohorts.length === 0) return <EmptyState title="Nobody new in these weeks" />
-          return (
+        {({ results, last_refresh }) =>
+          results.every(({ values }) => !values[0]?.count) ? (
+            <EmptyState title="Nobody new in these weeks" />
+          ) : (
             <div className="p-4">
               <RetentionTable
                 title="Retention by week"
-                results={cohorts}
+                results={results}
                 interval="week"
                 timezone={team.timezone}
                 computedAt={last_refresh}
               />
             </div>
           )
-        }}
+        }
       </QueryView>
     </Panel>
   )

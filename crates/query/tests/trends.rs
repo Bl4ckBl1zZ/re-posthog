@@ -358,11 +358,216 @@ async fn wrong_queries() {
         ),
         (
             json!({"trendsFilter": {"display": "BoxPlot"}}),
-            "not supported yet",
+            "A numeric property must be selected",
         ),
     ] {
         let found = lines(&engine, &target, changes.clone()).await;
         assert!(found.contains(expected), "{changes}: {found}");
+    }
+}
+
+fn trends(changes: Value) -> Value {
+    with(
+        json!({"kind": "TrendsQuery",
+        "dateRange": {"date_from": "2024-03-01", "date_to": "2024-03-05"}}),
+        changes,
+    )
+}
+
+#[tokio::test]
+async fn box_plots() {
+    let context = common::context().await;
+    let (engine, target) = setup(&context).await;
+    let query = with(
+        price("total"),
+        json!({"trendsFilter": {"display": "BoxPlot"}}),
+    );
+    let answer = ask(&engine, &target, trends(query)).await.unwrap();
+    let rows = answer.results.as_array().unwrap();
+    assert_eq!(rows.len(), 5);
+    // 20 and 6. "free" is not a number.
+    let third = json!({"day": "2024-03-03", "label": "3-Mar-2024", "series_index": 0,
+        "series_label": "buy - price", "count": 2, "min": 6, "p25": 9.5, "median": 13, "p75": 16.5,
+        "max": 20, "mean": 13});
+    assert_eq!(rows[2], third);
+    let counts: Vec<_> = rows.iter().map(|row| row["count"].clone()).collect();
+    assert_eq!(counts, [1, 0, 2, 0, 0]);
+    // Two of the three sessions of 1 March have one event, and one has two hours.
+    let session = json!({"series": [
+        {"kind": "EventsNode", "event": "view", "custom_name": "V", "math_property": "$session_duration"},
+        {"kind": "EventsNode", "math_property": "nope", "math_property_type": "session_properties"}],
+        "trendsFilter": {"display": "BoxPlot"}});
+    let error = ask(&engine, &target, trends(session.clone()))
+        .await
+        .unwrap_err();
+    assert!(error.contains("no number `nope`"), "{error}");
+    let mut session = session;
+    session["series"].as_array_mut().unwrap().pop();
+    let answer = ask(&engine, &target, trends(session)).await.unwrap();
+    let first = json!({"day": "2024-03-01", "label": "1-Mar-2024", "series_index": 0,
+        "series_label": "V - $session_duration", "count": 3, "min": 0, "p25": 0, "median": 0,
+        "p75": 3600, "max": 7200, "mean": 2400});
+    assert_eq!(answer.results[0], first);
+}
+
+/// Cells as day/hour=number, then the days, the hours and the total.
+fn week(map: &Value) -> String {
+    let list = |name: &str| {
+        let list = map[name].as_array().unwrap().iter().map(|cell| {
+            let place = [&cell["row"], &cell["column"]];
+            let place = place.into_iter().filter(|place| !place.is_null());
+            let place: Vec<_> = place.map(Value::to_string).collect();
+            format!("{}={}", place.join("/"), cell["value"])
+        });
+        list.collect::<Vec<_>>().join(" ")
+    };
+    let sums = [list("rowAggregations"), list("columnAggregations")];
+    format!(
+        "{} | {} | {}",
+        list("data"),
+        sums.join(" | "),
+        map["allAggregations"]
+    )
+}
+
+#[tokio::test]
+async fn hours_of_the_week() {
+    let context = common::context().await;
+    let (engine, target) = setup(&context).await;
+    let all = |filter: Value| json!({"series": [{"kind": "EventsNode", "math": "dau"}], "calendarHeatmapFilter": filter});
+    for (change, expected) in [
+        // 1 March was a Friday. The first one is 23:30 in UTC, the day before.
+        (
+            views("total"),
+            "2/23=1 5/0=1 5/11=1 5/12=1 7/11=1 | 2=1 5=3 7=1 | 0=1 11=2 12=1 23=1 | 5",
+        ),
+        (
+            views("dau"),
+            "2/23=1 5/0=1 5/11=1 5/12=1 7/11=1 | 2=1 5=2 7=1 | 0=1 11=1 12=1 23=1 | 2",
+        ),
+        (
+            all(json!({})),
+            "2/23=1 5/0=1 5/11=1 5/12=1 5/13=1 7/11=1 7/13=1 7/14=1 7/15=1 | 2=1 5=2 7=2 | \
+             0=1 11=1 12=1 13=1 14=1 15=1 23=1 | 2",
+        ),
+        // Of the buys, only the first of Bob begins a session.
+        (
+            all(json!({"bucketBySessionStart": true})),
+            "2/23=1 5/0=1 5/11=1 5/12=1 7/11=1 7/14=1 | 2=1 5=2 7=2 | \
+             0=1 11=1 12=1 14=1 23=1 | 2",
+        ),
+        (
+            with(
+                views("total"),
+                json!({"conversionGoal": {"customEventName": "buy"}}),
+            ),
+            "5/13=1 7/13=1 7/14=1 7/15=1 | 5=1 7=3 | 13=2 14=1 15=1 | 4",
+        ),
+        (
+            json!({"series": [{"kind": "EventsNode", "event": "none"}]}),
+            " |  |  | 0",
+        ),
+    ] {
+        let shown = json!({"trendsFilter": {"display": "CalendarHeatmap"}});
+        let query = trends(with(change.clone(), shown));
+        let answer = ask(&engine, &target, query.clone()).await.unwrap();
+        let line = &answer.results[0];
+        assert_eq!(week(&line["calendar_heatmap_data"]), expected, "{change}");
+        assert_eq!(
+            line["aggregated_value"],
+            line["calendar_heatmap_data"]["allAggregations"]
+        );
+        let alone = with(query, json!({"kind": "CalendarHeatmapQuery"}));
+        let answer = ask(&engine, &target, alone).await.unwrap();
+        assert_eq!(week(&answer.results), expected, "{change}");
+    }
+    let flat = json!({"trendsFilter": {"display": "TwoDimensionalHeatmap"}});
+    assert_eq!(
+        lines(&engine, &target, flat).await,
+        "view [3,0,1,0,1] 5",
+        "as a line, like PostHog"
+    );
+}
+
+#[tokio::test]
+async fn currencies() {
+    let context = common::context().await;
+    let (engine, target) = setup(&context).await;
+    let day = "toDateTime('2024-03-01 12:00:00')";
+    // On 1 March 2024, a dollar was 0.9248 EUR or 0.7909 GBP.
+    for (call, expected) in [
+        (format!("'EUR', 'USD', 100, {day}"), json!(108.1315)),
+        (format!("'EUR', 'GBP', '100', {day}"), json!(85.5212)),
+        (format!("'USD', 'EUR', 100, {day}"), json!(92.48)),
+        (format!("'XXX', 'EUR', 100, {day}"), json!(0.0)),
+        (format!("NULL, 'EUR', 100, {day}"), json!(0.0)),
+        (format!("'XXX', 'XXX', 100, {day}"), json!(100.0)),
+        (format!("'EUR', 'USD', NULL, {day}"), json!(null)),
+        // The last rate is 0.9621, and the first is of 2000.
+        ("'EUR', 'USD', 100".into(), json!(103.9393)),
+        ("'EUR', 'USD', 100, toDate('1999-12-31')".into(), json!(0.0)),
+    ] {
+        let text = format!("SELECT round(convertCurrency({call}), 4)");
+        let sql = json!({"kind": "HogQLQuery", "query": text});
+        let answer = ask(&engine, &target, sql).await.unwrap();
+        assert_eq!(
+            answer.results[0][0].as_f64(),
+            expected.as_f64(),
+            "{call}: {}",
+            answer.results
+        );
+    }
+    let sums = async |currency: Value| {
+        let mut query = price("sum");
+        query["series"][0]["math_property_revenue_currency"] = currency;
+        let answer = ask(&engine, &target, trends(query)).await.unwrap();
+        let data = answer.results[0]["data"].as_array().unwrap().iter();
+        data.map(|value| (value.as_f64().unwrap() * 100.0).round() / 100.0)
+            .collect::<Vec<_>>()
+    };
+    let dollars = [10.0, 0.0, 26.0, 0.0, 0.0];
+    assert_eq!(sums(json!({"static": "USD"})).await, dollars);
+    let euros = [10.81, 0.0, 28.11, 0.0, 0.0];
+    assert_eq!(sums(json!({"static": "EUR"})).await, euros);
+    // Its values are no currencies.
+    assert_eq!(sums(json!({"property": "$browser"})).await, [0.0; 5]);
+}
+
+#[tokio::test]
+async fn people_who_did_something() {
+    let context = common::context().await;
+    let (engine, target) = setup(&context).await;
+    let did = |more: Value| {
+        let filter = json!({"type": "behavioral", "key": "buy", "value": "performed_event_multiple",
+            "explicit_datetime": "2024-03-01", "explicit_datetime_to": "2024-03-03T14:30:00"});
+        json!({"properties": [with(filter, more)]})
+    };
+    // In that time Ann bought twice and Bob once.
+    for (more, expected) in [
+        (
+            json!({"operator": "gte", "operator_value": 2}),
+            "view [2,0,1,0,0] 3",
+        ),
+        (
+            json!({"operator": "gte", "operator_value": "2", "negation": true}),
+            "view [1,0,0,0,1] 2",
+        ),
+        (json!({"operator_value": 1}), "view [1,0,0,0,1] 2"),
+        (json!({"value": "performed_event"}), "view [3,0,1,0,1] 5"),
+        (
+            json!({"value": "performed_event",
+                "event_filters": [{"key": "price", "operator": "gt", "value": 15}]}),
+            "view [2,0,1,0,0] 3",
+        ),
+        // All of it is long ago.
+        (
+            json!({"value": "performed_event", "explicit_datetime": null,
+                "explicit_datetime_to": null, "time_value": 30, "time_interval": "day"}),
+            "view [0,0,0,0,0] 0",
+        ),
+    ] {
+        let found = lines(&engine, &target, did(more.clone())).await;
+        assert_eq!(found, expected, "{more}");
     }
 }
 

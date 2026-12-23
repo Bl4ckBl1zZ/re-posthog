@@ -1955,6 +1955,60 @@ impl Compiler<'_> {
         Ok(out)
     }
 
+    /// `convertCurrency('EUR', 'USD', amount, timestamp)`, with the rates of that day.
+    /// Without a rate the result is 0, as in PostHog.
+    fn convert_currency(
+        &mut self,
+        from: &Expr,
+        to: &Expr,
+        amount: &Expr,
+        time: Option<&Expr>,
+        span: Span,
+    ) -> Result<Typed> {
+        let mut amount = self.expr(amount)?;
+        if amount.kind.base != Base::Int && amount.kind.base != Base::Float {
+            amount = as_number(amount);
+        }
+        let mut code = |currency: &Expr| -> Result<Sql> {
+            let currency = as_text(self.expr(currency)?).sql;
+            Ok(func(
+                "ifNull",
+                [func("toString", [currency]), Sql::Text("")],
+            ))
+        };
+        let (from, to) = (code(from)?, code(to)?);
+        let day = match time {
+            Some(time) => crate::hogql::build::call("toDate", [time.clone()]),
+            None => crate::hogql::build::call("today", []),
+        };
+        let mut day = self.expr(&day).map_err(|mut error| {
+            error.span = span;
+            error
+        })?;
+        let date = |text| func("toDate", [Sql::Text(text)]);
+        // The table ends there. Later days have the last rate.
+        day.sql = func("least", [day.sql, date(LAST_RATES)]);
+        day.sql = func("ifNull", [day.sql, date("1970-01-01")]);
+        let rate = |currency: Sql| {
+            let month = func("toYYYYMM", [day.sql.clone()]);
+            let table = [Sql::Text("exchange_rates"), Sql::Text("rates")];
+            let rates = func("joinGet", [&table[..], &[currency, month]].concat());
+            func(
+                "arrayElement",
+                [rates, func("toDayOfMonth", [day.sql.clone()])],
+            )
+        };
+        let is_same = func("equals", [from.clone(), to.clone()]);
+        let own = func("nullIf", [rate(from), Sql::Int(0)]);
+        let factor = func("ifNull", [infix("/", rate(to), own), Sql::Int(0)]);
+        let factor = func("if", [is_same, Sql::Int(1), factor]);
+        let kind = Type {
+            base: Base::Float,
+            nullable: amount.kind.nullable,
+        };
+        Ok(Typed::new(infix("*", amount.sql, factor), kind))
+    }
+
     /// Functions that become something else than a call with the same name.
     fn special(&mut self, name: &'static str, args: &[Expr], span: Span) -> Result<Typed> {
         let comparison = match name {
@@ -1983,6 +2037,9 @@ impl Compiler<'_> {
             ("isNull" | "isNotNull", [value]) => {
                 let value = self.raw(value)?;
                 return Ok(Typed::new(func(name, [value.sql]), Type::new(Base::Bool)));
+            }
+            ("convertCurrency", [from, to, amount, time @ ..]) => {
+                return self.convert_currency(from, to, amount, time.first(), span);
             }
             ("date_part", [unit, time]) => return self.date_part(unit, time, span),
             ("dateAdd" | "dateSub", _) => return self.date_add(name == "dateAdd", args, span),
@@ -2438,6 +2495,9 @@ fn lower(text: Sql) -> Sql {
 fn ignore_case(pattern: Sql) -> Sql {
     func("concat", [Sql::Text("(?i)"), pattern])
 }
+
+/// The last day in `migrations/clickhouse/0004_exchange_rates.tsv.gz`.
+const LAST_RATES: &str = "2024-12-31";
 
 fn as_text(value: Typed) -> Typed {
     if matches!(value.kind.base, Base::String | Base::Json | Base::Unknown) {

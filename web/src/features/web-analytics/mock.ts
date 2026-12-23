@@ -91,10 +91,6 @@ function chart({ series, compareFilter, tags }: QueryNode): MockAnswer | undefin
 /** By the name that `hogql` in `api.ts` gives them. */
 const HOGQL: Record<string, () => unknown[]> = {
   online: () => [[17]],
-  retention: () =>
-    [3, 2, 1, 0].flatMap((ago) =>
-      Array.from({ length: ago + 1 }, (_, week) => [day(ago * 7 + new Date().getUTCDay()), week, Math.round(300 / (week * 3 + 1))]),
-    ),
   hours: () => [1, 2, 3, 4, 5].flatMap((weekday) => [9, 10, 11, 14, 15, 20].map((hour) => [weekday, hour, weekday * 7 + hour])),
   vitals: () => [[180, 2900, 0.31, 1500]],
   'live minutes': () => {
@@ -110,6 +106,16 @@ const HOGQL: Record<string, () => unknown[]> = {
 export const mock: MockFeature = (world) => {
   answerQueries(world, 'web-analytics', {
     TrendsQuery: chart,
+    RetentionQuery: ({ tags }) => {
+      if ((tags as { productKey?: string } | undefined)?.productKey !== 'web_analytics') return undefined
+      const weeks = [3, 2, 1, 0]
+      const cohort = (ago: number) => ({
+        date: day(ago * 7 + new Date().getUTCDay()),
+        label: `Week ${3 - ago}`,
+        values: weeks.slice(0, ago + 1).map((_, week) => ({ count: Math.round(300 / (week * 3 + 1)), label: `Week ${week}` })),
+      })
+      return { results: weeks.map(cohort) }
+    },
     WebOverviewQuery: overview,
     WebStatsTableQuery: stats,
     WebExternalClicksTableQuery: () => ({

@@ -75,7 +75,7 @@ fn code(column: &str) -> &str {
     column.split("--").next().unwrap_or_default().trim()
 }
 
-fn has_aggregate(expr: &Expr) -> bool {
+pub(crate) fn has_aggregate(expr: &Expr) -> bool {
     let mut found = false;
     let _ = expr.clone().visit_mut(&mut |expr| {
         if let ExprKind::Call(Call {

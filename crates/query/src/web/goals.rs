@@ -10,9 +10,11 @@ use crate::hogql::ast::{CompareOp, Query};
 use crate::hogql::build::*;
 use crate::insights::Insight;
 
-/// The newest actions. PostHog shows five, too.
+/// Five actions, as in PostHog: the pinned ones in the order of pinning, then the newest.
 fn shown(web: &Web) -> impl Iterator<Item = &Action> {
-    web.target.environment.actions.iter().rev().take(5)
+    let mut actions: Vec<&Action> = web.target.environment.actions.iter().collect();
+    actions.sort_by_key(|action| (action.pinned_at.is_none(), action.pinned_at, -action.id));
+    actions.into_iter().take(5)
 }
 
 fn build(web: &Web) -> Built<(Query, ())> {

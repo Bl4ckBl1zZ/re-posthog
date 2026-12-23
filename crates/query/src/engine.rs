@@ -200,7 +200,7 @@ fn general(error: &RunError) -> ApiError {
 
 /// The [`QueryEngine`] of the server.
 pub struct Engine {
-    postgres: sqlx::PgPool,
+    pub(crate) postgres: sqlx::PgPool,
     database: Database,
     teams: Arc<dyn TeamDirectory>,
     persons: Arc<dyn PersonStore>,
@@ -430,8 +430,9 @@ pub async fn load_target(
     .bind(team.project_id)
     .bind(team.id)
     .fetch_all(postgres);
-    let actions = sqlx::query_as::<_, (i64, String, Value)>(
-        "SELECT id, name, steps FROM actions WHERE project_id = $1 AND deleted_at IS NULL ORDER BY id",
+    let actions = sqlx::query_as::<_, (i64, String, Value, Option<DateTime<Utc>>)>(
+        "SELECT id, name, steps, pinned_at FROM actions \
+         WHERE project_id = $1 AND deleted_at IS NULL ORDER BY id",
     )
     .bind(team.project_id)
     .fetch_all(postgres);
@@ -471,7 +472,12 @@ pub async fn load_target(
         .collect();
     environment.actions = actions
         .into_iter()
-        .map(|(id, name, steps)| Action { id, name, steps })
+        .map(|(id, name, steps, pinned_at)| Action {
+            id,
+            name,
+            steps,
+            pinned_at,
+        })
         .collect();
     let clock = Clock {
         now: Utc::now(),
@@ -742,13 +748,16 @@ impl QueryEngine for Engine {
         let insight = Insight::new(self, &target, max_age);
         match kind {
             "TrendsQuery" => insight.trends(&laid_over(node, &request)?).await,
+            "CalendarHeatmapQuery" => insight.calendar(&laid_over(node, &request)?, true).await,
             "RetentionQuery" => insight.retention(&laid_over(node, &request)?).await,
             "PathsQuery" => insight.paths(&laid_over(node, &request)?).await,
             "LifecycleQuery" => insight.lifecycle(&laid_over(node, &request)?).await,
             "StickinessQuery" => insight.stickiness(&laid_over(node, &request)?).await,
-            "ActorsQuery" | "InsightActorsQuery" | "StickinessActorsQuery" => {
-                insight.actors(node).await
-            }
+            "ActorsQuery"
+            | "InsightActorsQuery"
+            | "StickinessActorsQuery"
+            | "FunnelsActorsQuery" => insight.actors(node).await,
+            "InsightActorsQueryOptions" => insight.actors_options(node).await,
             "FunnelsQuery" => insight.funnels(&laid_over(node, &request)?).await,
             "HogQLQuery" => self.hogql(&target, node, &request).await,
             "EventsQuery" => self.events(&target, node).await,

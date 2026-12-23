@@ -107,6 +107,13 @@ enum Measure {
     Session(String, Expr),
 }
 
+/// The number of a series that is about a property.
+pub(super) enum Amount {
+    Event(Expr),
+    /// The name of a number of the session.
+    Session(String),
+}
+
 /// One line of the result.
 #[derive(Clone)]
 struct Item {
@@ -149,6 +156,16 @@ pub(super) fn is_group_math(node: &Node) -> bool {
     let with_groups = ["dau", "weekly_active", "monthly_active", "unique_group"];
     node.math_group_type_index.is_some()
         && (with_groups.contains(&math) || math.ends_with("_for_group"))
+}
+
+fn scaled(node: &Node, value: Expr) -> Expr {
+    match node.math_multiplier {
+        Some(factor) => {
+            let value = call("toFloat", [value]);
+            arithmetic(crate::hogql::ast::ArithmeticOp::Mul, value, factor)
+        }
+        None => value,
+    }
 }
 
 /// The number of a list of values, never NULL.
@@ -251,10 +268,8 @@ impl Insight<'_> {
     pub async fn trends(&self, node: &Value) -> Result<QueryResponse, ApiError> {
         let query = TrendsQuery::read(node)?;
         match query.display() {
-            "BoxPlot" | "CalendarHeatmap" | "TwoDimensionalHeatmap" => {
-                let message = "This kind of chart is not supported yet. Choose another one.";
-                return Err(bad(message));
-            }
+            "BoxPlot" => return self.box_plot(&query).await,
+            "CalendarHeatmap" => return self.calendar(node, false).await,
             _ => {}
         }
         let is_slope = query.display() == "SlopeGraph";
@@ -576,7 +591,7 @@ impl Insight<'_> {
     }
 
     /// The conditions besides the event itself.
-    fn narrowing(&self, query: &TrendsQuery, job: &Job<'_>) -> Result<Vec<Expr>, Error> {
+    pub(super) fn narrowing(&self, query: &TrendsQuery, job: &Job<'_>) -> Result<Vec<Expr>, Error> {
         let mut all = self.shared_filters(&query.properties, query.filter_test_accounts)?;
         all.extend(job.node.filters(self.target)?);
         if is_group_math(job.node) {
@@ -595,6 +610,42 @@ impl Insight<'_> {
                 .then_some(node.math_group_type_index)
                 .flatten(),
         )
+    }
+
+    /// The property to calculate with, multiplied and converted as the series says.
+    pub(super) fn amount(&self, node: &Node) -> Result<Amount, Error> {
+        let property = node.math_property.as_deref().unwrap_or_default();
+        let kind = node.math_property_type.as_deref().unwrap_or_default();
+        if property == "$session_duration" || kind == "session_properties" {
+            return match SESSION_NUMBERS.contains(&property) {
+                true => Ok(Amount::Session(property.to_owned())),
+                false => Err(wrong(format!("Sessions have no number `{property}`."))),
+            };
+        }
+        let value = match kind {
+            "person_properties" => field(["person", "properties", property]),
+            _ if property == "$time" => call("toUnixTimestamp", [field(["properties", "$time"])]),
+            "" | "event_properties" | "numerical_event_properties" => {
+                field(["properties", property])
+            }
+            other => {
+                return Err(wrong(format!(
+                    "Properties of kind `{other}` are not supported."
+                )));
+            }
+        };
+        let value = scaled(node, value);
+        let from = &node.math_property_revenue_currency;
+        if crate::filters::is_empty(from) {
+            return Ok(Amount::Event(value));
+        }
+        let from: Expr = match (from["static"].as_str(), from["property"].as_str()) {
+            (Some(currency), _) => currency.into(),
+            (None, property) => field(["properties", property.unwrap_or("$revenue")]),
+        };
+        let to = self.setting("base_currency").as_str().unwrap_or("USD");
+        let args = [from, to.into(), value, field(["timestamp"])];
+        Ok(Amount::Event(call("convertCurrency", args)))
     }
 
     fn measure(&self, node: &Node) -> Result<Measure, Error> {
@@ -629,53 +680,22 @@ impl Insight<'_> {
         {
             return Ok(Measure::PerActor(result));
         }
-        let Some(property) = node.math_property.as_deref() else {
+        if node.math_property.is_none() {
             return match aggregate(math, null()) {
                 Some(_) => Err(wrong("Choose the property to calculate with.")),
                 None => Err(wrong(format!("Series cannot be measured as `{math}`."))),
             };
-        };
-        if !crate::filters::is_empty(&node.math_property_revenue_currency) {
-            let currency = &node.math_property_revenue_currency["static"];
-            if currency.is_null() || currency != self.setting("base_currency") {
-                return Err(wrong(
-                    "Amounts cannot be converted to another currency yet.",
-                ));
+        }
+        let unknown = || wrong(format!("Series cannot be measured as `{math}`."));
+        match self.amount(node)? {
+            Amount::Session(property) => {
+                let result = aggregate(math, scaled(node, field(["number"])));
+                Ok(Measure::Session(property, result.ok_or_else(unknown)?))
+            }
+            Amount::Event(value) => {
+                Ok(Measure::Events(aggregate(math, value).ok_or_else(unknown)?))
             }
         }
-        let kind = node.math_property_type.as_deref().unwrap_or_default();
-        let scaled = |value: Expr| match node.math_multiplier {
-            Some(factor) => {
-                let value = call("toFloat", [value]);
-                arithmetic(crate::hogql::ast::ArithmeticOp::Mul, value, factor)
-            }
-            None => value,
-        };
-        let is_session = property == "$session_duration" || kind == "session_properties";
-        if is_session {
-            if !SESSION_NUMBERS.contains(&property) {
-                return Err(wrong(format!("Sessions have no number `{property}`.")));
-            }
-            let result = aggregate(math, scaled(field(["number"])));
-            let result = result.ok_or_else(|| wrong(format!("There is no `{math}`.")))?;
-            return Ok(Measure::Session(property.to_owned(), result));
-        }
-        let value = match kind {
-            "person_properties" => field(["person", "properties", property]),
-            _ if property == "$time" => call("toUnixTimestamp", [field(["properties", "$time"])]),
-            "" | "event_properties" | "numerical_event_properties" => {
-                field(["properties", property])
-            }
-            other => {
-                return Err(wrong(format!(
-                    "Properties of kind `{other}` are not supported."
-                )));
-            }
-        };
-        let result = aggregate(math, scaled(value));
-        let result =
-            result.ok_or_else(|| wrong(format!("Series cannot be measured as `{math}`.")))?;
-        Ok(Measure::Events(result))
     }
 
     /// Rows with `bucket`, `b` and `value`. `b` only with a breakdown, and `bucket`

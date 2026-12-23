@@ -669,6 +669,30 @@ async fn goals() {
 }
 
 #[tokio::test]
+async fn pinned_actions_come_first() {
+    let site = site(|_| {}).await;
+    let mut ids = vec![];
+    for name in ["A", "B", "C", "D", "E", "F", "G"] {
+        ids.push(
+            site.action(&site.team, name, json!([{"event": "signup"}]))
+                .await,
+        );
+    }
+    for (id, day) in [(ids[1], "2024-02-02"), (ids[0], "2024-02-03")] {
+        sqlx::query("UPDATE actions SET pinned_at = $2::text::timestamptz WHERE id = $1")
+            .bind(id)
+            .bind(day)
+            .execute(&site.context.postgres)
+            .await
+            .unwrap();
+    }
+    let answer = site.run("WebGoalsQuery", json!({})).await.unwrap();
+    let names = answer.results.as_array().unwrap().iter();
+    let names: Vec<_> = names.map(|goal| goal[0].as_str().unwrap()).collect();
+    assert_eq!(names, ["B", "A", "G", "F", "E"]);
+}
+
+#[tokio::test]
 async fn clicks_and_vitals() {
     let site = site(|_| {}).await;
     let kind = "WebExternalClicksTableQuery";

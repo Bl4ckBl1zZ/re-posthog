@@ -89,7 +89,7 @@ function Insights({ teamId, insights, empty }: { teamId: number; insights: Insig
     <List empty={empty}>
       {insights.map((insight) => (
         <li key={insight.id}>
-          <Link to="/project/$teamId/$" params={{ teamId, _splat: `insights/${insight.short_id}` }} className={ROW}>
+          <Link to="/project/$teamId/insights/$shortId" params={{ teamId, shortId: insight.short_id }} className={ROW}>
             <span className="min-w-0 flex-1 truncate">{insightName(insight)}</span>
             <Badge>{kindOf(insight.query)}</Badge>
           </Link>

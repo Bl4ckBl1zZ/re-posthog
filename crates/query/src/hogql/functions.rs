@@ -173,7 +173,7 @@ const SPECIAL: &[(Returns, &str)] = &[
     (Maybe(Base::Int), "toInt:1 toIntOrZero:1 toIntOrDefault:1-2"),
     (
         Maybe(Base::Float),
-        "toFloat:1 toFloatOrZero:1 toFloatOrDefault:1-2",
+        "toFloat:1 toFloatOrZero:1 toFloatOrDefault:1-2 convertCurrency:3-4",
     ),
     (Maybe(Base::Bool), "toBool:1"),
     (Maybe(Base::Uuid), "toUUID:1"),
@@ -261,7 +261,7 @@ pub(crate) fn zone_position(name: &str) -> Option<usize> {
 }
 
 /// PostHog has these, and we do not yet.
-const LATER: [&str; 3] = ["matchesInsight", "convertCurrency", "sparkline"];
+const LATER: [&str; 2] = ["matchesInsight", "sparkline"];
 
 pub(crate) fn comes_later(name: &str) -> bool {
     LATER.contains(&name)

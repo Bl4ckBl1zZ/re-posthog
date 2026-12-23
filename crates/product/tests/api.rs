@@ -851,3 +851,239 @@ async fn child_environments() {
     assert_eq!(both.ok("GET", &path, Value::Null).await["name"], "Shared");
     assert_eq!(api.queries.requests.lock().unwrap()[0].0, child.id);
 }
+
+/// Filters, SQL, people and errors stay inside. Only the shared object is readable.
+#[tokio::test]
+async fn shared_links_keep_secrets() {
+    let api = Api::start().await;
+    let person = json!([{"key": "email", "type": "person", "value": "ceo@customer.example"}]);
+    let trends = json!({"kind": "InsightVizNode", "source": {"kind": "TrendsQuery",
+        "series": [{"kind": "EventsNode", "event": "paid", "properties": person}],
+        "properties": {"type": "AND", "values": [{"type": "AND", "values": person}]},
+        "trendsFilter": {"display": "BoldNumber"}}});
+    let sql = json!({"kind": "DataVisualizationNode", "source": {"kind": "HogQLQuery",
+        "query": "SELECT 1 FROM events WHERE properties.secret_column = 2",
+        "variables": {"v": {"code_name": "secret_variable", "value": "x"}}}});
+    let mut tiles = vec![];
+    for (name, query) in [("Paid", &trends), ("Table", &sql)] {
+        let body = json!({"name": name, "query": query, "tags": ["internal-tag"]});
+        let insight = api.ok("POST", "insights/", body).await;
+        tiles.push(json!({"insight": insight["id"],
+            "filters_overrides": {"properties": person}}));
+    }
+    let body = json!({"name": "Public", "tiles": tiles, "tags": ["internal-tag"],
+        "filters": {"properties": person}});
+    let dashboard = api.ok("POST", "dashboards/", body).await;
+    let path = format!("dashboards/{}/sharing/", dashboard["id"]);
+    let on = api.ok("PATCH", &path, json!({"enabled": true})).await;
+    let token = on["access_token"].as_str().unwrap();
+    let link = format!("/api/shared/{token}/");
+    let (_, shown) = api.send(None, "GET", &link, Value::Null).await;
+    let first = &shown["dashboard"]["tiles"][0]["insight"]["query"]["source"];
+    assert_eq!(
+        first["trendsFilter"]["display"], "BoldNumber",
+        "still drawn the same"
+    );
+    assert_eq!(first["series"][0]["event"], "paid");
+    let text = shown.to_string();
+    for secret in [
+        "customer.example",
+        "secret_column",
+        "secret_variable",
+        "internal-tag",
+        "user1@example.com",
+        "created_by",
+    ] {
+        assert!(!text.contains(secret), "{secret} in {text}");
+    }
+    // The queries themselves run with all filters.
+    for tile in shown["dashboard"]["tiles"].as_array().unwrap() {
+        let (status, _) = api
+            .send(
+                None,
+                "GET",
+                &format!("{link}tiles/{}/", tile["id"]),
+                Value::Null,
+            )
+            .await;
+        assert_eq!(status, 200);
+    }
+    let asked = api.queries.requests.lock().unwrap().clone();
+    assert!(asked.iter().all(|(team, request)| {
+        *team == api.team.id
+            && request.filters_override.as_ref().unwrap()["properties"]
+                .to_string()
+                .contains("customer")
+    }));
+    // Visitors cannot choose what is calculated.
+    let over = format!("{link}?filters_override=%7B%22date_from%22%3A%22all%22%7D");
+    let (_, again) = api.send(None, "GET", &over, Value::Null).await;
+    assert!(!again.to_string().contains("date_from"));
+    for (method, rest) in [
+        ("POST", ""),
+        ("PATCH", ""),
+        ("DELETE", ""),
+        ("POST", "tiles/1/"),
+    ] {
+        let (status, _) = api
+            .send(None, method, &format!("{link}{rest}"), json!({}))
+            .await;
+        assert_eq!(status, 405, "{method} {rest}");
+    }
+}
+
+#[tokio::test]
+async fn sharing_needs_access() {
+    let api = Api::start().await;
+    let dashboard = api.ok("POST", "dashboards/", json!({"name": "Ours"})).await;
+    let insight = api.insight("Ours").await;
+    let on = json!({"enabled": true});
+    for rest in [
+        format!("dashboards/{}/sharing/", dashboard["id"]),
+        format!("insights/{}/sharing/", insight["id"]),
+    ] {
+        let ours = format!("/api/projects/{}/{rest}", api.team.id);
+        let theirs = format!("/api/projects/{}/{rest}", api.foreign.id);
+        let (owner, stranger) = (
+            format!("Test {} readonly", api.team.id),
+            format!("Test {}", api.foreign.id),
+        );
+        for (auth, path, expected) in [
+            (None, &ours, 401),
+            (Some(owner.as_str()), &ours, 403),
+            (Some(stranger.as_str()), &ours, 404),
+            // The object of one project through the address of another.
+            (Some(stranger.as_str()), &theirs, 404),
+        ] {
+            let (status, _) = api.send(auth, "PATCH", path, on.clone()).await;
+            assert_eq!(status, expected, "{auth:?} {path}");
+        }
+        for (body, attr) in [
+            (json!({"enabled": "yes"}), "enabled"),
+            (json!({"settings": []}), "settings"),
+        ] {
+            let (status, answer) = api.call("PATCH", &rest, body).await;
+            assert_eq!((status, &answer["attr"]), (400, &json!(attr)));
+        }
+        let short = json!({"raw_password": "short"});
+        assert_eq!(
+            api.call("POST", &format!("{rest}passwords/"), short)
+                .await
+                .0,
+            400
+        );
+        assert_eq!(
+            api.call("DELETE", &format!("{rest}passwords/1/"), Value::Null)
+                .await
+                .0,
+            404
+        );
+    }
+}
+
+/// The small endpoints that PostHog's tools use.
+#[tokio::test]
+async fn single_tiles() {
+    let api = Api::start().await;
+    let insight = api.insight("One").await;
+    let other = api
+        .ok("POST", "dashboards/", json!({"name": "Other"}))
+        .await;
+    let path = format!("dashboards/{}/", other["id"]);
+    let post =
+        async |rest: &str, body: Value| api.call("POST", &format!("{path}{rest}/"), body).await;
+
+    let add = json!({"insight_id": insight["id"]});
+    let (status, first) = post("add_insight", add.clone()).await;
+    assert_eq!((status, &first["insight"]["name"]), (200, &json!("One")));
+    assert_eq!(
+        post("add_insight", add).await.1["id"],
+        first["id"],
+        "only once"
+    );
+    let (status, text) = post("create_text_tile", json!({"body": "# Hi", "color": "blue"})).await;
+    assert_eq!(
+        (status, &text["text"]["body"], &text["color"]),
+        (201, &json!("# Hi"), &json!("blue"))
+    );
+    let change = json!({"tile_id": text["id"], "body": "Bye"});
+    let (_, changed) = post("update_text_tile", change).await;
+    assert_eq!(
+        (&changed["text"]["body"], &changed["color"]),
+        (&json!("Bye"), &json!("blue"))
+    );
+
+    let order = json!({"tile_order": [text["id"], first["id"]], "layout": "two_column"});
+    let (_, sorted) = post("reorder_tiles", order).await;
+    let places = sorted["tiles"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|tile| &tile["layouts"]["sm"]);
+    let places: Vec<_> = places
+        .map(|place| (place["x"].clone(), place["y"].clone()))
+        .collect();
+    assert_eq!(places, [(json!(0), json!(0)), (json!(6), json!(0))]);
+    assert_eq!(sorted["tiles"][0]["id"], text["id"]);
+
+    let foreign = api
+        .ok(
+            "POST",
+            "dashboards/",
+            json!({"name": "Third", "tiles": [{"text": {"body": "x"}}]}),
+        )
+        .await;
+    let foreign = &foreign["tiles"][0]["id"];
+    for (rest, body, expected) in [
+        ("add_insight", json!({}), 400),
+        ("add_insight", json!({"insight_id": 1}), 400),
+        ("create_text_tile", json!({"body": " "}), 400),
+        (
+            "update_text_tile",
+            json!({"tile_id": first["id"], "body": "x"}),
+            400,
+        ),
+        (
+            "update_text_tile",
+            json!({"tile_id": foreign, "body": "x"}),
+            404,
+        ),
+        ("delete_tile", json!({"tile_id": foreign}), 404),
+        (
+            "reorder_tiles",
+            json!({"tile_order": [first["id"], first["id"]]}),
+            400,
+        ),
+        ("reorder_tiles", json!({"tile_order": [foreign]}), 404),
+        (
+            "reorder_tiles",
+            json!({"tile_order": [first["id"]], "layout": "round"}),
+            400,
+        ),
+        ("delete_tile", json!({"tile_id": first["id"]}), 204),
+    ] {
+        assert_eq!(post(rest, body.clone()).await.0, expected, "{rest} {body}");
+    }
+    let left = api.ok("GET", &path, Value::Null).await;
+    assert_eq!(left["tiles"].as_array().unwrap().len(), 1);
+
+    let from = json!({"fromDashboardId": other["id"], "tileId": text["id"]});
+    let target = api.ok("POST", "dashboards/", json!({"name": "Copy"})).await;
+    let copy = format!("dashboards/{}/copy_tile/", target["id"]);
+    assert_eq!(
+        api.ok("POST", &copy, from).await["tiles"][0]["text"]["body"],
+        "Bye"
+    );
+
+    let theirs = format!("/api/projects/{}/{path}delete_tile/", api.team.id);
+    let stranger = format!("Test {}", api.foreign.id);
+    let body = json!({"tile_id": text["id"]});
+    assert_eq!(
+        api.send(Some(&stranger), "POST", &theirs, body.clone())
+            .await
+            .0,
+        404
+    );
+    let reader = format!("Test {} readonly", api.team.id);
+    assert_eq!(api.send(Some(&reader), "POST", &theirs, body).await.0, 403);
+}

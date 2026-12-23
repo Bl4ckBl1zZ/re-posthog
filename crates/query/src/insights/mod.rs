@@ -20,8 +20,8 @@ use crate::hogql::build::*;
 use crate::hogql::{Error, Options};
 
 mod actors;
-#[allow(dead_code, reason = "The persons behind a data point need the rest.")]
 mod breakdown;
+mod displays;
 mod formula;
 mod funnels;
 mod lifecycle;
@@ -123,11 +123,6 @@ impl Insight<'_> {
 
     pub async fn stickiness(&self, node: &Value) -> Result<QueryResponse, ApiError> {
         stickiness::run(self, node).await
-    }
-
-    /// The persons or groups behind a number.
-    pub async fn actors(&self, node: &Value) -> Result<QueryResponse, ApiError> {
-        actors::run(self, node).await
     }
 }
 

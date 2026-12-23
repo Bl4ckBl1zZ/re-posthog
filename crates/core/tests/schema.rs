@@ -21,6 +21,12 @@ async fn migrations_can_run_again() {
         .clickhouse
         .statement("SELECT count() FROM events WHERE team_id = -1");
     assert_eq!(events.execute().await.unwrap(), "0\n");
+    // Tables of this kind cannot be read, only asked for a key.
+    let rates = context.clickhouse.statement(
+        "SELECT total_rows, joinGet('exchange_rates', 'rates', 'EUR', toUInt32(202402))[29] \
+         FROM system.tables WHERE database = currentDatabase() AND name = 'exchange_rates'",
+    );
+    assert_eq!(rates.execute().await.unwrap(), "45774\t0.9237\n");
 }
 
 #[tokio::test]

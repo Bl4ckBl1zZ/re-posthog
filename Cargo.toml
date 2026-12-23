@@ -27,6 +27,7 @@ todo = "deny"
 app-alerts = { path = "crates/alerts" }
 app-ai = { path = "crates/ai" }
 app-capture = { path = "crates/capture" }
+app-cohorts = { path = "crates/cohorts" }
 app-core = { path = "crates/core" }
 app-definitions = { path = "crates/definitions" }
 app-destinations = { path = "crates/destinations" }
@@ -52,6 +53,7 @@ chrono = { version = "0.4.46", default-features = false, features = ["clock", "s
 chrono-tz = "0.10.4"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 crc32c = "0.6.9"
+csv = "1.4.0"
 dateparser = "0.2.1"
 # Exactly the versions of PostHog's flags server, together with the two `regex-*` crates
 # below. Others accept other patterns, match some differently, or stop at another size, so

@@ -1,0 +1,360 @@
+//! Makes the query for the members of a cohort.
+
+use std::collections::HashMap;
+
+use app_core::error::ApiError;
+use app_core::ids::ProjectId;
+use app_query::engine::Target;
+use app_query::filters::{Scope, date_conditions};
+use app_query::hogql::ast::{CompareOp, Expr, Query};
+use app_query::hogql::build::*;
+use app_query::hogql::error::{Error, Span as Place};
+use serde_json::Value;
+use uuid::Uuid;
+
+use crate::criteria::{self, Behaviour, Compare, Count, Criterion, Kind, Node, Subject, Window};
+
+/// The cohorts and actions that criteria can name. Deleted ones are left out.
+pub struct Known {
+    cohorts: HashMap<i64, Definition>,
+    actions: HashMap<i64, Value>,
+}
+
+struct Definition {
+    name: String,
+    is_static: bool,
+    filters: Value,
+}
+
+impl Known {
+    pub async fn load(postgres: &sqlx::PgPool, project: ProjectId) -> Result<Self, ApiError> {
+        let cohorts = sqlx::query_as::<_, (i64, String, bool, Value)>(
+            "SELECT id, name, is_static, filters FROM cohorts
+             WHERE project_id = $1 AND deleted_at IS NULL",
+        )
+        .bind(project)
+        .fetch_all(postgres);
+        let actions = sqlx::query_as(
+            "SELECT id, steps FROM actions WHERE project_id = $1 AND deleted_at IS NULL",
+        )
+        .bind(project)
+        .fetch_all(postgres);
+        let (cohorts, actions) = tokio::try_join!(cohorts, actions)?;
+        let cohorts = cohorts.into_iter().map(|(id, name, is_static, filters)| {
+            let definition = Definition {
+                name,
+                is_static,
+                filters,
+            };
+            (id, definition)
+        });
+        Ok(Self {
+            cohorts: cohorts.collect(),
+            actions: actions.into_iter().collect(),
+        })
+    }
+
+    /// As if the cohort had been saved with these filters.
+    pub fn replace(&mut self, id: i64, name: &str, filters: Value) {
+        let definition = Definition {
+            name: name.to_owned(),
+            is_static: false,
+            filters,
+        };
+        self.cohorts.insert(id, definition);
+    }
+
+    /// Dynamic cohorts whose members depend on this one, also through others.
+    pub fn dependents(&self, id: i64) -> Vec<i64> {
+        let mut found = vec![id];
+        let mut next = 0;
+        while let Some(&used) = found.get(next) {
+            next += 1;
+            for (&id, definition) in &self.cohorts {
+                if !definition.is_static
+                    && !found.contains(&id)
+                    && criteria::read(&definition.filters)
+                        .is_ok_and(|criteria| criteria.root.cohorts().contains(&used))
+                {
+                    found.push(id);
+                }
+            }
+        }
+        found.remove(0);
+        found
+    }
+
+    /// Whether a cohort needs events, also through others. Flags cannot use it then.
+    pub fn is_behavioural(&self, id: i64) -> bool {
+        let mut pending = vec![id];
+        let mut next = 0;
+        while let Some(id) = pending.get(next) {
+            next += 1;
+            let Some(definition) = self.cohorts.get(id).filter(|cohort| !cohort.is_static) else {
+                continue;
+            };
+            let Ok(criteria) = criteria::read(&definition.filters) else {
+                continue;
+            };
+            if criteria.root.is_behavioural() {
+                return true;
+            }
+            for id in criteria.root.cohorts() {
+                if !pending.contains(&id) {
+                    pending.push(id);
+                }
+            }
+        }
+        false
+    }
+}
+
+fn wrong(message: impl Into<String>) -> Error {
+    Error::new(message, Place::default())
+}
+
+type Result<T, E = Error> = std::result::Result<T, E>;
+
+struct Planner<'a> {
+    target: &'a Target,
+    known: &'a Known,
+    /// The cohorts that are being worked on, to find circles.
+    path: Vec<i64>,
+}
+
+/// The ids of `limit` members of the dynamic cohort `id` that come after `after`, in order. A cohort inside a cohort
+/// is put in with its criteria, so that the result does not depend on when the other one
+/// was calculated.
+pub fn members(
+    target: &Target,
+    known: &Known,
+    id: i64,
+    after: Option<Uuid>,
+    limit: u32,
+) -> Result<Query> {
+    let mut planner = Planner {
+        target,
+        known,
+        path: vec![],
+    };
+    let condition = planner.cohort(id)?;
+    let query = select([field(["persons", "id"])]).from("persons");
+    let mut query = query.filter(condition);
+    if let Some(after) = after {
+        query = query.filter(compare(CompareOp::Gt, field(["persons", "id"]), after));
+    }
+    let query = query.order_by(field(["persons", "id"]), Order::Asc);
+    Ok(query.limit(limit).build())
+}
+
+fn op(compare: Compare) -> CompareOp {
+    match compare {
+        Compare::Exactly => CompareOp::Eq,
+        Compare::AtLeast => CompareOp::GtEq,
+        Compare::AtMost => CompareOp::LtEq,
+        Compare::More => CompareOp::Gt,
+        Compare::Less => CompareOp::Lt,
+    }
+}
+
+fn is(count: Count, value: Expr) -> Expr {
+    compare(op(count.compare), value, i64::from(count.number))
+}
+
+fn time() -> Expr {
+    field(["events", "timestamp"])
+}
+
+impl Planner<'_> {
+    fn cohort(&mut self, id: i64) -> Result<Expr> {
+        let Some(definition) = self.known.cohorts.get(&id) else {
+            return Err(wrong(format!("The cohort {id} does not exist any more.")));
+        };
+        if definition.is_static {
+            return Ok(compare(CompareOp::InCohort, field(["persons", "id"]), id));
+        }
+        if self.path.contains(&id) || self.path.len() > 20 {
+            let message = format!("The cohort '{}' depends on itself.", definition.name);
+            return Err(wrong(message));
+        }
+        self.path.push(id);
+        let criteria =
+            criteria::read(&definition.filters).map_err(|error| match self.path.len() {
+                1 => wrong(error),
+                _ => wrong(format!("In the cohort '{}': {error}", definition.name)),
+            })?;
+        let mut all = vec![self.node(&criteria.root)?];
+        if criteria.filter_test_accounts {
+            // The others are about events, or could be this cohort.
+            let filters = self.target.team.test_account_filters.as_array();
+            let filters = filters.into_iter().flatten();
+            for filter in filters.filter(|filter| filter["type"] == "person") {
+                all.push(self.target.filter("persons", Scope::Person, filter)?);
+            }
+        }
+        self.path.pop();
+        Ok(and(all))
+    }
+
+    fn node(&mut self, node: &Node) -> Result<Expr> {
+        let mut nodes = |list: &[Node]| {
+            let list = list.iter().map(|node| self.node(node));
+            list.collect::<Result<Vec<_>>>()
+        };
+        match node {
+            Node::All(list) => Ok(and(nodes(list)?)),
+            Node::Any(list) => Ok(or(nodes(list)?)),
+            Node::One { what, negated } => {
+                let condition = match what {
+                    Criterion::Person(filter) => {
+                        self.target.filter("persons", Scope::Person, filter)?
+                    }
+                    Criterion::Cohort(id) => self.cohort(*id)?,
+                    Criterion::Behaviour(behaviour) => {
+                        let query = self.behaviour(behaviour)?;
+                        compare(CompareOp::In, field(["persons", "id"]), query)
+                    }
+                };
+                Ok(match negated {
+                    true => not(condition),
+                    false => condition,
+                })
+            }
+        }
+    }
+
+    fn subject(&self, subject: &Subject) -> Result<Expr> {
+        match subject {
+            Subject::Event(name) => Ok(eq(field(["events", "event"]), name.as_str())),
+            Subject::Action(id) => match self.known.actions.get(id) {
+                Some(steps) => self.target.action("events", steps),
+                None => Err(wrong(format!("The action {id} does not exist any more."))),
+            },
+        }
+    }
+
+    /// `time` is in the window, which ends now if it has no end.
+    fn within(&self, window: &Window, time: &Expr) -> Result<Expr> {
+        let clock = self.target.clock;
+        let range = clock.range(Some(&window.from), window.to.as_deref(), false);
+        let mut range = range.map_err(|text| wrong(format!("`{text}` is not a date.")))?;
+        if range.to.is_none() {
+            range.to = Some(clock.now);
+            range.to_inclusive = true;
+        }
+        Ok(and(date_conditions(&range, time)))
+    }
+
+    /// When a window that starts so long ago begins.
+    fn start(&self, ago: &str) -> Result<Expr> {
+        let range = self.target.clock.range(Some(ago), None, false);
+        let from = range.ok().and_then(|range| range.from);
+        let from = from.ok_or_else(|| wrong(format!("`{ago}` is not a date.")))?;
+        Ok(from.into())
+    }
+
+    /// The ids of the persons who did it.
+    fn behaviour(&self, behaviour: &Behaviour) -> Result<Query> {
+        let event = self.subject(&behaviour.event)?;
+        let filters = match &behaviour.filters {
+            Value::Null => None,
+            Value::Array(list) if list.is_empty() => None,
+            filters => Some(self.target.filter("events", Scope::Event, filters)?),
+        };
+        let matches = and([event.clone()].into_iter().chain(filters.clone()));
+        let events = |condition: Expr| {
+            let person = field(["events", "person_id"]);
+            let query = select([person.clone()]).from("events").filter(condition);
+            query.group_by([person])
+        };
+        let not_future = compare(CompareOp::LtEq, time(), self.target.clock.now);
+        let query = match &behaviour.kind {
+            Kind::Did(window) => events(matches).filter(self.within(window, &time())?),
+            Kind::Times(window, count) => events(matches)
+                .filter(self.within(window, &time())?)
+                .having(is(*count, call("count", []))),
+            Kind::First(window) => {
+                // As in PostHog: the first of all such events must also meet the filters.
+                let first = call("min", [time()]);
+                let query = events(event).filter(not_future);
+                let query = query.having(self.within(window, &first)?);
+                match filters {
+                    Some(filters) => query.having(eq(first, call("minIf", [time(), filters]))),
+                    None => query,
+                }
+            }
+            Kind::Sequence {
+                window,
+                then,
+                within,
+            } => {
+                let then = self.subject(then)?;
+                // The function needs a number without a sign, which `abs` gives.
+                let moment = call("abs", [call("toUnixTimestamp64Milli", [time()])]);
+                let length = Expr::from(within.seconds() * 1_000);
+                let steps = [moment, matches.clone(), then.clone()];
+                events(or([matches, then]))
+                    .filter(self.within(window, &time())?)
+                    .having(eq(call_with("windowFunnel", [length], steps), 2_i64))
+            }
+            Kind::Regularly {
+                count,
+                length,
+                periods,
+                at_least,
+            } => {
+                // Up to the end of yesterday, as in PostHog.
+                let limits = (0..=*periods).map(|number| match number {
+                    0 => self.start("-0d"),
+                    number => self.start(&length.ago(number)),
+                });
+                let limits = limits.collect::<Result<Vec<_>>>()?;
+                let after = |limit: &Expr| compare(CompareOp::GtEq, time(), limit.clone());
+                let before = |limit: &Expr| compare(CompareOp::Lt, time(), limit.clone());
+                let hits = limits.windows(2).map(|limits| {
+                    let period = and([after(&limits[1]), before(&limits[0])]);
+                    let found = call("countIf", [period]);
+                    // A period without any event never counts.
+                    let some = compare(CompareOp::Gt, found.clone(), 0_i64);
+                    let hit = and([some, is(*count, found)]);
+                    call("if", [hit, 1_i64.into(), 0_i64.into()])
+                });
+                let hits = hits.reduce(|sum, hit| {
+                    arithmetic(app_query::hogql::ast::ArithmeticOp::Add, sum, hit)
+                });
+                let hits = hits.unwrap_or_else(|| 0_i64.into());
+                let whole = and([after(&limits[limits.len() - 1]), before(&limits[0])]);
+                let least = i64::from(*at_least);
+                events(matches)
+                    .filter(whole)
+                    .having(compare(CompareOp::GtEq, hits, least))
+            }
+            Kind::Stopped { window, recent } => {
+                let last = call("max", [time()]);
+                let recent = self.start(&recent.ago(1))?;
+                events(matches)
+                    .filter(not_future)
+                    .filter(compare(
+                        CompareOp::GtEq,
+                        time(),
+                        self.start(&window.ago(1))?,
+                    ))
+                    .having(compare(CompareOp::Lt, last, recent))
+            }
+            Kind::Restarted { window, recent } => {
+                let from = self.start(&window.ago(1))?;
+                let recent = self.start(&recent.ago(1))?;
+                let between = and([
+                    compare(CompareOp::GtEq, time(), from.clone()),
+                    compare(CompareOp::Lt, time(), recent.clone()),
+                ]);
+                events(matches)
+                    .filter(not_future)
+                    .having(compare(CompareOp::Lt, call("min", [time()]), from))
+                    .having(compare(CompareOp::GtEq, call("max", [time()]), recent))
+                    .having(eq(call("countIf", [between]), 0_i64))
+            }
+        };
+        Ok(query.build())
+    }
+}
