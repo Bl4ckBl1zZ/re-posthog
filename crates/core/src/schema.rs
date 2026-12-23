@@ -371,7 +371,7 @@ mod tests {
             run(&sql).await.unwrap();
         }
         run(&properties[1]).await.unwrap();
-        let error = run(&properties[2]).await.unwrap_err().to_string();
+        let error = format!("{:?}", run(&properties[2]).await.unwrap_err());
         assert!(error.contains("breaks skip index"), "{error}");
         drop(&home, &clickhouse).await;
     }
