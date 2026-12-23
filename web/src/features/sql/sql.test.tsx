@@ -208,6 +208,6 @@ test('the page of an insight draws the chart that was picked here', async () => 
     const [first] = insights(world).items
     if (first) Object.assign(first, { short_id: 'pages', query })
   })
-  expect(await screen.findByRole('button', { name: 'PNG' })).toBeTruthy()
+  expect(await screen.findByRole('button', { name: 'Download as PNG' })).toBeTruthy()
   expect(screen.queryByRole('columnheader', { name: 'total' })).toBeNull()
 })
