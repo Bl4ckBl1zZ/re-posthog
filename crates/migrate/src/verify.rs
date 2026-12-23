@@ -4,6 +4,7 @@
 //! - Persons: a sample of each environment, with ids and properties.
 //! - Flags: the same evaluator with the rows of the source and with those of the target.
 //! - Insights: every one that was saved is there with a query.
+//! - What sends messages: still off, so that nobody gets one twice.
 //!
 //! Events and recordings are compared by their own copy.
 
@@ -53,6 +54,7 @@ pub async fn run(
         ("persons", "Persons"),
         ("flags", "Results of flags"),
         ("insights", "Insights"),
+        ("sending", "What sends messages"),
     ] {
         say(title);
         let mut section = Section::new(id, title);
@@ -60,7 +62,8 @@ pub async fn run(
             "counts" => counts(&ctx, target, &mut section).await?,
             "persons" => persons(&ctx, target, &mut section).await?,
             "flags" => flags(&ctx, target, &mut section).await?,
-            _ => insights(&ctx, target, &mut section).await?,
+            "insights" => insights(&ctx, target, &mut section).await?,
+            _ => sending(target, &mut section).await?,
         }
         let unit = Unit {
             cursor: serde_json::to_value(&section).ok(),
@@ -143,6 +146,27 @@ async fn counts(
         "here now",
     ];
     section.whole_table("Rows", &columns, rows);
+    Ok(())
+}
+
+/// Until the cutover only the old instance sends alerts, reports and events.
+async fn sending(target: &TargetProgress, section: &mut Section) -> Result<(), CopyError> {
+    let mut early: BTreeMap<String, Vec<String>> = BTreeMap::new();
+    for (what, id) in copy::paused::early(target.pool()).await? {
+        early.entry(what).or_default().push(id);
+    }
+    for (what, ids) in early {
+        let reason = "were switched on here before the cutover, while the old instance sends the \
+                      same: people can get messages twice";
+        section.warn(&what, "", reason, Found::of(ids));
+    }
+    let sql = "SELECT what, count(*), count(started_at) FROM migration_paused GROUP BY 1 ORDER BY 1";
+    let rows: Vec<(String, i64, i64)> = sqlx::query_as(sql).fetch_all(target.pool()).await?;
+    let rows = rows
+        .into_iter()
+        .map(|(what, all, started)| vec![json!(what), json!(all), json!(started)]);
+    let columns = ["what", "on at the source", "started here by the cutover"];
+    section.table("Alerts, subscriptions and destinations", &columns, rows.collect());
     Ok(())
 }
 

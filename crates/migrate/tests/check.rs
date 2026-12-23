@@ -529,7 +529,7 @@ async fn products_in_use_stop() {
             &["warning products [traces]", "none from the last 7 days"],
             &["blocker products [error tracking]", "is in use", "(1)"],
             &["warning transformations", "(1)"],
-            &["warning products [destinations and webhooks]", "(1)"],
+            &["warning destinations [own code]", "no template", "(1)"],
             &["blocker deletes [posthog_datadeletionrequest]", "(1)"],
             &["blocker deletes [posthog_asyncdeletion]", "groups", "(1)"],
         ],

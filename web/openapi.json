@@ -20824,7 +20824,7 @@
               "null"
             ],
             "format": "date-time",
-            "description": "The first date. Its time is that of all others, in UTC.",
+            "description": "The first date. The others are at the same time in the time zone of the project.",
             "default": null
           },
           "target_type": {

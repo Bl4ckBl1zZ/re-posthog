@@ -275,26 +275,7 @@ async fn expiry(
 /// Postgres tables of things that the new instance does not have: table, condition
 /// for a live row, name, and whether it acts on its own.
 pub const OTHERS: &[(&str, &str, &str, bool)] = &[
-    (
-        "posthog_hogfunction",
-        "enabled AND NOT deleted AND coalesce(type, '') <> 'transformation'",
-        "destinations and webhooks",
-        true,
-    ),
     ("posthog_hogflow", "status = 'active'", "workflows", true),
-    (
-        "posthog_batchexport",
-        "NOT deleted AND NOT paused",
-        "batch exports",
-        true,
-    ),
-    (
-        "posthog_subscription",
-        "NOT deleted",
-        "subscriptions by e-mail or chat",
-        true,
-    ),
-    ("posthog_alertconfiguration", "enabled", "alerts", true),
     (
         "posthog_action",
         "NOT deleted AND post_to_slack",
@@ -324,12 +305,6 @@ pub const OTHERS: &[(&str, &str, &str, bool)] = &[
         "posthog_survey",
         "NOT archived",
         "surveys; the answers are events and are copied",
-        false,
-    ),
-    (
-        "posthog_earlyaccessfeature",
-        "true",
-        "early access features; their flags are copied",
         false,
     ),
     ("posthog_notebook", "NOT deleted", "notebooks", false),

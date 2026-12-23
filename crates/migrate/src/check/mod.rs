@@ -145,6 +145,11 @@ pub const ALL: &[Check] = &[
         "Other things that are not copied",
         products::others
     ),
+    check!(
+        "acting",
+        "What sends messages by itself",
+        acting::acting
+    ),
     check!("volumes", "Sizes and times", products::volumes),
 ];
 

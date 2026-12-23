@@ -32,7 +32,8 @@ Three things to handle:
 | --- | --- |
 | `posthog_identityproviderconfig` (OIDC credentials), `posthog_organizationdomain` SAML and SCIM columns | Only if the target has SSO |
 | `posthog_integration.sensitive_config`, `posthog_user_integration` | No |
-| `posthog_hogfunction.encrypted_inputs`, plugin and batch export config, warehouse source inputs, alert destinations | No, report how many |
+| `posthog_hogfunction.encrypted_inputs` (destinations and channels of alerts), `posthog_batchexportdestination.config` | Yes, for the kinds that we have |
+| Plugin config, warehouse source inputs | No, report how many |
 | `posthog_errortracking...` integrations | v2 |
 | `logs_logssigningsecret`, `llm_analytics_llmproviderkey` | v3 |
 

@@ -160,3 +160,17 @@ Skip `posthog_document_embeddings*` (derived, used for similar issues).
 ## 8.8 What `check` prints for each product
 
 For each table above that exists: rows, bytes, first and last `timestamp`, newest arrival, team ids, retention, and date on which the oldest partition expires. Then one line per product: *in use* (a row in the last 7 days), *has old data*, or *empty*. **In use without support at the target blocks cutover of that product** and needs an explicit switch to go on.
+
+## 8.9 What sends messages by itself
+
+`migrate copy` brings alerts, subscriptions, destinations and batch exports **switched off**, because the old instance still sends the same. `migration_paused` remembers which of them are on at the source, and each further copy updates it. `migrate cutover --finish` starts those, in one transaction with the end of the migration. A subscription starts with its next date in the future. `verify` warns about any that somebody has switched on before.
+
+| At the source | Here |
+| --- | --- |
+| `posthog_alertconfiguration`, `posthog_threshold`, `posthog_alertsubscription` | `alerts`, `alert_subscribers`. Kinds of `detector_config` that we do not have stay off |
+| `posthog_hogfunction`, `internal_destination` for `$insight_alert_firing` | `alert_destinations`, for webhooks, Discord and Teams |
+| `posthog_hogfunction`, `destination` | `destinations`, for `template-webhook`, `-discord`, `-microsoft-teams`, `-email`. `template-slack` posts through an app of the old instance, so it stays off until somebody enters the address of an incoming webhook. All others are a finding with the name of the template. Code is never copied |
+| `posthog_subscription` | `subscriptions`, if they go to e-mail |
+| `posthog_batchexport`, `posthog_batchexportdestination` | `batch_exports`, for S3 and events. **They stay off after the cutover too**, since the folder and the format have to be looked at |
+| `posthog_llmprompt`, `posthog_llmpromptlabel` | `ai_prompts` with all versions, `ai_prompt_labels` |
+| `posthog_earlyaccessfeature` | `early_access_features` |

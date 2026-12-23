@@ -21,6 +21,8 @@ pub struct Env {
     pub now: DateTime<Utc>,
     pub secrets: Secrets,
     pub payload_keys: KeyRing,
+    /// For encrypted columns.
+    pub field_keys: KeyRing,
     pub teams: BTreeMap<i64, Team>,
     pub access: BTreeMap<i64, Project>,
     /// How filters see persons in environments that do not say it.
@@ -100,6 +102,7 @@ impl Env {
             now: Utc::now(),
             secrets,
             payload_keys: KeyRing::flag_payloads(&ctx.config.keys),
+            field_keys: KeyRing::fields(&ctx.config.keys),
             teams: teams.collect(),
             access,
             person_mode: default_mode(ctx).await?,

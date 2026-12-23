@@ -5244,7 +5244,7 @@ export interface components {
             send_test_now: boolean | null;
             /**
              * Format: date-time
-             * @description The first date. Its time is that of all others, in UTC.
+             * @description The first date. The others are at the same time in the time zone of the project.
              * @default null
              */
             start_date: string | null;

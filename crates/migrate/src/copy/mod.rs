@@ -10,10 +10,17 @@
 //! has changed here.
 
 mod access;
+mod alerts;
+mod batch_exports;
+mod destinations;
+mod early_access;
 mod env;
 mod media;
+pub mod paused;
 mod persons;
+mod prompts;
 mod row;
+mod subscriptions;
 pub mod tables;
 pub mod write;
 
@@ -26,9 +33,10 @@ use uuid::Uuid;
 
 use self::access::Project;
 use self::env::Env;
+pub use self::destinations::{OUR_TEMPLATES, template_name};
 pub use self::row::Old;
 use self::row::plain;
-use self::tables::{ACCOUNTS, Cx, NUMBERED, PRODUCT, PROJECT_MEMBERS, Side, Spec, THINGS};
+use self::tables::{ACCOUNTS, Cx, NUMBERED, PROJECT_MEMBERS, Side, Spec, THINGS};
 use self::write::{Made, Notes, Sums, Target, Writer};
 use crate::check::{self, CheckError, Ctx};
 use crate::cli::Say;
@@ -89,14 +97,14 @@ pub fn entities() -> Vec<String> {
         .chain([PROJECT_MEMBERS.entity])
         .chain(of(THINGS))
         .chain([persons::GROUPS, persons::PERSONS])
-        .chain(of(PRODUCT))
+        .chain(tables::product().map(|spec| spec.target.entity))
         .chain([persons::MEMBERS, persons::OVERRIDES, tables::MEDIA.entity]);
     all.map(|name| format!("{PREFIX}{name}")).collect()
 }
 
 /// Entities with the table at the target and the one at the source that they are read from.
 pub fn sources(ctx: &Ctx<'_>) -> Vec<(String, &'static str, String)> {
-    let specs = ACCOUNTS.iter().chain(THINGS).chain(PRODUCT);
+    let specs = ACCOUNTS.iter().chain(THINGS).chain(tables::product());
     let specs = specs.map(|spec| {
         let old = if spec.source == "posthog_project" && !ctx.has_table(spec.source) {
             "posthog_team"
@@ -128,7 +136,7 @@ pub fn sources(ctx: &Ctx<'_>) -> Vec<(String, &'static str, String)> {
 
 /// The table of an entity of which every row is known.
 pub fn written(entity: &str) -> Option<&'static Target> {
-    let specs = ACCOUNTS.iter().chain(THINGS).chain(PRODUCT);
+    let specs = ACCOUNTS.iter().chain(THINGS).chain(tables::product());
     let mut targets = specs.map(|spec| &spec.target).chain([&PROJECT_MEMBERS]);
     targets.find(|target| target.entity == entity && target.track)
 }
@@ -310,7 +318,7 @@ impl Copy<'_> {
         (self.say)("groups and persons");
         persons::groups(self).await?;
         persons::persons(self).await?;
-        for spec in PRODUCT {
+        for spec in tables::product() {
             self.table(spec).await?;
         }
         persons::static_members(self).await?;

@@ -1,0 +1,299 @@
+//! `migrate copy` of the newer products, on rows that are made up.
+#![allow(clippy::unwrap_used)]
+
+mod common;
+
+use app_core::secrets::Secrets;
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE;
+use common::Fixture;
+use serde_json::{Value, json};
+use sqlx::AssertSqlSafe;
+
+/// Accepts everything that was found so far.
+async fn accept(fixture: &Fixture) {
+    let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM migration_findings")
+        .fetch_all(&fixture.target)
+        .await
+        .unwrap();
+    let ids: Vec<String> = ids.iter().map(ToString::to_string).collect();
+    let mut args = vec!["accept"];
+    args.extend(ids.iter().map(String::as_str));
+    assert_eq!(fixture.run(&args).await.code, 0);
+}
+
+async fn step(fixture: &Fixture, name: &str) -> Vec<String> {
+    let run = fixture.run(&[name, "--format", "json"]).await;
+    assert!([0, 3, 4].contains(&run.code), "{} {}", run.code, run.said);
+    common::findings(&run.report())
+}
+
+/// The answer as JSON, one array per row.
+async fn rows(fixture: &Fixture, sql: &str) -> Value {
+    let sql = format!("SELECT coalesce(json_agg(t), '[]') FROM ({sql}) t");
+    sqlx::query_scalar(AssertSqlSafe(sql))
+        .fetch_one(&fixture.target)
+        .await
+        .unwrap()
+}
+
+async fn change(fixture: &Fixture, sql: &str) {
+    sqlx::raw_sql(AssertSqlSafe(sql.to_owned()))
+        .execute(&fixture.target)
+        .await
+        .unwrap();
+}
+
+#[track_caller]
+fn has(found: &[String], start: &str, text: &str) {
+    let mut list = found.iter();
+    assert!(
+        list.any(|f| f.starts_with(start) && f.contains(text)),
+        "{start}: {found:#?}"
+    );
+}
+
+/// Encrypted as PostHog does it, with a key of the fixtures.
+fn sealed(text: &str) -> String {
+    let key = URL_SAFE.encode("fixture-salt-key-new-00000000001");
+    fernet::Fernet::new(&key).unwrap().encrypt(text.as_bytes())
+}
+
+const TABLES: &str = r#"
+CREATE TABLE posthog_threshold (id uuid PRIMARY KEY, created_at timestamptz, team_id int, insight_id int, name varchar(255), configuration jsonb);
+INSERT INTO posthog_threshold VALUES ('00000000-0000-4000-8000-000000000901', '2025-01-01Z', 1, 1, 'Many', '{"type": "absolute", "bounds": {"upper": 10}}');
+CREATE TABLE posthog_alertconfiguration (id uuid PRIMARY KEY, created_at timestamptz, team_id int, insight_id int, name varchar(255), condition jsonb, config jsonb, detector_config jsonb,
+  calculation_interval varchar(20), threshold_id uuid, state varchar(10), enabled bool, skip_weekend bool, next_check_at timestamptz, created_by_id int);
+INSERT INTO posthog_alertconfiguration VALUES
+  ('00000000-0000-4000-8000-000000000911', '2025-01-01Z', 1, 1, 'Views', '{"type": "absolute_value"}', '{"type": "TrendsAlertConfig", "series_index": 0}', NULL, 'hourly', '00000000-0000-4000-8000-000000000901', 'Firing', true, true, '2025-01-01Z', 1),
+  ('00000000-0000-4000-8000-000000000912', '2025-01-01Z', 1, 1, 'Off', '{"type": "absolute_value"}', NULL, NULL, NULL, '00000000-0000-4000-8000-000000000901', 'Not firing', false, NULL, NULL, 1),
+  ('00000000-0000-4000-8000-000000000913', '2025-01-01Z', 1, 1, 'Forest', '{}', NULL, '{"type": "isolation_forest"}', 'daily', NULL, 'Not firing', true, NULL, NULL, 1);
+CREATE TABLE posthog_alertsubscription (id uuid PRIMARY KEY, user_id int, alert_configuration_id uuid, subscribed bool);
+INSERT INTO posthog_alertsubscription VALUES
+  ('00000000-0000-4000-8000-000000000921', 1, '00000000-0000-4000-8000-000000000911', true),
+  ('00000000-0000-4000-8000-000000000922', 2, '00000000-0000-4000-8000-000000000911', false);
+CREATE TABLE posthog_subscription (id serial PRIMARY KEY, team_id int, dashboard_id int, insight_id int, prompt text, title varchar(100), target_type varchar(10), target_value text,
+  frequency varchar(10), "interval" int, count int, byweekday varchar(10)[], bysetpos int, start_date timestamptz, until_date timestamptz, next_delivery_date timestamptz,
+  created_at timestamptz, created_by_id int, deleted bool, enabled bool);
+INSERT INTO posthog_subscription VALUES
+  (1, 1, NULL, 1, NULL, 'Daily', 'email', 'a@example.test,b@example.test', 'daily', 1, NULL, NULL, NULL, '2025-01-01 09:00Z', NULL, '2025-01-02 09:00Z', '2025-01-01Z', 1, false, true),
+  (2, 1, NULL, 1, NULL, 'Channel', 'slack', 'C1|#general', 'daily', 1, NULL, NULL, NULL, '2025-01-01 09:00Z', NULL, NULL, '2025-01-01Z', 1, false, true),
+  (3, 1, 1, NULL, NULL, 'Board', 'email', 'a@example.test', 'weekly', 2, NULL, '{monday}', NULL, '2025-01-01 09:00Z', NULL, NULL, '2025-01-01Z', 1, false, false),
+  (4, 1, NULL, NULL, 'What happened?', 'Written', 'email', 'a@example.test', 'weekly', 1, NULL, NULL, NULL, '2025-01-01 09:00Z', NULL, NULL, '2025-01-01Z', 1, false, true),
+  (5, 1, NULL, 1, NULL, 'Gone', 'email', 'a@example.test', 'daily', 1, NULL, NULL, NULL, '2025-01-01 09:00Z', NULL, NULL, '2025-01-01Z', 1, true, true);
+CREATE TABLE posthog_subscription_dashboard_export_insights (id serial PRIMARY KEY, subscription_id int, insight_id int);
+INSERT INTO posthog_subscription_dashboard_export_insights (subscription_id, insight_id) VALUES (3, 2), (3, 1);
+CREATE TABLE posthog_hogfunction (id uuid PRIMARY KEY, team_id int, name varchar(400), description text, type varchar(24), template_id varchar(400), enabled bool, deleted bool, hog text,
+  inputs jsonb, encrypted_inputs text, filters jsonb, mappings jsonb, masking jsonb, created_at timestamptz, updated_at timestamptz, created_by_id int);
+INSERT INTO posthog_hogfunction VALUES
+  ('00000000-0000-4000-8000-000000000931', 1, 'Hook', '', 'destination', 'template-webhook', true, false, 'return 1', '{"url": {"value": "https://hook.example.test/a"}, "body": {"value": {"e": "{event.event}"}, "bytecode": ["_H", 1]}}', 'SEALED', '{"events": [{"id": "$pageview", "type": "events"}], "bytecode": ["_H", 1]}', NULL, NULL, '2025-01-01Z', '2025-01-01Z', 1),
+  ('00000000-0000-4000-8000-000000000932', 1, 'Chat', '', 'destination', 'template-slack', true, false, '', '{"text": {"value": "{event.event}"}, "channel": {"value": "C1"}}', NULL, '{}', NULL, NULL, '2025-01-01Z', '2025-01-01Z', 1),
+  ('00000000-0000-4000-8000-000000000933', 1, 'Sales', '', 'destination', 'template-hubspot', true, false, '', '{}', NULL, '{}', NULL, NULL, '2025-01-01Z', '2025-01-01Z', 1),
+  ('00000000-0000-4000-8000-000000000934', 1, 'Alert', '', 'internal_destination', 'template-discord', true, false, '', '{"webhookUrl": {"value": "https://discord.com/api/webhooks/1/made-up"}, "content": {"value": "x"}}', NULL, '{"events": [{"id": "$insight_alert_firing", "type": "events"}], "properties": [{"key": "alert_id", "value": "00000000-0000-4000-8000-000000000911"}]}', NULL, NULL, '2025-01-01Z', '2025-01-01Z', 1),
+  ('00000000-0000-4000-8000-000000000935', 1, 'Place', '', 'transformation', 'template-geoip', true, false, '', '{}', NULL, '{}', NULL, NULL, '2025-01-01Z', '2025-01-01Z', 1),
+  ('00000000-0000-4000-8000-000000000936', 1, 'Discord off', '', 'destination', 'template-discord', false, false, '', '{"webhookUrl": {"value": "https://discord.com/api/webhooks/2/made-up"}, "content": {"value": "x"}}', NULL, '{}', NULL, NULL, '2025-01-01Z', '2025-01-01Z', 1);
+CREATE TABLE posthog_batchexportdestination (id uuid PRIMARY KEY, type varchar(64), config jsonb, created_at timestamptz);
+CREATE TABLE posthog_batchexport (id uuid PRIMARY KEY, team_id int, name text, destination_id uuid, "interval" varchar(64), model varchar(64), paused bool, deleted bool, created_at timestamptz, last_updated_at timestamptz);
+INSERT INTO posthog_batchexport VALUES
+  ('00000000-0000-4000-8000-000000000941', 1, 'To S3', '00000000-0000-4000-8000-000000000951', 'hour', 'events', false, false, '2025-01-01Z', '2025-01-01Z'),
+  ('00000000-0000-4000-8000-000000000942', 1, 'To Snow', '00000000-0000-4000-8000-000000000952', 'day', 'events', false, false, '2025-01-01Z', '2025-01-01Z');
+CREATE TABLE posthog_llmprompt (id uuid PRIMARY KEY, team_id int, name varchar(255), prompt jsonb, version int, is_latest bool, deleted bool, version_description varchar(400), config jsonb, created_at timestamptz, created_by_id int);
+INSERT INTO posthog_llmprompt VALUES
+  ('00000000-0000-4000-8000-000000000961', 1, 'greeting', '"Hello"', 1, false, false, NULL, NULL, '2025-01-01Z', 1),
+  ('00000000-0000-4000-8000-000000000962', 1, 'greeting', '"Hello {{name}}"', 2, true, false, 'With a name', '{"model": "m"}', '2025-01-02Z', 1),
+  ('00000000-0000-4000-8000-000000000963', 1, 'old', '"x"', 1, true, true, NULL, NULL, '2025-01-01Z', 1);
+CREATE TABLE posthog_llmpromptlabel (id uuid PRIMARY KEY, team_id int, name varchar(128), prompt_name varchar(255), prompt_id uuid, created_at timestamptz, updated_at timestamptz);
+INSERT INTO posthog_llmpromptlabel VALUES ('00000000-0000-4000-8000-000000000971', 1, 'production', 'greeting', '00000000-0000-4000-8000-000000000961', '2025-01-01Z', '2025-01-01Z');
+CREATE TABLE posthog_earlyaccessfeature (id uuid PRIMARY KEY, team_id int, name varchar(200), description text, stage varchar(40), documentation_url varchar(800), created_at timestamptz, feature_flag_id int, payload jsonb);
+INSERT INTO posthog_earlyaccessfeature VALUES ('00000000-0000-4000-8000-000000000981', 1, 'New editor', 'Faster', 'beta', 'https://example.test', '2025-01-01Z', 1, '{"a": 1}');
+"#;
+
+const SENDS: &str = "SELECT 'alerts' AS what, id::text, enabled FROM alerts UNION ALL \
+    SELECT 'destinations', id::text, enabled FROM destinations UNION ALL \
+    SELECT 'subscriptions', id::text, enabled FROM subscriptions ORDER BY 1, 2";
+
+#[tokio::test(flavor = "multi_thread")]
+async fn newer_products_arrive_and_wait_for_the_cutover() {
+    let fixture = Fixture::new("copy_products").await;
+    let secret = json!({"secret_headers": {"value": {"Authorization": "Bearer made-up"}}});
+    fixture
+        .sql(&TABLES.replace("SEALED", &sealed(&secret.to_string())))
+        .await;
+    let config = json!({"bucket_name": sealed("exports"), "region": sealed("eu-central-1"),
+        "prefix": sealed("events/{year}"), "file_format": sealed("Parquet"),
+        "aws_access_key_id": sealed("made-up-id"), "aws_secret_access_key": sealed("made-up-key"),
+        "exclude_events": [sealed("$pageview")]});
+    fixture
+        .sql(&format!(
+            "INSERT INTO posthog_batchexportdestination VALUES \
+             ('00000000-0000-4000-8000-000000000951', 'S3', '{config}', '2025-01-01Z'), \
+             ('00000000-0000-4000-8000-000000000952', 'Snowflake', '{{}}', '2025-01-01Z')"
+        ))
+        .await;
+    let found = step(&fixture, "check").await;
+    has(&found, "warning destinations [template-hubspot]", "(1)");
+    has(&found, "warning destinations [internal]", "(1)");
+    has(&found, "info destinations []", "cutover --finish");
+    has(&found, "info alerts []", "(2)");
+    has(&found, "warning batch_exports", "(2)");
+    accept(&fixture).await;
+    let found = step(&fixture, "copy").await;
+
+    let alerts = "SELECT right(id::text, 3) AS id, insight_id, name, enabled, state, calculation_interval AS every, \
+                  threshold #> '{configuration,bounds,upper}' AS upper, skip_weekend FROM alerts ORDER BY id";
+    assert_eq!(
+        rows(&fixture, alerts).await,
+        json!([
+            {"id": "911", "insight_id": 1, "name": "Views", "enabled": false, "state": "Firing",
+             "every": "hourly", "upper": 10, "skip_weekend": true},
+            {"id": "912", "insight_id": 1, "name": "Off", "enabled": false, "state": "Not firing",
+             "every": "daily", "upper": 10, "skip_weekend": false},
+            {"id": "913", "insight_id": 1, "name": "Forest", "enabled": false,
+             "state": "Not firing", "every": "daily", "upper": null, "skip_weekend": false},
+        ])
+    );
+    has(&found, "warning alerts", "unusual values");
+    let people = "SELECT user_id FROM alert_subscribers";
+    assert_eq!(rows(&fixture, people).await, json!([{"user_id": 1}]));
+
+    // Secrets have our seal now.
+    let ours = Secrets::new(fixture.get("SECRET_KEY")).unwrap();
+    let channels = "SELECT type, host, sealed_url FROM alert_destinations";
+    let channels = rows(&fixture, channels).await;
+    assert_eq!(channels.as_array().unwrap().len(), 1);
+    assert_eq!(channels[0]["type"], "discord");
+    let url = channels[0]["sealed_url"].as_str().unwrap();
+    assert_eq!(
+        ours.open_text("alert_url", url).unwrap(),
+        "https://discord.com/api/webhooks/1/made-up"
+    );
+    let sent = "SELECT right(id::text, 3) AS id, template_id, enabled, inputs, filters, \
+                secret_inputs FROM destinations ORDER BY id";
+    let sent = rows(&fixture, sent).await;
+    let kinds = sent.as_array().unwrap().iter();
+    let kinds: Vec<_> = kinds.map(|row| (&row["id"], &row["template_id"], &row["enabled"])).collect();
+    let off = json!(false);
+    assert_eq!(
+        kinds,
+        [
+            (&json!("931"), &json!("webhook"), &off),
+            (&json!("932"), &json!("slack"), &off),
+            (&json!("936"), &json!("discord"), &off),
+        ]
+    );
+    assert_eq!(sent[0]["inputs"]["body"], json!({"e": "{event.event}"}));
+    assert_eq!(sent[0]["filters"], json!({"events": [{"id": "$pageview", "type": "events"}]}));
+    let id = "00000000-0000-4000-8000-000000000931";
+    let text = sent[0]["secret_inputs"].as_str().unwrap();
+    let text = ours.open_text(&format!("destination:{id}"), text).unwrap();
+    let text: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(text, json!({"secret_headers": {"Authorization": "Bearer made-up"}}));
+    has(&found, "warning destinations [template-hubspot]", "no template");
+    has(&found, "warning destinations [template-slack]", "incoming webhook");
+    has(&found, "warning destinations [template-geoip]", "change events");
+
+    let reports = "SELECT id, insight_id, dashboard_id, dashboard_export_insights AS chosen, \
+                   target_value AS \"to\", enabled FROM subscriptions ORDER BY id";
+    assert_eq!(
+        rows(&fixture, reports).await,
+        json!([
+            {"id": 1, "insight_id": 1, "dashboard_id": null, "chosen": [],
+             "to": "a@example.test,b@example.test", "enabled": false},
+            {"id": 3, "insight_id": null, "dashboard_id": 1, "chosen": [1, 2],
+             "to": "a@example.test", "enabled": false},
+        ])
+    );
+    has(&found, "warning subscriptions", "incoming webhook");
+    has(&found, "warning subscriptions", "written by AI");
+
+    let export = "SELECT id, name, \"interval\", format, bucket, region, prefix, exclude_events, \
+                  enabled, credentials FROM batch_exports";
+    let export = rows(&fixture, export).await;
+    assert_eq!(export.as_array().unwrap().len(), 1, "{export}");
+    let mut export = export[0].clone();
+    let keys = export["credentials"].take();
+    assert_eq!(
+        export,
+        json!({"id": "00000000-0000-4000-8000-000000000941", "name": "To S3", "interval": "hour",
+            "format": "parquet", "bucket": "exports", "region": "eu-central-1", "prefix": "events",
+            "exclude_events": ["$pageview"], "enabled": false, "credentials": null})
+    );
+    let purpose = "batch_export:00000000-0000-4000-8000-000000000941";
+    let keys = ours.open_text(purpose, keys.as_str().unwrap()).unwrap();
+    let keys: Value = serde_json::from_str(&keys).unwrap();
+    let expected = json!({"access_key_id": "made-up-id", "secret_access_key": "made-up-key"});
+    assert_eq!(keys, expected);
+    has(&found, "warning batch_exports [S3]", "stay switched off");
+    has(&found, "warning batch_exports [Snowflake]", "does not have");
+
+    let prompts = "SELECT p.version, p.prompt, p.config, l.label FROM ai_prompts p \
+                   LEFT JOIN ai_prompt_labels l ON l.prompt_id = p.id ORDER BY version";
+    assert_eq!(
+        rows(&fixture, prompts).await,
+        json!([
+            {"version": 1, "prompt": "Hello", "config": null, "label": "production"},
+            {"version": 2, "prompt": "Hello {{name}}", "config": {"model": "m"}, "label": null},
+        ])
+    );
+    let features = "SELECT name, stage, flag_id, payload FROM early_access_features";
+    let expected = json!([{"name": "New editor", "stage": "beta", "flag_id": 1,
+                           "payload": {"a": 1}}]);
+    assert_eq!(rows(&fixture, features).await, expected);
+
+    // Nothing is said about a second copy, except of what somebody has changed here.
+    change(&fixture, "UPDATE alerts SET name = 'Mine' WHERE id::text LIKE '%912'").await;
+    fixture
+        .sql(
+            "UPDATE posthog_alertconfiguration SET enabled = false WHERE id::text LIKE '%911'; \
+             UPDATE posthog_alertconfiguration SET enabled = true WHERE id::text LIKE '%912'",
+        )
+        .await;
+    let found = step(&fixture, "copy").await;
+    assert!(
+        !found.iter().any(|f| f.contains("on both sides")),
+        "{found:#?}"
+    );
+    let waits = "SELECT what, right(id, 3) AS id FROM migration_paused ORDER BY 1, 2";
+    assert_eq!(
+        rows(&fixture, waits).await,
+        json!([{"what": "alerts", "id": "912"}, {"what": "destinations", "id": "931"},
+               {"what": "subscriptions", "id": "1"}])
+    );
+    let name = "SELECT name FROM alerts WHERE id::text LIKE '%912'";
+    assert_eq!(rows(&fixture, name).await, json!([{"name": "Mine"}]));
+
+    // Somebody is too fast.
+    let early = "UPDATE subscriptions SET enabled = true WHERE id = 1";
+    change(&fixture, early).await;
+    let found = step(&fixture, "verify").await;
+    has(&found, "warning subscriptions", "before the cutover");
+    change(&fixture, "UPDATE subscriptions SET enabled = false").await;
+    step(&fixture, "verify").await;
+
+    accept(&fixture).await;
+    let args = ["cutover", "--finish", "--without-history"];
+    let mut done = fixture.run(&args).await;
+    if done.code != 0 {
+        // The last copy has its own findings.
+        accept(&fixture).await;
+        done = fixture.run(&args).await;
+    }
+    assert_eq!(done.code, 0, "{} {}", done.said, done.out);
+    let said = "Started: 1 alerts, 1 subscriptions, 1 destinations";
+    assert!(done.out.contains(said), "{}", done.out);
+    let on: Vec<String> = rows(&fixture, SENDS)
+        .await
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|row| row["enabled"] == true)
+        .map(|row| {
+            let id = row["id"].as_str().unwrap();
+            format!("{} {}", row["what"].as_str().unwrap(), &id[id.len().saturating_sub(3)..])
+        })
+        .collect();
+    assert_eq!(on, ["alerts 912", "destinations 931", "subscriptions 1"]);
+    // Not the reports of the past.
+    let next = "SELECT next_delivery_date > now() AS later FROM subscriptions WHERE id = 1";
+    assert_eq!(rows(&fixture, next).await, json!([{"later": true}]));
+}

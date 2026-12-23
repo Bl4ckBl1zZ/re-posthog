@@ -1,0 +1,110 @@
+//! Reports of insights and dashboards. They wait for the cutover.
+
+use app_alerts::{FREQUENCIES, WEEKDAYS};
+use serde_json::{Value, json};
+
+use super::paused;
+use super::row::Old;
+use super::tables::{AUTHOR, Cx, DASHBOARD, INSIGHT, Spec, TEAM, one, side};
+use super::write::{PLAIN, Row, Target};
+use crate::progress::Severity::{Info, Warning};
+
+const CHOSEN: &str = "posthog_subscription_dashboard_export_insights";
+
+pub const SPECS: &[Spec] = &[
+    Spec {
+        source: "posthog_subscription",
+        sides: &[side(CHOSEN, "subscription_id", "id")],
+        make: subscription,
+        target: Target {
+            entity: "subscriptions",
+            table: "subscriptions",
+            refs: &[TEAM, INSIGHT, DASHBOARD, AUTHOR],
+            quiet: &["next_delivery_date"],
+            ..PLAIN
+        },
+    },
+    Spec {
+        source: "posthog_subscription",
+        sides: &[],
+        make: waiting,
+        target: paused::target("paused_subscriptions"),
+    },
+];
+
+/// Off unless the column says otherwise; older versions have no such column.
+fn is_on(old: &Old) -> bool {
+    !old.is("deleted") && old.get("enabled").as_bool() != Some(false)
+}
+
+/// Why it cannot be here.
+fn unfit(old: &Old) -> Option<&'static str> {
+    let has = |name: &str| old.number(name).is_some();
+    if has("insight_id") == has("dashboard_id") {
+        return Some(
+            "are reports written by AI, which the new instance does not have. They were not copied",
+        );
+    }
+    if old.text("target_type") != Some("email") {
+        return Some(
+            "go to a channel through an app that is connected to the old instance. They were not \
+             copied: make them again with the address of an incoming webhook",
+        );
+    }
+    let day = |day: &Value| day.as_str().is_some_and(|day| WEEKDAYS.contains(&day));
+    let is_known = FREQUENCIES.contains(&old.any_text(&["frequency"]))
+        && old.number("interval").unwrap_or(1) > 0
+        && old.text("start_date").is_some()
+        && old.list("byweekday").iter().all(day);
+    (!is_known).then_some("have dates that the new instance does not know. They were not copied")
+}
+
+fn subscription(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
+    if old.is("deleted") {
+        return Vec::new();
+    }
+    let id = old.id("id");
+    if let Some(reason) = unfit(old) {
+        cx.notes.add(Warning, "", reason, &id);
+        return Vec::new();
+    }
+    if is_on(old) {
+        cx.notes.add(Info, "", paused::NOTE, &id);
+    }
+    if old.is("summary_enabled") {
+        let reason = "have a summary written by AI, which the new instance leaves out";
+        cx.notes.add(Info, "", reason, &id);
+    }
+    let chosen = cx.side(CHOSEN, "subscription_id", old).iter();
+    let mut chosen: Vec<i64> = chosen.filter_map(|link| link.number("insight_id")).collect();
+    chosen.sort_unstable();
+    let days = Some(old.get("byweekday")).filter(|days| !old.list("byweekday").is_empty() && days.is_array());
+    one(json!({
+        "id": old.get("id"),
+        "team_id": old.get("team_id"),
+        "insight_id": old.get("insight_id"),
+        "dashboard_id": old.get("dashboard_id"),
+        "dashboard_export_insights": chosen,
+        "title": old.text("title"),
+        "target_type": "email",
+        "target_value": old.any_text(&["target_value"]),
+        "frequency": old.get("frequency"),
+        "interval": old.number("interval").unwrap_or(1),
+        "count": old.get("count"),
+        "byweekday": days,
+        "bysetpos": old.get("bysetpos"),
+        "start_date": old.get("start_date"),
+        "until_date": old.get("until_date"),
+        "next_delivery_date": old.get("next_delivery_date"),
+        "enabled": false,
+        "created_by": old.get("created_by_id"),
+        "created_at": old.time(&["created_at"]),
+    }))
+}
+
+fn waiting(_: &mut Cx<'_>, old: &Old) -> Vec<Row> {
+    if !is_on(old) || unfit(old).is_some() {
+        return Vec::new();
+    }
+    paused::row("subscriptions", &old.id("id"))
+}

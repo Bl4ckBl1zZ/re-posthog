@@ -311,6 +311,17 @@ pub const COPIED: &[&str] = &[
     "posthog_featureflagevaluationcontext",
     "event_definitions_eventdefinitionmetadata",
     "event_definitions_propertydefinitionmetadata",
+    "posthog_alertconfiguration",
+    "posthog_alertsubscription",
+    "posthog_threshold",
+    "posthog_subscription",
+    "posthog_subscription_dashboard_export_insights",
+    "posthog_hogfunction",
+    "posthog_batchexport",
+    "posthog_batchexportdestination",
+    "posthog_earlyaccessfeature",
+    "posthog_llmprompt",
+    "posthog_llmpromptlabel",
 ];
 
 /// Without these the source is too old or not a PostHog. 2.4.

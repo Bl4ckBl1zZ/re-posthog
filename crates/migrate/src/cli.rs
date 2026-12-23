@@ -394,8 +394,14 @@ async fn work(
                 // The last copy can have found something new.
                 open = cutover::open(&target, without_history).await?;
                 if open.is_empty() {
-                    cutover::finish(&target).await?;
+                    let started = cutover::finish(&target).await?;
                     writeln!(out, "The migration is finished.\n")?;
+                    writeln!(
+                        out,
+                        "Started: {} alerts, {} subscriptions, {} destinations. Batch exports and \
+                         what the findings of the copy name stay switched off.\n",
+                        started.alerts, started.subscriptions, started.destinations
+                    )?;
                     writeln!(out, "{}", cutover::guide(&target).await?)?;
                     return Ok(exit::CLEAN);
                 }

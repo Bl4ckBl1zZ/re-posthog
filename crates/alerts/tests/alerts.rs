@@ -460,6 +460,8 @@ async fn quiet_alerts_and_snoozed_ones_send_nothing() {
     server.check(&snoozed).await;
     let off = server.new_alert(json!({"enabled": false})).await;
     server.check(&off).await;
+    // A check that was asked for before the change finds nothing to do.
+    server.take("alerts.check");
     server.run("alerts.find_due", json!({})).await.unwrap();
     let due = server.take("alerts.check");
     assert!(

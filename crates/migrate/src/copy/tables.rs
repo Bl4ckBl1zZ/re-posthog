@@ -26,7 +26,7 @@ pub struct Side {
     pub from: &'static str,
 }
 
-const fn side(table: &'static str, column: &'static str, from: &'static str) -> Side {
+pub const fn side(table: &'static str, column: &'static str, from: &'static str) -> Side {
     Side {
         table,
         column,
@@ -52,7 +52,7 @@ pub struct Spec {
 }
 
 impl Cx<'_> {
-    fn side(&self, table: &str, column: &str, old: &Old) -> &[Old] {
+    pub fn side(&self, table: &str, column: &str, old: &Old) -> &[Old] {
         let found = self
             .list
             .iter()
@@ -61,7 +61,7 @@ impl Cx<'_> {
         rows.map_or(&[], Vec::as_slice)
     }
 
-    fn project(&self, old: &Old) -> Value {
+    pub fn project(&self, old: &Old) -> Value {
         let own = old.number("project_id");
         let team = || self.env.teams.get(&old.number("team_id")?);
         json!(own.or_else(|| team().map(|team| team.project)))
@@ -69,7 +69,7 @@ impl Cx<'_> {
 
     /// Names of the tags, sorted. The link is in a column for the kind of thing, or in
     /// the later form with a content type.
-    fn tags(&self, old: &Old, column: &str, generic: &str, model: &str) -> Value {
+    pub fn tags(&self, old: &Old, column: &str, generic: &str, model: &str) -> Value {
         const TABLE: &str = "posthog_taggeditem";
         let direct = self.side(TABLE, column, old).iter();
         let typed = self.side(TABLE, generic, old).iter().filter(|item| {
@@ -92,7 +92,7 @@ impl Cx<'_> {
     }
 
     /// Says when something could not be converted as a whole.
-    fn converted(&mut self, id: &str, conversion: Conversion) -> Value {
+    pub fn converted(&mut self, id: &str, conversion: Conversion) -> Value {
         match conversion.outcome {
             Outcome::Ready => {}
             Outcome::KeptOnly => {
@@ -109,14 +109,14 @@ impl Cx<'_> {
     }
 }
 
-fn one(row: Value) -> Vec<Row> {
+pub fn one(row: Value) -> Vec<Row> {
     match row {
         Value::Object(row) => vec![row],
         _ => Vec::new(),
     }
 }
 
-fn is_blank(value: &Value) -> bool {
+pub fn is_blank(value: &Value) -> bool {
     match value {
         Value::Null => true,
         Value::Object(map) => map.is_empty(),
@@ -126,53 +126,53 @@ fn is_blank(value: &Value) -> bool {
     }
 }
 
-fn given(value: &Value) -> Option<&Value> {
+pub fn given(value: &Value) -> Option<&Value> {
     Some(value).filter(|value| !value.is_null())
 }
 
 /// Lists of an older version can hold nulls.
-fn texts(old: &Old, name: &str) -> Value {
+pub fn texts(old: &Old, name: &str) -> Value {
     let list = old.list(name).iter().filter(|value| value.is_string());
     json!(list.collect::<Vec<_>>())
 }
 
-const ORGANISATION: Ref = Ref {
+pub const ORGANISATION: Ref = Ref {
     column: "organization_id",
     table: "organizations",
     to: ("id", "uuid"),
     need: Need::Always,
 };
-const PROJECT: Ref = Ref {
+pub const PROJECT: Ref = Ref {
     column: "project_id",
     table: "projects",
     to: ("id", "bigint"),
     need: Need::Always,
 };
-const TEAM: Ref = Ref {
+pub const TEAM: Ref = Ref {
     column: "team_id",
     table: "teams",
     to: ("id", "bigint"),
     need: Need::Always,
 };
-const USER: Ref = Ref {
+pub const USER: Ref = Ref {
     column: "user_id",
     table: "users",
     to: ("id", "bigint"),
     need: Need::Always,
 };
-const AUTHOR: Ref = Ref {
+pub const AUTHOR: Ref = Ref {
     column: "created_by",
     table: "users",
     to: ("id", "bigint"),
     need: Need::Never,
 };
-const DASHBOARD: Ref = Ref {
+pub const DASHBOARD: Ref = Ref {
     column: "dashboard_id",
     table: "dashboards",
     to: ("id", "bigint"),
     need: Need::IfGiven,
 };
-const INSIGHT: Ref = Ref {
+pub const INSIGHT: Ref = Ref {
     column: "insight_id",
     table: "insights",
     to: ("id", "bigint"),
@@ -709,6 +709,22 @@ pub const PRODUCT: &[Spec] = &[
     },
 ];
 
+/// The products that came later, one file for each, in the order in which they refer to
+/// each other. They are copied after all of [`PRODUCT`].
+const LATER: &[&[Spec]] = &[
+    super::alerts::SPECS,
+    super::subscriptions::SPECS,
+    super::destinations::SPECS,
+    super::batch_exports::SPECS,
+    super::prompts::SPECS,
+    super::early_access::SPECS,
+];
+
+/// Everything after the persons.
+pub fn product() -> impl Iterator<Item = &'static Spec> {
+    PRODUCT.iter().chain(LATER.iter().copied().flatten())
+}
+
 /// Files are copied with their rows.
 pub const MEDIA: Target = Target {
     entity: "uploaded_media",
@@ -740,6 +756,7 @@ pub const NUMBERED: &[(&str, &[&str])] = &[
     ("shared_link_passwords", &["posthog_sharepassword"]),
     ("annotations", &["posthog_annotation"]),
     ("recording_playlists", &["posthog_sessionrecordingplaylist"]),
+    ("subscriptions", &["posthog_subscription"]),
 ];
 
 fn organisation(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
