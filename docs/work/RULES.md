@@ -60,7 +60,7 @@ Two places, both good. Take the one with the shorter queue:
   (migration 0036). Give each its own LOG_NAME, as the tests of app-api do.
 - Before each push: `git pull --rebase origin master`, then `git diff origin/master --stat` shows
   only your files. A hook refuses commits that remove more than 4,000 lines.
-- VM (closed since 23 December, 04:00: the hours are used up, everything runs in local slots): `wsl -d rewrite -e dev boat-run <lane:port> '<path>' -- <cmd>`, 8 cores each
+- VM (open again since 23 December, 12:15, up to 300 hours in all; synthetic data only): `wsl -d rewrite -e dev boat-run <lane:port> '<path>' -- <cmd>`, 8 cores each
   (`dev boat-run --status`). For whole suites, large data and browsers. The hours are limited, so
   no trial runs there: check first that it compiles. Never --start or --stop. The VM gets the
   files that Git knows or does not ignore, nothing from C:, and gives back only its output.
