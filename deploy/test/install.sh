@@ -139,6 +139,10 @@ gate_url=http://127.0.0.1:$((PORT + 1))
 app_started() { docker inspect -f '{{.Id}} {{.State.StartedAt}}' "$(service app)" "$(service postgres)" "$(service clickhouse)"; }
 app=$(app_started)
 refuses 'must look like' analytics install --gate 8001
+refuses 'open to other machines' analytics install --gate "0.0.0.0:$((PORT + 1))"
+if grep -q '^GATE_BIND=.' "$DIR/.env"; then fail 'a refused gate is in .env'; fi
+echo "GATE_BIND=0.0.0.0:$((PORT + 1))" >> "$DIR/.env"
+refuses 'open to other machines' analytics install
 quietly analytics install --gate "127.0.0.1:$((PORT + 1))"
 [[ $(app_started) == "$app" ]] || fail 'turning the gate on restarted something'
 [[ $(curl -s -o /dev/null -w '%{http_code}' "$gate_url/_health")$(curl -s -o /dev/null -w '%{http_code}' "$URL/_health") == 200200 ]] || fail 'not both addresses work'

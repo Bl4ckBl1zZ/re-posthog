@@ -72,7 +72,8 @@ that header itself stands further left and is ignored.
 | A CDN such as Cloudflare in front of that proxy | `2`, and let the proxy accept connections only from the CDN |
 | No proxy, port open to others | `0`, which `install --bind 0.0.0.0:8000` sets |
 
-The number is only safe if nobody can go around the proxies. Never open port 8000
+The number is only safe if nobody can go around the proxies. So `install --gate` refuses an address that is not
+`127.…` until `TRUSTED_PROXIES` is in `.env`: set it if your proxy is on another machine and nobody else reaches the gate. Never open port 8000
 to the internet with a value above 0. Docker's published ports bypass `ufw`.
 
 ## 3. Countries and cities

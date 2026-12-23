@@ -61,3 +61,21 @@ code=0
 wait "$terminal" || code=$?
 [[ $code == 5 && -z $(running) ]] || { cat "$WORK/out"; fail "Ctrl-C: $code"; }
 check 'Ctrl-C'
+
+# Somebody who is not root cannot give a folder away. No other user may get into it then either.
+mkdir "$WORK/fake"
+printf '#!/bin/sh\nexit 1\n' > "$WORK/fake/chown"
+chmod +x "$WORK/fake/chown"
+rm -rf "$DIR/migration"
+PATH=$WORK/fake:$PATH analytics migrate check > "$WORK/out" 2>&1 || true
+[[ -e $DIR/migration/written ]] || { cat "$WORK/out"; fail 'the command cannot write its files'; }
+[[ $(stat -c '%a %g %u' "$DIR/migration") == "770 65532 $(id -u)" ]] || fail "rights of the folder: $(stat -c '%a %g %u' "$DIR/migration")"
+check 'the folder for files is closed to others'
+
+# Its container has the passwords of the old instance. Until `close`, `log` needs it.
+[[ -n $(docker ps -aq --filter "label=analytics.migrate=$COMPOSE_PROJECT_NAME") ]] || fail 'the container of the last command is gone'
+quietly analytics migrate close
+[[ -z $(docker ps -aq --filter "label=analytics.migrate=$COMPOSE_PROJECT_NAME") ]] || fail 'the container is still there after close'
+grep -q 'command close' "$DIR"/migrate-*-close.log || fail 'the log of close is gone'
+[[ $(stat -c %a "$DIR"/migrate-*-close.log) == 600 ]] || fail 'the log of close is readable by others'
+check 'close leaves no passwords of the old instance in a container'

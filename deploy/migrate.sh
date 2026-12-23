@@ -22,6 +22,23 @@ refuse_if_migrating() {
   [[ -z $(migration) ]] || die "a command of the migration is running. Wait for it (./analytics migrate log), or stop it (./analytics migrate stop): the same command goes on later"
 }
 
+# Removes a container that has ended, and keeps its log. In its environment it has all that
+# is in migrate.env.
+forget_migration() { # container
+  docker logs "$1" > "$KEEP/migrate-$(inspect "$1" '{{slice .Created 0 19}}' | tr -d ':-')-$(inspect "$1" '{{index .Args 1}}').log" 2>&1 || true
+  docker rm "$1" > /dev/null
+}
+
+# The user of the image writes there. Only root can give the folder away. For somebody else a
+# container gives it to the group of the image, so that no other user of this server gets in.
+share_files() { # folder
+  mkdir -p "$1"
+  if chown 65532:65532 "$1" 2> /dev/null; then return; fi
+  docker run --rm --network none --memory 64m "${HELPER_OPTIONS[@]}" -v "$1:/files" --entrypoint sh \
+    "$(inspect "$(container postgres)" '{{.Config.Image}}')" -c 'chgrp 65532 /files && chmod 770 /files' ||
+    die "cannot let the command write to $1"
+}
+
 # The settings of the app, and those in migrate.env, which win.
 migrate_environment() { # app settings
   {
@@ -72,13 +89,8 @@ migrate() {
   if ((free < memory)); then
     die "only $free MB of memory are free, and this command may use $memory. Free some, or set MIGRATE_MEMORY_MB in $settings lower: 512 is enough without recordings"
   fi
-  mkdir -p "$files"
-  # The user of the image. Only root can give the folder away.
-  chown 65532:65532 "$files" 2> /dev/null || chmod 777 "$files"
-  for old in $(migration -a); do
-    docker logs "$old" > "$KEEP/migrate-$(inspect "$old" '{{slice .Created 0 19}}' | tr -d ':-')-$(inspect "$old" '{{index .Args 1}}').log" 2>&1 || true
-    docker rm "$old" > /dev/null
-  done
+  share_files "$files"
+  for old in $(migration -a); do forget_migration "$old"; done
   id=$(docker run -d --label "analytics.migrate=$PROJECT" "${HELPER_OPTIONS[@]}" "${networks[@]}" \
     --memory "${memory}m" --pids-limit 512 --ulimit nofile=65536 --read-only --cap-drop ALL --security-opt no-new-privileges:true \
     --tmpfs /tmp:size=64m,mode=1777 --log-opt max-size=50m --log-opt max-file=2 --stop-timeout 120 \
@@ -92,6 +104,11 @@ migrate() {
   if [[ -n $stopped ]]; then docker logs --tail 3 "$id"; fi
   if [[ $(inspect "$id" '{{.State.OOMKilled}}') == true ]]; then
     warn "the command needed more than $memory MB. Set MIGRATE_MEMORY_MB in $settings higher and start it again: it goes on where it was"
+  fi
+  # Nothing reads the old instance after this, so its passwords must not stay either.
+  if [[ $1 == close && $code == 0 ]]; then
+    forget_migration "$id"
+    say "the container with the passwords of the old instance is removed. They are still in $settings: delete it"
   fi
   exit "$code"
 }

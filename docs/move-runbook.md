@@ -380,6 +380,9 @@ answer`: nothing of those is stored yet.
 ./analytics migrate verify --logs
 ```
 
+**The first one makes PostHog calculate each saved insight fresh**, one after the other, under PostHog's own limits. It
+waits while the server is busy, but a large insight is work for PostHog as if somebody had opened it. A quiet hour is best.
+
 All of them must end without an open blocker. In the first one, look at these:
 
 - `Numbers of insights`: `compared` and `equal` are the same number. `not empty` says how many of them
@@ -453,6 +456,8 @@ Keep PostHog running and the mirror on for two weeks. If all is well:
 cd "/etc/dokploy/compose/$NEW/code/deploy"
 ./analytics migrate close
 ```
+
+   At its end its container is removed too, which had PostHog's passwords and keys in its environment.
 
 3. Remove the logins and the settings with the old secrets:
 
@@ -550,6 +555,9 @@ It lists what was changed only here, and counts events that PostHog does not hav
 
 Going back is complete only when it counts no events that are set aside on disk either. If it says that they
 could not be counted, `DATA_DIR` is not the one of the server.
+
+If you stay with PostHog for good, remove its secrets here too, as in step 10: both logins, `migrate.env`, and the container
+of the last command: `docker rm $(docker ps -aq --filter "label=analytics.migrate=$NEW")`.
 
 Coming here again later: [migration.md](migration.md#coming-here-again).
 

@@ -95,6 +95,12 @@ check_project() {
   done < <(docker ps -a --filter "label=com.docker.compose.project=$PROJECT" --format '{{.Label "com.docker.compose.project.working_dir"}}')
 }
 
+# The gate passes X-Forwarded-For on, so whoever reaches it without a proxy could invent one.
+refuse_open_gate() { # address
+  [[ -z $1 || $1 == 127.* || -n $(setting TRUSTED_PROXIES) ]] ||
+    die "the gate at $1 would be open to other machines, and anybody could invent the address they come from. Use 127.0.0.1:${1##*:}. If your proxy is on another machine and nobody else reaches the gate, write TRUSTED_PROXIES=1 into .env first. See docs/install.md."
+}
+
 install_stack() {
   local image='' name address
   while (($#)); do
@@ -108,6 +114,7 @@ install_stack() {
         if [[ $2 == off ]]; then set_setting GATE_BIND ''
         else
           [[ $2 =~ ^[^:]+:[0-9]+$ ]] || die "--gate must look like 127.0.0.1:8001, or be off"
+          refuse_open_gate "$2"
           set_setting GATE_BIND "$2"
         fi ;;
       *) die "unknown option $1" ;;
@@ -120,6 +127,7 @@ install_stack() {
     image=$REPOSITORY:$name
   fi
   say "checking this server"
+  refuse_open_gate "$(setting GATE_BIND)"
   check_docker
   check_project
   refuse_if_migrating

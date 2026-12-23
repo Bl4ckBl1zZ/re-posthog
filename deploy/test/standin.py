@@ -318,6 +318,6 @@ match sys.argv[1:]:
             print("copying", flush=True)
             while True:
                 time.sleep(0.1)
-        sys.exit(3)
+        sys.exit(0 if rest == ["close"] else 3)
     case _:
         sys.exit("unknown command")
