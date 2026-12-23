@@ -101,8 +101,9 @@ pub(crate) async fn erase(
     let teams: Vec<String> = deletion.team_ids.iter().map(i64::to_string).collect();
     for table in clickhouse_tables(context).await? {
         go_on(stop)?;
+        let quoted = format!("`{table}`");
         let done = context.clickhouse.delete_rows(
-            &format!("`{table}`"),
+            &quoted,
             "toString(team_id) IN {teams:Array(String)}",
             TIMEOUT,
             |delete| delete.param_array("teams", &teams),
