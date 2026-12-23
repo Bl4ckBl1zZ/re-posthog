@@ -20,7 +20,7 @@ use app_query::hogql::{Options, compile};
 use async_trait::async_trait;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use sqlx::PgPool;
+use sqlx::{PgConnection, PgPool};
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
@@ -62,6 +62,44 @@ pub fn calculation(cohort: i64, team: TeamId) -> NewJob {
 /// Fills a static cohort with the results of its query soon.
 pub fn filling(cohort: i64, team: TeamId) -> NewJob {
     job(FILL, cohort, team)
+}
+
+/// Shows cohorts as being calculated from now on, since a job may have to wait.
+pub async fn announce(
+    db: &mut PgConnection,
+    cohorts: &[i64],
+    teams: &[TeamId],
+) -> Result<(), ApiError> {
+    let teams: Vec<i64> = teams.iter().map(|team| team.0).collect();
+    sqlx::query(
+        "INSERT INTO cohort_calculations (cohort_id, team_id, requested_at)
+         SELECT cohort, team, clock_timestamp()
+         FROM unnest($1::bigint[]) AS cohort CROSS JOIN unnest($2::bigint[]) AS team
+         ORDER BY cohort, team
+         ON CONFLICT (cohort_id, team_id) DO UPDATE SET requested_at = excluded.requested_at",
+    )
+    .bind(cohorts)
+    .bind(teams)
+    .execute(db)
+    .await?;
+    Ok(())
+}
+
+/// Calculates cohorts soon, because somebody changed something.
+pub async fn request(
+    context: &Context,
+    db: &mut PgConnection,
+    cohorts: &[i64],
+    teams: &[TeamId],
+) -> Result<(), ApiError> {
+    announce(db, cohorts, teams).await?;
+    for cohort in cohorts {
+        for team in teams {
+            let job = calculation(*cohort, *team);
+            context.jobs.enqueue_in(db, job).await?;
+        }
+    }
+    Ok(())
 }
 
 fn retry(error: ApiError) -> JobError {
@@ -166,13 +204,15 @@ pub async fn calculate(context: &Context, team: TeamId, cohort: i64) -> Result<(
     .fetch_one(postgres)
     .await
     .map_err(|error| retry(error.into()))?;
-    let team_id = team.id;
+    let (team_id, project) = (team.id, team.project_id);
     let result = match found.is_static {
-        true => copy(context, team_id, cohort).await,
+        true => copy(context, team_id, cohort)
+            .await
+            .map(|members| (members, None)),
         false => search(context, team, cohort).await,
     };
     let result = async {
-        let members = result?;
+        let (members, warning) = result?;
         let fingerprint = fingerprint(&members);
         let count = members.len() as i64;
         // Often nobody came or went. Then the ones that are there stay.
@@ -184,14 +224,15 @@ pub async fn calculate(context: &Context, team: TeamId, cohort: i64) -> Result<(
                 write(context, team_id, cohort, version, part).await?;
             }
         }
-        Ok::<_, Failure>((count, fingerprint, is_same))
+        Ok::<_, Failure>((count, fingerprint, is_same, warning))
     };
     match result.await {
-        Ok((count, fingerprint, is_same)) => {
+        Ok((count, fingerprint, is_same, warning)) => {
             sqlx::query(
                 "UPDATE cohort_calculations SET version = $3, member_count = $4,
                      calculated_at = now(), started_at = NULL, duration_ms = $5, errors = 0,
-                     last_error = NULL, last_error_at = NULL, fingerprint = $6
+                     last_error = NULL, last_error_at = NULL, fingerprint = $6, warning = $7,
+                     requested_at = CASE WHEN requested_at > started_at THEN requested_at END
                  WHERE cohort_id = $1 AND team_id = $2 AND version <= $3",
             )
             .bind(cohort)
@@ -200,12 +241,28 @@ pub async fn calculate(context: &Context, team: TeamId, cohort: i64) -> Result<(
             .bind(count)
             .bind(i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX))
             .bind(fingerprint)
+            .bind(warning)
             .execute(postgres)
             .await
             .map_err(|error| retry(error.into()))?;
-            match is_same {
-                true => Ok(()),
-                false => forget(context, team_id, cohort, visible).await,
+            keep(
+                postgres,
+                team_id,
+                cohort,
+                started.elapsed(),
+                Some(count),
+                None,
+            )
+            .await?;
+            if is_same {
+                return Ok(());
+            }
+            forget(context, team_id, cohort, visible).await?;
+            match found.is_static {
+                true => follow(context, team_id, project, cohort)
+                    .await
+                    .map_err(retry),
+                false => Ok(()),
             }
         }
         Err(failure) => {
@@ -218,16 +275,26 @@ pub async fn calculate(context: &Context, team: TeamId, cohort: i64) -> Result<(
             };
             sqlx::query(
                 "UPDATE cohort_calculations SET errors = errors + 1, last_error = $3,
-                     last_error_at = now(), started_at = NULL, duration_ms = $4
+                     last_error_at = now(), started_at = NULL, duration_ms = $4,
+                     requested_at = CASE WHEN requested_at > started_at THEN requested_at END
                  WHERE cohort_id = $1 AND team_id = $2",
             )
             .bind(cohort)
             .bind(team_id)
-            .bind(text)
+            .bind(&text)
             .bind(i64::try_from(started.elapsed().as_millis()).unwrap_or(i64::MAX))
             .execute(postgres)
             .await
             .map_err(|error| retry(error.into()))?;
+            keep(
+                postgres,
+                team_id,
+                cohort,
+                started.elapsed(),
+                None,
+                Some(&text),
+            )
+            .await?;
             match error {
                 Some(error) => {
                     if let ApiError::Internal(cause) = &error {
@@ -240,6 +307,52 @@ pub async fn calculate(context: &Context, team: TeamId, cohort: i64) -> Result<(
             }
         }
     }
+}
+
+/// Calculates the cohorts that use a static one, which read the members it has now. Dynamic
+/// ones are put into the others with their criteria.
+async fn follow(
+    context: &Context,
+    team: TeamId,
+    project: ProjectId,
+    cohort: i64,
+) -> Result<(), ApiError> {
+    let known = Known::load(&context.postgres, project).await?;
+    let mut transaction = context.postgres.begin().await?;
+    let cohorts = known.dependents(cohort);
+    request(context, &mut transaction, &cohorts, &[team]).await?;
+    Ok(transaction.commit().await?)
+}
+
+/// Of one cohort in one environment.
+const HISTORY: i64 = 200;
+
+/// Adds a calculation to the history, and removes the oldest ones.
+async fn keep(
+    postgres: &PgPool,
+    team: TeamId,
+    cohort: i64,
+    duration: Duration,
+    count: Option<i64>,
+    error: Option<&str>,
+) -> Result<(), JobError> {
+    let done = sqlx::query(
+        "WITH old AS (
+             DELETE FROM cohort_history WHERE cohort_id = $1 AND team_id = $2 AND id <= (
+                 SELECT id FROM cohort_history WHERE cohort_id = $1 AND team_id = $2
+                 ORDER BY id DESC OFFSET $6 LIMIT 1)
+         )
+         INSERT INTO cohort_history (cohort_id, team_id, duration_ms, member_count, error)
+         VALUES ($1, $2, $3, $4, $5)",
+    )
+    .bind(cohort)
+    .bind(team)
+    .bind(i64::try_from(duration.as_millis()).unwrap_or(i64::MAX))
+    .bind(count)
+    .bind(error)
+    .bind(HISTORY - 1)
+    .execute(postgres);
+    done.await.map(drop).map_err(|error| retry(error.into()))
 }
 
 /// Changes when somebody comes or goes, whatever the order.
@@ -257,7 +370,11 @@ fn fingerprint(members: &[Uuid]) -> i64 {
 
 /// Finds the members of a dynamic cohort. People come first: the query uses one of the
 /// two processors and a third of the memory, and pauses while others run.
-async fn search(context: &Context, team: Arc<Team>, cohort: i64) -> Result<Vec<Uuid>, Failure> {
+async fn search(
+    context: &Context,
+    team: Arc<Team>,
+    cohort: i64,
+) -> Result<(Vec<Uuid>, Option<String>), Failure> {
     let known = Known::load(&context.postgres, team.project_id).await?;
     let target = load_target(&context.postgres, &*context.persons, team).await?;
     let limits = Limits {
@@ -270,7 +387,13 @@ async fn search(context: &Context, team: Arc<Team>, cohort: i64) -> Result<Vec<U
         priority: 2,
         ..Limits::default()
     };
-    let query = plan::members(&target, &known, cohort).map_err(QueryError::from)?;
+    let made = plan::members(&target, &known, cohort);
+    let (query, missing) = made.map_err(QueryError::from)?;
+    let missing: Vec<String> = missing.iter().map(ToString::to_string).collect();
+    let warning = (!missing.is_empty()).then(|| {
+        let missing = missing.join(", ");
+        format!("The criteria name what was deleted: {missing}. Nobody matches these.")
+    });
     let options = Options {
         default_limit: MAX_MEMBERS as u64,
         max_limit: MAX_MEMBERS as u64,
@@ -287,7 +410,7 @@ async fn search(context: &Context, team: Arc<Team>, cohort: i64) -> Result<Vec<U
     let done = each_row(&Database::of(context), &compiled, limits, read).await;
     done.map_err(|error| QueryError::from(Arc::new(error)))?;
     match members.len() < MAX_MEMBERS {
-        true => Ok(members),
+        true => Ok((members, warning)),
         false => Err(Failure::Criteria(
             "The cohort has 5,000,000 persons or more.".into(),
         )),
@@ -429,7 +552,8 @@ impl JobHandler for Fill {
                     "INSERT INTO cohort_calculations AS c
                          (cohort_id, team_id, errors, last_error, last_error_at)
                      VALUES ($1, $2, 1, $3, now()) ON CONFLICT (cohort_id, team_id) DO UPDATE
-                     SET errors = c.errors + 1, last_error = $3, last_error_at = now()",
+                     SET errors = c.errors + 1, last_error = $3, last_error_at = now(),
+                         requested_at = NULL",
                 )
                 .bind(id)
                 .bind(team.id)

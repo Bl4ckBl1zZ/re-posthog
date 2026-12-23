@@ -3934,6 +3934,56 @@
         }
       }
     },
+    "/api/projects/{team_id}/actions/preview": {
+      "post": {
+        "tags": [
+          "actions"
+        ],
+        "summary": "Shows which events of the last 7 days match, before the action is saved.",
+        "operationId": "previewAction",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PreviewRequest"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Preview"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/projects/{team_id}/actions/{id}": {
       "get": {
         "tags": [
@@ -5923,6 +5973,74 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/api/projects/{team_id}/cohorts/{id}/calculation_history": {
+      "get": {
+        "tags": [
+          "cohorts"
+        ],
+        "summary": "The last calculations, the newest first. The server keeps 200 of them.",
+        "operationId": "getCohortHistory",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "limit",
+            "in": "query",
+            "description": "At most 1,000; 100 if not given.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "offset",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Page_Calculation"
                 }
               }
             }
@@ -24958,6 +25076,42 @@
           }
         }
       },
+      "Calculation": {
+        "type": "object",
+        "required": [
+          "id",
+          "finished_at",
+          "duration_ms"
+        ],
+        "properties": {
+          "count": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int64",
+            "description": "Members it found. Null if it failed."
+          },
+          "duration_ms": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "error_message": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "finished_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "id": {
+            "type": "integer",
+            "format": "int64"
+          }
+        }
+      },
       "ChangeLogsSettings": {
         "type": "object",
         "properties": {
@@ -25221,6 +25375,13 @@
             ],
             "format": "int64",
             "description": "Number of the calculation that queries use. It and what follows are about the\nenvironment in the address."
+          },
+          "warning": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The last calculation worked, but not as somebody may expect."
           }
         }
       },
@@ -29675,6 +29836,43 @@
           }
         }
       },
+      "MatchingEvent": {
+        "type": "object",
+        "required": [
+          "uuid",
+          "event",
+          "distinct_id",
+          "timestamp"
+        ],
+        "properties": {
+          "distinct_id": {
+            "type": "string"
+          },
+          "event": {
+            "type": "string"
+          },
+          "text": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Of the element that was clicked."
+          },
+          "timestamp": {
+            "type": "string"
+          },
+          "url": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Of the page."
+          },
+          "uuid": {
+            "type": "string"
+          }
+        }
+      },
       "MatchingIds": {
         "type": "object",
         "required": [
@@ -30825,6 +31023,72 @@
           }
         }
       },
+      "Page_Calculation": {
+        "type": "object",
+        "description": "One page of a list.",
+        "required": [
+          "count",
+          "results"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int64"
+          },
+          "next": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Address of the next page."
+          },
+          "previous": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "id",
+                "finished_at",
+                "duration_ms"
+              ],
+              "properties": {
+                "count": {
+                  "type": [
+                    "integer",
+                    "null"
+                  ],
+                  "format": "int64",
+                  "description": "Members it found. Null if it failed."
+                },
+                "duration_ms": {
+                  "type": "integer",
+                  "format": "int64"
+                },
+                "error_message": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "finished_at": {
+                  "type": "string",
+                  "format": "date-time"
+                },
+                "id": {
+                  "type": "integer",
+                  "format": "int64"
+                }
+              }
+            }
+          }
+        }
+      },
       "Page_Cohort": {
         "type": "object",
         "description": "One page of a list.",
@@ -30961,6 +31225,13 @@
                   ],
                   "format": "int64",
                   "description": "Number of the calculation that queries use. It and what follows are about the\nenvironment in the address."
+                },
+                "warning": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "The last calculation worked, but not as somebody may expect."
                 }
               }
             }
@@ -33229,6 +33500,41 @@
           "initiated": {
             "type": "boolean",
             "description": "False until there is a user. The first one manages the instance."
+          }
+        }
+      },
+      "Preview": {
+        "type": "object",
+        "required": [
+          "count",
+          "results"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "Matching events of the last 7 days."
+          },
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/MatchingEvent"
+            },
+            "description": "The newest 10 of them."
+          }
+        }
+      },
+      "PreviewRequest": {
+        "type": "object",
+        "required": [
+          "steps"
+        ],
+        "properties": {
+          "steps": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/ActionStep"
+            }
           }
         }
       },

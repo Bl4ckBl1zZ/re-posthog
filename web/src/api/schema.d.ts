@@ -930,6 +930,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/projects/{team_id}/actions/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /** Shows which events of the last 7 days match, before the action is saved. */
+        post: operations["previewAction"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/projects/{team_id}/actions/{id}": {
         parameters: {
             query?: never;
@@ -1223,6 +1240,23 @@ export interface paths {
         head?: never;
         /** Adds persons to a static cohort. */
         patch: operations["addPersonsToCohort"];
+        trace?: never;
+    };
+    "/api/projects/{team_id}/cohorts/{id}/calculation_history": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The last calculations, the newest first. The server keeps 200 of them. */
+        get: operations["getCohortHistory"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/api/projects/{team_id}/cohorts/{id}/duplicate_as_static_cohort": {
@@ -5201,6 +5235,20 @@ export interface components {
             persons_deleted: number;
             persons_found: number;
         };
+        Calculation: {
+            /**
+             * Format: int64
+             * @description Members it found. Null if it failed.
+             */
+            count?: number | null;
+            /** Format: int64 */
+            duration_ms: number;
+            error_message?: string | null;
+            /** Format: date-time */
+            finished_at: string;
+            /** Format: int64 */
+            id: number;
+        };
         ChangeLogsSettings: {
             /**
              * Format: int64
@@ -5297,6 +5345,8 @@ export interface components {
              *     environment in the address.
              */
             version?: number | null;
+            /** @description The last calculation worked, but not as somebody may expect. */
+            warning?: string | null;
         };
         /**
          * @description What can be set. Whatever is left out stays. PostHog's web app sends a form
@@ -6782,6 +6832,16 @@ export interface components {
              */
             traces_retention_days: number;
         };
+        MatchingEvent: {
+            distinct_id: string;
+            event: string;
+            /** @description Of the element that was clicked. */
+            text?: string | null;
+            timestamp: string;
+            /** @description Of the page. */
+            url?: string | null;
+            uuid: string;
+        };
         MatchingIds: {
             ids: number[];
             total: number;
@@ -7167,6 +7227,28 @@ export interface components {
             }[];
         };
         /** @description One page of a list. */
+        Page_Calculation: {
+            /** Format: int64 */
+            count: number;
+            /** @description Address of the next page. */
+            next?: string | null;
+            previous?: string | null;
+            results: {
+                /**
+                 * Format: int64
+                 * @description Members it found. Null if it failed.
+                 */
+                count?: number | null;
+                /** Format: int64 */
+                duration_ms: number;
+                error_message?: string | null;
+                /** Format: date-time */
+                finished_at: string;
+                /** Format: int64 */
+                id: number;
+            }[];
+        };
+        /** @description One page of a list. */
         Page_Cohort: {
             /** Format: int64 */
             count: number;
@@ -7216,6 +7298,8 @@ export interface components {
                  *     environment in the address.
                  */
                 version?: number | null;
+                /** @description The last calculation worked, but not as somebody may expect. */
+                warning?: string | null;
             }[];
         };
         /** @description One page of a list. */
@@ -7897,6 +7981,18 @@ export interface components {
             email_service_available: boolean;
             /** @description False until there is a user. The first one manages the instance. */
             initiated: boolean;
+        };
+        Preview: {
+            /**
+             * Format: int64
+             * @description Matching events of the last 7 days.
+             */
+            count: number;
+            /** @description The newest 10 of them. */
+            results: components["schemas"]["MatchingEvent"][];
+        };
+        PreviewRequest: {
+            steps: components["schemas"]["ActionStep"][];
         };
         Problem: {
             end: number;
@@ -12196,6 +12292,39 @@ export interface operations {
             };
         };
     };
+    previewAction: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["PreviewRequest"];
+            };
+        };
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Preview"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
     getAction: {
         parameters: {
             query?: never;
@@ -13399,6 +13528,40 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    getCohortHistory: {
+        parameters: {
+            query?: {
+                /** @description At most 1,000; 100 if not given. */
+                limit?: number;
+                offset?: number;
+            };
+            header?: never;
+            path: {
+                team_id: number;
+                id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["Page_Calculation"];
                 };
             };
             404: {
