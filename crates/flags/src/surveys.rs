@@ -11,6 +11,8 @@ use app_core::teams::Team;
 use chrono::{DateTime, Utc};
 use moka::future::Cache;
 use serde_json::{Map, Value, json};
+use tokio::sync::Semaphore;
+use uuid::Uuid;
 
 /// The keys of flags that belong to a survey. SDKs look for this.
 pub const FLAG_PREFIX: &str = "survey-targeting-";
@@ -39,6 +41,7 @@ static RUNNING: LazyLock<Cache<i64, Arc<Vec<Value>>>> = LazyLock::new(|| {
 /// Call this after a change of a survey.
 pub async fn changed(team: TeamId) {
     RUNNING.invalidate(&team.0).await;
+    PAGES.invalidate_all();
 }
 
 pub async fn running(context: &Context, team: &Team) -> Result<Arc<Vec<Value>>, ApiError> {
@@ -63,7 +66,8 @@ pub async fn remote_config(context: &Context, team: &Team) -> Value {
 
 #[derive(sqlx::FromRow)]
 struct Row {
-    id: uuid::Uuid,
+    id: Uuid,
+    team_id: i64,
     name: String,
     #[sqlx(rename = "type")]
     kind: String,
@@ -81,6 +85,8 @@ struct Row {
     current_iteration_start_date: Option<DateTime<Utc>>,
     schedule: Option<String>,
     enable_partial_responses: Option<bool>,
+    enable_iframe_embedding: bool,
+    is_open: bool,
 }
 
 /// The actions that the conditions of the survey `s` name.
@@ -94,19 +100,37 @@ macro_rules! survey_actions {
     };
 }
 
+/// Whether the survey `s` takes answers now.
+macro_rules! is_open {
+    () => {
+        "(NOT s.archived AND s.start_date IS NOT NULL AND s.end_date IS NULL \
+          AND (s.paused_until IS NULL OR s.paused_until <= now()))"
+    };
+}
+
+macro_rules! find {
+    ($rest:literal) => {
+        concat!(
+            "SELECT s.*, ",
+            is_open!(),
+            " AS is_open, linked.key AS linked_flag_key, targeting.key AS targeting_flag_key, ",
+            "internal.key AS internal_targeting_flag_key, ",
+            survey_actions!(),
+            " AS actions FROM surveys s ",
+            "LEFT JOIN feature_flags linked ON linked.id = s.linked_flag_id ",
+            "LEFT JOIN feature_flags targeting ON targeting.id = s.targeting_flag_id ",
+            "LEFT JOIN feature_flags internal ON internal.id = s.internal_targeting_flag_id ",
+            $rest
+        )
+    };
+}
+
 async fn read(context: &Context, team: &Team) -> Result<Arc<Vec<Value>>, sqlx::Error> {
     // Two that want to show at the same time: the one launched first wins.
     const FIND: &str = concat!(
-        "SELECT s.*, linked.key AS linked_flag_key, targeting.key AS targeting_flag_key, ",
-        "internal.key AS internal_targeting_flag_key, ",
-        survey_actions!(),
-        " AS actions FROM surveys s ",
-        "LEFT JOIN feature_flags linked ON linked.id = s.linked_flag_id ",
-        "LEFT JOIN feature_flags targeting ON targeting.id = s.targeting_flag_id ",
-        "LEFT JOIN feature_flags internal ON internal.id = s.internal_targeting_flag_id ",
-        "WHERE s.team_id = $1 AND NOT s.archived AND s.start_date IS NOT NULL ",
-        "AND s.end_date IS NULL AND s.type <> 'external_survey' ",
-        "ORDER BY s.start_date, s.created_at, s.id"
+        find!("WHERE s.team_id = $1 AND s.type <> 'external_survey' AND "),
+        is_open!(),
+        " ORDER BY s.start_date, s.created_at, s.id"
     );
     let rows: Vec<Row> = sqlx::query_as(FIND)
         .bind(team.id)
@@ -144,6 +168,65 @@ fn show(row: Row) -> Value {
         survey["translations"] = translations.into();
     }
     survey
+}
+
+/// A survey on a page of its own.
+#[derive(Debug, Clone)]
+pub struct Page {
+    /// As SDKs get it.
+    pub survey: Value,
+    /// Of the project, for the answers.
+    pub token: String,
+    pub language: String,
+    pub is_open: bool,
+    /// Whether other sites may show it inside theirs.
+    pub can_embed: bool,
+}
+
+/// Also remembers ids that do not exist.
+static PAGES: LazyLock<Cache<Uuid, Option<Arc<Page>>>> = LazyLock::new(|| {
+    Cache::builder()
+        .max_capacity(1000)
+        .time_to_live(Duration::from_secs(10))
+        .build()
+});
+/// Anybody can ask for any id. That must not take the connections of the others.
+static READS: Semaphore = Semaphore::const_new(4);
+
+pub async fn page(context: &Context, id: Uuid) -> Result<Option<Arc<Page>>, ApiError> {
+    let read = async {
+        let permit = tokio::time::timeout(Duration::from_secs(2), READS.acquire()).await;
+        let busy = || ApiError::Unavailable("Too many requests at once.".into());
+        let _permit = permit.map_err(|_| busy())?.map_err(|_| busy())?;
+        const FIND: &str = find!("WHERE s.id = $1 AND s.type = 'external_survey'");
+        let row: Option<Row> = sqlx::query_as(FIND)
+            .bind(id)
+            .fetch_optional(&context.postgres)
+            .await?;
+        let Some(row) = row else { return Ok(None) };
+        let Some(team) = context.teams.by_id(TeamId(row.team_id)).await? else {
+            return Ok(None);
+        };
+        let (language, is_open) = (row.base_language.clone(), row.is_open);
+        let can_embed = row.enable_iframe_embedding;
+        let mut survey = show(row);
+        // The page asks for no flags.
+        if let Some(survey) = survey.as_object_mut() {
+            survey.retain(|name, _| !name.ends_with("_flag_key"));
+        }
+        Ok(Some(Arc::new(Page {
+            token: team.api_token.clone(),
+            language,
+            is_open,
+            can_embed,
+            survey,
+        })))
+    };
+    let found = PAGES.try_get_with(id, read).await;
+    found.map_err(|error: Arc<ApiError>| {
+        tracing::warn!(%error, "the page of a survey cannot be read");
+        ApiError::Unavailable("The database is busy.".into())
+    })
 }
 
 /// `bottom-right` is an old name, which SDKs show as `right`.

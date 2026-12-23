@@ -58,6 +58,8 @@ pub struct Revision<K> {
     pub key: K,
     pub was: Vec<u8>,
     pub now: Properties,
+    /// Of a property that changed on both sides the value from there counts.
+    pub wins: bool,
 }
 
 /// A group with its type.
@@ -73,14 +75,14 @@ pub struct GroupKey {
 pub struct Revised<K> {
     /// Not here, so nothing was changed.
     pub missing: Vec<K>,
-    /// Have a property that changed on both sides, to different values. Ours stays.
+    /// Have a property that changed on both sides, to different values.
     pub conflicts: Vec<K>,
 }
 
 /// Changes `ours` as the old instance has changed since then. A property that has changed
-/// here too stays as it is. Returns whether something changed, and whether something
-/// stayed.
-fn revise(ours: &mut Properties, was: &[u8], now: &Properties) -> (bool, bool) {
+/// here too stays as it is, unless the old instance `wins`. Returns whether something changed,
+/// and whether something has changed on both sides.
+fn revise(ours: &mut Properties, was: &[u8], now: &Properties, wins: bool) -> (bool, bool) {
     let mut before: HashMap<[u8; 4], [u8; 4]> = HashMap::new();
     for pair in was.as_chunks::<8>().0 {
         let [a, b, c, d, e, f, g, h] = *pair;
@@ -108,6 +110,11 @@ fn revise(ours: &mut Properties, was: &[u8], now: &Properties) -> (bool, bool) {
             changed = true;
         } else {
             conflict = true;
+            // Nobody has to miss a value that was removed here on purpose.
+            if wins && mine.is_some() {
+                result.insert(key.clone(), value.clone());
+                changed = true;
+            }
         }
     }
     // What is left was removed there.
@@ -154,7 +161,7 @@ impl PgPersons {
                 continue;
             };
             let now = clean_all(person.now);
-            if work.revise(index, |ours| revise(ours, &person.was, &now)) {
+            if work.revise(index, |ours| revise(ours, &person.was, &now, person.wins)) {
                 out.conflicts.push(person.key);
             }
         }
@@ -196,7 +203,7 @@ impl PgPersons {
                 }
                 continue;
             };
-            let (changed, conflict) = revise(&mut ours.properties, &group.was, &now);
+            let (changed, conflict) = revise(&mut ours.properties, &group.was, &now, group.wins);
             ours.changed |= changed;
             if conflict {
                 out.conflicts.push(group.key);
@@ -301,7 +308,17 @@ mod tests {
             "same": 1, "theirs": 1, "ours": 3, "both": 3, "gone": 1, "gone_ours": 3, "new_both": 3,
             "own": 1,
         }));
-        assert_eq!(revise(&mut ours, &was, &now), (true, true));
+        let mut theirs = ours.clone();
+        assert_eq!(revise(&mut theirs, &was, &now, true), (true, true));
+        // Also what was removed or changed only here stays.
+        assert_eq!(
+            theirs,
+            map(json!({
+                "same": 1, "theirs": 2, "ours": 3, "both": 2, "gone_ours": 3, "new": 1,
+                "new_both": 1, "own": 1,
+            }))
+        );
+        assert_eq!(revise(&mut ours, &was, &now, false), (true, true));
         assert_eq!(
             ours,
             map(json!({
@@ -311,6 +328,6 @@ mod tests {
         );
         // The same again changes nothing.
         let was = fingerprint(&now);
-        assert_eq!(revise(&mut ours, &was, &now), (false, false));
+        assert_eq!(revise(&mut ours, &was, &now, false), (false, false));
     }
 }

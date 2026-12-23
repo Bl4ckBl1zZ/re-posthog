@@ -60,7 +60,8 @@ macro_rules! insight_json {
             "jsonb_build_object('id', t.id, 'dashboard_id', t.dashboard_id) ORDER BY t.id), '[]') ",
             "FROM dashboard_tiles t JOIN dashboards d ON d.id = t.dashboard_id ",
             "WHERE t.team_id = i.team_id AND t.insight_id = i.id AND d.deleted_at IS NULL), ",
-            "'is_sample', false, 'user_access_level', 'editor', ",
+            // `kept_only` or `failed`: the copy from PostHog could not read all of the query.
+            "'import_outcome', i.imported_filters->>'outcome', 'is_sample', false, 'user_access_level', 'editor', ",
             "'effective_restriction_level', 21, 'effective_privilege_level', 37)"
         )
     };
@@ -585,7 +586,10 @@ async fn change(
                 WHEN false THEN NULL ELSE deleted_at END,
             last_modified_at = CASE WHEN $9 THEN now() ELSE last_modified_at END,
             last_modified_by = CASE WHEN $9 THEN $10 ELSE last_modified_by END,
-            updated_at = now()
+            updated_at = now(),
+            -- Someone has looked at it, so what the copy could not read no longer matters.
+            imported_filters = CASE WHEN $4 IS NOT NULL AND imported_filters ? 'outcome'
+                THEN imported_filters || '{\"outcome\": \"edited\"}' ELSE imported_filters END
          WHERE id = $1",
     )
     .bind(id)

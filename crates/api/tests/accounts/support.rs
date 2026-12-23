@@ -163,6 +163,8 @@ impl Server {
     /// On the database that all tests share.
     pub async fn new(mail: bool) -> Self {
         let context = app_core::testing::context();
+        // Otherwise a person here gets the id 1, which other tests expect to be theirs.
+        app_core::testing::seed(&context).await;
         Self::with(context, mail).await
     }
 

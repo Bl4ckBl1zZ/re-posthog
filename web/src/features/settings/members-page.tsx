@@ -46,7 +46,7 @@ const toLevel = (value: LevelValue) => Number(value) as Level
 const levelLabel = (level: number) => LEVEL_OPTIONS.find((option) => option.level === level)?.label ?? String(level)
 
 export function MembersPage() {
-  const { organization, isAdmin } = useCurrentProject()
+  const { organization, canInvite } = useCurrentProject()
   const [inviting, setInviting] = useState(false)
   return (
     <>
@@ -54,7 +54,7 @@ export function MembersPage() {
         title="Members and invites"
         description={`People who can use the projects of ${organization.name}.`}
         actions={
-          isAdmin && (
+          canInvite && (
             <Button variant="primary" icon={<Plus size={14} aria-hidden />} onClick={() => setInviting(true)}>
               Invite someone
             </Button>
@@ -63,7 +63,7 @@ export function MembersPage() {
       />
       <div className="flex flex-col gap-5">
         <Members />
-        {isAdmin && <Invites />}
+        {canInvite && <Invites />}
       </div>
       {inviting && <InviteDialog onClose={() => setInviting(false)} />}
     </>
@@ -366,7 +366,7 @@ function Invites() {
 }
 
 function InviteDialog({ onClose }: { onClose: () => void }) {
-  const { organization, isOwner } = useCurrentProject()
+  const { organization, isAdmin, isOwner } = useCurrentProject()
   const queryClient = useQueryClient()
   const [level, setLevel] = useState<LevelValue>('1')
   const [asLink, setAsLink] = useState(false)
@@ -419,7 +419,9 @@ function InviteDialog({ onClose }: { onClose: () => void }) {
         <TextField label="E-mail" name="target_email" type="email" required autoComplete="off" />
         <Field label="Role" name="level">
           <Select
-            options={LEVEL_OPTIONS.filter((option) => isOwner || option.level < LEVELS.owner)}
+            options={LEVEL_OPTIONS.filter(
+              (option) => isOwner || option.level < (isAdmin ? LEVELS.owner : LEVELS.admin),
+            )}
             value={level}
             onChange={setLevel}
           />

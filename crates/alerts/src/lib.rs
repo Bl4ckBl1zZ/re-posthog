@@ -29,7 +29,9 @@ mod subscriptions;
 mod unsubscribe;
 
 pub use messages::URL_PURPOSE;
-pub use moved::{knows_detector, start_alerts, start_subscriptions};
+pub use moved::{
+    knows_detector, start_alerts, start_subscriptions, stop_alerts, stop_subscriptions,
+};
 pub use recurrence::{FREQUENCIES, WEEKDAYS};
 pub use schedule::INTERVALS;
 

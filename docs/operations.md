@@ -185,6 +185,14 @@ If a database is too damaged to start, `docker compose down` and remove only its
 volume (`docker volume rm re-posthog_clickhouse-data`), then the same: `install` and
 `restore <backup> --keep-log`.
 
+## Deleting a person
+
+A person that is deleted with their events is gone from the pages at once, and the events a little
+later; a weekly job removes the rest from the disk. While this instance moves from PostHog, and for
+30 days after the cutover, it keeps a hash of each of their distinct ids, so that another copy does
+not bring the events back. `migrate close` removes these hashes earlier. More:
+[migration.md](migration.md#what-is-remembered-of-deleted-people).
+
 ## Deleting a project
 
 A project, an environment or an organisation that someone deletes is gone at once for everyone,
@@ -261,6 +269,17 @@ three times in a row is a good sign:
     done
     EOF
     docker stop lost
+
+## Sessions
+
+The ClickHouse table `sessions` makes queries about sessions fast. It is made from `events` and
+has nothing of its own. Every insert into `events` adds to it, a failure there never stops the
+insert, and a job compares the last three days with the events once a day. If it repairs
+something, the log says `sessions differed from their events and are made again`.
+
+After an update from a version without the table, and after a migration from PostHog, the server
+fills it in the background, day by day. Until that is done, queries read the events and are
+slower. To make all of it again: `docker compose exec app /analytics sessions rebuild`.
 
 ## State and numbers
 Someone who manages the installation finds "Instance" at the bottom of the menu: versions, how far ingestion is

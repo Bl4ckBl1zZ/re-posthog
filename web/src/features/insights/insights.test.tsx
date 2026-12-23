@@ -102,6 +102,12 @@ test('duplicates and deletes', async () => {
   await user.click(within(await screen.findByRole('alertdialog')).getByRole('button', { name: 'Delete' }))
   await waitFor(() => expect(router.state.location.pathname).toBe('/project/1/insights'))
   expect(insights(world).items.at(-1)?.deleted).toBe(true)
+  await waitFor(() => expect(screen.queryByText('From visit to order (copy)')).toBeNull())
+
+  await user.click(await screen.findByRole('button', { name: 'Undo' }))
+  expect(await screen.findByText('From visit to order (copy)')).toBeTruthy()
+  expect(await screen.findByText('Insight restored')).toBeTruthy()
+  expect(screen.queryByRole('button', { name: 'Undo' })).toBeNull()
 })
 
 test('what is missing or wrong is said', async () => {
@@ -155,4 +161,11 @@ test('trends as a box plot and as heat maps', async () => {
   }
   await choose('Spread of a number')
   expect(await screen.findByText('A numeric property must be selected for box plot.')).toBeTruthy()
+})
+
+test('says that a copied insight lost something', async () => {
+  renderApp('/project/1/insights/insight1', (world) => {
+    Object.assign(insights(world).items[0]!, { import_outcome: 'kept_only' })
+  })
+  expect(await screen.findByText(/part of it could not be read/)).toBeTruthy()
 })

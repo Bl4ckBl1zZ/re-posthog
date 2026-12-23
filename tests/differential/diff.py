@@ -46,18 +46,19 @@ def collect(credentials, args, label=""):
 
 
 def judge(a, b, accepted_text, sections=None):
-    """(failures, accepted count, notes): each side against what was sent, then
-    both against each other."""
+    """(failures, accepted count, notes, questions counted): each side against what was
+    sent, then both against each other."""
     sections = sections or SECTIONS
     seed, events, kind = a["meta"]["seed"], a["meta"]["events"], a["meta"].get("kind", "plain")
     spaces = [side["meta"]["namespace"] for side in (a, b)]
     accepted = comparing.Accepted(accepted_text, check.Expected(seed, events, spaces[0], strip=spaces[0] != spaces[1], kind=kind))
     failures, fine, notes = comparing.compare(a, b, accepted, sections)
+    counted = comparing.tally({name: a[name] for name in sections if name in a}, failures, accepted)
     sent = {ns: check.Expected(seed, events, ns, kind=kind) for ns in set(spaces)}
     failures += [found for side, label in ((a, "a"), (b, "b")) for found in check.problems(side, sent[side["meta"]["namespace"]], sections, label)]
     notes += [f"accepted difference not seen: {rule['path']}" for index, rule in enumerate(accepted.rules)
               if not accepted.used[index] and rule["path"].split("/")[0] in sections]
-    return failures, fine, notes
+    return failures, fine, notes, counted
 
 
 def show(a, b, args):
@@ -66,7 +67,7 @@ def show(a, b, args):
         return True
     if a["meta"].get("kind") == "mixed":   # its sections are never the usual ones
         args.sections = args.sections or a["meta"]["sections"]
-    failures, fine, notes = judge(a, b, pathlib.Path(args.accepted).read_text(encoding="utf-8"), args.sections)
+    failures, fine, notes, counted = judge(a, b, pathlib.Path(args.accepted).read_text(encoding="utf-8"), args.sections)
     if args.only:
         failures = [found for found in failures if any(word in found[0] for word in args.only)]
         notes.append(f"only {', '.join(args.only)}")
@@ -74,6 +75,7 @@ def show(a, b, args):
         print(f"note: {note}")
     if failures:
         print(comparing.report(failures))
+    print("\n".join(counted))
     print(f"{len(failures)} differences, {fine} accepted, in {', '.join(args.sections or SECTIONS)}")
     return failures
 

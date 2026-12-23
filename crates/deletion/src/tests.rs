@@ -309,7 +309,7 @@ async fn every_table_is_deleted_from_or_belongs_to_all() {
     let known = clickhouse_tables(&context).await.unwrap();
     let all = context.clickhouse.statement(
         "SELECT name FROM system.tables WHERE database = currentDatabase()
-             AND engine LIKE '%MergeTree' AND name NOT IN ('exchange_rates', 'schema_migrations')
+             AND engine LIKE '%MergeTree' AND name NOT IN ('exchange_rates', 'schema_migrations', 'sessions_ready')
          ORDER BY name",
     );
     let all: Vec<Value> = all.rows().await.unwrap();

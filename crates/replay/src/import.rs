@@ -1,6 +1,6 @@
 //! Writing recordings that were made elsewhere, for the migration.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use app_core::context::Context;
 use app_core::ids::TeamId;
@@ -226,13 +226,15 @@ fn window(line: &[u8]) -> Option<String> {
 /// Empty lines are left out. `None` if a line is not a window and an event.
 pub fn split_windows(text: &[u8]) -> Option<Vec<(String, Bytes)>> {
     let mut windows: Vec<(String, Vec<u8>)> = vec![];
+    // A search in the list for each line would take hours for a block with many windows.
+    let mut places: HashMap<String, usize> = HashMap::new();
     for line in lines(text) {
         if line.trim_ascii().is_empty() {
             continue;
         }
         let name = window(line)?;
-        let index = windows.iter().position(|(known, _)| *known == name);
-        let index = index.unwrap_or_else(|| {
+        let index = places.get(&name).copied().unwrap_or_else(|| {
+            places.insert(name.clone(), windows.len());
             windows.push((name, vec![]));
             windows.len() - 1
         });

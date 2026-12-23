@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
-use super::{Built, Found, Pick, Results, Web, ask, columns, timestamp};
+use super::{Built, Found, Pick, Results, Web, ask, columns, session_start, timestamp};
 use crate::engine::Answer;
 use crate::filters::{Scope, is_empty, wrong};
 use crate::hogql::ast::{Expr, Query};
@@ -31,9 +31,9 @@ fn clicks_query(web: &Web) -> Built<(Query, u32)> {
             AND cutToFirstSignificantSubdomain(properties.$external_click_url)
                 != cutToFirstSignificantSubdomain(properties.$host)",
     )?;
-    let time = timestamp();
+    let start = session_start();
     let mut query = select([web.clean(url).named("url")]);
-    for (letter, when) in [("n", web.now(&time)), ("b", web.before(&time))] {
+    for (letter, when) in [("n", web.now(&start)), ("b", web.before(&start))] {
         let visitors = call("uniqIf", [field(["person_id"]), when.clone()]);
         query = query
             .column(visitors.named(format!("{letter}_visitors")))
@@ -48,7 +48,7 @@ fn clicks_query(web: &Web) -> Built<(Query, u32)> {
     let (limit, offset) = web.limits();
     let query = query
         .from("events")
-        .filter(web.during(&time))
+        .filter(web.during(&timestamp()))
         .filter(is_click)
         .filter(web.event_filters(Pick::All)?)
         .group_by([field(["url"])])
@@ -64,12 +64,9 @@ fn clicks_query(web: &Web) -> Built<(Query, u32)> {
 pub(super) async fn clicks(insight: &Insight<'_>, web: &Arc<Web>) -> Found {
     let (mut answer, limit) = ask(insight, web, clicks_query).await?;
     let (rows, has_more) = page(&mut answer, limit);
-    let compared = web.previous.is_some();
     let rows = rows.iter().map(|row| {
-        let pair = |index: usize| {
-            let before = compared.then(|| row[index + 2].clone());
-            json!([row[index], before])
-        };
+        // 0 without a comparison, as in PostHog.
+        let pair = |index: usize| json!([row[index], row[index + 2]]);
         json!([row[0], pair(1), pair(2)])
     });
     let results = Results {

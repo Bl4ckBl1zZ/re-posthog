@@ -153,24 +153,20 @@ pub async fn counts(
     context: &Context,
     team: TeamId,
     surveys: Option<&[Uuid]>,
-    archived: &[Uuid],
+    window: &Window,
 ) -> Result<HashMap<Uuid, i64>, ApiError> {
     #[derive(Deserialize)]
     struct Row {
         survey: String,
         answers: i64,
     }
-    let window = Window {
-        archived: archived.to_vec(),
-        ..Window::default()
-    };
     let sql = format!(
         "SELECT survey, toInt32(count()) AS answers FROM (SELECT survey, submission FROM ({}) \
          WHERE answer GROUP BY survey, submission HAVING {}) GROUP BY survey",
-        events(&window, surveys, ""),
-        not_archived(&window)
+        events(window, surveys, ""),
+        not_archived(window)
     );
-    let rows = statement(context, team, &window, sql).rows::<Row>().await;
+    let rows = statement(context, team, window, sql).rows::<Row>().await;
     let rows = rows.map_err(unavailable)?.into_iter();
     Ok(rows
         .filter_map(|row| Some((row.survey.parse().ok()?, row.answers)))

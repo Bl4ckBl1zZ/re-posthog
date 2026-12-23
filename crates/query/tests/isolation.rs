@@ -73,6 +73,8 @@ fn assert_filtered(sql: &str, hogql: &str) {
             "@ AS ",
         );
     }
+    // Parts of sessions, which the query joins itself.
+    rest = rest.replace("(SELECT * FROM sessions WHERE team_id = 1) AS ", "@ AS ");
     assert!(!rest.contains("team_id"), "{hogql}\n{sql}");
     assert!(!rest.contains("system"), "{hogql}\n{sql}");
     for keyword in [" FROM ", " JOIN "] {
@@ -92,14 +94,17 @@ fn assert_filtered(sql: &str, hogql: &str) {
 
 #[test]
 fn compiled_queries_only_read_through_the_filter() {
-    let env = environment(TeamId(1));
+    let mut env = environment(TeamId(1));
     for seed in 1..=3000u64 {
         let hogql = Random(seed * 7919).query();
         let query =
             parse_query(&hogql).unwrap_or_else(|e| panic!("{hogql}: {}", e.describe(&hogql)));
-        let compiled = compile(&query, &env, &Options::default());
-        let compiled = compiled.unwrap_or_else(|e| panic!("{hogql}: {}", e.describe(&hogql)));
-        assert_filtered(&compiled.sql, &hogql);
+        for has_sessions in [false, true] {
+            env.has_sessions = has_sessions;
+            let compiled = compile(&query, &env, &Options::default());
+            let compiled = compiled.unwrap_or_else(|e| panic!("{hogql}: {}", e.describe(&hogql)));
+            assert_filtered(&compiled.sql, &hogql);
+        }
     }
 }
 

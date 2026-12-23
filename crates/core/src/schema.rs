@@ -70,6 +70,19 @@ const CLICKHOUSE: &[(&str, &str)] = &[
         "0014_person_columns",
         include_str!("../../../migrations/clickhouse/0014_person_columns.sql"),
     ),
+    (
+        "0013_sessions",
+        include_str!("../../../migrations/clickhouse/0013_sessions.sql"),
+    ),
+];
+
+/// Settings for every insert into `events`. Sessions are made from the events, and are never
+/// a reason to lose these. A repeated insert gives them what the first one could not.
+pub const INSERT_EVENTS: [(&str, u8); 4] = [
+    ("max_partitions_per_insert_block", 0),
+    ("insert_deduplicate", 1),
+    ("materialized_views_ignore_errors", 1),
+    ("deduplicate_blocks_in_dependent_materialized_views", 1),
 ];
 
 /// This one has rows too.
@@ -508,6 +521,43 @@ mod tests {
             WHERE database = currentDatabase()";
         let rewrites = clickhouse.statement(rewrites).execute().await.unwrap();
         assert_eq!(rewrites, "", "see docs/architecture.md");
+        drop(&home, &clickhouse).await;
+    }
+
+    /// The ingestion repeats an insert when it got no answer.
+    #[tokio::test]
+    async fn sessions_that_cannot_be_written_lose_no_events() {
+        let home = context();
+        let clickhouse = empty(&home).await;
+        migrate_clickhouse(&home.postgres, &clickhouse)
+            .await
+            .unwrap();
+        let run = async |sql: &str| {
+            let answer = clickhouse.statement(sql).execute().await.unwrap();
+            String::from_utf8_lossy(&answer).trim().to_owned()
+        };
+        let insert = async |token: &str| {
+            let mut insert = clickhouse.statement(
+                "INSERT INTO events (team_id, uuid, event, timestamp, session_id) FORMAT JSONEachRow",
+            );
+            for (name, value) in INSERT_EVENTS {
+                insert = insert.setting(name, value);
+            }
+            let row = r#"{"team_id": 1, "uuid": "00000000-0000-4000-8000-000000000001",
+                "event": "$pageview", "timestamp": "2026-01-01 00:00:00", "session_id": "s"}"#;
+            insert.insert(row.into(), Some(token)).await
+        };
+        run("RENAME TABLE sessions TO away").await;
+        insert("a").await.unwrap();
+        assert_eq!(run("SELECT count() FROM events").await, "1");
+        run("RENAME TABLE away TO sessions").await;
+        insert("a").await.unwrap();
+        assert_eq!(run("SELECT count() FROM events").await, "1");
+        let sessions = run("SELECT count(), sum(length(pages)) FROM sessions").await;
+        assert_eq!(sessions, "1\t1", "the repeated insert adds the session");
+        insert("a").await.unwrap();
+        let sessions = run("SELECT count(), sum(length(pages)) FROM sessions FINAL").await;
+        assert_eq!(sessions, "1\t1");
         drop(&home, &clickhouse).await;
     }
 

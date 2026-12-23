@@ -397,7 +397,7 @@ async fn duplicate(
             Ok(access) if access.team.organization_id == source.team.organization_id => {
                 targets.push(access);
             }
-            Ok(_) | Err(ApiError::NotFound | ApiError::Forbidden) => {
+            Ok(_) | Err(ApiError::NotFound | ApiError::Forbidden | ApiError::Refused(_)) => {
                 return Err(ApiError::invalid(
                     attr,
                     "One of the projects was not found.",
@@ -490,6 +490,10 @@ fn copy(survey: &Survey, name: String, home: bool) -> SurveyChange {
         repeat_until_stopped: repeats.then_some(survey.repeat_until_stopped),
         responses_limit: Some(survey.responses_limit),
         enable_partial_responses: survey.enable_partial_responses,
+        enable_iframe_embedding: Some(survey.enable_iframe_embedding),
+        response_sampling_limit: Some(survey.response_sampling_limit),
+        response_sampling_interval: Some(survey.response_sampling_interval),
+        response_sampling_interval_type: Some(survey.response_sampling_interval_type.clone()),
         ..SurveyChange::default()
     }
 }
@@ -546,8 +550,12 @@ async fn responses_count(
         Some(true) => archived(&context, team, None).await?,
         _ => vec![],
     };
+    let window = Window {
+        archived: left_out,
+        ..Window::default()
+    };
     Ok(Json(
-        results::counts(&context, team, wanted.as_deref(), &left_out).await?,
+        results::counts(&context, team, wanted.as_deref(), &window).await?,
     ))
 }
 

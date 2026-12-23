@@ -35,3 +35,37 @@ pub async fn run(_context: Context, stop: CancellationToken) -> anyhow::Result<(
     stop.cancelled().await;
     Ok(())
 }
+
+/// At least the number of values in a JSON text.
+pub(crate) fn json_values(body: &[u8]) -> usize {
+    let mut count = 1;
+    let mut bytes = body.iter();
+    while let Some(byte) = bytes.next() {
+        match byte {
+            b',' | b':' | b'[' | b'{' => count += 1,
+            b'"' => {
+                while let Some(byte) = bytes.next() {
+                    match byte {
+                        b'\\' => _ = bytes.next(),
+                        b'"' => break,
+                        _ => {}
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    count
+}
+
+/// JSON inside of a text, as models and libraries send it. Small values take up to 40 times
+/// the memory of their text, so no more than `left` are read, for all texts together.
+pub(crate) fn parse_text(text: &str, left: &mut usize) -> Option<serde_json::Value> {
+    let count = json_values(text.as_bytes());
+    if count > *left {
+        return None;
+    }
+    let value = serde_json::from_str(text).ok()?;
+    *left -= count;
+    Some(value)
+}

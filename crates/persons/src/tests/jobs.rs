@@ -16,7 +16,7 @@ use uuid::Uuid;
 use super::outbox::rows;
 use super::support::{Setup, change, merge, personless};
 use crate::edit::{self, Selection};
-use crate::{erase, expire, fold, outbox};
+use crate::{erase, expire, fold, outbox, sessions};
 
 pub async fn insert(setup: &Setup, events: Vec<Value>) {
     let data: Vec<_> = events.iter().map(Value::to_string).collect();
@@ -37,6 +37,7 @@ pub fn event(setup: &Setup, name: &str, id: &str, person: Uuid, at: DateTime<Utc
         "team_id": setup.team(), "uuid": Uuid::new_v4(), "event": name, "distinct_id": id,
         "timestamp": time(at), "created_at": time(Utc::now()), "properties": "{}",
         "person_id": person, "version": Utc::now().timestamp_micros(),
+        "session_id": format!("session of {id}"),
     })
 }
 
@@ -508,5 +509,116 @@ async fn folding_after_a_run_that_was_cut_off() {
     fold_now(&setup).await.unwrap();
     let expected = [json!({"event": "1", "person": uuid("a")})];
     assert_eq!(rows(&setup, EVENTS).await, expected);
+    setup.finish().await;
+}
+
+/// What a program does to events by itself, and what is left after a crash.
+#[tokio::test]
+async fn sessions_follow_their_events() {
+    let setup = Setup::new().await;
+    let _alone = setup.clickhouse_alone().await;
+    let clickhouse = &setup.context.clickhouse;
+    let team = setup.team();
+    let stop = CancellationToken::new();
+    let run = async |sql: &str| {
+        let statement = clickhouse.statement(sql.replace("TEAM", &team.to_string()));
+        statement.execute().await.unwrap()
+    };
+    let keep = async || {
+        let kept = sessions::keep(&setup.context, &stop).await;
+        kept.map_err(|error| error.0).unwrap();
+    };
+    let is_ready = async || !run("SELECT 1 FROM sessions_ready LIMIT 1").await.is_empty();
+    let (now, person) = (Utc::now(), Uuid::new_v4());
+    // They arrived long enough ago for the daily check.
+    let page = |id: &str, ago: i64| {
+        let mut page = event(&setup, "$pageview", id, person, now - TimeDelta::hours(ago));
+        page["created_at"] = json!(time(now - TimeDelta::hours(2)));
+        page
+    };
+    insert(&setup, vec![page("a", 30), page("a", 2), page("b", 3)]).await;
+    assert_eq!(sessions::wrong(clickhouse, team).await, "0");
+
+    // Events from before the table: queries wait until it is filled.
+    run("TRUNCATE TABLE sessions").await;
+    sessions::forget(clickhouse).await.unwrap();
+    assert_ne!(sessions::wrong(clickhouse, team).await, "0");
+    keep().await;
+    assert!(is_ready().await);
+    assert_eq!(sessions::wrong(clickhouse, team).await, "0");
+
+    // A later version of an event has other values.
+    let mut changed = page("c", 5);
+    changed["properties"] = json!({"$current_url": "https://old.com/"})
+        .to_string()
+        .into();
+    changed["version"] = json!(1);
+    insert(&setup, vec![changed.clone()]).await;
+    changed["properties"] = json!({"$current_url": "https://new.com/"})
+        .to_string()
+        .into();
+    changed["version"] = json!(2);
+    changed["created_at"] = json!(time(now - TimeDelta::hours(4)));
+    insert(&setup, vec![changed]).await;
+    // And a view that failed.
+    run("INSERT INTO sessions (day, team_id, session_key, distinct_id) VALUES (today(), TEAM, 5, 'x')").await;
+    assert_ne!(sessions::wrong(clickhouse, team).await, "0");
+    let check = async || {
+        let checked = sessions::check(&setup.context, &stop).await;
+        checked.map_err(|error| error.0).unwrap()
+    };
+    assert!(check().await >= 2);
+    assert_eq!(sessions::wrong(clickhouse, team).await, "0");
+    assert_eq!(check().await, 0);
+
+    // A crash between the deletion and the sessions.
+    let all = format!("team_id = {team}");
+    sessions::mark(clickhouse, &all).execute().await.unwrap();
+    run("DELETE FROM events WHERE team_id = TEAM AND distinct_id = 'a'").await;
+    assert_ne!(sessions::wrong(clickhouse, team).await, "0");
+    keep().await;
+    assert_eq!(sessions::wrong(clickhouse, team).await, "0");
+    let left = run("SELECT count() FROM sessions WHERE team_id = TEAM AND distinct_id = 'a'").await;
+    assert_eq!(left, "0\n");
+
+    // A migration, and all sessions again after it.
+    migration::open(&setup.context.postgres).await.unwrap();
+    keep().await;
+    assert!(!is_ready().await);
+    close(&setup.context.postgres).await;
+    keep().await;
+    assert!(is_ready().await);
+    assert_eq!(sessions::wrong(clickhouse, team).await, "0");
+    setup.finish().await;
+}
+
+/// Events that arrive while sessions are made again are neither lost nor counted twice.
+#[tokio::test]
+async fn sessions_are_made_again_while_events_arrive() {
+    let setup = Setup::new().await;
+    let _alone = setup.clickhouse_alone().await;
+    let clickhouse = &setup.context.clickhouse;
+    let team = setup.team();
+    let person = Uuid::new_v4();
+    let all = format!("team_id = {team}");
+    let now = Utc::now();
+    let arriving = async {
+        for number in 0..60 {
+            let id = format!("p{}", number % 3);
+            let at = now - TimeDelta::seconds(600 - number);
+            insert(&setup, vec![event(&setup, "$pageview", &id, person, at)]).await;
+        }
+    };
+    let again = async {
+        for _ in 0..8 {
+            sessions::mark(clickhouse, &all).execute().await.unwrap();
+            // Tried again by the next run, if an event came at the wrong moment.
+            let _ = sessions::keep(&setup.context, &CancellationToken::new()).await;
+        }
+    };
+    tokio::join!(arriving, again);
+    let kept = sessions::keep(&setup.context, &CancellationToken::new()).await;
+    kept.map_err(|error| error.0).unwrap();
+    assert_eq!(sessions::wrong(clickhouse, team).await, "0");
     setup.finish().await;
 }

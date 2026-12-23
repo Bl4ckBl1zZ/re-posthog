@@ -17,6 +17,7 @@ use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
 use crate::events::{Alone, Retry, TIMEOUT, parts, settle};
+use crate::sessions;
 use crate::work::detached_ids;
 
 const PERSON_EVENTS: &str = "persons.delete_events";
@@ -92,6 +93,8 @@ pub(crate) async fn delete_person_events(
         return Ok(());
     }
     settle(context, stop).await?;
+    // What a crash has left: the events are gone, and would not be found again.
+    sessions::refresh(context, &mut alone, stop).await?;
     let (uuids, ids): (Vec<_>, Vec<_>) = persons.into_iter().unzip();
     let ids = ids.concat();
     for _ in 0..MAX_ROUNDS {
@@ -108,6 +111,7 @@ pub(crate) async fn delete_person_events(
             return Ok(());
         }
         delete(context, &request, found, &mut alone, stop).await?;
+        sessions::refresh(context, &mut alone, stop).await?;
     }
     Err("there are still events to delete".into())
 }
@@ -175,22 +179,26 @@ async fn delete(
     stop: &CancellationToken,
 ) -> Result<(), Retry> {
     for part in parts(found, |found| &found.distinct_id) {
-        let delete = context.clickhouse.statement(
-            "DELETE FROM events WHERE team_id = {team:Int64}
+        let theirs = "team_id = {team:Int64}
                  AND distinct_id IN {ids:Array(String)}
                  AND (distinct_id, person_id) IN arrayZip({ids:Array(String)}, {persons:Array(UUID)})
                  AND timestamp <= fromUnixTimestamp64Micro({until:Int64})
-                 AND created_at <= fromUnixTimestamp64Micro({until:Int64})",
-        );
-        let delete = delete
-            .param("team", request.team)
-            .param("until", request.requested_at.timestamp_micros())
-            .param_array("ids", part.iter().map(|found| &found.distinct_id))
-            .param_array(
-                "persons",
-                part.iter().map(|found| found.person_id.to_string()),
-            );
-        alone.change(delete, stop).await?;
+                 AND created_at <= fromUnixTimestamp64Micro({until:Int64})";
+        let delete = format!("DELETE FROM events WHERE {theirs}");
+        for statement in [
+            sessions::mark(&context.clickhouse, theirs),
+            context.clickhouse.statement(delete),
+        ] {
+            let statement = statement
+                .param("team", request.team)
+                .param("until", request.requested_at.timestamp_micros())
+                .param_array("ids", part.iter().map(|found| &found.distinct_id))
+                .param_array(
+                    "persons",
+                    part.iter().map(|found| found.person_id.to_string()),
+                );
+            alone.change(statement, stop).await?;
+        }
     }
     Ok(())
 }
@@ -263,6 +271,7 @@ pub(crate) async fn delete_events(
     }
     let mut alone = Alone::wait(context, stop).await?;
     settle(context, stop).await?;
+    sessions::refresh(context, &mut alone, stop).await?;
     for events in waiting.chunk_by(|a, b| a.0 == b.0) {
         for part in events.chunks(1_000) {
             let team = part[0].0;
@@ -303,11 +312,16 @@ async fn delete_by_uuid(
         if first.is_empty() {
             return Ok(());
         }
-        let delete = context.clickhouse.statement(
-            "DELETE FROM events WHERE team_id = {team:Int64} AND uuid IN {uuids:Array(UUID)}",
-        );
-        let delete = delete.param("team", team).param_array("uuids", &uuids);
-        alone.change(delete, stop).await?;
+        let these = "team_id = {team:Int64} AND uuid IN {uuids:Array(UUID)}";
+        let delete = format!("DELETE FROM events WHERE {these}");
+        for statement in [
+            sessions::mark(&context.clickhouse, these),
+            context.clickhouse.statement(delete),
+        ] {
+            let statement = statement.param("team", team).param_array("uuids", &uuids);
+            alone.change(statement, stop).await?;
+        }
+        sessions::refresh(context, alone, stop).await?;
     }
     Err("there are still events to delete".into())
 }
@@ -335,21 +349,27 @@ impl JobHandler for Purge {
         _payload: Value,
         stop: CancellationToken,
     ) -> Result<(), JobError> {
+        app_core::migration::forget_deletes(&context.postgres, false)
+            .await
+            .map_err(|error| Retry::from(error).0)?;
         purge(context, &stop).await.map_err(|error| error.0)
     }
 }
 
 pub(crate) async fn purge(context: &Context, stop: &CancellationToken) -> Result<(), Retry> {
     let mut alone = Alone::wait(context, stop).await?;
-    let marked = context.clickhouse.statement(
-        "SELECT name FROM system.parts WHERE database = currentDatabase()
-             AND table = 'events' AND active AND has_lightweight_delete LIMIT 1",
-    );
-    if !marked.rows::<serde::de::IgnoredAny>().await?.is_empty() {
-        let apply = "ALTER TABLE events APPLY DELETED MASK";
-        alone
-            .change(context.clickhouse.statement(apply), stop)
-            .await?;
+    for table in ["events", "sessions"] {
+        let marked = context.clickhouse.statement(
+            "SELECT name FROM system.parts WHERE database = currentDatabase()
+                 AND table = {table:String} AND active AND has_lightweight_delete LIMIT 1",
+        );
+        let marked = marked.param("table", table);
+        if !marked.rows::<serde::de::IgnoredAny>().await?.is_empty() {
+            let apply = format!("ALTER TABLE {table} APPLY DELETED MASK");
+            alone
+                .change(context.clickhouse.statement(apply), stop)
+                .await?;
+        }
     }
     purge_persons(context, &mut alone, stop).await
 }

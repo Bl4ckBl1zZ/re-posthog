@@ -1,8 +1,7 @@
 //! The queries of web analytics, in PostHog's formats.
 //!
 //! As there, sessions count for the period in which they started, and events only if they
-//! are in one of the periods themselves. Tables by a property of the event, such as the
-//! page or the country, count by the time of the event.
+//! are in one of the periods themselves.
 
 mod goals;
 mod overview;
@@ -14,6 +13,7 @@ use std::sync::Arc;
 
 use app_core::error::ApiError;
 use app_core::query::QueryResponse;
+use chrono::{DateTime, Utc};
 use serde::Deserialize;
 use serde_json::{Map, Value};
 
@@ -173,18 +173,24 @@ impl Web {
 
     /// `time` is in one of the periods.
     fn during(&self, time: &Expr) -> Expr {
-        let Some(previous) = &self.previous else {
+        if self.previous.is_none() {
             return self.now(time);
-        };
+        }
         // The outer limits first, since only these limit what is read.
-        let first = |range: &Range| range.moment(range.first());
-        let from = first(&self.current).min(first(previous));
-        let to = self.current.end().max(previous.end());
+        let (from, to) = self.limits_of_periods();
         and([
             compare(CompareOp::GtEq, time.clone(), from),
             compare(CompareOp::LtEq, time.clone(), to),
             or([self.now(time), self.before(time)]),
         ])
+    }
+
+    /// The first and the last moment of both periods.
+    fn limits_of_periods(&self) -> (DateTime<Utc>, DateTime<Utc>) {
+        let limits = |range: &Range| (range.moment(range.first()), range.end());
+        let (from, to) = limits(&self.current);
+        let before = self.previous.as_ref().map(limits);
+        before.map_or((from, to), |(first, last)| (from.min(first), to.max(last)))
     }
 
     fn event_filters(&self, pick: Pick) -> Built<Expr> {
@@ -255,6 +261,11 @@ fn is_page() -> Expr {
 
 fn in_session() -> Expr {
     compare(CompareOp::NotEq, field(["$session_id"]), "")
+}
+
+/// When the session of an event began.
+fn session_start() -> Expr {
+    field(["session", "$start_timestamp"])
 }
 
 fn timestamp() -> Expr {

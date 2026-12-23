@@ -419,7 +419,7 @@ export interface paths {
         delete: operations["deleteOrganization"];
         options?: never;
         head?: never;
-        /** Needs an admin, and a session to change `enforce_2fa`. */
+        /** Needs an admin, and a session to change anything but the name. */
         patch: operations["updateOrganization"];
         trace?: never;
     };
@@ -447,12 +447,15 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Needs an admin. Invites above the caller's level are left out. */
+        /**
+         * Needs an admin, or `members_can_invite`: then only one's own. Invites above the
+         *     caller's level are left out.
+         */
         get: operations["listInvites"];
         put?: never;
         /**
-         * Needs an admin. Works for 3 days, and replaces an earlier invite for the same
-         *     address. Needs a session.
+         * Needs an admin, or `members_can_invite`, and a session. Works for 3 days, and replaces
+         *     an earlier invite for the same address. Members only replace their own.
          */
         post: operations["createInvite"];
         delete?: never;
@@ -471,7 +474,10 @@ export interface paths {
         get?: never;
         put?: never;
         post?: never;
-        /** Needs an admin. An invite above the caller's level is not found. */
+        /**
+         * Needs an admin, or `members_can_invite`: then only one's own. An invite above the
+         *     caller's level is not found.
+         */
         delete: operations["deleteInvite"];
         options?: never;
         head?: never;
@@ -485,7 +491,7 @@ export interface paths {
             path?: never;
             cookie?: never;
         };
-        /** Every member can see the others. */
+        /** Every member can see the others, unless `members_can_see_org_members` is off. */
         get: operations["listMembers"];
         put?: never;
         post?: never;
@@ -551,7 +557,10 @@ export interface paths {
         };
         get: operations["listOrganizationProjects"];
         put?: never;
-        /** Needs an admin. The project gets one environment with the same id. */
+        /**
+         * Needs an admin, or `members_can_create_projects`. The project gets one environment with
+         *     the same id. A member who makes one is an admin of the project.
+         */
         post: operations["createOrganizationProject"];
         delete?: never;
         options?: never;
@@ -626,7 +635,7 @@ export interface paths {
         /** Projects of all organisations that the caller can access. */
         get: operations["listProjects"];
         put?: never;
-        /** In the current organisation. Needs an admin of it. */
+        /** In the current organisation. Needs an admin of it, or `members_can_create_projects`. */
         post: operations["createProject"];
         delete?: never;
         options?: never;
@@ -5459,7 +5468,10 @@ export interface components {
              * @description 1 member, 8 admin, 15 owner. Not above the caller's own. Default 1.
              */
             level?: number;
-            /** @description Default true. With false the answer has the link. */
+            /**
+             * @description Default true. With false the answer has the link. Not possible if the organisation
+             *     has `allowed_domains`, as only the mail shows that the address is theirs.
+             */
             send_email?: boolean;
             target_email: string;
         };
@@ -7071,6 +7083,13 @@ export interface components {
         /** @enum {string} */
         Order: "last_seen" | "first_seen" | "occurrences" | "users" | "sessions";
         Organization: {
+            /** @description Without it no link works for people without an account. Pages of surveys do. */
+            allow_publicly_shared_resources: boolean;
+            /**
+             * @description Only people with an address of these domains get in. Empty: everybody can. With a mail
+             *     server, invites then only go out by mail. Without one nobody proves an address.
+             */
+            allowed_domains: string[];
             /** Format: date-time */
             created_at: string;
             /** @description Members without a second factor cannot access the organisation. */
@@ -7079,6 +7098,14 @@ export interface components {
             id: string;
             /** Format: int64 */
             member_count: number;
+            /** @description Without it only admins can. */
+            members_can_create_projects: boolean;
+            /** @description As members, and they only see their own invites. Without it only admins can. */
+            members_can_invite: boolean;
+            /** @description Without it members see themselves, and those who are listed in the same project. */
+            members_can_see_org_members: boolean;
+            /** @description Without it only those of admins work here. Flags for server SDKs work with any. */
+            members_can_use_personal_api_keys: boolean;
             /**
              * Format: int32
              * @description 1 member, 8 admin, 15 owner.
@@ -7810,10 +7837,11 @@ export interface components {
             next?: string | null;
             previous?: string | null;
             results: (components["schemas"]["Survey"] & {
-                enable_iframe_embedding: boolean;
                 /** @description The keys of its flags, as `{key, value}`. */
                 feature_flag_keys: Record<string, never>[];
                 iteration_start_dates: string[];
+                /** @description The plan of the first interval, as JSON in a text. */
+                response_sampling_daily_limits?: string | null;
                 user_access_level: string;
             })[];
         };
@@ -8959,6 +8987,8 @@ export interface components {
             current_iteration_start_date?: string | null;
             /** @description Notes for the team. SDKs never get them. */
             description: string;
+            /** @description Whether other sites may show its page inside theirs. */
+            enable_iframe_embedding: boolean;
             enable_partial_responses?: boolean | null;
             /** Format: date-time */
             end_date?: string | null;
@@ -8977,8 +9007,24 @@ export interface components {
             /** Format: int64 */
             linked_insight_id?: number | null;
             name: string;
+            /**
+             * Format: date-time
+             * @description The day has enough responses.
+             */
+            paused_until?: string | null;
             questions?: Record<string, never>[] | null;
             repeat_until_stopped: boolean;
+            /** Format: int32 */
+            response_sampling_interval?: number | null;
+            /** @description `day`, `week` or `month`. */
+            response_sampling_interval_type?: string | null;
+            /** Format: int32 */
+            response_sampling_limit?: number | null;
+            /**
+             * Format: date-time
+             * @description It gets `response_sampling_limit` responses in each interval, spread over its days.
+             */
+            response_sampling_start_date?: string | null;
             /**
              * Format: int32
              * @description It stops after so many answers.
@@ -8991,7 +9037,7 @@ export interface components {
             /** @description Who can see it. Belongs to the survey. */
             targeting_flag?: Record<string, never> | null;
             translations?: Record<string, never> | null;
-            /** @description `popover`, `widget` or `api`. */
+            /** @description `popover`, `widget`, `api`, or `external_survey` for a page of its own. */
             type: string;
             /** Format: date-time */
             updated_at: string;
@@ -9009,6 +9055,11 @@ export interface components {
              * @default null
              */
             description: string | null;
+            /**
+             * @description Whether other sites may show the page of an `external_survey` inside theirs.
+             * @default null
+             */
+            enable_iframe_embedding: boolean | null;
             /** @default null */
             enable_partial_responses: boolean | null;
             /**
@@ -9047,11 +9098,27 @@ export interface components {
             /** @default null */
             repeat_until_stopped: boolean | null;
             /**
-             * Format: int64
-             * @description Not supported.
+             * Format: int32
+             * @default null
+             */
+            response_sampling_interval: number | null;
+            /**
+             * @description `day`, `week` or `month`.
+             * @default null
+             */
+            response_sampling_interval_type: string | null;
+            /**
+             * Format: int32
+             * @description So many responses in each interval, spread evenly over its days. Null or 0 for no
+             *     limit.
              * @default null
              */
             response_sampling_limit: number | null;
+            /**
+             * @description The first interval begins then. Now, if it is left out.
+             * @default null
+             */
+            response_sampling_start_date: string | null;
             /**
              * Format: int32
              * @default null
@@ -9075,7 +9142,7 @@ export interface components {
             /** @description Texts of the whole survey by language. Those of questions are in the questions. */
             translations?: Record<string, never> | null;
             /**
-             * @description `popover`, `widget` or `api`.
+             * @description `popover`, `widget`, `api`, or `external_survey` for a page of its own.
              * @default null
              */
             type: string | null;
@@ -9094,10 +9161,11 @@ export interface components {
             survey_id: string;
         };
         SurveyView: components["schemas"]["Survey"] & {
-            enable_iframe_embedding: boolean;
             /** @description The keys of its flags, as `{key, value}`. */
             feature_flag_keys: Record<string, never>[];
             iteration_start_dates: string[];
+            /** @description The plan of the first interval, as JSON in a text. */
+            response_sampling_daily_limits?: string | null;
             user_access_level: string;
         };
         SymbolSet: {
@@ -9371,8 +9439,19 @@ export interface components {
             level: number;
         };
         UpdateOrganization: {
+            allow_publicly_shared_resources?: boolean | null;
+            /**
+             * @description Such as `example.com`, which does not include `mail.example.com`. Has to include that
+             *     of the caller. Empty: everybody can get in.
+             */
+            allowed_domains?: string[] | null;
             /** @description Only someone with a second factor can turn this on. */
             enforce_2fa?: boolean | null;
+            members_can_create_projects?: boolean | null;
+            /** @description Turning it off also deletes the open invites of members. */
+            members_can_invite?: boolean | null;
+            members_can_see_org_members?: boolean | null;
+            members_can_use_personal_api_keys?: boolean | null;
             name?: string | null;
         };
         UpdatePersonalKey: {
@@ -9454,6 +9533,8 @@ export interface components {
             is_staff: boolean;
             name: string;
             organization?: components["schemas"]["Organization"] | null;
+            /** @description Why `organization` is null, if a setting of it keeps the user out. */
+            organization_refusal?: string | null;
             organizations: components["schemas"]["OrganizationBasic"][];
             /** @description Kept for the web app. */
             settings: Record<string, never>;

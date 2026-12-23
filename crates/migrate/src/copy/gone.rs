@@ -20,8 +20,14 @@ use crate::source::ident;
 /// So many can go without a question.
 const FEW: usize = 100;
 
-pub const BOTH: &str = "have a property that changed on both sides since the last copy. The value \
-                        here stays";
+const BOTH: &str = "have a property that changed on both sides since the last copy. The value \
+                    here stays";
+const REPLACED: &str = "have a property that changed on both sides. The clients were back at the old \
+                        instance, so its value counts";
+
+pub fn both(copy: &Copy<'_>) -> &'static str {
+    if copy.returned { REPLACED } else { BOTH }
+}
 
 /// Those of these persons that are alive at the source, with the time they were made.
 async fn live(
@@ -137,13 +143,14 @@ pub async fn store_persons(
                 key: person.uuid,
                 was: was.clone(),
                 now: person.properties.clone(),
+                wins: copy.returned,
             });
         }
     }
     let revised = stored(store.revise(TeamId(team), changed).await)?;
     let missing: HashSet<Uuid> = revised.missing.into_iter().collect();
     for uuid in revised.conflicts {
-        notes.add(Info, "", BOTH, uuid);
+        notes.add(Info, "", both(copy), uuid);
     }
     // A property that somebody has removed here since then must not come back.
     for person in &mut persons {

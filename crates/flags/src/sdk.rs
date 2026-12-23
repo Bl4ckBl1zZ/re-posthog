@@ -304,7 +304,7 @@ async fn authorize(
     deadline.wait(access).await.map_err(|error| match error {
         ApiError::NotAuthenticated | ApiError::NotFound if secret => SdkError::UnknownSecretKey,
         ApiError::NotAuthenticated | ApiError::NotFound => SdkError::UnknownPersonalKey,
-        ApiError::Forbidden => SdkError::NoScope,
+        ApiError::Forbidden | ApiError::Refused(_) => SdkError::NoScope,
         other => SdkError::unavailable(other),
     })
 }

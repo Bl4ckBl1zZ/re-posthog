@@ -66,6 +66,7 @@ pub async fn copy(copy: &Copy<'_>) -> Result<(), CopyError> {
     let writer = Writer {
         source: copy.target.source(),
         run: &copy.run,
+        returned: copy.returned,
     };
     while !copy.all_pages(&at) {
         let page = pages.page(&copy.ctx.source.postgres, at.after()).await?;
@@ -145,7 +146,7 @@ pub async fn copy(copy: &Copy<'_>) -> Result<(), CopyError> {
         let sums = writer
             .write(&mut transaction, &SYMBOLS, made, &mut notes)
             .await?;
-        let (id, unit) = Copy::unit(&mut at, page.next, sums, 0);
+        let (id, unit) = Copy::unit(&mut at, page.next, sums);
         let findings = notes.findings(entity);
         let saved = copy
             .target

@@ -7,14 +7,16 @@ use app_core::context::Context;
 use app_core::error::ApiError;
 use app_core::ids::TeamId;
 use app_core::jobs::{JobError, JobHandler};
+use app_core::teams::Team;
 use async_trait::async_trait;
-use chrono::Utc;
+use chrono::{DateTime, Utc};
 use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 
 use crate::change::{SurveyChange, committed, update};
+use crate::pace::Pace;
 use crate::record::{Survey, select};
-use crate::results;
+use crate::results::{self, Window};
 
 pub struct Upkeep;
 
@@ -41,7 +43,8 @@ impl JobHandler for Upkeep {
         let retry = |error: ApiError| JobError::Retry(error.to_string());
         let running: Vec<Survey> = sqlx::query_as(select!(
             "WHERE s.start_date IS NOT NULL AND s.end_date IS NULL AND NOT s.archived \
-             AND (s.responses_limit IS NOT NULL OR s.schedule = 'recurring') ORDER BY s.team_id"
+             AND (s.responses_limit IS NOT NULL OR s.schedule = 'recurring' \
+               OR s.response_sampling_limit IS NOT NULL) ORDER BY s.team_id"
         ))
         .fetch_all(&context.postgres)
         .await
@@ -74,39 +77,93 @@ async fn team(context: &Context, surveys: &[Survey]) -> Result<(), ApiError> {
     let limited: Vec<_> = limited.map(|survey| survey.id).collect();
     let counts = match limited.is_empty() {
         true => HashMap::new(),
-        false => results::counts(context, id, Some(&limited), &[]).await?,
+        false => results::counts(context, id, Some(&limited), &Window::default()).await?,
     };
     let now = Utc::now();
+    // One that fails does not hold up the others.
+    let mut failed = None;
     for survey in surveys {
         let answers = counts.get(&survey.id).copied().unwrap_or(0);
-        let full = survey
-            .responses_limit
-            .is_some_and(|limit| answers >= i64::from(limit));
-        // Somebody who continues it after its last repeat wants it to go on.
-        let over = survey
-            .final_end()
-            .is_some_and(|end| end < now && survey.resumed_at.is_none_or(|resumed| resumed < end));
-        let mut current = survey.clone();
-        current.update_iteration(now);
-        let change = SurveyChange {
-            end_date: (full || over).then_some(Some(now)),
-            // Or it would stop at once when somebody continues it.
-            responses_limit: full.then_some(None),
-            ..SurveyChange::default()
-        };
-        if !(full || over) && current.current_iteration == survey.current_iteration {
-            continue;
-        }
-        let mut transaction = context.postgres.begin().await?;
-        match update(&mut transaction, context, &team, None, survey.id, change).await {
-            Ok(_) => {
-                transaction.commit().await?;
-                committed(&team).await;
-            }
-            // Deleted since.
-            Err(ApiError::NotFound) => {}
-            Err(error) => return Err(error),
+        if let Err(error) = one(context, &team, survey, answers, now).await {
+            tracing::warn!(%error, team = id.0, survey = %survey.id, "a survey cannot be updated");
+            failed = Some(error);
         }
     }
+    failed.map_or(Ok(()), Err)
+}
+
+async fn one(
+    context: &Context,
+    team: &Team,
+    survey: &Survey,
+    answers: i64,
+    now: DateTime<Utc>,
+) -> Result<(), ApiError> {
+    keep_pace(context, team, survey, now).await?;
+    let full = survey
+        .responses_limit
+        .is_some_and(|limit| answers >= i64::from(limit));
+    // Somebody who continues it after its last repeat wants it to go on.
+    let over = survey
+        .final_end()
+        .is_some_and(|end| end < now && survey.resumed_at.is_none_or(|resumed| resumed < end));
+    let mut current = survey.clone();
+    current.update_iteration(now);
+    let change = SurveyChange {
+        end_date: (full || over).then_some(Some(now)),
+        // Or it would stop at once when somebody continues it.
+        responses_limit: full.then_some(None),
+        ..SurveyChange::default()
+    };
+    if !(full || over) && current.current_iteration == survey.current_iteration {
+        return Ok(());
+    }
+    let mut transaction = context.postgres.begin().await?;
+    match update(&mut transaction, context, team, None, survey.id, change).await {
+        Ok(_) => {
+            transaction.commit().await?;
+            committed(team).await;
+        }
+        // Deleted since.
+        Err(ApiError::NotFound) => {}
+        Err(error) => return Err(error),
+    }
+    Ok(())
+}
+
+/// Stops for the rest of the day when there are enough responses, and goes on after a
+/// change of the limit. SDKs that have the survey already still show it for some minutes.
+async fn keep_pace(
+    context: &Context,
+    team: &Team,
+    survey: &Survey,
+    now: DateTime<Utc>,
+) -> Result<(), ApiError> {
+    let Some(today) = Pace::of(survey).and_then(|pace| pace.at(now)) else {
+        return Ok(());
+    };
+    if survey.paused_until.is_some_and(|until| until > now) {
+        return Ok(());
+    }
+    let window = Window {
+        from: Some(today.since),
+        ..Window::default()
+    };
+    let counts = results::counts(context, team.id, Some(&[survey.id]), &window).await?;
+    if counts.get(&survey.id).copied().unwrap_or(0) < today.enough {
+        return Ok(());
+    }
+    // Only if nobody has changed the limit since.
+    let pause = "UPDATE surveys SET paused_until = $3 WHERE team_id = $1 AND id = $2 \
+                 AND response_sampling_limit = $4 AND response_sampling_start_date = $5";
+    sqlx::query(pause)
+        .bind(team.id)
+        .bind(survey.id)
+        .bind(today.next_day)
+        .bind(survey.response_sampling_limit)
+        .bind(survey.response_sampling_start_date)
+        .execute(&context.postgres)
+        .await?;
+    app_flags::surveys::changed(team.id).await;
     Ok(())
 }

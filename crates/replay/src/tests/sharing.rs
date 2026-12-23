@@ -146,3 +146,36 @@ async fn sharing_at_once_makes_one_link() {
         assert_eq!(answer.status, StatusCode::BAD_REQUEST);
     }
 }
+
+#[tokio::test]
+async fn an_organisation_can_turn_links_off() {
+    let (s, _, token) = shared().await;
+    let organization = app_core::testing::own_organization(&s.context, &s.team).await;
+    let set = async |allowed: bool| {
+        sqlx::query("UPDATE organizations SET allow_publicly_shared_resources = $2 WHERE id = $1")
+            .bind(organization)
+            .bind(allowed)
+            .execute(&s.context.postgres)
+            .await
+            .unwrap();
+    };
+    set(false).await;
+    assert_eq!(status(&s, &token).await, 404);
+    assert_eq!(s.get("/s/sharing").await["enabled"], false);
+    let on = Some(json!({"enabled": true}));
+    for (method, path, body) in [
+        (Method::PATCH, "/s/sharing", on),
+        (Method::POST, "/s/sharing/refresh", None),
+    ] {
+        let refused = s.call(method, path, body).await;
+        assert_eq!(refused.status, StatusCode::FORBIDDEN);
+        assert!(
+            refused.json()["detail"]
+                .as_str()
+                .unwrap()
+                .contains("Public links")
+        );
+    }
+    set(true).await;
+    assert_eq!(status(&s, &token).await, 200);
+}

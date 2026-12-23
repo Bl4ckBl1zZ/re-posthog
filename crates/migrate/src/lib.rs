@@ -21,6 +21,7 @@ pub mod hashes;
 pub mod history;
 pub mod progress;
 pub mod report;
+pub mod rollback;
 pub mod schema;
 pub mod secret;
 pub mod source;

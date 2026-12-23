@@ -2,6 +2,11 @@
 [profile.default]
 slow-timeout = { period = "60s", terminate-after = 5 }
 
+# Clients that send without a break while a whole PostHog moves, goes back and moves again.
+[[profile.default.overrides]]
+filter = "binary(whole_move)"
+slow-timeout = { period = "60s", terminate-after = 8 }
+
 [[profile.default.overrides]]
 filter = "package(app-capture) or package(app-logs) or package(app-api)"
 slow-timeout = { period = "60s", terminate-after = 3 }

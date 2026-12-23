@@ -8,6 +8,7 @@ import { type QueryNode, useQueryRun } from '@/api/query'
 import { ApiError } from '@/api/request'
 import { useCurrentProject, useTeamId } from '@/app/session'
 import { Badge } from '@/components/badge'
+import { Banner } from '@/components/banner'
 import { Button, IconButton, LinkButton } from '@/components/button'
 import { CodeEditor } from '@/components/code-editor'
 import { ConfirmDialog } from '@/components/dialog'
@@ -149,12 +150,22 @@ function InsightEditor({ insight, type, q }: InsightEditorProps) {
       if (changes.query || changes.favorited !== undefined) toast.error('Could not save', error.message)
     },
   })
+  const setDeleted = async (deleted: boolean) => {
+    await updateInsight(teamId, insight?.short_id ?? '', { deleted })
+    void refreshLists()
+    void client.invalidateQueries({ queryKey: ['dashboards', teamId] })
+  }
+  // This page is gone when someone clicks it.
+  const undoDelete = () => {
+    setDeleted(false).then(
+      () => toast.success('Insight restored'),
+      (error: Error) => toast.error('Could not restore the insight', error.message),
+    )
+  }
   const remove = useMutation({
-    mutationFn: () => updateInsight(teamId, insight?.short_id ?? '', { deleted: true }),
+    mutationFn: () => setDeleted(true),
     onSuccess: async () => {
-      void refreshLists()
-      void client.invalidateQueries({ queryKey: ['dashboards', teamId] })
-      toast.success('Insight deleted')
+      toast.undoable('Insight deleted', undoDelete)
       await navigate({ to: '/project/$teamId/insights', params: { teamId }, ignoreBlocker: true })
     },
   })
@@ -229,6 +240,12 @@ function InsightEditor({ insight, type, q }: InsightEditorProps) {
         }
       />
       <div className="flex min-w-0 flex-col gap-4">
+        {['kept_only', 'failed'].includes(insight?.import_outcome ?? '') && (
+          <Banner tone="warning">
+            This insight was copied from PostHog, and part of it could not be read or is not supported here. Its numbers may
+            differ. Check its settings and save it to hide this message.
+          </Banner>
+        )}
         {isInsightQuery(source) && <KindPicker query={source} onChange={change} />}
         <div className="grid min-w-0 items-start gap-4 lg:grid-cols-[22rem_minmax(0,1fr)]">
           <div className="order-2 min-w-0 lg:order-1">

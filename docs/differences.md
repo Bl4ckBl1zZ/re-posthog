@@ -36,7 +36,7 @@ when it is solved. No row for what works as in PostHog.
 | Batch exports go to S3 and the like only | Not built | No BigQuery, Snowflake, Postgres or Redshift | Load the files from S3 there |
 | Alerts tell by e-mail, Slack, Discord, Teams and webhook, and not when one ends | Not built | No message "back to normal" | - |
 | Experiments: no breakdown of metrics and no quantile metrics | Not built | An error when saving | One metric for each value, with a filter |
-| Surveys: no page of their own, and no spreading of answers over days | Not built | The type cannot be chosen | Popover, widget or API; `responses_limit` |
+| Surveys: no summaries of answers by AI | Not built | They are missing in the results | Export the answers as CSV |
 | Error tracking reads source maps only: no iOS (dSYM), Android (ProGuard), Hermes or native symbols | Not built | Frames without names, with the reason | Send readable names from the app |
 | Error tracking has no severity, tags, tickets elsewhere, or summaries by AI | Not built | They are missing on the issue | A destination on "issue created" |
 | Recordings: no comments and no summaries by AI | Not built | They are missing in the player | Playlists |
@@ -47,10 +47,15 @@ when it is solved. No row for what works as in PostHog.
 
 | What | Why | You notice | Instead |
 |---|---|---|---|
-| Login with address, password and second factor only: no SSO, SAML, Google, GitHub or passkeys | Not built | Who only used SSO has no password here | "Forgot password" |
+| Login with address, password and second factor only: no SSO, SAML, Google, GitHub or passkeys | Not built | Who only used SSO has no password here. `migrate check` counts them for each provider and lists their ids. The links to the providers are copied for later | With mail each of them uses "Forgot password?". Without mail an admin makes a link at "Members and invites", or `analytics reset-password <email>` prints one on the server |
+| Nobody joins by themselves with an address of a domain, and a domain cannot be made to use SSO | It needs SSO | `migrate check` stops if a domain must use SSO, since here a password would be enough | An invite |
 | Access by organisation role and private projects only: no roles, and no rights per dashboard, flag or property | Simple, see [architecture.md](architecture.md#projects-and-environments) | `migrate check` stops if such rules are in use, since access would widen | A private project |
 | An API key cannot invite, change members, make a project public or change the rule for second factors | A stolen key should not give access to people | 403 | Do it in the app |
-| No switches such as "members may not invite" or "no public links" | Not built | They are missing in the settings | - |
+| Rights of members count always: create projects, invite, use personal API keys, see each other; also public links and allowed domains | PostHog looks at most of them only with a licence | A switch without effect there can have one after the move. `migrate check` lists the API keys that are then refused; flags in server SDKs go on | "What members may do" in the settings of the organisation |
+| Allowed domains are a list, and nobody checks that a domain is yours | There is no sign-in that depends on it | People with another address lose access at once | - |
+| Members who may not see each other still see who is listed in a private project with them, but not who has access as an admin or because a project is open | Simple | A shorter list than in PostHog | - |
+| No "read-only MCP" | What MCP may do depends on its key | `migrate check` stops if it was on | A key with scopes that only read |
+| Sessions end after 14 days without use, and after 90 days in any case | One rule for all | `migrate check` warns if an organisation had a shorter time | - |
 
 ## Rarely matters
 

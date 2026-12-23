@@ -157,6 +157,7 @@ All of these give an error that says so, with its position:
 - Tags such as `<a href={properties.$current_url}>Open</a>` give a list, `["__hx_tag", "a", "href", ...]`.
   The web app draws `a`, `b`, `strong`, `em`, `i`, `Sparkline` and `RecordingButton`, and shows the content
   of the others. Links open only if they are `https`, `http` or `mailto`.
+- `numbers(n)` and `numbers(first, n)` are the only table functions.
 - `{% %}` templates do not exist.
 - `modifiers` are ignored.
 - `NULL LIKE NULL` is false when neither side is a constant.
@@ -193,14 +194,22 @@ What people save is in `crates/query/tests/saved_insights.txt`, which a test run
 `WebVitalsPathBreakdownQuery` and `SessionAttributionExplorerQuery` go to the same
 endpoint, with the fields and results of PostHog. The code is in `crates/query/src/web`.
 
-- Sessions count for the period in which they started. So do visitors and views in the
-  overview and in tables about sessions, such as channels, referrers and entry pages. Without
-  a comparison, these tables also count sessions from before the range, as in PostHog.
-- Tables about events, such as pages, devices, countries, outbound clicks and goals, count by
-  the time of the event. PostHog takes that of the session here too. This differs only for
-  sessions that are open when one period ends and the next begins, and it is much faster.
+- Visits count for the period in which their session started, and events only if they are in
+  one of the periods themselves. Without a comparison, tables other than pages, goals and
+  outbound clicks also count sessions from before the range. All of this as in PostHog.
+- A session is found by the time in its id, with 3 days before and after the range, and then
+  has all its events. Its first event says when it started. That can be weeks before the id,
+  if the clock of a device was wrong. Ids that are no UUID of version 7 have no time, and are
+  found by their events; PostHog has no session for them.
+- Sessions come from the ClickHouse table `sessions`, which grows with each insert into
+  `events` and only repeats what these say: see `crates/persons/src/sessions.rs`. Columns that
+  it does not have, such as `$pageview_count`, are made from the events.
 - The bounce rate of a page is that of the sessions that began there. It is empty for a
-  page where none did. PostHog shows 0 there if the time on page is asked for too.
+  page where none did, but 0 if the time on page is asked for too, and so is a time that
+  nobody knows. All of this as in PostHog.
+- Referrer, UTM values, click ids and exit click of a session are those of its first or last
+  event, as in PostHog. If that event has none, the session has none. URLs are the first and
+  the last there is.
 - `session.$channel_type` follows PostHog's rules, and those of the project in the setting
   `modifiers.customChannelTypeRules`. The known sites are in `hogql/channels.txt`.
 - `properties.$virt_is_bot`, `$virt_bot_name`, `$virt_bot_operator`, `$virt_traffic_type` and

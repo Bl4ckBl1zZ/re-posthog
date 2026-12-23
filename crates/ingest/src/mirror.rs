@@ -22,6 +22,7 @@ use futures::{StreamExt, TryStreamExt};
 use reqwest::StatusCode;
 use reqwest::header::{CONTENT_ENCODING, CONTENT_TYPE, HeaderValue, RETRY_AFTER};
 use serde_json::json;
+use serde_json::value::RawValue;
 use tokio::time::Instant;
 use uuid::Uuid;
 
@@ -327,6 +328,8 @@ impl Mirror {
                 if sent_before.len() > 10_000 {
                     sent_before.clear();
                 }
+            } else {
+                self.leave_out_sent_back(&mut queues).await;
             }
             let count: usize = queues.values().map(|queue| queue.items.len()).sum();
             let sends = queues
@@ -365,6 +368,22 @@ impl Mirror {
                 count as f64 / f64::from(self.options.events_per_second.max(1))
             };
             tokio::time::sleep_until(started + Duration::from_secs_f64(pause)).await;
+        }
+    }
+
+    /// Those that `migrate rollback --send-events` has sent already.
+    async fn leave_out_sent_back(&self, queues: &mut HashMap<(String, String), Queue>) {
+        let uuids = queues.values().flat_map(|queue| &queue.items);
+        let uuids: Vec<Uuid> = uuids.map(|item| item.uuid).collect();
+        let sent = sqlx::query_scalar("SELECT uuid FROM migration_sent_back WHERE uuid = ANY($1)");
+        let sent: Result<Vec<Uuid>, _> = sent.bind(uuids).fetch_all(&self.context.postgres).await;
+        // Sent twice is better than not at all: the old instance keeps one of them.
+        let sent: HashSet<Uuid> = sent.unwrap_or_default().into_iter().collect();
+        if !sent.is_empty() {
+            for queue in queues.values_mut() {
+                queue.items.retain(|item| !sent.contains(&item.uuid));
+            }
+            queues.retain(|_, queue| !queue.items.is_empty());
         }
     }
 
@@ -817,6 +836,44 @@ fn event_json(event: &CapturedEvent, marker: &str) -> Option<String> {
     Some(out)
 }
 
+/// An event out of the events table, for sending it to the old instance later.
+pub struct StoredEvent {
+    pub uuid: Uuid,
+    pub event: String,
+    pub distinct_id: String,
+    pub timestamp: DateTime<Utc>,
+    pub properties: String,
+    pub elements_chain: String,
+}
+
+impl StoredEvent {
+    /// As the mirror would have sent it. `None` if the old instance has sent it here.
+    pub fn forwarded(self, marker: &str) -> Option<String> {
+        let mut properties = self.properties;
+        if !self.elements_chain.is_empty() {
+            let json = clean(&properties);
+            let mut with_elements = Object::parse(&json).unwrap_or_default();
+            // PostHog takes it in this form too.
+            with_elements.set_text("$elements_chain", &self.elements_chain);
+            properties = with_elements.to_json();
+        }
+        let event = CapturedEvent {
+            token: String::new(),
+            uuid: self.uuid,
+            event: self.event,
+            distinct_id: self.distinct_id,
+            timestamp: self.timestamp,
+            received_at: self.timestamp,
+            sent_at: None,
+            ip: None,
+            historical_migration: false,
+            skip_person_processing: false,
+            properties: RawValue::from_string(properties).ok()?,
+        };
+        event_json(&event, marker)
+    }
+}
+
 /// The recording as its client would send it, with corrected times.
 fn replay_json(replay: &CapturedReplay) -> String {
     let mut properties = Object::default();
@@ -880,7 +937,6 @@ fn corrected_items(replay: &CapturedReplay) -> String {
 mod tests {
     use super::*;
     use serde_json::Value;
-    use serde_json::value::RawValue;
 
     /// The cases that were worked out for the migration.
     #[test]

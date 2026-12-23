@@ -128,9 +128,11 @@ function SurveyEditor({ initial, survey }: { initial: Draft; survey: Survey | nu
           <Panel title="Appearance">
             <AppearanceEditor {...part} />
           </Panel>
-          <Panel title="Who sees it, and where" description="All of these must fit.">
-            <TargetingEditor {...part} teamId={teamId} linkedFlag={survey?.linked_flag ?? null} />
-          </Panel>
+          {values.type !== 'external_survey' && (
+            <Panel title="Who sees it, and where" description="All of these must fit.">
+              <TargetingEditor {...part} teamId={teamId} linkedFlag={survey?.linked_flag ?? null} />
+            </Panel>
+          )}
           <Panel title="How often, and until when">
             <LimitsEditor {...part} />
           </Panel>

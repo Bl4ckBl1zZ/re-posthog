@@ -116,11 +116,12 @@ pub async fn insert(
     token: &str,
     timeout: std::time::Duration,
 ) -> Result<(), clickhouse::Error> {
-    clickhouse
-        .statement(INSERT)
-        .setting("max_partitions_per_insert_block", 0)
+    let mut insert = clickhouse.statement(INSERT);
+    for (name, value) in app_core::schema::INSERT_EVENTS {
+        insert = insert.setting(name, value);
+    }
+    insert
         .setting("max_insert_threads", 1)
-        .setting("insert_deduplicate", 1)
         .timeout(timeout)
         .insert(rows, Some(token))
         .await

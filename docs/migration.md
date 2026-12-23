@@ -16,7 +16,7 @@ the tool needs. What is read from where: [compat/migration](compat/migration).
 4. **`migrate copy --events`** and **`migrate copy --recordings`** bring the history.
 5. **`migrate copy`** again, as often as you like, then **`migrate verify`**.
 6. **`migrate cutover`** lists what is still open. With `--finish` it copies and compares once
-   more, ends the migration, and prints how to go back. `migrate rollback` prints it again.
+   more, ends the migration, and prints how to go back: [below](#going-back-to-the-old-instance).
 
 Every step goes on where it was interrupted.
 
@@ -38,6 +38,87 @@ deleted. `migrate copy --allow-many-deletes` does it.
 
 Events that the source has promised to delete, and still has, are left out of the history.
 
+## Going back to the old instance
+
+Nothing is deleted at the old instance, so it can take over again. Keep it running, and keep the
+mirror on, for at least two weeks after the cutover. While the mirror is on, the old instance gets
+every event and recording, and going back loses none of them.
+
+1. **`migrate rollback`** only looks. It names what was changed here since the cutover: users,
+   keys, flags, deleted persons, and so on. It also counts the events and recordings that the old
+   instance does not have. `--list FILE` writes each of them into a file.
+2. **People and keys first.** At the old instance, turn off the users who were turned off here,
+   take back the keys that were taken back here, and lower the same roles. Otherwise they work
+   again.
+3. **Repeat there** the deletions of persons, events and recordings, and the changes of flags.
+   Users, keys, flags and dashboards that were made here do not exist there.
+4. **`migrate rollback --start`** switches off here the alerts, subscriptions, destinations and
+   batch exports that were copied, so that nobody gets anything twice. It lists what was made
+   here and goes on sending: switch that off by hand. Look at the old instance that its own are on.
+5. **Switch the clients** to the old instance, in DNS or in the proxy. Do not leave a gap in which
+   neither answers (see below). Keep this instance and its mirror running.
+6. **`migrate rollback`** again, until it says that no event is only here. With DNS some clients
+   come here for hours more: their events are forwarded.
+
+### If the mirror was off
+
+Then the events since the cutover are only here. Set `MIRROR_URL` and `MIRROR_MARKER` and run
+**`migrate rollback --send-events`**. It sends exactly the events that the old instance lacks, with
+their uuid and time, over its public address like a client. Run it again after a stop: nothing is
+doubled. It leaves out what was deleted here. Know before you start:
+
+- The old instance sets the properties of persons in the order in which events arrive. A value
+  that is sent now replaces a newer one that it has.
+- Its destinations and webhooks fire for these events, although they are old. Switch them off for
+  that time if that is wrong.
+- Recordings cannot be sent. They stay here, where you can still watch them.
+
+### While the address is switched
+
+| Client | What it does while nobody answers, or with a 5xx |
+|---|---|
+| posthog-js | Tries again after 3, 6, 12 … seconds, up to ten times. The page must stay open |
+| posthog-node | Tries four times within about a second, and then **loses these events** |
+
+So let the proxy change its target without a pause: a reload of nginx, Caddy or Traefik does that.
+If there must be a pause, answer 503 with `Retry-After: 30`, which the server SDKs respect.
+
+### Coming here again
+
+Do not start from zero. The copies know what they have brought.
+
+1. `migrate copy`, `copy --events` and `copy --recordings`: they bring only what is new.
+2. `migrate verify`, `verify --events` and `verify --recordings`. The results from the first
+   time do not count any more.
+3. Switch the clients, with the mirror on, then `migrate cutover --finish`. It starts again what
+   the rollback has switched off, but not what somebody has switched off by hand.
+
+| Since the first cutover | What the second move does |
+|---|---|
+| A setting was changed only at the old instance | It comes here |
+| A setting was changed only here | It stays |
+| A setting was changed on both sides | **The old instance's value counts.** Yours is kept in the table `migration_replaced`, and the finding names it. Secrets are not kept there |
+| A property of a person or group was changed on both sides | The old instance's value counts. The finding counts them |
+| Something was made here | It stays |
+| A person was deleted here, with the events | Stays deleted. Repeat the deletion there in any case: what they do there later is copied. After 30 days see below |
+| A user was turned off, a key taken back, a role lowered here | Stays so. A finding tells if the old instance has given more rights since |
+| Secrets of destinations and batch exports that were entered here | They stay |
+
+### What is remembered of deleted people
+
+When somebody deletes a person here with their events, this instance keeps a hash of each of the
+person's distinct ids for a while. Without it, a later copy would bring the events back from the old
+instance. The hash is made with `SECRET_KEY`; the id itself is not kept.
+
+- **How long:** during the migration, and for 30 days after the cutover. Then a weekly job removes
+  all of them, so the last ones are gone after 37 days at most. `migrate cutover --finish` says so.
+- **Earlier:** `migrate close` gives up the way back and removes them at once.
+- **After that** a second move does not copy events as long as people were deleted here: it could
+  not leave out all of theirs. Delete them at the old instance too and wait until it has done it, or
+  accept it with `migrate copy --events --deleted-people-may-return`.
+
+There is no way back once the old instance is deleted or its disks are used for something else.
+
 ## Alerts, reports, destinations and other products
 
 Alerts, subscriptions and destinations arrive **switched off**, since the old instance still sends
@@ -54,7 +135,7 @@ people would get everything twice. `verify` warns about it.
 | Batch exports to S3 | Copied and **off, also after the cutover**. Look at the folder and the format, then switch them on |
 | Experiments, holdouts, shared metrics | The same. Metrics of the older forms give no result: make them again |
 | Issues, rules, releases and source maps of error tracking | The same. Roles are not assignees here |
-| Surveys | The same. A daily limit on how many people see one does not exist here |
+| Surveys | The same, with their public pages. Nobody who has answered is asked again. Summaries by AI are not copied |
 | Web analytics: channels, path cleaning, pinned actions as goals | The same |
 | AI prompts, early access features | The same |
 

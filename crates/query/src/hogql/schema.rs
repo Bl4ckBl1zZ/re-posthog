@@ -31,6 +31,8 @@ pub struct Environment {
     pub actions: Vec<Action>,
     /// Rules of the team for `$channel_type`.
     pub channel_rules: Vec<ChannelRule>,
+    /// The table `sessions` has all sessions. Else they are made from the events.
+    pub has_sessions: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -76,6 +78,7 @@ impl Environment {
             path_cleaning: vec![],
             actions: vec![],
             channel_rules: vec![],
+            has_sessions: false,
         }
     }
 }
@@ -257,6 +260,12 @@ const SESSIONS: &[ColumnInfo] = &[
         "Last link to another site that was clicked",
     ),
     hidden("$ad_ids", Base::String, "Names of all ad ids"),
+    hidden("$person_id", Base::Uuid, "A person of the session"),
+    hidden(
+        "$pages",
+        Base::Array,
+        "The times of page views and screens, as numbers",
+    ),
     hidden("$entry_gclsrc", Base::String, "First gclsrc"),
     hidden("$entry_dclid", Base::String, "First dclid"),
     hidden("$entry_gbraid", Base::String, "First gbraid"),
@@ -425,25 +434,6 @@ pub(crate) const PROPERTY_COLUMNS: [(&str, &str); 42] = [
 /// The same for persons: see `migrations/clickhouse/0014_person_columns.sql`.
 const PERSON_COLUMNS: [(&str, &str); 2] = [("email", "p_email"), ("name", "p_name")];
 
-/// The names that `p_ad_ids` can have, in the order in which they are shown.
-const AD_IDS: [&str; 15] = [
-    "gclid",
-    "gad_source",
-    "gclsrc",
-    "dclid",
-    "gbraid",
-    "wbraid",
-    "fbclid",
-    "msclkid",
-    "twclid",
-    "li_fat_id",
-    "mc_cid",
-    "igshid",
-    "ttclid",
-    "_kx",
-    "irclid",
-];
-
 /// The JSON of all properties whose names do not start with `$`: see
 /// `migrations/clickhouse/0007_custom_properties.sql`.
 const CUSTOM: &str = "p_custom";
@@ -547,7 +537,9 @@ pub(crate) struct TableUse {
     pub view: View,
     pub name: Name,
     columns: Vec<(Sql, Name)>,
-    /// The same, by what is read.
+    /// For sessions: the same columns made from the table `sessions`, if it has them.
+    stored: Vec<Option<Sql>>,
+    /// The columns, by what is read.
     known: HashMap<String, Name>,
     /// Those of [`PROPERTY_COLUMNS`], [`CUSTOM`], [`DOLLAR`] and [`PERSON_COLUMNS`] that are
     /// read.
@@ -595,6 +587,7 @@ impl TableUse {
             view,
             name,
             columns: vec![],
+            stored: vec![],
             known: HashMap::new(),
             more: BTreeSet::new(),
             overrides: false,
@@ -642,6 +635,14 @@ impl TableUse {
                 });
                 let label = label.collect::<Vec<_>>().join(".");
                 shared.labels.push((name, label));
+                if self.view == View::Sessions {
+                    let stored = match path {
+                        [Key::Name(name)] if name == "team_id" => Some(sql.clone()),
+                        [Key::Name(name)] => self.stored_session_column(shared, name),
+                        _ => None,
+                    };
+                    self.stored.push(stored);
+                }
                 self.columns.push((sql, name));
                 self.known.insert(text, name);
                 name
@@ -975,33 +976,24 @@ impl TableUse {
         };
         if name == "$ad_ids" {
             self.more.insert("p_ad_ids");
-            let list = func("splitByChar", [Sql::Text(","), row("p_ad_ids")]);
-            let found = func("groupUniqArrayArray", [list]);
-            // The same each time, or the column would be there twice.
-            let one = Name::Fixed("ad_id");
-            let is_found = func("has", [found, Sql::Name(one)]);
-            let all = Sql::Array(AD_IDS.map(Sql::Text).into());
-            let known = func(
-                "arrayFilter",
-                [Sql::Lambda(vec![one], Box::new(is_found)), all],
-            );
-            let text = func("arrayStringConcat", [known, Sql::Text(",")]);
-            return func("nullIf", [text, Sql::Text("")]);
+            return known_text(func("argMin", [row("p_ad_ids"), place()]));
         }
         let mut property = |name: &str| self.event_property(shared, &[Key::Name(name.to_owned())]);
-        // Rows without the property are left out by these functions.
-        let first = |value| func("argMin", [value, row("timestamp")]);
-        let last = |value| func("argMax", [value, row("timestamp")]);
+        // Events without the property are left out by these functions, as in PostHog for
+        // URLs only. All else is what the first or last event has, or nothing.
+        let first = |value| func("argMin", [value, place()]);
+        let last = |value| func("argMax", [value, place()]);
+        let own = |value| func("ifNull", [value, Sql::Text("")]);
         if name == "$channel_type" {
             let entry = Entry {
-                source: first(property("utm_source")),
-                medium: first(property("utm_medium")),
-                campaign: first(property("utm_campaign")),
-                domain: first(property("$referring_domain")),
+                source: first(own(property("utm_source"))),
+                medium: first(own(property("utm_medium"))),
+                campaign: first(own(property("utm_campaign"))),
+                domain: first(own(property("$referring_domain"))),
                 url: first(property("$current_url")),
-                gclid: first(property("gclid")),
-                fbclid: first(property("fbclid")),
-                gad_source: first(property("gad_source")),
+                gclid: first(own(property("gclid"))),
+                fbclid: first(own(property("fbclid"))),
+                gad_source: first(own(property("gad_source"))),
             };
             return channel_type(shared, entry);
         }
@@ -1010,8 +1002,8 @@ impl TableUse {
                 "current_url" => first(property("$current_url")),
                 "pathname" => func("path", [first(property("$current_url"))]),
                 "hostname" => func("domain", [first(property("$current_url"))]),
-                "referring_domain" => first(property("$referring_domain")),
-                other => first(property(other)),
+                "referring_domain" => known_text(first(own(property("$referring_domain")))),
+                other => known_text(first(own(property(other)))),
             };
         }
         match name {
@@ -1026,7 +1018,7 @@ impl TableUse {
             "$autocapture_count" => count("$autocapture"),
             "$screen_count" => count("$screen"),
             "$is_bounce" => {
-                let pages = infix("+", count("$pageview"), count("$screen"));
+                let pages = count("$pageview");
                 let stayed = Sql::Infix(
                     "OR",
                     vec![
@@ -1039,11 +1031,81 @@ impl TableUse {
                 let bounced = func("toBool", [func("not", [stayed])]);
                 func("if", [equals(pages, Sql::Int(0)), Sql::Null, bounced])
             }
-            "$last_external_click_url" => last(property("$external_click_url")),
+            "$person_id" => func("any", [self.person_id()]),
+            "$pages" => {
+                let events = Sql::Tuple(vec![Sql::Text("$pageview"), Sql::Text("$screen")]);
+                let is_page = infix("IN", row("event"), events);
+                func("groupUniqArrayIf", [place(), is_page])
+            }
+            "$last_external_click_url" => known_text(last(own(property("$external_click_url")))),
             "$end_pathname" | "$exit_pathname" => func("path", [last(property("$current_url"))]),
             "$end_hostname" => func("domain", [last(property("$current_url"))]),
             _ => last(property("$current_url")),
         }
+    }
+
+    /// The same as [`Self::session_column`] from the table `sessions`: see
+    /// `migrations/clickhouse/0013_sessions.sql`. It has no counts of events.
+    fn stored_session_column(&mut self, shared: &mut Shared, name: &str) -> Option<Sql> {
+        let first = |column| func("argMinMerge", [row(column)]);
+        let last = |column| func("argMaxMerge", [row(column)]);
+        let of_first = |part| func("tupleElement", [first("first_event"), Sql::Text(part)]);
+        let start = || func("min", [row("started_at")]);
+        let end = || func("max", [row("ended_at")]);
+        let duration = || func("dateDiff", [Sql::Text("second"), start(), end()]);
+        Some(match name {
+            "session_id" | "id" => func("any", [row("session_id")]),
+            "$start_timestamp" => start(),
+            "$end_timestamp" => end(),
+            "$session_duration" | "duration" => duration(),
+            "$person_id" => func("any", [self.person_id()]),
+            "$pages" => func("groupUniqArrayArray", [row("pages")]),
+            "$is_bounce" => {
+                let least = func("min", [row("least_page")]);
+                let greatest = func("max", [row("greatest_page")]);
+                let stayed = Sql::Infix(
+                    "OR",
+                    vec![
+                        infix("!=", least.clone(), greatest),
+                        func("max", [row("is_clicked")]),
+                        infix(">=", duration(), Sql::Int(10)),
+                    ],
+                );
+                let bounced = func("toBool", [func("not", [stayed])]);
+                func("if", [func("isNull", [least]), Sql::Null, bounced])
+            }
+            "$channel_type" => {
+                let entry = Entry {
+                    source: of_first("utm_source"),
+                    medium: of_first("utm_medium"),
+                    campaign: of_first("utm_campaign"),
+                    domain: of_first("domain"),
+                    url: first("entry_url"),
+                    gclid: of_first("gclid"),
+                    fbclid: of_first("fbclid"),
+                    gad_source: of_first("gad_source"),
+                };
+                channel_type(shared, entry)
+            }
+            "$ad_ids" => known_text(of_first("ad_ids")),
+            "$entry_current_url" => first("entry_url"),
+            "$entry_pathname" => func("path", [first("entry_url")]),
+            "$entry_hostname" => func("domain", [first("entry_url")]),
+            "$entry_referring_domain" => known_text(of_first("domain")),
+            "$entry_utm_source" => known_text(of_first("utm_source")),
+            "$entry_utm_medium" => known_text(of_first("utm_medium")),
+            "$entry_utm_campaign" => known_text(of_first("utm_campaign")),
+            "$entry_utm_term" => known_text(of_first("utm_term")),
+            "$entry_utm_content" => known_text(of_first("utm_content")),
+            "$entry_gclid" => known_text(of_first("gclid")),
+            "$entry_fbclid" => known_text(of_first("fbclid")),
+            "$entry_gad_source" => known_text(of_first("gad_source")),
+            "$last_external_click_url" => known_text(last("click_url")),
+            "$end_current_url" | "$exit_current_url" => last("end_url"),
+            "$end_pathname" | "$exit_pathname" => func("path", [last("end_url")]),
+            "$end_hostname" => func("domain", [last("end_url")]),
+            _ => return None,
+        })
     }
 
     /// The person of an event after merges.
@@ -1139,21 +1201,7 @@ impl TableUse {
                 select.from = Some(scan(Table::Events));
                 let person_id = self.overrides.then(|| self.person_id());
                 if self.overrides {
-                    let overrides = Select {
-                        columns: vec![
-                            (row("distinct_id"), Name::Fixed("distinct_id")),
-                            (row("person_id"), Name::Fixed("person_id")),
-                        ],
-                        from: Some(scan(Table::PersonOverrides)),
-                        filter: Some(live()),
-                        ..Select::default()
-                    };
-                    let id = Sql::Column(OVERRIDE, Name::Fixed("distinct_id"));
-                    select.joins.push(Join {
-                        kind: "LEFT",
-                        source: Source::Query(Box::new(query(overrides)), OVERRIDE),
-                        on: Some(equals(id, row("distinct_id"))),
-                    });
+                    select.joins.push(overrides(scan(Table::PersonOverrides)));
                 }
                 let mut join = |joined: Option<Box<TableUse>>, on: Option<Sql>| {
                     if let (Some(joined), Some(on)) = (joined, on) {
@@ -1199,23 +1247,81 @@ impl TableUse {
                 });
             }
             View::Sessions => {
-                select.from = Some(scan(Table::Events));
-                filters.push(func("notEmpty", [row("session_id")]));
+                let stored: Option<Vec<Sql>> = match env.has_sessions {
+                    true => std::mem::take(&mut self.stored).into_iter().collect(),
+                    false => None,
+                };
+                // Whole days, which is what the table has.
+                let (table, on_day) = match stored {
+                    Some(_) => (Table::Sessions, row("day")),
+                    None => (Table::Events, func("toDate", [row("timestamp")])),
+                };
+                let own_key = match table {
+                    Table::Sessions => row("session_key"),
+                    _ => session_key(),
+                };
+                select.from = Some(scan(table));
                 let bounds = self.bounds.into_iter();
-                filters.extend(bounds.map(|(op, limit)| infix(op, row("timestamp"), limit)));
-                if self.name == SESSION {
-                    // Joined to events: a number instead of the text saves a third of the
-                    // memory, and time.
-                    for (sql, _) in &mut self.columns {
-                        if *sql == row("session_id") {
-                            *sql = func("any", [row("session_id")]);
-                        }
+                let bounds: Vec<_> = bounds.collect();
+                let within = |value: Sql, of: fn(Sql) -> Sql| {
+                    let bounds = bounds.iter();
+                    all(bounds
+                        .map(|(op, limit)| infix(op, value.clone(), of(limit.clone())))
+                        .collect())
+                };
+                if let Some(near) = within(on_day, day) {
+                    // As in PostHog: a session is found by the time in its id, and then has
+                    // all its events. A device with a wrong clock sends some of them with
+                    // a time that is weeks away, and that can be the first one. Ids without
+                    // a time are found by their events.
+                    let id = func("any", [row("session_id")]);
+                    let version = func("substring", [id.clone(), Sql::Int(15), Sql::Int(1)]);
+                    let id = func("toUUIDOrZero", [id]);
+                    let time = func("UUIDv7ToDateTime", [id, Sql::Text("UTC")]);
+                    if let Some(is_near) = within(time, |limit| limit) {
+                        let no_time = infix("!=", version, Sql::Text("7"));
+                        select.having = Some(Sql::Infix("OR", vec![no_time, is_near]));
                     }
-                    select.group_by = vec![session_key()];
-                    self.columns.push((session_key(), Name::Fixed("key")));
+                    let keys = |filter, from| {
+                        let keys = Select {
+                            columns: vec![(own_key.clone(), Name::Fixed("key"))],
+                            from: Some(from),
+                            filter: Some(filter),
+                            ..Select::default()
+                        };
+                        infix("IN", own_key.clone(), Sql::Query(Box::new(query(keys))))
+                    };
+                    let inside = keys(near.clone(), scan(table));
+                    let outside = func("not", [near.clone()]);
+                    let strays = Sql::Infix("AND", vec![outside, inside]);
+                    let strays = keys(strays, scan(table));
+                    filters.push(Sql::Infix("OR", vec![near, strays]));
+                }
+                if self.overrides {
+                    select.joins.push(overrides(scan(Table::PersonOverrides)));
+                }
+                if let Some(stored) = stored {
+                    for (column, stored) in self.columns.iter_mut().zip(stored) {
+                        column.0 = stored;
+                    }
+                    select.group_by = vec![row("session_key")];
+                    self.columns.push((row("session_key"), Name::Fixed("key")));
                 } else {
-                    select.group_by = vec![row("session_id")];
-                    self.columns.push(key("session_id"));
+                    filters.push(func("notEmpty", [row("session_id")]));
+                    if self.name == SESSION {
+                        // Joined to events: a number instead of the text saves a third of
+                        // the memory, and time.
+                        for (sql, _) in &mut self.columns {
+                            if *sql == row("session_id") {
+                                *sql = func("any", [row("session_id")]);
+                            }
+                        }
+                        select.group_by = vec![session_key()];
+                        self.columns.push((session_key(), Name::Fixed("key")));
+                    } else {
+                        select.group_by = vec![row("session_id")];
+                        self.columns.push(key("session_id"));
+                    }
                 }
             }
             View::Replays => {
@@ -1235,6 +1341,25 @@ impl TableUse {
         select.columns = self.columns;
         select.filter = all(filters);
         Source::Query(Box::new(query(select)), self.name)
+    }
+}
+
+/// Persons of distinct ids after merges.
+fn overrides(scan: Source) -> Join {
+    let overrides = Select {
+        columns: vec![
+            (row("distinct_id"), Name::Fixed("distinct_id")),
+            (row("person_id"), Name::Fixed("person_id")),
+        ],
+        from: Some(scan),
+        filter: Some(equals(row("is_deleted"), Sql::Int(0))),
+        ..Select::default()
+    };
+    let id = Sql::Column(OVERRIDE, Name::Fixed("distinct_id"));
+    Join {
+        kind: "LEFT",
+        source: Source::Query(Box::new(query(overrides)), OVERRIDE),
+        on: Some(equals(id, row("distinct_id"))),
     }
 }
 
@@ -1275,6 +1400,26 @@ fn merged_person() -> Sql {
 /// What sessions are joined by.
 fn session_key() -> Sql {
     func("cityHash64", [row("session_id")])
+}
+
+/// The order of events: the microseconds, then twelve bits of the uuid, so that events of
+/// the same time always have the same order. As in `0013_sessions.sql`.
+fn place() -> Sql {
+    let micros = func("toUnixTimestamp64Micro", [row("timestamp")]);
+    let micros = func("toUInt64", [func("greatest", [micros, Sql::Int(0)])]);
+    let rest = infix("%", func("cityHash64", [row("uuid")]), Sql::Int(4096));
+    infix("+", func("bitShiftLeft", [micros, Sql::Int(12)]), rest)
+}
+
+/// NULL for an empty text.
+fn known_text(value: Sql) -> Sql {
+    func("nullIf", [value, Sql::Text("")])
+}
+
+/// The day of a limit on time, in UTC.
+fn day(limit: Sql) -> Sql {
+    let limit = func("toDateTime64", [limit, Sql::Int(6), Sql::Text("UTC")]);
+    func("toDate", [limit])
 }
 
 fn session_start() -> Sql {

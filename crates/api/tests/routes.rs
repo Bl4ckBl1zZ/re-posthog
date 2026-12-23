@@ -58,7 +58,7 @@ const HIDDEN: [&str; 10] = [
 
 /// For SDKs and shared pages. The token of a project, or a secret part of the address, is
 /// the permission. Without a right one there is an error, or nothing in the answer.
-const BY_TOKEN: [&str; 32] = [
+const BY_TOKEN: [&str; 33] = [
     "POST /v1/logs",
     "POST /v1/traces",
     "POST /i/v1/logs",
@@ -89,6 +89,8 @@ const BY_TOKEN: [&str; 32] = [
     "GET /api/shared/{token}",
     "POST /api/shared/{token}/unlock",
     "GET /api/shared/{token}/tiles/{tile}",
+    // Whoever has the link of a survey can answer it.
+    "GET /external_surveys/{id}",
     "GET /api/error_tracking/symbol_set_file",
     "PUT /api/error_tracking/symbol_set_file",
 ];
@@ -105,10 +107,14 @@ const BY_KEY: [&str; 4] = [
 const MCP: &str = "POST /mcp";
 
 /// Says nothing about anybody.
-const OPEN: [&str; 1] = ["GET /api/openapi.json"];
+const OPEN: [&str; 3] = [
+    "GET /api/openapi.json",
+    "GET /external_surveys/page.js",
+    "GET /external_surveys/page.css",
+];
 
 /// Change nothing, so a key that may only read can use them.
-const READS: [&str; 21] = [
+const READS: [&str; 23] = [
     "POST /api/projects/{team_id}/persons/batch_by_distinct_ids",
     "POST /api/projects/{team_id}/persons/batch_by_uuids",
     "POST /api/projects/{team_id}/logs/query",
@@ -130,6 +136,8 @@ const READS: [&str; 21] = [
     "POST /api/environments/{team_id}/query/validate/",
     "POST /api/projects/{team_id}/feature_flags/user_blast_radius",
     "POST /api/projects/{team_id}/feature_flags/{id}/test_evaluation",
+    "POST /api/projects/{team_id}/actions/preview",
+    "POST /api/projects/{team_id}/experiments/calculate_running_time",
 ];
 
 /// About the caller, so that there is nobody else's to ask for.
@@ -671,7 +679,7 @@ async fn sdk_routes_need_a_token_or_key() {
     let mut faults = Vec::new();
     for name in BY_TOKEN {
         let (method, path) = name.split_once(' ').unwrap();
-        let path = path.replace("{tile}", "1");
+        let path = path.replace("{tile}", "1").replace("{id}", "{token}");
         let made_up = "phc_00000000000000000000000000000000000000000000";
         let event = json!({ "event": "x", "distinct_id": "ann", "properties": {} });
         let with = |token: &str| {

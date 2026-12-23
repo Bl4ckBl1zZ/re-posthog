@@ -168,6 +168,8 @@ pub(crate) struct Join {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Table {
     Events,
+    /// Made from the events. Its rows are only parts of sessions.
+    Sessions,
     Persons,
     PersonOverrides,
     Groups,
@@ -179,6 +181,7 @@ impl Table {
     fn name(self) -> &'static str {
         match self {
             Self::Events => "events",
+            Self::Sessions => "sessions",
             Self::Persons => "persons",
             Self::PersonOverrides => "person_overrides",
             Self::Groups => "groups",
@@ -555,11 +558,16 @@ impl<'a> Writer<'a> {
                 only,
                 bounds,
             }) => {
+                // Queries join the parts of sessions themselves.
+                let last = match table {
+                    Table::Sessions => "",
+                    _ => " FINAL",
+                };
                 let table = table.name();
                 self.put("(SELECT *");
                 more.iter()
                     .for_each(|column| self.put(format_args!(", {column}")));
-                self.put(format_args!(" FROM {table} FINAL"));
+                self.put(format_args!(" FROM {table}{last}"));
                 if let Some(only) = only {
                     // Before the versions of an event are compared, which is right
                     // because they all have the same distinct id.

@@ -464,6 +464,17 @@ async function unmount() {
       await sleep(100);
     }
   }
+  // Services with mounts of their own, such as wsl-pro-service, got a copy of ours when they
+  // started, and that keeps a disk alive. Mounted again now, it would be the one that lost
+  // its power. So it is unmounted in those copies too.
+  const release = 'for file in $(grep -ls " $1 " /proc/[0-9]*/mountinfo); do pid=${file#/proc/}; nsenter -t "${pid%/*}" -m umount "$1" 2>/dev/null; done; true';
+  for (const service of SERVICES) {
+    for (let attempt = 0; (await run("sudo", ["losetup", "-j", imageOf(service)])).trim(); attempt++) {
+      if (attempt === 100) throw new Error(`the disk of ${service} is still in use`);
+      await run("sudo", ["sh", "-c", release, "sh", diskOf(service)]);
+      await sleep(100);
+    }
+  }
 }
 
 async function mountAll() {

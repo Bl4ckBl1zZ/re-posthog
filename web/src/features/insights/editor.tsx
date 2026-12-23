@@ -32,7 +32,8 @@ const NO_BREAKDOWN = {}
 /** Everything about what is counted. The controls above the chart are in `QueryToolbar`. */
 export function QueryEditor(props: EditorProps) {
   const { teamId, query, onChange } = props
-  const { kind, series = [] } = query
+  const { kind } = query
+  const series = query.series ?? []
   const change = (next: Partial<InsightQuery>) => onChange(without({ ...query, ...next }))
   const canBreakDown = kind === 'TrendsQuery' || kind === 'FunnelsQuery' || kind === 'RetentionQuery'
   return (

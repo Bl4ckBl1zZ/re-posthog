@@ -14,6 +14,7 @@ use crate::cutover;
 use crate::history::{self, HistoryError, Step};
 use crate::progress::{MemoryProgress, Progress, ProgressError, TargetProgress};
 use crate::report::{Report, exit};
+use crate::rollback;
 use crate::source::{Gate, Source, SourceError};
 use crate::verify;
 
@@ -69,6 +70,10 @@ enum Command {
         /// fifth of all. Without this it stops there, since that looks like a mistake.
         #[arg(long)]
         allow_many_deletes: bool,
+        /// With --events, after a rollback: the ids of people who were deleted here are not
+        /// remembered any more, and some of their events may come back. That is accepted.
+        #[arg(long, requires = "events")]
+        deleted_people_may_return: bool,
         /// What to print.
         #[arg(long, value_enum, default_value_t = Format::Text)]
         format: Format,
@@ -108,8 +113,25 @@ enum Command {
         #[arg(long)]
         without_history: bool,
     },
-    /// How to go back to the old instance, and what it would lack by now.
-    Rollback,
+    /// How to go back to the old instance, and what it would lack by now: changes, and events
+    /// and recordings that it does not have. Without an option it only looks.
+    Rollback {
+        /// Going back begins: switches off here what the cutover has started, and opens the
+        /// migration again.
+        #[arg(long, conflicts_with = "send_events")]
+        start: bool,
+        /// Sends the events that are only here to the old instance, at MIRROR_URL. Not needed
+        /// while they are forwarded.
+        #[arg(long)]
+        send_events: bool,
+        /// Write each event and recording that is only here into this file: kind, environment,
+        /// id and time, with tabs between.
+        #[arg(long, value_name = "FILE")]
+        list: Option<PathBuf>,
+    },
+    /// Gives up the way back after the cutover: forgets at once which people were deleted here.
+    /// Otherwise that happens after 30 days.
+    Close,
     /// Lists findings with their numbers.
     Findings,
     /// Accepts findings, so that they no longer stop the migration.
@@ -275,7 +297,16 @@ async fn execute(
     let target = TargetProgress::connect(config).await?;
     // Reading the list does not disturb a run.
     let lock = match (&target, &command) {
-        (None, _) | (_, Command::Findings | Command::Rollback) => None,
+        (None, _)
+        | (
+            _,
+            Command::Findings
+            | Command::Rollback {
+                start: false,
+                send_events: false,
+                ..
+            },
+        ) => None,
         (Some(target), _) => Some(target.lock().await?),
     };
     let result = work(command, config, target, out, say, cancel).await;
@@ -353,9 +384,12 @@ async fn last_events(
     /// Then it is reported.
     const LONGEST: std::time::Duration = std::time::Duration::from_secs(30 * 60);
     let start = std::time::Instant::now();
+    let since = chrono::Utc::now();
     loop {
-        let copied = run_history(Step::CopyEvents, config, source, target, say).await?;
-        let compared = run_history(Step::VerifyEvents, config, source, target, say).await?;
+        let copied = Step::LastEvents(since);
+        let copied = run_history(copied, config, source, target, say).await?;
+        let compared = Step::VerifyLastEvents(since);
+        let compared = run_history(compared, config, source, target, say).await?;
         let is_early = [&copied, &compared].map(history::is_early).contains(&true);
         if !is_early || start.elapsed() > LONGEST {
             return Ok(());
@@ -377,6 +411,59 @@ async fn wait(
         () = cancel.cancelled() => Err(CheckError::Source(SourceError::Cancelled).into()),
         () = tokio::time::sleep(time) => Ok(()),
     }
+}
+
+async fn go_back(
+    config: &Config,
+    target: &TargetProgress,
+    send_events: bool,
+    list: Option<PathBuf>,
+    out: &mut (dyn Write + Send),
+    say: &Say,
+    cancel: CancellationToken,
+) -> Result<u8, CliError> {
+    let ours = config.target.as_ref().ok_or(CliError::Usage(NEED_TARGET))?;
+    if !send_events {
+        writeln!(out, "{}", rollback::changes(target).await?)?;
+    }
+    let source = match connect(config, say, cancel).await {
+        Ok(source) => source,
+        // Its people and keys matter also while it is away.
+        Err(error) if !send_events && error.code() != exit::INTERRUPTED => {
+            writeln!(
+                out,
+                "Events and recordings were NOT compared: {error}\n{}",
+                rollback::STEPS
+            )?;
+            return Ok(exit::FAILED);
+        }
+        Err(error) => return Err(error),
+    };
+    if send_events {
+        let sent = history::send_back(config, ours, &source, target, say).await?;
+        writeln!(out, "{}", rollback::sent(&sent))?;
+    }
+    let mut lines = String::new();
+    let mut add = |kind: &str, team: i64, id: &str, at: Option<chrono::DateTime<chrono::Utc>>| {
+        if list.is_some() {
+            let at = at.map(|at| at.to_rfc3339()).unwrap_or_default();
+            lines.push_str(&format!("{kind}\t{team}\t{id}\t{at}\n"));
+        }
+    };
+    let found = history::only_here(config, ours, &source, target, say, &mut add).await?;
+    if let Some(path) = &list {
+        std::fs::write(path, lines)?;
+    }
+    let is_forwarded = ours.mirror.is_some();
+    writeln!(out, "{}", rollback::missing(&found, is_forwarded))?;
+    if !send_events {
+        writeln!(out, "{}", rollback::STEPS)?;
+    }
+    Ok(if found.is_empty() {
+        exit::CLEAN
+    } else {
+        exit::WARNINGS
+    })
 }
 
 const NEED_TARGET: &str =
@@ -423,10 +510,16 @@ async fn work(
         Command::Copy {
             events,
             recordings,
+            deleted_people_may_return,
             format,
             ..
         } if events || recordings => {
             let target = target.ok_or(CliError::Usage(NEED_TARGET))?;
+            if deleted_people_may_return {
+                app_core::migration::accept_forgotten(target.pool())
+                    .await
+                    .map_err(CopyError::from)?;
+            }
             let source = connect(config, say, cancel).await?;
             let step = if events {
                 Step::CopyEvents
@@ -525,13 +618,26 @@ async fn work(
                 if open.is_empty() {
                     let started = cutover::finish(&target).await?;
                     writeln!(out, "The migration is finished.\n")?;
+                    writeln!(out, "{}", rollback::kept())?;
                     writeln!(
                         out,
                         "Started: {} alerts, {} subscriptions, {} destinations. Batch exports and \
                          what the findings of the copy name stay switched off.\n",
                         started.alerts, started.subscriptions, started.destinations
                     )?;
-                    writeln!(out, "{}", cutover::guide(&target).await?)?;
+                    if started.batch_exports > 0 {
+                        writeln!(
+                            out,
+                            "Started again after the rollback: {} batch exports.\n",
+                            started.batch_exports
+                        )?;
+                    }
+                    writeln!(
+                        out,
+                        "{}{}",
+                        rollback::changes(&target).await?,
+                        rollback::STEPS
+                    )?;
                     return Ok(exit::CLEAN);
                 }
             }
@@ -545,9 +651,32 @@ async fn work(
             }
             Ok(exit::BLOCKED)
         }
-        Command::Rollback => {
+        Command::Rollback {
+            start,
+            send_events,
+            list,
+        } => {
             let target = target.ok_or(CliError::Usage(NEED_TARGET))?;
-            writeln!(out, "{}", cutover::guide(&target).await?)?;
+            if start {
+                writeln!(out, "{}", rollback::start(&target).await?)?;
+            }
+            go_back(config, &target, send_events, list, out, say, cancel).await
+        }
+        Command::Close => {
+            let target = target.ok_or(CliError::Usage(NEED_TARGET))?;
+            let gone = app_core::migration::forget_deletes(target.pool(), true)
+                .await
+                .map_err(CopyError::from)?;
+            let Some(gone) = gone else {
+                return Err(CliError::Usage(
+                    "there was no cutover, or the migration is open again",
+                ));
+            };
+            writeln!(
+                out,
+                "{gone} hashes of the ids of deleted people were removed, and no more are kept. \
+                 Another copy of events after this may bring some of their events back."
+            )?;
             Ok(exit::CLEAN)
         }
         Command::Findings => {

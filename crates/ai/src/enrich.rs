@@ -7,7 +7,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 use serde_json::{Map, Value, json};
 
-use crate::cost;
+use crate::{cost, parse_text};
 
 /// Spans around a call must not have a cost too, or it is counted twice.
 const COSTED: [&str; 3] = ["$ai_generation", "$ai_embedding", "$ai_evaluation"];
@@ -69,6 +69,8 @@ const READ: [&str; 47] = [
     "$ai_model_cost_used",
 ];
 const MAX_CONTENT: usize = 500_000;
+/// In all of them together. An answer of a model has some hundreds.
+const MAX_VALUES: usize = 50_000;
 
 /// Properties to set, as JSON, and those to remove. `get` gives the JSON of a property.
 pub fn changes<'a>(
@@ -79,9 +81,10 @@ pub fn changes<'a>(
         return vec![];
     }
     let mut before = Map::new();
+    let mut left = MAX_VALUES;
     for key in IDS.into_iter().chain(READ) {
         let json = get(key).filter(|json| json.len() <= MAX_CONTENT);
-        let value = json.and_then(|json| serde_json::from_str(json).ok());
+        let value = json.and_then(|json| parse_text(json, &mut left));
         if let Some(value) = value {
             before.insert(key.to_owned(), value);
         }
@@ -89,7 +92,7 @@ pub fn changes<'a>(
     let mut after = before.clone();
     // Of any size, as nobody needs it later.
     let usage = get("$ai_usage").is_some();
-    enrich(event, &mut after);
+    enrich(event, &mut after, left);
 
     let set = after
         .iter()
@@ -105,7 +108,7 @@ pub fn changes<'a>(
     changes
 }
 
-fn enrich(event: &str, props: &mut Map<String, Value>) {
+fn enrich(event: &str, props: &mut Map<String, Value>, left: usize) {
     for key in IDS {
         let text = match props.get(key) {
             Some(Value::Number(number)) => number.to_string(),
@@ -152,7 +155,7 @@ fn enrich(event: &str, props: &mut Map<String, Value>) {
         }
     }
     if event == "$ai_generation" {
-        add_tools(props);
+        add_tools(props, left);
     }
 }
 
@@ -214,14 +217,14 @@ fn group_error(text: &str) -> String {
 const MAX_TOOLS: usize = 100;
 
 /// Names of the tools that the model wants to use, with commas.
-fn add_tools(props: &mut Map<String, Value>) {
+fn add_tools(props: &mut Map<String, Value>, mut left: usize) {
     let mut names = vec![];
     match props.get("$ai_tools_called") {
         None | Some(Value::Null) => {
             let parsed;
             let choices = match props.get("$ai_output_choices") {
                 Some(Value::String(text)) => {
-                    parsed = serde_json::from_str(text).unwrap_or(Value::Null);
+                    parsed = parse_text(text, &mut left).unwrap_or(Value::Null);
                     &parsed
                 }
                 Some(other) => other,
@@ -336,6 +339,26 @@ mod tests {
         // Again, as for an event that a mirror sends on: the cost stays.
         let again = stored("$ai_generation", event);
         assert_eq!(again["$ai_total_cost_usd"], 0.00045);
+    }
+
+    #[test]
+    fn many_small_values_are_not_read() {
+        let mut choices = vec![json!({"type": "function_call", "name": "a"})];
+        let event = json!({"$ai_output_choices": choices, "$ai_input_tokens": 5});
+        assert_eq!(stored("$ai_generation", event)["$ai_tools_called"], "a");
+        choices.extend(vec![json!([0]); MAX_VALUES]);
+        let choices = Value::from(choices);
+        for choices in [choices.to_string().into(), choices] {
+            let event = json!({"$ai_output_choices": choices, "$ai_input_tokens": 5,
+                "$ai_output_tokens": 1, "$ai_model": "gpt-4o-mini"});
+            let event = stored("$ai_generation", event);
+            assert_eq!(event.get("$ai_tools_called"), None);
+            assert_eq!(
+                event["$ai_output_choices"], choices,
+                "it stays as it was sent"
+            );
+            assert!(event["$ai_total_cost_usd"].is_number());
+        }
     }
 
     #[test]

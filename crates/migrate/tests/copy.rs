@@ -401,7 +401,174 @@ async fn verify_and_cutover() {
     )
     .await;
     let guide = fixture.run(&["rollback"]).await;
-    assert!(guide.out.contains("1 new flags"), "{}", guide.out);
+    assert!(guide.out.contains("1 new flags: later"), "{}", guide.out);
+}
+
+async fn accept_all(fixture: &Fixture) {
+    let ids: Vec<i64> = sqlx::query_scalar("SELECT id FROM migration_findings")
+        .fetch_all(&fixture.target)
+        .await
+        .unwrap();
+    let ids: Vec<String> = ids.iter().map(ToString::to_string).collect();
+    let mut args = vec!["accept"];
+    args.extend(ids.iter().map(String::as_str));
+    assert_eq!(fixture.run(&args).await.code, 0);
+}
+
+/// Accepts what the last copy has found, until the cutover is done.
+async fn cut_over(fixture: &Fixture) {
+    let mut said = String::new();
+    for _ in 0..3 {
+        accept_all(fixture).await;
+        let done = Box::pin(fixture.run(&["cutover", "--finish", "--without-history"])).await;
+        if done.code == 0 {
+            return;
+        }
+        said = format!("{} {}", done.said, done.out);
+    }
+    panic!("no cutover: {said}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_second_cutover_after_a_way_back() {
+    let fixture = Fixture::new("copy_back").await;
+    checked(&fixture).await;
+    let early = fixture.run(&["rollback", "--start"]).await;
+    assert!(early.out.contains("There was no cutover"), "{}", early.out);
+    copied(&fixture).await;
+    fixture.run(&["verify"]).await;
+    cut_over(&fixture).await;
+
+    // Work at the new instance.
+    change(
+        &fixture,
+        "UPDATE dashboards SET name = 'Mine' WHERE id = 1; \
+         UPDATE feature_flags SET name = 'Mine' WHERE id IN (1, 3); \
+         INSERT INTO feature_flags (team_id, key) VALUES (1, 'only-here'); \
+         INSERT INTO users (email) VALUES ('new-here@example.test'); \
+         UPDATE users SET is_active = false WHERE id = 3; \
+         UPDATE organization_members SET level = 1 WHERE user_id = 3; \
+         DELETE FROM personal_api_keys WHERE id = 'key-390000'; \
+         UPDATE persons SET properties = properties || '{\"plan\": \"here\", \"own\": 1}' \
+             WHERE uuid = 'a6e21b41-7154-5e34-ae20-47017c663318'; \
+         DELETE FROM person_distinct_ids d USING persons p WHERE p.id = d.person_id \
+             AND p.team_id = d.team_id AND p.uuid = '00000000-0000-4000-8000-000000000402'; \
+         WITH gone AS (DELETE FROM persons WHERE uuid = '00000000-0000-4000-8000-000000000402' \
+             RETURNING team_id, uuid) \
+         INSERT INTO person_deletions (team_id, person_uuid, distinct_ids, requested_at, delete_events) \
+             SELECT team_id, uuid, '{}', now(), true FROM gone; \
+         INSERT INTO activity_log (organization_id, user_id, scope, item_id, action) VALUES \
+             ('00000000-0000-4000-8000-00000000000a', 2, 'PersonalAPIKey', 'key-390000', 'deleted'), \
+             ('00000000-0000-4000-8000-00000000000a', 1, 'User', '3', 'deactivated'), \
+             ('00000000-0000-4000-8000-00000000000a', 1, 'FeatureFlag', '1', 'updated')",
+    )
+    .await;
+    let guide = fixture.run(&["rollback"]).await;
+    for text in [
+        "1 new flags: only-here",
+        "1 new users: ",
+        "1 new deleted persons, who come back: 00000000-0000-4000-8000-000000000402",
+        "PersonalAPIKey deleted: key-390000 of user 2",
+        "User deactivated: 3",
+        "FeatureFlag updated: 1 (beta-ui)",
+    ] {
+        assert!(guide.out.contains(text), "{text}: {}", guide.out);
+    }
+    assert!(!guide.out.contains("@example.test"), "{}", guide.out);
+
+    let start = fixture.run(&["rollback", "--start"]).await;
+    let said = "The migration is open again";
+    assert!(start.out.contains(said), "{}", start.out);
+    let start = fixture.run(&["rollback", "--start"]).await;
+    assert!(start.out.contains("has begun already"), "{}", start.out);
+    // The results of the first time do not count.
+    accept_all(&fixture).await;
+    let old = fixture
+        .run(&["cutover", "--finish", "--without-history"])
+        .await;
+    assert_eq!(old.code, 4, "{}", old.out);
+    for step in ["copy", "verify"] {
+        let text = format!("`migrate {step}` has not run since");
+        assert!(old.out.contains(&text), "{}", old.out);
+    }
+
+    // Work at the old one, where the clients are again.
+    fixture
+        .sql(
+            "UPDATE posthog_dashboard SET name = 'Theirs' WHERE id = 1; \
+             UPDATE posthog_featureflag SET name = 'Theirs', active = false WHERE id = 1; \
+             UPDATE posthog_organizationmembership SET level = 15 WHERE user_id = 3; \
+             UPDATE posthog_person SET properties = '{\"plan\": \"there\"}', version = 9 WHERE id = 1",
+        )
+        .await;
+    let run = copied(&fixture).await;
+    let found = common::findings(&run.report());
+    for (start, text) in [
+        ("warning dashboards [Mine]", "its change counts"),
+        ("warning feature_flags [beta-ui]", "its change counts"),
+        ("warning organization_members", "The lower ones"),
+    ] {
+        let mut list = found.iter();
+        let is_there = list.any(|f| f.starts_with(start) && f.contains(text));
+        assert!(is_there, "{start}: {found:#?}");
+    }
+    let sql = "SELECT (SELECT name FROM dashboards WHERE id = 1) AS both, \
+               (SELECT name FROM feature_flags WHERE id = 1) AS flag, \
+               (SELECT active FROM feature_flags WHERE id = 1) AS active, \
+               (SELECT name FROM feature_flags WHERE id = 3) AS ours, \
+               (SELECT count(*) FROM feature_flags WHERE key = 'only-here') AS made, \
+               (SELECT is_active FROM users WHERE id = 3) AS locked_out, \
+               (SELECT level FROM organization_members WHERE user_id = 3) AS level, \
+               (SELECT count(*) FROM personal_api_keys WHERE id = 'key-390000') AS keys, \
+               (SELECT properties FROM persons WHERE \
+                   uuid = 'a6e21b41-7154-5e34-ae20-47017c663318') AS person, \
+               (SELECT count(*) FROM persons WHERE \
+                   uuid = '00000000-0000-4000-8000-000000000402') AS deleted";
+    let want = json!([{
+        "both": "Theirs", "flag": "Theirs", "active": false, "ours": "Mine", "made": 1,
+        "locked_out": false, "level": 1, "keys": 0, "deleted": 0,
+        "person": {"plan": "there", "own": 1},
+    }]);
+    assert_eq!(rows(&fixture, sql).await, want);
+    let kept = "SELECT entity, name, column_name, value FROM migration_replaced ORDER BY entity";
+    let kept = rows(&fixture, kept).await;
+    let row = |entity: &str, name: &str| json!({"entity": entity, "name": name, "column_name": "name", "value": "Mine"});
+    assert_eq!(
+        kept,
+        json!([row("dashboards", "Mine"), row("feature_flags", "beta-ui")])
+    );
+
+    // The same again says and keeps nothing more, and the second cutover works.
+    copied(&fixture).await;
+    let count = "SELECT count(*) FROM migration_replaced";
+    assert_eq!(rows(&fixture, count).await, json!([{"count": 2}]));
+    fixture.run(&["verify"]).await;
+    cut_over(&fixture).await;
+    assert!(!app_core::migration::is_open(&fixture.target).await.unwrap());
+    assert_eq!(rows(&fixture, sql).await, want);
+
+    // The way back is given up, and with it what is known of deleted people.
+    change(
+        &fixture,
+        "INSERT INTO erased_distinct_ids VALUES (1, '\\x01', now())",
+    )
+    .await;
+    let close = fixture.run(&["close"]).await;
+    assert_eq!(close.code, 0, "{}", close.said);
+    assert!(close.out.starts_with("1 hashes"), "{}", close.out);
+    let left = "SELECT count(*) FROM erased_distinct_ids";
+    assert_eq!(rows(&fixture, left).await, json!([{"count": 0}]));
+    let late = fixture.run(&["rollback", "--start"]).await;
+    assert!(
+        late.out.contains("1 persons were deleted here"),
+        "{}",
+        late.out
+    );
+    let refused = fixture.run(&["copy", "--events"]).await;
+    assert_eq!(refused.code, 1, "{}", refused.out);
+    let text = "--deleted-people-may-return";
+    assert!(refused.said.contains(text), "{}", refused.said);
+    assert_eq!(fixture.run(&["close"]).await.code, 2);
 }
 
 /// Tables that the fixtures do not have.
@@ -559,6 +726,125 @@ async fn links_tags_files_and_other_ways_in() {
 }
 
 /// Weeks can pass between the first copy and the last one.
+/// One bad value costs one row, and not the copy. What an earlier run has brought stays.
+#[tokio::test]
+async fn a_value_that_does_not_fit_costs_one_row() {
+    let fixture = Fixture::new("copy_bad_value").await;
+    // As a fork could have it, so that the source can hold what we cannot.
+    fixture
+        .sql(
+            "ALTER TABLE posthog_dashboard ALTER created_at TYPE text USING to_char(created_at, 'YYYY-MM-DD\"Z\"'); \
+             INSERT INTO posthog_dashboard (id, team_id, name, created_at) VALUES \
+             (901, 1, 'one', '2025-01-01Z'), (902, 1, 'two', '2025-01-01Z'), (903, 1, 'three', '2025-01-01Z')",
+        )
+        .await;
+    checked(&fixture).await;
+    copied(&fixture).await;
+    let sql = "SELECT name FROM dashboards WHERE id > 900 ORDER BY id";
+    let names = async || -> Vec<String> {
+        let rows = rows(&fixture, sql).await;
+        let rows = rows.as_array().unwrap().iter();
+        rows.map(|row| row["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    assert_eq!(names().await, ["one", "two", "three"]);
+
+    fixture
+        .sql(
+            "UPDATE posthog_dashboard SET name = name || ' new' WHERE id > 900; \
+             UPDATE posthog_dashboard SET created_at = '2025-13-45Z' WHERE id = 902; \
+             DELETE FROM posthog_dashboard WHERE id = 903; \
+             INSERT INTO posthog_dashboard (id, team_id, name, created_at) VALUES \
+             (904, 1, 'four', '2025-01-01Z'), (905, 1, 'never', 'no time')",
+        )
+        .await;
+    let said = async || -> Vec<String> {
+        let report = copied(&fixture).await.report();
+        let list = report["findings"].as_array().unwrap().iter();
+        let list = list.filter(|one| one["entity"] == "dashboards");
+        list.map(|one| format!("{} {} {}", one["severity"], one["reason"], one["count"]))
+            .collect()
+    };
+    let found = said().await;
+    let has = |found: &[String], start: &str, part: &str| {
+        let mut found = found.iter();
+        found.any(|one| one.starts_with(start) && one.contains(part))
+    };
+    assert!(
+        found.iter().any(|one| one.starts_with("\"blocker\"")
+            && one.contains("cannot store")
+            && one.ends_with(" 2")),
+        "{found:#?}"
+    );
+    assert!(
+        has(&found, "\"warning\"", "nothing was removed"),
+        "{found:#?}"
+    );
+    // The second one is as it was, and nothing was removed on a list with gaps.
+    assert_eq!(names().await, ["one new", "two", "three", "four"]);
+
+    let repair = "UPDATE posthog_dashboard SET created_at = '2025-01-01Z' WHERE id IN (902, 905)";
+    fixture.sql(repair).await;
+    let found = said().await;
+    assert!(!has(&found, "\"blocker\"", "cannot store"), "{found:#?}");
+    assert_eq!(names().await, ["one new", "two new", "four", "never"]);
+}
+
+/// Everybody who has the public token can send this, so it must not stop a migration.
+#[tokio::test]
+async fn properties_of_any_depth_are_copied() {
+    let fixture = Fixture::new("copy_deep").await;
+    let deep = "[".repeat(2000) + "]".repeat(2000).as_str();
+    fixture
+        .sql(&format!(
+            "INSERT INTO posthog_person (id, uuid, team_id, created_at, properties, is_identified, version, is_deleted) \
+             VALUES (1000, '00000000-0000-4000-9000-000000000001', 2, '2025-02-01Z', \
+                 '{{\"deep\": {deep}, \"plan\": {{\"n\": [1]}}}}', false, 0, false); \
+             INSERT INTO posthog_persondistinctid (id, distinct_id, person_id, team_id, version) \
+             VALUES (1000, 'deep-1', 1000, 2, 0); \
+             INSERT INTO posthog_group (id, team_id, group_type_index, group_key, group_properties, created_at, version) \
+             VALUES (1000, 1, 0, 'deep-group', '{{\"deep\": {deep}, \"name\": \"x\"}}', '2025-02-01Z', 0)"
+        ))
+        .await;
+    checked(&fixture).await;
+    let run = copied(&fixture).await;
+    let of = |run: &Run| -> Vec<String> {
+        let report = run.report();
+        let list = report["findings"].as_array().unwrap().iter();
+        let list = list.filter(|one| one["entity"] == "persons" || one["entity"] == "groups");
+        let list = list.filter(|one| one["severity"] != "info");
+        list.map(|one| format!("{} {} {}", one["severity"], one["entity"], one["reason"]))
+            .collect()
+    };
+    let found = of(&run);
+    let is_one = |entity: &str| {
+        let start = format!("\"warning\" \"{entity}\"");
+        let mut found = found.iter();
+        found.any(|one| one.starts_with(&start) && one.contains("more than 128 levels"))
+    };
+    assert!(is_one("persons") && is_one("groups"), "{found:#?}");
+    let person = rows(
+        &fixture,
+        "SELECT p.properties, d.distinct_id FROM persons p \
+         JOIN person_distinct_ids d ON d.person_id = p.id WHERE d.distinct_id = 'deep-1'",
+    );
+    let wanted = json!({"deep": deep, "plan": {"n": [1]}});
+    assert_eq!(
+        person.await,
+        json!([{"properties": wanted, "distinct_id": "deep-1"}])
+    );
+    let group = "SELECT properties FROM groups WHERE group_key = 'deep-group'";
+    let wanted = json!({"deep": deep, "name": "x"});
+    assert_eq!(rows(&fixture, group).await, json!([{"properties": wanted}]));
+    // The same is said to be the same.
+    let run = fixture.run(&["verify", "--format", "json"]).await;
+    let found = of(&run);
+    assert!(
+        !found.iter().any(|one| one.starts_with("\"blocker\"")),
+        "{found:#?}"
+    );
+}
+
 #[tokio::test]
 async fn brings_what_happened_between_two_runs() {
     let fixture = Fixture::new("copy_between").await;
@@ -896,5 +1182,109 @@ async fn flags_on_a_copied_cohort_work() {
     assert!(
         table.contains("\"gold\"") && table.contains("on, from the test"),
         "{table}"
+    );
+}
+
+/// What the source forbids to members is forbidden here too, and `check` says so.
+#[tokio::test]
+async fn settings_of_organisations_are_kept() {
+    let fixture = Fixture::new("copy_org_settings").await;
+    fixture
+        .sql(
+            "ALTER TABLE posthog_organization \
+               ADD IF NOT EXISTS members_can_invite boolean DEFAULT true, \
+               ADD IF NOT EXISTS members_can_create_projects boolean DEFAULT false, \
+               ADD IF NOT EXISTS members_can_use_personal_api_keys boolean NOT NULL DEFAULT true, \
+               ADD IF NOT EXISTS members_can_see_org_members boolean NOT NULL DEFAULT true, \
+               ADD IF NOT EXISTS allow_publicly_shared_resources boolean NOT NULL DEFAULT true, \
+               ADD IF NOT EXISTS enforce_verified_domains boolean, \
+               ADD IF NOT EXISTS read_only_mcp_access boolean NOT NULL DEFAULT false, \
+               ADD IF NOT EXISTS session_cookie_age integer, \
+               ADD IF NOT EXISTS available_product_features jsonb[]; \
+             CREATE TABLE IF NOT EXISTS posthog_organizationdomain (id uuid PRIMARY KEY, \
+               organization_id uuid, domain varchar(128), verified_at timestamptz); \
+             INSERT INTO posthog_organizationdomain (id, organization_id, domain, verified_at) \
+               SELECT gen_random_uuid(), o.id, d.domain, d.verified FROM posthog_organization o, \
+               (VALUES ('Example.test', now()), ('later.test', NULL)) d (domain, verified) \
+               WHERE o.slug = 'example-org'; \
+             UPDATE posthog_organization SET members_can_create_projects = true; \
+             UPDATE posthog_organization SET members_can_invite = false, \
+               members_can_create_projects = false, members_can_use_personal_api_keys = false, \
+               members_can_see_org_members = false, allow_publicly_shared_resources = false, \
+               enforce_verified_domains = true, read_only_mcp_access = true, \
+               session_cookie_age = 3600 WHERE slug = 'example-org'",
+        )
+        .await;
+    checked(&fixture).await;
+    let report = fixture.check().await;
+    let found = common::findings(&report);
+    let has = |start: &str, part: &str| {
+        let has = found
+            .iter()
+            .any(|f| f.starts_with(start) && f.contains(part));
+        assert!(has, "{start} {part}: {found:#?}");
+    };
+    for part in [
+        "may not invite others. This is kept",
+        "may not make projects. This is kept",
+        "may not see each other. This is kept",
+        "public links are off. This is kept",
+        "verified domains may enter. This is kept",
+    ] {
+        has("info access", part);
+    }
+    has("blocker access", "may only read through MCP");
+    has("warning access", "end sessions sooner");
+    assert!(!found.iter().any(|f| f.contains("no administrator has one")));
+
+    copied(&fixture).await;
+    let kept = "SELECT members_can_invite AS invite, members_can_create_projects AS make, \
+         members_can_use_personal_api_keys AS keys, members_can_see_org_members AS see, \
+         allow_publicly_shared_resources AS links, allowed_domains AS domains \
+         FROM organizations";
+    let strict = rows(&fixture, &format!("{kept} WHERE slug = 'example-org'")).await;
+    assert_eq!(
+        strict,
+        json!([{"invite": false, "make": false, "keys": false, "see": false, "links": false,
+            "domains": ["example.test"]}])
+    );
+
+    // Without a licence the source lets no member make projects, whatever the switch says.
+    fixture
+        .sql(
+            "UPDATE posthog_organization SET members_can_create_projects = true, \
+             members_can_invite = true, members_can_use_personal_api_keys = true, \
+             members_can_see_org_members = true, enforce_verified_domains = false",
+        )
+        .await;
+    copied(&fixture).await;
+    let open = rows(&fixture, &format!("{kept} WHERE slug = 'example-org'")).await;
+    let open = &open[0];
+    assert_eq!(
+        (&open["make"], &open["invite"]),
+        (&json!(false), &json!(true))
+    );
+    assert_eq!(
+        (&open["keys"], &open["domains"]),
+        (&json!(true), &Value::Null)
+    );
+    fixture
+        .sql(
+            "UPDATE posthog_organization SET available_product_features = \
+             ARRAY['{\"key\": \"organization_invite_settings\"}'::jsonb], \
+             enforce_verified_domains = true; \
+             UPDATE posthog_organizationdomain SET verified_at = NULL",
+        )
+        .await;
+    let report = fixture.check().await;
+    let found = common::findings(&report);
+    let closed = |f: &String| f.starts_with("blocker access") && f.contains("no administrator");
+    assert!(found.iter().any(closed), "{found:#?}");
+    checked(&fixture).await;
+    copied(&fixture).await;
+    let last = rows(&fixture, &format!("{kept} WHERE slug = 'example-org'")).await;
+    assert_eq!(
+        (&last[0]["make"], &last[0]["domains"]),
+        (&json!(true), &json!([]))
     );
 }

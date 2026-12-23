@@ -28,6 +28,7 @@ use wiremock::matchers::{method, path};
 use wiremock::{Mock, MockServer, ResponseTemplate};
 
 use crate::deliver::Deliver;
+use crate::events;
 use crate::export;
 use crate::internal::InternalEvent;
 use crate::reader::Reader;
@@ -101,6 +102,11 @@ impl World {
 
     /// Puts events into the log, and into ClickHouse as ingestion does.
     async fn send(&self, names: &[&str], stored: bool) -> Vec<Uuid> {
+        self.send_with(names, stored, r#"{"$browser":"Firefox"}"#)
+            .await
+    }
+
+    async fn send_with(&self, names: &[&str], stored: bool, properties: &str) -> Vec<Uuid> {
         let mut records = vec![];
         let mut rows = String::new();
         let mut uuids = vec![];
@@ -116,7 +122,7 @@ impl World {
                 ip: None,
                 historical_migration: false,
                 skip_person_processing: false,
-                properties: serde_json::from_str(r#"{"$browser":"Firefox"}"#).unwrap(),
+                properties: serde_json::from_str(properties).unwrap(),
             };
             let time = event.timestamp.format("%Y-%m-%d %H:%M:%S%.6f").to_string();
             let row = json!({"team_id": self.team.id, "uuid": event.uuid, "event": name,
@@ -222,6 +228,58 @@ async fn an_event_that_matches_is_sent_once() {
     assert_eq!(received[0].headers["x-key"], "s3cret");
     let body: Value = received[0].body_json().unwrap();
     assert_eq!(body, json!({"what": "paid", "who": "Ann"}));
+}
+
+/// Everybody can send events of many megabytes, so they are not all in memory at once.
+#[tokio::test]
+async fn large_events_are_loaded_one_after_the_other() {
+    let world = World::new().await;
+    let server = MockServer::start().await;
+    Mock::given(method("POST"))
+        .respond_with(ResponseTemplate::new(200))
+        .expect(4)
+        .mount(&server)
+        .await;
+    let id = world.ok("POST", "destinations", webhook(&server)).await["id"].clone();
+    let large = json!({"text": "x".repeat(5 << 20)}).to_string();
+    let mut uuids = world.send(&["paid"], true).await;
+    for _ in 0..3 {
+        uuids.extend(world.send_with(&["paid"], true, &large).await);
+    }
+    let gone = Uuid::new_v4();
+    let refs = uuids.iter().chain([&gone]).map(|uuid| events::EventRef {
+        uuid: *uuid,
+        event: "paid".into(),
+        timestamp: Utc::now(),
+    });
+    let refs: Vec<_> = refs.collect();
+    let loaded = events::load(&world.context.clickhouse, world.team.id, &refs).await;
+    let loaded = loaded.unwrap();
+    assert_eq!((loaded.events.len(), loaded.left.len()), (2, 2));
+    assert!(!loaded.left.contains(&gone));
+    let text = |uuid| {
+        loaded.events[uuid].properties["text"]
+            .as_str()
+            .unwrap()
+            .len()
+    };
+    assert_eq!(text(&uuids[1]), 5 << 20);
+
+    world.ingested().await;
+    let mut reader = Reader::new(world.context.clone());
+    let log = &world.context.log;
+    let end = log.bounds(Stream::Events).await.unwrap().end;
+    while log
+        .position(Stream::Events, Consumer::Destinations)
+        .await
+        .unwrap()
+        .committed
+        < end
+    {
+        reader.step(false).await.unwrap();
+    }
+    world.deliver(&id).await;
+    assert_eq!(world.statuses(&id).await, ["sent"; 4]);
 }
 
 #[tokio::test]

@@ -189,7 +189,7 @@ export const mock: MockFeature = (world) => {
     },
     'POST /api/organizations/:id/projects/': ({ params, body }) => {
       const owner = organization(params.id)
-      requireAdmin(owner.membership_level)
+      if (!owner.members_can_create_projects) requireAdmin(owner.membership_level)
       const id = nextId++
       const team = {
         id,
@@ -202,7 +202,7 @@ export const mock: MockFeature = (world) => {
       const project = {
         id,
         name: String(body.name),
-        effective_membership_level: owner.membership_level,
+        effective_membership_level: Math.max(owner.membership_level, LEVELS.admin),
         environments: [team],
       }
       owner.projects.push(project)

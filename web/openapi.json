@@ -1275,7 +1275,7 @@
         "tags": [
           "organizations"
         ],
-        "summary": "Needs an admin, and a session to change `enforce_2fa`.",
+        "summary": "Needs an admin, and a session to change anything but the name.",
         "operationId": "updateOrganization",
         "parameters": [
           {
@@ -1401,7 +1401,7 @@
         "tags": [
           "organizations"
         ],
-        "summary": "Needs an admin. Invites above the caller's level are left out.",
+        "summary": "Needs an admin, or `members_can_invite`: then only one's own. Invites above the\ncaller's level are left out.",
         "operationId": "listInvites",
         "parameters": [
           {
@@ -1458,7 +1458,7 @@
         "tags": [
           "organizations"
         ],
-        "summary": "Needs an admin. Works for 3 days, and replaces an earlier invite for the same\naddress. Needs a session.",
+        "summary": "Needs an admin, or `members_can_invite`, and a session. Works for 3 days, and replaces\nan earlier invite for the same address. Members only replace their own.",
         "operationId": "createInvite",
         "parameters": [
           {
@@ -1508,7 +1508,7 @@
         "tags": [
           "organizations"
         ],
-        "summary": "Needs an admin. An invite above the caller's level is not found.",
+        "summary": "Needs an admin, or `members_can_invite`: then only one's own. An invite above the\ncaller's level is not found.",
         "operationId": "deleteInvite",
         "parameters": [
           {
@@ -1549,7 +1549,7 @@
         "tags": [
           "organizations"
         ],
-        "summary": "Every member can see the others.",
+        "summary": "Every member can see the others, unless `members_can_see_org_members` is off.",
         "operationId": "listMembers",
         "parameters": [
           {
@@ -1827,7 +1827,7 @@
         "tags": [
           "projects"
         ],
-        "summary": "Needs an admin. The project gets one environment with the same id.",
+        "summary": "Needs an admin, or `members_can_create_projects`. The project gets one environment with\nthe same id. A member who makes one is an admin of the project.",
         "operationId": "createOrganizationProject",
         "parameters": [
           {
@@ -2149,7 +2149,7 @@
         "tags": [
           "projects"
         ],
-        "summary": "In the current organisation. Needs an admin of it.",
+        "summary": "In the current organisation. Needs an admin of it, or `members_can_create_projects`.",
         "operationId": "createProject",
         "requestBody": {
           "content": {
@@ -25693,7 +25693,7 @@
           },
           "send_email": {
             "type": "boolean",
-            "description": "Default true. With false the answer has the link."
+            "description": "Default true. With false the answer has the link. Not possible if the organisation\nhas `allowed_domains`, as only the mail shows that the address is theirs."
           },
           "target_email": {
             "type": "string"
@@ -30502,11 +30502,28 @@
           "created_at",
           "membership_level",
           "enforce_2fa",
+          "members_can_create_projects",
+          "members_can_invite",
+          "members_can_use_personal_api_keys",
+          "members_can_see_org_members",
+          "allow_publicly_shared_resources",
+          "allowed_domains",
           "member_count",
           "projects",
           "teams"
         ],
         "properties": {
+          "allow_publicly_shared_resources": {
+            "type": "boolean",
+            "description": "Without it no link works for people without an account. Pages of surveys do."
+          },
+          "allowed_domains": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Only people with an address of these domains get in. Empty: everybody can. With a mail\nserver, invites then only go out by mail. Without one nobody proves an address."
+          },
           "created_at": {
             "type": "string",
             "format": "date-time"
@@ -30522,6 +30539,22 @@
           "member_count": {
             "type": "integer",
             "format": "int64"
+          },
+          "members_can_create_projects": {
+            "type": "boolean",
+            "description": "Without it only admins can."
+          },
+          "members_can_invite": {
+            "type": "boolean",
+            "description": "As members, and they only see their own invites. Without it only admins can."
+          },
+          "members_can_see_org_members": {
+            "type": "boolean",
+            "description": "Without it members see themselves, and those who are listed in the same project."
+          },
+          "members_can_use_personal_api_keys": {
+            "type": "boolean",
+            "description": "Without it only those of admins work here. Flags for server SDKs work with any."
           },
           "membership_level": {
             "type": "integer",
@@ -32976,13 +33009,9 @@
                   "required": [
                     "feature_flag_keys",
                     "iteration_start_dates",
-                    "enable_iframe_embedding",
                     "user_access_level"
                   ],
                   "properties": {
-                    "enable_iframe_embedding": {
-                      "type": "boolean"
-                    },
                     "feature_flag_keys": {
                       "type": "array",
                       "items": {
@@ -32996,6 +33025,13 @@
                         "type": "string",
                         "format": "date-time"
                       }
+                    },
+                    "response_sampling_daily_limits": {
+                      "type": [
+                        "string",
+                        "null"
+                      ],
+                      "description": "The plan of the first interval, as JSON in a text."
                     },
                     "user_access_level": {
                       "type": "string"
@@ -36393,6 +36429,7 @@
           "type",
           "base_language",
           "repeat_until_stopped",
+          "enable_iframe_embedding",
           "archived",
           "created_at",
           "updated_at"
@@ -36443,6 +36480,10 @@
           "description": {
             "type": "string",
             "description": "Notes for the team. SDKs never get them."
+          },
+          "enable_iframe_embedding": {
+            "type": "boolean",
+            "description": "Whether other sites may show its page inside theirs."
           },
           "enable_partial_responses": {
             "type": [
@@ -36511,6 +36552,14 @@
           "name": {
             "type": "string"
           },
+          "paused_until": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "The day has enough responses."
+          },
           "questions": {
             "type": [
               "array",
@@ -36522,6 +36571,35 @@
           },
           "repeat_until_stopped": {
             "type": "boolean"
+          },
+          "response_sampling_interval": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "response_sampling_interval_type": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`day`, `week` or `month`."
+          },
+          "response_sampling_limit": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32"
+          },
+          "response_sampling_start_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "format": "date-time",
+            "description": "It gets `response_sampling_limit` responses in each interval, spread over its days."
           },
           "responses_limit": {
             "type": [
@@ -36560,7 +36638,7 @@
           },
           "type": {
             "type": "string",
-            "description": "`popover`, `widget` or `api`."
+            "description": "`popover`, `widget`, `api`, or `external_survey` for a page of its own."
           },
           "updated_at": {
             "type": "string",
@@ -36604,6 +36682,14 @@
               "null"
             ],
             "description": "Notes for the team. SDKs never get them.",
+            "default": null
+          },
+          "enable_iframe_embedding": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Whether other sites may show the page of an `external_survey` inside theirs.",
             "default": null
           },
           "enable_partial_responses": {
@@ -36691,13 +36777,37 @@
             ],
             "default": null
           },
+          "response_sampling_interval": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "default": null
+          },
+          "response_sampling_interval_type": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "`day`, `week` or `month`.",
+            "default": null
+          },
           "response_sampling_limit": {
             "type": [
               "integer",
               "null"
             ],
-            "format": "int64",
-            "description": "Not supported.",
+            "format": "int32",
+            "description": "So many responses in each interval, spread evenly over its days. Null or 0 for no\nlimit.",
+            "default": null
+          },
+          "response_sampling_start_date": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "The first interval begins then. Now, if it is left out.",
             "default": null
           },
           "responses_limit": {
@@ -36751,7 +36861,7 @@
               "string",
               "null"
             ],
-            "description": "`popover`, `widget` or `api`.",
+            "description": "`popover`, `widget`, `api`, or `external_survey` for a page of its own.",
             "default": null
           }
         }
@@ -36819,13 +36929,9 @@
             "required": [
               "feature_flag_keys",
               "iteration_start_dates",
-              "enable_iframe_embedding",
               "user_access_level"
             ],
             "properties": {
-              "enable_iframe_embedding": {
-                "type": "boolean"
-              },
               "feature_flag_keys": {
                 "type": "array",
                 "items": {
@@ -36839,6 +36945,13 @@
                   "type": "string",
                   "format": "date-time"
                 }
+              },
+              "response_sampling_daily_limits": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "The plan of the first interval, as JSON in a text."
               },
               "user_access_level": {
                 "type": "string"
@@ -37699,12 +37812,53 @@
       "UpdateOrganization": {
         "type": "object",
         "properties": {
+          "allow_publicly_shared_resources": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "allowed_domains": {
+            "type": [
+              "array",
+              "null"
+            ],
+            "items": {
+              "type": "string"
+            },
+            "description": "Such as `example.com`, which does not include `mail.example.com`. Has to include that\nof the caller. Empty: everybody can get in."
+          },
           "enforce_2fa": {
             "type": [
               "boolean",
               "null"
             ],
             "description": "Only someone with a second factor can turn this on."
+          },
+          "members_can_create_projects": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "members_can_invite": {
+            "type": [
+              "boolean",
+              "null"
+            ],
+            "description": "Turning it off also deletes the open invites of members."
+          },
+          "members_can_see_org_members": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "members_can_use_personal_api_keys": {
+            "type": [
+              "boolean",
+              "null"
+            ]
           },
           "name": {
             "type": [
@@ -37984,6 +38138,13 @@
                 "type": "null"
               }
             ]
+          },
+          "organization_refusal": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "Why `organization` is null, if a setting of it keeps the user out."
           },
           "organizations": {
             "type": "array",

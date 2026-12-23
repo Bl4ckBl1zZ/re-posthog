@@ -1,0 +1,307 @@
+//! Keeps the ClickHouse table `sessions` equal to the events that it is made from.
+//!
+//! New events add to it by themselves: see `migrations/clickhouse/0013_sessions.sql`.
+//! Whatever deletes stored events first [`mark`]s their sessions, and [`refresh`] makes
+//! these again afterwards. Marks stay in a table until that is done, also over a crash.
+//! Events that arrive in between do no harm: the same event can be added twice.
+
+use std::time::Duration;
+
+use app_core::clickhouse::{ClickHouse, Statement};
+use app_core::context::Context;
+use app_core::jobs::{JobError, JobHandler};
+use app_core::migration;
+use async_trait::async_trait;
+use serde::Deserialize;
+use serde_json::Value;
+use tokio_util::sync::CancellationToken;
+
+use crate::events::{Alone, Retry, TIMEOUT};
+
+const MIGRATION: &str = include_str!("../../../migrations/clickhouse/0013_sessions.sql");
+
+/// Days that the daily check compares. Later changes of older events are marked.
+const CHECKED_DAYS: u32 = 3;
+
+/// The view's query, for the events that meet `condition`.
+fn made_from_events(condition: &str) -> String {
+    let view = MIGRATION
+        .split("TO sessions AS\n")
+        .nth(1)
+        .unwrap_or_default();
+    let query = view.trim_end().trim_end_matches(';');
+    // Without FINAL, an event that was replaced would count with its old values.
+    let query = query.replace("FROM events AS e", "FROM events AS e FINAL");
+    let condition = format!("WHERE ({condition}) AND e.session_id != ''");
+    query.replace("WHERE e.session_id != ''", &condition)
+}
+
+/// Remembers the sessions of all events that meet `condition`. Run this before they are
+/// changed, with the parameters of the condition.
+pub(crate) fn mark<'a>(clickhouse: &'a ClickHouse, condition: &str) -> Statement<'a> {
+    let sql = format!(
+        "INSERT INTO sessions_changed (day, team_id, session_key)
+         SELECT DISTINCT toDate(timestamp), team_id, cityHash64(session_id)
+         FROM events WHERE ({condition}) AND session_id != ''"
+    );
+    clickhouse.statement(sql).timeout(TIMEOUT)
+}
+
+fn limited(statement: Statement<'_>) -> Statement<'_> {
+    statement
+        .timeout(TIMEOUT)
+        .setting("max_threads", 2)
+        .setting("max_bytes_before_external_group_by", 300_000_000)
+        .setting("max_partitions_per_insert_block", 0)
+}
+
+#[derive(Deserialize)]
+struct Marked {
+    day: String,
+    until: String,
+}
+
+/// Makes all marked sessions again. Every job that takes the lock does this first, for
+/// marks that a crash has left.
+pub(crate) async fn refresh(
+    context: &Context,
+    alone: &mut Alone,
+    stop: &CancellationToken,
+) -> Result<(), Retry> {
+    let clickhouse = &context.clickhouse;
+    // Parts of sessions may be there twice while this goes on, which does no harm.
+    let marked = clickhouse.statement(
+        "SELECT toString(day) AS day, toString(toUnixTimestamp64Micro(max(marked_at))) AS until
+         FROM sessions_changed GROUP BY day ORDER BY day DESC",
+    );
+    for Marked { day, until } in marked.rows::<Marked>().await? {
+        let marks = "SELECT team_id, session_key FROM sessions_changed
+             WHERE day = {day:Date} AND marked_at <= fromUnixTimestamp64Micro({until:Int64}, 'UTC')";
+        let run = |sql: String| {
+            let statement = limited(clickhouse.statement(sql));
+            statement.param("day", &day).param("until", &until)
+        };
+        let remove = format!("day = {{day:Date}} AND (team_id, session_key) IN ({marks})");
+        clickhouse
+            .delete_rows("sessions", &remove, TIMEOUT, |statement| {
+                statement.param("day", &day).param("until", &until)
+            })
+            .await?;
+        let condition = format!(
+            "toDate(timestamp) = {{day:Date}} AND (team_id, cityHash64(e.session_id)) IN ({marks})"
+        );
+        let add = format!("INSERT INTO sessions {}", made_from_events(&condition));
+        run(add).execute().await?;
+        let done = "ALTER TABLE sessions_changed DELETE WHERE day = {day:Date}
+             AND marked_at <= fromUnixTimestamp64Micro({until:Int64}, 'UTC')";
+        alone.change(run(done.into()), stop).await?;
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct Different {
+    day: String,
+    team_id: String,
+    session_key: String,
+}
+
+/// A query for sessions that differ from their events. `events` and `sessions` are
+/// conditions for the same part of both.
+fn differing(events: &str, sessions: &str) -> String {
+    // The states of argMin are compared by their value.
+    let row =
+        "cityHash64(distinct_id, person_id, started_at, ended_at, arraySort(pages), is_clicked,
+        ifNull(least_page, 0), ifNull(greatest_page, 0),
+        finalizeAggregation(first_event), ifNull(finalizeAggregation(entry_url), '-'),
+        ifNull(finalizeAggregation(end_url), '-'), finalizeAggregation(click_url))";
+    let from_events = made_from_events(events);
+    format!(
+        "SELECT toString(day) AS day, team_id, session_key FROM (
+             SELECT day, team_id, session_key, 1 AS side, {row} AS value FROM ({from_events})
+             UNION ALL
+             SELECT day, team_id, session_key, 2 AS side, {row} AS value
+             FROM (SELECT * FROM sessions FINAL WHERE {sessions})
+         ) GROUP BY day, team_id, session_key
+         HAVING groupBitXorIf(value, side = 1) != groupBitXorIf(value, side = 2)
+             OR countIf(side = 1) != countIf(side = 2)"
+    )
+}
+
+/// Marks sessions of the last days that differ from their events. Returns how many.
+async fn compare(clickhouse: &ClickHouse, days: u32) -> Result<usize, Retry> {
+    let mut marked = 0;
+    for ago in 0..days {
+        let of_day = format!("toDate(timestamp) = toDate(now('UTC')) - {ago}");
+        // Events that are arriving now can be in one of both only.
+        let sql = format!(
+            "SELECT day, toString(team_id) AS team_id, toString(session_key) AS session_key
+             FROM ({}) WHERE (team_id, session_key) NOT IN (
+                 SELECT team_id, cityHash64(session_id) FROM events
+                 WHERE {of_day} AND created_at >= now() - INTERVAL 1 HOUR AND session_id != '')
+             LIMIT 100000",
+            differing(&of_day, &format!("day = toDate(now('UTC')) - {ago}"))
+        );
+        let found = limited(clickhouse.statement(sql)).rows::<Different>();
+        let found = found.await?;
+        for part in found.chunks(2_000) {
+            let rows = part.iter().map(|one| {
+                let Different {
+                    day,
+                    team_id,
+                    session_key,
+                } = one;
+                format!("('{day}', {team_id}, {session_key})")
+            });
+            let rows = rows.collect::<Vec<_>>().join(", ");
+            let sql =
+                format!("INSERT INTO sessions_changed (day, team_id, session_key) VALUES {rows}");
+            clickhouse.statement(sql).execute().await?;
+        }
+        marked += found.len();
+    }
+    Ok(marked)
+}
+
+/// How many sessions of a team are not what its events say.
+#[cfg(test)]
+pub(crate) async fn wrong(clickhouse: &ClickHouse, team: app_core::ids::TeamId) -> String {
+    let own = format!("team_id = {team}");
+    let sql = format!("SELECT count() FROM ({})", differing(&own, &own));
+    let found = clickhouse.statement(sql).execute().await.unwrap();
+    String::from_utf8_lossy(&found).trim().to_owned()
+}
+
+async fn is_empty(clickhouse: &ClickHouse, table: &str) -> Result<bool, Retry> {
+    let rows = clickhouse.statement(format!("SELECT 1 FROM {table} LIMIT 1"));
+    Ok(rows.execute().await?.is_empty())
+}
+
+/// Makes the sessions of all days from their events, and then says that the table can be
+/// used. After a stop it begins again.
+async fn fill(clickhouse: &ClickHouse, stop: &CancellationToken) -> Result<(), Retry> {
+    #[derive(Deserialize)]
+    struct Day {
+        day: String,
+    }
+    // What is there can have values of events that were replaced since. Events that arrive
+    // from now on add their sessions, and it does no harm if they are read below as well.
+    let empty = clickhouse.statement("TRUNCATE TABLE sessions");
+    empty.timeout(TIMEOUT).execute().await?;
+    let days = clickhouse.statement(
+        "SELECT DISTINCT toString(toDate(timestamp)) AS day FROM events
+         WHERE session_id != '' ORDER BY day DESC",
+    );
+    for Day { day } in days.timeout(TIMEOUT).rows::<Day>().await? {
+        let query = made_from_events("toDate(timestamp) = {day:Date}");
+        let add = clickhouse.statement(format!("INSERT INTO sessions {query}"));
+        tokio::select! {
+            () = stop.cancelled() => return Err("stopped".into()),
+            done = limited(add).param("day", &day).execute() => { done?; }
+        }
+    }
+    let ready = "INSERT INTO sessions_ready VALUES (now64(6, 'UTC'))";
+    clickhouse.statement(ready).execute().await?;
+    Ok(())
+}
+
+/// Lets queries read the events, until the next run of [`KeepSessions`] has made all
+/// sessions again.
+pub async fn forget(clickhouse: &ClickHouse) -> Result<(), app_core::clickhouse::Error> {
+    let ready = clickhouse.statement("TRUNCATE TABLE sessions_ready");
+    ready.execute().await.map(drop)
+}
+
+/// Fills the table, and makes again what is marked.
+pub(crate) struct KeepSessions;
+
+#[async_trait]
+impl JobHandler for KeepSessions {
+    fn kind(&self) -> &'static str {
+        "persons.keep_sessions"
+    }
+
+    fn every(&self) -> Option<Duration> {
+        Some(Duration::from_secs(300))
+    }
+
+    fn max_parallel(&self) -> usize {
+        1
+    }
+
+    async fn run(
+        &self,
+        context: &Context,
+        _payload: Value,
+        stop: CancellationToken,
+    ) -> Result<(), JobError> {
+        keep(context, &stop).await.map_err(|error| error.0)
+    }
+}
+
+pub(crate) async fn keep(context: &Context, stop: &CancellationToken) -> Result<(), Retry> {
+    let clickhouse = &context.clickhouse;
+    let is_ready = !is_empty(clickhouse, "sessions_ready").await?;
+    // A migration writes events again, with other values. All sessions are made again
+    // when it is over, and queries do not read them before that.
+    if migration::is_open(&context.postgres).await? {
+        if is_ready {
+            forget(clickhouse).await?;
+        }
+        return Ok(());
+    }
+    if is_ready && is_empty(clickhouse, "sessions_changed").await? {
+        return Ok(());
+    }
+    let mut alone = Alone::wait(context, stop).await?;
+    if !is_ready {
+        fill(clickhouse, stop).await?;
+    }
+    refresh(context, &mut alone, stop).await
+}
+
+/// Compares the last days with the events, once a day.
+pub(crate) struct CheckSessions;
+
+#[async_trait]
+impl JobHandler for CheckSessions {
+    fn kind(&self) -> &'static str {
+        "persons.check_sessions"
+    }
+
+    fn every(&self) -> Option<Duration> {
+        Some(Duration::from_secs(86_400))
+    }
+
+    fn max_parallel(&self) -> usize {
+        1
+    }
+
+    async fn run(
+        &self,
+        context: &Context,
+        _payload: Value,
+        stop: CancellationToken,
+    ) -> Result<(), JobError> {
+        let checked = check(context, &stop).await;
+        checked.map(drop).map_err(|error| error.0)
+    }
+}
+
+/// Returns how many were wrong.
+pub(crate) async fn check(context: &Context, stop: &CancellationToken) -> Result<usize, Retry> {
+    if is_empty(&context.clickhouse, "sessions_ready").await? {
+        return Ok(0);
+    }
+    let mut alone = Alone::wait(context, stop).await?;
+    refresh(context, &mut alone, stop).await?;
+    let wrong = compare(&context.clickhouse, CHECKED_DAYS).await?;
+    if wrong > 0 {
+        tracing::warn!(
+            sessions = wrong,
+            "sessions differed from their events and are made again"
+        );
+        refresh(context, &mut alone, stop).await?;
+    }
+    Ok(wrong)
+}

@@ -94,7 +94,8 @@ class Accepted:
     ranked_by_all optional, for the rows of retention: see `is_ranked_by_all`. The name of
                   the same question without a limit, in the same section
     ours    optional, for all `rows` or `people` of an answer: the `fingerprint` of what b
-            must have. For answers of ours that somebody has counted again. The failure
+            must have, or a list of them for several questions. `more` and `lost_hour` must
+            hold too. For answers of ours that somebody has counted again. The failure
             of the comparison names the new one, count again before you take it over
     """
 
@@ -112,6 +113,12 @@ class Accepted:
             if "ours" in rule and parts[-1] not in ("rows", "people"):
                 raise ValueError(f"`ours` is for rows or people: {rule['path']}")
         self.used = collections.Counter()
+        self.where = collections.defaultdict(set)   # question -> the rules it needed
+        self.reordered = set()   # questions with equal numbers in another order
+
+    def use(self, index, path):
+        self.used[index] += 1
+        self.where["/".join(path.split("/")[:2])].add(index)
 
     def find(self, path, a, b, person_ids=()):
         if has_error(a) or has_error(b) or is_refused(b):
@@ -123,7 +130,7 @@ class Accepted:
                 continue
             if "within" in rule and not (is_number(a) and is_number(b) and abs(a - b) <= rule["within"]):
                 continue
-            if rule.get("more") and not (isinstance(a, list) and isinstance(b, list) and not collections.Counter(map(str, b)) - collections.Counter(map(str, a))):
+            if rule.get("more") and not has_all(a, b):
                 continue
             if rule.get("cut") and not (isinstance(a, str) and isinstance(b, str) and a == re.sub(r"\.\d+", ".000", b)):
                 continue
@@ -135,7 +142,7 @@ class Accepted:
                 key = rule["path"].rsplit("/", 1)[1]
                 if not self.expected or not all(self.expected.was_sent(person_ids, key, value) for value in (a, b)):
                     continue
-            self.used[index] += 1
+            self.use(index, path)
             return rule
         return None
 
@@ -147,8 +154,9 @@ class Accepted:
         for index, rule in enumerate(self.rules):
             field = rule["path"].rsplit("/", 1)[1]
             if "ours" in rule and field in a and field in b and a[field] != b[field] and same_path(f"{path}/{field}", rule["path"]) \
-                    and fingerprint(b[field]) == rule["ours"]:
-                self.used[index] += 1
+                    and fingerprint(b[field]) in ([rule["ours"]] if isinstance(rule["ours"], str) else rule["ours"]) \
+                    and (not rule.get("more") or has_all(a[field], b[field])) and (not rule.get("lost_hour") or is_lost_hour(a[field], b[field])):
+                self.use(index, path)
                 b[field] = a[field]
                 return 1
         if a.get("rows") == b.get("rows"):
@@ -157,10 +165,14 @@ class Accepted:
             if "ranked_by_all" not in rule or not same_path(f"{path}/rows", rule["path"]):
                 continue
             if is_ranked_by_all(a.get("rows"), b.get("rows"), (answers.get(rule["ranked_by_all"]) or {}).get("rows")):
-                self.used[index] += 1
+                self.use(index, path)
                 b["rows"] = a["rows"]
                 return 1
         return 0
+
+
+def has_all(a, b):
+    return isinstance(a, list) and isinstance(b, list) and not collections.Counter(map(str, b)) - collections.Counter(map(str, a))
 
 
 def fingerprint(value):
@@ -170,7 +182,8 @@ def fingerprint(value):
             return {key: plain(inner) for key, inner in one.items()}
         if isinstance(one, list):
             return [plain(inner) for inner in one]
-        return f"{one:.9g}" if is_number(one) else one
+        # First without the noise of floating point, or 1.00000000499999 and 1.000000005 are two.
+        return f"{float(f'{one:.13g}'):.9g}" if is_number(one) else one
 
     return hashlib.sha256(json.dumps(plain(value), sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
 
@@ -309,7 +322,8 @@ def compare(a, b, accepted=None, sections=None):
         if section in ("wide", "random", "web"):
             sides = [tidy_rows(side) for side in sides]
             for name in sides[0].keys() & sides[1].keys():
-                in_order_of(sides[0][name], sides[1][name])
+                if in_order_of(sides[0][name], sides[1][name]):
+                    accepted.reordered.add(f"{section}/{name}")
         if section in ("wide", "random", "web", "people"):
             sides = [sides[0], {name: dict(answer) if isinstance(answer, dict) else answer for name, answer in sides[1].items()}]
             for name in sides[0].keys() & sides[1].keys():
@@ -331,6 +345,27 @@ def compare(a, b, accepted=None, sections=None):
     return failures, fine, notes
 
 
+def tally(a, failures, accepted):
+    """For each section of answers: how many questions are plainly equal, equal by a rule
+    (and by which), refused by a, or different. Equal ones whose rows with the same number
+    came in another order are named too."""
+    different = {"/".join(path.split("/")[:2]) for path, *_ in failures}
+    lines = []
+    for section, answers in a.items():
+        if section == "meta" or not isinstance(answers, dict):
+            continue
+        names = {f"{section}/{name}": answer for name, answer in answers.items()}
+        refused = {name for name, answer in names.items() if is_refused(answer)}
+        other = (accepted.reordered & names.keys()) - different - accepted.where.keys()
+        wrong = {name for name in different if name.split("/")[0] == section} - refused
+        ruled = {name for name in names if accepted.where.get(name)} - wrong - refused
+        lines.append(f"{section}: {len(names)} questions, {len(names) - len(wrong & names.keys()) - len(ruled) - len(refused)} equal ({len(other)} but for the order of ties), "
+                     f"{len(ruled)} equal by a rule, {len(refused)} refused by a, {len(wrong)} different")
+        by = collections.Counter(index for name in ruled for index in accepted.where[name])
+        lines += [f"    {count:4} by {accepted.rules[index]['path']}" for index, count in by.most_common()]
+    return lines
+
+
 def tidy_rows(value):
     """A field that is null and one that is not there are the same to every client.
     And without the column of the tables of web analytics that is always empty: the web
@@ -350,13 +385,14 @@ def in_order_of(a, b):
     """PostHog lists breakdown values with the same number in any order. Puts the rows of
     b in the order of a if they are for the same values, and the numbers they are sorted
     by come in the same order on both sides. So only equal ones can change places.
-    Retention is left as it is: equal values come by name there, on both sides."""
+    Retention is left as it is: equal values come by name there, on both sides.
+    True if some did."""
     rows = [side.get("rows") for side in (a, b) if isinstance(side, dict)]
     if len(rows) != 2 or not all(isinstance(side, list) and side for side in rows) or all(by_breakdown(side) for side in rows):
-        return
+        return False
     steps = [[row if isinstance(row, list) else [row] for row in side] for side in rows]
     if not all(row and isinstance(row[0], dict) and "breakdown_value" in row[0] for side in steps for row in side):
-        return
+        return False
     names = [[json.dumps([row[0].get(key) for key in ("breakdown_value", "compare_label", "order", "status", "date", "label")]) if len(row) == 1
               else json.dumps(row[0]["breakdown_value"]) for row in side] for side in steps]
     sizes = [[(row[-1].get("count"), row[-1].get("aggregated_value")) for row in side] for side in steps]
@@ -364,6 +400,8 @@ def in_order_of(a, b):
             and all(size != (None, None) for size in sizes[0]):   # else nothing says what the order is by
         found = dict(zip(names[1], rows[1]))
         b["rows"] = [found[name] for name in names[0]]
+        return names[0] != names[1]
+    return False
 
 
 def report(failures, limit=5):
