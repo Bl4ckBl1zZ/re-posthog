@@ -2161,6 +2161,23 @@ export interface paths {
         patch: operations["updateHome"];
         trace?: never;
     };
+    "/api/projects/{team_id}/ingestion_warnings": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** The kinds of warnings of the last days, the latest first. */
+        get: operations["listIngestionWarnings"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/projects/{team_id}/insight_variables/": {
         parameters: {
             query?: never;
@@ -4163,6 +4180,23 @@ export interface components {
             version: string;
             /** @description Changes when the embedded web app changes. */
             web_version: string;
+        };
+        IngestionWarning: {
+            /**
+             * Format: int64
+             * @description In all of the days.
+             */
+            count: number;
+            /** Format: date-time */
+            last_seen_at: string;
+            /** @description One number for each day in UTC, the oldest first. */
+            per_day: number[];
+            /** @description About the last event, such as its `uuid`. */
+            sample: Record<string, never>;
+            type: string;
+        };
+        IngestionWarnings: {
+            results: components["schemas"]["IngestionWarning"][];
         };
         InstanceStatus: {
             can_send_mail: boolean;
@@ -12948,6 +12982,54 @@ export interface operations {
                 };
             };
             400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+        };
+    };
+    listIngestionWarnings: {
+        parameters: {
+            query?: {
+                /** @description How many days, today included. At most 90; 30 if not given. */
+                days?: number;
+            };
+            header?: never;
+            path: {
+                team_id: number;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["IngestionWarnings"];
+                };
+            };
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            401: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["ErrorBody"];
+                };
+            };
+            404: {
                 headers: {
                     [name: string]: unknown;
                 };

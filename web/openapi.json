@@ -10457,6 +10457,74 @@
         }
       }
     },
+    "/api/projects/{team_id}/ingestion_warnings": {
+      "get": {
+        "tags": [
+          "ingestion_warnings"
+        ],
+        "summary": "The kinds of warnings of the last days, the latest first.",
+        "operationId": "listIngestionWarnings",
+        "parameters": [
+          {
+            "name": "team_id",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "type": "integer",
+              "format": "int64"
+            }
+          },
+          {
+            "name": "days",
+            "in": "query",
+            "description": "How many days, today included. At most 90; 30 if not given.",
+            "required": false,
+            "schema": {
+              "type": "integer",
+              "format": "int32"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/IngestionWarnings"
+                }
+              }
+            }
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ErrorBody"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/api/projects/{team_id}/insight_variables/": {
       "get": {
         "tags": [
@@ -18385,6 +18453,56 @@
           "web_version": {
             "type": "string",
             "description": "Changes when the embedded web app changes."
+          }
+        }
+      },
+      "IngestionWarning": {
+        "type": "object",
+        "required": [
+          "type",
+          "count",
+          "last_seen_at",
+          "per_day",
+          "sample"
+        ],
+        "properties": {
+          "count": {
+            "type": "integer",
+            "format": "int64",
+            "description": "In all of the days."
+          },
+          "last_seen_at": {
+            "type": "string",
+            "format": "date-time"
+          },
+          "per_day": {
+            "type": "array",
+            "items": {
+              "type": "integer",
+              "format": "int64"
+            },
+            "description": "One number for each day in UTC, the oldest first."
+          },
+          "sample": {
+            "type": "object",
+            "description": "About the last event, such as its `uuid`."
+          },
+          "type": {
+            "type": "string"
+          }
+        }
+      },
+      "IngestionWarnings": {
+        "type": "object",
+        "required": [
+          "results"
+        ],
+        "properties": {
+          "results": {
+            "type": "array",
+            "items": {
+              "$ref": "#/components/schemas/IngestionWarning"
+            }
           }
         }
       },
