@@ -133,7 +133,6 @@
     "annotationsScope": { "what": "annotations that a chart shows: which ones, or none" },
     "annotationsStyle": { "what": "how annotations are drawn", "same": ["markers"] },
     "chartStyle": { "what": "curve and colours of the lines" },
-    "confidenceLevel": { "what": "confidence interval around a line", "only_with": "showConfidenceIntervals" },
     "detailedResultsAggregationType": { "what": "total, average or median in the table" },
     "legendPosition": { "what": "place of the legend", "same": ["bottom"], "only_with": "showLegend" },
     "metricChangeDecreaseColor": { "what": "colours of a single number" },
@@ -141,9 +140,7 @@
     "metricColorByDirection": { "what": "colours of a single number", "same": [false] },
     "metricLineDecreaseColor": { "what": "colours of a single number" },
     "metricLineIncreaseColor": { "what": "colours of a single number" },
-    "showAlertThresholdLines": { "what": "line of an alert on the chart", "same": [false] },
     "showAnnotations": { "what": "annotations that a chart shows: which ones, or none", "same": [true] },
-    "showConfidenceIntervals": { "what": "confidence interval around a line", "same": [false] },
     "showLabelsOnSeries": { "what": "names on the lines", "same": [false] },
     "stackBreakdownValues": { "what": "breakdown values stacked in one bar", "same": [false] }
   },
