@@ -17,7 +17,12 @@ log received since. Do it within the time the log keeps events.
 Updating the database should take seconds with 90 million events too: new columns are
 only announced, which does not depend on the number of events, and ClickHouse fills them
 when it merges. Measured with 4 million events in 384 parts: 0.2 s for the files 0006 and
-0007. Until the merge, queries read the old events as slowly as before. A test checks that
+0007. Until the merge, queries read the old events as slowly as before. The exception is 0010: filters on
+`$` properties without a column, such as `$os_version`, are 5 to 6 times slower on events from
+before it until these are merged (100,000 events: 1.7 s instead of 0.3 s, and 0.07 s after the
+merge). Months that are over are rarely merged again. To do it once, at a quiet time and one
+month after another: `OPTIMIZE TABLE events PARTITION 202610 FINAL`. It rewrites the month and
+needs as much free disk as the month has. A test checks that
 no file rewrites stored events. If one ever has to, the app starts working while the last
 rewrite goes on. Dropping an index took 17 ms for each part of the table (`system.parts`).
 

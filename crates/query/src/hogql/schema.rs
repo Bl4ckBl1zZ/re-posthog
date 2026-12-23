@@ -341,6 +341,8 @@ pub(crate) struct Shared<'a> {
     pub made: u32,
     /// What generated columns are called in the query, for error messages.
     pub labels: Vec<(Name, String)>,
+    /// See [`super::Compiled::reads_whole_json`].
+    pub whole_json: bool,
 }
 
 impl Shared<'_> {
@@ -755,6 +757,7 @@ impl TableUse {
             self.more.insert(DOLLAR);
             return json_value(shared, row(DOLLAR), path);
         }
+        shared.whole_json = true;
         json_value(shared, row("properties"), path)
     }
 

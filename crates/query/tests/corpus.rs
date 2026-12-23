@@ -298,6 +298,40 @@ async fn property_columns_say_the_same_as_the_json() {
     }
 }
 
+/// Only looking for a property in the JSON of all takes long, not showing some events.
+#[test]
+fn queries_say_if_they_read_the_whole_json() {
+    let env = Environment::new(app_core::ids::TeamId(1));
+    for (query, expected) in [
+        (
+            "SELECT count() FROM events WHERE properties.$insert_id = 'a'",
+            true,
+        ),
+        (
+            "SELECT count() FROM events WHERE properties.$set.plan = 'a'",
+            true,
+        ),
+        ("SELECT max(session.$entry_utm_source) FROM events", false),
+        (
+            "SELECT count() FROM events WHERE properties.$os_version = '1'",
+            false,
+        ),
+        (
+            "SELECT count() FROM events WHERE properties.plan = 'a'",
+            false,
+        ),
+        ("SELECT properties FROM events LIMIT 10", false),
+        (
+            "SELECT properties.$set, properties.plan FROM persons",
+            false,
+        ),
+    ] {
+        let parsed = app_query::hogql::parse_query(query).unwrap();
+        let compiled = app_query::hogql::compile(&parsed, &env, &Default::default()).unwrap();
+        assert_eq!(compiled.reads_whole_json(), expected, "{query}");
+    }
+}
+
 /// Those of the SDKs too, except for some that are large or that nobody filters by. The
 /// answers must be the same from wherever they come.
 #[tokio::test]
@@ -315,6 +349,9 @@ async fn dollar_properties_say_the_same_as_the_json() {
         r#"{"$a": "first", "$a": "second"}"#,
         r#"{"$\u0061": "escaped name"}"#,
         r#"{"$feature/beta": "test", "$groups": {"company": "acme"}}"#,
+        r#"{"$a": false, "$b": 0, "$insert_id": 0, "$groups": {"company": false}}"#,
+        r#"{"$a": {}, "$b": [], "$insert_id": "", "$groups": {}}"#,
+        r#"{"$insert_id": null, "$groups": null, "$set": null}"#,
         long.as_str(),
         "{}",
         "[]",
@@ -361,6 +398,7 @@ async fn dollar_properties_say_the_same_as_the_json() {
         let only = app_query::hogql::parse_query(&format!("SELECT {own} FROM events")).unwrap();
         let only = app_query::hogql::compile(&only, &env, &Default::default()).unwrap();
         assert!(only.sql.contains(&format!("r.{column}")), "{}", only.sql);
+        assert_eq!(only.reads_whole_json(), column == "properties", "{path:?}");
         let found = common::run(&context, &env, &query).await.unwrap().rows;
         assert_eq!(found.len(), texts.len());
         for row in &found {

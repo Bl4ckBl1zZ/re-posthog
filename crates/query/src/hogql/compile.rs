@@ -57,6 +57,16 @@ pub struct Compiled {
     pub limit: Option<u64>,
     /// Generated names and what they stand for, to translate messages.
     pub(crate) labels: Vec<(Name, String)>,
+    whole_json: bool,
+}
+
+impl Compiled {
+    /// Whether it looks for a property that is only in the JSON of all properties, which is
+    /// most of the table `events`. Over months this takes minutes. A query that only shows
+    /// the JSON of some events does not count.
+    pub fn reads_whole_json(&self) -> bool {
+        self.whole_json
+    }
 }
 
 /// More expressions than this are refused, with every copy counted: `WITH 1 AS a,
@@ -78,6 +88,7 @@ fn compile_here(query: &ast::Query, env: &Environment, options: &Options) -> Res
             params: Values::default(),
             made: 0,
             labels: vec![],
+            whole_json: false,
         },
         scopes: vec![],
         withs: vec![],
@@ -89,7 +100,12 @@ fn compile_here(query: &ast::Query, env: &Environment, options: &Options) -> Res
     };
     let (compiled, columns) = compiler.root(query)?;
     let (statement, limit) = compiled;
-    let Shared { params, labels, .. } = compiler.shared;
+    let Shared {
+        params,
+        labels,
+        whole_json,
+        ..
+    } = compiler.shared;
     let (sql, params) = Writer::write(&statement, &params).ok_or_else(|| too_large(query.span))?;
     Ok(Compiled {
         sql,
@@ -97,6 +113,7 @@ fn compile_here(query: &ast::Query, env: &Environment, options: &Options) -> Res
         columns,
         limit,
         labels,
+        whole_json,
     })
 }
 
@@ -884,6 +901,7 @@ impl Compiler<'_> {
                 params: Values::default(),
                 made: 0,
                 labels: vec![],
+                whole_json: false,
             };
             let mut table = TableUse::new(table.view, table.name);
             let path = [Key::Name(name.to_owned())];
