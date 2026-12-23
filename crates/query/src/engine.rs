@@ -1096,5 +1096,4 @@ mod tests {
             assert_eq!(lasts(seconds(max_age), seconds(took)), seconds(expected));
         }
     }
-
 }
