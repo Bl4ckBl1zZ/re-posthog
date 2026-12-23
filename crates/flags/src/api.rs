@@ -23,7 +23,7 @@ use utoipa_axum::routes;
 use crate::edit::{self, FlagChange};
 use crate::record::{self, ActivityPage, ActivityQuery, FeatureFlag, Record, columns};
 use crate::store::store;
-use crate::{PAYLOAD_PURPOSE, model, people, schedule};
+use crate::{PAYLOAD_PURPOSE, early, model, people, schedule};
 
 const TAG: &str = "feature_flags";
 const SCOPE: &str = "feature_flag";
@@ -44,6 +44,8 @@ pub fn routes() -> OpenApiRouter<Context> {
         routes!(people::evaluation_reasons),
         routes!(schedule::list, schedule::create),
         routes!(schedule::get, schedule::update, schedule::delete),
+        routes!(early::list, early::create),
+        routes!(early::get, early::update, early::delete),
     ] {
         router = with_slash(router, endpoints);
     }

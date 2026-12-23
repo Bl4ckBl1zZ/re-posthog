@@ -184,6 +184,7 @@ pub async fn create(
         archived: false,
         deleted: false,
         created_by: None,
+        features: vec![],
     };
     let change = FlagChange {
         deleted: None,
@@ -440,6 +441,12 @@ impl<'a> Edit<'a> {
             next.tags = labels(names, "tags")?;
         }
 
+        if next.deleted && !current.deleted && !current.features.is_empty() {
+            return Err(refused(
+                "Cannot delete a feature flag that is in use with early access features. \
+                 Please delete the early access feature before deleting the flag.",
+            ));
+        }
         if next.archived && next.active {
             return Err(refused(match change.archived {
                 Some(true) => {

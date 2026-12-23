@@ -1571,3 +1571,99 @@ async fn patterns_that_no_longer_fit_are_refused() {
     app_flags::store::store().changed(api.team.id);
     api.patch(&small["id"], grown).await;
 }
+
+#[tokio::test]
+async fn early_access_features() {
+    let api = Api::start().await;
+    let root = format!("/api/projects/{}/early_access_feature", api.team.id);
+    let call = async |method: &str, rest: &str, body: Value| {
+        let path = format!("{root}{rest}");
+        api.send(Some(&api.auth()), method, &path, &body.to_string())
+            .await
+    };
+    let sdk = async |query: &str| {
+        let token = &api.team.api_token;
+        let path = format!("/api/early_access_features/?token={token}{query}");
+        api.send(None, "GET", &path, "").await.1["earlyAccessFeatures"].clone()
+    };
+    let new = json!({"name": "New dashboard", "stage": "concept", "payload": {"a": 1},
+        "documentation_url": "https://example.com/docs"});
+    let (status, feature) = call("POST", "/", new.clone()).await;
+    assert_eq!(status, 201, "{feature}");
+    let (id, flag) = (feature["id"].as_str().unwrap(), &feature["feature_flag"]);
+    assert_eq!(flag["key"], "new-dashboard");
+    let (path, flag) = (format!("/{id}"), flag["id"].clone());
+
+    // Who joins has it only from `alpha` on.
+    let joined = json!({"$feature_enrollment/new-dashboard": true});
+    api.person("joined", joined).await;
+    api.person("other", json!({})).await;
+    let has = async |person: &str| {
+        let flags = api.evaluate(&api.team, person).await;
+        flags["new-dashboard"]["enabled"] == true
+    };
+    assert!(!has("joined").await);
+    assert_eq!(sdk("").await, json!([]));
+    assert_eq!(sdk("&stage=beta&stage=concept").await[0]["id"], id);
+    let (status, changed) = call("PATCH", &path, json!({"stage": "beta"})).await;
+    assert_eq!((status, &changed["stage"]), (200, &json!("beta")));
+    assert!(has("joined").await && !has("other").await);
+    let shown = &sdk("").await[0];
+    let expected = json!({"id": id, "name": "New dashboard", "description": "", "stage": "beta",
+        "documentationUrl": "https://example.com/docs", "imageUrl": "",
+        "flagKey": "new-dashboard", "payload": {"a": 1}, "assignee": null});
+    assert_eq!(shown, &expected);
+
+    // The flag shows it, and stays as long as the feature does.
+    let shown = api.get(&format!("/{flag}")).await;
+    assert_eq!(shown["features"][0]["id"], id);
+    let detail = api
+        .refused("PATCH", &format!("/{flag}"), json!({"deleted": true}))
+        .await;
+    assert!(detail.contains("early access"), "{detail}");
+
+    let everybody = json!({"stage": "general-availability", "rollout_to_all": true});
+    assert_eq!(call("PATCH", &path, everybody).await.0, 200);
+    assert!(has("other").await);
+
+    // Bad input.
+    for (field, bad) in [
+        ("name", json!({"name": " ", "stage": "beta"})),
+        ("stage", json!({"name": "A", "stage": "gamma"})),
+        ("stage", json!({"name": "A"})),
+        ("name", json!({"name": "新", "stage": "beta"})),
+        ("name", new.clone()),
+        (
+            "documentation_url",
+            json!({"documentation_url": "javascript:alert(1)"}),
+        ),
+        (
+            "feature_flag_id",
+            json!({"name": "A", "stage": "beta", "feature_flag_id": flag}),
+        ),
+        (
+            "feature_flag_id",
+            json!({"name": "A", "stage": "beta", "feature_flag_id": 0}),
+        ),
+    ] {
+        let (status, answer) = call("POST", "/", bad).await;
+        assert_eq!((status, &answer["attr"]), (400, &json!(field)), "{answer}");
+    }
+
+    // Others do not get at it.
+    let foreign = format!("/api/projects/{}/early_access_feature/{id}", api.second.id);
+    for method in ["GET", "PATCH", "DELETE"] {
+        let (status, _) = api.send(Some(&api.auth()), method, &foreign, "{}").await;
+        assert_eq!(status, 404);
+    }
+    assert_eq!(api.send(None, "GET", &root, "").await.0, 401);
+
+    assert_eq!(call("GET", "?search=DASH", Value::Null).await.1["count"], 1);
+    assert_eq!(call("DELETE", &path, Value::Null).await.0, 204);
+    assert_eq!(call("GET", &path, Value::Null).await.0, 404);
+    assert_eq!(sdk("&stage=general-availability").await, json!([]));
+    assert_eq!(
+        api.patch(&flag, json!({"deleted": true})).await["deleted"],
+        true
+    );
+}

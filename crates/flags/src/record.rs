@@ -42,7 +42,9 @@ macro_rules! columns {
             "has_encrypted_payloads, evaluation_contexts, tags, version, created_at, updated_at, ",
             "archived_at IS NOT NULL AS archived, deleted_at IS NOT NULL AS deleted, ",
             crate::record::user_json!("feature_flags.created_by"),
-            " AS created_by"
+            " AS created_by, ",
+            "ARRAY(SELECT jsonb_build_object('id', e.id, 'name', e.name, 'stage', e.stage) ",
+            "FROM early_access_features e WHERE e.flag_id = feature_flags.id) AS features"
         )
     };
 }
@@ -99,6 +101,8 @@ pub struct Record {
     pub archived: bool,
     pub deleted: bool,
     pub created_by: Option<Value>,
+    /// Early access features: `id`, `name` and `stage`.
+    pub features: Vec<Value>,
 }
 
 /// A feature flag, in the format of PostHog's API.
@@ -141,8 +145,9 @@ pub struct FeatureFlag {
     experiment_set_metadata: [Value; 0],
     #[schema(value_type = Vec<Object>)]
     surveys: [Value; 0],
+    /// Early access features: `id`, `name` and `stage`.
     #[schema(value_type = Vec<Object>)]
-    features: [Value; 0],
+    features: Vec<Value>,
     #[schema(value_type = Vec<Object>)]
     analytics_dashboards: [Value; 0],
     usage_dashboard: Option<i64>,
@@ -253,7 +258,7 @@ impl Record {
             experiment_set: [],
             experiment_set_metadata: [],
             surveys: [],
-            features: [],
+            features: self.features,
             analytics_dashboards: [],
             usage_dashboard: None,
             has_enriched_analytics: false,
