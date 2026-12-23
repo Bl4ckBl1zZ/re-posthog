@@ -10,7 +10,7 @@ import { Button, IconButton } from '@/components/button'
 import { ConfirmDialog } from '@/components/dialog'
 import { TextField } from '@/components/field'
 import { Menu, MenuItem, MenuSeparator } from '@/components/menu'
-import { PageHeader } from '@/components/page'
+import { PageHeader, Panel } from '@/components/page'
 import { EmptyState } from '@/components/states'
 import { DataTable } from '@/components/table'
 import { TimeAgo } from '@/components/time'
@@ -42,7 +42,7 @@ export function DashboardsPage() {
   )
   return (
     <>
-      <PageHeader title="Dashboards" actions={add} />
+      <PageHeader title="Dashboards" description="Insights next to each other, for a topic or a team." actions={add} />
       <div className="mb-3 max-w-80">
         <TextField
           label="Search dashboards"
@@ -52,88 +52,90 @@ export function DashboardsPage() {
           onValueChange={(next) => void navigate({ search: { search: next === '' ? undefined : next }, replace: true })}
         />
       </div>
-      <DataTable
-        label="Dashboards"
-        rows={dashboards.data?.results}
-        rowKey={({ id }) => id}
-        error={dashboards.error}
-        onRetry={() => void dashboards.refetch()}
-        rowLink={({ id }) =>
-          linkOptions({
-            to: '/project/$teamId/dashboard/$dashboardId',
-            params: { teamId, dashboardId: id },
-          })
-        }
-        empty={
-          search === '' ? (
-            <EmptyState title="No dashboards yet">A dashboard shows insights next to each other. Start with a template or an empty one.</EmptyState>
-          ) : (
-            <EmptyState title="No dashboard fits">Try another word.</EmptyState>
-          )
-        }
-        columns={[
-          {
-            id: 'name',
-            header: 'Name',
-            sortValue: ({ name }) => name,
-            cell: ({ name, pinned, is_shared }) => (
-              <span className="flex flex-wrap items-center gap-2">
-                {name || 'Untitled'}
-                {pinned && <Badge>Pinned</Badge>}
-                {is_shared && <Badge tone="info">Shared</Badge>}
-              </span>
-            ),
-          },
-          {
-            id: 'tags',
-            header: 'Tags',
-            belowOnPhone: true,
-            cell: ({ tags }) => (
-              <span className="flex flex-wrap gap-1">
-                {tags.map((tag) => (
-                  <Badge key={tag}>{tag}</Badge>
-                ))}
-              </span>
-            ),
-          },
-          {
-            id: 'created_by',
-            header: 'Made by',
-            belowOnPhone: true,
-            sortValue: ({ created_by }) => created_by?.first_name || created_by?.email,
-            cell: ({ created_by }) => created_by?.first_name || created_by?.email || '',
-          },
-          {
-            id: 'last_accessed_at',
-            header: 'Last opened',
-            sortValue: ({ last_accessed_at }) => last_accessed_at,
-            cell: ({ last_accessed_at }) => <TimeAgo value={last_accessed_at} />,
-          },
-          {
-            id: 'actions',
-            header: 'Actions',
-            hideHeader: true,
-            align: 'right',
-            cell: (row) => (
-              <Menu
-                align="end"
-                trigger={<IconButton size="sm" label={`Options of ${row.name}`} icon={<Ellipsis size={14} aria-hidden />} />}
-              >
-                <MenuItem icon={row.pinned ? <PinOff size={14} aria-hidden /> : <Pin size={14} aria-hidden />} onSelect={() => pin(row)}>
-                  {row.pinned ? 'Unpin' : 'Pin'}
-                </MenuItem>
-                <MenuItem icon={<Copy size={14} aria-hidden />} onSelect={() => setDuplicating(row)}>
-                  Duplicate
-                </MenuItem>
-                <MenuSeparator />
-                <MenuItem danger icon={<Trash2 size={14} aria-hidden />} onSelect={() => setDeleting(row)}>
-                  Delete
-                </MenuItem>
-              </Menu>
-            ),
-          },
-        ]}
-      />
+      <Panel flush>
+        <DataTable
+          label="Dashboards"
+          rows={dashboards.data?.results}
+          rowKey={({ id }) => id}
+          error={dashboards.error}
+          onRetry={() => void dashboards.refetch()}
+          rowLink={({ id }) =>
+            linkOptions({
+              to: '/project/$teamId/dashboard/$dashboardId',
+              params: { teamId, dashboardId: id },
+            })
+          }
+          empty={
+            search === '' ? (
+              <EmptyState title="No dashboards yet">A dashboard shows insights next to each other. Start with a template or an empty one.</EmptyState>
+            ) : (
+              <EmptyState title="No dashboard fits">Try another word.</EmptyState>
+            )
+          }
+          columns={[
+            {
+              id: 'name',
+              header: 'Name',
+              sortValue: ({ name }) => name,
+              cell: ({ name, pinned, is_shared }) => (
+                <span className="flex flex-wrap items-center gap-2">
+                  {name || 'Untitled'}
+                  {pinned && <Badge>Pinned</Badge>}
+                  {is_shared && <Badge tone="info">Shared</Badge>}
+                </span>
+              ),
+            },
+            {
+              id: 'tags',
+              header: 'Tags',
+              belowOnPhone: true,
+              cell: ({ tags }) => (
+                <span className="flex flex-wrap gap-1">
+                  {tags.map((tag) => (
+                    <Badge key={tag}>{tag}</Badge>
+                  ))}
+                </span>
+              ),
+            },
+            {
+              id: 'created_by',
+              header: 'Made by',
+              belowOnPhone: true,
+              sortValue: ({ created_by }) => created_by?.first_name || created_by?.email,
+              cell: ({ created_by }) => created_by?.first_name || created_by?.email || '',
+            },
+            {
+              id: 'last_accessed_at',
+              header: 'Last opened',
+              sortValue: ({ last_accessed_at }) => last_accessed_at,
+              cell: ({ last_accessed_at }) => <TimeAgo value={last_accessed_at} />,
+            },
+            {
+              id: 'actions',
+              header: 'Actions',
+              hideHeader: true,
+              align: 'right',
+              cell: (row) => (
+                <Menu
+                  align="end"
+                  trigger={<IconButton size="sm" label={`Options of ${row.name}`} icon={<Ellipsis size={14} aria-hidden />} />}
+                >
+                  <MenuItem icon={row.pinned ? <PinOff size={14} aria-hidden /> : <Pin size={14} aria-hidden />} onSelect={() => pin(row)}>
+                    {row.pinned ? 'Unpin' : 'Pin'}
+                  </MenuItem>
+                  <MenuItem icon={<Copy size={14} aria-hidden />} onSelect={() => setDuplicating(row)}>
+                    Duplicate
+                  </MenuItem>
+                  <MenuSeparator />
+                  <MenuItem danger icon={<Trash2 size={14} aria-hidden />} onSelect={() => setDeleting(row)}>
+                    Delete
+                  </MenuItem>
+                </Menu>
+              ),
+            },
+          ]}
+        />
+      </Panel>
       <NewDashboardDialog open={creating} onClose={() => setCreating(false)} />
       {duplicating && <DuplicateDialog open dashboard={duplicating} onClose={() => setDuplicating(null)} />}
       <ConfirmDialog

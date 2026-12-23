@@ -16,7 +16,7 @@ use axum::response::{IntoResponse as _, Response};
 use axum::routing::post;
 use bytes::Bytes;
 use chrono::{DateTime, Utc};
-use futures::stream;
+use futures::{StreamExt as _, stream};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use tokio::sync::{Semaphore, SemaphorePermit};
@@ -101,6 +101,8 @@ fn send(answer: &QueryBodyResponse) -> Result<Response, ApiError> {
         };
         Some((part, rest))
     });
+    // The compression asks once more after the end, which `unfold` answers with a panic.
+    let parts = parts.fuse();
     Ok((json_type, Body::from_stream(parts)).into_response())
 }
 
@@ -256,7 +258,28 @@ pub(crate) fn routes() -> OpenApiRouter<Context> {
 
 #[cfg(test)]
 mod tests {
-    use super::plain_type;
+    use super::*;
+
+    #[tokio::test]
+    async fn a_large_answer_can_be_asked_for_more_after_its_end() {
+        let answer = QueryBodyResponse {
+            results: Value::String("x".repeat(3 * LARGE)),
+            columns: None,
+            types: None,
+            has_more: false,
+            is_cached: false,
+            last_refresh: Utc::now(),
+            timezone: "UTC".into(),
+            more: serde_json::Map::new(),
+        };
+        let mut parts = send(&answer).unwrap().into_body().into_data_stream();
+        let mut length = 0;
+        while let Some(part) = parts.next().await {
+            length += part.unwrap().len();
+        }
+        assert!(length > 3 * LARGE);
+        assert!(parts.next().await.is_none());
+    }
 
     #[test]
     fn types_do_not_show_how_they_are_stored() {

@@ -36,7 +36,8 @@ for (const filled of [true, false]) {
         await page.emulateMedia({ colorScheme });
         await page.goto(path);
         await expect(page.getByRole("heading", { level: 1 }).first()).toBeVisible();
-        await page.waitForLoadState("networkidle").catch(() => undefined);
+        // Live pages never fall silent.
+        await page.waitForLoadState("networkidle", { timeout: 3000 }).catch(() => undefined);
         const wide = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth);
         if (wide > 0) problems.push(`${where}: ${wide} px too wide (${name})`);
         await shot(`page-${filled ? "" : "empty-"}${where.replaceAll("/", "_")}-${name}`, { sizes: false });
