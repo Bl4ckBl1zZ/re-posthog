@@ -14,8 +14,9 @@ migrations. The results below stay those of `1107cf16`; those of the new build a
 - The features of all three stages of the [plan](../PLAN.md) are built, with the gaps below.
 - In the tests that stopped programs, cut the power, filled disks or sent too much, no acknowledged event was lost or stored twice.
 - It stays within its budget of memory and CPU.
-- **Two serious security findings in `1107cf16`:** somebody who is signed in can use up the memory of the server, or end the app.
-  Both are fixed for the final build. **OPEN:** the attacks on that build.
+- **Wait for v0.1.1 before you send real traffic.** Version 0.1.0 has [open points](#planned-for-v011-open-in-v010) through which a stranger can disturb it.
+- **Three serious security findings in `1107cf16`** are fixed in v0.1.0: a stranger or a member could use up the memory of the server, and a member
+  could end the app. **OPEN:** the attacks on v0.1.0 that show it.
 - Of the server tests, **one failed again when repeated**: large results took a little more memory than its limit, which was then raised. Six others failed first and passed when repeated.
   Parts of the attack suite failed on 4 CPUs. The test of changes to persons under load failed too.
 - Install, backup, restore and update passed on x86. **On ARM it was only tried under emulation, and mostly in an earlier version.**
@@ -93,7 +94,7 @@ Done on 22 and 23 December by agents that also built parts of the program, not b
 from reading code. **It was never done as a whole on `1107cf16`:** they read the code of that time, not every line, and later
 single changes. On `1107cf16` only the attack suite ran.
 
-**Two high findings are open in `1107cf16`**, and fixed after it, so in the final build. All other critical and high ones that the reviewers know of
+**Three high findings are open in `1107cf16`**, and fixed after it, so in v0.1.0. All other critical and high ones that the reviewers know of
 are fixed there. "Critical" and "high" are their own ratings:
 
 | Where | Found | Fixed in |
@@ -106,8 +107,12 @@ are fixed there. "Critical" and "high" are their own ratings:
 | Accounts | 6 high, in three checks: logins, resets of passwords, rights of keys | `e7446655`, `b9cbe1de`, `7e4df05e` |
 | Copy from PostHog | 3 high: odd or hostile data of the source | `53869793` |
 
-Fixed after `1107cf16`, so only in the final build:
+Fixed after `1107cf16`, so only in v0.1.0:
 
+- High: a stranger with the public token could send survey answers or recordings with very long texts, and the server could run out of memory when a member
+  opened the page. Now such texts have a limit. Lists cut an answer at 20,000 characters, an export of a survey is read in pages, and above the
+  limit there is an error that says what to do (`7b5c74ca`). On an older version one request took up to 353 MB; that the app would end is
+  calculated, not seen. **OPEN:** there is no measurement after the fix yet.
 - High if people of other owners have projects on the server, otherwise medium: a member could use up the memory of the server with rules for exceptions,
   logs or traces. The patterns of all rules of a project now share a limit (`eb456773`, `0cd70517`). Rules over it do nothing, and the
   data is stored. The move names such rules.
@@ -121,8 +126,6 @@ Fixed after `1107cf16`, so only in the final build:
 
 And without a rating known here:
 
-- Survey answers, AI traces and what the player of recordings shows have a limit for long texts. Lists cut an answer at 20,000 characters, and an export of a
-  survey is read in pages. Above the limit there is an error that says what to do (`7b5c74ca`).
 - The gate can no longer be open to the world by mistake, no passwords of PostHog stay behind after the move is closed, and the folder for
   the reports of the move is closed to others (`af70eacc`).
 - The counts in a report of the move have no ids in them, and somebody whose rights were narrowed keeps the narrower ones after
@@ -208,7 +211,7 @@ The parts that take in and store events (`crates/capture`, `crates/ingest`), the
 | Kills, power cuts, full disks and databases away | **OPEN** |
 | Bursts | **OPEN** |
 | Browser tests, real SDKs | **OPEN** |
-| Server tests | **OPEN** |
+| Server tests | **OPEN.** On `409ad064`, which lacks only the last fix, 1,061 of 1,061 passed in the parts that ran |
 | Attacks | **OPEN** |
 | The images, install, backup, restore, update | **OPEN** |
 
@@ -309,6 +312,21 @@ It passed 13 of 13 times on another machine. The cause is not found.
 minutes. If ClickHouse's disk dies in the moment of a write, the events of about a second can be missing until they are
 [processed again](operations.md#memory-and-cpu).
 
+## Planned for v0.1.1, open in v0.1.0
+
+**v0.1.1 is recommended before real traffic.**
+
+| What can happen in v0.1.0 | Who can cause it | How sure |
+|---|---|---|
+| Several pages with very long survey answers or recordings, opened at the same time, can come near the memory limit of the app, 768 MB | A stranger sends the data, members open the pages | Calculated, not measured |
+| One recording cannot be opened, as the texts inside its events are not cut | A stranger, for a recording they send | Found by reading |
+| A malformed AI call can break off the request that carries it. Other requests go on | Whoever sends it | Found by reading |
+| The export of a survey is slow after very long answers | A stranger sends the answers | Found by reading |
+| Two exports of persons that stand still block those of others for 6 hours | Members | Found by reading |
+| Several saved flags with large patterns can hold connections to the database for 10 to 20 s each | Members of many projects | Found by reading |
+| Erasing the events of many persons takes long, see [Limits](#known-limits). A faster way is written, but not measured | - | Measured |
+| The four low points on requests that the server sends to others, see [Security review](#security-review) | Members, and strangers for source maps | From the review |
+
 ## Install, back up, move
 
 **No version is published yet.** v0.1.0 will come as a file for each architecture, with its source in the branch
@@ -327,7 +345,7 @@ The copy takes about 3.3 minutes for each million events, measured up to 6 milli
 
 ## Open before the release
 
-- [ ] **OPEN** The attacks on the final build, with the two high findings that were fixed last
+- [ ] **OPEN** The attacks on v0.1.0, with the three high findings that were fixed last
 - [ ] **OPEN** The end of the security review that still runs
 - [ ] **OPEN** How long it takes to erase the events of 2,000 deleted persons, and a run of that test to its end
 - [ ] **OPEN** Why a dashboard over 90 million events took 325 s for one person
