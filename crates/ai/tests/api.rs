@@ -440,3 +440,125 @@ async fn prompts() {
         "the name is free again"
     );
 }
+
+#[tokio::test]
+async fn prompts_in_prompts() {
+    let api = Api::start().await;
+    let make = async |name: &str, prompt: Value| {
+        let new = json!({"name": name, "prompt": prompt});
+        api.call("POST", "llm_prompts/", new).await
+    };
+    assert_eq!(make("tone", "Be kind.".into()).await.0, 201);
+    let label = "llm_prompts/name/tone/labels/live/";
+    assert_eq!(api.call("PUT", label, json!({"version": 1})).await.0, 200);
+    let text = "@@@prompt:name=tone|label=live@@@ Help. @@@prompt:name=tone|version=1@@@";
+    let (status, made) = make("helper", text.into()).await;
+    assert_eq!((status, &made["prompt"]), (201, &json!(text)), "{made}");
+
+    // Programs get the whole text, editors the reference.
+    let path = "llm_prompts/name/helper/";
+    let whole = api.get(path).await;
+    assert_eq!(whole["prompt"], "Be kind. Help. Be kind.");
+    let by_label = json!({"name": "tone", "version": 1, "label": "live"});
+    assert_eq!(whole["resolved_references"][0], by_label);
+    let raw = api.get(&format!("{path}?resolve=false")).await;
+    assert_eq!(raw["prompt"], text);
+    assert!(raw.get("resolved_references").is_none());
+    let next = json!({"base_version": 1, "prompt": "Be short."});
+    let tone = "llm_prompts/name/tone/";
+    assert_eq!(api.call("PATCH", tone, next).await.0, 200);
+    assert_eq!(api.call("PUT", label, json!({"version": 2})).await.0, 200);
+    assert_eq!(api.get(path).await["prompt"], "Be short. Help. Be kind.");
+    let detail = api.get("llm_prompts/resolve/name/tone/").await;
+    let by = detail["referenced_by"].as_array().unwrap();
+    assert_eq!(by.len(), 2, "{detail}");
+    assert_eq!(
+        by[0],
+        json!({"name": "helper", "version": null, "label": "live"})
+    );
+
+    // What cannot be put together
+    for (name, prompt, code) in [
+        (
+            "a",
+            json!("@@@prompt:name=nobody|version=1@@@"),
+            "reference_not_found",
+        ),
+        (
+            "a",
+            json!("@@@prompt:name=tone|version=9@@@"),
+            "reference_version_not_found",
+        ),
+        (
+            "a",
+            json!("@@@prompt:name=tone|label=dev@@@"),
+            "reference_label_not_found",
+        ),
+        (
+            "a",
+            json!("@@@prompt:name=a|version=1@@@"),
+            "self_reference",
+        ),
+        (
+            "a",
+            json!("@@@prompt:name=helper|version=1@@@"),
+            "nested_reference",
+        ),
+        (
+            "a",
+            json!([{"content": text}]),
+            "reference_in_non_text_prompt",
+        ),
+    ] {
+        let (status, error) = make(name, prompt).await;
+        assert_eq!((status, &error["code"]), (400, &json!(code)), "{error}");
+    }
+    assert_eq!(
+        make("other", "@@@prompt:name=tone@@@".into()).await.0,
+        201,
+        "no tag"
+    );
+    let circle = json!({"base_version": 2, "prompt": "@@@prompt:name=other|version=1@@@"});
+    let (status, error) = api.call("PATCH", tone, circle).await;
+    assert_eq!(status, 400, "{error}");
+    assert_eq!(error["code"], "referenced_prompt_cannot_reference");
+
+    // What is in use stays
+    for (method, path) in [
+        ("POST", "llm_prompts/name/tone/archive/"),
+        ("DELETE", label),
+    ] {
+        let (status, error) = api.call(method, path, Value::Null).await;
+        assert_eq!(status, 409, "{path}");
+        assert_eq!(error["referencing_prompts"], json!(["helper"]), "{error}");
+    }
+    let next = json!({"base_version": 1, "prompt": "Help."});
+    assert_eq!(api.call("PATCH", path, next).await.0, 200);
+    assert_eq!(api.call("DELETE", label, Value::Null).await.0, 204);
+    let (status, error) = api
+        .call("GET", &format!("{path}?version=1"), Value::Null)
+        .await;
+    assert_eq!(
+        (status, &error["reference_name"]),
+        (404, &json!("tone")),
+        "{error}"
+    );
+
+    // Lists
+    let list = api.get("llm_prompts/?search=KIND&content=preview").await;
+    assert_eq!(list["count"], 0, "only the newest versions: {list}");
+    let list = api.get("llm_prompts/?search=SHORT&content=preview").await;
+    assert_eq!(list["results"][0]["prompt_preview"], "Be short.");
+    assert!(list["results"][0].get("prompt").is_none());
+    let page = api.get("llm_prompts/?limit=1&offset=1&content=none").await;
+    assert_eq!(
+        (&page["count"], &page["results"][0]["name"]),
+        (&json!(3), &json!("other"))
+    );
+    assert_eq!(
+        api.call("GET", "llm_prompts/?content=x", Value::Null)
+            .await
+            .0,
+        400
+    );
+}
