@@ -1,0 +1,44 @@
+#!/usr/bin/env bash
+# The tests that `cargo nextest run` skips and that no other tool runs: long ones, and
+# those that need a disk or a ClickHouse of their own. The table in docs/testing.md names
+# all skipped tests. Inside a lane, best each part on a VM of its own:
+#   skipped log       # disk log: a full file system, and 10 minutes of stress (SECONDS_OF_STRESS)
+#   skipped ingest    # a crash at every point, a killed ClickHouse, a restore; measurements
+#   skipped query     # 5 million events, and the memory of large results
+#   skipped persons   # measurements
+#   skipped replay    # measurements
+#   skipped list      # whether the table names every skipped test
+set -euo pipefail
+cd "$(dirname "$0")/../.."
+# Without the slow linking of a real release.
+export CARGO_PROFILE_RELEASE_LTO=off CARGO_PROFILE_RELEASE_CODEGEN_UNITS=16
+# One after the other, or they would measure each other. `long` has no limit of a few minutes.
+only() { cargo nextest run --locked --profile long --run-ignored only -j1 --no-fail-fast --no-capture "$@"; }
+
+case ${1:-} in
+log)
+  disk=$(mktemp -d)
+  trap 'sudo umount "$disk/small" 2>/dev/null; rm -rf "$disk"' EXIT
+  truncate -s 20M "$disk/image"
+  mkfs.ext4 -q -m 0 "$disk/image"
+  mkdir "$disk/small"
+  sudo mount -o loop "$disk/image" "$disk/small"
+  sudo chown "$(id -u)" "$disk/small"
+  DISK_LOG_SMALL_DIR=$disk/small DISK_LOG_STRESS_SECONDS=${SECONDS_OF_STRESS:-600} \
+    only -p app-capture -E 'test(=a_full_file_system_stops_only_appends) + test(=a_long_stress_test)'
+  ;;
+ingest)
+  only --release -p app-ingest -E 'binary(own_clickhouse) + test(=a_crash_at_every_point_changes_nothing) + test(=parked_events_survive_a_restore)'
+  ;;
+query) only -p app-query -E 'binary(memory) + binary(performance)' ;;
+persons) only --release -p app-persons -E 'test(measure::)' ;;
+replay) only --release -p app-replay -E 'test(sizes::)' ;;
+list)
+  missing=0
+  while read -r binary name; do
+    grep -qF "\`$binary $name\`" docs/testing.md || { echo "not in docs/testing.md: $binary $name"; missing=1; }
+  done < <(cargo nextest list --locked --workspace --run-ignored only --message-format oneline)
+  exit $missing
+  ;;
+*) sed -n 2,11p "$0"; exit 2 ;;
+esac
