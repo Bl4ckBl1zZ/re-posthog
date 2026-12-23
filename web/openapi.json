@@ -17438,6 +17438,14 @@
             "format": "int32",
             "description": "1 member, 8 admin, 15 owner. Admin for project admins as well."
           },
+          "event_retention_days": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "Older events are deleted every day. Null keeps them all."
+          },
           "id": {
             "type": "integer",
             "format": "int64"
@@ -24605,6 +24613,14 @@
             ],
             "format": "int64",
             "description": "Null keeps old events."
+          },
+          "event_retention_days": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "format": "int32",
+            "description": "1 to 36,500. Older events are deleted for good, the first time within a day.\nNull keeps them all."
           },
           "name": {
             "type": [

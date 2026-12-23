@@ -3830,6 +3830,11 @@ export interface components {
              * @description 1 member, 8 admin, 15 owner. Admin for project admins as well.
              */
             effective_membership_level: number;
+            /**
+             * Format: int32
+             * @description Older events are deleted every day. Null keeps them all.
+             */
+            event_retention_days?: number | null;
             /** Format: int64 */
             id: number;
             /** @description It has received an event at some time. Cannot be changed here. */
@@ -6173,6 +6178,12 @@ export interface components {
              * @description Null keeps old events.
              */
             drop_events_older_than_seconds?: number | null;
+            /**
+             * Format: int32
+             * @description 1 to 36,500. Older events are deleted for good, the first time within a day.
+             *     Null keeps them all.
+             */
+            event_retention_days?: number | null;
             name?: string | null;
             path_cleaning_filters?: Record<string, never>[] | null;
             person_processing_opt_out?: boolean | null;
