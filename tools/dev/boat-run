@@ -44,6 +44,8 @@ MIN_ROOM=12288       # and this many free MB; a lane's folder takes 2 to 9 GB
 MOST_STEAL=20        # a VM whose host takes more than this % of its CPU time is changed for another
 slow_vms=0           # how many this job had
 fresh=               # the VM that this call created
+later= told_later=   # when to look again whether the hours allow a VM for a lane in $DIR/first
+LATER=20
 BIG=4000000          # a file of more bytes is sent once to each VM, not with the source of each job
 JOB_LIMIT=$((TTL + 60))   # no VM lives longer than this after a job starts
 # One place for every caller, whatever REWRITE_STATE says: the lock and the hours
@@ -275,7 +277,15 @@ limits_allow() {
   for id in "${VMS[@]}"; do
     if [[ $id != "${1:-}" ]] && ((${LEFT[$id]} > 0)); then ahead=$((ahead + ${HOUR[${KIND[$id]}]} * ${LEFT[$id]} / 3600)); fi
   done
+  later=
   if ((used + ahead + hour * TTL / 3600 > MAX_HOURS * 3600)); then
+    # Only the time that others may still use is in the way, and most need less of it.
+    if ((used + hour * TTL / 3600 <= MAX_HOURS * 3600)) && goes_first "${LANE:--}"; then
+      later=$((SECONDS + LATER))
+      if [[ -z $told_later ]]; then say "waiting until running VMs have ended: with their time, one more does not fit in $MAX_HOURS VM hours"; fi
+      told_later=1
+      return 1
+    fi
     say "$(hours "$used") of $MAX_HOURS VM hours used and $(hours "$ahead") promised to running VMs, one more hour does not fit. Ask the orchestrator"
     return 1
   fi
@@ -478,6 +488,8 @@ start_vms() {
 next_list=0 seen_gone=
 acquire() {
   local id gone dropped='' free=0 full=0 room built=() other=() busy=()
+  if [[ -n $later ]] && ((SECONDS < later)); then return 1; fi
+  later=
   VM='' taken=$SECONDS   # from here on this job pays for the VM
   admin
   # Do not ask boat.dev every second: only when a VM is free or was deleted, or after 30 s.
@@ -509,6 +521,12 @@ acquire() {
     elif ((${LEFT[$id]} >= MIN_LEFT)) || extend_vm "$id"; then
       VM=$id
       break
+    elif [[ -n $later ]]; then
+      # Nobody pays for a VM that waits for hours.
+      if [[ $IDLE != keep ]]; then ( delete_vm "$id" ) || true; fi
+      exec 8>&-
+      exec 6>&-
+      return 1
     else
       SKIP[$id]="too little time left"
     fi
@@ -528,6 +546,7 @@ acquire() {
   if [[ -z $VM && -n $start ]] && ((!free && room > 0)); then
     if ! create_vm; then
       if ((failures)); then not_now; return 1; fi
+      if [[ -n $later ]]; then exec 6>&-; return 1; fi
       start=
     fi
   fi
@@ -992,6 +1011,10 @@ if [[ $1 == -- ]]; then shift; fi
 [[ $# -ge 1 ]] || die "no command"
 check_names
 who=$spec what=$*
+# "<lane> <minutes>" in $DIR/minutes: a job that is known to be short. Its VM lives no longer,
+# so less than an hour is counted for it in advance.
+minutes=$(awk -v lane="$LANE" '$1 == lane { print $2; exit }' "$DIR/minutes" 2>/dev/null) || minutes=
+if [[ $minutes =~ ^[1-5][0-9]$ ]]; then TTL=$((minutes * 60)) MIN_LEFT=$((minutes * 60 - 100)) JOB_LIMIT=$((minutes * 60 + 60)); fi
 
 began=$SECONDS
 start_watch

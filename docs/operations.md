@@ -226,7 +226,8 @@ This lasts until the container is made anew, as by `install` or `update`. The ot
 `./analytics install`, or in Dokploy in the *Environment*, and *Deploy*. That way was not tried yet in this state.
 
 **2. The last resort: put the log aside.** **This loses all events, recordings, logs and traces that were accepted and not stored yet**, and
-the 48 hours that a restored backup could catch up with. The app then starts with an empty log:
+the 48 hours that a restored backup could catch up with. The app then starts with an empty log. **These commands were not tried
+yet on a whole installation**, only the move of the folder on a container for tests:
 
     docker compose stop app
     docker run --rm --user 65532:65532 --volumes-from $app --entrypoint mv \

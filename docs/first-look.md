@@ -14,7 +14,8 @@ services are not used. The app does not answer for some seconds, during the rest
 what it says.**
 
 ## 1. Prepare
-Install as in [install.md](install.md#dokploy), open the address, and create the first account. Then open a terminal of the server
+Install as in [install.md](install.md#dokploy), but with `BACKUP_DIR=/var/backups/first-look`, a folder that nothing else uses. It
+must not exist before. Open the address, and create the first account. Then open a terminal of the server
 as root, and use it for all steps. Replace `analytics-abc123` by the *App Name* of **this** service, not of PostHog:
 
 ```bash
@@ -31,6 +32,7 @@ counts() {
   docker exec "$NEW-clickhouse-1" sh -c 'exec clickhouse-client -u "$CLICKHOUSE_USER" --password "$CLICKHOUSE_PASSWORD" -d analytics -q "SELECT '\''events:'\'', count(), '\''different:'\'', uniqExact(uuid) FROM events FINAL WHERE event = '\''restore test'\''"'
   docker exec "$NEW-postgres-1" psql -U analytics -d analytics -At -F ' ' -c "SELECT 'accounts:', count(*) FROM users"
 }
+look() { for i in $(seq 60); do if counts | grep -q "^events:[[:space:]]*$1[[:space:]]"; then break; fi; sleep 2; done; counts; }
 send() {
   for i in $(seq 100); do echo "{\"event\":\"restore test\",\"distinct_id\":\"test-$i\",\"uuid\":\"$(cat /proc/sys/kernel/random/uuid)\"}"; done |
     paste -sd, | sed "s/.*/{\"api_key\":\"$TOKEN\",\"batch\":[&]}/" |
@@ -41,14 +43,16 @@ echo "$TOKEN"; counts
 
 The first line must begin with `phc_`. Then: `events: 0 different: 0`, and `accounts: 1`.
 
+Events are stored a moment after they are accepted. `look 100` below waits until there are 100, for 2 minutes or a little more, and then
+shows the numbers. If they are not the ones on this page after that, stop and ask.
+
 ## 2. Events and a backup
 
 ```bash
-send; sleep 10; counts
+send; look 100
 ```
 
-`send` must end with `(200)`, and `counts` must say `events: 100 different: 100` and `accounts: 1`. If there are fewer, run
-`counts` again after some seconds.
+`send` must end with `(200)`, and then it must say `events: 100 different: 100` and `accounts: 1`.
 
 ```bash
 ./analytics backup && ./analytics backups
@@ -61,7 +65,7 @@ The last line of `backups` is the new one, with its date and size.
 ## 3. Something new, and the restore
 
 ```bash
-send; sleep 10; counts
+send; look 200
 ```
 
 Now it says `events: 200 different: 200`. Then:
@@ -76,7 +80,7 @@ before.
 ## 4. Look
 
 ```bash
-counts; ./analytics status
+look 100; ./analytics status
 ```
 
 - `events: 100 different: 100`: the events of the backup are back, and those from after it are gone, as they should be.
@@ -84,18 +88,23 @@ counts; ./analytics status
 - The page in the browser still knows you, and *Activity* shows the events.
 
 ```bash
-send; sleep 10; counts
+send; look 200
 ```
 
 `events: 200 different: 200` shows that it goes on after the restore. That is all.
 
 ## 5. Remove it
-In Dokploy, delete **this** service, and let it delete the volumes too. Look at the name twice: PostHog has a service of its own.
-The backups are not in a volume. `/var/backups/analytics` is `BACKUP_DIR` from the *Environment* of this service, so use yours if it is
-another one. Look at what is in there first:
+First see which folder the backups of this installation are in:
 
 ```bash
-ls -la /var/backups/analytics
+grep '^BACKUP_DIR=' .env
 ```
 
-If only this trial has used it, delete the folder. Another installation refuses to use it as long as these backups are in it.
+In Dokploy, delete **this** service, and let it delete the volumes too. Look at the name twice: PostHog has a service of its own.
+The backups are not in a volume, so they stay. **Only if the line above says exactly `BACKUP_DIR=/var/backups/first-look`**, delete them too:
+
+```bash
+rm -r /var/backups/first-look
+```
+
+If it is another folder, leave it: backups of another installation can be in there, and the list of its files does not say whose they are.

@@ -1147,6 +1147,23 @@ t_boat_first() {
   "$here/boat-run" zz-v:21700 "$tree" -- bash -c "echo v >>$B/order" >/dev/null 2>&1 & three=$!
   wait "$one" "$two" "$three"
   equal "boat-run: a lane that goes first passes the line, the others follow" "$(xargs <"$B/order")" "v u"
+  boat_run --stop --all 2>/dev/null
+
+  # 38.5 h used, and an hour promised to the VM of zz-v: zz-x waits for it, zz-u is refused.
+  boat_clean; rm -f -- "${B:?}/order" "${B:?}/on"; : >"$B/log"
+  echo "bx_old 138600" >"$B/vms-v2"; echo 0 >"$B/seconds"
+  BOAT_RUN_TEST_CREATE=1 BOAT_RUN_TEST_IDLE=1 boat_run --size default zz-v:21700 "$tree" -- bash -c "touch $B/on; sleep 6; echo v >>$B/order" >"$B/out1" 2>&1 & one=$!
+  until_true 60 test -e "$B/on" || fail "boat-run: setup of the hours"
+  BOAT_RUN_TEST_CREATE=1 BOAT_RUN_TEST_IDLE=1 boat_run --size large zz-x:21600 "$tree" -- bash -c "echo x >>$B/order" >"$B/out2" 2>&1 & two=$!
+  equal "boat-run: another lane is refused when the promised time is in the way" "$(BOAT_RUN_TEST_CREATE=1 boat_code --size large zz-u:21800 "$tree" -- true) $(grep -c 'does not fit' "$B/out")" "3 1"
+  wait "$one" "$two"
+  equal "boat-run: a lane that goes first waits, and gets a VM later" "$(xargs <"$B/order") $(grep -c 'waiting until running VMs' "$B/out2")" "v x 1"
+  boat_run --stop --all 2>/dev/null
+  # A short job promises less: 39.2 h used leave room for 30 minutes and not for an hour.
+  boat_clean; : >"$B/log"; echo "bx_old 141120" >"$B/vms-v2"
+  equal "boat-run: an hour does not fit" "$(BOAT_RUN_TEST_CREATE=1 boat_code zz-v:21700 "$tree" -- true)" 3
+  echo "zz-v 30" >"$B/minutes"
+  equal "boat-run: a job of 30 minutes does" "$(BOAT_RUN_TEST_CREATE=1 boat_code zz-v:21700 "$tree" -- true) $(grep -c '^new.*--ttl 1800' "$B/log")" "0 1"
   boat_clean
 }
 
