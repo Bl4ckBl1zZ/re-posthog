@@ -37,6 +37,7 @@ const CASES: Case[] = [
   { suite: crash, faults: "status_429", finds: /429, on which browsers drop/, why: "429 instead of 503 on a full disk" },
   { suite: [...crash, "--only", "kill-app"], faults: "ack_before_store", finds: /acknowledged events are missing/, why: "acknowledges before storing" },
   { suite: [...crash, "--only", "power-cut"], faults: "ack_before_fsync", finds: /acknowledged events are missing/, why: "acknowledges before fsync" },
+  { suite: ["tests/crash/run.ts", "--only", "kill-postgres", "--minutes", "1"], faults: "wait_for_postgres", finds: /with events or recordings took longer than 1000 ms/, why: "events wait for Postgres" },
   { suite: sdk, faults: "lose=200", finds: /was accepted but is missing/, why: "loses one event in 200" },
   { suite: sdk, faults: "twice=300", finds: /is visible 2 times/, why: "stores one event twice" },
   { suite: sdk, faults: "wrong_flag=flag-user-3", finds: /flag half \(server\) for flag-user-3 is/, why: "wrong flag for one user" },

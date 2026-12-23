@@ -257,7 +257,8 @@ organisation and project, is signed in, and has:
 ## The stand-in
 `tests/standin` is a small server that keeps the promises above, with the real schemas. `faults` switches mistakes on and
 checks that the right suite finds each one: it loses one event in 10,000, stores one twice, acknowledges before storing or
-before fsync, answers 429, gives one user a wrong flag, leaks memory, or answers queries with nothing.
+before fsync, waits for Postgres before it answers, answers 429, gives one user a wrong flag, leaks memory, or answers
+queries with nothing.
 
 ## What the suites use of the product
 

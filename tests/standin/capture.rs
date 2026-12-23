@@ -214,6 +214,9 @@ async fn store(app: &Shared, records: &[Record]) -> bool {
         log::frame(&mut frames, &serde_json::to_vec(record).unwrap_or_default());
     }
     app.faults.leak(records.len());
+    if app.faults.wait_for_postgres {
+        let _ = sqlx::query("SELECT 1").execute(&app.postgres).await;
+    }
     app.log.append(frames).await.is_ok()
 }
 

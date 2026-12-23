@@ -5,6 +5,7 @@
 // The seed fixes the order, the kinds and the waiting times. What the server is
 // doing at the moment of a kill still differs from run to run.
 import { readFileSync, writeFileSync } from "node:fs";
+import { open } from "node:fs/promises";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { check, generate, judge, type LoadReport } from "../../tools/test/lib/load.ts";
@@ -32,9 +33,16 @@ interface Note {
   mustAccept: boolean;
   /** Only the app was away, until this second: the gate holds what comes meanwhile. */
   heldUntil?: number;
+  /** Only one database was killed: from before that until all worked again. */
+  alone?: [number, number];
 }
 
 const RATE = 300;
+/** Capture waits for no database, so events and recordings take no longer than this while one of them
+ * is killed. Measured: 27 kills of Postgres at most 153 ms, 17 outages of ClickHouse at most 752 ms, and once,
+ * for a reason not found, 1,673 ms, 34 s after ClickHouse was killed. Logs, traces and flags may ask Postgres for 2 s. */
+const LONGEST_MS = 1000;
+const CAPTURE = ["/e/", "/batch/", "/i/v1/analytics/events", "/i/v0/ai", "/s/"];
 /** Needs --only, because the checks have to allow other times then. */
 const CLOCK = "clock-jumps";
 const directory = results("crash");
@@ -67,6 +75,7 @@ async function recover(seconds = 90) {
 const kill = (...services: Service[]) => async () => {
   const apart = between(0, 0.3);
   const others = services.filter((service) => service !== "app");
+  const from = now();
   await during(`kill ${services.join(", ")}`, !services.includes("app"), async () => {
     // Not quite at the same time: which one is first makes a difference.
     await Promise.all([
@@ -78,6 +87,7 @@ const kill = (...services: Service[]) => async () => {
   await recover();
   const note = notes.at(-1);
   if (gate && note && services.join() === "app") note.heldUntil = now();
+  if (note && services.length === 1 && services[0] !== "app") note.alone = [from, now()];
 };
 
 /** Only with --gate. */
@@ -215,9 +225,12 @@ const JUMPS: [string, number][] = [
 const wait = () => sleep(outage * (asked ? 1 : between(0.7, 1)) * 1000);
 
 async function away(...services: Service[]) {
+  const from = now();
   for (const service of services) await stack.kill(service);
   await during(`${services.join(" and ")} away`, true, wait);
   await recover();
+  const note = notes.at(-1);
+  if (note && services.length === 1) note.alone = [from, now()];
 }
 
 async function full(...services: Service[]) {
@@ -352,6 +365,24 @@ function* plan(): Generator<string> {
 
 if (part.count > 1) console.log(`crash: part ${part.index} of ${part.count}: ${OWN.join(", ")}`);
 console.log(`crash: ${(duration / 60).toFixed(1)} min, seed ${seed}, results in ${directory}`);
+/** Small writes with a sync of its own on the same disk of the machine, ten times a second: whether
+ * the machine stood still when requests waited. When it began, ms for the write, ms that the timer was late. */
+const probed: [number, number, number][] = [];
+let probing = true;
+async function probe() {
+  const file = await open(join(directory, "probe"), "w");
+  while (probing) {
+    const asked = performance.now();
+    await sleep(100);
+    const late = performance.now() - asked - 100;
+    const from = now();
+    const began = performance.now();
+    await file.write(Buffer.alloc(4096, 1), 0, 4096, 0);
+    await file.datasync();
+    probed.push([from, performance.now() - began, late]);
+  }
+  await file.close();
+}
 let isUp = true;
 let load: LoadReport;
 let checked: Awaited<ReturnType<typeof check>>;
@@ -370,6 +401,8 @@ try {
   const options = { attempts: 100_000, "max-delay-ms": quick ? 2000 : 5000, "max-open": 20_000, grace: 90, resend: 0.02, "others-per-event": standin ? 0 : 0.01, ...(scripts && { scripts }) };
   const loading = generate(stack, team, directory, seed, [{ seconds: duration, from: RATE, to: RATE }], options);
   loading.catch(() => {});
+  const looking = probe();
+  looking.catch(() => {});
   await sleep(3000);
   try {
     for (const name of plan()) {
@@ -392,6 +425,8 @@ try {
     console.log(isUp ? `All is up again after ${Math.round((Date.now() - since) / 1000)} s more.` : `Still not up after 10 minutes more.\n${await stack.state()}`);
   }
   load = await loading;
+  probing = false;
+  await looking;
   if (isUp) checked = await check(stack, accounts, team, directory, seed, quick && !asked ? 90 : 600, chosen.includes(CLOCK) ? 3 * DAY : 0);
   // The stand-in knows events and recordings only.
   if (isUp && !standin) await checkOthers(load, quick && !asked ? 90 : 600);
@@ -426,11 +461,49 @@ for (const note of notes.filter((note) => note.mustAccept)) {
   // Whole seconds inside the outage, without its edges.
   const inside = load.timeline.slice(Math.ceil(note.from) + 1, Math.floor(note.to));
   const sum = (index: number) => inside.reduce((all, second) => all + second[index], 0);
-  // Requests can break off for reasons of their own.
-  if (inside.length > 0 && sum(0) < RATE * inside.length * 0.8) {
+  // Requests can break off for reasons of their own. One second alone says nothing: how many events
+  // come in a second varies, and in a simulation 6 % of single seconds had fewer than 80 % of them
+  // although nothing waited, but never two in a row. A shorter stop is found by LONGEST_MS.
+  if (inside.length > 1 && sum(0) < RATE * inside.length * 0.8) {
     problems.push(`only ${sum(0)} of about ${RATE * inside.length} events were accepted during "${note.what}" at ${note.from.toFixed(0)} s, ${sum(1)} refused, ${sum(2)} without an answer`);
   }
 }
+/** What the machine did then: a stop that this shows too is not one of the server. */
+const machine = (from: number, to: number) => {
+  const then = probed.filter(([at, wrote]) => at < to && at + wrote / 1000 > from);
+  return `${Math.round(Math.max(0, ...then.map(([, wrote]) => wrote)))} ms for a write of the test itself, its timer up to ${Math.round(Math.max(0, ...then.map(([, , late]) => late)))} ms late`;
+};
+let longest = 0;
+for (const { what, alone } of notes) {
+  if (!alone) continue;
+  // Those too that were sent before and still waited then.
+  const waited = load.slow
+    .map(([ms, path, took]) => ({ at: (load.started_ms + ms - begin) / 1000, path, took }))
+    .filter(({ at, path, took }) => CAPTURE.includes(path) && at < alone[1] && at + took / 1000 > alone[0]);
+  const worst = waited.sort((a, b) => b.took - a.took)[0];
+  longest = Math.max(longest, worst?.took ?? 0);
+  if (worst && worst.took > LONGEST_MS) {
+    const count = waited.filter(({ took }) => took > LONGEST_MS).length;
+    problems.push(`${count} requests with events or recordings took longer than ${LONGEST_MS} ms during "${what}" at ${alone[0].toFixed(0)} s, the longest ${worst.took} ms (${worst.path} at ${worst.at.toFixed(1)} s); then ${machine(worst.at, worst.at + worst.took / 1000)}`);
+  }
+}
+// All moments in which capture waited, also without an outage, and what the machine did then.
+const waits = load.slow
+  .filter(([, path]) => CAPTURE.includes(path))
+  .map(([ms, , took]) => ({ from: (load.started_ms + ms - begin) / 1000, took }))
+  .sort((a, b) => a.from - b.from);
+const stops: { from: number; to: number; count: number; longest: number }[] = [];
+for (const { from, took } of waits) {
+  const last = stops.at(-1);
+  const to = from + took / 1000;
+  if (last && from <= last.to) Object.assign(last, { to: Math.max(last.to, to), count: last.count + 1, longest: Math.max(last.longest, took) });
+  else stops.push({ from, to, count: 1, longest: took });
+}
+console.log(`capture took over 500 ms at ${stops.length} moments; over the whole run: ${probed.length ? machine(0, Infinity) : "no probe"}`);
+for (const { from, to, count, longest } of stops.slice(0, 40)) console.log(`${from.toFixed(1).padStart(7)} s  ${count} requests waited, the longest ${longest} ms; then ${machine(from, to)}`);
+if (load.slow.length >= 100_000) problems.push("too many slow requests to look at each");
+const alone = notes.filter((note) => note.alone).length;
+if (alone) console.log(`${alone} times only one database was killed: longest request with events or recordings ${longest || "under 500"} ms`);
 const lines = [
   "# Crashes",
   "",

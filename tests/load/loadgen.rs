@@ -133,6 +133,9 @@ enum Outcome {
     Other(&'static str, Uuid),
 }
 
+/// A request that took longer is in the report by itself.
+const SLOW_MS: u64 = 500;
+
 /// Counts per second since the start.
 #[derive(Default, Clone, Copy)]
 struct Second {
@@ -907,6 +910,8 @@ async fn record(mut inbox: mpsc::UnboundedReceiver<Outcome>, mut ledger: Writer)
     let mut unanswered: Vec<(u64, &str, u32, &str)> = Vec::new();
     // Of the requests sent in each second: how many, the slowest in ms, those without a 200.
     let mut sent: Vec<(u32, u64, u32)> = Vec::new();
+    // Requests over `SLOW_MS`: when they were sent, in ms since the start, path, ms.
+    let mut slow: Vec<(u64, &str, u64)> = Vec::new();
     let mut violations: BTreeMap<String, u64> = BTreeMap::new();
     let (mut flags, mut errors) = (0u64, 0u64);
     let mut others: BTreeMap<&str, Vec<Uuid>> = BTreeMap::new();
@@ -929,7 +934,12 @@ async fn record(mut inbox: mpsc::UnboundedReceiver<Outcome>, mut ledger: Writer)
                 if status == 200 {
                     latency.entry(path).or_default().add(micros);
                 }
-                let began = at.saturating_sub(Duration::from_micros(micros)).as_secs() as usize;
+                let began = at.saturating_sub(Duration::from_micros(micros));
+                // An outage without end shall not fill the memory.
+                if micros / 1000 > SLOW_MS && slow.len() < 100_000 {
+                    slow.push((began.as_millis() as u64, path, micros / 1000));
+                }
+                let began = began.as_secs() as usize;
                 if sent.len() <= began {
                     sent.resize(began + 1, (0, 0, 0));
                 }
@@ -997,6 +1007,7 @@ async fn record(mut inbox: mpsc::UnboundedReceiver<Outcome>, mut ledger: Writer)
         "timeline": timeline,
         "unanswered": unanswered,
         "sent": sent,
+        "slow": slow,
     }))
 }
 

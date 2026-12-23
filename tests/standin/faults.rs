@@ -25,6 +25,9 @@ pub struct Faults {
     /// Accepts any query and answers an empty list. Shows that a checker without
     /// data does not pass.
     pub empty_query: bool,
+    /// Asks Postgres before it stores, and stores also without an answer: nothing is lost,
+    /// but all wait while Postgres is away.
+    pub wait_for_postgres: bool,
     seen: AtomicU64,
     leaked: Mutex<Vec<Vec<u8>>>,
 }
@@ -48,6 +51,7 @@ impl Faults {
                 "wrong_flag" => faults.wrong_flag = Some(value.to_owned()),
                 "leak" => faults.leak = Some(number()?),
                 "empty_query" => faults.empty_query = true,
+                "wait_for_postgres" => faults.wait_for_postgres = true,
                 _ => bail!("unknown fault {name}"),
             }
         }
