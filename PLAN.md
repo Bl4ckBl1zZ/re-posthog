@@ -9,6 +9,32 @@ reviews, everything straight to master. Rules for agents: [docs/work/RULES.md](d
 Every area of v1, v2 and v3 is on master. All 1,371 server tests pass together at b61a3dd3
 (2026-12-23, 07:26). The user wants to hear "ready to replace PostHog" only after all of:
 
+## State at 16:00 on 2026-12-23 (newer than the table below)
+The user said yes to using the PC for long tests, and wants the move to start as soon as possible with
+everything brought over: nobody may notice more than the new look. Tests run on the smallest VM that fits
+
+Closed since 12:30: loss of events in the disk log (a fault of the test, e01cf089); Postgres out of memory
+(loop disks of the test stack); isolation of projects (300 plans, 200 of 200 runs, c1d874b7); hostile
+exceptions and waiting source maps (0b964b2c); killed `cutover --finish` and way back (9f3abf1b); memory of
+`verify` with large AI events (d5e1ef59); part A of the last comparison with the real PostHog.
+
+| Open before the final commit | Who |
+|---|---|
+| Slow, large requests: SDK check and attack once more, then push alone | N9 |
+| Address switch in a real Dokploy, limits of the route | P1 |
+| Doubled logs after a power cut (cause proven), log alerts, rights of two log routes, dry run of the move | N8 |
+| Six faults from part A (fingerprints, numbers in logs) | H1 |
+| 6M trial, then 60M on the PC | A3 |
+| Runbook followed to its end | G1 |
+| Settings that the copy lost (crates/migrate/tests/forgotten) | C1, G2, N4, F1 |
+| Web analytics under 5 s for 30 days, then the shared 90M run | N5, N1 |
+| Planted faults: all 18 must be caught; new test disks | H2 |
+
+Then on one named commit: full server and web run, all browser tests, `crash --quick`, attack suite on the
+image, 6-hour soak, 2 CPU budget, part B with the real PostHog; images, frozen migrations, tag, clean-up.
+The early check of the user's PostHog (docs/move-early-check.md) waits for P1's arm64 image and the user's yes.
+Mirror, copy and cutover each need the user's yes.
+
 | Before the switch-over | Who | State 2026-12-23, 12:30 |
 |---|---|---|
 | Disk log: random model, 75 min | A1 | 3,444,000 cases, 0 failed (b74d19ab) |
