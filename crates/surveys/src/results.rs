@@ -11,8 +11,10 @@ use app_core::ids::TeamId;
 use app_core::teams::Team;
 use app_query::dates::{Clock, Precision};
 use chrono::{DateTime, Utc};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
+use tokio::sync::Semaphore;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
@@ -20,6 +22,14 @@ use crate::record::Survey;
 
 /// PostHog's name for answers that somebody typed next to the choices.
 const OTHER: &str = "<other>";
+
+/// Queries that run at the same time, for all projects. Others wait.
+static ROOM: Semaphore = Semaphore::const_new(4);
+
+async fn rows<T: DeserializeOwned>(statement: Statement<'_>) -> Result<Vec<T>, ApiError> {
+    let _turn = clickhouse::turn(&ROOM).await?;
+    statement.rows().await.map_err(unavailable)
+}
 
 pub fn unavailable(error: clickhouse::Error) -> ApiError {
     match error.is_temporary() {
@@ -167,8 +177,8 @@ pub async fn counts(
         events(window, surveys, ""),
         not_archived(window)
     );
-    let rows = statement(context, team, window, sql).rows::<Row>().await;
-    let rows = rows.map_err(unavailable)?.into_iter();
+    let rows = rows::<Row>(statement(context, team, window, sql)).await?;
+    let rows = rows.into_iter();
     Ok(rows
         .filter_map(|row| Some((row.survey.parse().ok()?, row.answers)))
         .collect())
@@ -254,10 +264,9 @@ pub async fn stats(
         n: i64,
     }
     let (totals, both) = tokio::try_join!(
-        statement(context, team, window, sql).rows::<Total>(),
-        statement(context, team, window, both).rows::<Count>()
-    )
-    .map_err(unavailable)?;
+        rows::<Total>(statement(context, team, window, sql)),
+        rows::<Count>(statement(context, team, window, both))
+    )?;
     let mut stats = Stats::default();
     for row in totals {
         let time = |time: &str| Some(format!("{}Z", time.replace(' ', "T")));
@@ -312,7 +321,7 @@ pub async fn days(
 ) -> Result<Vec<Day>, ApiError> {
     let sql = totals(window, &[survey], "toString(toDate(last, {zone:String}))");
     let statement = statement(context, team.id, window, sql).param("zone", &team.timezone);
-    let rows = statement.rows::<Total>().await.map_err(unavailable)?;
+    let rows = rows::<Total>(statement).await?;
     let mut days: BTreeMap<String, Day> = BTreeMap::new();
     for row in rows {
         let day = days.entry(row.day.clone()).or_insert_with(|| Day {
@@ -451,8 +460,7 @@ pub async fn questions(
             ),
             not_archived(window)
         );
-        let rows = statement(context, team, window, sql).rows::<Row>().await;
-        let rows = rows.map_err(unavailable)?;
+        let rows = rows::<Row>(statement(context, team, window, sql)).await?;
         let mut stats = QuestionStats {
             question_id: text("id"),
             question_index: index,
@@ -645,7 +653,7 @@ pub async fn responses(
     let statement = statement(context, team, window, sql)
         .param("lte", selection.score_lte.unwrap_or_default())
         .param("gte", selection.score_gte.unwrap_or_default());
-    let mut rows = statement.rows::<Row>().await.map_err(unavailable)?;
+    let mut rows = rows::<Row>(statement).await?;
     let has_more = rows.len() > selection.limit;
     rows.truncate(selection.limit);
     let show = |row: Row| {
@@ -809,5 +817,29 @@ mod tests {
         }
         assert_eq!(cell("\n=1"), "\"'\n=1\"");
         assert_eq!(cell("-5"), "-5");
+    }
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod room {
+    use app_core::testing;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn queries_wait_for_their_turn() {
+        let context = testing::context();
+        testing::seed(&context).await;
+        let team = testing::new_team(&context).await.id;
+        let window = Window::default();
+        let ask = || counts(&context, team, None, &window);
+        let places = ROOM.available_permits() as u32;
+        let all = ROOM.acquire_many(places).await.unwrap();
+        let second = std::time::Duration::from_secs(1);
+        let waits = tokio::time::timeout(second, ask()).await;
+        assert!(waits.is_err());
+        drop(all);
+        assert!(ask().await.unwrap().is_empty());
     }
 }

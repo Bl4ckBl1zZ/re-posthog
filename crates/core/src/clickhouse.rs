@@ -5,9 +5,21 @@ use std::time::Duration;
 
 use bytes::{Bytes, BytesMut};
 use serde::de::DeserializeOwned;
+use tokio::sync::{Semaphore, SemaphorePermit};
 
 use crate::config::Hidden;
 use crate::deletes::Locks;
+use crate::error::ApiError;
+
+/// Waits for a place in `room`, for queries that do not go through the query engine. Take one
+/// at a time, or two of a kind can wait for each other.
+pub async fn turn(room: &'static Semaphore) -> Result<SemaphorePermit<'static>, ApiError> {
+    let turn = tokio::time::timeout(Duration::from_secs(30), room.acquire()).await;
+    turn.ok().and_then(Result::ok).ok_or_else(|| {
+        let detail = "Too many queries are running. Try again in a moment.";
+        ApiError::Unavailable(detail.into())
+    })
+}
 
 #[derive(Debug, Clone)]
 pub struct Config {

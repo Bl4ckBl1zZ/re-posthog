@@ -1,5 +1,6 @@
 use app_core::activity::{self, Entry};
 use app_core::auth::{Scope, TeamAccess};
+use app_core::clickhouse::turn;
 use app_core::context::Context;
 use app_core::error::{ApiError, ErrorBody};
 use app_core::http::{Input, Page, PageQuery, Params, QueryOf, contains_pattern};
@@ -18,6 +19,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use sqlx::PgConnection;
+use tokio::sync::Semaphore;
 use utoipa::{IntoParams, ToSchema};
 
 use crate::{clean_tags, present};
@@ -26,6 +28,8 @@ const TAG: &str = "actions";
 const READ: Scope = Scope::read("action");
 const WRITE: Scope = Scope::write("action");
 const MAX_STEPS: usize = 100;
+/// Previews at the same time, for all projects: each reads all events of a week.
+static ROOM: Semaphore = Semaphore::const_new(2);
 
 /// One way to match. All that is given must fit the event. `selector`, `tag_name`,
 /// `text` and `href` only count for `$autocapture`.
@@ -429,6 +433,7 @@ pub async fn preview(
         let rows = execute(&database, &query, target.environment.timezone, limits).await;
         rows.map_err(|error| QueryError::from(std::sync::Arc::new(error)).for_reader())
     };
+    let _turn = turn(&ROOM).await?;
     let count = run(count).await?;
     let newest = run(newest).await?;
     let results = newest.rows.iter().map(|row| {
@@ -510,4 +515,42 @@ pub async fn duplicate(
     log(&mut transaction, &access, &row, "created").await?;
     transaction.commit().await?;
     Ok((StatusCode::CREATED, Json(row)))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use std::sync::Arc;
+
+    use app_core::testing::{self, FakeAuth, FakeTeams};
+
+    use super::*;
+
+    #[tokio::test]
+    async fn previews_wait_for_their_turn() {
+        let mut context = testing::context();
+        testing::seed(&context).await;
+        let team = testing::new_team(&context).await;
+        let id = team.id.0;
+        let teams = FakeTeams(vec![Arc::new(team)]);
+        context.auth = Arc::new(FakeAuth(teams.clone()));
+        context.teams = Arc::new(teams);
+        let ask = || {
+            let mut headers = HeaderMap::new();
+            headers.insert("authorization", format!("Test {id}").parse().unwrap());
+            let step = ActionStep {
+                event: Some("buy".into()),
+                ..ActionStep::default()
+            };
+            let request = PreviewRequest { steps: vec![step] };
+            preview(State(context.clone()), Params(id), headers, Input(request))
+        };
+        let places = ROOM.available_permits() as u32;
+        let all = ROOM.acquire_many(places).await.unwrap();
+        let second = std::time::Duration::from_secs(1);
+        let waits = tokio::time::timeout(second, ask()).await;
+        assert!(waits.is_err());
+        drop(all);
+        assert_eq!(ask().await.unwrap().0.count, 0);
+    }
 }

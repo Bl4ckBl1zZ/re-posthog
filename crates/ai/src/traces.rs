@@ -18,12 +18,15 @@ use chrono::Utc;
 use serde::de::{DeserializeOwned, Error as _};
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::value::RawValue;
+use tokio::sync::Semaphore;
 use utoipa::{IntoParams, ToSchema};
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 use uuid::Uuid;
 
 const READ: Scope = Scope::read("query");
+/// Queries that run at the same time, for all projects. Others wait.
+static ROOM: Semaphore = Semaphore::const_new(6);
 /// Only these have a cost, or it would be counted again for the span around them.
 const CALLS: &str = "event IN ('$ai_generation', '$ai_embedding')";
 /// More than a page can show. The rest is left out, and the answer says so.
@@ -389,11 +392,13 @@ impl Range {
         context: &Context,
         sql: String,
     ) -> Result<Vec<T>, ApiError> {
-        self.statement(context, sql)
-            .rows()
-            .await
-            .map_err(unreadable)
+        rows(self.statement(context, sql)).await
     }
+}
+
+async fn rows<T: DeserializeOwned>(statement: Statement<'_>) -> Result<Vec<T>, ApiError> {
+    let _turn = clickhouse::turn(&ROOM).await?;
+    statement.rows().await.map_err(unreadable)
 }
 
 fn statement(context: &Context, sql: String) -> Statement<'_> {
@@ -606,7 +611,7 @@ async fn traces(
     );
     let statement = range.statement(&context, sql);
     let statement = statement.param("search", filters.search.unwrap_or_default().trim());
-    let mut results: Vec<Trace> = statement.rows().await.map_err(unreadable)?;
+    let mut results: Vec<Trace> = rows(statement).await?;
     let has_more = results.len() > limit as usize;
     results.truncate(limit as usize);
     Ok(Json(TracePage { results, has_more }))
@@ -657,8 +662,7 @@ async fn trace(
         .param("team", team)
         .param("id", &id);
     let (traces, mut events) =
-        tokio::try_join!(summary.rows::<Trace>(), events.rows::<TraceEvent>())
-            .map_err(unreadable)?;
+        tokio::try_join!(rows::<Trace>(summary), rows::<TraceEvent>(events))?;
     let is_cut = events.len() > MAX_EVENTS;
     events.truncate(MAX_EVENTS);
     Ok(Json(TraceDetail {
@@ -691,7 +695,7 @@ async fn event(
         iso("events.timestamp")
     );
     let statement = statement(&context, sql).param("team", access.team.id.0);
-    let rows: Vec<EventDetail> = statement.param("id", id).rows().await.map_err(unreadable)?;
+    let rows: Vec<EventDetail> = rows(statement.param("id", id)).await?;
     rows.into_iter().next().map(Json).ok_or(ApiError::NotFound)
 }
 
@@ -801,7 +805,7 @@ async fn events(
     );
     let statement = range.statement(&context, sql).param("event", name);
     let statement = statement.param("trace", filters.trace_id.unwrap_or_default());
-    let mut results: Vec<EventRow> = statement.rows().await.map_err(unreadable)?;
+    let mut results: Vec<EventRow> = rows(statement).await?;
     let has_more = results.len() > limit as usize;
     results.truncate(limit as usize);
     Ok(Json(EventPage { results, has_more }))
@@ -890,4 +894,29 @@ async fn sessions(
     let has_more = results.len() > limit as usize;
     results.truncate(limit as usize);
     Ok(Json(SessionPage { results, has_more }))
+}
+
+#[cfg(test)]
+#[allow(clippy::unwrap_used)]
+mod tests {
+    use app_core::testing;
+
+    use super::*;
+
+    #[tokio::test]
+    async fn queries_wait_for_their_turn() {
+        #[derive(Deserialize)]
+        struct One {
+            n: u8,
+        }
+        let context = testing::context();
+        let ask = || rows::<One>(statement(&context, "SELECT 1 AS n".into()));
+        let places = ROOM.available_permits() as u32;
+        let all = ROOM.acquire_many(places).await.unwrap();
+        let second = std::time::Duration::from_secs(1);
+        let waits = tokio::time::timeout(second, ask()).await;
+        assert!(waits.is_err());
+        drop(all);
+        assert_eq!(ask().await.unwrap()[0].n, 1);
+    }
 }
