@@ -160,6 +160,10 @@ impl Bench {
             "512m",
             "--memory-swap",
             "512m",
+            "--cpus",
+            "1",
+            "--cpu-shares",
+            "128",
         ]);
         command.args(["--user", &env("USER_ID"), "--entrypoint", "/analytics"]);
         command.args(["-v", &format!("{}:/analytics:ro", self.analytics)]);
@@ -203,7 +207,7 @@ impl Bench {
             let peak = text.lines().find_map(|line| line.strip_prefix("VmHWM:"));
             let peak = peak.and_then(|text| text.trim().trim_end_matches(" kB").parse().ok());
             memory = memory.max(peak.unwrap_or(0));
-            if !told && stop.is_some_and(|stop| start.elapsed() > stop) {
+            if !told && (is_stopped() || stop.is_some_and(|stop| start.elapsed() > stop)) {
                 told = true;
                 docker(&["kill", "-s", "INT", &self.app]);
             }
@@ -243,6 +247,24 @@ impl Bench {
              AND log_comment = 'migrate (read only)' FORMAT Vertical",
         );
         println!("queries at the old server:\n{load}");
+        // What these need depends on the data, and the server here is small.
+        let ours = "SELECT exception_code AS code, formatReadableSize(max(memory_usage)) AS memory, \
+                    count() AS queries, substring(any(query), 1, 220) AS text \
+                    FROM system.query_log WHERE type != 'QueryStart' AND user = 'analytics' \
+                    AND event_time > now() - INTERVAL {} SECOND \
+                    GROUP BY normalized_query_hash, code ORDER BY code != 0 DESC, \
+                    max(memory_usage) DESC LIMIT 6 FORMAT Vertical";
+        let ours = ours.replace("{}", &format!("{}", seconds.ceil()));
+        let client = [
+            "exec",
+            &self.new,
+            "clickhouse-client",
+            "--user",
+            "analytics",
+        ];
+        let ask = |sql: &str| docker(&[&client[..], &["--password", "speed", "-q", sql]].concat());
+        ask("SYSTEM FLUSH LOGS query_log");
+        println!("largest queries at the new server:\n{}", ask(&ours));
         sampled
     }
 
@@ -295,38 +317,45 @@ fn describe(name: &str, mut times: Vec<u128>) {
     );
 }
 
-/// Events as large as they can be: 40 with 8 MB of properties, and 20 AI events with a text of
-/// 24 MB. Each has a statement of its own, since the server holds a whole block in memory.
+/// Events as large as they can be: 40 with 8 MB of properties, and on one day in each of two
+/// projects 50 AI events with a text of 24 MB. Each has a statement of its own, since the server holds a whole block in memory.
 fn large(database: &str) {
     let columns = "uuid, event, properties, timestamp, team_id, distinct_id, created_at, \
                    person_id, person_mode, _timestamp, inserted_at";
-    let rest = "1, 'user-1', now(), generateUUIDv4(), 'full', now(), now()";
+    let rest = "'user-1', now(), generateUUIDv4(), 'full', now(), now()";
     for n in 10..50 {
         clickhouse(
             database,
             &format!(
                 "INSERT INTO sharded_events ({columns}) SELECT \
                  toUUID('1a1a1a1a-0000-7000-8000-0000000000{n}'), 'large', '{{\"text\":\"' || \
-                 repeat(toString(cityHash64({n})), 400000) || '\"}}', now() - INTERVAL 40 DAY, {rest}"
+                 repeat(toString(cityHash64({n})), 400000) || '\"}}', now() - INTERVAL 40 DAY, 1, {rest}"
             ),
         );
     }
-    for n in 10..30 {
-        let id = format!("toUUID('1b1b1b1b-0000-7000-8000-0000000000{n}')");
+    for n in 100..200 {
+        let team = 1 + n % 2;
+        let id = format!("toUUID('1b1b1b1b-0000-7000-8000-000000000{n}')");
         // Both rows need the same time.
         let at = format!("toDateTime64(today() - 5, 6, 'UTC') + {n}");
         clickhouse(
             database,
             &format!(
                 "INSERT INTO sharded_events ({columns}) SELECT {id}, '$ai_generation', \
-                 '{{\"$ai_trace_id\":\"large\"}}', {at}, {rest}; \
+                 '{{\"$ai_trace_id\":\"large\"}}', {at}, {team}, {rest}; \
                  INSERT INTO sharded_ai_events (uuid, event, timestamp, team_id, distinct_id, \
-                 properties, trace_id, input, _timestamp) SELECT {id}, '$ai_generation', {at}, 1, \
+                 properties, trace_id, input, _timestamp) SELECT {id}, '$ai_generation', {at}, {team}, \
                  'user-1', '{{}}', 'large', '\"' || \
                  repeat(repeat(toString(cityHash64({n})), 100), 12000) || '\"', now()"
             ),
         );
     }
+}
+
+/// `history-speed stop`: the owner needs the machine. What is running ends as at the end of a
+/// part, and the same command goes on later.
+fn is_stopped() -> bool {
+    std::path::Path::new(&env("STATE")).join("stop").exists()
 }
 
 /// What earlier parts have done, in files of the folder of the run.
@@ -352,6 +381,9 @@ impl Parts {
 
     /// Until this part has to end.
     fn left(&self) -> Duration {
+        if is_stopped() {
+            return Duration::ZERO;
+        }
         self.until.map_or(Duration::from_secs(86_400), |until| {
             until.saturating_duration_since(Instant::now())
         })
@@ -510,7 +542,8 @@ async fn measure() {
          INSERT INTO projects (id, organization_id, name) \
          VALUES (1, '00000000-0000-0000-0000-000000000001', 'Speed'); \
          INSERT INTO teams (id, project_id, name, api_token) \
-         VALUES (1, 1, 'One', 'phc_' || 'FixtureProjectTokenOne')",
+         VALUES (1, 1, 'One', 'phc_' || 'FixtureProjectTokenOne'), \
+         (2, 1, 'Two', 'OldFixtureTokenWithoutAnyPrefixAtAll000000')",
         )
         .execute(&fixture.target)
         .await
@@ -647,8 +680,12 @@ async fn measure() {
         if !parts.has(events / 5_000_000 + 3) {
             return;
         }
-        bench.sample(&["verify", "--events"], Some(4000), None);
+        let verified = bench.sample(&["verify", "--events"], Some(4000), None);
         bench.tail();
+        if verified.code == Some(5) {
+            return;
+        }
+        assert_ne!(verified.code, Some(1), "the comparison failed");
         parts.set("events-verified", "");
     }
     // Parts that were merged into others stay on the disk for some minutes.
@@ -763,8 +800,12 @@ async fn measure() {
     if !parts.has(recordings / 1000 + 2) {
         return;
     }
-    bench.sample(&["verify", "--recordings"], Some(4000), None);
+    let verified = bench.sample(&["verify", "--recordings"], Some(4000), None);
     bench.tail();
+    if verified.code == Some(5) {
+        return;
+    }
+    assert_ne!(verified.code, Some(1), "the comparison failed");
     let sql = "SELECT toString(uniqExact(session_id)) AS sessions, toString(count()) AS blocks, \
                toString(countIf(session_id = 'large')) AS of_large FROM replay_blocks FINAL \
                WHERE team_id = 1 AND (session_id = 'large' OR startsWith(session_id, 'speed-'))";
