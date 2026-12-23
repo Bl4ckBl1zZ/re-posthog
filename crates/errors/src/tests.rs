@@ -6,7 +6,7 @@ use app_core::context::Context;
 use app_core::ids::UserId;
 use app_core::jobs::JobHandler as _;
 use app_core::teams::Team;
-use app_core::testing::{self, FakeAuth, FakeTeams, MemoryBlobs, MemoryPersons};
+use app_core::testing::{self, FakeAuth, FakeTeams, MemoryBlobs, MemoryPersons, RecordedJobs};
 use app_query::engine::Engine;
 use app_query::execute::Database;
 use axum::body::Body;
@@ -33,6 +33,7 @@ struct Setup {
     team: Team,
     other: Team,
     processor: Processor,
+    jobs: RecordedJobs,
 }
 
 async fn setup() -> Setup {
@@ -55,11 +56,14 @@ async fn setup() -> Setup {
     let persons = Arc::new(MemoryPersons::default());
     let engine = Engine::new(context.postgres.clone(), database, teams, persons, 1 << 20);
     context.query = Arc::new(engine);
+    let jobs = RecordedJobs::default();
+    context.jobs = Arc::new(jobs.clone());
     Setup {
         processor: Processor::new(context.clone()),
         context,
         team,
         other,
+        jobs,
     }
 }
 
@@ -141,6 +145,19 @@ impl Setup {
         let insert = self.context.clickhouse.statement(insert);
         insert.insert(row.to_string().into(), None).await.unwrap();
         Some(done)
+    }
+
+    /// What destinations are told, without the prefix of the names.
+    fn messages(&self) -> Vec<(String, Value)> {
+        let jobs = std::mem::take(&mut *self.jobs.0.lock().unwrap());
+        let jobs = jobs.into_iter().map(|job| {
+            assert_eq!(job.kind, "destinations.internal_event");
+            assert_eq!(job.payload["team_id"], self.team.id.0);
+            let event = job.payload["event"].as_str().unwrap();
+            let event = event.strip_prefix("$error_tracking_issue_").unwrap();
+            (event.to_owned(), job.payload.clone())
+        });
+        jobs.collect()
     }
 
     async fn issues(&self, query: Value) -> Vec<Value> {
@@ -468,6 +485,68 @@ async fn releases() {
 }
 
 #[tokio::test]
+async fn the_release_of_an_exception() {
+    let s = setup().await;
+    let new = |hash: &str, version: &str| {
+        json!({"hash_id": hash, "version": version, "project": "shop",
+            "metadata": {"git": {"commit_id": "c1", "remote_url": "https://u:p@git.test/o/r"}}})
+    };
+    let made = s.ask(Method::POST, "releases", new("h1", "1.0+7")).await;
+    let mut event = python("buy");
+    event["$release_id"] = made["id"].clone();
+    let done = s.process(&event, Utc::now()).await.unwrap();
+    let release = &done["$exception_release"];
+    assert_eq!(release["id"], made["id"]);
+    assert_eq!(release["version"], "1.0+7");
+    let git = json!({"commit_id": "c1", "remote_url": "https://git.test/o/r"});
+    assert_eq!(release["metadata"]["git"], git);
+    assert_eq!(done["$app_namespace"], "shop");
+    assert_eq!(done["$app_version"], "1.0");
+    assert_eq!(done["$app_build"], "7");
+
+    // From the properties of a mobile app, whose own values stay.
+    let hash = crate::releases::hash("com.shop", Some("2.0"), Some("8")).unwrap();
+    let mobile = s.ask(Method::POST, "releases", new(&hash, "2.0+8")).await;
+    let mut event = python("buy");
+    event["$app_namespace"] = "com.shop".into();
+    event["$app_version"] = "2.0".into();
+    event["$app_build"] = 8.into();
+    let done = s.process(&event, Utc::now()).await.unwrap();
+    assert_eq!(done["$exception_release"]["id"], mobile["id"]);
+    assert_eq!(done["$app_namespace"], "com.shop");
+    assert_eq!(done["$app_build"], 8);
+
+    // From the source map.
+    let chunk = Uuid::new_v4().to_string();
+    s.upload(&chunk, pack(SCRIPT, MAP).unwrap(), "h").await;
+    let change = "UPDATE error_symbol_sets SET release_id = $2::uuid WHERE team_id = $1";
+    sqlx::query(change)
+        .bind(s.team.id)
+        .bind(made["id"].as_str().unwrap())
+        .execute(&s.context.postgres)
+        .await
+        .unwrap();
+    let event = browser("https://shop.test/bundle.js", Some(&chunk));
+    let done = s.process(&event, Utc::now()).await.unwrap();
+    assert_eq!(done["$exception_release"]["id"], made["id"]);
+
+    // Of nobody, and of another project.
+    let mut event = python("buy");
+    event["$release_id"] = Uuid::new_v4().to_string().into();
+    let done = s.process(&event, Utc::now()).await.unwrap();
+    assert!(done.get("$exception_release").is_none());
+    sqlx::query("UPDATE error_releases SET team_id = $1 WHERE id = $2::uuid")
+        .bind(s.other.id)
+        .bind(made["id"].as_str().unwrap())
+        .execute(&s.context.postgres)
+        .await
+        .unwrap();
+    event["$release_id"] = made["id"].clone();
+    let done = s.process(&event, Utc::now()).await.unwrap();
+    assert!(done.get("$exception_release").is_none());
+}
+
+#[tokio::test]
 async fn source_maps_from_the_web() {
     let s = setup().await;
     let server = MockServer::start().await;
@@ -519,6 +598,104 @@ async fn resolved_and_suppressed_issues() {
     set("suppressed").await;
     assert!(s.process(&python("buy"), Utc::now()).await.is_none());
     assert_eq!(status().await, "suppressed");
+}
+
+/// The rest is not told.
+fn names(messages: &[(String, Value)]) -> Vec<&str> {
+    messages.iter().map(|(name, _)| name.as_str()).collect()
+}
+
+#[tokio::test]
+async fn messages_about_issues() {
+    let s = setup().await;
+    let at = Utc::now() - TimeDelta::minutes(1);
+    let event = s.process(&python("buy"), at).await.unwrap();
+    s.process(&python("buy"), at).await.unwrap();
+    let messages = s.messages();
+    assert_eq!(names(&messages), ["created"]);
+    let message = &messages[0].1;
+    let id = event["$exception_issue_id"].as_str().unwrap();
+    assert_eq!(message["distinct_id"], id);
+    assert!(message["uuid"].is_string());
+    let properties = &message["properties"];
+    assert_eq!(properties["name"], "ValueError");
+    assert_eq!(properties["description"], "bad");
+    assert_eq!(properties["status"], "Active");
+    assert_eq!(properties["fingerprint"], event["$exception_fingerprint"]);
+    let seen: DateTime<Utc> =
+        serde_json::from_value(properties["exception_timestamp"].clone()).unwrap();
+    assert_eq!(seen.timestamp_micros(), at.timestamp_micros());
+
+    let path = format!("issues/{id}");
+    let set = async |status: &str| {
+        s.ask(Method::PATCH, &path, json!({ "status": status }))
+            .await;
+    };
+    set("resolved").await;
+    assert!(s.messages().is_empty());
+    s.process(&python("buy"), Utc::now()).await.unwrap();
+    s.process(&python("buy"), Utc::now()).await.unwrap();
+    assert_eq!(names(&s.messages()), ["reopened"]);
+    set("resolved").await;
+    set("active").await;
+    set("active").await;
+    let messages = s.messages();
+    assert_eq!(names(&messages), ["reopened"]);
+    assert!(
+        messages[0].1["properties"]
+            .get("exception_timestamp")
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn spikes() {
+    let s = setup().await;
+    let config = "spike_detection_config";
+    let settings = s.ask(Method::GET, config, Value::Null).await;
+    let default = json!({"multiplier": 10, "threshold": 500, "snooze_duration_minutes": 10});
+    assert_eq!(settings, default);
+    let owner = s.team.id.0.to_string();
+    let wrong = json!({"threshold": 0});
+    let wrong = s.request(Method::PATCH, config, &owner, wrong).await;
+    assert_eq!(
+        (wrong.status, wrong.body["attr"].clone()),
+        (StatusCode::BAD_REQUEST, json!("threshold"))
+    );
+    let stranger = s.other.id.0.to_string();
+    let stranger = s.request(Method::GET, config, &stranger, Value::Null).await;
+    assert_eq!(stranger.status, 404);
+    let change = json!({"multiplier": 2, "threshold": 4});
+    let settings = s.ask(Method::PATCH, config, change).await;
+    assert_eq!(settings["threshold"], 4);
+
+    let now = Utc::now();
+    let ago = |minutes: i64| now - TimeDelta::minutes(minutes);
+    // One comes as often as always, the other suddenly comes more often.
+    for n in 0..5 {
+        s.capture(python("usual"), n, ago(1)).await.unwrap();
+        s.capture(python("usual"), n, ago(8)).await.unwrap();
+        s.capture(python("sudden"), n, ago(1)).await.unwrap();
+    }
+    let sudden = s.capture(python("sudden"), 9, ago(8)).await.unwrap();
+    let find = async || {
+        let stop = CancellationToken::new();
+        let done = crate::spikes::Spikes
+            .run(&s.context, Value::Null, stop)
+            .await;
+        done.unwrap();
+        let mut messages = s.messages();
+        messages.retain(|(name, _)| name == "spiking");
+        messages
+    };
+    let messages = find().await;
+    assert_eq!(messages.len(), 1);
+    let message = &messages[0].1;
+    assert_eq!(message["distinct_id"], sudden["$exception_issue_id"]);
+    assert_eq!(message["properties"]["current_bucket_value"], 5);
+    assert_eq!(message["properties"]["computed_baseline"], 1.0);
+    // Not again for a while.
+    assert!(find().await.is_empty());
 }
 
 fn filters(key: &str, value: &str) -> Value {

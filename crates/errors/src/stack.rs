@@ -338,7 +338,12 @@ impl<'a> RawFrame<'a> {
             mangled_name: function.clone(),
             line: self.number("lineno"),
             source: self.text("filename").map(clean),
-            module: self.text("module").map(clean),
+            // It decides about the issue, so only where PostHog keeps it.
+            module: match self.platform() {
+                "php" | "ruby" | "go" | "dart" | "hermes" => None,
+                _ if self.is_browser() => None,
+                _ => self.text("module").map(clean),
+            },
             in_app: self.flag("in_app", true),
             resolved_name: Some(function),
             lang: self.language(),
@@ -362,6 +367,10 @@ impl<'a> RawFrame<'a> {
             "python" => {
                 frame.in_app &= !self.is_python_library();
                 frame.code_variables = self.0.get("code_variables").cloned();
+            }
+            "php" if self.text("function").is_none() => {
+                frame.mangled_name = "<unknown>".to_owned();
+                frame.resolved_name = None;
             }
             "custom" => {
                 frame.resolved = self.flag("resolved", false);
@@ -630,6 +639,40 @@ mod tests {
         assert!(node("src/a.js"));
         assert!(!node("node:fs"));
         assert!(!node("/app/node_modules/pg/client.js"));
+    }
+
+    #[test]
+    fn frames_of_servers() {
+        let common = |platform: &str| {
+            json!({"platform": platform, "filename": "shop/cart", "abs_path": "/srv/shop/cart",
+                "function": "Cart.pay", "module": "shop.cart", "lineno": 7, "in_app": true})
+        };
+        for (platform, lang, module) in [
+            ("python", "python", Some("shop.cart")),
+            ("node:javascript", "javascript", Some("shop.cart")),
+            ("java", "java", Some("shop.cart")),
+            // A module here would give their issues another fingerprint than in PostHog.
+            ("go", "go", None),
+            ("ruby", "ruby", None),
+            ("php", "php", None),
+        ] {
+            let frame = frame(common(platform));
+            assert_eq!(
+                (frame.lang.as_str(), frame.module.as_deref()),
+                (lang, module)
+            );
+            assert_eq!(frame.resolved_name.as_deref(), Some("Cart.pay"));
+            assert_eq!(frame.source.as_deref(), Some("shop/cart"));
+            assert_eq!((frame.line, frame.column), (Some(7), None));
+            assert!(frame.in_app && frame.resolved, "{platform}");
+            let mut library = common(platform);
+            library["in_app"] = false.into();
+            assert!(!super::RawFrame(&library).plain().in_app);
+        }
+        // PHP has frames without anything.
+        let empty = frame(json!({"platform": "php", "in_app": false}));
+        assert_eq!(empty.mangled_name, "<unknown>");
+        assert_eq!((empty.resolved_name, empty.source), (None, None));
     }
 
     #[test]

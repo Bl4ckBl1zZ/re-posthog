@@ -31,7 +31,7 @@ use crate::model::Definitions;
 use crate::request::{self, FlagsRequest};
 use crate::response::{FlagsResponse, Shape};
 use crate::store::{self, Deadline, store, weak_etag};
-use crate::{PAYLOAD_PURPOSE, config, surveys};
+use crate::{PAYLOAD_PURPOSE, config, suppression, surveys};
 
 type Parameters = Query<HashMap<String, String>>;
 
@@ -202,13 +202,16 @@ async fn evaluate_flags(
 
     let request = FlagsRequest::decode(&headers, parameter("compression"), &body)?;
     let team = team_of(&context, request.token()?, deadline).await?;
-    let surveys = match with_config {
-        true => surveys::remote_config(&context, &team).await,
-        false => Value::Null,
+    let (surveys, suppressed) = match with_config {
+        true => tokio::join!(
+            surveys::remote_config(&context, &team),
+            suppression::rules(&context, &team, deadline),
+        ),
+        false => Default::default(),
     };
     let config = |has_flags| {
         with_config.then(|| {
-            let mut config = config::build(&team, has_flags, &headers);
+            let mut config = config::build(&team, has_flags, &suppressed, &headers);
             config.insert("surveys".into(), surveys.clone());
             config
         })
@@ -540,8 +543,12 @@ async fn array_config(
         Err(SdkError::UnknownToken) => return Ok(StatusCode::NOT_FOUND.into_response()),
         team => team?,
     };
-    let mut config = config::build(&team, has_flags(&context, &team, deadline).await, &headers);
-    let surveys = surveys::remote_config(&context, &team).await;
+    let (has_flags, suppressed, surveys) = tokio::join!(
+        has_flags(&context, &team, deadline),
+        suppression::rules(&context, &team, deadline),
+        surveys::remote_config(&context, &team),
+    );
+    let mut config = config::build(&team, has_flags, &suppressed, &headers);
     config.insert("surveys".into(), surveys);
     if !script {
         return Ok((cached, Value::Object(config).to_string()).into_response());
