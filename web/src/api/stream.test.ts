@@ -65,3 +65,18 @@ test('stops when it is told to', async () => {
   await vi.advanceTimersByTimeAsync(60_000)
   expect(stream.at()).toHaveLength(before)
 })
+
+test('a server that never answers is asked again', async () => {
+  const calls: Request[] = []
+  vi.stubGlobal('fetch', (request: Request) => {
+    calls.push(request)
+    return new Promise((_, reject) => {
+      request.signal.addEventListener('abort', () => reject(new DOMException('Aborted', 'AbortError')))
+    })
+  })
+  const controller = new AbortController()
+  void followStream('/x/', { signal: controller.signal }, { onMessage: () => undefined, onStatus: () => undefined })
+  await vi.advanceTimersByTimeAsync(70_000)
+  controller.abort()
+  expect(calls.length).toBeGreaterThan(1)
+})

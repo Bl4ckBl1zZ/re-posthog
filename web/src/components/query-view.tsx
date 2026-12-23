@@ -28,7 +28,7 @@ export function QueryView<Results>({ run, children, idle = null, minHeight = '16
     content = (
       <div aria-busy={isRunning} // Without its colours, but as easy to read.
         className={cx('transition-[filter]', isOutdated && 'grayscale')}>
-        <ErrorBoundary key={data.last_refresh}>{children(data)}</ErrorBoundary>
+        <ErrorBoundary retryOnChange>{children(data)}</ErrorBoundary>
       </div>
     )
   } else if (problem) {
@@ -63,7 +63,16 @@ export function QueryView<Results>({ run, children, idle = null, minHeight = '16
           <Running onCancel={cancel} isOutdated={isOutdated} />
         ) : (
           data &&
-          !isOutdated && (
+          (isOutdated ? (
+            isCancelled && (
+              <>
+                <span role="status">Stopped. This is the result from before.</span>
+                <Button size="sm" variant="ghost" onClick={refresh}>
+                  Run again
+                </Button>
+              </>
+            )
+          ) : (
             <>
               <span>
                 Calculated <TimeAgo value={data.last_refresh} />
@@ -72,7 +81,7 @@ export function QueryView<Results>({ run, children, idle = null, minHeight = '16
                 Refresh
               </Button>
             </>
-          )
+          ))
         )}
       </div>
     </div>

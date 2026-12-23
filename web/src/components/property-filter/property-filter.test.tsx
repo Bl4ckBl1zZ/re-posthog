@@ -156,3 +156,42 @@ test('every operator can be reached', () => {
   ])
   expect(Object.keys(OPERATORS).filter((name) => !reachable.has(name))).toEqual([])
 })
+
+test('"is empty" is a condition that counts, and is shown', () => {
+  const empty: PropertyFilter = { type: 'event', key: 'plan', operator: 'exact', value: '' }
+  expect(isComplete(empty)).toBe(true)
+  expect(isComplete({ ...empty, operator: 'icontains' })).toBe(false)
+  renderWithData(<Editor start={[empty]} />)
+  expect(screen.getByText('(empty)')).toBeTruthy()
+})
+
+test('filters without an operator, or with an unknown one, do not break the editor', () => {
+  const broken = [
+    { type: 'event', key: 'plan', value: ['a'] },
+    { type: 'event', key: 'plan', operator: 'from_the_future', value: 'x' },
+  ] as unknown as PropertyFilter[]
+  renderWithData(<Editor start={broken} />)
+  expect(broken.map(isComplete)).toEqual([true, true])
+  expect(screen.getByRole('combobox', { name: 'Condition' }).textContent).toBe('is')
+  expect(screen.getByText('plan from_the_future x')).toBeTruthy()
+})
+
+test('another value leaves numbers and booleans in the list as they are', async () => {
+  const { user } = renderWithData(<Editor start={[{ type: 'event', key: '$os', operator: 'exact', value: [1, true] }]} />)
+  await user.click(screen.getByRole('combobox', { name: 'Values' }))
+  await user.click(await screen.findByRole('option', { name: 'Linux' }))
+  expect(last()?.[0]?.value).toEqual([1, true, 'Linux'])
+})
+
+test('"contains" with several texts shows them', () => {
+  renderWithData(<Editor start={[{ type: 'event', key: '$os', operator: 'icontains', value: ['Win', 'Lin'] }]} />)
+  expect(screen.getByText('Win')).toBeTruthy()
+  expect(screen.getByText('Lin')).toBeTruthy()
+})
+
+test('the next date filter moves up with its own kind of date', async () => {
+  const at = { type: 'event', key: 'ordered_at', operator: 'is_date_after' } as const
+  const { user } = renderWithData(<Editor start={[{ ...at, value: '-7d' }, { ...at, value: '2026-12-01' }]} />)
+  await user.click(screen.getByRole('button', { name: 'Remove filter 1' }))
+  expect((screen.getByLabelText<HTMLInputElement>('Date')).value).toBe('2026-12-01')
+})

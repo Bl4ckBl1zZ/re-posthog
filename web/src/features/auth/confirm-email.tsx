@@ -5,7 +5,7 @@ import { useMe } from '@/app/session'
 import { Banner } from '@/components/banner'
 import { Button } from '@/components/button'
 
-import { meQuery, preflightQuery, requestEmailVerification } from './api'
+import { preflightQuery, requestEmailVerification } from './api'
 
 /** True if this person still has to open the link in our mail. Never on a server without mail. */
 export function useMustConfirmEmail(): boolean {
@@ -18,8 +18,6 @@ export function useMustConfirmEmail(): boolean {
 /** Asks for the link in our mail to be opened, and sends another one. */
 export function ConfirmEmailNotice({ children }: { children?: string }) {
   const me = useMe()
-  // The link opens in another tab. Back in this one, the notice goes away.
-  useQuery({ ...meQuery, refetchOnWindowFocus: 'always' })
   const again = useMutation({ mutationFn: requestEmailVerification })
   return (
     <Banner tone={again.error ? 'danger' : 'warning'}>

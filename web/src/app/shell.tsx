@@ -1,7 +1,7 @@
 import { Dialog } from '@base-ui/react/dialog'
 import { Link, Outlet, useRouterState } from '@tanstack/react-router'
 import { Menu as MenuIcon, Search, X } from 'lucide-react'
-import { Fragment, lazy, Suspense, useEffect, useState } from 'react'
+import { lazy, Suspense, useEffect, useState } from 'react'
 
 import { Button, IconButton } from '@/components/button'
 import { Kbd } from '@/components/page'
@@ -10,6 +10,7 @@ import { ConfirmEmailNotice, useMustConfirmEmail } from '@/features/auth/confirm
 
 import { AccountMenu } from './account-menu'
 import { type FeatureNav, NAV_FOOTER, NAV_GROUPS } from './nav'
+import { InFrame } from './root'
 import { useTeamId } from './session'
 import { ProjectSwitcher } from './switcher'
 
@@ -39,6 +40,11 @@ export function Shell() {
     }
     window.addEventListener('keydown', onKeyDown)
     return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
+
+  useEffect(() => {
+    // Ready before it is needed: when a session has ended, the server may have a new release.
+    void import('./sign-in-again').catch(() => undefined)
   }, [])
 
   const openPalette = () => {
@@ -87,9 +93,9 @@ export function Shell() {
         )}
         <Suspense>
           {/* Nothing of a page is kept for another project: not what was typed, not what is open. */}
-          <Fragment key={teamId}>
+          <InFrame key={teamId} value>
             <Outlet />
-          </Fragment>
+          </InFrame>
         </Suspense>
       </main>
 

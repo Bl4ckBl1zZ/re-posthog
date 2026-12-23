@@ -10,6 +10,7 @@ afterEach(() => {
   cleanup()
   vi.unstubAllGlobals()
   localStorage.clear()
+  sessionStorage.clear()
   // What the app keeps outside of React.
   sessionIsBack()
   document.body.hidden = false

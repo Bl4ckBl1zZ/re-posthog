@@ -1,4 +1,7 @@
-import { useSyncExternalStore } from 'react'
+import { type QueryClient, useQueryClient } from '@tanstack/react-query'
+import { useEffect, useSyncExternalStore } from 'react'
+
+import { type Me, meQuery } from '@/features/auth/api'
 
 let current: { promise: Promise<void>; resolve: () => void } | null = null
 const listeners = new Set<() => void>()
@@ -27,4 +30,32 @@ const subscribe = (listener: () => void) => {
   return () => void listeners.delete(listener)
 }
 
-export const useSessionEnded = () => useSyncExternalStore(subscribe, () => current !== null)
+/** Goes on with the page, unless this is somebody else: what is open must not be saved in their name. */
+export function goOnAs(client: QueryClient, me: Me) {
+  if (me.uuid !== client.getQueryData(meQuery.queryKey)?.uuid) return window.location.assign('/')
+  client.setQueryData(meQuery.queryKey, me)
+  sessionIsBack()
+}
+
+/** True while someone has to sign in again. Also notices when that was done in another tab. */
+export function useSessionEnded() {
+  const ended = useSyncExternalStore(subscribe, () => current !== null)
+  const client = useQueryClient()
+  useEffect(() => {
+    if (!ended) return
+    const look = async () => {
+      if (document.visibilityState !== 'visible') return
+      // Not with `request`, which would wait for the dialog.
+      const answer = await globalThis.fetch(new Request(new URL('/api/users/@me/', window.location.origin)))
+      if (answer.ok && current) goOnAs(client, (await answer.json()) as Me)
+    }
+    const onReturn = () => void look().catch(() => undefined)
+    window.addEventListener('focus', onReturn)
+    document.addEventListener('visibilitychange', onReturn)
+    return () => {
+      window.removeEventListener('focus', onReturn)
+      document.removeEventListener('visibilitychange', onReturn)
+    }
+  }, [ended, client])
+  return ended
+}

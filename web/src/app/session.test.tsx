@@ -4,6 +4,8 @@ import { expect, test, vi } from 'vitest'
 import { renderApp } from '@/testing/render'
 import { sent, TEST_CODE, TEST_PASSWORD } from '@/testing/world'
 
+import { takeNext } from './next'
+
 type User = ReturnType<typeof renderApp>['user']
 
 const dialog = () => screen.findByRole('dialog', { name: 'Sign in again' })
@@ -106,7 +108,9 @@ test('an invite for someone else offers to sign out, and comes back after that',
   expect(await screen.findByText(/for sam@example.com/)).toBeTruthy()
   expect(screen.queryByRole('button', { name: 'Join' })).toBeNull()
   await user.click(screen.getByRole('button', { name: /Sign out/ }))
-  await waitFor(() => expect(assign).toHaveBeenCalledWith('/login?next=%2Fsignup%2Finvite-token'))
+  // The token is not in the address, which servers write down.
+  await waitFor(() => expect(assign).toHaveBeenCalledWith('/login'))
+  expect(takeNext()).toBe('/signup/invite-token')
   assign.mockRestore()
 })
 
@@ -118,4 +122,51 @@ test('a page that comes back from the browser memory loads again', () => {
   window.dispatchEvent(Object.assign(new Event('pageshow'), { persisted: true }))
   expect(reload).toHaveBeenCalled()
   reload.mockRestore()
+})
+
+const comeBack = () => act(() => void window.dispatchEvent(new Event('focus')))
+
+test('signing in in another tab is enough', async () => {
+  const { user, world } = renderApp('/project/1/settings/account')
+  await user.type(await screen.findByLabelText('Name'), ' Jr')
+  world.signedIn = false
+  await user.click(screen.getByRole('button', { name: 'Save changes' }))
+  await dialog()
+  world.signedIn = true
+  comeBack()
+  await screen.findByText('Your name was saved')
+  expect(screen.queryByRole('dialog', { name: 'Sign in again' })).toBeNull()
+})
+
+test('another person in another tab is noticed on coming back', async () => {
+  const assign = vi.spyOn(window.location, 'assign').mockImplementation(() => undefined)
+  const { world } = renderApp('/project/1/settings/account')
+  await screen.findByLabelText('Name')
+  Object.assign(world.user, { uuid: 'someone-else', name: 'Kim' })
+  act(() => void document.dispatchEvent(new Event('visibilitychange', { bubbles: true })))
+  await waitFor(() => expect(assign).toHaveBeenCalledWith('/'))
+  assign.mockRestore()
+})
+
+test('someone who signs out and stays for their edits still sees the page', async () => {
+  const assign = vi.spyOn(window.location, 'assign').mockImplementation(() => undefined)
+  const { user } = renderApp('/project/1/settings/account')
+  await screen.findByLabelText('Name')
+  await user.click(screen.getByRole('button', { name: /Account/ }))
+  await user.click(await screen.findByRole('menuitem', { name: 'Sign out' }))
+  await waitFor(() => expect(assign).toHaveBeenCalledWith('/login'))
+  expect(document.body.hidden).toBe(false)
+  window.dispatchEvent(new Event('pagehide'))
+  expect(document.body.hidden).toBe(true)
+  assign.mockRestore()
+})
+
+test('an error page inside of the navigation has only one main part', async () => {
+  vi.spyOn(console, 'error').mockImplementation(() => undefined)
+  vi.spyOn(console, 'warn').mockImplementation(() => undefined)
+  renderApp('/project/1/settings/project', (world) => {
+    world.intercept = ({ path }) => (path === '/api/environments/1/' ? Response.json({ app_urls: null }) : undefined)
+  })
+  expect(await screen.findByText('This page could not be shown')).toBeTruthy()
+  expect(document.querySelectorAll('main')).toHaveLength(1)
 })

@@ -55,6 +55,7 @@ test.each([
   ['/project/1?a=1#b', '/project/1?a=1#b'],
   ['//evil.example', undefined],
   ['/\\evil.example', undefined],
+  ['/.//evil.example', undefined],
   ['/\t/evil.example', undefined],
   ['https://evil.example', undefined],
   ['javascript:alert(1)', undefined],

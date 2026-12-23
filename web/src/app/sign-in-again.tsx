@@ -6,7 +6,7 @@ import { TEXT_LINK } from '@/features/auth/layout'
 import { SignIn } from '@/features/auth/sign-in'
 
 import { useSignOut } from './account-menu'
-import { sessionIsBack } from './session-end'
+import { goOnAs } from './session-end'
 
 /** Over the page that is open, which stays as it is with everything that was typed. */
 export default function SignInAgain() {
@@ -15,10 +15,7 @@ export default function SignInAgain() {
   const leave = useSignOut()
   const onDone = async () => {
     const me = await queryClient.fetchQuery({ ...meQuery, queryKey: ['me', 'again'], staleTime: 0, gcTime: 0 })
-    // Requests that still wait must not be sent in the name of someone else.
-    if (me.uuid !== before?.uuid) return window.location.assign('/')
-    queryClient.setQueryData(meQuery.queryKey, me)
-    sessionIsBack()
+    goOnAs(queryClient, me)
   }
   return (
     <SignIn email={before?.email ?? ''} onDone={onDone}>

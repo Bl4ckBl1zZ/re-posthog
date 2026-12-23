@@ -7,6 +7,7 @@ import { Menu, MenuChoice, MenuItem, MenuLink, MenuSeparator } from '@/component
 import { toast } from '@/components/toast'
 import { displayName, signOut } from '@/features/auth/api'
 
+import { keepNext } from './next'
 import { useMe, useTeamId } from './session'
 import { setTheme, type Theme, useTheme } from './theme'
 
@@ -21,9 +22,11 @@ export function useSignOut() {
   return useMutation({
     mutationFn: (_next: string | undefined) => signOut(),
     onSuccess: (_, next) => {
-      // The Back button may show this page for a moment before it loads again.
-      document.body.hidden = true
-      window.location.assign(next === undefined ? '/login' : `/login?next=${encodeURIComponent(next)}`)
+      // The Back button may show this page for a moment before it loads again. Not hidden before it
+      // goes away: someone with unsaved edits can still decide to stay.
+      window.addEventListener('pagehide', () => (document.body.hidden = true), { once: true })
+      keepNext(next)
+      window.location.assign('/login')
     },
     onError: (error) => toast.error('Could not sign out', error.message),
   })

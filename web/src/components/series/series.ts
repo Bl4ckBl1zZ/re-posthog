@@ -11,7 +11,7 @@ interface Measure {
 
 interface Common extends Measure {
   /** Given by a person. Wins over the name of the event. */
-  custom_name?: string
+  custom_name?: string | null
   properties?: PropertyFilter[]
 }
 

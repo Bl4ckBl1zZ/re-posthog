@@ -1,9 +1,10 @@
-import { useQuery } from '@tanstack/react-query'
+import { useQuery, useQueryClient } from '@tanstack/react-query'
 import { getRouteApi, Link } from '@tanstack/react-router'
 import { useState } from 'react'
 
 import { useMutation } from '@/api/mutation'
 import { ApiError } from '@/api/request'
+import { useSignOut } from '@/app/account-menu'
 import { Banner } from '@/components/banner'
 import { Button, LinkButton } from '@/components/button'
 import { TextField } from '@/components/field'
@@ -13,7 +14,7 @@ import { ErrorState, Skeleton } from '@/components/states'
 import { TimeAgo } from '@/components/time'
 import { plural } from '@/lib/format'
 
-import { completeReset, resetInfoQuery, type ResetInfo, type ResetResult } from './api'
+import { checkReset, completeReset, meQuery, resetInfoQuery, type ResetInfo, type ResetResult } from './api'
 import { AuthLayout, TEXT_LINK } from './layout'
 import { NewPasswordField } from './new-password'
 
@@ -41,7 +42,9 @@ function DeadLink() {
 
 export function ResetPage() {
   const { token } = getRouteApi('/reset/$token').useParams()
-  const info = useQuery(resetInfoQuery(token))
+  const queryClient = useQueryClient()
+  const query = resetInfoQuery(token)
+  const info = useQuery(query)
   const [done, setDone] = useState<ResetResult | null>(null)
   if (done) return <Done result={done} />
   if (hasCode(info.error, 'invalid_token')) return <DeadLink />
@@ -59,26 +62,47 @@ export function ResetPage() {
       </AuthLayout>
     )
   }
-  return <ResetForm token={token} info={info.data} onStale={() => void info.refetch()} onDone={setDone} />
+  const onDone = (result: ResetResult) => {
+    // All sessions of this account have ended, and somebody else may be signed in here.
+    queryClient.removeQueries({ queryKey: meQuery.queryKey })
+    setDone(result)
+  }
+  const onStale = (next: ResetInfo) => queryClient.setQueryData(query.queryKey, next)
+  return <ResetForm token={token} info={info.data} onStale={onStale} onDone={onDone} />
 }
 
 interface ResetFormProps {
   token: string
   info: ResetInfo
   /** The account has changed since the page was opened. */
-  onStale: () => void
+  onStale: (info: ResetInfo) => void
   onDone: (result: ResetResult) => void
 }
 
 type Answer = 'remove' | 'keep'
 
+/** What the questions are about. When it changes, they are asked again. */
+const contentOf = ({ api_keys, organizations }: ResetInfo) =>
+  JSON.stringify([api_keys.map((key) => [key.label, key.mask_value, key.created_at]), organizations.map(({ id }) => id)])
+
 function ResetForm({ token, info, onStale, onDone }: ResetFormProps) {
   const [keys, setKeys] = useState<Answer>()
   const [places, setPlaces] = useState<Record<string, 'leave' | 'stay'>>({})
+  const [hasChanged, setHasChanged] = useState(false)
   const complete = useMutation({
-    mutationFn: completeReset,
-    onSuccess: onDone,
-    onError: (error) => hasCode(error, 'choice_required') && onStale(),
+    mutationFn: async (body: Parameters<typeof completeReset>[0]) => {
+      // The answers are only about what was on the screen.
+      const now = await checkReset(token)
+      if (contentOf(now) !== contentOf(info)) return now
+      return completeReset(body)
+    },
+    onSuccess: (answer) => {
+      if (!('email' in answer)) return onDone(answer)
+      setKeys(undefined)
+      setPlaces({})
+      setHasChanged(true)
+      onStale(answer)
+    },
   })
   if (hasCode(complete.error, 'invalid_token')) return <DeadLink />
   const needsCode = info.needs_code || hasCode(complete.error, '2fa_required')
@@ -123,8 +147,9 @@ function ResetForm({ token, info, onStale, onDone }: ResetFormProps) {
             what is there.
           </Banner>
         )}
+        {hasChanged && <Banner tone="warning">The account has changed in the meantime. Look at it again. Nothing was sent.</Banner>}
         {asksForKeys && (
-          <section aria-label="API keys" className="flex flex-col gap-3">
+          <section key={`keys ${contentOf(info)}`} aria-label="API keys" className="flex flex-col gap-3">
             <ul className="flex flex-col divide-y divide-line rounded-md border border-line">
               {info.api_keys.map((key, index) => (
                 <li key={index} className="px-3 py-2">
@@ -159,7 +184,7 @@ function ResetForm({ token, info, onStale, onDone }: ResetFormProps) {
           </section>
         )}
         {asksForPlaces && (
-          <section aria-label="Organisations" className="flex flex-col gap-4">
+          <section key={`places ${contentOf(info)}`} aria-label="Organisations" className="flex flex-col gap-4">
             {info.organizations.map(({ id, name, joined_at }) => (
               <RadioGroup<'leave' | 'stay'>
                 key={id}
@@ -184,6 +209,8 @@ function ResetForm({ token, info, onStale, onDone }: ResetFormProps) {
 }
 
 function Done({ result }: { result: ResetResult }) {
+  const other = useQuery({ ...meQuery, retry: false }).data
+  const leave = useSignOut()
   const { removed_api_keys: keys, removed_second_factor, left_organizations: left } = result
   const also = [
     keys > 0 && `${plural(keys, 'API key')} removed.`,
@@ -200,9 +227,18 @@ function Done({ result }: { result: ResetResult }) {
             ))}
           </ul>
         )}
-        <LinkButton to="/login" variant="primary">
-          Go to sign in
-        </LinkButton>
+        {other ? (
+          <>
+            <p>In this browser {other.email} is signed in.</p>
+            <Button variant="primary" onClick={() => leave.mutate(undefined)} loading={leave.isPending}>
+              Sign out to use the new password
+            </Button>
+          </>
+        ) : (
+          <LinkButton to="/login" variant="primary">
+            Go to sign in
+          </LinkButton>
+        )}
       </div>
     </AuthLayout>
   )

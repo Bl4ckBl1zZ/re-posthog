@@ -11,8 +11,10 @@ import { PageHeader, Panel } from '@/components/page'
 import { PasswordInput } from '@/components/password-input'
 import { Select } from '@/components/select'
 import { toast } from '@/components/toast'
+import { UnsavedGuard } from '@/components/unsaved-guard'
 import { meQuery } from '@/features/auth/api'
 import { NewPasswordField } from '@/features/auth/new-password'
+import { useEdits } from '@/lib/use-edits'
 
 import { sessionsQuery, updateMe } from './api'
 
@@ -20,6 +22,7 @@ export function AccountPage() {
   const me = useMe()
   const theme = useTheme()
   const queryClient = useQueryClient()
+  const { values, edit, isDirty } = useEdits({ name: me.name })
   const save = useMutation({
     mutationFn: updateMe,
     onSuccess: (next) => {
@@ -34,7 +37,14 @@ export function AccountPage() {
         <Panel title="Profile">
           <div className="max-w-lg">
             <Form<{ name: string }> onSubmit={save.mutate} error={save.error}>
-              <TextField label="Name" name="name" required defaultValue={me.name} autoComplete="name" />
+              <TextField
+                label="Name"
+                name="name"
+                required
+                value={values.name}
+                onValueChange={(name) => edit({ name })}
+                autoComplete="name"
+              />
               <TextField label="E-mail" type="email" value={me.email} readOnly autoComplete="email" />
               <div>
                 <Button type="submit" variant="primary" loading={save.isPending}>
@@ -42,6 +52,7 @@ export function AccountPage() {
                 </Button>
               </div>
             </Form>
+            <UnsavedGuard when={isDirty} />
           </div>
         </Panel>
         {me.has_password && <PasswordPanel />}

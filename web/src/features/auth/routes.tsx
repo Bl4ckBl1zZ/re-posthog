@@ -17,7 +17,9 @@ export function safeNext(value: unknown): string | undefined {
   const { origin } = window.location
   const url = URL.canParse(value, origin) ? new URL(value, origin) : null
   if (url?.pathname === '/login') return undefined
-  return url?.origin === origin ? url.pathname + url.search + url.hash : undefined
+  // `/.//evil.example` becomes `//evil.example`, which is another site again.
+  if (url?.origin !== origin || url.pathname.startsWith('//')) return undefined
+  return url.pathname + url.search + url.hash
 }
 
 const login = createRoute({

@@ -13,6 +13,9 @@ import { ConfirmEmailNotice, useMustConfirmEmail } from '@/features/auth/confirm
 
 import { confirmTwoFactor, startTwoFactor } from './api'
 
+/** Key of everything that changes the second factor, to know when a dialog may close. */
+export const TWO_FACTOR = ['two-factor']
+
 function QrCode({ text }: { text: string }) {
   const { size, path } = useMemo(() => {
     const code = encode(text, { border: 2 })
@@ -65,6 +68,7 @@ export function TwoFactorSetup({ onDone }: { onDone: () => void }) {
   const mustConfirm = useMustConfirmEmail()
   const start = useMutation({ mutationFn: startTwoFactor, gcTime: 0 })
   const confirm = useMutation({
+    mutationKey: TWO_FACTOR,
     mutationFn: ({ token }: { token: string }) => confirmTwoFactor(token.replaceAll(/\s/g, '')),
     gcTime: 0,
   })

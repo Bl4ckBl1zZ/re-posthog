@@ -1,6 +1,7 @@
 import { act, screen, waitFor } from '@testing-library/react'
 import { afterEach, expect, test, vi } from 'vitest'
 
+import { fail } from '@/testing/mock'
 import { renderApp } from '@/testing/render'
 
 import { makeEvent } from './mock'
@@ -96,4 +97,14 @@ test('a filter that looks like a number stays in the address', async () => {
   expect(app.streams[0]?.query.get('event')).toBe('1e5')
   expect(screen.getByLabelText<HTMLInputElement>('Distinct ID').value).toBe('12345678901234567890')
   await waitFor(() => expect(app.router.state.location.href).toContain('person=12345678901234567890'))
+})
+
+test('a stream that was refused can be asked for again', async () => {
+  const { user, world } = renderApp('/project/1/activity/live', (start) => {
+    start.intercept = ({ path }) => (path.includes('live_events') ? fail(403, 'permission_denied', 'No access.') : undefined)
+  })
+  await screen.findByText('No access.')
+  world.intercept = null
+  await user.click(screen.getByRole('button', { name: 'Try again' }))
+  await waitFor(() => expect(screen.getByText(/events since/).textContent).toMatch(/^4\d/))
 })

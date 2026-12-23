@@ -57,7 +57,7 @@ test('time zones have their current names', async () => {
 })
 
 test('leaving with unsaved edits asks first', async () => {
-  const { user, router } = renderApp(settings('project'))
+  const { user, router, world } = renderApp(settings('project'))
   await user.click(await screen.findByRole('switch', { name: /IP addresses/ }))
   await user.click(screen.getByRole('link', { name: 'Server keys' }))
   await screen.findByRole('alertdialog')
@@ -66,6 +66,7 @@ test('leaving with unsaved edits asks first', async () => {
   await user.click(screen.getByRole('link', { name: 'Server keys' }))
   await user.click(await screen.findByRole('button', { name: 'Leave without saving' }))
   await waitFor(() => expect(router.state.location.pathname).toBe(settings('server-keys')))
+  expect(sent(world, 'PATCH', PROJECT)).toEqual([])
 })
 
 test('a new key stays on screen until it is copied, and is nowhere after that', async () => {
@@ -141,4 +142,21 @@ test('the error of a query that failed is not a dead end', async () => {
   await user.click(screen.getByRole('button', { name: 'Try again' }))
   expect(await screen.findByLabelText('Web addresses of your app')).toBeTruthy()
   vi.restoreAllMocks()
+})
+
+test('leaving with another name in the account asks first', async () => {
+  const { user } = renderApp(settings('account'))
+  await user.type(await screen.findByLabelText('Name'), ' Jr')
+  await user.click(screen.getByRole('link', { name: 'Personal API keys' }))
+  expect(await screen.findByRole('alertdialog')).toBeTruthy()
+})
+
+test('new backup codes cannot be closed while the server makes them', async () => {
+  const { user, world } = renderApp(settings('security'), (start) => void (start.totp = true))
+  await user.click(await screen.findByRole('button', { name: 'Make new backup codes' }))
+  world.intercept = () => new Promise<Response>(() => undefined)
+  await user.type(await screen.findByLabelText('Your password'), 'x{Enter}')
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Close' })).toBeNull())
+  await user.keyboard('{Escape}')
+  expect(screen.getByRole('dialog')).toBeTruthy()
 })
