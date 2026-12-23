@@ -1,0 +1,180 @@
+import { useState } from 'react'
+
+import { useSettled } from '@/lib/use-settled'
+
+import { MultiCombobox } from '../combobox'
+import { Input } from '../field'
+import { Select } from '../select'
+import { usePropertyValues } from './api'
+import type { FilterValue, PropertyFilter } from './filter'
+import { OPERATORS, type PropertyKind } from './operators'
+
+type ValueFilter = Extract<PropertyFilter, { type: 'event' | 'person' | 'group' | 'flag' }>
+
+interface ValueEditorProps {
+  teamId: number
+  filter: ValueFilter
+  kind: PropertyKind | null
+  onChange: (value: FilterValue) => void
+}
+
+const BOOLEANS = [
+  { value: 'true', label: 'true' },
+  { value: 'false', label: 'false' },
+]
+
+const asText = (value: FilterValue | undefined) =>
+  value === undefined || value === null || Array.isArray(value) ? '' : String(value)
+
+export function ValueEditor({ teamId, filter, kind, onChange }: ValueEditorProps) {
+  const { input } = OPERATORS[filter.operator]
+  switch (input) {
+    case 'none':
+    case 'cohort':
+      return null
+    case 'many':
+      if (kind === 'Boolean') {
+        const current = Array.isArray(filter.value) ? asText(filter.value[0]) : asText(filter.value)
+        return (
+          <Select
+            aria-label="Value"
+            options={BOOLEANS}
+            {...(current !== '' && { value: current })}
+            placeholder="true or false"
+            onChange={(value) => onChange([value])}
+          />
+        )
+      }
+      return <ManyValues teamId={teamId} filter={filter} onChange={onChange} />
+    case 'number':
+      return <NumberInput label="Value" value={asText(filter.value)} onChange={onChange} />
+    case 'range': {
+      const [low = '', high = ''] = Array.isArray(filter.value) ? filter.value : []
+      return (
+        <div className="flex items-center gap-2">
+          <NumberInput label="From" value={String(low)} onChange={(value) => onChange([value, high])} />
+          <span className="text-muted">and</span>
+          <NumberInput label="To" value={String(high)} onChange={(value) => onChange([low, value])} />
+        </div>
+      )
+    }
+    case 'date':
+      return <DateValue value={asText(filter.value)} onChange={onChange} />
+    case 'flag':
+      return (
+        <Input
+          aria-label="Value"
+          placeholder="true, false or a variant"
+          value={asText(filter.value)}
+          onValueChange={(value) => onChange(value === 'true' ? true : value === 'false' ? false : value)}
+        />
+      )
+    case 'text':
+      return (
+        <Input
+          aria-label="Value"
+          placeholder="Value"
+          mono={filter.operator === 'regex' || filter.operator === 'not_regex'}
+          value={asText(filter.value)}
+          onValueChange={onChange}
+        />
+      )
+  }
+}
+
+/** Keeps what was typed, such as `1.`, and reports a number as soon as it is one. */
+function NumberInput({ label, value, onChange }: { label: string; value: string; onChange: (value: number | '') => void }) {
+  const [text, setText] = useState(value)
+  const shown = text.trim() !== '' && Number(text) === Number(value) ? text : value === '' ? text : value
+  const invalid = shown.trim() !== '' && !Number.isFinite(Number(shown))
+  return (
+    <Input
+      aria-label={label}
+      aria-invalid={invalid || undefined}
+      inputMode="decimal"
+      placeholder="0"
+      value={shown}
+      onValueChange={(next) => {
+        setText(next)
+        onChange(next.trim() === '' || !Number.isFinite(Number(next)) ? '' : Number(next))
+      }}
+    />
+  )
+}
+
+function ManyValues({ teamId, filter, onChange }: Omit<ValueEditorProps, 'kind'>) {
+  const [search, setSearch] = useState('')
+  const deferred = useSettled(search)
+  const groupTypeIndex = filter.type === 'group' ? filter.group_type_index : null
+  const values = usePropertyValues(teamId, { type: filter.type, key: filter.key, groupTypeIndex }, deferred, true)
+  const current = Array.isArray(filter.value) ? filter.value.map(String) : asText(filter.value)
+  return (
+    <MultiCombobox
+      aria-label="Values"
+      placeholder="Value"
+      allowCustom
+      options={(values.data ?? []).map((value) => ({ value, label: value === '' ? '(empty)' : value }))}
+      values={Array.isArray(current) ? current : current === '' ? [] : [current]}
+      onChange={onChange}
+      onSearch={setSearch}
+      loading={values.isPending}
+    />
+  )
+}
+
+/** A date, or a time before now such as `-7d`. */
+function DateValue({ value, onChange }: { value: string; onChange: (value: string) => void }) {
+  const [mode, setMode] = useState<'date' | 'relative'>(value.startsWith('-') ? 'relative' : 'date')
+  const match = /^-(\d+)([hdwmy])$/.exec(value)
+  const [count, setCount] = useState(match?.[1] ?? '')
+  const [unit, setUnit] = useState(match?.[2] ?? 'd')
+  const relative = (nextCount: string, nextUnit: string) => {
+    setCount(nextCount)
+    setUnit(nextUnit)
+    onChange(/^[1-9]\d*$/.test(nextCount) ? `-${nextCount}${nextUnit}` : '')
+  }
+  return (
+    <div className="flex items-center gap-2">
+      <Select
+        aria-label="Kind of date"
+        inline
+        options={[
+          { value: 'date', label: 'date' },
+          { value: 'relative', label: 'time ago' },
+        ]}
+        value={mode}
+        onChange={(next) => {
+          setMode(next)
+          onChange('')
+          setCount('')
+        }}
+      />
+      {mode === 'date' ? (
+        <Input aria-label="Date" type="date" value={value.slice(0, 10)} onValueChange={onChange} />
+      ) : (
+        <>
+          <Input
+            aria-label="Amount"
+            inputMode="numeric"
+            placeholder="7"
+            value={count}
+            onValueChange={(next) => relative(next, unit)}
+          />
+          <Select
+            aria-label="Unit"
+            inline
+            options={[
+              { value: 'h', label: 'hours ago' },
+              { value: 'd', label: 'days ago' },
+              { value: 'w', label: 'weeks ago' },
+              { value: 'm', label: 'months ago' },
+              { value: 'y', label: 'years ago' },
+            ]}
+            value={unit}
+            onChange={(next) => relative(count, next)}
+          />
+        </>
+      )}
+    </div>
+  )
+}

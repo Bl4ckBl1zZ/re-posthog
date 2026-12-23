@@ -1,0 +1,299 @@
+import { ArrowDown, ArrowUp, Copy, Ellipsis, Filter, Pencil, Plus, Trash2 } from 'lucide-react'
+import { useRef, useState } from 'react'
+
+import { Button, IconButton } from '../button'
+import { Combobox } from '../combobox'
+import { Input } from '../field'
+import { Menu, MenuItem, MenuSeparator } from '../menu'
+import { PropertyFilterEditor } from '../property-filter'
+import { useGroupTypes } from '../property-filter/api'
+import type { PropertyFilter } from '../property-filter/filter'
+import { KeyPicker } from '../property-filter/key-picker'
+import { type Entity, EventPicker } from './event-picker'
+import {
+  type ActionsNode,
+  type EventsNode,
+  isEditableSeries,
+  mathOptions,
+  type MathSet,
+  mathValue,
+  seriesLetter,
+  seriesName,
+  type SeriesNode,
+  withMath,
+} from './series'
+
+interface SeriesEditorProps {
+  teamId: number
+  series: readonly SeriesNode[]
+  onChange: (series: SeriesNode[]) => void
+  /** What can be counted. Funnels ask when a step counts instead. */
+  math?: MathSet
+  /** `1, 2, 3` for steps in an order, instead of `A, B, C`. */
+  numbered?: boolean
+  max?: number
+  /** At least this many stay. */
+  min?: number
+  addLabel?: string
+}
+
+/** Edits the `series` of a query: events or actions, what is counted, filters and names. */
+export function SeriesEditor({
+  teamId,
+  series,
+  onChange,
+  math = 'trends',
+  numbered = false,
+  max = 26,
+  min = 1,
+  addLabel = 'Add series',
+}: SeriesEditorProps) {
+  const [adding, setAdding] = useState(false)
+  // Rows have no id of their own. Without these, what is open would stay at its place when rows move.
+  const nextKey = useRef(0)
+  const [keys, setKeys] = useState<number[]>([])
+  const shown = series.map((_, index) => keys[index] ?? -1 - index)
+  const change = (next: SeriesNode[], nextKeys: number[]) => {
+    setKeys(nextKeys)
+    onChange(next)
+  }
+  const newKey = () => ++nextKey.current
+  const move = (from: number, to: number) => {
+    const node = series[from]
+    const key = shown[from]
+    if (!node || key === undefined) return
+    change(series.toSpliced(from, 1).toSpliced(to, 0, node), shown.toSpliced(from, 1).toSpliced(to, 0, key))
+  }
+  return (
+    <div className="flex min-w-0 flex-col items-start gap-2">
+      <ol className="flex w-full flex-col gap-2">
+        {series.map((node, index) => (
+          <SeriesRow
+            key={shown[index]}
+            teamId={teamId}
+            node={node}
+            mark={numbered ? String(index + 1) : seriesLetter(index)}
+            math={math}
+            onChange={(next) => onChange(series.with(index, next))}
+            onDuplicate={
+              series.length < max
+                ? () => change(series.toSpliced(index + 1, 0, node), shown.toSpliced(index + 1, 0, newKey()))
+                : undefined
+            }
+            onRemove={
+              series.length > min ? () => change(series.toSpliced(index, 1), shown.toSpliced(index, 1)) : undefined
+            }
+            onUp={index > 0 ? () => move(index, index - 1) : undefined}
+            onDown={index < series.length - 1 ? () => move(index, index + 1) : undefined}
+          />
+        ))}
+      </ol>
+      {adding ? (
+        <div className="w-full max-w-72">
+          <EventPicker
+            teamId={teamId}
+            value={null}
+            defaultOpen
+            onChange={(entity) => {
+              const node = withEntity({ kind: 'EventsNode', event: null }, entity)
+              change([...series, math === 'stickiness' ? withMath(node, 'dau') : node], [...shown, newKey()])
+              setAdding(false)
+            }}
+          />
+        </div>
+      ) : (
+        series.length < max && (
+          <Button size="sm" variant="ghost" icon={<Plus size={14} aria-hidden />} onClick={() => setAdding(true)}>
+            {addLabel}
+          </Button>
+        )
+      )}
+    </div>
+  )
+}
+
+/** Another event with the same measure and filters. */
+function withEntity(node: EventsNode | ActionsNode, entity: Entity): EventsNode | ActionsNode {
+  const { kind: _kind, name: _name, ...rest } = node
+  const { event: _event, id: _id, ...kept } = { event: undefined, id: undefined, ...rest }
+  return entity.type === 'action'
+    ? { ...kept, kind: 'ActionsNode', id: entity.id, name: entity.name }
+    : { ...kept, kind: 'EventsNode', event: entity.event }
+}
+
+interface SeriesRowProps {
+  teamId: number
+  node: SeriesNode
+  mark: string
+  math: MathSet
+  onChange: (node: SeriesNode) => void
+  onDuplicate: (() => void) | undefined
+  onRemove: (() => void) | undefined
+  onUp: (() => void) | undefined
+  onDown: (() => void) | undefined
+}
+
+function SeriesRow({ teamId, node, mark, math, onChange, onDuplicate, onRemove, onUp, onDown }: SeriesRowProps) {
+  const [naming, setNaming] = useState(false)
+  const [filtering, setFiltering] = useState(false)
+  const name = seriesName(node)
+  const editable = isEditableSeries(node)
+  const filters = editable ? (node.properties ?? []) : []
+  const setFilters = (properties: PropertyFilter[]) => {
+    if (!editable) return
+    const { properties: _before, ...rest } = node
+    onChange(properties.length === 0 ? rest : { ...rest, properties })
+  }
+  const rename = (text: string) => {
+    const { custom_name: _before, ...rest } = node
+    onChange(text.trim() === '' ? rest : { ...rest, custom_name: text })
+  }
+  return (
+    <li aria-label={`${mark}: ${name}`} className="flex w-full flex-col gap-2 rounded-md border border-line p-2">
+      <div className="flex items-start gap-2">
+        <span aria-hidden className="mt-1 flex size-6 shrink-0 items-center justify-center rounded-sm bg-sunken text-xs font-medium">
+          {mark}
+        </span>
+        {editable ? (
+          <div className="flex min-w-0 flex-1 flex-col gap-1.5 sm:flex-row sm:flex-wrap">
+            <div className="w-full sm:w-64">
+              <EventPicker
+                teamId={teamId}
+                aria-label={`Event or action of ${mark}`}
+                value={
+                  node.kind === 'ActionsNode'
+                    ? { type: 'action', id: node.id, name: node.name ?? `Action ${node.id}` }
+                    : { type: 'event', event: node.event }
+                }
+                onChange={(entity) => onChange(withEntity(node, entity))}
+              />
+            </div>
+            {math !== 'none' && <Measure teamId={teamId} node={node} mark={mark} math={math} onChange={onChange} />}
+          </div>
+        ) : (
+          <span className="flex min-h-8 min-w-0 flex-1 items-center wrap-anywhere text-muted">{name}</span>
+        )}
+        {editable && (
+          <IconButton
+            label={`Filter ${mark}`}
+            aria-expanded={filtering || filters.length > 0}
+            icon={<Filter size={14} className={filters.length > 0 ? 'text-accent' : undefined} aria-hidden />}
+            onClick={() => setFiltering(!filtering)}
+          />
+        )}
+        <Menu trigger={<IconButton label={`More for ${mark}`} icon={<Ellipsis size={14} aria-hidden />} />}>
+          <MenuItem icon={<Pencil size={14} aria-hidden />} onSelect={() => setNaming(true)}>
+            Rename
+          </MenuItem>
+          {onDuplicate && (
+            <MenuItem icon={<Copy size={14} aria-hidden />} onSelect={onDuplicate}>
+              Duplicate
+            </MenuItem>
+          )}
+          {onUp && (
+            <MenuItem icon={<ArrowUp size={14} aria-hidden />} onSelect={onUp}>
+              Move up
+            </MenuItem>
+          )}
+          {onDown && (
+            <MenuItem icon={<ArrowDown size={14} aria-hidden />} onSelect={onDown}>
+              Move down
+            </MenuItem>
+          )}
+          {onRemove && (
+            <>
+              <MenuSeparator />
+              <MenuItem danger icon={<Trash2 size={14} aria-hidden />} onSelect={onRemove}>
+                Remove
+              </MenuItem>
+            </>
+          )}
+        </Menu>
+      </div>
+      {(naming || node.custom_name !== undefined) && (
+        <div className="ml-8 max-w-64">
+          <Input
+            aria-label={`Name of ${mark}`}
+            placeholder="Name in the chart"
+            autoFocus={naming}
+            value={node.custom_name ?? ''}
+            onValueChange={rename}
+            onBlur={() => setNaming(false)}
+          />
+        </div>
+      )}
+      {editable && (filtering || filters.length > 0) && (
+        <div className="sm:ml-8">
+          <PropertyFilterEditor teamId={teamId} filters={filters} onChange={setFilters} />
+        </div>
+      )}
+    </li>
+  )
+}
+
+interface MeasureProps {
+  teamId: number
+  node: EventsNode | ActionsNode
+  mark: string
+  math: MathSet
+  onChange: (node: SeriesNode) => void
+}
+
+/** What is counted, and the property or expression that it needs. */
+function Measure({ teamId, node, mark, math, onChange }: MeasureProps) {
+  const groupTypes = useGroupTypes(teamId)
+  const groups = (groupTypes.data ?? []).map((group) => ({
+    index: group.group_type_index,
+    plural: group.name_plural ?? group.group_type,
+  }))
+  const options = mathOptions(math, groups)
+  const value = mathValue(node)
+  const chosen = options.find((option) => option.value === value)
+  const isPerson = node.math_property_type === 'person_properties'
+  return (
+    <>
+      <div className="w-full sm:w-52">
+        <Combobox
+          aria-label={`${math === 'funnel' ? 'When' : 'Count'} of ${mark}`}
+          options={options}
+          value={value}
+          onChange={(next) => onChange(withMath(node, next))}
+        />
+      </div>
+      {chosen?.needs === 'property' && (
+        <div className="w-full sm:w-56">
+          <KeyPicker
+            teamId={teamId}
+            types={['event', 'person']}
+            onlyNumbers
+            label={`Number for ${mark}`}
+            placeholder="Property with a number"
+            filter={
+              node.math_property
+                ? { type: isPerson ? 'person' : 'event', key: node.math_property, operator: 'exact' }
+                : null
+            }
+            onPick={({ type, key }) =>
+              onChange({
+                ...node,
+                math_property: key,
+                math_property_type: type === 'person' ? 'person_properties' : 'numerical_event_properties',
+              })
+            }
+          />
+        </div>
+      )}
+      {chosen?.needs === 'hogql' && (
+        <div className="w-full sm:w-72">
+          <Input
+            mono
+            aria-label={`SQL expression for ${mark}`}
+            placeholder="count(DISTINCT properties.order_id)"
+            value={node.math_hogql ?? ''}
+            onValueChange={(math_hogql) => onChange({ ...node, math_hogql })}
+          />
+        </div>
+      )}
+    </>
+  )
+}

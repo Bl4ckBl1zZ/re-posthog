@@ -1,0 +1,109 @@
+import { Button as BaseButton } from '@base-ui/react/button'
+import { createLink } from '@tanstack/react-router'
+import { LoaderCircle } from 'lucide-react'
+import type { ComponentProps, ReactNode } from 'react'
+
+import { cx } from '@/lib/cx'
+
+import { Tooltip } from './tooltip'
+
+export type ButtonVariant = 'primary' | 'secondary' | 'ghost' | 'danger'
+export type ButtonSize = 'sm' | 'md'
+
+const VARIANTS: Record<ButtonVariant, string> = {
+  primary: 'bg-solid text-on-solid not-disabled:hover:bg-solid-hover',
+  secondary: 'border border-control bg-surface not-disabled:hover:bg-sunken',
+  ghost: 'text-muted not-disabled:hover:bg-sunken not-disabled:hover:text-text data-popup-open:bg-sunken',
+  danger: 'border border-danger bg-surface text-danger not-disabled:hover:bg-danger-soft',
+}
+
+function buttonClass(variant: ButtonVariant, size: ButtonSize, square = false) {
+  return cx(
+    'inline-flex shrink-0 items-center justify-center gap-1.5 rounded-md font-medium whitespace-nowrap transition-colors select-none disabled:opacity-50',
+    size === 'sm' ? 'h-7 text-xs' : 'h-8 text-sm',
+    square ? (size === 'sm' ? 'w-7' : 'w-8') : size === 'sm' ? 'px-2' : 'px-3',
+    VARIANTS[variant],
+  )
+}
+
+interface ButtonProps extends Omit<ComponentProps<'button'>, 'className'> {
+  variant?: ButtonVariant
+  size?: ButtonSize
+  icon?: ReactNode
+  /** Shows a spinner and blocks clicks. Focus stays on the button. */
+  loading?: boolean
+}
+
+export function Button({
+  variant = 'secondary',
+  size = 'md',
+  icon,
+  loading = false,
+  disabled = false,
+  type = 'button',
+  children,
+  ...props
+}: ButtonProps) {
+  return (
+    <BaseButton
+      {...props}
+      type={type}
+      disabled={disabled || loading}
+      focusableWhenDisabled={loading}
+      aria-busy={loading || undefined}
+      className={buttonClass(variant, size)}
+    >
+      {loading ? <LoaderCircle size={14} className="animate-spin" aria-hidden /> : icon}
+      {children}
+    </BaseButton>
+  )
+}
+
+interface IconButtonProps extends Omit<ButtonProps, 'icon' | 'children'> {
+  /** Name for screen readers, also shown as a tooltip. */
+  label: string
+  icon: ReactNode
+}
+
+export function IconButton({
+  label,
+  icon,
+  variant = 'ghost',
+  size = 'md',
+  loading = false,
+  disabled = false,
+  type = 'button',
+  ...props
+}: IconButtonProps) {
+  return (
+    <Tooltip content={label}>
+      <BaseButton
+        {...props}
+        type={type}
+        disabled={disabled || loading}
+        aria-label={label}
+        className={buttonClass(variant, size, true)}
+      >
+        {loading ? <LoaderCircle size={14} className="animate-spin" aria-hidden /> : icon}
+      </BaseButton>
+    </Tooltip>
+  )
+}
+
+interface AnchorProps extends Omit<ComponentProps<'a'>, 'className'> {
+  variant?: ButtonVariant
+  size?: ButtonSize
+  icon?: ReactNode
+}
+
+function ButtonAnchor({ variant = 'secondary', size = 'md', icon, children, ...props }: AnchorProps) {
+  return (
+    <a {...props} className={buttonClass(variant, size)}>
+      {icon}
+      {children}
+    </a>
+  )
+}
+
+/** A link that looks like a button. Takes the typed props of the router's `Link`. */
+export const LinkButton = createLink(ButtonAnchor)

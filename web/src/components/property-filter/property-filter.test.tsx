@@ -1,0 +1,158 @@
+import { screen, within } from '@testing-library/react'
+import { useState } from 'react'
+import { expect, test, vi } from 'vitest'
+
+import { renderWithData } from '@/testing/render'
+
+import { describeFilter, type FilterType, isComplete, type PropertyFilter, PropertyFilterEditor } from '.'
+import { withOperator } from './filter'
+import { OPERATORS, operatorsFor } from './operators'
+
+const onChange = vi.fn<(filters: PropertyFilter[]) => void>()
+
+function Editor({ start, types }: { start: PropertyFilter[]; types?: readonly FilterType[] }) {
+  const [filters, setFilters] = useState(start)
+  return (
+    <PropertyFilterEditor
+      teamId={1}
+      filters={filters}
+      {...(types && { types })}
+      onChange={(next) => {
+        onChange(next)
+        setFilters(next)
+      }}
+    />
+  )
+}
+
+const last = () => onChange.mock.lastCall?.[0]
+
+test('adds an event filter with values from a list and free text', async () => {
+  const { user } = renderWithData(<Editor start={[]} />)
+  await user.click(screen.getByRole('button', { name: 'Add filter' }))
+  await user.click(await screen.findByRole('option', { name: '$browser' }))
+  expect(last()).toEqual([{ type: 'event', key: '$browser', operator: 'exact' }])
+  const values = screen.getByRole('combobox', { name: 'Values' })
+  await user.click(values)
+  await user.click(await screen.findByRole('option', { name: 'Firefox' }))
+  await user.type(values, 'Netscape')
+  await user.click(await screen.findByRole('option', { name: /Netscape/ }))
+  expect(last()?.[0]?.value).toEqual(['Firefox', 'Netscape'])
+})
+
+test('offers persons, groups and cohorts, and finds them by name', async () => {
+  const { user } = renderWithData(<Editor start={[]} />)
+  await user.click(screen.getByRole('button', { name: 'Add filter' }))
+  await screen.findByRole('option', { name: 'industry' })
+  for (const group of ['Event properties', 'Person properties', 'Company properties', 'Cohorts']) {
+    expect(screen.getByRole('group', { name: group })).toBeTruthy()
+  }
+  await user.keyboard('paying')
+  await user.click(await screen.findByRole('option', { name: 'Paying customers' }))
+  expect(last()).toEqual([
+    { type: 'cohort', key: 'id', value: 11, operator: 'in', cohort_name: 'Paying customers' },
+  ])
+})
+
+test('offers the operators that fit the type, and starts the value again', async () => {
+  const start: PropertyFilter[] = [{ type: 'event', key: 'amount', operator: 'gt', value: 5 }]
+  const { user } = renderWithData(<Editor start={start} />)
+  await vi.waitFor(async () => {
+    await user.click(screen.getByRole('combobox', { name: 'Condition' }))
+    expect(screen.getByRole('option', { name: 'is between' })).toBeTruthy()
+    expect(screen.queryByRole('option', { name: 'starts with' })).toBeNull()
+  })
+  await user.click(screen.getByRole('option', { name: 'is between' }))
+  expect(last()).toEqual([{ type: 'event', key: 'amount', operator: 'between' }])
+  await user.type(screen.getByRole('textbox', { name: 'From' }), '1.5')
+  await user.type(screen.getByRole('textbox', { name: 'To' }), '10')
+  expect(last()?.[0]?.value).toEqual([1.5, 10])
+})
+
+test('feature flags can depend on flags, but not on events', async () => {
+  const { user } = renderWithData(<Editor start={[]} types={['person', 'flag']} />)
+  await user.click(screen.getByRole('button', { name: 'Add filter' }))
+  await user.click(await screen.findByRole('option', { name: 'dark-mode' }))
+  expect(last()).toMatchObject([{ type: 'flag', key: '22', operator: 'flag_evaluates_to', value: true }])
+  await user.click(screen.getByRole('combobox', { name: 'Property of flag' }))
+  expect(screen.queryByRole('group', { name: 'Event properties' })).toBeNull()
+})
+
+test('typing asks the server once, not for every letter', async () => {
+  const { user, world } = renderWithData(<Editor start={[]} />)
+  await user.click(screen.getByRole('button', { name: 'Add filter' }))
+  await screen.findByRole('option', { name: 'industry' })
+  world.requests = []
+  await user.keyboard('current')
+  await screen.findByRole('option', { name: '$current_url' })
+  await new Promise((resolve) => setTimeout(resolve, 600))
+  // One for each kind: event, person, company and cohort.
+  expect(world.requests).toHaveLength(4)
+})
+
+test('another project has its own properties', async () => {
+  const { user, rerender } = renderWithData(<PropertyFilterEditor teamId={1} filters={[]} onChange={onChange} />)
+  await user.click(screen.getByRole('button', { name: 'Add filter' }))
+  await screen.findByRole('option', { name: '$browser' })
+  await user.keyboard('{Escape}')
+  rerender(<PropertyFilterEditor teamId={7} filters={[]} onChange={onChange} key="7" />)
+  await user.click(screen.getByRole('button', { name: 'Add filter' }))
+  await screen.findByRole('option', { name: 'only_in_7' })
+  expect(screen.queryByRole('option', { name: '$browser' })).toBeNull()
+})
+
+test('a filter says whose property it uses', () => {
+  const start: PropertyFilter[] = [
+    { type: 'event', key: 'plan', operator: 'is_set' },
+    { type: 'person', key: 'plan', operator: 'is_set' },
+  ]
+  renderWithData(<Editor start={start} />)
+  const [event, person] = screen.getAllByRole('combobox', { name: /^Property/ })
+  expect(event?.textContent).toMatch(/event/i)
+  expect(person?.textContent).toMatch(/person/i)
+})
+
+test('keeps filters it cannot edit, and can remove them', async () => {
+  const start: PropertyFilter[] = [
+    { type: 'hogql', key: 'properties.a > 1' },
+    { type: 'person', key: 'email', operator: 'is_set' },
+  ]
+  const { user } = renderWithData(<Editor start={start} />)
+  const [first] = screen.getAllByRole('listitem')
+  expect(within(first!).getByText('properties.a > 1')).toBeTruthy()
+  await user.click(screen.getByRole('button', { name: 'Remove filter 1' }))
+  expect(last()).toEqual([start[1]])
+})
+
+test('knows which filters are finished', () => {
+  expect(isComplete({ type: 'event', key: 'a', operator: 'exact' })).toBe(false)
+  expect(isComplete({ type: 'event', key: 'a', operator: 'exact', value: [] })).toBe(false)
+  expect(isComplete({ type: 'event', key: 'a', operator: 'exact', value: ['x'] })).toBe(true)
+  expect(isComplete({ type: 'event', key: 'a', operator: 'is_set' })).toBe(true)
+  expect(isComplete({ type: 'event', key: 'a', operator: 'between', value: [1, ''] })).toBe(false)
+  expect(isComplete({ type: 'event', key: 'a', operator: 'gt', value: 0 })).toBe(true)
+})
+
+test('keeps the value where the new operator takes the same kind', () => {
+  const filter = { type: 'event', key: 'a', operator: 'exact', value: ['x'] } as const
+  expect(withOperator({ ...filter, value: ['x'] }, 'is_not')).toMatchObject({ value: ['x'] })
+  expect(withOperator({ ...filter, value: ['x'] }, 'icontains')).toMatchObject({ value: 'x' })
+  expect(withOperator({ ...filter, value: ['x', 'y'] }, 'icontains')).not.toHaveProperty('value')
+  expect(withOperator({ ...filter, value: ['x'] }, 'is_set')).not.toHaveProperty('value')
+})
+
+test('describes filters in words', () => {
+  expect(describeFilter({ type: 'event', key: 'a', operator: 'exact', value: ['x', 'y'] })).toBe('a is x or y')
+  expect(describeFilter({ type: 'cohort', key: 'id', value: 3, operator: 'not_in' })).toBe('person is not in cohort 3')
+})
+
+test('every operator can be reached', () => {
+  const kinds = ['String', 'Numeric', 'Boolean', 'DateTime', 'Duration'] as const
+  const reachable = new Set<string>([
+    ...kinds.flatMap((kind) => operatorsFor(kind, 'x')),
+    ...operatorsFor('String', '$pathname'),
+    // Set by picking a cohort or a flag.
+    ...['in', 'not_in', 'flag_evaluates_to'],
+  ])
+  expect(Object.keys(OPERATORS).filter((name) => !reachable.has(name))).toEqual([])
+})

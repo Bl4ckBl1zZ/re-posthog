@@ -75,6 +75,23 @@ jobs:
       - run: pnpm --dir web lint
       - run: pnpm --dir web test
       - run: pnpm --dir web build
+      - name: Playwright version
+        id: playwright
+        run: echo "version=$(pnpm --dir web exec playwright --version | tr -d ' ')" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@0057852bfaa89a56745cba8c7296529d2fc39830 # v4
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ runner.os }}-${{ steps.playwright.outputs.version }}
+      - run: pnpm --dir web exec playwright install --with-deps chromium
+      - run: pnpm --dir web e2e
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: failure()
+        with:
+          name: web-screenshots
+          path: |
+            web/e2e/screenshots
+            web/test-results
+          retention-days: 7
   release:
     runs-on: ubuntu-24.04
     timeout-minutes: 30

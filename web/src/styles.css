@@ -1,21 +1,105 @@
-@import 'tailwindcss';
+@import 'tailwindcss' source('.');
+@import '@fontsource-variable/ibm-plex-sans';
+@import '@fontsource/ibm-plex-mono';
 
 /* Colours are tokens. Components use these names, never raw colours. */
-@theme {
-  --color-page: light-dark(#fafafa, #111113);
-  --color-surface: light-dark(#ffffff, #1a1a1d);
-  --color-line: light-dark(#e2e2e6, #303036);
-  --color-text: light-dark(#18181b, #ededf0);
-  --color-muted: light-dark(#5f5f68, #a2a2ad);
-  --color-accent: light-dark(#2457d6, #7ea2ff);
-  --color-danger: light-dark(#b3261e, #ff8a80);
+/* `static` keeps tokens that only canvas code or a feature style sheet uses. */
+@theme static {
+  /* Surfaces, from back to front. */
+  --color-page: light-dark(#f6f6f8, #131316);
+  --color-surface: light-dark(#ffffff, #1b1b1f);
+  --color-raised: light-dark(#ffffff, #242429);
+  /* Hover, wells, code. */
+  --color-sunken: light-dark(#eeeef1, #2a2a30);
+
+  --color-line: light-dark(#e2e2e7, #313138);
+  --color-control: light-dark(#b9b9c4, #55555f);
+
+  --color-text: light-dark(#1b1b20, #ececf0);
+  --color-muted: light-dark(#5b5b66, #a6a6b2);
+
+  /* Links, focus and selection. */
+  --color-accent: light-dark(#6431c4, #b7a1ff);
+  --color-accent-soft: light-dark(#efe9fb, #30274a);
+
+  /* The one main action of a page. */
+  --color-solid: light-dark(#25212f, #e9e7ef);
+  --color-solid-hover: light-dark(#3d374d, #ffffff);
+  --color-on-solid: light-dark(#ffffff, #1b1b20);
+
+  --color-success: light-dark(#17693f, #6fd3a0);
+  --color-success-soft: light-dark(#e3f4ea, #1b3528);
+  --color-warning: light-dark(#7f4c00, #efb95c);
+  --color-warning-soft: light-dark(#fcf0d9, #3b2e16);
+  --color-danger: light-dark(#b3261e, #ff948b);
+  --color-danger-soft: light-dark(#fce9e7, #452220);
+
+  --font-sans: 'IBM Plex Sans Variable', ui-sans-serif, system-ui, sans-serif;
+  --font-mono: 'IBM Plex Mono', ui-monospace, monospace;
+
+  /* Dense by default: `sm` is body text. */
+  --text-xs: 0.75rem;
+  --text-xs--line-height: 1rem;
+  --text-sm: 0.8125rem;
+  --text-sm--line-height: 1.25rem;
+  --text-base: 0.875rem;
+  --text-base--line-height: 1.375rem;
+  --text-lg: 1.0625rem;
+  --text-lg--line-height: 1.5rem;
+  --text-xl: 1.375rem;
+  --text-xl--line-height: 1.75rem;
+
+  --radius-sm: 4px;
+  --radius-md: 6px;
+  --radius-lg: 10px;
+
+  --shadow-popup: 0 1px 2px rgb(0 0 0 / 0.08), 0 8px 24px rgb(0 0 0 / 0.14);
 }
 
 :root {
   color-scheme: light dark;
 }
+:root[data-theme='light'] {
+  color-scheme: light;
+}
+:root[data-theme='dark'] {
+  color-scheme: dark;
+}
 
-body {
-  background: var(--color-page);
-  color: var(--color-text);
+@layer base {
+  body {
+    @apply bg-page font-sans text-sm text-text antialiased;
+  }
+  /* Popups are portalled next to the root, which gets its own layer. */
+  #root {
+    isolation: isolate;
+  }
+  button,
+  [role='button'],
+  summary {
+    cursor: pointer;
+  }
+  :disabled,
+  [data-disabled] {
+    cursor: not-allowed;
+  }
+  ::placeholder {
+    color: var(--color-muted);
+  }
+  :focus-visible {
+    outline: 2px solid var(--color-accent);
+    outline-offset: 1px;
+  }
+  :target {
+    scroll-margin-top: 1rem;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
+  }
 }

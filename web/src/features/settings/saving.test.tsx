@@ -1,0 +1,144 @@
+import { act, screen, waitFor } from '@testing-library/react'
+import { expect, test, vi } from 'vitest'
+
+import { fail } from '@/testing/mock'
+import { renderApp } from '@/testing/render'
+import { sent, setLevel } from '@/testing/world'
+
+import { snippets } from './snippets'
+
+const settings = (section: string) => `/project/1/settings/${section}`
+const PROJECT = '/api/environments/1/'
+const pick = async (user: ReturnType<typeof renderApp>['user'], box: string, option: string | RegExp) => {
+  await user.click(await screen.findByRole('combobox', { name: box }))
+  await user.click(await screen.findByRole('option', { name: option }))
+}
+
+test('saves only what was changed, so nothing of a colleague is undone', async () => {
+  const { user, world } = renderApp(settings('project'))
+  await user.click(await screen.findByRole('switch', { name: /IP addresses/ }))
+  const team = world.organizations[0]?.teams[0]
+  if (team) team.timezone = 'Asia/Tokyo'
+  await user.click(screen.getByRole('button', { name: 'Save changes' }))
+  await screen.findByText('Project settings saved')
+  expect(sent(world, 'PATCH', PROJECT)).toEqual([{ anonymize_ips: true }])
+  expect(team?.timezone).toBe('Asia/Tokyo')
+})
+
+test('sends each setting as the server expects it', async () => {
+  const { user, world } = renderApp(settings('project'))
+  await pick(user, 'Weeks start on', 'Monday')
+  await pick(user, 'Time zone', 'America/New York')
+  const urls = screen.getByLabelText('Web addresses of your app')
+  await user.clear(urls)
+  await user.type(urls, 'https://a.example{Enter}  https://b.example {Enter}')
+  await user.click(screen.getByRole('button', { name: 'Save changes' }))
+  await screen.findByText('Project settings saved')
+  expect(sent(world, 'PATCH', PROJECT)).toEqual([
+    { week_start_day: 1, timezone: 'America/New_York', app_urls: ['https://a.example', 'https://b.example'] },
+  ])
+})
+
+test('the second factor rule alone does not send the name', async () => {
+  const { user, world } = renderApp(settings('organization'), (start) => {
+    start.totp = true
+  })
+  await user.click(await screen.findByRole('switch', { name: /second factor/ }))
+  await user.click(screen.getByRole('button', { name: 'Save changes' }))
+  await screen.findByText('Organisation settings saved')
+  expect(sent(world, 'PATCH', `/api/organizations/${world.organizationId}/`)).toEqual([{ enforce_2fa: true }])
+})
+
+test('time zones have their current names', async () => {
+  const { user } = renderApp(settings('project'))
+  await user.click(await screen.findByRole('combobox', { name: 'Time zone' }))
+  for (const name of ['Asia/Kolkata', 'Europe/Kyiv']) expect(await screen.findByRole('option', { name })).toBeTruthy()
+  for (const name of ['Asia/Calcutta', 'Europe/Kiev']) expect(screen.queryByRole('option', { name })).toBeNull()
+})
+
+test('leaving with unsaved edits asks first', async () => {
+  const { user, router } = renderApp(settings('project'))
+  await user.click(await screen.findByRole('switch', { name: /IP addresses/ }))
+  await user.click(screen.getByRole('link', { name: 'Server keys' }))
+  await screen.findByRole('alertdialog')
+  await user.click(screen.getByRole('button', { name: 'Stay' }))
+  expect(router.state.location.pathname).toBe(settings('project'))
+  await user.click(screen.getByRole('link', { name: 'Server keys' }))
+  await user.click(await screen.findByRole('button', { name: 'Leave without saving' }))
+  await waitFor(() => expect(router.state.location.pathname).toBe(settings('server-keys')))
+})
+
+test('a new key stays on screen until it is copied, and is nowhere after that', async () => {
+  const { user, client, world } = renderApp(settings('api-keys'))
+  await user.click(await screen.findByRole('button', { name: 'New key' }))
+  let answer = (_: undefined) => {}
+  world.intercept = ({ method }) =>
+    method === 'POST' ? (new Promise<undefined>((resolve) => (answer = resolve)) as never) : undefined
+  await user.type(await screen.findByLabelText('Name'), 'Export{Enter}')
+  // The key exists already. Closing now would lose it.
+  await waitFor(() => expect(sent(world, 'POST', '/api/personal_api_keys/')).toHaveLength(1))
+  await user.keyboard('{Escape}')
+  expect(screen.getByRole('dialog')).toBeTruthy()
+  await act(async () => {
+    answer(undefined)
+    await Promise.resolve()
+  })
+  await screen.findByText(/value_shown_once/)
+  await user.keyboard('{Escape}')
+  expect(screen.getByText(/value_shown_once/)).toBeTruthy()
+  await user.click(screen.getByRole('button', { name: 'I have copied it' }))
+  await waitFor(() => expect(screen.queryByRole('dialog')).toBeNull())
+  const kept = [...client.getMutationCache().getAll(), ...client.getQueryCache().getAll()].map(({ state }) => state)
+  await waitFor(() => expect(JSON.stringify(client.getMutationCache().getAll().map(({ state }) => state))).not.toContain('value_shown_once'))
+  expect(JSON.stringify(kept.filter((state) => 'dataUpdatedAt' in state))).not.toContain('value_shown_once')
+})
+
+test('administrators cannot make owners', async () => {
+  const { user } = renderApp(settings('members'), (world) => setLevel(world, 8))
+  await user.click(await screen.findByRole('combobox', { name: 'Role of Kim Sample' }))
+  expect(await screen.findByRole('option', { name: /Administrator/ })).toBeTruthy()
+  expect(screen.queryByRole('option', { name: /Owner/ })).toBeNull()
+  await user.keyboard('{Escape}')
+  await user.click(screen.getByRole('button', { name: 'Invite someone' }))
+  await user.click(await screen.findByRole('combobox', { name: 'Role' }))
+  expect(await screen.findByRole('option', { name: /Member/ })).toBeTruthy()
+  expect(screen.queryByRole('option', { name: /Owner/ })).toBeNull()
+})
+
+test('an invite that the server refuses says why at the address', async () => {
+  const { user } = renderApp(settings('members'))
+  await user.click(await screen.findByRole('button', { name: 'Invite someone' }))
+  await user.type(await screen.findByLabelText('E-mail'), 'broken@example.com{Enter}')
+  expect(await screen.findByText('Mail to this address is refused.')).toBeTruthy()
+  expect(screen.getByLabelText('E-mail').getAttribute('aria-invalid')).toBe('true')
+})
+
+test('the web snippet keeps calls that come before the script has loaded', () => {
+  const [web] = snippets('https://a.example', 'phc_x')
+  const [code] = web?.steps.map((step) => step.code) ?? []
+  const script = /<script>([\s\S]*?)<\/script>/.exec(code ?? '')?.[1] ?? ''
+  const page = document.implementation.createHTMLDocument()
+  page.head.append(page.createElement('script'))
+  type Stub = unknown[] & { capture: (...a: unknown[]) => void; people: unknown[] & { set: (...a: unknown[]) => void } }
+  const target = { document: page } as unknown as Record<string, Stub> & { posthog: Stub }
+  // eslint-disable-next-line @typescript-eslint/no-implied-eval, @typescript-eslint/no-unsafe-call
+  new Function('window', 'document', `with (window) { ${script}\n;window.posthog.capture('early', { a: 1 }) }`)(target, page)
+  target.posthog.people.set({ b: 2 })
+  expect([...target.posthog]).toEqual([['capture', 'early', { a: 1 }]])
+  expect([...target.posthog.people]).toEqual([['set', { b: 2 }]])
+  expect((target.posthog as unknown as { _i: unknown })._i).toEqual([
+    ['phc_x', expect.objectContaining({ api_host: 'https://a.example' }), 'posthog'],
+  ])
+  expect(page.querySelector('script[src]')?.getAttribute('src')).toBe('https://a.example/static/array.js')
+})
+
+test('the error of a query that failed is not a dead end', async () => {
+  const { user, world } = renderApp(settings('project'), (start) => {
+    start.intercept = ({ path }) => (path === PROJECT ? fail(500, 'error', 'It went wrong.') : undefined)
+  })
+  await screen.findByText('It went wrong.')
+  world.intercept = null
+  await user.click(screen.getByRole('button', { name: 'Try again' }))
+  expect(await screen.findByLabelText('Web addresses of your app')).toBeTruthy()
+  vi.restoreAllMocks()
+})
