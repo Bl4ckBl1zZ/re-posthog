@@ -11,7 +11,7 @@ use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 
-use super::{body, next, pattern, query, search, team, too_slow};
+use super::{MAX_PAGE_BYTES, body, next, pattern, query, search, team, too_slow};
 use crate::text::{clean, is_long};
 
 const READ: Scope = Scope::read("group");
@@ -58,7 +58,7 @@ pub(crate) struct Filters {
     search: Option<String>,
     /// A part of the key.
     group_key: Option<String>,
-    /// 1 to 1,000; 100 if not given.
+    /// 1 to 1,000; 100 if not given. Large groups can make a page shorter.
     limit: Option<i64>,
     /// From the address in `next`.
     cursor: Option<String>,
@@ -87,12 +87,26 @@ pub(crate) async fn list(
     let given = |text: Option<String>| text.filter(|text| !text.is_empty()).map(|t| clean(&t));
     let (term, key) = (given(filters.search), given(filters.group_key));
     let mut transaction = search(&context).await?;
-    let mut rows: Vec<Row> = sqlx::query_as(
-        "SELECT type_index, group_key, properties, created_at FROM groups
+    type Found = (
+        i16,
+        String,
+        sqlx::types::Json<Properties>,
+        DateTime<Utc>,
+        i64,
+    );
+    let mut rows: Vec<Found> = sqlx::query_as(
+        "SELECT type_index, group_key, properties, created_at, found FROM (
+             SELECT *, count(*) OVER () AS found, row_number() OVER (ORDER BY group_key) AS position,
+                 sum(octet_length(properties::text)) OVER (ORDER BY group_key) AS total
+             FROM (
+         SELECT type_index, group_key, properties, created_at FROM groups
          WHERE team_id = $1 AND type_index = $2 AND ($3::text IS NULL OR group_key > $3)
              AND ($4::text IS NULL OR group_key ILIKE $4 OR properties->>'name' ILIKE $4)
              AND ($5::text IS NULL OR group_key ILIKE $5)
-         ORDER BY group_key LIMIT $6",
+         ORDER BY group_key LIMIT $6
+             ) AS found
+         ) AS page
+         WHERE total <= $7 OR position = 1 ORDER BY group_key",
     )
     .bind(team)
     .bind(filters.group_type_index)
@@ -100,12 +114,13 @@ pub(crate) async fn list(
     .bind(term.as_deref().map(pattern))
     .bind(key.as_deref().map(pattern))
     .bind(limit + 1)
+    .bind(MAX_PAGE_BYTES)
     .fetch_all(&mut *transaction)
     .await
     .map_err(too_slow)?;
     transaction.rollback().await?;
-    let has_more = rows.len() as i64 > limit;
     rows.truncate(limit as usize);
+    let has_more = rows.first().is_some_and(|row| row.4 > rows.len() as i64);
     let next = rows.last().filter(|_| has_more).map(|last| {
         let params = [
             (
@@ -122,7 +137,12 @@ pub(crate) async fn list(
     Ok(Json(GroupPage {
         next,
         previous: None,
-        results: rows.into_iter().map(GroupBody::from).collect(),
+        results: rows
+            .into_iter()
+            .map(|(index, key, properties, created_at, _)| {
+                (index, key, properties, created_at).into()
+            })
+            .collect(),
     }))
 }
 

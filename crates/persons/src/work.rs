@@ -2,11 +2,14 @@
 //! changes them in memory, and writes each changed row once.
 //!
 //! Everything that changes persons or distinct ids holds the team's lock first, so
-//! two of these never interleave. Merges cannot deadlock, and what was loaded stays
-//! true until the commit.
+//! two of these never interleave or deadlock, and what was loaded stays true until the
+//! commit. The writers of flag overrides do not have that lock. They only meet a merge
+//! or a deletion at the rows of the persons, which both lock in the order of their
+//! ids. If someone does not, Postgres ends one of the two, and the caller tries again.
 
 use std::collections::{HashMap, HashSet};
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex, Weak};
+use std::time::{Duration, Instant};
 
 use app_core::error::ApiError;
 use app_core::ids::TeamId;
@@ -27,6 +30,47 @@ use crate::text::{
 const MAX_COPIES: usize = 64 * 1024 * 1024;
 
 const CREATOR: &str = "$creator_event_uuid";
+
+/// How long events and imports wait for their turn. Their callers try again.
+pub(crate) const PATIENT: Duration = Duration::from_secs(60);
+/// How long a person waits for an answer.
+pub(crate) const BRIEF: Duration = Duration::from_secs(5);
+
+/// The hash of `id` in the table `detached_distinct_ids`. `$1` is the team.
+const ID_HASH: &str =
+    "substring(sha256(convert_to(concat($1::bigint, ':', id), 'UTF8')) FROM 1 FOR 16)";
+
+type Turn = tokio::sync::Mutex<()>;
+
+/// Who waits here has no connection yet. Otherwise a team that is busy for long would
+/// take all of them, and nobody else could do anything.
+fn turn(team: TeamId) -> Arc<Turn> {
+    static TURNS: LazyLock<Mutex<HashMap<TeamId, Weak<Turn>>>> = LazyLock::new(Mutex::default);
+    let mut turns = TURNS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(turn) = turns.get(&team).and_then(Weak::upgrade) {
+        return turn;
+    }
+    turns.retain(|_, turn| turn.strong_count() > 0);
+    let turn = Arc::new(Turn::default());
+    turns.insert(team, Arc::downgrade(&turn));
+    turn
+}
+
+/// Those of the ids that were deleted or split off here at some time.
+pub(crate) async fn detached_ids(
+    pool: &PgPool,
+    team: TeamId,
+    distinct_ids: &[String],
+) -> Result<HashSet<String>, sqlx::Error> {
+    let select = AssertSqlSafe(format!(
+        "SELECT id FROM unnest($2::text[]) AS id
+         JOIN detached_distinct_ids ON team_id = $1 AND id_hash = {ID_HASH}"
+    ));
+    let ids = sqlx::query_scalar(select).bind(team).bind(distinct_ids);
+    Ok(ids.fetch_all(pool).await?.into_iter().collect())
+}
 
 /// Counts the round trips. Tests use it to cut the connection at each of them.
 #[derive(Clone, Default)]
@@ -56,6 +100,7 @@ struct Person {
     uuid: Uuid,
     created_at: DateTime<Utc>,
     is_identified: bool,
+    /// Of a copied person that is new here.
     version: i64,
     properties: Arc<Properties>,
     /// Of the properties as JSON text.
@@ -81,8 +126,9 @@ pub(crate) struct Work {
     pub(crate) transaction: Transaction<'static, Postgres>,
     pub(crate) steps: Steps,
     pub(crate) team: TeamId,
-    /// Microseconds, read after getting the lock. New versions start here.
-    pub(crate) now: i64,
+    /// Of all rows that this transaction writes. Higher than any before.
+    pub(crate) version: i64,
+    pub(crate) now: DateTime<Utc>,
     opted_out: bool,
     /// Events may have arrived already.
     is_live: bool,
@@ -94,6 +140,17 @@ pub(crate) struct Work {
     by_id: HashMap<i64, usize>,
     ids: HashMap<String, DistinctId>,
     copied_bytes: usize,
+    /// Given back after the transaction.
+    _turn: tokio::sync::OwnedMutexGuard<()>,
+}
+
+/// What an import has to know about earlier changes here.
+pub(crate) struct History {
+    /// Persons that were merged away, with the person that has their data.
+    pub(crate) merged: HashMap<Uuid, i64>,
+    pub(crate) deleted: HashMap<Uuid, DateTime<Utc>>,
+    pub(crate) deleted_ids: HashMap<String, DateTime<Utc>>,
+    pub(crate) split_ids: HashSet<String>,
 }
 
 /// The lock of everything that changes persons or groups of a team.
@@ -156,20 +213,42 @@ pub(crate) fn deleted_person_row(team: TeamId, uuid: Uuid, version: i64) -> Stri
 }
 
 impl Work {
-    /// Waits for the team's lock.
-    pub(crate) async fn begin(pool: &PgPool, team: TeamId, steps: Steps) -> Result<Self, ApiError> {
-        // One round trip. The key is a number.
+    /// Waits for the team's turn, at most this long.
+    pub(crate) async fn begin(
+        pool: &PgPool,
+        team: TeamId,
+        steps: Steps,
+        wait: Duration,
+    ) -> Result<Self, ApiError> {
+        let started = Instant::now();
+        let turn = tokio::time::timeout(wait, turn(team).lock_owned()).await;
+        let turn = turn.map_err(|_| {
+            ApiError::Unavailable("Persons of this project are being changed. Try again.".into())
+        })?;
+        // Another process can have the lock. One round trip: these are all numbers.
+        let left = wait.saturating_sub(started.elapsed()).as_millis().max(1);
         let begin = format!(
-            "BEGIN; SET LOCAL lock_timeout = '60s'; SELECT pg_advisory_xact_lock({})",
-            lock_key(team)
+            "BEGIN; SET LOCAL lock_timeout = '{left}ms'; SELECT pg_advisory_xact_lock({});
+             SET LOCAL lock_timeout = '{}ms'",
+            lock_key(team),
+            wait.as_millis(),
         );
         let mut transaction = pool.begin_with(AssertSqlSafe(begin)).await?;
         steps.next(&mut transaction).await;
-        let (now, opted_out, is_live, has_deletions) = sqlx::query_as(
-            "SELECT (extract(epoch FROM clock_timestamp()) * 1000000)::bigint,
+        // A statement of its own: it sees what was committed while we waited.
+        let (version, now, opted_out, is_live, has_deletions) = sqlx::query_as(
+            "WITH version AS (
+                 INSERT INTO person_versions AS known (team_id, last_version)
+                 VALUES ($1, (extract(epoch FROM clock_timestamp()) * 1000000)::bigint)
+                 ON CONFLICT (team_id) DO UPDATE
+                 SET last_version = greatest(known.last_version + 1, excluded.last_version)
+                 RETURNING last_version
+             )
+             SELECT last_version, clock_timestamp(),
                  coalesce((SELECT person_processing_opt_out FROM teams WHERE id = $1), false),
                  EXISTS (SELECT FROM person_batches WHERE team_id = $1),
-                 EXISTS (SELECT FROM person_deletions WHERE team_id = $1)",
+                 EXISTS (SELECT FROM person_deletions WHERE team_id = $1)
+             FROM version",
         )
         .bind(team)
         .fetch_one(&mut *transaction)
@@ -178,6 +257,7 @@ impl Work {
             transaction,
             steps,
             team,
+            version,
             now,
             opted_out,
             is_live: is_live || has_deletions,
@@ -187,6 +267,7 @@ impl Work {
             by_id: HashMap::new(),
             ids: HashMap::new(),
             copied_bytes: 0,
+            _turn: turn,
         })
     }
 
@@ -331,6 +412,7 @@ impl Work {
     /// The change must be clean: see [`clean_change`].
     pub(crate) fn apply(&mut self, change: &PersonChange) -> PersonResult {
         let own = change.distinct_id.as_str();
+        let known = self.persons.len();
         if !change.process || is_long(own) {
             return self.unprocessed(change);
         }
@@ -346,12 +428,13 @@ impl Work {
                 refused = self.identify(change, &merge.source, merge.kind);
             }
         }
-        let (person, is_new) = self.find_or_create(change);
+        let person = self.find_or_create(change);
+        let is_new = self.persons.len() > known;
         if identified && !self.persons[person].is_identified {
             self.persons[person].is_identified = true;
             self.persons[person].changed = true;
         }
-        let forced = is_new || change.identify || change.merge.is_some();
+        let forced = is_new || change.identify || change.merge.is_some() || change.force;
         let too_large = self.update(person, change, forced);
         if is_new {
             // The event cannot choose it.
@@ -383,9 +466,16 @@ impl Work {
                 self.merge(source, target, |_, is_missing| is_missing);
             }
             (Some(_), Some(_)) => {}
+            // Or a new user of a shared device would get the account of the last one.
+            (Some(source), None)
+                if self.persons[source].is_identified && kind == MergeKind::Safe =>
+            {
+                self.find_or_create(change);
+                return Some(MergeRefusal::SourceIdentified);
+            }
             (Some(source), None) => self.attach(own, source),
             (None, _) => {
-                let (target, _) = self.find_or_create(change);
+                let target = self.find_or_create(change);
                 self.attach(source_id, target);
             }
         }
@@ -450,9 +540,9 @@ impl Work {
         }
     }
 
-    fn find_or_create(&mut self, change: &PersonChange) -> (usize, bool) {
+    fn find_or_create(&mut self, change: &PersonChange) -> usize {
         if let Some(person) = self.claim(&change.distinct_id) {
-            return (person, false);
+            return person;
         }
         let creator = (CREATOR.to_owned(), change.event_uuid.to_string().into());
         let person = self.add(Person {
@@ -469,7 +559,7 @@ impl Work {
             absorbed: vec![],
         });
         self.attach(&change.distinct_id, person);
-        (person, true)
+        person
     }
 
     /// For changing. Copies them if a result has them.
@@ -566,11 +656,11 @@ impl Work {
         person.absorbed.extend(absorbed);
     }
 
-    /// Persons that were merged away and deleted before, for an import.
     pub(crate) async fn history(
         &mut self,
         uuids: &[Uuid],
-    ) -> Result<(HashMap<Uuid, i64>, HashMap<Uuid, DateTime<Utc>>), ApiError> {
+        distinct_ids: &HashSet<String>,
+    ) -> Result<History, ApiError> {
         self.steps.next(&mut self.transaction).await;
         let merged: Vec<(Uuid, i64)> = sqlx::query_as(
             "SELECT uuid, person_id FROM merged_persons WHERE team_id = $1 AND uuid = ANY($2)",
@@ -588,7 +678,52 @@ impl Work {
         .bind(uuids)
         .fetch_all(&mut *self.transaction)
         .await?;
-        Ok((merged.into_iter().collect(), deleted.into_iter().collect()))
+        self.steps.next(&mut self.transaction).await;
+        let detached = AssertSqlSafe(format!(
+            "SELECT id, deleted_at, split_at IS NOT NULL FROM unnest($2::text[]) AS id
+             JOIN detached_distinct_ids ON team_id = $1 AND id_hash = {ID_HASH}"
+        ));
+        let detached: Vec<(String, Option<DateTime<Utc>>, bool)> = sqlx::query_as(detached)
+            .bind(self.team)
+            .bind(distinct_ids.iter().collect::<Vec<_>>())
+            .fetch_all(&mut *self.transaction)
+            .await?;
+        let split = detached.iter().filter(|(_, _, is_split)| *is_split);
+        let split_ids = split.map(|(id, _, _)| id.clone()).collect();
+        let deleted_ids = detached.into_iter();
+        let deleted_ids = deleted_ids.filter_map(|(id, deleted, _)| Some((id, deleted?)));
+        Ok(History {
+            merged: merged.into_iter().collect(),
+            deleted: deleted.into_iter().collect(),
+            deleted_ids: deleted_ids.collect(),
+            split_ids,
+        })
+    }
+
+    /// Remembers for later imports that these ids left their person here.
+    /// `column` is `deleted_at` or `split_at`.
+    pub(crate) async fn detach(
+        &mut self,
+        column: &'static str,
+        distinct_ids: &[String],
+    ) -> Result<(), ApiError> {
+        let insert = AssertSqlSafe(format!(
+            "INSERT INTO detached_distinct_ids (team_id, id_hash, {column})
+             SELECT $1, {ID_HASH}, $3 FROM unnest($2::text[]) AS id
+             ON CONFLICT (team_id, id_hash) DO UPDATE SET {column} = excluded.{column}"
+        ));
+        sqlx::query(insert)
+            .bind(self.team)
+            .bind(distinct_ids)
+            .bind(self.now)
+            .execute(&mut *self.transaction)
+            .await?;
+        Ok(())
+    }
+
+    /// If an import of this person would find one here.
+    pub(crate) fn knows(&self, uuid: Uuid, merged: &HashMap<Uuid, i64>) -> bool {
+        self.by_uuid.contains_key(&uuid) || merged.contains_key(&uuid)
     }
 
     /// The person must be clean: see [`clean_import`]. `merged` has the persons that
@@ -614,7 +749,7 @@ impl Work {
                 uuid: new.uuid,
                 created_at: new.created_at,
                 is_identified: new.is_identified,
-                version: new.version.max(0),
+                version: new.version.clamp(0, self.version),
                 properties: Arc::new(new.properties),
                 size: 0,
                 shown: None,
@@ -625,7 +760,7 @@ impl Work {
             })
         };
         for (distinct_id, version) in new.distinct_ids {
-            let version = version.max(0);
+            let version = version.clamp(0, self.version);
             let Some(other) = self.find(&distinct_id) else {
                 self.attach(&distinct_id, person);
                 if let Some(id) = self.ids.get_mut(&distinct_id) {
@@ -693,7 +828,7 @@ impl Work {
     }
 
     async fn insert_persons(&mut self, outbox: &mut Outbox) -> Result<(), ApiError> {
-        let (team, now) = (self.team, self.now);
+        let (team, version) = (self.team, self.version);
         let new = |person: &&Person| person.id.is_none() && person.merged_into.is_none();
         let new: Vec<_> = self.persons.iter().filter(new).collect();
         if new.is_empty() {
@@ -704,9 +839,10 @@ impl Work {
         for person in &new {
             let text = serde_json::to_string(&*person.properties).map_err(ApiError::internal)?;
             // A copied row keeps its version.
-            let version = match person.changed {
-                true => now.max(person.version + 1),
-                false => person.version,
+            let version = if person.changed {
+                version
+            } else {
+                person.version
             };
             outbox.add("person", person_row(team, person, &text, version));
             texts.push(text);
@@ -748,7 +884,7 @@ impl Work {
 
     /// Moves what belongs to merged persons, and deletes them.
     async fn move_rows(&mut self, outbox: &mut Outbox) -> Result<(), ApiError> {
-        let (team, now) = (self.team, self.now);
+        let (team, version) = (self.team, self.version);
         // The order says who wins if several have a row.
         let (mut old, mut old_uuids) = (vec![], vec![]);
         let (mut new, mut new_uuids) = (vec![], vec![]);
@@ -765,7 +901,6 @@ impl Work {
                 new.push(target.id);
                 new_uuids.push(target.uuid);
                 if source.id.is_some() {
-                    let version = now.max(source.version + 1);
                     outbox.add("person", deleted_person_row(team, source.uuid, version));
                 }
             }
@@ -774,13 +909,14 @@ impl Work {
             return Ok(());
         }
         // Whoever adds an override for a person at this moment holds a lock on it.
-        // Afterwards nobody can add one, and the statements below see them all.
+        // Afterwards nobody can add one, and the statements below see them all. The
+        // targets too: someone who adds one for both would wait for us and we for them.
         self.steps.next(&mut self.transaction).await;
         sqlx::query(
             "SELECT FROM persons WHERE team_id = $1 AND id = ANY($2) ORDER BY id FOR UPDATE",
         )
         .bind(team)
-        .bind(&old)
+        .bind(old.iter().chain(&new).copied().collect::<Vec<_>>())
         .execute(&mut *self.transaction)
         .await?;
         self.steps.next(&mut self.transaction).await;
@@ -790,13 +926,13 @@ impl Work {
                      WITH ORDINALITY AS pair (old, old_uuid, new, new_uuid, rank)
              ), ids AS (
                  UPDATE person_distinct_ids AS id
-                 SET person_id = pairs.new, version = greatest(id.version + 1, $6)
+                 SET person_id = pairs.new, version = $6
                  FROM pairs WHERE id.team_id = $1 AND id.person_id = pairs.old
-                 RETURNING id.distinct_id, id.version, pairs.new_uuid
+                 RETURNING id.distinct_id, pairs.new_uuid
              ), overrides AS (
                  INSERT INTO person_outbox (kind, payload)
                  SELECT 'override', jsonb_build_object('team_id', $1, 'distinct_id', distinct_id,
-                     'person_id', new_uuid, 'version', version, 'is_deleted', 0)
+                     'person_id', new_uuid, 'version', $6::bigint, 'is_deleted', 0)
                  FROM ids
              ), flags AS (
                  DELETE FROM flag_hash_key_overrides AS flag USING pairs
@@ -805,8 +941,11 @@ impl Work {
              ), moved_flags AS (
                  INSERT INTO flag_hash_key_overrides (team_id, person_id, flag_key, hash_key)
                  SELECT DISTINCT ON (new, flag_key) $1, new, flag_key, hash_key
-                 FROM flags ORDER BY new, flag_key, rank
-                 ON CONFLICT DO NOTHING
+                 FROM flags WHERE hash_key <> '$posthog_cookieless'
+                 ORDER BY new, flag_key, rank
+                 ON CONFLICT (team_id, person_id, flag_key)
+                 DO UPDATE SET hash_key = excluded.hash_key
+                 WHERE flag_hash_key_overrides.hash_key = '$posthog_cookieless'
              ), members AS (
                  DELETE FROM static_cohort_members AS member USING pairs
                  WHERE member.team_id = $1 AND member.person_uuid = pairs.old_uuid
@@ -829,7 +968,7 @@ impl Work {
         .bind(old_uuids)
         .bind(new)
         .bind(new_uuids)
-        .bind(now)
+        .bind(version)
         .execute(&mut *self.transaction)
         .await?;
         self.steps.next(&mut self.transaction).await;
@@ -842,7 +981,7 @@ impl Work {
     }
 
     async fn write_ids(&mut self, outbox: &mut Outbox) -> Result<(), ApiError> {
-        let (team, now) = (self.team, self.now);
+        let (team, version) = (self.team, self.version);
         let (mut new, mut owners, mut versions) = (vec![], vec![], vec![]);
         let (mut raised, mut raised_to) = (vec![], vec![]);
         let ids = std::mem::take(&mut self.ids);
@@ -862,8 +1001,8 @@ impl Work {
             let can_have_events = self.is_live || id.imported.is_none();
             let is_needed = is_moved || can_have_events && uuid != person_uuid(team, distinct_id);
             let version = match id.imported {
-                Some(version) if !is_moved && !(is_needed && self.has_deletions) => version,
-                imported => now.max(imported.unwrap_or(0) + 1),
+                Some(copied) if !is_moved && !(is_needed && self.has_deletions) => copied,
+                _ => version,
             };
             if is_needed {
                 let row = override_row(team, distinct_id, uuid, version, false);
@@ -903,7 +1042,7 @@ impl Work {
     }
 
     async fn update_persons(&mut self, outbox: &mut Outbox) -> Result<(), ApiError> {
-        let (team, now) = (self.team, self.now);
+        let (team, version) = (self.team, self.version);
         let changed = |person: &&Person| person.changed && person.merged_into.is_none();
         let changed: Vec<_> = self.persons.iter().filter(changed).collect();
         if changed.is_empty() {
@@ -913,7 +1052,6 @@ impl Work {
         let mut versions = Vec::with_capacity(changed.len());
         for person in &changed {
             let text = serde_json::to_string(&*person.properties).map_err(ApiError::internal)?;
-            let version = now.max(person.version + 1);
             outbox.add("person", person_row(team, person, &text, version));
             texts.push(text);
             versions.push(version);

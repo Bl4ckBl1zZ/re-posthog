@@ -98,6 +98,20 @@ impl Setup {
         query.execute(&self.context.postgres).await.unwrap();
     }
 
+    /// The versions so far are from a clock that was ahead.
+    pub async fn clock_goes_back(&self) {
+        self.execute("UPDATE persons SET version = 9000000000000000 + id WHERE team_id = $1")
+            .await;
+        self.execute(
+            "UPDATE person_distinct_ids SET version = 9000000000000000 WHERE team_id = $1",
+        )
+        .await;
+        self.execute(
+            "UPDATE person_versions SET last_version = 9000000000100000 WHERE team_id = $1",
+        )
+        .await;
+    }
+
     pub async fn number(&self, sql: &'static str) -> i64 {
         let query = sqlx::query_scalar(sql).bind(self.team());
         query.fetch_one(&self.context.postgres).await.unwrap()
@@ -174,6 +188,7 @@ pub fn change(distinct_id: &str, second: i64, set: Value) -> PersonChange {
         process: true,
         merge: None,
         identify: false,
+        force: false,
         set: object(set),
         set_once: object(json!({})),
         unset: vec![],

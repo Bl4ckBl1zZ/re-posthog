@@ -2,6 +2,7 @@
 #![allow(clippy::unwrap_used, clippy::print_stdout)]
 
 mod breaks;
+mod findings;
 mod http;
 mod jobs;
 mod measure;

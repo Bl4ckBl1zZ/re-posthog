@@ -1,6 +1,8 @@
 //! [`PersonStore`] in Postgres.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::sync::Arc;
+use std::time::Duration;
 
 use app_core::error::ApiError;
 use app_core::ids::{ProjectId, TeamId};
@@ -17,7 +19,7 @@ use uuid::Uuid;
 
 use crate::results;
 use crate::text::{clean, clean_all, clean_time, is_illegal, is_long, size_all};
-use crate::work::{Outbox, Steps, Work, clean_change, clean_import, clickhouse_time};
+use crate::work::{Outbox, PATIENT, Steps, Work, clean_change, clean_import, clickhouse_time};
 
 const GROUP_TYPES: usize = 5;
 
@@ -27,6 +29,9 @@ pub struct PgPersons {
     pool: PgPool,
     /// Indexes of group types, which never change.
     types: Cache<(ProjectId, String), u8>,
+    /// All types of projects that have no room for more, for a short time. Or each
+    /// event with a sixth type would look for it again.
+    full: Cache<ProjectId, Arc<HashMap<String, u8>>>,
     pub(crate) steps: Steps,
 }
 
@@ -36,12 +41,16 @@ impl PgPersons {
         Self {
             pool,
             types: Cache::new(1_000),
+            full: Cache::builder()
+                .max_capacity(1_000)
+                .time_to_live(Duration::from_secs(60))
+                .build(),
             steps: Steps::default(),
         }
     }
 
     async fn begin(&self, team: TeamId) -> Result<Work, ApiError> {
-        Work::begin(&self.pool, team, self.steps.clone()).await
+        Work::begin(&self.pool, team, self.steps.clone(), PATIENT).await
     }
 }
 
@@ -108,19 +117,33 @@ impl PersonStore for PgPersons {
         let persons: Vec<_> = persons.into_iter().map(clean_import).collect();
         let uuids: Vec<_> = persons.iter().map(|person| person.uuid).collect();
         let mut work = self.begin(team).await?;
-        let (merged, deleted) = work.history(&uuids).await?;
         let ids = persons.iter().flat_map(|person| &person.distinct_ids);
-        let ids = ids.map(|(id, _)| id.clone()).collect();
-        work.load(ids, uuids, merged.values().copied().collect())
+        let ids: HashSet<_> = ids.map(|(id, _)| id.clone()).collect();
+        let history = work.history(&uuids, &ids).await?;
+        work.load(ids, uuids, history.merged.values().copied().collect())
             .await?;
-        for person in persons {
-            let deleted = deleted.get(&person.uuid);
-            // The same uuid can have a second life, when its distinct id returned.
-            if deleted.is_some_and(|deleted| *deleted >= person.created_at) {
+        for mut person in persons {
+            let deleted = history.deleted.get(&person.uuid);
+            // The person can have another uuid there.
+            let ids = person.distinct_ids.iter();
+            let mut deletions = ids
+                .filter_map(|(id, _)| history.deleted_ids.get(id))
+                .chain(deleted);
+            // The same uuid and id can have a second life, if they returned.
+            if deletions.any(|deleted| *deleted >= person.created_at) {
                 report.skipped += 1;
                 continue;
             }
-            work.import(person, &merged, deleted.is_some(), &mut report);
+            let ids: HashSet<_> = person.distinct_ids.iter().map(|(id, _)| id).collect();
+            if ids.len() > 1 {
+                let is_split = |id: &String| history.split_ids.contains(id);
+                person.distinct_ids.retain(|(id, _)| !is_split(id));
+                if person.distinct_ids.is_empty() && !work.knows(person.uuid, &history.merged) {
+                    report.skipped += 1;
+                    continue;
+                }
+            }
+            work.import(person, &history.merged, deleted.is_some(), &mut report);
         }
         work.save().await?;
         work.commit().await?;
@@ -147,7 +170,6 @@ impl PersonStore for PgPersons {
             let known = groups.entry((change.type_index, change.key));
             let group = known.or_insert_with(|| Group {
                 created_at: change.timestamp.min(Utc::now()),
-                version: 0,
                 properties: Properties::new(),
                 changed: true,
             });
@@ -180,12 +202,21 @@ impl PersonStore for PgPersons {
         if let Some(index) = self.types.get(&key).await {
             return Ok(Some(index));
         }
+        if let Some(all) = self.full.get(&project).await {
+            return Ok(all.get(&key.1).copied());
+        }
         let index = match find_type(&self.pool, &key).await? {
             None => add_type(&self.pool, &key).await?,
             known => known,
         };
         if let Some(index) = index {
             self.types.insert(key, index).await;
+        } else {
+            let all = self.group_types(project).await?;
+            if all.len() == GROUP_TYPES {
+                let all = Arc::new(all.into_iter().collect());
+                self.full.insert(project, all).await;
+            }
         }
         Ok(index)
     }
@@ -277,7 +308,6 @@ async fn again(
 
 struct Group {
     created_at: DateTime<Utc>,
-    version: i64,
     properties: Properties,
     changed: bool,
 }
@@ -288,15 +318,9 @@ async fn load_groups(work: &mut Work, changes: &[GroupChange]) -> Result<Groups,
     let types = changes.iter().map(|change| i16::from(change.type_index));
     let keys = changes.iter().map(|change| change.key.as_str());
     work.steps.next(&mut work.transaction).await;
-    type Row = (
-        i16,
-        String,
-        DateTime<Utc>,
-        i64,
-        sqlx::types::Json<Properties>,
-    );
+    type Row = (i16, String, DateTime<Utc>, sqlx::types::Json<Properties>);
     let rows: Vec<Row> = sqlx::query_as(
-        "SELECT type_index, group_key, created_at, version, properties FROM groups
+        "SELECT type_index, group_key, created_at, properties FROM groups
          WHERE team_id = $1 AND (type_index, group_key) IN
              (SELECT * FROM unnest($2::smallint[], $3::text[]))",
     )
@@ -306,10 +330,9 @@ async fn load_groups(work: &mut Work, changes: &[GroupChange]) -> Result<Groups,
     .fetch_all(&mut *work.transaction)
     .await?;
     let rows = rows.into_iter();
-    let rows = rows.map(|(index, key, created_at, version, properties)| {
+    let rows = rows.map(|(index, key, created_at, properties)| {
         let group = Group {
             created_at,
-            version,
             properties: properties.0,
             changed: false,
         };
@@ -321,19 +344,17 @@ async fn load_groups(work: &mut Work, changes: &[GroupChange]) -> Result<Groups,
 async fn save_groups(work: &mut Work, groups: Groups) -> Result<(), ApiError> {
     let mut outbox = Outbox::default();
     let (mut types, mut keys, mut properties) = (vec![], vec![], vec![]);
-    let (mut versions, mut created) = (vec![], vec![]);
+    let mut created = vec![];
     for ((index, key), group) in groups.into_iter().filter(|(_, group)| group.changed) {
         let text = serde_json::to_string(&group.properties).map_err(ApiError::internal)?;
-        let version = work.now.max(group.version + 1);
         let row = json!({
             "team_id": work.team, "type_index": index, "group_key": key, "properties": text,
-            "created_at": clickhouse_time(group.created_at), "version": version, "is_deleted": 0,
+            "created_at": clickhouse_time(group.created_at), "version": work.version, "is_deleted": 0,
         });
         outbox.add("group", row.to_string());
         types.push(i16::from(index));
         keys.push(key);
         properties.push(text);
-        versions.push(version);
         created.push(group.created_at);
     }
     if keys.is_empty() {
@@ -342,9 +363,9 @@ async fn save_groups(work: &mut Work, groups: Groups) -> Result<(), ApiError> {
     work.steps.next(&mut work.transaction).await;
     sqlx::query(
         "INSERT INTO groups (team_id, type_index, group_key, properties, version, created_at)
-         SELECT $1, type_index, group_key, properties::jsonb, version, created_at
-         FROM unnest($2::smallint[], $3::text[], $4::text[], $5::bigint[], $6::timestamptz[])
-             AS new (type_index, group_key, properties, version, created_at)
+         SELECT $1, type_index, group_key, properties::jsonb, $5, created_at
+         FROM unnest($2::smallint[], $3::text[], $4::text[], $6::timestamptz[])
+             AS new (type_index, group_key, properties, created_at)
          ON CONFLICT (team_id, type_index, group_key)
          DO UPDATE SET properties = excluded.properties, version = excluded.version",
     )
@@ -352,7 +373,7 @@ async fn save_groups(work: &mut Work, groups: Groups) -> Result<(), ApiError> {
     .bind(types)
     .bind(keys)
     .bind(properties)
-    .bind(versions)
+    .bind(work.version)
     .bind(created)
     .execute(&mut *work.transaction)
     .await?;

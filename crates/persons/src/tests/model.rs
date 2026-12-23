@@ -1,6 +1,6 @@
 //! Random calls against a model that does one change at a time, on plain maps.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use app_core::ids::TeamId;
 use app_core::persons::{
@@ -29,6 +29,8 @@ struct Model {
     ids: BTreeMap<String, Uuid>,
     merged: HashMap<Uuid, Uuid>,
     deleted: Vec<Uuid>,
+    deleted_ids: HashSet<String>,
+    split_ids: HashSet<String>,
     /// Distinct id and person of each event so far whose person still exists.
     events: Vec<(String, Uuid)>,
 }
@@ -125,6 +127,11 @@ impl Model {
             let target = self.find(team, &change.distinct_id);
             if !identify {
                 refused = Some(MergeRefusal::IllegalId);
+            } else if source.is_some_and(|source| self.persons[&source].is_identified)
+                && target.is_none()
+                && merge.kind == MergeKind::Safe
+            {
+                refused = Some(MergeRefusal::SourceIdentified);
             } else if let (Some(source), None) = (source, target) {
                 self.ids.insert(change.distinct_id.clone(), source);
             } else if let (Some(source), Some(target)) = (source, target) {
@@ -164,8 +171,20 @@ impl Model {
     }
 
     fn import(&mut self, new: &ImportedPerson) {
-        if self.deleted.contains(&new.uuid) {
+        let mut ids: Vec<_> = new.distinct_ids.iter().map(|(id, _)| id).collect();
+        let is_old = new.created_at < at(LATER);
+        if is_old
+            && (self.deleted.contains(&new.uuid)
+                || ids.iter().any(|id| self.deleted_ids.contains(*id)))
+        {
             return;
+        }
+        if ids.iter().any(|id| *id != ids[0]) {
+            ids.retain(|id| !self.split_ids.contains(*id));
+            let is_known = |uuid| self.persons.contains_key(uuid) || self.merged.contains_key(uuid);
+            if ids.is_empty() && !is_known(&new.uuid) {
+                return;
+            }
         }
         let uuid = self.merged.get(&new.uuid).copied().unwrap_or(new.uuid);
         let created = new.created_at.timestamp() - at(0).timestamp();
@@ -185,7 +204,7 @@ impl Model {
         } else {
             self.persons.insert(uuid, copy);
         }
-        for (id, _) in &new.distinct_ids {
+        for id in ids {
             let Some(other) = self
                 .ids
                 .insert(id.clone(), uuid)
@@ -208,6 +227,8 @@ impl Model {
 
     fn delete(&mut self, uuid: Uuid) {
         self.persons.remove(&uuid);
+        let ids = self.ids.iter().filter(|(_, person)| **person == uuid);
+        self.deleted_ids.extend(ids.map(|(id, _)| id.clone()));
         self.ids.retain(|_, person| *person != uuid);
         self.deleted.push(uuid);
         self.deleted.extend(
@@ -230,6 +251,9 @@ enum Step {
     Delete(String),
     SplitOff(String),
 }
+
+/// Years after the tests run, so after every deletion in them.
+const LATER: i64 = 1_000_000_000;
 
 const IDS: [&str; 6] = ["a", "b", "c", "d", "e", "f"];
 
@@ -263,22 +287,25 @@ fn a_change() -> impl Strategy<Value = PersonChange> {
         0..200_i64,
         proptest::bool::weighted(0.8),
         proptest::option::weighted(0.4, merge),
-        proptest::bool::weighted(0.2),
+        (proptest::bool::weighted(0.2), any::<bool>()),
         (some_properties(), some_properties()),
         proptest::collection::vec(unset, 0..2),
         any::<u128>(),
     )
         .prop_map(
-            |(id, second, process, merge, identify, (set, set_once), unset, uuid)| PersonChange {
-                distinct_id: id,
-                event_uuid: Uuid::from_u128(uuid),
-                timestamp: at(second),
-                process,
-                merge,
-                identify,
-                set,
-                set_once,
-                unset: unset.into_iter().map(str::to_owned).collect(),
+            |(id, second, process, merge, (identify, force), (set, set_once), unset, uuid)| {
+                PersonChange {
+                    distinct_id: id,
+                    event_uuid: Uuid::from_u128(uuid),
+                    timestamp: at(second),
+                    process,
+                    merge,
+                    identify,
+                    force,
+                    set,
+                    set_once,
+                    unset: unset.into_iter().map(str::to_owned).collect(),
+                }
             },
         )
 }
@@ -287,7 +314,7 @@ fn an_import() -> impl Strategy<Value = ImportedPerson> {
     let ids = proptest::collection::vec((id(), 0..5_i64), 1..3);
     (
         0..4_u128,
-        0..200_i64,
+        prop_oneof![3 => 0..200_i64, 1 => LATER..LATER + 200],
         any::<bool>(),
         0..5_i64,
         some_properties(),
@@ -474,6 +501,7 @@ async fn check(setup: &Setup, steps: Vec<Step>) -> Result<(), TestCaseError> {
                 };
                 model.persons.insert(new, person);
                 model.merged.remove(&new);
+                model.split_ids.insert(id.clone());
                 model.ids.insert(id, new);
             }
         }

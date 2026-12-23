@@ -15,7 +15,7 @@ use serde_json::Value;
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
-use super::{body, next, pattern, query, search, team, too_slow, unreadable};
+use super::{MAX_PAGE_BYTES, body, next, pattern, query, search, team, too_slow, unreadable};
 use crate::edit::{self, Key, Selection, Split};
 use crate::text::clean;
 
@@ -59,6 +59,9 @@ struct Row {
     created_at: DateTime<Utc>,
     is_identified: bool,
     properties: sqlx::types::Json<Properties>,
+    /// Rows for this page, also those that make it too large.
+    #[sqlx(default)]
+    found: i64,
 }
 
 /// Made by an SDK, like a uuid: five parts of lower case letters and digits.
@@ -150,7 +153,7 @@ pub(crate) struct Filters {
     distinct_id: Option<String>,
     /// Exactly this address, in the property `email`.
     email: Option<String>,
-    /// 1 to 1,000; 100 if not given.
+    /// 1 to 1,000; 100 if not given. Large persons can make a page shorter.
     limit: Option<i64>,
     /// From the address in `next`.
     cursor: Option<i64>,
@@ -192,7 +195,11 @@ pub(crate) async fn list(
 
     let mut transaction = search(&context).await?;
     let mut rows: Vec<Row> = sqlx::query_as(
-        "SELECT id, uuid, created_at, is_identified, properties FROM persons
+        "SELECT * FROM (
+             SELECT *, count(*) OVER () AS found, row_number() OVER (ORDER BY id DESC) AS position,
+                 sum(octet_length(properties::text)) OVER (ORDER BY id DESC) AS total
+             FROM (
+         SELECT id, uuid, created_at, is_identified, properties FROM persons
          WHERE team_id = $1 AND ($2::bigint IS NULL OR id < $2)
              AND ($3::text IS NULL OR id = (SELECT person_id FROM person_distinct_ids
                  WHERE team_id = $1 AND distinct_id = $3))
@@ -201,7 +208,10 @@ pub(crate) async fn list(
                  OR id = (SELECT person_id FROM person_distinct_ids
                      WHERE team_id = $1 AND distinct_id = $5)
                  OR properties->>'email' ILIKE $7 OR properties->>'name' ILIKE $7)
-         ORDER BY id DESC LIMIT $8",
+         ORDER BY id DESC LIMIT $8
+             ) AS found
+         ) AS page
+         WHERE total <= $9 OR position = 1 ORDER BY id DESC",
     )
     .bind(team)
     .bind(filters.cursor)
@@ -211,12 +221,15 @@ pub(crate) async fn list(
     .bind(term.as_ref().and_then(|term| term.parse::<Uuid>().ok()))
     .bind(term.as_deref().map(pattern))
     .bind(limit + 1)
+    .bind(MAX_PAGE_BYTES)
     .fetch_all(&mut *transaction)
     .await
     .map_err(too_slow)?;
     transaction.rollback().await?;
-    let has_more = rows.len() as i64 > limit;
     rows.truncate(limit as usize);
+    let has_more = rows
+        .first()
+        .is_some_and(|row| row.found > rows.len() as i64);
     let last = rows.last().filter(|_| has_more);
     let next = last.map(|last| {
         let params = [
@@ -284,7 +297,8 @@ pub(crate) struct PersonUpdate {
     request_body = PersonUpdate,
     responses((status = 200, body = PersonBody), (status = 400, body = ErrorBody),
         (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
-        (status = 404, body = ErrorBody)))]
+        (status = 404, body = ErrorBody),
+        (status = 503, description = "Try again", body = ErrorBody)))]
 pub(crate) async fn update(
     State(context): State<Context>,
     headers: HeaderMap,
@@ -327,7 +341,8 @@ fn present<'de, D: serde::Deserializer<'de>>(from: D) -> Result<Option<Value>, D
     request_body = PropertyUpdate,
     responses((status = 200, body = PersonBody), (status = 400, body = ErrorBody),
         (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
-        (status = 404, body = ErrorBody)))]
+        (status = 404, body = ErrorBody),
+        (status = 503, description = "Try again", body = ErrorBody)))]
 pub(crate) async fn update_property(
     State(context): State<Context>,
     headers: HeaderMap,
@@ -370,7 +385,8 @@ pub(crate) struct PropertyDeletion {
     request_body = PropertyDeletion,
     responses((status = 200, body = PersonBody), (status = 400, body = ErrorBody),
         (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
-        (status = 404, body = ErrorBody)))]
+        (status = 404, body = ErrorBody),
+        (status = 503, description = "Try again", body = ErrorBody)))]
 pub(crate) async fn delete_property(
     State(context): State<Context>,
     headers: HeaderMap,
@@ -405,7 +421,8 @@ fn unsupported(name: &str) -> ApiError {
             description = "Also delete the events up to now, in the background")),
     responses((status = 202, description = "The person is gone"),
         (status = 400, body = ErrorBody), (status = 401, body = ErrorBody),
-        (status = 403, body = ErrorBody), (status = 404, body = ErrorBody)))]
+        (status = 403, body = ErrorBody), (status = 404, body = ErrorBody),
+        (status = 503, description = "Try again", body = ErrorBody)))]
 pub(crate) async fn delete(
     State(context): State<Context>,
     headers: HeaderMap,
@@ -458,7 +475,8 @@ pub(crate) struct BulkDeletionResult {
     request_body = BulkDeletion,
     responses((status = 202, body = BulkDeletionResult), (status = 400, body = ErrorBody),
         (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
-        (status = 404, body = ErrorBody)))]
+        (status = 404, body = ErrorBody),
+        (status = 503, description = "Try again", body = ErrorBody)))]
 pub(crate) async fn bulk_delete(
     State(context): State<Context>,
     headers: HeaderMap,
@@ -508,7 +526,7 @@ pub(crate) async fn bulk_delete(
 pub(crate) struct PersonSplit {
     /// Keeps this one, and gives all others persons of their own.
     main_distinct_id: Option<String>,
-    /// Gives only these persons of their own.
+    /// Gives only these persons of their own. One call splits off at most 10,000.
     distinct_ids_to_split: Option<Vec<String>>,
 }
 
@@ -525,7 +543,8 @@ pub(crate) struct Success {
     request_body = PersonSplit,
     responses((status = 201, body = Success), (status = 400, body = ErrorBody),
         (status = 401, body = ErrorBody), (status = 403, body = ErrorBody),
-        (status = 404, body = ErrorBody)))]
+        (status = 404, body = ErrorBody),
+        (status = 503, description = "Try again", body = ErrorBody)))]
 pub(crate) async fn split(
     State(context): State<Context>,
     headers: HeaderMap,

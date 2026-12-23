@@ -283,33 +283,46 @@ async fn merges_move_flag_overrides_and_cohort_members() {
 }
 
 #[tokio::test]
-async fn versions_only_go_up() {
+async fn a_transaction_has_one_version_for_all_its_rows() {
     let setup = Setup::new().await;
-    let team = setup.team();
-    let start = chrono::Utc::now().timestamp_micros() - 5_000_000;
-    // As if the clock had been wrong: far in the future.
-    setup.apply(vec![change("p", 0, json!({}))]).await;
-    setup
-        .execute("UPDATE persons SET version = 9000000000000000 WHERE team_id = $1")
-        .await;
-    setup
-        .execute("UPDATE person_distinct_ids SET version = 9000000000000000 WHERE team_id = $1")
-        .await;
-    setup.apply(vec![change("p", 0, json!({"a": 1}))]).await;
-    let person = &setup.latest("person", "id").await[&person_uuid(team, "p").to_string()];
-    assert_eq!(person["version"], 9_000_000_000_000_001_i64);
-    setup.apply(vec![merge("q", 0, "p", MergeKind::Safe)]).await;
-    setup.apply(vec![change("r", 0, json!({}))]).await;
-    setup
-        .apply(vec![merge("r", 0, "p", MergeKind::Force)])
-        .await;
-    let overrides = setup.latest("override", "distinct_id").await;
-    assert_eq!(overrides["p"]["version"], 9_000_000_000_000_001_i64);
-    let q = overrides["q"]["version"].as_i64().unwrap();
+    let start = chrono::Utc::now().timestamp_micros();
+    let versions = async || {
+        let rows = setup.outbox().await.into_iter();
+        let versions = rows.map(|(_, row)| row["version"].as_i64().unwrap());
+        versions.collect::<std::collections::BTreeSet<_>>()
+    };
+    let many = vec![change("p", 0, json!({})), change("q", 0, json!({}))];
+    setup.apply(many).await;
+    setup.apply(vec![merge("p", 1, "q", MergeKind::Safe)]).await;
+    let found = Vec::from_iter(versions().await);
+    assert_eq!(found.len(), 2);
     assert!(
-        q > start && q < start + 60_000_000,
-        "a time in microseconds"
+        found[0] >= start && found[1] < start + 60_000_000,
+        "times in microseconds"
     );
+    setup.clock_goes_back().await;
+    setup.apply(vec![change("r", 0, json!({}))]).await;
+    assert_eq!(versions().await.last(), Some(&9_000_000_000_100_001));
+    // Copied rows cannot use up the versions.
+    let mut huge = copy(Uuid::from_u128(1), 0, &[("huge", i64::MAX)], json!({}));
+    huge.version = i64::MAX;
+    setup.store.import(setup.team(), vec![huge]).await.unwrap();
+    setup.apply(vec![change("huge", 0, json!({"a": 1}))]).await;
+    assert_eq!(versions().await.last(), Some(&9_000_000_000_100_003));
+    setup.finish().await;
+}
+
+/// The event `$set` is always saved.
+#[tokio::test]
+async fn a_forced_change_is_written() {
+    let setup = Setup::new().await;
+    setup
+        .apply(vec![change("p", 0, json!({"$browser": "Firefox"}))])
+        .await;
+    let mut set = change("p", 1, json!({"$browser": "Safari"}));
+    set.force = true;
+    setup.apply(vec![set]).await;
+    assert_eq!(setup.now("p").await.unwrap().1["$browser"], "Safari");
     setup.finish().await;
 }
 
@@ -422,7 +435,9 @@ async fn an_id_of_a_deleted_person_that_is_imported_with_another_one() {
         .await
         .unwrap();
     setup.apply(vec![personless("c", 1)]).await;
-    let person = copy(Uuid::from_u128(9), 0, &[("c", 0)], json!({}));
+    // Made there after the deletion here, or it would be the deleted one.
+    let mut person = copy(Uuid::from_u128(9), 0, &[("c", 0)], json!({}));
+    person.created_at = chrono::Utc::now() + chrono::TimeDelta::hours(1);
     setup
         .store
         .import(setup.team(), vec![person])

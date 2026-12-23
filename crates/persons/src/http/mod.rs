@@ -59,6 +59,9 @@ pub(crate) fn routes() -> OpenApiRouter<Context> {
         )
 }
 
+/// Of properties, as text. One person can have 640 KB.
+const MAX_PAGE_BYTES: i64 = 8 * 1024 * 1024;
+
 fn team(id: &str) -> Result<TeamId, ApiError> {
     id.parse().map(TeamId).map_err(|_| ApiError::NotFound)
 }

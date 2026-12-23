@@ -43,6 +43,7 @@ fn change(distinct_id: &str, second: i64, set: Value) -> PersonChange {
         process: true,
         merge: None,
         identify: false,
+        force: false,
         set: object(set),
         set_once: object(json!({})),
         unset: vec![],
@@ -125,26 +126,41 @@ async fn merges(store: &dyn PersonStore, team: TeamId, other: TeamId) {
         identify("third", 16, "user", MergeKind::Force),
         identify("fresh", 17, "unseen", MergeKind::Safe),
         identify("itself", 18, "itself", MergeKind::Safe),
+        change("known", 19, json!({"k": 1})),
+        identify("joins", 20, "known", MergeKind::Safe),
+        identify("forced", 21, "known", MergeKind::Force),
     ];
     let results = store.apply(team, "merges", changes).await.unwrap();
     let user = person_uuid(team, "user");
     assert_eq!(results[2].person_id, user);
     assert_eq!(plain(&results[2].properties), json!({"a": 1, "b": 2}));
     assert_eq!(results[2].created_at, at(10), "the earlier one");
-    assert_eq!(
-        results[3].person_id, user,
-        "a new id joins the known person"
-    );
+    // Or a new user of a shared device would get the account of the one before.
+    let another = person_uuid(team, "another");
+    assert_eq!(results[3].refused, Some(MergeRefusal::SourceIdentified));
+    assert_eq!(results[3].person_id, another, "a person of its own");
+    assert_eq!(results[3].created_at, at(13));
+    assert_eq!(plain(&results[3].properties), json!({}));
+    let joined = (person_uuid(team, "known"), json!({"k": 1}));
+    for id in ["joins", "forced"] {
+        assert_eq!(
+            now(store, team, id).await,
+            joined,
+            "{id} joins the known person"
+        );
+    }
     assert_eq!(results[5].refused, Some(MergeRefusal::SourceIdentified));
     assert_eq!(results[5].person_id, person_uuid(team, "third"));
     let untouched = plain(&results[5].properties);
     assert_eq!(untouched, json!({}), "a refused merge moves nothing");
     assert_eq!((results[6].refused, results[8].refused), (None, None));
-    for id in ["anon", "user", "another", "third"] {
+    for id in ["anon", "user", "third"] {
         let person = store.person(team, id).await.unwrap().unwrap();
         assert_eq!(person.uuid, person_uuid(team, "third"), "{id}");
         assert!(person.is_identified);
     }
+    let person = store.person(team, "another").await.unwrap().unwrap();
+    assert_eq!((person.uuid, person.is_identified), (another, true));
     let fresh = now(store, team, "fresh").await;
     assert_eq!(fresh, now(store, team, "unseen").await);
     let itself = store.person(team, "itself").await.unwrap().unwrap();

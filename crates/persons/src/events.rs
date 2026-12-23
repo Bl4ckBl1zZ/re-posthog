@@ -7,6 +7,7 @@ use app_core::context::Context;
 use app_core::jobs::JobError;
 use app_core::log::{Consumer, LogError, Stream};
 use serde::Deserialize;
+use sqlx::{Connection, PgConnection};
 use tokio_util::sync::CancellationToken;
 
 use crate::outbox;
@@ -41,6 +42,99 @@ impl From<&str> for Retry {
     }
 }
 
+/// Every job that changes stored events holds this, in any process. Otherwise one would
+/// look for events by the person that another one is changing at that moment.
+pub(crate) struct Alone(PgConnection);
+
+/// "events", and 1.
+pub(crate) const LOCK: i64 = 0x6576_656e_7473_0001;
+/// How long a job waits for another one before it is tried again later.
+const WAIT_SECONDS: u32 = 600;
+
+impl Alone {
+    pub(crate) async fn wait(context: &Context, stop: &CancellationToken) -> Result<Self, Retry> {
+        // Not from the pool: a job can take hours.
+        let options = context.postgres.connect_options();
+        let mut connection = PgConnection::connect_with(&options).await?;
+        for _ in 0..WAIT_SECONDS {
+            let is_ours: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
+                .bind(LOCK)
+                .fetch_one(&mut connection)
+                .await?;
+            if is_ours {
+                end_earlier_changes(context, stop).await?;
+                return Ok(Self(connection));
+            }
+            pause(stop).await?;
+        }
+        Err("another job is changing events".into())
+    }
+
+    /// Runs a statement that changes stored rows. Each one makes ClickHouse look at
+    /// every part of the table, also if it names a partition. So few large ones are
+    /// much cheaper than one for each month.
+    pub(crate) async fn change(
+        &mut self,
+        statement: clickhouse::Statement<'_>,
+        stop: &CancellationToken,
+    ) -> Result<(), Retry> {
+        // The lock ends with its connection.
+        self.0.ping().await?;
+        let statement = statement.timeout(TIMEOUT);
+        let statement = statement.setting("mutations_sync", 1);
+        let statement = statement.setting("lightweight_deletes_sync", 1);
+        tokio::select! {
+            // ClickHouse goes on with it, and the next job waits for that.
+            () = stop.cancelled() => Err("stopped".into()),
+            done = statement.execute() => {
+                done?;
+                Ok(())
+            }
+        }
+    }
+}
+
+/// ClickHouse goes on with a change after the process that asked for it is gone.
+async fn end_earlier_changes(context: &Context, stop: &CancellationToken) -> Result<(), Retry> {
+    #[derive(Deserialize)]
+    struct Running {
+        all: String,
+        without_table: String,
+    }
+    // One that needs the table of an earlier fold would fail for ever without it, and
+    // hold up all later ones.
+    let without_table = format!(
+        "latest_fail_reason != '' AND position(command, '{}') > 0",
+        crate::fold::TABLE
+    );
+    let condition = "database = currentDatabase() AND NOT is_done
+        AND table IN ('events', 'person_overrides', 'persons')";
+    for _ in 0..WAIT_SECONDS {
+        let running = context.clickhouse.statement(format!(
+            "SELECT toString(count()) AS all, toString(countIf({without_table})) AS without_table
+             FROM system.mutations WHERE {condition}"
+        ));
+        let running: Vec<Running> = running.rows().await?;
+        if running.iter().all(|running| running.all == "0") {
+            return Ok(());
+        }
+        if running.iter().any(|running| running.without_table != "0") {
+            let kill = format!("KILL MUTATION WHERE {condition} AND {without_table} SYNC");
+            context.clickhouse.statement(kill).execute().await?;
+            continue;
+        }
+        pause(stop).await?;
+    }
+    Err("an earlier change of events is not finished".into())
+}
+
+async fn pause(stop: &CancellationToken) -> Result<(), Retry> {
+    tokio::select! {
+        () = stop.cancelled() => Err("stopped".into()),
+        () = tokio::time::sleep(Duration::from_secs(1)) => Ok(()),
+    }
+}
+
 /// Waits until every event whose person was decided before this call is stored.
 /// Without that, a job would miss the events that are on their way.
 pub(crate) async fn settle(context: &Context, stop: &CancellationToken) -> Result<(), Retry> {
@@ -61,10 +155,7 @@ pub(crate) async fn settle(context: &Context, stop: &CancellationToken) -> Resul
             Ok(_) => {}
             Err(_) => return Err("the event log cannot be read".into()),
         }
-        tokio::select! {
-            () = stop.cancelled() => return Err("stopped".into()),
-            () = tokio::time::sleep(Duration::from_secs(1)) => {}
-        }
+        pause(stop).await?;
     }
     Err("events are waiting to be stored".into())
 }
@@ -95,11 +186,3 @@ pub(crate) fn parts<T>(values: Vec<T>, text: impl Fn(&T) -> &str) -> Vec<Vec<T>>
     }
     parts
 }
-
-/// The month of an event in the partition key of the table.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Deserialize)]
-#[serde(transparent)]
-pub(crate) struct Month(pub(crate) u32);
-
-pub(crate) const MONTH: &str = "toYYYYMM(least(greatest(timestamp, \
-    toDateTime64('2010-01-01', 6, 'UTC')), toDateTime64('2040-01-01', 6, 'UTC')))";

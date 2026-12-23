@@ -54,7 +54,7 @@ async fn everything_arrives() {
         timestamp: at(7),
     };
     setup.store.apply_groups(team, vec![group]).await.unwrap();
-    let sent = outbox::send(pool, &setup.context.clickhouse).await.unwrap();
+    let (sent, _) = outbox::send(pool, &setup.context.clickhouse).await.unwrap();
     assert_eq!((sent, waiting(&setup).await), (4, 0));
 
     let persons = rows(&setup, PERSONS).await;
@@ -77,7 +77,7 @@ async fn everything_arrives() {
     assert_eq!(rows(&setup, groups).await, [expected]);
     assert_eq!(
         outbox::send(pool, &setup.context.clickhouse).await.unwrap(),
-        0
+        (0, false)
     );
     setup.finish().await;
 }
@@ -238,6 +238,7 @@ async fn large_rows_go_in_several_rounds() {
     while outbox::send(&setup.context.postgres, &setup.context.clickhouse)
         .await
         .unwrap()
+        .0
         > 0
     {
         rounds += 1;
