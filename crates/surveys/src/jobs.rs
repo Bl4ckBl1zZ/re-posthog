@@ -80,37 +80,53 @@ async fn team(context: &Context, surveys: &[Survey]) -> Result<(), ApiError> {
         false => results::counts(context, id, Some(&limited), &Window::default()).await?,
     };
     let now = Utc::now();
+    // One that fails does not hold up the others.
+    let mut failed = None;
     for survey in surveys {
-        keep_pace(context, &team, survey, now).await?;
         let answers = counts.get(&survey.id).copied().unwrap_or(0);
-        let full = survey
-            .responses_limit
-            .is_some_and(|limit| answers >= i64::from(limit));
-        // Somebody who continues it after its last repeat wants it to go on.
-        let over = survey
-            .final_end()
-            .is_some_and(|end| end < now && survey.resumed_at.is_none_or(|resumed| resumed < end));
-        let mut current = survey.clone();
-        current.update_iteration(now);
-        let change = SurveyChange {
-            end_date: (full || over).then_some(Some(now)),
-            // Or it would stop at once when somebody continues it.
-            responses_limit: full.then_some(None),
-            ..SurveyChange::default()
-        };
-        if !(full || over) && current.current_iteration == survey.current_iteration {
-            continue;
+        if let Err(error) = one(context, &team, survey, answers, now).await {
+            tracing::warn!(%error, team = id.0, survey = %survey.id, "a survey cannot be updated");
+            failed = Some(error);
         }
-        let mut transaction = context.postgres.begin().await?;
-        match update(&mut transaction, context, &team, None, survey.id, change).await {
-            Ok(_) => {
-                transaction.commit().await?;
-                committed(&team).await;
-            }
-            // Deleted since.
-            Err(ApiError::NotFound) => {}
-            Err(error) => return Err(error),
+    }
+    failed.map_or(Ok(()), Err)
+}
+
+async fn one(
+    context: &Context,
+    team: &Team,
+    survey: &Survey,
+    answers: i64,
+    now: DateTime<Utc>,
+) -> Result<(), ApiError> {
+    keep_pace(context, team, survey, now).await?;
+    let full = survey
+        .responses_limit
+        .is_some_and(|limit| answers >= i64::from(limit));
+    // Somebody who continues it after its last repeat wants it to go on.
+    let over = survey
+        .final_end()
+        .is_some_and(|end| end < now && survey.resumed_at.is_none_or(|resumed| resumed < end));
+    let mut current = survey.clone();
+    current.update_iteration(now);
+    let change = SurveyChange {
+        end_date: (full || over).then_some(Some(now)),
+        // Or it would stop at once when somebody continues it.
+        responses_limit: full.then_some(None),
+        ..SurveyChange::default()
+    };
+    if !(full || over) && current.current_iteration == survey.current_iteration {
+        return Ok(());
+    }
+    let mut transaction = context.postgres.begin().await?;
+    match update(&mut transaction, context, team, None, survey.id, change).await {
+        Ok(_) => {
+            transaction.commit().await?;
+            committed(team).await;
         }
+        // Deleted since.
+        Err(ApiError::NotFound) => {}
+        Err(error) => return Err(error),
     }
     Ok(())
 }
