@@ -19,7 +19,7 @@ const ENOUGH = 3;
 const KB = 1000;
 
 /** `kind` says which stream of the log it is in. */
-type Upload = [what: string, path: string, body: () => string];
+type Upload = [what: string, path: string, body: () => string, times?: number];
 
 function uploads(token: string): Upload[] {
   const long = (bytes: number) => "x".repeat(bytes);
@@ -71,7 +71,7 @@ function uploads(token: string): Upload[] {
     ["20 events, each a name of 50 KB with 5,000 new properties", "/batch", () => batch(many(20, (one) => event(`${one}${long(50 * KB)}`, many(5000, (number) => `"n${one}_${number}":"v"`))))],
     ["2,000 events that share a name of 10 KB", "/batch", () => batch(many(2000, (number) => event(long(10 * KB), `"n":${number}`)))],
     ["a person with 800 KB, then 5,000 events", "/batch", () => batch(`${event("$identify", `"$set":{"a":"${long(800 * KB)}"}`, person)},${many(5000, (number) => event("a", `"n":${number}`, person))}`)],
-    ["5,000 events that set a property of 4 KB", "/capture", () => batch(many(5000, (number) => event("a", `"$set":{"a${number}":"${long(4 * KB)}"}`, person)))],
+    ...[1, 2, 4].map((times): Upload => [`5,000 events that set a property of 4 KB on one person, ${times} at once`, "/capture", () => batch(many(5000, (number) => event("a", `"$set":{"${randomUUID().slice(0, 8)}${number}":"${long(4 * KB)}"}`, person))), times]),
     ["a group with 800 KB, then 5,000 events", "/batch", () => batch(`${event("$groupidentify", `"$group_type":"company","$group_key":"g","$group_set":{"a":"${long(800 * KB)}"}`)},${many(5000, () => event("a", '"$groups":{"company":"g"}'))}`)],
     ["5,000 events of a session with a name of 4 KB", "/capture", () => batch(many(5000, (number) => event("$pageview", `"$session_id":"${long(4 * KB)}","n":${number}`)))],
     ["one address of 200 KB for 5,000 points of a heatmap", "/batch", () => batch(event("$pageview", `"$session_id":"${randomUUID()}","$viewport_width":800,"$viewport_height":600,"$heatmap_data":{"https://a.example/${long(200 * KB)}":[${many(5000, (number) => `{"x":0.5,"y":${number},"target_fixed":false,"type":"click"}`)}]}`))],
@@ -91,7 +91,9 @@ function uploads(token: string): Upload[] {
     ["a log: service of 50 KB, 1,000 attributes", records, () => logs(log(small(1000)), service(50 * KB))],
     ["a log: service of 400 KB, 5,000 attributes", records, () => logs(log(small(5000)), service(400 * KB))],
   ];
-  return found;
+  // Their deliveries can be tried again while others are measured.
+  const isLast = ([what]: Upload) => Number(what.includes("for a destination"));
+  return found.sort((a, b) => isLast(a) - isLast(b));
 }
 
 async function run({ stack, client, world, host, port }: Setting) {
@@ -152,11 +154,15 @@ async function run({ stack, client, world, host, port }: Setting) {
   const hook = await client.send({ method: "POST", path: `/api/projects/${world.team.id}/destinations`, headers: { ...world.key, "content-type": "application/json" },
     body: JSON.stringify({ name: "repeated", template_id: "webhook", enabled: true, inputs: { url: `http://${host}:${port}/`, method: "POST", body: { event: "{event}", person: "{person}" } }, filters: { events: [{ id: "hooked", name: "hooked", type: "events", order: 0 }] } }) });
   if (hook.status !== 201) problems.push(`repeated: no destination: ${hook.status} ${hook.text.slice(0, 200)}`);
-  for (const [what, path, make] of uploads(token).filter(([name]) => only.test(name))) {
+  for (const [what, path, make, times = 1] of uploads(token).filter(([name]) => only.test(name))) {
     // Each on an empty disk.
     await stack.emptyApp();
-    const plain = make();
-    const body = gzipSync(plain);
+    const plains = Array.from({ length: times }, make);
+    const plain = plains[0]!;
+    const bodies = plains.map((one) => gzipSync(one));
+    const body = bodies[0]!;
+    // Slow is not stuck: with several at once others may wait for minutes, and only an end of the app is final.
+    const patience = times > 1 || what.includes("4 KB on one person") ? 300 : PATIENCE;
     const [from, before] = [held(), await stack.crashes("app")];
     let [most, isOver] = [from, false];
     const watch = (async () => {
@@ -165,9 +171,10 @@ async function run({ stack, client, world, host, port }: Setting) {
         await sleep(20);
       }
     })();
-    const { status, text } = await client.send({ method: "POST", path, headers: { ...headers, "content-encoding": "gzip" }, body });
+    const answers = await Promise.all(bodies.map((one) => client.send({ method: "POST", path, headers: { ...headers, "content-encoding": "gzip" }, body: one })));
+    const { status, text } = answers.find((one) => one.status !== 200) ?? answers[0]!;
     delivered = 0;
-    const after = await goesOn(PATIENCE, before + ENOUGH);
+    const after = await goesOn(patience, before + ENOUGH);
     const wanted = what.startsWith("400 events") ? 400 : what.includes("for a destination") ? 8 : 0;
     for (let n = 0; wanted && after !== undefined && delivered < wanted && n < 60; n++) await sleep(500);
     const ended = Math.max(0, (await stack.crashes("app")) - before);
@@ -178,13 +185,13 @@ async function run({ stack, client, world, host, port }: Setting) {
       most = 0;
       await stack.restart("app");
       await stack.ready("app", 90).catch(() => undefined);
-      again = await goesOn(PATIENCE, (await stack.crashes("app")) + ENOUGH);
+      again = await goesOn(patience, (await stack.crashes("app")) + ENOUGH);
     }
     const second = most;
     isOver = true;
     await watch;
     // Refused before it was taken shows nothing about what comes after.
-    const told = `sent ${(body.length / KB).toFixed(0)} KB, unpacked ${(plain.length / KB).toFixed(0)} KB, ${status}${status === 200 ? "" : ` ${text.slice(0, 80)}`}; ${from.toFixed(0)} → ${stored.toFixed(0)} MB, ended ${ended} times, ${wanted ? `${delivered} of ${wanted} delivered, ` : ""}others stored after ${after ?? `more than ${PATIENCE}`} s; after a restart ${after === undefined ? "not tried" : `${again ?? `more than ${PATIENCE}`} s, ${second.toFixed(0)} MB`}`;
+    const told = `sent ${(body.length / KB).toFixed(0)} KB, unpacked ${(plain.length / KB).toFixed(0)} KB${times > 1 ? ` each, answers ${answers.map((one) => one.status).join(" ")}` : `, ${status}`}${status === 200 ? "" : ` ${text.slice(0, 80)}`}; ${from.toFixed(0)} → ${stored.toFixed(0)} MB, ended ${ended} times, ${wanted ? `${delivered} of ${wanted} delivered, ` : ""}others stored after ${after ?? `more than ${patience}`} s; after a restart ${after === undefined ? "not tried" : `${again ?? `more than ${patience}`} s, ${second.toFixed(0)} MB`}`;
     facts.push([`repeated: ${what}`, told]);
     console.log(facts.at(-1)!.join(": "));
     const isStuck = after === undefined || again === undefined;
