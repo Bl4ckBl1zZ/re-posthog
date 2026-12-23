@@ -351,7 +351,10 @@ pub(crate) async fn split(
     for (uuid, id) in uuids.iter().zip(&ids) {
         let person = crate::work::empty_person_row(team, *uuid, created_at, work.version);
         outbox.add("person", person);
-        outbox.add("override", override_row(team, id, *uuid, work.version, false));
+        outbox.add(
+            "override",
+            override_row(team, id, *uuid, work.version, false),
+        );
     }
     work.enqueue(outbox).await?;
     let detail = json!({"new_persons": uuids});

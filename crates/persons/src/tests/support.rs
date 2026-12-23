@@ -100,10 +100,8 @@ impl Setup {
 
     /// The versions so far are from a clock that was ahead.
     pub async fn clock_goes_back(&self) {
-        self.execute(
-            "UPDATE persons SET version = 9000000000000000 + id WHERE team_id = $1",
-        )
-        .await;
+        self.execute("UPDATE persons SET version = 9000000000000000 + id WHERE team_id = $1")
+            .await;
         self.execute(
             "UPDATE person_distinct_ids SET version = 9000000000000000 WHERE team_id = $1",
         )

@@ -173,7 +173,10 @@ impl Model {
     fn import(&mut self, new: &ImportedPerson) {
         let mut ids: Vec<_> = new.distinct_ids.iter().map(|(id, _)| id).collect();
         let is_old = new.created_at < at(LATER);
-        if is_old && (self.deleted.contains(&new.uuid) || ids.iter().any(|id| self.deleted_ids.contains(*id))) {
+        if is_old
+            && (self.deleted.contains(&new.uuid)
+                || ids.iter().any(|id| self.deleted_ids.contains(*id)))
+        {
             return;
         }
         if ids.iter().any(|id| *id != ids[0]) {
@@ -290,17 +293,19 @@ fn a_change() -> impl Strategy<Value = PersonChange> {
         any::<u128>(),
     )
         .prop_map(
-            |(id, second, process, merge, (identify, force), (set, set_once), unset, uuid)| PersonChange {
-                distinct_id: id,
-                event_uuid: Uuid::from_u128(uuid),
-                timestamp: at(second),
-                process,
-                merge,
-                identify,
-                force,
-                set,
-                set_once,
-                unset: unset.into_iter().map(str::to_owned).collect(),
+            |(id, second, process, merge, (identify, force), (set, set_once), unset, uuid)| {
+                PersonChange {
+                    distinct_id: id,
+                    event_uuid: Uuid::from_u128(uuid),
+                    timestamp: at(second),
+                    process,
+                    merge,
+                    identify,
+                    force,
+                    set,
+                    set_once,
+                    unset: unset.into_iter().map(str::to_owned).collect(),
+                }
             },
         )
 }

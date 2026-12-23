@@ -338,8 +338,15 @@ async fn no_folding_during_a_migration() {
     log.append(stream, vec!["x".into()]).await.unwrap();
     let person = person_uuid(setup.team(), "b");
     insert(&setup, vec![event(&setup, "1", "b", person, Utc::now())]).await;
-    setup.apply(vec![change("a", 0, json!({})), merge("a", 0, "b", MergeKind::Safe)]).await;
-    outbox::flush(pool, &setup.context.clickhouse).await.unwrap();
+    setup
+        .apply(vec![
+            change("a", 0, json!({})),
+            merge("a", 0, "b", MergeKind::Safe),
+        ])
+        .await;
+    outbox::flush(pool, &setup.context.clickhouse)
+        .await
+        .unwrap();
 
     assert!(!migration::is_open(pool).await.unwrap());
     migration::open(pool).await.unwrap();
@@ -361,7 +368,11 @@ async fn no_folding_during_a_migration() {
     folded.unwrap();
     let folded = [json!({"event": "1", "person": person_uuid(setup.team(), "a")})];
     assert_eq!(rows(&setup, EVENTS).await, folded, "that is no harm");
-    assert_eq!(rows(&setup, OVERRIDES).await.len(), 1, "copied events need it");
+    assert_eq!(
+        rows(&setup, OVERRIDES).await.len(),
+        1,
+        "copied events need it"
+    );
 
     // Nobody can begin while overrides are being removed.
     migration::close(pool).await.unwrap();

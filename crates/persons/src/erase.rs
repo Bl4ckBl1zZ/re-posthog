@@ -16,8 +16,8 @@ use serde_json::Value;
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
 
-use crate::work::detached_ids;
 use crate::events::{Alone, Retry, TIMEOUT, parts, settle};
+use crate::work::detached_ids;
 
 const PERSON_EVENTS: &str = "persons.delete_events";
 
@@ -186,7 +186,10 @@ async fn delete(
             .param("team", request.team)
             .param("until", request.requested_at.timestamp_micros())
             .param_array("ids", part.iter().map(|found| &found.distinct_id))
-            .param_array("persons", part.iter().map(|found| found.person_id.to_string()));
+            .param_array(
+                "persons",
+                part.iter().map(|found| found.person_id.to_string()),
+            );
         alone.change(delete, stop).await?;
     }
     Ok(())
@@ -199,7 +202,10 @@ async fn moved_ids(
     team: TeamId,
     found: &[Found],
 ) -> Result<HashSet<String>, Retry> {
-    let ids: HashSet<_> = found.iter().map(|found| found.distinct_id.clone()).collect();
+    let ids: HashSet<_> = found
+        .iter()
+        .map(|found| found.distinct_id.clone())
+        .collect();
     let ids: Vec<_> = ids.into_iter().collect();
     // Folding removes overrides, but not what Postgres knows.
     let mut moved = detached_ids(&context.postgres, team, &ids).await?;
@@ -290,7 +296,10 @@ async fn delete_by_uuid(
              WHERE team_id = {team:Int64} AND uuid IN {uuids:Array(UUID)} LIMIT 1",
         );
         let first = first.param("team", team).param_array("uuids", &uuids);
-        let first = first.timeout(TIMEOUT).rows::<serde::de::IgnoredAny>().await?;
+        let first = first
+            .timeout(TIMEOUT)
+            .rows::<serde::de::IgnoredAny>()
+            .await?;
         if first.is_empty() {
             return Ok(());
         }
@@ -338,7 +347,9 @@ pub(crate) async fn purge(context: &Context, stop: &CancellationToken) -> Result
     );
     if !marked.rows::<serde::de::IgnoredAny>().await?.is_empty() {
         let apply = "ALTER TABLE events APPLY DELETED MASK";
-        alone.change(context.clickhouse.statement(apply), stop).await?;
+        alone
+            .change(context.clickhouse.statement(apply), stop)
+            .await?;
     }
     purge_persons(context, &mut alone, stop).await
 }
@@ -359,7 +370,11 @@ async fn purge_persons(
     let count = context.clickhouse.statement(count).timeout(TIMEOUT);
     let count: Vec<HashMap<String, String>> = count.rows().await?;
     // A change reads the whole table, also if there is nothing to do.
-    if count.iter().flat_map(HashMap::values).all(|rows| rows == "0") {
+    if count
+        .iter()
+        .flat_map(HashMap::values)
+        .all(|rows| rows == "0")
+    {
         return Ok(());
     }
     let remove = format!("ALTER TABLE persons DELETE WHERE {OLD}");

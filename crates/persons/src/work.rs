@@ -46,7 +46,9 @@ type Turn = tokio::sync::Mutex<()>;
 /// take all of them, and nobody else could do anything.
 fn turn(team: TeamId) -> Arc<Turn> {
     static TURNS: LazyLock<Mutex<HashMap<TeamId, Weak<Turn>>>> = LazyLock::new(Mutex::default);
-    let mut turns = TURNS.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    let mut turns = TURNS
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if let Some(turn) = turns.get(&team).and_then(Weak::upgrade) {
         return turn;
     }
@@ -837,7 +839,11 @@ impl Work {
         for person in &new {
             let text = serde_json::to_string(&*person.properties).map_err(ApiError::internal)?;
             // A copied row keeps its version.
-            let version = if person.changed { version } else { person.version };
+            let version = if person.changed {
+                version
+            } else {
+                person.version
+            };
             outbox.add("person", person_row(team, person, &text, version));
             texts.push(text);
             versions.push(version);

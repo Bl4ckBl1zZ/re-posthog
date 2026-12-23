@@ -318,12 +318,7 @@ async fn load_groups(work: &mut Work, changes: &[GroupChange]) -> Result<Groups,
     let types = changes.iter().map(|change| i16::from(change.type_index));
     let keys = changes.iter().map(|change| change.key.as_str());
     work.steps.next(&mut work.transaction).await;
-    type Row = (
-        i16,
-        String,
-        DateTime<Utc>,
-        sqlx::types::Json<Properties>,
-    );
+    type Row = (i16, String, DateTime<Utc>, sqlx::types::Json<Properties>);
     let rows: Vec<Row> = sqlx::query_as(
         "SELECT type_index, group_key, created_at, properties FROM groups
          WHERE team_id = $1 AND (type_index, group_key) IN

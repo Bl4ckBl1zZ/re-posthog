@@ -87,7 +87,13 @@ pub(crate) async fn list(
     let given = |text: Option<String>| text.filter(|text| !text.is_empty()).map(|t| clean(&t));
     let (term, key) = (given(filters.search), given(filters.group_key));
     let mut transaction = search(&context).await?;
-    type Found = (i16, String, sqlx::types::Json<Properties>, DateTime<Utc>, i64);
+    type Found = (
+        i16,
+        String,
+        sqlx::types::Json<Properties>,
+        DateTime<Utc>,
+        i64,
+    );
     let mut rows: Vec<Found> = sqlx::query_as(
         "SELECT type_index, group_key, properties, created_at, found FROM (
              SELECT *, count(*) OVER () AS found, row_number() OVER (ORDER BY group_key) AS position,
@@ -133,7 +139,9 @@ pub(crate) async fn list(
         previous: None,
         results: rows
             .into_iter()
-            .map(|(index, key, properties, created_at, _)| (index, key, properties, created_at).into())
+            .map(|(index, key, properties, created_at, _)| {
+                (index, key, properties, created_at).into()
+            })
             .collect(),
     }))
 }

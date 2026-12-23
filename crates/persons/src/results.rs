@@ -106,7 +106,11 @@ pub(crate) fn forget(stored: &[u8], persons: &HashSet<Uuid>) -> Result<Option<Ve
     let mut stored = read(stored)?;
     let nothing = stored.properties.len();
     let mut found = false;
-    for row in stored.results.iter_mut().filter(|row| persons.contains(&row.person)) {
+    for row in stored
+        .results
+        .iter_mut()
+        .filter(|row| persons.contains(&row.person))
+    {
         found = true;
         row.properties = nothing;
     }

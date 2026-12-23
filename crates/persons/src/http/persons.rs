@@ -227,7 +227,9 @@ pub(crate) async fn list(
     .map_err(too_slow)?;
     transaction.rollback().await?;
     rows.truncate(limit as usize);
-    let has_more = rows.first().is_some_and(|row| row.found > rows.len() as i64);
+    let has_more = rows
+        .first()
+        .is_some_and(|row| row.found > rows.len() as i64);
     let last = rows.last().filter(|_| has_more);
     let next = last.map(|last| {
         let params = [

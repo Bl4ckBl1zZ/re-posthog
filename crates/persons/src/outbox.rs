@@ -130,7 +130,10 @@ pub(crate) async fn insert(
     }
     for ((_, insert), data) in TABLES.into_iter().zip(data) {
         if !data.is_empty() {
-            clickhouse.statement(insert).insert(data.into(), None).await?;
+            clickhouse
+                .statement(insert)
+                .insert(data.into(), None)
+                .await?;
         }
     }
     Ok((ids, has_more))

@@ -143,7 +143,11 @@ async fn merges(store: &dyn PersonStore, team: TeamId, other: TeamId) {
     assert_eq!(plain(&results[3].properties), json!({}));
     let joined = (person_uuid(team, "known"), json!({"k": 1}));
     for id in ["joins", "forced"] {
-        assert_eq!(now(store, team, id).await, joined, "{id} joins the known person");
+        assert_eq!(
+            now(store, team, id).await,
+            joined,
+            "{id} joins the known person"
+        );
     }
     assert_eq!(results[5].refused, Some(MergeRefusal::SourceIdentified));
     assert_eq!(results[5].person_id, person_uuid(team, "third"));

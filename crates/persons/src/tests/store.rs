@@ -296,7 +296,10 @@ async fn a_transaction_has_one_version_for_all_its_rows() {
     setup.apply(vec![merge("p", 1, "q", MergeKind::Safe)]).await;
     let found = Vec::from_iter(versions().await);
     assert_eq!(found.len(), 2);
-    assert!(found[0] >= start && found[1] < start + 60_000_000, "times in microseconds");
+    assert!(
+        found[0] >= start && found[1] < start + 60_000_000,
+        "times in microseconds"
+    );
     setup.clock_goes_back().await;
     setup.apply(vec![change("r", 0, json!({}))]).await;
     assert_eq!(versions().await.last(), Some(&9_000_000_000_100_001));
@@ -313,7 +316,9 @@ async fn a_transaction_has_one_version_for_all_its_rows() {
 #[tokio::test]
 async fn a_forced_change_is_written() {
     let setup = Setup::new().await;
-    setup.apply(vec![change("p", 0, json!({"$browser": "Firefox"}))]).await;
+    setup
+        .apply(vec![change("p", 0, json!({"$browser": "Firefox"}))])
+        .await;
     let mut set = change("p", 1, json!({"$browser": "Safari"}));
     set.force = true;
     setup.apply(vec![set]).await;
