@@ -410,10 +410,7 @@ async fn events_query() {
             "`actionSteps` is not supported in an EventsQuery.",
         ),
         (json!({"actionId": 3}), "There is no such action."),
-        (
-            json!({"actionId": "x"}),
-            "`actionId` must be a number.",
-        ),
+        (json!({"actionId": "x"}), "`actionId` must be a number."),
         (
             json!({"personId": "x"}),
             "`personId` must be the uuid of a person.",

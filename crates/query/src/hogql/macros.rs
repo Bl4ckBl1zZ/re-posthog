@@ -69,9 +69,7 @@ fn survey_response(args: &[Expr]) -> Made {
         position => format!("$survey_response_{position}"),
     };
     let new = match constant(args.get(1)) {
-        Some(Constant::String(id)) if !id.is_empty() => {
-            format!("$survey_response_{id}").into()
-        }
+        Some(Constant::String(id)) if !id.is_empty() => format!("$survey_response_{id}").into(),
         _ => template(
             "concat('$survey_response_', JSONExtractString(properties, '$survey_questions', {n}, 'id'))",
             &[("n", (position + 1).into())],

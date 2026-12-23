@@ -1396,10 +1396,8 @@ impl Parser {
             if start > 0 {
                 parts.push(rest[..start].into());
             }
-            let mut part = parse_expr(&rest[start + 1..end]).map_err(|error| Error {
-                span,
-                ..error
-            })?;
+            let mut part =
+                parse_expr(&rest[start + 1..end]).map_err(|error| Error { span, ..error })?;
             part.visit_mut(&mut |expr| {
                 expr.span = span;
                 Ok(())

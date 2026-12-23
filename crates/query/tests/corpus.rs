@@ -507,16 +507,30 @@ async fn habits_of_posthog() {
         event(env.team, "survey sent", "u1", &time, properties)
     };
     let survey = [
-        answer("0", json!({"$survey_id": "s", "$survey_submission_id": "one", "$survey_response_a": "good"})),
-        answer("1", json!({"$survey_id": "s", "$survey_submission_id": "one", "$survey_response_a": "good",
-            "$survey_response_b": ["x", "y"], "$survey_questions": [{"id": "a"}, {"id": "b"}]})),
-        answer("2", json!({"$survey_id": "s", "$survey_response": "old", "$survey_response_1": ["z"]})),
-        answer("3", json!({"$survey_id": "other", "$survey_response": "no"})),
+        answer(
+            "0",
+            json!({"$survey_id": "s", "$survey_submission_id": "one", "$survey_response_a": "good"}),
+        ),
+        answer(
+            "1",
+            json!({"$survey_id": "s", "$survey_submission_id": "one", "$survey_response_a": "good",
+            "$survey_response_b": ["x", "y"], "$survey_questions": [{"id": "a"}, {"id": "b"}]}),
+        ),
+        answer(
+            "2",
+            json!({"$survey_id": "s", "$survey_response": "old", "$survey_response_1": ["z"]}),
+        ),
+        answer(
+            "3",
+            json!({"$survey_id": "other", "$survey_response": "no"}),
+        ),
     ];
     insert(&context.clickhouse, "events", &survey).await;
     let mine = format!("[[{own}]]");
     let of_survey = |select: &str| {
-        format!("SELECT {select} FROM events WHERE uniqueSurveySubmissionsFilter('s') ORDER BY timestamp")
+        format!(
+            "SELECT {select} FROM events WHERE uniqueSurveySubmissionsFilter('s') ORDER BY timestamp"
+        )
     };
     let first = of_survey("getSurveyResponse(0, 'a')");
     let by_position = of_survey("getSurveyResponse(0)");

@@ -460,7 +460,9 @@ pub fn build<'a>(
         notices.push("invalid_process_person_profile");
     }
     // Capture has corrected the time already.
-    let wrong = event.sent_at.map(|sent| (event.received_at - sent).num_minutes().abs() >= 60);
+    let wrong = event
+        .sent_at
+        .map(|sent| (event.received_at - sent).num_minutes().abs() >= 60);
     if wrong == Some(true) {
         notices.push("client_clock_wrong");
     }
