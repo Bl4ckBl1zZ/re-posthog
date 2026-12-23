@@ -88,7 +88,7 @@ export function PersonsPage() {
     <>
       <PageHeader
         title="Persons"
-        description="Everyone who used your app, newest first."
+        description="Everyone who used your app. Who was added last comes first."
         actions={
           <Button
             icon={<Download size={14} aria-hidden />}

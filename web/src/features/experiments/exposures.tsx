@@ -27,6 +27,8 @@ export function ExposuresPanel({ experiment }: { experiment: Experiment }) {
 function Chart({ exposures, computedAt, timezone }: { exposures: Exposures; computedAt: string; timezone: string }) {
   const { timeseries, total_exposures: totals, health_findings: findings } = exposures
   if (Object.values(totals).every((count) => count === 0)) {
+    // A day after the launch, this warning says the same and what helps.
+    if (findings.some(({ code }) => code === 'zero_exposures')) return <Findings findings={findings} />
     return (
       <>
         <Findings findings={findings} />
