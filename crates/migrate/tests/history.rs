@@ -1259,7 +1259,7 @@ async fn the_copy_and_the_jobs_of_the_server_do_not_disturb_each_other() {
         })
         .await;
     assert_eq!(waits.code, 5, "{}", waits.said);
-    assert!(history.copied(1).await.is_empty());
+    assert!(history.copied(ONE).await.is_empty());
     assert!(app_core::migration::is_open(target).await.unwrap());
     sqlx::Connection::close(job).await.unwrap();
     let (code, report) = history.report(&["copy", "--events"]).await;
@@ -1267,7 +1267,7 @@ async fn the_copy_and_the_jobs_of_the_server_do_not_disturb_each_other() {
 
     // A delete that ClickHouse cannot do yet, since it is busy with a change of the
     // server, when the copy ends too early.
-    let before = history.copied(1).await;
+    let before = history.copied(ONE).await;
     assert!(before.contains("e09"), "{before:?}");
     history
         .fixture
@@ -1283,7 +1283,7 @@ async fn the_copy_and_the_jobs_of_the_server_do_not_disturb_each_other() {
     history.sql("SYSTEM START MERGES events").await;
     let (code, report) = history.report(&["copy", "--events"]).await;
     assert_eq!(code, 3, "{:#?}", findings(&report));
-    let mut after = history.copied(1).await;
+    let mut after = history.copied(ONE).await;
     assert!(!after.contains("e09"));
     after.insert("e09".into());
     assert_eq!(after, before);
