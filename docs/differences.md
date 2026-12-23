@@ -108,6 +108,7 @@ These are others:
 | Some addresses of PostHog's REST API do not exist, such as `?format=csv`, `persons/funnel/` and a key in the address | Rarely used, or not safe | 404, or 401 for the key | [rest-api.md](compat/rest-api.md) |
 | `event_retention_months` is not taken over | Its default would delete events that nobody chose to delete | Events stay | `event_retention_days` |
 | A batch with an event that is too large keeps all others | PostHog loses those after it | 413, but the rest is stored | Send smaller events |
+| Pages do not show properties with very many small values: those of one page of events, traces, or persons and groups behind a number of an insight take at most 96 MB of memory, and those of the members of a cohort 8 MB of text | It could end the server | `$too_large_to_show` is true in their place. Everything else of the page is there, and nothing is changed in what is stored | Fewer rows, or single properties in SQL |
 
 ### Products
 
@@ -137,7 +138,7 @@ These are others:
 | Issues have no links to tickets elsewhere and no summaries by AI | Not built | They are missing on the issue | A destination on "issue created" |
 | Large symbols of iOS, macOS and native code need more memory than the app has by default | They are read in the container of the app, in at most 60 % of its memory | "The symbols cannot be read, or there is too little memory for them" at the frames | A larger `APP_MEMORY`, see [operations.md](operations.md) |
 | Names of C++ functions in frames without symbols | They stay as they came, such as `_ZN4shop4cartEv`. Names from uploaded symbols and those of Rust are readable | The name of the frame | Reading a short name that is made for it can take days, and anybody can send one |
-| Very large exceptions | At most 100 exceptions and 2,000 frames of an event are kept, and an event is stored with at most 64 KB and 20 times the size it had, or 8 MB. One that takes more than 1.5 s of a processor is stored as it came, without an issue | `$cymbal_errors` of the event | Small events could otherwise take all memory or time of the server |
+| Very large exceptions | At most 100 exceptions and 2,000 frames of an event are kept, and an event is stored with at most 64 KB and 20 times the size it had, or 8 MB. One that takes more than 1.5 s of a processor, or over 96 MB as values (many small ones), is stored as it came, without an issue | `$cymbal_errors` of the event | Small events could otherwise take all memory or time of the server |
 | No bundles of Java and Kotlin sources | Not built | Class, method and line are readable with the ProGuard mapping, but no lines of code are next to them | - |
 | `posthog-cli login` does not work | It needs a login page for programs, which is not built | The browser shows "not found" | Set `POSTHOG_CLI_HOST`, `POSTHOG_CLI_PROJECT_ID` and `POSTHOG_CLI_API_KEY` |
 | `TracesQuery`, `TraceQuery` and `SessionQuery`: if the prompts and answers of all traces asked for need more than 1 GB of memory, the events come without them | A small server | `$ai_texts_left_out` is true in their properties, and `inputState` and `outputState` can be missing. Costs, tokens, names and errors are all there | Fewer traces at once (`limit`), or the event itself, on the page of the trace |
@@ -146,6 +147,7 @@ These are others:
 | The MCP server has no sessions, so no `switch-project` | Simpler | Each tool takes a `project_id` | - |
 | Logs come by OTLP over HTTP only: no intakes for Datadog, Vercel and Firehose, no gRPC and no signed uploads | Not built | 404 at those addresses | A collector of OpenTelemetry between, [logs.md](logs.md) |
 | Alerts on logs are alerts on an insight that counts them, checked every 2 or 15 minutes, or every hour | One kind of alerts | No message when one ends, none for each service by itself, and new ones cannot ask for "3 of the last 5 checks". Those that are copied can | "Alert" on the logs page |
+| A page of logs or spans takes at most 192 MB of memory | A small server | Only with thousands of small attributes in each row: "This searches too much". Events and links of a span that take over 96 MB are left out and named by `events_too_large_to_show` | Fewer rows (`limit`), or `excludeAttributes` |
 | Logs are kept as long as the project says: no rules for single services, and no metrics from logs | Not built | `migrate check` names such rules | Leave out what is not needed with a sampling rule |
 | Columns of your own in the list of logs are attributes only, and in the API also paths in the body; no expressions | The SQL editor does the rest | An error from the API | [hogql.md](hogql.md) |
 | `trace_id` and `span_id` of logs in SQL are upper-case hex, and not Base64 | The same as on the pages | Copied queries with such an id find nothing | Write the id in hex |
