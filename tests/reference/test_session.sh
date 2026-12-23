@@ -66,10 +66,22 @@ go --fresh; check "nothing without events" 1 $? "reference run --set rehearsal -
 stub "$T/program" true
 mkdir -p "$T/repo/deploy/test"
 cp "$repo/tests/reference/runbook" "$T/repo/tests/reference/"
-stub "$T/repo/deploy/test/move.sh" 'for step in $(sed -n "s/^step //p" "$T/steps"); do $HOOK $step || exit 1; done; echo "$OLD_PROJECT $OLD_URL $PORT" >>"$LOG"'
+stub "$T/repo/deploy/test/move.sh" 'for step in $(sed -n "s/^step //p" "$T/steps"); do $HOOK $step || exit 1; if [[ $step == prepare ]]; then mkdir -p "$BASE/compose/b-analytics/code"; ln -s "$T/deploy" "$BASE/compose/b-analytics/code/deploy"; fi; done; echo "$OLD_PROJECT $OLD_URL $PORT" >>"$LOG"'
 cp "$repo/deploy/test/move.sh" "$T/steps"
-stub "$T/bin/python3" 'echo "${*: -1}"'
-: >"$LOG"; code=0
-bash "$T/repo/tests/reference/runbook" "$T/folder" "$T/program" >"$T/out" 2>&1 || code=$?
-check "the runbook" 0 "$code" "reference run --set rehearsal --stage verify;reference stage databases;reference stage verify;reference stage ingest;reference stage verify;reference stage databases;reference stage verify;reference stage databases;reference stage verify;reference stage databases;posthog-ref-rehearsal base_url 20750;"
+stub "$T/bin/python3" 'if [[ $* == *web_analytics* ]]; then echo "web ${*: -3:1} ${*: -1}" | sed "s# /.*/# #" >>"$LOG"; [[ ! -e $T/no-web ]]; else echo "${*: -1}"; fi'
+# It is ready at the third look after the end.
+stub "$T/bin/docker" 'case "$*" in *sessions_ready*) echo x >>"$T/looks"; if (($(wc -l <"$T/looks") > 3)); then echo ready; else echo "not yet"; fi ;; *sessions_changed*) echo 0 ;; *system.parts*) echo "logs34 5" ;; esac'
+mkdir -p "$T/deploy"
+stub "$T/deploy/analytics" 'cat "$T/cutover"'
+echo "Not copied yet:" >"$T/cutover"
+export READY_PAUSE=0
+book="reference run --set rehearsal --stage verify;reference stage databases;reference stage verify;reference stage ingest;reference stage verify;reference stage databases;reference stage verify;reference stage databases;web ask web-before.json;web ask web-after.json;web same web-after.json;reference stage verify;reference stage databases;posthog-ref-rehearsal base_url 20750;"
+follow() { rm -rf "$T/looks" "$T/book"; : >"$LOG"; bash "$T/repo/tests/reference/runbook" "$T/book" "$T/program" >"$T/out" 2>&1; }
+follow; check "the runbook" 0 $? "$book"
+if grep -q "SESSIONS before cutover --finish: not yet" "$T/out" && grep -q "SESSIONS in use" "$T/out"; then echo "ok     says when web analytics is ready"; else echo "FAIL ready"; cat "$T/out"; failed=1; fi
+echo "Nothing is open" >"$T/cutover"
+follow; check "logs that nobody named, and the move goes on" 1 $? "$book"
+echo "Not copied yet:" >"$T/cutover"; touch "$T/no-web"
+follow; check "web analytics that does not answer" 1 $? "${book/web same web-after.json;/}"
+rm "$T/no-web"
 exit "$failed"

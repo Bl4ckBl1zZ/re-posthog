@@ -27,6 +27,56 @@ SQL
   docker exec "$OLD_PROJECT-clickhouse-1" clickhouse-client --multiquery -q "DROP USER IF EXISTS migrate;
     ALTER TABLE posthog.sharded_events DELETE WHERE event = 'move_test' SETTINGS mutations_sync = 2"
 }
+# Our own stack, as move.sh names it.
+new=b-analytics
+ours() { docker exec "$new-clickhouse-1" clickhouse-client -d analytics -q "$1"; }
+web() { python3 -I "$repo/tests/differential/web_analytics.py" "$@"; }
+# As the page asks. The server uses the table only when no session waits to be made again.
+is_ready() { docker exec "$new-clickhouse-1" clickhouse-client -q "SELECT if(count() > 0, 'ready', 'not yet') FROM analytics.sessions_ready"; }
+# Asks web analytics, and in the log of ClickHouse whether that read the table `sessions`.
+look() { # name
+  local from code=0
+  from=$(ours "SELECT toString(now64(6, 'UTC'))")
+  web ask "$FOLDER/new.json" "$FOLDER/web-$1.json" || code=1
+  ours 'SYSTEM FLUSH LOGS'
+  ours "SELECT 'READ in $1: ' || countIf(has(tables, 'analytics.sessions')) || ' queries the table sessions, ' || countIf(has(tables, 'analytics.events'))
+    || ' the events' FROM system.query_log WHERE type = 'QueryFinish' AND query_kind = 'Select' AND event_time_microseconds >= toDateTime64('$from', 6, 'UTC')"
+  return "$code"
+}
+# Plain `cutover` before any copy of logs: it names them, and how many. Against our own count.
+logs_not_copied() {
+  local out counts
+  out=$(cd "$BASE/compose/$new/code/deploy" && ./analytics migrate cutover 2>&1) || true
+  echo "$out" | tee "$FOLDER/cutover-early.txt"
+  # The tables themselves: `logs` can be a view of another one.
+  counts=$(docker exec "$OLD_PROJECT-clickhouse-1" clickhouse-client -q "SELECT table, sum(rows) FROM system.parts
+    WHERE active AND database = 'posthog' AND match(table, '^(logs|trace_spans)[0-9]*$') GROUP BY table ORDER BY table")
+  echo "rows of the old tables: ${counts//$'\n'/, }"
+  if [[ -n $counts && $out != *"Not copied yet:"* ]]; then echo "NOT OK: cutover does not name the logs"; return 1; fi
+}
+after_finish() {
+  local from=$SECONDS said='' left=''
+  until [[ -n $said && $left == 0 ]]; do
+    left=$(ours 'SELECT count() FROM sessions_changed')
+    if [[ -z $said && $(is_ready) == ready ]]; then
+      said=1
+      echo "SESSIONS ready $((SECONDS - from)) s after cutover --finish, $left still wait to be made again"
+      if [[ $left == 0 ]]; then break; fi
+    fi
+    if ((SECONDS - from > ${READY_SECONDS:-1500})); then echo "NOT OK: ready: ${said:-no}, $left wait, after $((SECONDS - from)) s"; return 1; fi
+    sleep "${READY_PAUSE:-5}"
+  done
+  echo "SESSIONS in use $((SECONDS - from)) s after cutover --finish"
+  look after && web same "$FOLDER/web-before.json" "$FOLDER/web-after.json"
+}
+# A check that fails is noted, and the move goes on.
+also() { "$@" || echo "$*" >>"$FOLDER/failed"; }
+before_cutover() {
+  local said
+  said=$(is_ready)
+  echo "SESSIONS before cutover --finish: $said"
+  look before && [[ $said == 'not yet' ]]
+}
 case ${1:-} in
   hook)
     stage=$(stage_of "$2")
@@ -35,7 +85,14 @@ case ${1:-} in
       bash "$reference" stage "$stage"
       echo "$stage" >"$FOLDER/stage"
     fi
-    if [[ $2 == prepare ]]; then clean; fi
+    case $2 in
+      prepare) clean ;;
+      first-copy) also logs_not_copied ;;
+      cutover) also before_cutover ;;
+      back) also after_finish ;;
+      copy-again) echo "SESSIONS while the migration is open again: $(is_ready)" ;;
+      close) echo "SESSIONS at the end: $(is_ready)" ;;
+    esac
     ;;
   inside)
     export FOLDER=$2
@@ -44,7 +101,14 @@ case ${1:-} in
     OLD_URL=$(of base_url) OLD_TOKEN=$(of token) OLD_KEY=$(of api_key) ADMIN=$(of email)
     export OLD_PROJECT=posthog-ref-rehearsal OLD_URL OLD_TOKEN OLD_KEY ADMIN PERSON=$ADMIN LANE=h PORT=20750 \
       BASE=$FOLDER/dokploy HOOK="bash $here/runbook hook"
-    bash "$repo/deploy/test/move.sh" "$3"
+    python3 -I - "$REFERENCE_CREDENTIALS" "$FOLDER/new.json" "http://127.0.0.1:$PORT" <<'PYTHON'
+import json, sys
+print(json.dumps({**json.load(open(sys.argv[1])), "base_url": sys.argv[3], "product": "analytics"}), file=open(sys.argv[2], "w"))
+PYTHON
+    code=0
+    bash "$repo/deploy/test/move.sh" "$3" || code=$?
+    if [[ -s $FOLDER/failed ]]; then echo "NOT OK beside the page:"; cat "$FOLDER/failed"; exit 1; fi
+    exit "$code"
     ;;
   *)
     folder=${1:?a folder} program=${2:?the program}
