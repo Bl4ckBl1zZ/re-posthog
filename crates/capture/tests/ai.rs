@@ -8,8 +8,9 @@ use std::sync::Arc;
 use app_capture::Settings;
 use axum::Router;
 use axum::http::{Request, StatusCode};
-use common::{TOKEN, TestLog, batch_v1, events, post, post_v1, send, text};
+use common::{TOKEN, TestLog, batch_v1, events, notices, post, post_v1, send, text};
 use serde_json::{Value, json};
+use uuid::Uuid;
 
 fn server(log: &Arc<TestLog>) -> Router {
     common::router(&common::context(log.clone(), 0), Settings::default())
@@ -154,4 +155,55 @@ async fn new_sdks_have_another_path() {
     };
     assert_eq!(result(0)["result"], "ok", "{answer}");
     assert_eq!(result(1)["details"], "event_too_big", "{answer}");
+}
+
+/// The SDK gets an answer that nobody reads, so the project gets a warning as well.
+#[tokio::test]
+async fn what_is_refused_is_told() {
+    let log = Arc::new(TestLog::default());
+    let server = server(&log);
+    let told = async |request: Request<axum::body::Body>, status: u16| {
+        let before = notices(&*log).await.len();
+        let answer = send(&server, request).await;
+        assert_eq!(answer.status().as_u16(), status);
+        notices(&*log).await.split_off(before)
+    };
+    let big = |name: &str| {
+        json!({"event": name, "distinct_id": "d", "uuid": Uuid::nil(),
+        "timestamp": "2025-07-01T11:00:00Z", "properties": {"x": "x".repeat(2_000_000)}})
+    };
+
+    // New SDKs: a dropped event, one that is wrong, and a request that nobody can read.
+    let mut batch: Value = batch_v1(&["$ai_generation"]).parse().unwrap();
+    batch["batch"][0]["properties"]["x"] = "x".repeat(9_000_000).into();
+    batch["batch"][0]["session_id"] = "x".repeat(200).into();
+    assert!(told(post_v1(batch.to_string()), 200).await.is_empty());
+    batch["batch"][0]["distinct_id"] = " ".into();
+    let [notice] = &told(post_v1(batch.to_string()), 200).await[..] else {
+        panic!("one notice")
+    };
+    assert_eq!(notice[..2], ["missing_distinct_id", "$ai_generation"]);
+    let mut broken = post_v1("{");
+    *broken.uri_mut() = "/i/v1/ai/events".parse().unwrap();
+    let notice = &told(broken, 400).await[0];
+    assert_eq!(notice[0], "ai_request_refused");
+
+    // The older addresses
+    let batch = json!({"api_key": TOKEN, "batch": [big("$ai_span"), big("$pageview")]});
+    let two = told(post("/batch", batch.to_string()), 413).await;
+    assert_eq!(two[0][..2], ["event_too_big", "$ai_span"]);
+    assert_eq!(two[1][..2], ["event_too_big", "$pageview"]);
+    let nobody = json!({"api_key": TOKEN, "batch": [{"event": "$ai_span"}]});
+    let notice = &told(post("/i/v0/ai/batch", nobody.to_string()), 400).await[0];
+    assert_eq!(notice[..2], ["ai_request_refused", "$ai_span"]);
+    let form = form(&[("event", "{}".into())]);
+    let request = Request::post("/i/v0/ai")
+        .header("content-type", "multipart/form-data; boundary=b")
+        .header("authorization", format!("Bearer {TOKEN}"));
+    let notice = &told(request.body(form.into()).unwrap(), 400).await[0];
+    assert_eq!(notice[0], "ai_request_refused");
+
+    // Without a token there is nobody to tell.
+    assert!(told(post("/i/v0/ai", "x"), 401).await.is_empty());
+    assert!(events(&*log).await.len() == 1);
 }

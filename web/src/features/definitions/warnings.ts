@@ -100,6 +100,18 @@ const EXPLANATIONS: Record<string, Explanation> = {
     about: 'This server has no heatmaps. Other events are not affected.',
     advice: 'Turn heatmaps off in the options of the SDK to save traffic.',
   },
+  event_too_big: {
+    title: 'Event is too large',
+    effect: 'dropped',
+    about: 'An event may have 1 MB, and one of AI observability 12 MB. The sample has its name.',
+    advice: 'Send less in its properties. For AI calls, leave files and long documents out of the prompt that you record.',
+  },
+  ai_event_refused: {
+    title: 'AI event refused',
+    effect: 'dropped',
+    about: 'A call to a model was sent in a form that cannot be stored. The sample has the reason.',
+    advice: 'Update the SDK. If you send the events yourself, compare them with the reason in the sample.',
+  },
   client_ingestion_warning: {
     title: 'Warning of the SDK',
     effect: 'changed',

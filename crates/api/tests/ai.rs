@@ -411,7 +411,7 @@ async fn from_the_sdk_to_the_assistant() {
     .await;
     assert_eq!(
         (&row["cost"], &row["name"]),
-        (&json!(0.00045), &json!("Helper"))
+        (&json!(0.00045), &json!("agent"))
     );
 
     // The assistant.
@@ -445,6 +445,27 @@ async fn from_the_sdk_to_the_assistant() {
 
     the_tools(&ann, &all, trace).await;
     the_error_tools(&ann, &all).await;
+
+    // A refused event is not silent.
+    let nobody = json!({"api_key": ann.token, "batch": [{"event": "$ai_generation"}]});
+    let request = http.post(format!("{url}/i/v0/ai/batch/")).json(&nobody);
+    assert_eq!(request.send().await.unwrap().status(), 400);
+    let path = format!("/api/projects/{}/ingestion_warnings/?days=1", ann.project);
+    let warning = until("the warning", async || {
+        let (status, list) = ann.get(&path).await;
+        assert_eq!(status, 200, "{list}");
+        let list = list["results"].as_array().unwrap().clone();
+        list.into_iter()
+            .find(|one| one["type"] == "ai_event_refused")
+    })
+    .await;
+    assert_eq!(warning["sample"]["event"], "$ai_generation", "{warning}");
+    assert!(
+        warning["sample"]["text"]
+            .as_str()
+            .unwrap()
+            .contains("distinct_id")
+    );
 
     // Only what the key may do.
     let flags = ann.key(&["feature_flag:read"]).await;

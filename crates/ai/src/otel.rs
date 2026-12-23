@@ -164,7 +164,22 @@ async fn receive(State(context): State<Context>, request: Request) -> Response {
         .get(header::CONTENT_TYPE)
         .and_then(|value| value.to_str().ok())
         .is_some_and(|value| value.starts_with("application/json"));
-    match store(&context, &head.headers, body, is_json).await {
+    let stored = store(&context, &head.headers, body, is_json).await;
+    if let Err(Refused(status, text)) = &stored
+        && matches!(
+            *status,
+            StatusCode::BAD_REQUEST | StatusCode::PAYLOAD_TOO_LARGE
+        )
+        && let Some(token) = token(&head.headers)
+    {
+        let notice = CapturedEvent::refused(token, Utc::now(), "ai_request_refused", "", text);
+        if let Ok(record) = notice.encode()
+            && let Err(error) = context.log.append(Stream::Events, vec![record]).await
+        {
+            tracing::error!(%error, "the log did not take a notice");
+        }
+    }
+    match stored {
         // An answer without fields: all spans were taken.
         Ok(()) if is_json => axum::Json(json!({})).into_response(),
         Ok(()) => ([(header::CONTENT_TYPE, "application/x-protobuf")], "").into_response(),
@@ -179,21 +194,22 @@ async fn receive(State(context): State<Context>, request: Request) -> Response {
     }
 }
 
+fn token(headers: &HeaderMap) -> Option<&str> {
+    let token = headers.get(header::AUTHORIZATION)?.to_str().ok()?;
+    let token = token.strip_prefix("Bearer ")?.trim();
+    (!token.is_empty() && token.len() <= 64 && !token.starts_with("phx_")).then_some(token)
+}
+
 async fn store(
     context: &Context,
     headers: &HeaderMap,
     body: Body,
     is_json: bool,
 ) -> Result<(), Refused> {
-    let token = headers
-        .get(header::AUTHORIZATION)
-        .and_then(|value| value.to_str().ok()?.strip_prefix("Bearer "))
-        .map(str::trim)
-        .filter(|token| !token.is_empty() && token.len() <= 64 && !token.starts_with("phx_"))
-        .ok_or_else(|| {
-            let text = "send the project token as Authorization: Bearer <token>";
-            Refused(StatusCode::UNAUTHORIZED, text.into())
-        })?;
+    let token = token(headers).ok_or_else(|| {
+        let text = "send the project token as Authorization: Bearer <token>";
+        Refused(StatusCode::UNAUTHORIZED, text.into())
+    })?;
     let body = to_bytes(body, SENT_BYTES).await.map_err(|_| {
         let text = format!("the body is over {SENT_BYTES} bytes, or ended early");
         Refused(StatusCode::PAYLOAD_TOO_LARGE, text)
@@ -642,6 +658,10 @@ fn add_indexed(properties: &mut Attributes, prefix: &str, to: &str) {
 
 /// What went into a tool or an agent and what came out, and why a model stopped.
 fn add_states(properties: &mut Attributes) {
+    // As in PostHog, the general names stay, and name a span only for these libraries.
+    let own = ["pydantic_ai.", "logfire.", "anthropic."];
+    let is_own = |key: &String| own.iter().any(|prefix| key.starts_with(prefix));
+    let is_general = !properties.keys().any(is_own);
     for (from, to) in [
         ("ai.toolCall.args", "$ai_input_state"),
         ("gen_ai.tool.call.arguments", "$ai_input_state"),
@@ -665,7 +685,15 @@ fn add_states(properties: &mut Attributes) {
             "$ai_reasoning_tokens",
         ),
     ] {
-        let Some(mut value) = properties.remove(from) else {
+        let stays = is_general && from.starts_with("gen_ai.");
+        if stays && to == "$ai_span_name" {
+            continue;
+        }
+        let value = match stays {
+            true => properties.get(from).cloned(),
+            false => properties.remove(from),
+        };
+        let Some(mut value) = value else {
             continue;
         };
         if properties.contains_key(to) {
