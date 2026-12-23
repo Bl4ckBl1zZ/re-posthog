@@ -44,6 +44,7 @@ async fn set_up_works_once_even_at_the_same_time() {
     for (field, value) in [
         ("email", json!("x")),
         ("password", json!("short")),
+        ("password", json!("password")),
         ("organization_name", json!("")),
         ("name", json!("a\nb")),
     ] {
@@ -508,6 +509,7 @@ async fn password_reset_by_mail() {
         server.post(&As::Nobody, "/api/reset/complete/", body)
     };
     complete(&token, "short").await.expect(400);
+    complete(&token, "password").await.expect(400);
     assert_eq!(
         complete("wrong", NEW).await.expect(400).code(),
         "invalid_token"
