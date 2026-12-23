@@ -90,10 +90,11 @@ export function IssuesPage() {
     setPicked(next)
   }
 
-  const number = (id: Order, header: string, value: (issue: ListedIssue) => number): Column<ListedIssue> => ({
+  const number = (id: Order, header: string, value: (issue: ListedIssue) => number, belowOnPhone = true): Column<ListedIssue> => ({
     id,
     header,
     align: 'right',
+    belowOnPhone,
     sortValue: value,
     cell: (issue) => formatCompact(value(issue)),
   })
@@ -117,7 +118,7 @@ export function IssuesPage() {
       id: 'issue',
       header: 'Issue',
       cell: (issue) => (
-        <div className="max-w-xl min-w-40">
+        <div className="max-w-xl sm:min-w-40">
           <Link
             to="/project/$teamId/error_tracking/$issueId"
             params={{ teamId: team.id, issueId: issue.id }}
@@ -147,23 +148,26 @@ export function IssuesPage() {
     {
       id: 'volume',
       header: 'Volume',
+      belowOnPhone: true,
       cell: ({ name, aggregations }) => (
         <Sparkline title={`${name}, volume`} data={aggregations.volume_buckets.map(({ value }) => value)} />
       ),
     },
-    number('occurrences', 'Exceptions', ({ aggregations }) => aggregations.occurrences),
+    number('occurrences', 'Exceptions', ({ aggregations }) => aggregations.occurrences, false),
     number('users', 'Users', ({ aggregations }) => aggregations.users),
     number('sessions', 'Sessions', ({ aggregations }) => aggregations.sessions),
-    { id: 'last_seen', header: 'Last seen', sortValue: (i) => i.last_seen, cell: (i) => <TimeAgo value={i.last_seen} /> },
+    { id: 'last_seen', header: 'Last seen', belowOnPhone: true, sortValue: (i) => i.last_seen, cell: (i) => <TimeAgo value={i.last_seen} /> },
     {
       id: 'first_seen',
       header: 'First seen',
+      belowOnPhone: true,
       sortValue: (i) => i.first_seen,
       cell: (i) => <TimeAgo value={i.first_seen} />,
     },
     {
       id: 'assignee',
       header: 'Assignee',
+      belowOnPhone: true,
       cell: ({ assignee }) => <span className={assignee ? undefined : 'text-muted'}>{nameOf(assignee)}</span>,
     },
   ]

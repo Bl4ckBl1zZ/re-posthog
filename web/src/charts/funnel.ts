@@ -52,7 +52,7 @@ export function readFunnel(results: FunnelStepsResult, optional: readonly number
     .map((group, index) => ({ ...group, slot: slot[index]! }))
     .sort((a, b) => a.slot - b.slot || Number(a.previous) - Number(b.previous))
   return {
-    names: (groups[0]?.steps ?? []).map(({ custom_name, name }, index) => `${custom_name || name}${optional.includes(index) ? ' (optional)' : ''}`),
+    names: (groups[0]?.steps ?? []).map(({ custom_name, name }, index) => `${custom_name || name || 'All events'}${optional.includes(index) ? ' (optional)' : ''}`),
     groups: groups.map(({ steps, slot, previous, breakdown_value, ...rest }) => {
       return {
         key: seriesKey({ ...rest, breakdown_value }),

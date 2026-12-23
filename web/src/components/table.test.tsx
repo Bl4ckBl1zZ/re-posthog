@@ -97,3 +97,15 @@ test('on a phone a column that moved can be sorted all the same', async () => {
   expect(sizes()).not.toEqual(ascending)
   media.mockRestore()
 })
+
+test('on a phone nothing goes below a box to tick, which is too narrow', () => {
+  const phone = { matches: true, addEventListener: vi.fn(), removeEventListener: vi.fn() }
+  const media = vi.spyOn(window, 'matchMedia').mockReturnValue(phone as unknown as MediaQueryList)
+  const moved = columns.map((column) => (column.id === 'size' ? { ...column, belowOnPhone: true } : column))
+  const pick = { id: 'pick', header: 'Select', hideHeader: true, cell: () => <input type="checkbox" /> }
+  render(<DataTable label="Things" columns={[pick, ...moved]} rows={rows} rowKey={(row) => row.id} />)
+  const cells = within(screen.getAllByRole('row')[1] as HTMLElement).getAllByRole('cell')
+  expect(cells.map(({ style }) => style.gridColumn)).toEqual(['1', '2', '2', '3'])
+  expect(screen.getByRole('table').style.gridTemplateColumns).toBe('auto minmax(0, 1fr) auto')
+  media.mockRestore()
+})

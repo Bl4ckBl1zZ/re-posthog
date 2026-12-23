@@ -98,7 +98,7 @@ function Loaded({ recording, blocks }: { recording: Recording; blocks: Block[] }
   return (
     <>
       <PageHeader
-        title={`Recording of ${recording.distinct_id}`}
+        title={`Recording of ${recording.person_name ?? recording.distinct_id}`}
         back={<Back />}
         description={`${formatDateTime(recording.start_time, team.timezone)} · ${plural(recording.click_count, 'click')} · ${plural(recording.console_error_count, 'console error')}`}
         actions={

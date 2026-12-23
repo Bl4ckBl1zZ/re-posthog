@@ -119,7 +119,7 @@ export function LogsPage() {
   const all: Column<Log>[] = [
     {
       id: 'time',
-      header: `Time (${team.timezone})`,
+      header: isPhone ? 'Time' : `Time (${team.timezone})`,
       width: isPhone ? '6.5rem' : '12.5rem',
       cell: (log) => (
         <button

@@ -9,6 +9,8 @@ export interface NavItem {
   label: string
   to: ProjectPath
   icon: LucideIcon
+  /** Beginnings of other addresses, after the project, on which this entry is marked too. */
+  covers?: string[]
   /** Other words to find it by in the command palette. */
   keywords?: string
   /** Only for those who run the installation. */

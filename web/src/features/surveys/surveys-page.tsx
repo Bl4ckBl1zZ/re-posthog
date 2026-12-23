@@ -113,6 +113,7 @@ function SurveyTable({ search, archived }: { search: string; archived: boolean }
     {
       id: 'responses',
       header: 'Responses',
+      belowOnPhone: true,
       align: 'right',
       cell: (row) => (counts.data ? formatNumber(counts.data[row.id] ?? 0) : '–'),
       sortValue: (row) => counts.data?.[row.id] ?? 0,

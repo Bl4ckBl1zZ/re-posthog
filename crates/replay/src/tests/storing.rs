@@ -33,7 +33,7 @@ async fn an_upload_becomes_a_recording() {
     s.store(&[first.clone(), second.clone()]).await;
 
     let recording = s.get(&format!("/{session}")).await;
-    let expected = json!({"id": session, "distinct_id": "user-2", "person_id": null,
+    let expected = json!({"id": session, "distinct_id": "user-2", "person_id": null, "person_name": null,
         "recording_duration": 3.0, "active_seconds": 2.0, "inactive_seconds": 1.0,
         "start_url": "https://a.example/x?y=1", "click_count": 2, "keypress_count": 0,
         "mouse_activity_count": 2, "console_log_count": 0, "console_warn_count": 0,

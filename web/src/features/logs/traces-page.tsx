@@ -60,7 +60,7 @@ export function TracesPage() {
     )
   }
   const columns: Column<Span>[] = [
-    { id: 'name', header: 'Trace', cell: (span) => <span className="font-medium">{span.name}</span> },
+    { id: 'name', header: 'Trace', cell: (span) => <span className="font-medium wrap-anywhere">{span.name}</span> },
     { id: 'service', header: 'Service', belowOnPhone: true, cell: (span) => span.service_name },
     {
       id: 'time',

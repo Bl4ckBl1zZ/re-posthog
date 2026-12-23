@@ -35724,6 +35724,13 @@
             "format": "uuid",
             "description": "Uuid of the person that the distinct id belongs to now."
           },
+          "person_name": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "description": "What this person is called, such as their e-mail address, if that is known."
+          },
           "recording_duration": {
             "type": "number",
             "format": "double",

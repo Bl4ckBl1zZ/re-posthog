@@ -171,7 +171,7 @@ function SeriesRow({ teamId, node, mark, math, canCombine, extra, onChange, onDu
         </span>
         {editable ? (
           <div className="flex min-w-0 flex-1 flex-col gap-1.5 sm:flex-row sm:flex-wrap">
-            <div className="w-full sm:w-64">
+            <div className="w-full min-w-0 sm:w-64">
               <EventPicker
                 teamId={teamId}
                 aria-label={`Event or action of ${mark}`}
@@ -364,7 +364,7 @@ function Measure({ teamId, node, mark, math, onChange }: MeasureProps) {
   const isPerson = node.math_property_type === 'person_properties'
   return (
     <>
-      <div className="w-full sm:w-52">
+      <div className="w-full min-w-0 sm:w-52">
         <Combobox
           aria-label={`${math === 'funnel' ? 'When' : 'Count'} of ${mark}`}
           options={options}
@@ -373,7 +373,7 @@ function Measure({ teamId, node, mark, math, onChange }: MeasureProps) {
         />
       </div>
       {chosen?.needs === 'property' && (
-        <div className="w-full sm:w-56">
+        <div className="w-full min-w-0 sm:w-56">
           <KeyPicker
             teamId={teamId}
             types={['event', 'person']}
@@ -397,7 +397,7 @@ function Measure({ teamId, node, mark, math, onChange }: MeasureProps) {
         </div>
       )}
       {chosen?.needs === 'hogql' && (
-        <div className="w-full sm:w-72">
+        <div className="w-full min-w-0 sm:w-72">
           <Input
             mono
             aria-label={`SQL expression for ${mark}`}

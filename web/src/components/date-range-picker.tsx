@@ -27,16 +27,19 @@ interface DateRangePickerProps {
   value: DateRange
   onChange: (value: DateRange) => void
   label?: string
+  /** What it says while neither date is set. */
+  placeholder?: string
 }
 
 /** Picks a range in PostHog's format. Dates are in the time zone of the project. */
-export function DateRangePicker({ value, onChange, label = 'Date range' }: DateRangePickerProps) {
+export function DateRangePicker({ value, onChange, label = 'Date range', placeholder }: DateRangePickerProps) {
   const [open, setOpen] = useState(false)
   const pick = (range: DateRange) => {
     onChange(range)
     setOpen(false)
   }
-  const text = describeDateRange(value)
+  const isUnset = value.date_from === null && value.date_to === null
+  const text = isUnset && placeholder !== undefined ? placeholder : describeDateRange(value)
   return (
     <Popover
       label={label}

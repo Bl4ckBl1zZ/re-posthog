@@ -130,8 +130,8 @@ function Sidebar({ onSearch }: { onSearch: () => void }) {
         </Button>
       </Tooltip>
       <nav aria-label="Main" className="flex min-h-0 flex-1 flex-col gap-2">
-        {/* Settings and the account stay in sight on low screens. */}
-        <div ref={entries} className="-mx-2 flex min-h-0 flex-1 flex-col gap-4 overflow-y-auto px-2 py-0.5">
+        {/* Settings and the account stay in sight on low screens. What fades out says that there is more below. */}
+        <div ref={entries} className="-mx-2 flex min-h-0 flex-1 scroll-pb-6 flex-col gap-4 overflow-y-auto mask-b-from-[calc(100%-1.5rem)] px-2 pt-0.5 pb-6">
           {NAV_TOP.length > 0 && <NavList features={NAV_TOP} />}
           {NAV_GROUPS.map((group) => (
             <div key={group.label}>
@@ -151,17 +151,20 @@ function Sidebar({ onSearch }: { onSearch: () => void }) {
 
 function NavList({ features }: { features: FeatureNav[] }) {
   const teamId = useTeamId()
+  const path = useRouterState({ select: (state) => state.location.pathname })
   const { is_staff: isInstanceAdmin = false } = useMe()
   return (
     <ul className="flex flex-col gap-px">
       {features
         .flatMap((feature) => feature.items)
         .filter((item) => !item.instanceAdmin || isInstanceAdmin)
-        .map(({ label, to, icon: Icon }) => (
+        .map(({ label, to, icon: Icon, covers = [] }) => (
           <li key={to}>
             <Link
               to={to}
               params={{ teamId }}
+              // On its own page the link says so by itself.
+              aria-current={covers.some((begin) => path.startsWith(`/project/${teamId}/${begin}`)) ? 'page' : undefined}
               className="flex h-7.5 items-center gap-2 rounded-md px-2 text-muted hover:bg-sunken hover:text-text aria-[current=page]:bg-accent-soft aria-[current=page]:font-medium aria-[current=page]:text-accent pointer-coarse:h-10"
             >
               <Icon size={15} aria-hidden />

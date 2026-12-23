@@ -11,8 +11,8 @@ import { AggregationSetting, type EditorProps, Goals, NumberBox, Section, Settin
 import { type RetentionEntity, type RetentionFilter, sumsProperty, without } from './query'
 
 const TYPES = [
-  { value: 'retention_first_time', label: 'for the first time in the dates' },
-  { value: 'retention_first_ever_occurrence', label: 'for the first time ever' },
+  { value: 'retention_first_time', label: 'for the first time' },
+  { value: 'retention_first_ever_occurrence', label: 'for the first time, and it fits the filters' },
   { value: 'retention_recurring', label: 'again and again' },
 ]
 const PERIODS = ['Hour', 'Day', 'Week', 'Month'].map((value) => ({ value, label: `${value.toLowerCase()}s` }))

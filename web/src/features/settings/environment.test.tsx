@@ -93,6 +93,8 @@ test('activity comes in pages', async () => {
   await user.click(screen.getByRole('button', { name: /more/i }))
   expect(await screen.findAllByText('Project created')).toHaveLength(30)
   expect(describeActivity({ scope: 'NewThing', activity: 'made_public', detail: {} })).toBe('New thing made public')
+  const renamed = { scope: 'HogFunction', activity: 'updated', detail: { name: 'Orders', fields: ['url'] } }
+  expect(describeActivity(renamed)).toBe('Destination “Orders” updated: url')
 })
 
 test('activity is for administrators', async () => {

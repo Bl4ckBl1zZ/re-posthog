@@ -13,6 +13,7 @@ import { MultiCombobox } from '@/components/combobox'
 import { Dialog, DialogActions } from '@/components/dialog'
 import { Field } from '@/components/field'
 import { PageHeader, Panel } from '@/components/page'
+import { useCohortChoices } from '@/components/property-filter/api'
 import { ErrorState, LoadingState } from '@/components/states'
 import { Checkbox } from '@/components/switch'
 import { DataTable } from '@/components/table'
@@ -20,7 +21,7 @@ import { Tabs } from '@/components/tabs'
 import { TimeAgo } from '@/components/time'
 import { toast } from '@/components/toast'
 
-import { copyFlag, type CopyResult, type FeatureFlag, flagsKey, useFlag } from './api'
+import { type Condition, copyFlag, type CopyResult, type FeatureFlag, flagsKey, useFlag } from './api'
 import { FlagCode } from './code'
 import { Reach, useAudience } from './conditions'
 import { BackToFlags } from './edit-page'
@@ -105,6 +106,16 @@ function Overview({ flag, teamId }: { flag: FeatureFlag; teamId: number }) {
   const groupType = flag.filters?.aggregation_group_type_index ?? null
   const audience = useAudience(teamId, groupType)
   const conditions = flag.filters?.groups ?? []
+  // Flags that were copied, or made with the API, have only the ids of their cohorts.
+  const lacksNames = conditions.some(({ properties }) => properties.some((one) => one.type === 'cohort' && !one.cohort_name))
+  const cohorts = useCohortChoices(teamId, '', lacksNames).data
+  const named = (condition: Condition): Condition => ({
+    ...condition,
+    properties: condition.properties.map((one) => {
+      const name = one.type === 'cohort' ? cohorts?.find(({ id }) => id === Number(one.value))?.name : undefined
+      return one.type === 'cohort' && !one.cohort_name && name ? { ...one, cohort_name: name } : one
+    }),
+  })
   const variants = variantsOf(flag.filters)
   const payloads = flag.filters?.payloads ?? {}
   const show = (payload: unknown) =>
@@ -134,7 +145,7 @@ function Overview({ flag, teamId }: { flag: FeatureFlag; teamId: number }) {
               {isEnrolled(flag.filters) && <li>People who joined early access. They come first.</li>}
               {conditions.map((condition, index) => (
                 <li key={index} className="flex flex-col gap-0.5">
-                  <span className="wrap-anywhere first-letter:uppercase inline-block">{describeCondition(condition, `all ${audience}`)}</span>
+                  <span className="wrap-anywhere first-letter:uppercase inline-block">{describeCondition(named(condition), `all ${audience}`)}</span>
                   {condition.description && <span className="text-muted">{condition.description}</span>}
                   <Reach teamId={teamId} condition={condition} groupType={condition.aggregation_group_type_index ?? groupType} />
                 </li>

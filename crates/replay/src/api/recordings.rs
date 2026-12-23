@@ -5,12 +5,14 @@ use app_core::context::Context;
 use app_core::error::{ApiError, ErrorBody};
 use app_core::ids::{TeamId, UserId};
 use app_core::query::{Freshness, QueryRequest};
+use app_core::teams::name_of;
 use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
 use chrono::{DateTime, NaiveDate, TimeDelta, Utc};
 use serde::{Deserialize, Serialize};
-use serde_json::{Value, json};
+use serde_json::{Map, Value, json};
+use sqlx::types::Json as Jsonb;
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
@@ -37,6 +39,8 @@ pub struct Recording {
     pub distinct_id: String,
     /// Uuid of the person that the distinct id belongs to now.
     pub person_id: Option<Uuid>,
+    /// What this person is called, such as their e-mail address, if that is known.
+    pub person_name: Option<String>,
     pub start_time: DateTime<Utc>,
     pub end_time: DateTime<Utc>,
     /// Seconds.
@@ -315,8 +319,15 @@ async fn finish(
     let deleted = store::deleted(context, &Sessions::from([(team, ids)])).await?;
     let deleted = deleted.get(&team);
     let distinct_ids: Vec<&str> = rows.iter().map(|row| row.distinct_id.as_str()).collect();
-    let persons: Vec<(String, Uuid)> = sqlx::query_as(
-        "SELECT known.distinct_id, person.uuid FROM person_distinct_ids known \
+    let settings = context.teams.by_id(team).await?;
+    let names = settings.map_or(vec![], |team| team.person_names());
+    // Only what a person can be called by: all properties of all persons can be large.
+    type Known = (String, Uuid, Jsonb<Map<String, Value>>);
+    let persons: Vec<Known> = sqlx::query_as(
+        "SELECT known.distinct_id, person.uuid, \
+             (SELECT coalesce(jsonb_object_agg(name, person.properties -> name), '{}') \
+              FROM unnest($3::text[]) AS name WHERE person.properties ? name) \
+         FROM person_distinct_ids known \
          JOIN persons person ON person.team_id = known.team_id AND person.id = known.person_id \
          WHERE known.team_id = $1 AND known.distinct_id = ANY($2)",
     )
@@ -328,9 +339,13 @@ async fn finish(
             .filter(|id| !id.contains('\0'))
             .collect::<Vec<_>>(),
     )
+    .bind(&names)
     .fetch_all(&context.postgres)
     .await?;
-    let persons: HashMap<String, Uuid> = persons.into_iter().collect();
+    let persons = persons.into_iter();
+    let persons: HashMap<String, (Uuid, Option<String>)> = persons
+        .map(|(id, uuid, known)| (id, (uuid, name_of(&names, &known))))
+        .collect();
     let now = Utc::now();
     let rows = rows.into_iter();
     let rows = rows.filter(|row| deleted.is_none_or(|ids| !ids.contains(&row.session_id)));
@@ -339,8 +354,10 @@ async fn finish(
         // Uploads can overlap.
         let active = (row.active_ms as f64 / 1000.0).min(duration);
         let end_time = milliseconds(row.end_ms);
+        let (person_id, person_name) = persons.get(&row.distinct_id).cloned().unzip();
         Recording {
-            person_id: persons.get(&row.distinct_id).copied(),
+            person_id,
+            person_name: person_name.flatten(),
             id: row.session_id,
             distinct_id: row.distinct_id,
             start_time: milliseconds(row.start_ms),

@@ -10,6 +10,8 @@ export interface Recording {
   id: string
   distinct_id: string
   person_id: string | null
+  /** The address or name, if the person has one. */
+  person_name?: string | null
   start_time: string
   end_time: string
   /** Seconds. */

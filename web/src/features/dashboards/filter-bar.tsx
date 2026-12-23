@@ -14,26 +14,21 @@ import { VariableInput } from '@/features/sql/variable-input'
 import { type DashboardFilters, type QueryVariable, type Tile, variablesQuery, type VariableValues } from './api'
 import { innerQuery } from './names'
 
-const DATES_OF_INSIGHTS = 'Dates of each insight'
-
 export function DatesPicker({ filters, onChange }: { filters: DashboardFilters; onChange: (filters: DashboardFilters) => void }) {
   const { date_from = null, date_to = null } = filters
   const isSet = date_from !== null || date_to !== null
   return (
     <div className="flex items-center gap-1">
-      {isSet ? (
-        <>
-          <DateRangePicker
-            value={{ date_from, date_to }}
-            // These belong to the range before.
-            onChange={(range) => onChange({ ...filters, explicitDate: undefined, ...range })}
-          />
-          <Button size="sm" variant="ghost" onClick={() => onChange({ ...filters, explicitDate: undefined, date_from: null, date_to: null })}>
-            Clear dates
-          </Button>
-        </>
-      ) : (
-        <Button onClick={() => onChange({ ...filters, date_from: '-7d', date_to: null })}>{DATES_OF_INSIGHTS}</Button>
+      <DateRangePicker
+        value={{ date_from, date_to }}
+        placeholder="Dates of each insight"
+        // These belong to the range before.
+        onChange={(range) => onChange({ ...filters, explicitDate: undefined, ...range })}
+      />
+      {isSet && (
+        <Button size="sm" variant="ghost" onClick={() => onChange({ ...filters, explicitDate: undefined, date_from: null, date_to: null })}>
+          Clear dates
+        </Button>
       )}
     </div>
   )

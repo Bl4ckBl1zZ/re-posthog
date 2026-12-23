@@ -8606,6 +8606,8 @@ export interface components {
              * @description Uuid of the person that the distinct id belongs to now.
              */
             person_id?: string | null;
+            /** @description What this person is called, such as their e-mail address, if that is known. */
+            person_name?: string | null;
             /**
              * Format: double
              * @description Seconds.

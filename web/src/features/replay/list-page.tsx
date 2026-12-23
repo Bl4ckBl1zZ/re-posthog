@@ -121,7 +121,7 @@ export function ListPage() {
           cell: (row) => (
             <input
               type="checkbox"
-              aria-label={`Select the recording of ${row.distinct_id}`}
+              aria-label={`Select the recording of ${row.person_name ?? row.distinct_id}`}
               checked={picked.has(row.id)}
               onChange={() => toggle(row)}
               // Above the link that covers the row.

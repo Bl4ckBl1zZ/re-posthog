@@ -10,6 +10,7 @@ export const nav: FeatureNav = {
       label: 'Destinations',
       to: '/project/$teamId/destinations',
       icon: Send,
+      covers: ['batch_exports/'],
       keywords: 'webhooks slack discord teams email batch export s3 parquet pipeline',
     },
   ],

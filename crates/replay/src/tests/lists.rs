@@ -363,7 +363,8 @@ async fn persons() {
         (&s.other, "o'neil\\\n\t\"é"),
     ] {
         sqlx::query(
-            "WITH person AS (INSERT INTO persons (team_id, uuid, created_at) VALUES ($1, $2, now()) \
+            "WITH person AS (INSERT INTO persons (team_id, uuid, created_at, properties) \
+              VALUES ($1, $2, now(), jsonb_build_object('email', 'ann@example.com')) \
              ON CONFLICT (team_id, uuid) DO UPDATE SET is_identified = true RETURNING id) \
              INSERT INTO person_distinct_ids (team_id, distinct_id, person_id) \
              SELECT $1, $3, id FROM person",
@@ -387,6 +388,8 @@ async fn persons() {
     // The person of `d` is in the other team.
     assert_eq!(list["results"][0]["person_id"], Value::Null);
     assert_eq!(list["results"][1]["person_id"], json!(person));
+    assert_eq!(list["results"][0]["person_name"], Value::Null);
+    assert_eq!(list["results"][1]["person_name"], "ann@example.com");
     // More ids than fit in a request.
     sqlx::query(
         "INSERT INTO person_distinct_ids (team_id, distinct_id, person_id) \

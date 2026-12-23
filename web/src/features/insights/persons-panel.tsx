@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query'
 import { Link } from '@tanstack/react-router'
+import { CirclePlay } from 'lucide-react'
 import { useState } from 'react'
 
 import { type QueryNode, type QuerySpec, useQueryRun } from '@/api/query'
@@ -110,7 +111,7 @@ function Persons({ teamId, source, title, overrides }: PersonsProps) {
             )}
             <ul className="flex flex-col divide-y divide-line">
               {results.map(([actor]) => (
-                <li key={actor.id} className="flex flex-col py-2">
+                <li key={actor.id} className="relative flex flex-col py-2 pr-24">
                   {actor.group_type_index === undefined && actor.properties ? (
                     <Link
                       to="/project/$teamId/persons/$personId"
@@ -124,6 +125,18 @@ function Persons({ teamId, source, title, overrides }: PersonsProps) {
                   )}
                   {actor.distinct_ids?.[0] !== undefined && actorName(actor, names) !== actor.distinct_ids[0] && (
                     <span className="font-mono text-xs wrap-anywhere text-muted">{actor.distinct_ids[0]}</span>
+                  )}
+                  {actor.group_type_index === undefined && actor.properties && (
+                    <Link
+                      to="/project/$teamId/persons/$personId"
+                      params={{ teamId, personId: actor.id }}
+                      search={{ tab: 'recordings' }}
+                      aria-label={`Recordings of ${actorName(actor, names)}`}
+                      className="absolute top-2 right-0 inline-flex items-center gap-1 text-xs text-muted hover:text-text hover:underline"
+                    >
+                      <CirclePlay size={13} aria-hidden />
+                      Recordings
+                    </Link>
                   )}
                 </li>
               ))}

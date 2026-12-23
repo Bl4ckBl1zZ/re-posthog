@@ -220,6 +220,10 @@ describe('funnel', () => {
       [100, 0.5],
     ])
   })
+  test('a step of any event has a name', () => {
+    const steps = funnel([2, 1]).map((step) => ({ ...step, name: null as unknown as string, custom_name: null }))
+    expect(readFunnel(steps).names).toEqual(['All events', 'All events'])
+  })
   test('nobody entered', () => {
     expect(readFunnel(funnel([0, 0])).groups[0]!.steps[1]).toMatchObject({ dropped: 0, fromFirst: 0, fromPrevious: 0 })
     expect(readFunnel([]).groups).toEqual([])

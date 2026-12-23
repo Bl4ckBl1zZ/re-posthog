@@ -118,7 +118,7 @@ function Loaded({ playlist }: { playlist: Playlist }) {
           cell: (row) => (
             <IconButton
               size="sm"
-              label={`Remove the recording of ${row.distinct_id}`}
+              label={`Remove the recording of ${row.person_name ?? row.distinct_id}`}
               icon={<X size={14} aria-hidden />}
               onClick={() => remove.mutate(row.id)}
             />

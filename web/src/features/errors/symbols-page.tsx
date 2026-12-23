@@ -55,6 +55,7 @@ export function SymbolsPage() {
     {
       id: 'state',
       header: 'State',
+      belowOnPhone: true,
       cell: (set) =>
         set.has_uploaded_file ? (
           <Badge tone="success">Ready</Badge>
@@ -68,10 +69,11 @@ export function SymbolsPage() {
     {
       id: 'release',
       header: 'Release',
+      belowOnPhone: true,
       cell: ({ release_project, release_version }) => [release_project, release_version].filter(Boolean).join(' '),
     },
-    { id: 'created', header: 'Added', cell: (set) => <TimeAgo value={set.created_at} /> },
-    { id: 'used', header: 'Last used', cell: (set) => <TimeAgo value={set.last_used} /> },
+    { id: 'created', header: 'Added', belowOnPhone: true, cell: (set) => <TimeAgo value={set.created_at} /> },
+    { id: 'used', header: 'Last used', belowOnPhone: true, cell: (set) => <TimeAgo value={set.last_used} /> },
     {
       id: 'delete',
       header: 'Delete',

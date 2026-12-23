@@ -25,7 +25,7 @@ export interface Column<Row> {
   cellStyle?: (row: Row) => CSSProperties | undefined
   /** CSS width. Needed for each column of a virtual table. */
   width?: string
-  /** On phones it moves below the first column. It stays a cell of its own. Not for virtual tables. */
+  /** On phones it moves below the first column with a name. It stays a cell of its own. Not for virtual tables. */
   belowOnPhone?: boolean
   /** Keeps the header for screen readers only, for columns of buttons. */
   hideHeader?: boolean
@@ -85,19 +85,22 @@ function sortRows<Row>(rows: readonly Row[], columns: readonly Column<Row>[], so
 }
 
 /**
- * Places the cells of a table on phones: the columns that moved are below the first one, the others
+ * Places the cells of a table on phones: the columns that moved are below the first one with a name, the others
  * go over the full height of the row. A table with another `display` loses its roles in some
  * browsers, so each part of it gets its role back by hand.
  */
 function phoneLayout<Row>(columns: readonly Column<Row>[]) {
   const beside = columns.filter((column) => !column.belowOnPhone)
   const below = columns.filter((column) => column.belowOnPhone)
+  // Boxes to tick come before it, and are too narrow for anything below them.
+  const main = Math.max(0, beside.findIndex((column) => !column.hideHeader))
   return {
-    template: ['minmax(0, 1fr)', ...beside.slice(1).map(() => 'auto')].join(' '),
+    isFirst: main === 0,
+    template: beside.map((_, index) => (index === main ? 'minmax(0, 1fr)' : 'auto')).join(' '),
     place: (column: Column<Row>) => {
-      if (column.belowOnPhone) return { gridColumn: 1, gridRow: below.indexOf(column) + 2 }
+      if (column.belowOnPhone) return { gridColumn: main + 1, gridRow: below.indexOf(column) + 2 }
       const position = beside.indexOf(column) + 1
-      return { gridColumn: position, gridRow: position === 1 ? 1 : `1 / span ${below.length + 1}` }
+      return { gridColumn: position, gridRow: position === main + 1 ? 1 : `1 / span ${below.length + 1}` }
     },
   }
 }
@@ -300,7 +303,8 @@ export function DataTable<Row>({
                 phone && 'min-w-0 self-center',
                 // The label is drawn by CSS, so that a cell without content is empty and goes out of sight.
                 isMoved &&
-                  "flex items-baseline gap-1.5 pt-0.5 pl-4 text-xs wrap-anywhere before:shrink-0 before:text-muted before:content-[attr(data-label)/''] empty:sr-only",
+                  "flex items-baseline gap-1.5 pt-0.5 text-xs wrap-anywhere before:shrink-0 before:text-muted before:content-[attr(data-label)/''] empty:sr-only",
+                isMoved && phone.isFirst && 'pl-4',
                 column.align === 'right' && 'text-right tabular-nums',
               )}
             >

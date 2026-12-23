@@ -10,6 +10,7 @@ export const nav: FeatureNav = {
       label: 'Definitions',
       to: '/project/$teamId/data-management/events',
       icon: Tags,
+      covers: ['data-management/'],
       keywords: 'data management events properties taxonomy schema',
     },
   ],

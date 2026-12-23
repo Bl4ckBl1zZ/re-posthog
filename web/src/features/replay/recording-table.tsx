@@ -29,7 +29,7 @@ export function RecordingTable({ label, error, onRetry, action, compact = false,
     {
       id: 'person',
       header: 'Person',
-      cell: (row) => <span className="font-medium wrap-anywhere">{row.distinct_id}</span>,
+      cell: (row) => <span className="font-medium wrap-anywhere">{row.person_name ?? row.distinct_id}</span>,
     },
     {
       id: 'start_time',

@@ -23,20 +23,27 @@ const KINDS: Record<string, string> = {
   PersonalAPIKey: 'personal API key',
   ProjectSecretAPIKey: 'server key',
   FeatureFlag: 'feature flag',
+  AlertConfiguration: 'alert',
+  HogFunction: 'destination',
+  SessionRecordingPlaylist: 'playlist',
+  ErrorTrackingIssue: 'error',
+  ErrorTrackingRule: 'error rule',
+  ErrorTrackingSymbolSet: 'source map',
 }
 
 const words = (name: string) => name.replaceAll('_', ' ').replaceAll(/([a-z])([A-Z])/g, '$1 $2').toLowerCase()
 const sentence = (text: string) => text.charAt(0).toUpperCase() + text.slice(1)
 
-/** Such as `Project settings updated: timezone, app urls`. */
+/** Such as `Project settings updated: timezone, app urls` or `Insight “Sign-ups” created`. */
 export function describeActivity({ scope, activity, detail }: Pick<Activity, 'scope' | 'activity' | 'detail'>): string {
-  const what = sentence(`${KINDS[scope] ?? words(scope)} ${words(activity)}`)
+  const name = typeof detail.name === 'string' && detail.name !== '' ? ` “${detail.name}”` : ''
+  const what = sentence(`${KINDS[scope] ?? words(scope)}${name} ${words(activity)}`)
   const fields = Array.isArray(detail.fields) ? detail.fields.map(String).map(words) : []
   return fields.length > 0 ? `${what}: ${fields.join(', ')}` : what
 }
 
 const columnsFor = (organization: Organization): Column<Activity>[] => [
-  { id: 'what', header: 'What', cell: (entry) => describeActivity(entry) },
+  { id: 'what', header: 'What', cell: (entry) => <span className="wrap-anywhere">{describeActivity(entry)}</span> },
   {
     id: 'who',
     header: 'Who',
