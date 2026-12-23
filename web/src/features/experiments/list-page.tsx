@@ -1,5 +1,5 @@
 import { useQuery } from '@tanstack/react-query'
-import { getRouteApi, Link } from '@tanstack/react-router'
+import { getRouteApi, linkOptions } from '@tanstack/react-router'
 import { FlaskConical, Plus } from 'lucide-react'
 import { useEffect, useState } from 'react'
 
@@ -71,15 +71,9 @@ function List({ archived }: { archived: boolean }) {
       id: 'name',
       header: 'Name',
       sortValue: ({ name }) => name,
-      cell: ({ id, name, feature_flag_key: key }) => (
+      cell: ({ name, feature_flag_key: key }) => (
         <span className="flex min-w-0 flex-col">
-          <Link
-            to="/project/$teamId/experiments/$experimentId"
-            params={{ teamId: team.id, experimentId: String(id) }}
-            className="font-medium text-accent hover:underline"
-          >
-            {name}
-          </Link>
+          <span className="font-medium">{name}</span>
           <span className="truncate font-mono text-xs text-muted">{key}</span>
         </span>
       ),
@@ -109,7 +103,7 @@ function List({ archived }: { archived: boolean }) {
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap gap-2">
-        <div className="w-64">
+        <div className="w-full sm:w-64">
           <Input type="search" aria-label="Search experiments" placeholder="Name or key of the flag" value={text} onValueChange={setText} />
         </div>
         <Select
@@ -130,6 +124,9 @@ function List({ archived }: { archived: boolean }) {
           rowKey={(row) => row.id}
           error={experiments.error}
           onRetry={() => void experiments.refetch()}
+          rowLink={({ id }) =>
+            linkOptions({ to: '/project/$teamId/experiments/$experimentId', params: { teamId: team.id, experimentId: String(id) } })
+          }
           empty={
             isFiltered || archived ? (
               <EmptyState title="No experiments found" />

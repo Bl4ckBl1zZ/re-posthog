@@ -121,3 +121,36 @@ test("one of everything", async ({ page, data, look }) => {
     await look(`list-${list}`, `${project}/${list}`);
   }
 });
+
+test("an experiment with results, and destinations", async ({ data, look }) => {
+  test.setTimeout(240_000);
+  await data.shop();
+  const project = `/project/${data.team.id}`;
+  const day = 86_400_000;
+  const start = Date.now() - 20 * day;
+  const experiment = await make(data, "experiments", {
+    name: "Short form",
+    description: "Fewer questions, more orders?",
+    feature_flag_key: "short-form",
+    start_date: new Date(start).toISOString(),
+    metrics: [{ kind: "ExperimentMetric", metric_type: "mean", goal: "increase", source: { kind: "EventsNode", event: "order completed" } }],
+  });
+  await data.capture(
+    Array.from({ length: 40 }, (_, user) => ({
+      event: "$feature_flag_called",
+      distinct_id: `shopper-${user}`,
+      timestamp: new Date(start + day),
+      properties: { $feature_flag: "short-form", $feature_flag_response: user % 8 < 4 ? "control" : "test" },
+    })),
+  );
+  // Made after the events, so that it sends nothing.
+  const destination = await make(data, "destinations", { name: "Orders to the shop", template_id: "webhook", inputs: { url: "https://shop.example.test/orders" }, filters: { events: [{ id: "order completed", name: "order completed", type: "events" }] } });
+
+  await look("experiment", `${project}/experiments/${experiment.id}`);
+  await look("experiment-new", `${project}/experiments/new`);
+  await look("destination", `${project}/destinations/${destination.id}`);
+  await look("destination-new", `${project}/destinations/new`);
+  await look("destination-webhook", `${project}/destinations/new?template=webhook`);
+  await look("export-new", `${project}/batch_exports/new`);
+  for (const list of ["experiments", "destinations"]) await look(`list-${list}`, `${project}/${list}`);
+});
