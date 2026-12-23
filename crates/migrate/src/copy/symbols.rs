@@ -11,7 +11,7 @@ use super::row::Old;
 use super::tables::{TEAM, given};
 use super::write::{Made, Need, Notes, PLAIN, Ref, Target, Writer};
 use super::{Copy, CopyError, STEP};
-use crate::progress::Severity::{Blocker, Warning};
+use crate::progress::Severity::{Blocker, Info, Warning};
 
 pub const TABLE: &str = "posthog_errortrackingsymbolset";
 const LARGEST: u64 = 128 << 20;
@@ -85,7 +85,12 @@ pub async fn copy(copy: &Copy<'_>) -> Result<(), CopyError> {
             // hash the upload has not ended.
             let row = row.and_then(|row| {
                 let place = row.text("storage_ptr")?.trim_start_matches('/').to_owned();
-                let hash = row.text("content_hash")?.to_owned();
+                let Some(hash) = row.text("content_hash").map(str::to_owned) else {
+                    let reason = "were left out: their upload has not ended, so PostHog does not \
+                                  use them either";
+                    notes.add(Info, "", reason, &id);
+                    return None;
+                };
                 Some((row, place, hash))
             });
             let Some((row, place, hash)) = row else {

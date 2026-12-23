@@ -131,6 +131,7 @@ CREATE TABLE posthog_errortrackingsymbolset (id uuid PRIMARY KEY, team_id int, r
 INSERT INTO posthog_errortrackingsymbolset VALUES
   ('00000000-0000-4000-8000-000000000a61', 1, 'chunk-1', '00000000-0000-4000-8000-000000000a51', 'symbolsets/one', 'made-up-hash', NULL, '2025-01-01Z', NULL),
   ('00000000-0000-4000-8000-000000000a62', 1, 'chunk-2', NULL, 'symbolsets/lost', 'other-hash', NULL, '2025-01-01Z', NULL),
+  ('00000000-0000-4000-8000-000000000a64', 1, 'chunk-3', NULL, 'symbolsets/half', NULL, NULL, '2025-01-01Z', NULL),
   ('00000000-0000-4000-8000-000000000a63', 1, 'https://example.test/a.js', NULL, NULL, NULL, 'not found', '2025-01-01Z', NULL);
 INSERT INTO posthog_hogfunction VALUES
   ('00000000-0000-4000-8000-000000000938', 1, 'Log', '', 'internal_destination', 'template-discord', true, false, '', '{}', NULL, '{"events": [{"id": "$activity_log_entry_created", "type": "events"}]}', NULL, NULL, '2025-01-01Z', '2025-01-01Z', 1),
@@ -140,7 +141,7 @@ INSERT INTO posthog_experimentholdout VALUES (3, 1, 'Tenth', '[{"properties": []
 CREATE TABLE posthog_experiment (id serial PRIMARY KEY, team_id int, name varchar(400), feature_flag_id int, holdout_id int, filters jsonb, parameters jsonb, metrics jsonb, start_date timestamptz, end_date timestamptz, conclusion varchar(30), archived bool, deleted bool, created_at timestamptz, variants jsonb);
 INSERT INTO posthog_experiment VALUES
   (4, 1, 'Button', 1, 3, '{}', '{"excluded_variants": ["b"]}', '[{"kind": "ExperimentMetric", "metric_type": "mean", "source": {"kind": "EventsNode", "event": "purchase"}}]', '2025-01-02Z', '2025-01-02Z', 'won', false, false, '2025-01-01Z', '{"test": {"transforms": []}}'),
-  (5, 1, 'Old form', 1, NULL, '{"insight": "TRENDS", "events": [{"id": "purchase"}]}', NULL, '[]', NULL, NULL, NULL, false, false, '2025-01-01Z', NULL);
+  (5, 1, 'Old form', 1, NULL, '{"insight": "TRENDS", "events": [{"id": "purchase"}]}', NULL, '[]', NULL, '2025-01-09Z', NULL, false, false, '2025-01-01Z', NULL);
 CREATE TABLE posthog_experimentsavedmetric (id serial PRIMARY KEY, team_id int, name varchar(400), query jsonb, created_at timestamptz);
 INSERT INTO posthog_experimentsavedmetric VALUES
   (6, 1, 'Sales', '{"kind": "ExperimentMetric", "metric_type": "mean", "source": {"kind": "EventsNode", "event": "purchase"}}', '2025-01-01Z'),
@@ -404,6 +405,7 @@ async fn issues_and_symbols(fixture: &Fixture, found: &[String], data: &std::pat
         json!([{"raw_id": "java-v2:abc/0", "junk": false, "kept": true, "line": "throw it"}]);
     assert_eq!(rows(fixture, frames).await, expected);
     has(found, "warning error_symbol_sets", "no file");
+    has(found, "info error_symbol_sets", "has not ended");
     let symbols = "SELECT ref, size, content_hash, file_key, release_id IS NOT NULL AS released \
                    FROM error_symbol_sets";
     let symbols = rows(fixture, symbols).await;
@@ -432,6 +434,7 @@ async fn experiments_and_surveys(fixture: &Fixture, found: &[String]) {
         ])
     );
     has(found, "warning experiments [metrics]", "as PostHog does it");
+    has(found, "warning experiments [end_date]", "no start");
     has(
         found,
         "warning experiments [metrics]",

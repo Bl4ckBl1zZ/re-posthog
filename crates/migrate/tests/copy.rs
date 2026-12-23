@@ -897,6 +897,30 @@ async fn properties_of_any_depth_are_copied() {
     assert!(is_told(&all), "{all:#?}");
 }
 
+/// The step is not in the table of actions, so nothing else says that it is missing.
+#[tokio::test]
+async fn a_part_in_another_table_that_cannot_be_read_is_named() {
+    let fixture = Fixture::new("copy_deep_part").await;
+    checked(&fixture).await;
+    let start = "blocker actions [posthog_actionstep] have a part in this table";
+    let is_named = |run: &Run| {
+        let all = common::findings(&run.report());
+        all.iter()
+            .any(|one| one.starts_with(start) && one.ends_with("(1)"))
+    };
+    assert!(!is_named(&copied(&fixture).await));
+    let deep = "[".repeat(200) + "]".repeat(200).as_str();
+    fixture
+        .sql(&format!(
+            "UPDATE posthog_actionstep SET properties = '{deep}' WHERE id = 1"
+        ))
+        .await;
+    assert!(is_named(&copied(&fixture).await));
+    let repaired = "UPDATE posthog_actionstep SET properties = '[]' WHERE id = 1";
+    fixture.sql(repaired).await;
+    assert!(!is_named(&copied(&fixture).await));
+}
+
 #[tokio::test]
 async fn brings_what_happened_between_two_runs() {
     let fixture = Fixture::new("copy_between").await;

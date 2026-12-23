@@ -176,6 +176,10 @@ fn experiment(cx: &mut Cx<'_>, old: &Old) -> Vec<Row> {
     // An end needs a start before it.
     let start = old.moment("start_date");
     let end = old.moment("end_date").filter(|_| start.is_some());
+    if start.is_none() && old.moment("end_date").is_some() {
+        let reason = "have an end but no start. The end was not copied, so they are drafts here";
+        cx.notes.add(Warning, "end_date", reason, &id);
+    }
     let end = end.map(|end| start.map_or(end, |start| end.max(start + Duration::milliseconds(1))));
     let conclusion = old
         .text("conclusion")

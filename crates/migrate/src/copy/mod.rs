@@ -496,8 +496,10 @@ impl Copy<'_> {
         &self,
         list: &[Side],
         rows: &[Old],
-    ) -> Result<Vec<BTreeMap<String, Vec<Old>>>, CopyError> {
+        notes: &mut Notes,
+    ) -> Result<(Vec<BTreeMap<String, Vec<Old>>>, i64), CopyError> {
         let mut out = Vec::new();
+        let mut unreadable = 0;
         for side in list {
             let mut found: BTreeMap<String, Vec<Old>> = BTreeMap::new();
             let shape = self.ctx.schema.postgres(side.table);
@@ -515,15 +517,22 @@ impl Copy<'_> {
             }
             if let Some(kind) = kind.filter(|_| !values.is_empty()) {
                 let sql = format!(
-                    "SELECT to_jsonb(t)::text FROM {} t WHERE {} = ANY($1::text[]::{}[])",
+                    "SELECT {}::text, to_jsonb(t)::text FROM {} t WHERE {} = ANY($1::text[]::{}[])",
+                    ident(side.column),
                     ident(side.table),
                     ident(side.column),
                     kind.kind
                 );
                 let connection = self.ctx.schema.connection(self.ctx.source, side.table);
-                let texts: Vec<(String,)> = connection.query(sql).bind(values).all().await?;
-                for (text,) in texts {
+                let texts: Vec<(String, String)> = connection.query(sql).bind(values).all().await?;
+                for (id, text) in texts {
                     let Some((row, _)) = Old::read(&text) else {
+                        unreadable += 1;
+                        let reason = "have a part in this table with JSON of more than 128 \
+                                      levels, which this program cannot read. That part is \
+                                      missing here: make it simpler at the source and copy again, \
+                                      or accept it";
+                        notes.add(Severity::Blocker, side.table, reason, id);
                         continue;
                     };
                     found.entry(row.id(side.column)).or_default().push(row);
@@ -531,7 +540,7 @@ impl Copy<'_> {
             }
             out.push(found);
         }
-        Ok(out)
+        Ok((out, unreadable))
     }
 
     /// Copies one table.
@@ -635,7 +644,7 @@ impl Copy<'_> {
         for (id, item) in named_with_flags(self.ctx, &huge_cohorts).await? {
             notes.add(Severity::Warning, &item, HUGE_COHORT, id);
         }
-        let sides = self.sides(spec.sides, &rows).await?;
+        let (sides, parts) = self.sides(spec.sides, &rows, &mut notes).await?;
         let mut cx = Cx {
             env: &self.env,
             sides: &sides,
@@ -653,7 +662,7 @@ impl Copy<'_> {
             .await?;
         sums.read += unreadable;
         sums.skipped += unreadable;
-        sums.unreadable += unreadable;
+        sums.unreadable += unreadable + parts;
         let (id, unit) = Self::unit(at, page.next, sums);
         let findings = notes.findings(at.entity);
         self.target

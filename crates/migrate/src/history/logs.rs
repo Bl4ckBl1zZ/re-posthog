@@ -78,6 +78,16 @@ const NOT_TEXT: Reason = (
     Severity::Warning,
     "rows with bytes that are not text. They were copied with the character U+FFFD in their place",
 );
+const NO_TRACE: Reason = (
+    Severity::Warning,
+    "rows with the id of a trace or a span that cannot be read. They were copied with zeros in \
+     its place",
+);
+const NO_PART: Reason = (
+    Severity::Warning,
+    "rows with an event or a link that is not a JSON object. They were copied with an empty one \
+     in its place",
+);
 const TWICE: Reason = (
     Severity::Info,
     "rows that the source has twice, with the same id. They are here once",
@@ -451,20 +461,24 @@ struct Row {
     links_: Vec<String>,
 }
 
-/// Upper-case hex from Base64, or from hex as other versions may have it.
-fn hex(id: &str, bytes: usize) -> String {
+/// Upper-case hex from Base64, or from hex as other versions may have it. None if it is
+/// neither.
+fn read_hex(id: &str, bytes: usize) -> Option<String> {
     const LENIENT: GeneralPurpose = GeneralPurpose::new(
         &alphabet::STANDARD,
         GeneralPurposeConfig::new().with_decode_padding_mode(DecodePaddingMode::Indifferent),
     );
     if id.len() == bytes * 2 && id.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-        return id.to_ascii_uppercase();
+        return Some(id.to_ascii_uppercase());
     }
     let decoded = LENIENT.decode(id).unwrap_or_default();
-    if decoded.len() == bytes {
-        return decoded.iter().map(|byte| format!("{byte:02X}")).collect();
-    }
-    "0".repeat(bytes * 2)
+    let is_whole = decoded.len() == bytes;
+    is_whole.then(|| decoded.iter().map(|byte| format!("{byte:02X}")).collect())
+}
+
+/// Zeros if there is none, or if it cannot be read.
+fn hex(id: &str, bytes: usize) -> String {
+    read_hex(id, bytes).unwrap_or_else(|| "0".repeat(bytes * 2))
 }
 
 /// Values of the attributes of events and links are JSON.
@@ -505,6 +519,33 @@ fn link(text: &str) -> Value {
 }
 
 impl Row {
+    /// What gets lost of it.
+    fn losses(&self) -> Vec<Reason> {
+        let is_lost = |id: &str, bytes| !id.is_empty() && read_hex(id, bytes).is_none();
+        let read = |text: &String| serde_json::from_str::<Value>(text).unwrap_or_default();
+        let links: Vec<Value> = self.links_.iter().map(read).collect();
+        let is_lost_link = |link: &Value| {
+            let id = |name: &str| link[name].as_str().unwrap_or_default();
+            is_lost(id("trace_id"), 16) || is_lost(id("span_id"), 8)
+        };
+        let mut losses = Vec::new();
+        if self.is_broken != 0 {
+            losses.push(NOT_TEXT);
+        }
+        if is_lost(&self.trace_id_, 16)
+            || is_lost(&self.span_id_, 8)
+            || is_lost(&self.parent_span_id_, 8)
+            || links.iter().any(is_lost_link)
+        {
+            losses.push(NO_TRACE);
+        }
+        let mut events = self.events_.iter().map(read);
+        if events.any(|event| !event.is_object()) || links.iter().any(|link| !link.is_object()) {
+            losses.push(NO_PART);
+        }
+        losses
+    }
+
     fn attributes(&mut self) -> BTreeMap<String, String> {
         let attributes = std::mem::take(&mut self.attributes_);
         if self.has_ending == 0 {
@@ -880,8 +921,10 @@ async fn copy_day(
             }
             is_new
         });
-        for row in rows.iter().filter(|row| row.is_broken != 0) {
-            tally.add(NOT_TEXT, row.id);
+        for row in &rows {
+            for reason in row.losses() {
+                tally.add(reason, row.id);
+            }
         }
         unit.read += rows_of(all);
         unit.written += rows_of(rows.len());

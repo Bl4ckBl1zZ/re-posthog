@@ -2351,10 +2351,10 @@ INSERT INTO logs34 (uuid, team_id, timestamp, observed_timestamp, body, service_
   ('00000000-0000-7000-8000-0000000000a2', 1, now64() - INTERVAL 1 DAY, now64() - INTERVAL 1 DAY, unhex('41FF42'), 'odd'),
   ('00000000-0000-7000-8000-0000000000a3', 3, now64(), now64(), 'leaves', 'shop');
 INSERT INTO trace_spans SELECT '00000000-0000-7000-8000-0000000000b1', 1, 'AQIDBAUGBwgJCgsMDQ4PEA==',
-  'AQIDBAUGBwg=', '', 'k=v', 'GET /', 2, 1, now64(6) - INTERVAL 1 DAY,
+  'AQIDBAUGBwg=', 'odd', 'k=v', 'GET /', 2, 1, now64(6) - INTERVAL 1 DAY,
   now64(6) - INTERVAL 1 DAY + toIntervalMillisecond(1500), now64() - INTERVAL 1 DAY, 2, 'web',
   map('service.name', 'web'), 'http@2', map('http.status__str', '500'),
-  ['{\"time_unix_nano\":1767225600000000000,\"name\":\"retry\",\"attributes\":{\"why\":\"\\\\\"slow\\\\\"\",\"n\":\"2\"},\"dropped_attributes_count\":0}'],
+  ['{\"time_unix_nano\":1767225600000000000,\"name\":\"retry\",\"attributes\":{\"why\":\"\\\\\"slow\\\\\"\",\"n\":\"2\"},\"dropped_attributes_count\":0}', 'no json'],
   ['{\"trace_id\":\"AQIDBAUGBwgJCgsMDQ4PEA==\",\"span_id\":\"AQIDBAUGBwg=\",\"trace_state\":\"\",\"attributes\":{}}'];
 ";
 
@@ -2418,6 +2418,8 @@ async fn logs_and_spans_are_copied_once_and_compared() {
         "warning logs [environment 1] rows with bytes that are not text",
         "info logs [environment 1] rows that the source has twice, with the same id. They are here once (1)",
         "warning logs [environment 3] is being deleted at the source. Nothing of it is copied (1)",
+        "warning spans [environment 1] rows with the id of a trace or a span that cannot be read. They were copied with zeros in its place (1)",
+        "warning spans [environment 1] rows with an event or a link that is not a JSON object. They were copied with an empty one in its place (1)",
     ] {
         assert!(has(&report, text), "{text}: {:#?}", findings(&report));
     }
