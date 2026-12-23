@@ -124,7 +124,7 @@ Do not start from zero. The copies know what they have brought.
 | A property of a person or group was changed on both sides | The old instance's value counts. The finding counts them |
 | Something was made here | It stays |
 | A person was deleted here, with the events | Stays deleted. Repeat the deletion there in any case: what they do there later is copied. After 30 days see below |
-| A user was turned off, a key taken back, a role lowered here | Stays so. A finding tells if the old instance has given more rights since |
+| A user was turned off, a key taken back, a role lowered here, or a key, a shared link or an organization limited further | Stays so. A finding tells if the old instance has given more rights since |
 | Secrets of destinations and batch exports that were entered here | They stay |
 
 ### What is remembered of deleted people

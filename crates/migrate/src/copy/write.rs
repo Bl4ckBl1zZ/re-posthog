@@ -6,6 +6,7 @@
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 
+use chrono::DateTime;
 use serde_json::{Map, Value, json};
 use sha2::{Digest as _, Sha256};
 use sqlx::{AssertSqlSafe, Connection as _, PgConnection, Row as _};
@@ -770,10 +771,42 @@ async fn keep(
 fn is_stricter(column: &str, here: &Value, there: &Value) -> bool {
     match column {
         "level" => here.as_i64() < there.as_i64(),
-        "is_active" | "is_admin" | "is_instance_admin" => here == false && there == true,
-        "is_private" => here == true && there == false,
+        "is_active"
+        | "is_admin"
+        | "is_instance_admin"
+        | "members_can_create_projects"
+        | "members_can_invite"
+        | "members_can_use_personal_api_keys"
+        | "members_can_see_org_members"
+        | "allow_publicly_shared_resources" => here == false && there == true,
+        "is_private" | "enforce_2fa" | "needs_password" => here == true && there == false,
+        "scopes" => is_part(here, there, |scope, all| {
+            // To write includes to read.
+            let write = scope.as_str().and_then(|scope| scope.strip_suffix(":read"));
+            let write = write.map(|object| json!(format!("{object}:write")));
+            all.contains(&json!("*")) || write.is_some_and(|write| all.contains(&write))
+        }),
+        // Null is no limit.
+        "allowed_domains" | "scoped_teams" | "scoped_organizations" => {
+            here.is_array() && there.is_null() || is_part(here, there, |_, _| false)
+        }
+        // Null is never.
+        "expires_at" => {
+            let time = |value: &Value| DateTime::parse_from_rfc3339(value.as_str()?).ok();
+            time(here).is_some_and(|here| {
+                there.is_null() || time(there).is_some_and(|there| here < there)
+            })
+        }
         _ => false,
     }
+}
+
+/// Whether all of the list here is in the one there, or else covered by it.
+fn is_part(here: &Value, there: &Value, covers: impl Fn(&Value, &[Value]) -> bool) -> bool {
+    let (Some(here), Some(there)) = (here.as_array(), there.as_array()) else {
+        return false;
+    };
+    { here.iter() }.all(|one| there.contains(one) || covers(one, there))
 }
 
 struct Merged {
@@ -1006,6 +1039,39 @@ mod tests {
         let now = row(json!({"level": 1}));
         let merged = merge(Some(&known), &now, &now, &[], true);
         assert!(merged.change.is_empty() && merged.replaced.is_empty());
+    }
+
+    #[test]
+    fn the_narrower_right_of_both_sides_stays() {
+        let (early, late) = ("2027-01-01T00:00:00+00:00", "2027-01-01T02:00:00Z");
+        for (column, narrow, wide) in [
+            ("scopes", json!(["flag:read"]), json!(["*"])),
+            ("scopes", json!(["flag:read"]), json!(["flag:write"])),
+            ("scopes", json!([]), json!(["flag:read"])),
+            ("scopes", json!(["a:read"]), json!(["b:read", "a:read"])),
+            ("scoped_teams", json!([1]), json!([1, 2])),
+            ("scoped_organizations", json!(["a"]), json!(null)),
+            ("allowed_domains", json!([]), json!(["example.com"])),
+            ("allowed_domains", json!([]), json!(null)),
+            ("expires_at", json!(early), json!(late)),
+            ("expires_at", json!(early), json!(null)),
+            ("members_can_invite", json!(false), json!(true)),
+            ("enforce_2fa", json!(true), json!(false)),
+            ("needs_password", json!(true), json!(false)),
+        ] {
+            let known = hashed(json!({ column: "before" }));
+            let of = |value: &Value| row(json!({ column: value }));
+            let merged = merge(Some(&known), &of(&narrow), &of(&wide), &[], true);
+            assert!(merged.is_stricter, "{column} {narrow}");
+            assert!(merged.change.is_empty() && merged.replaced.is_empty());
+            let merged = merge(Some(&known), &of(&wide), &of(&narrow), &[], true);
+            assert!(!merged.is_stricter, "{column} {wide}");
+            assert_eq!(merged.change, of(&narrow));
+        }
+        // Neither is the lower one, so the old instance counts as for anything else.
+        let (here, there) = (json!(["a:read"]), json!(["b:read"]));
+        assert!(!is_stricter("scopes", &here, &there));
+        assert!(!is_stricter("name", &json!("a"), &json!("b")));
     }
 
     #[test]

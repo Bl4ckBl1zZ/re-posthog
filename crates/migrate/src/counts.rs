@@ -20,6 +20,9 @@ const HIDDEN: &str = "…";
 /// A text with less than this is no text of ours that says something.
 const FEWEST_LETTERS: usize = 6;
 
+/// Columns of tables whose numbers are ids of the source.
+const IDS: [&str; 5] = ["id", "environment", "insight", "cohort", "flag"];
+
 /// `there are {limit} or more` as `["there are ", " or more"]`.
 struct Template {
     parts: Vec<String>,
@@ -279,7 +282,14 @@ pub fn text(report: &Report) -> String {
             let columns: Vec<String> = table.columns.iter().map(|name| show(name, 0)).collect();
             let _ = writeln!(out, "  {} ({})", show(&table.title, 0), columns.join(" | "));
             for row in &table.rows {
-                let cells: Vec<String> = row.iter().map(|cell| value("", cell)).collect();
+                let cells = row.iter().enumerate().map(|(n, cell)| {
+                    let column = table.columns.get(n);
+                    if cell.is_number() && column.is_some_and(|name| IDS.contains(&name.as_str())) {
+                        return HIDDEN.into();
+                    }
+                    value("", cell)
+                });
+                let cells: Vec<String> = cells.collect();
                 let _ = writeln!(out, "    {}", cells.join(" | "));
             }
             if table.more > 0 {

@@ -791,6 +791,30 @@ fn lost_looks_are_named_in_the_counts() {
 }
 
 #[test]
+fn ids_that_are_numbers_are_hidden_in_the_counts() {
+    for column in ["id", "environment", "insight", "cohort", "flag", "rows"] {
+        let report = json!({
+            "format": 1, "tool": "", "step": "check", "source": "",
+            "started_at": "2026-10-13T10:00:00Z", "finished_at": "2026-10-13T10:00:09Z",
+            "paused_seconds": 0, "result": "warnings", "exit_code": 3, "skipped": [], "findings": [],
+            "sections": [{
+                "id": "x", "title": "Events", "seconds": 0.1, "skipped": [],
+                "findings": [], "facts": [], "unanswered": [],
+                "tables": [{"title": "Events", "columns": [column, "rows"],
+                    "rows": [[48151, 62342]], "more": 0}],
+            }],
+        });
+        let shown = counts(&report);
+        assert_eq!(
+            shown.contains("48151"),
+            column == "rows",
+            "{column}\n{shown}"
+        );
+        assert!(shown.contains("62342"), "{column}\n{shown}");
+    }
+}
+
+#[test]
 fn whatever_stands_in_a_report_is_hidden_in_the_counts() {
     let secrets = [
         "Jane Doe",

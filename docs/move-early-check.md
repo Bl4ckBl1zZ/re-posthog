@@ -165,6 +165,10 @@ This has only kinds, numbers, days and versions. It can only contain sentences t
 itself and the names of PostHog's own tables. Everything else, such as names, addresses, ids, tokens, names
 of properties and messages of the databases, is a `…`. Read it before you pass it on.
 
+**An image of 23 December 2026 or older can also show ids that are numbers**, in tables with a column such as `id`,
+`environment`, `insight` or `cohort`. It shows no names, addresses or tokens. Take these numbers out if they must not
+be seen.
+
 ## 6. Remove everything
 
 This also works on its own, in a new terminal, if the server or the program stopped in the middle. Run it
