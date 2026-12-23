@@ -17,12 +17,12 @@ here=$(dirname "$(readlink -f "$0")")
 BOAT=/mnt/c/Users/user/.ascii/bin/boat.exe
 WINTAR=/mnt/c/Windows/System32/tar.exe
 GIT="/mnt/c/Program Files/Git/cmd/git.exe"
-# The user allowed any size and number on 2026-12-23, if none runs idle, and 300 hours
-# for the whole job. 295 leaves room for what is billed late.
+# The user allowed any size and number on 2026-12-23, if none runs idle, and 350 hours
+# for the whole job (raised from 300 that evening). 345 leaves room for what is billed late.
 # MAX_VMS is for all sizes together. OWN of these places are only for small ones, so that
 # those that cost most never keep out those that cost least. $DIR/max, "<all> <own>", goes
 # before both, also for jobs that wait already.
-MAX_VMS=12 OWN=4 MAX_HOURS=295 start=1
+MAX_VMS=12 OWN=4 MAX_HOURS=345 start=1
 MOST=24      # an older version ends if it sees more large VMs than this, or more others
 RESERVE=40   # of them: these last ones are for the lanes in $DIR/first
 # What an hour costs, in the seconds that boat.dev counts: 2 CPUs and 4 GB, 4 and 8, 8 and 16.
