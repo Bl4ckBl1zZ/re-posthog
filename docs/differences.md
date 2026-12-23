@@ -100,6 +100,7 @@ These are others:
 | Funnels show what goes with success or failure | PostHog has taken this view away and gives SQL for it. Ours follows the rules of that SQL, but for people who entered more than once it takes the attempt that the funnel reports | One view more. What you leave out there is kept in your browser: PostHog's old setting (`correlation_config`) has no use any more and is not copied | - |
 | Paths of funnels do not name recordings | Not built | No link to a recording | Open the person |
 | Text from JSON has its escapes resolved | A user wants the text | `a"b` where PostHog shows `a\"b` | - |
+| `message_count` of recordings in SQL counts the stored pieces of a recording, not the uploads | Pieces that arrive together are stored as one | Smaller numbers than in PostHog, also for recordings that were copied. No page shows it | `event_count` |
 | Column names that you did not choose are written as in your SQL | Clearer | Another title in a CSV file | Use `AS` |
 | `raw_events`, `raw_sessions` and the like are the tables without `raw_`; a recording is one row | No wrong double counting | `Merge` functions fail, except `argMinMerge` of `first_url` and `snapshot_source` | The column alone |
 | `person_distinct_ids` in SQL has only ids with an event, and `person` of a recording is found through events | Which id belongs to whom is stored in Postgres, SQL reads ClickHouse | An id that was only added by `alias` is missing; a recording without events has no person | The API `persons/` has all ids |

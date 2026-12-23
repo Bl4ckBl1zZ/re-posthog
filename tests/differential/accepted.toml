@@ -974,6 +974,11 @@ within = 1
 reason = "How often the clock went to the next second in between. The recordings are sent some minutes ago, at another part of a second each time."
 
 [[accept]]
+path = "replays/sql each/rows/*/10"
+within = 2
+reason = "message_count counts uploads in PostHog and stored pieces here, of which a moved recording has fewer. See docs/differences.md."
+
+[[accept]]
 path = "replays/sql all/rows/0/6"
 within = 1
 reason = "How often the clock went to the next second in between. The recordings are sent some minutes ago, at another part of a second each time."
