@@ -37,6 +37,10 @@ const CLICKHOUSE: [(&str, &str); 6] = [
         "0006_ai",
         include_str!("../../../migrations/clickhouse/0006_ai.sql"),
     ),
+    (
+        "0006_ai_properties",
+        include_str!("../../../migrations/clickhouse/0006_ai_properties.sql"),
+    ),
 ];
 
 /// This one has rows too.

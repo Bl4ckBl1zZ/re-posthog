@@ -372,8 +372,9 @@ pub(crate) fn json_value(shared: &mut Shared, json: Sql, path: &[Key]) -> Sql {
 }
 
 /// Event properties that have a column of their own, which holds what [`json_value`]
-/// gives: see `0003_property_columns.sql` and `0004_errors.sql` in `migrations/clickhouse`.
-pub(crate) const PROPERTY_COLUMNS: [(&str, &str); 26] = [
+/// gives: see `0003_property_columns.sql`, `0004_errors.sql` and `0006_ai_properties.sql` in
+/// `migrations/clickhouse`.
+pub(crate) const PROPERTY_COLUMNS: [(&str, &str); 36] = [
     ("$current_url", "p_current_url"),
     ("$pathname", "p_pathname"),
     ("$host", "p_host"),
@@ -400,6 +401,16 @@ pub(crate) const PROPERTY_COLUMNS: [(&str, &str); 26] = [
     ("gclid", "p_gclid"),
     ("$exception_fingerprint", "p_exception_fingerprint"),
     ("$exception_issue_id", "p_exception_issue_id"),
+    ("$ai_trace_id", "p_ai_trace_id"),
+    ("$ai_session_id", "p_ai_session_id"),
+    ("$ai_parent_id", "p_ai_parent_id"),
+    ("$ai_model", "p_ai_model"),
+    ("$ai_provider", "p_ai_provider"),
+    ("$ai_total_cost_usd", "p_ai_total_cost_usd"),
+    ("$ai_input_tokens", "p_ai_input_tokens"),
+    ("$ai_output_tokens", "p_ai_output_tokens"),
+    ("$ai_latency", "p_ai_latency"),
+    ("$ai_is_error", "p_ai_is_error"),
 ];
 
 /// One place in a query where a table is used. Collects the columns that the query
@@ -1072,12 +1083,13 @@ mod tests {
     fn property_columns_are_those_of_the_migration() {
         let file = concat!(
             include_str!("../../../../migrations/clickhouse/0003_property_columns.sql"),
-            include_str!("../../../../migrations/clickhouse/0004_errors.sql")
+            include_str!("../../../../migrations/clickhouse/0004_errors.sql"),
+            include_str!("../../../../migrations/clickhouse/0006_ai_properties.sql"),
         );
         let words = |text: &str| text.split_whitespace().collect::<Vec<_>>().join(" ");
         let made: Vec<String> = words(file)
             .split("ADD COLUMN IF NOT EXISTS ")
-            .skip(1)
+            .filter(|part| part.starts_with("p_"))
             .map(|part| part.split(" CODEC").next().unwrap_or_default().to_owned())
             .collect();
         let expected = PROPERTY_COLUMNS.iter().map(|(name, column)| {
