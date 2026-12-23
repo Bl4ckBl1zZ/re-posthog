@@ -118,7 +118,7 @@ test("events are found, filtered, sorted and shown", async ({ page, data, shot }
   await page.getByRole("combobox", { name: "Event or action" }).click();
   await page.getByRole("option", { name: "order completed" }).click();
   await expect(page.getByRole("cell", { name: "$pageview" })).toHaveCount(0);
-  await expect(page.getByText("All 8 rows")).toBeVisible();
+  await expect(page.getByText("All 13 rows")).toBeVisible();
   await page.getByRole("button", { name: "Person", exact: true }).click();
   await expect(page.getByRole("row").nth(1)).toContainText("Shopper 0");
   await page.getByRole("row").nth(1).getByRole("link").click();
