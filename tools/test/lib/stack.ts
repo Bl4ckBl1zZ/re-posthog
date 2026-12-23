@@ -7,8 +7,6 @@ import { cpus } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-export const POSTGRES_IMAGE = "postgres:18.7-trixie";
-export const CLICKHOUSE_IMAGE = "clickhouse/clickhouse-server:26.8.72.6";
 
 const env = (name: string) => {
   const value = process.env[name];
@@ -35,6 +33,22 @@ export function run(command: string, args: string[], input?: string): Promise<st
     child.stdin?.on("error", () => {});
     child.stdin?.end(input);
   });
+}
+
+/** The parts of deploy/compose.yml that decide how much CPU and memory the product
+ * needs. The tests run with what is shipped, so their numbers are true for it. */
+interface Shipped {
+  services: Record<Service, {
+    image: string; command: string[] | null; mem_limit: string; pids_limit?: number; shm_size?: string; healthcheck: { test: string[] };
+  }>;
+  configs: Record<"clickhouse-server" | "clickhouse-users", { content: string }>;
+}
+
+async function shipped(): Promise<Shipped> {
+  const needed = ["ANALYTICS_IMAGE", "PUBLIC_URL", "SECRET_KEY", "POSTGRES_PASSWORD", "CLICKHOUSE_PASSWORD", "CLICKHOUSE_READ_PASSWORD"];
+  const file = new URL("../../../deploy/compose.yml", import.meta.url).pathname;
+  const args = ["compose", "--env-file", "/dev/null", "-f", file, "config", "--format", "json"];
+  return JSON.parse(await run("env", [...needed.map((name) => `${name}=x`), "docker", ...args]));
 }
 
 const quiet = (command: string, args: string[]) => run(command, args).catch(() => "");
@@ -150,21 +164,33 @@ export class Stack {
       "network", "create", "--label", "job=rewrite", "--label", `lane=${LANE}`,
       "--subnet", `${address(0)}/24`, network,
     ]);
-    const config = join(dir, "clickhouse.xml");
-    writeFileSync(config, readFileSync(new URL("./clickhouse.xml", import.meta.url)));
+    const { services, configs } = await shipped();
+    const [server, users] = [join(dir, "clickhouse.xml"), join(dir, "users.xml")];
+    writeFileSync(server, configs["clickhouse-server"].content);
+    writeFileSync(users, configs["clickhouse-users"].content);
+    // They cost some CPU too. The app has another path here.
+    const health = (service: Service) => {
+      const [kind, ...test] = services[service].healthcheck.test;
+      const command = service === "app" ? "/server health" : test.join(" ");
+      if (kind !== "CMD" && kind !== "CMD-SHELL") throw new Error(`unknown health check ${kind}`);
+      return ["--health-cmd", command, "--health-interval", "15s", "--health-timeout", "5s"];
+    };
     await Promise.all([
-      this.container("postgres", "1g", [
-        "--shm-size", "256m",
-        "-e", "POSTGRES_USER=dev", "-e", "POSTGRES_PASSWORD=dev", "-e", "POSTGRES_DB=analytics",
+      this.container("postgres", services.postgres.mem_limit, [
+        ...health("postgres"), "--shm-size", services.postgres.shm_size ?? "64m",
+        "-e", "POSTGRES_USER=analytics", "-e", "POSTGRES_PASSWORD=dev", "-e", "POSTGRES_DB=analytics",
         "-v", `${mount}/postgres/data:/var/lib/postgresql`,
-        POSTGRES_IMAGE, "postgres", "-c", "shared_buffers=128MB", "-c", "max_connections=60",
+        services.postgres.image, ...(services.postgres.command ?? []),
       ]),
-      this.container("clickhouse", "3g", [
+      this.container("clickhouse", services.clickhouse.mem_limit, [
+        ...health("clickhouse"),
         "--ulimit", "nofile=262144:262144",
-        "-e", "CLICKHOUSE_USER=dev", "-e", "CLICKHOUSE_PASSWORD=dev", "-e", "CLICKHOUSE_DB=analytics",
+        "-e", "CLICKHOUSE_USER=analytics", "-e", "CLICKHOUSE_PASSWORD=dev", "-e", "CLICKHOUSE_READ_PASSWORD=dev",
+        "-e", "CLICKHOUSE_DB=analytics", "-e", "CLICKHOUSE_SKIP_USER_SETUP=1",
         "-v", `${mount}/clickhouse/data:/var/lib/clickhouse`,
-        "-v", `${config}:/etc/clickhouse-server/config.d/small.xml:ro`,
-        CLICKHOUSE_IMAGE,
+        "-v", `${server}:/etc/clickhouse-server/config.d/analytics.xml:ro`,
+        "-v", `${users}:/etc/clickhouse-server/users.d/analytics.xml:ro`,
+        services.clickhouse.image,
       ]),
     ]);
     await Promise.all([this.ready("postgres", 60), this.ready("clickhouse", 60)]);
@@ -173,11 +199,13 @@ export class Stack {
       PUBLIC_URL: this.url,
       SECRET_KEY: Buffer.alloc(32, 7).toString("base64"),
       DATA_DIR: "/data",
-      DATABASE_URL: `postgres://dev:dev@${addresses.postgres}:5432/analytics`,
+      DATABASE_URL: `postgres://analytics:dev@${addresses.postgres}:5432/analytics`,
       CLICKHOUSE_URL: `http://${addresses.clickhouse}:8123`,
       CLICKHOUSE_DATABASE: "analytics",
-      CLICKHOUSE_USER: "dev",
+      CLICKHOUSE_USER: "analytics",
       CLICKHOUSE_PASSWORD: "dev",
+      CLICKHOUSE_READ_USER: "analytics_read",
+      CLICKHOUSE_READ_PASSWORD: "dev",
       ...this.options.env,
     };
     if (this.options.clock) {
@@ -191,7 +219,8 @@ export class Stack {
       this.clock = ["-v", `${library}:/faketime.so:ro`, "-v", `${dir}:/clock:ro`];
     }
     const assets = this.options.assets ? ["-v", `${realpathSync(this.options.assets)}:/assets:ro`, "-e", "ASSETS_DIR=/assets"] : [];
-    await this.container("app", "1g", [
+    await this.container("app", services.app.mem_limit, [
+      ...health("app"), "--pids-limit", String(services.app.pids_limit ?? 512),
       // Docker's default of 1024 is less than the connections of an overload.
       "--ulimit", "nofile=65536:65536",
       ...Object.entries(settings).flatMap(([key, value]) => ["-e", `${key}=${value}`]),
@@ -201,7 +230,7 @@ export class Stack {
       "-v", `${mount}/app/data:/data`,
       "-v", `${realpathSync(this.options.binary)}:/server:ro`,
       // Any image with a recent glibc runs the binary; this one is here already.
-      "--entrypoint", "/server", POSTGRES_IMAGE,
+      "--entrypoint", "/server", services.postgres.image,
     ]);
     await this.ready("app", 90);
     // For seed.ts. Far above the ids that the product gives, so they never meet.
@@ -218,7 +247,7 @@ export class Stack {
 
   async healthy(service: Service): Promise<boolean> {
     if (service === "postgres") {
-      const answer = await quiet("docker", ["exec", name(service), "pg_isready", "-h", addresses.postgres, "-U", "dev", "-d", "analytics"]);
+      const answer = await quiet("docker", ["exec", name(service), "pg_isready", "-h", addresses.postgres, "-U", "analytics", "-d", "analytics"]);
       return answer.includes("accepting");
     }
     const url = service === "app" ? `${this.directUrl}/_ready` : `http://${addresses.clickhouse}:8123/ping`;
@@ -386,7 +415,7 @@ export class Stack {
 
 /** Also works in another process than the one that started the stack. */
 export const sql = (text: string) =>
-  run("docker", ["exec", "-i", name("postgres"), "psql", "-qAt", "-v", "ON_ERROR_STOP=1", "-U", "dev", "-d", "analytics"], text);
+  run("docker", ["exec", "-i", name("postgres"), "psql", "-qAt", "-v", "ON_ERROR_STOP=1", "-U", "analytics", "-d", "analytics"], text);
 
 async function unmount() {
   // `mount` itself was the one disk of an older version of this file.
