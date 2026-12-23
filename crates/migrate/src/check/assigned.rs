@@ -142,6 +142,53 @@ const LEFT: &[(&str, &str)] = &[
 ];
 
 /// Mapped tables that nobody misses: made again from the events, or technical.
+/// The same for tables that are newer than `postgres-columns.json`. Their names are from the
+/// schema of a real PostHog. They hold rules, which must not hide among unknown tables.
+const LEFT_NEWER: &[(&str, &str)] = &[
+    (
+        "posthog_eventfilterconfig",
+        "filters that drop events when they arrive. The new instance stores such events: stop \
+         sending them, or drop them in front of it",
+    ),
+    (
+        "posthog_eventfilterpipelineoverride",
+        "switches that drop all events of an environment. The new instance stores them",
+    ),
+    (
+        "posthog_messagesuppression",
+        "addresses that must not get messages. Export the list before you send any elsewhere",
+    ),
+    (
+        "posthog_messagerecipientpreference",
+        "what people want to get, and who has opted out. Export the list before you send \
+         messages elsewhere",
+    ),
+    (
+        "posthog_teameventsretentionconfig",
+        "how long environments keep events. The new instance would keep them longer than you \
+         may have promised: set it there",
+    ),
+    (
+        "posthog_organizationeventsretentionconfig",
+        "how long organizations keep events. The new instance would keep them longer than you \
+         may have promised: set it there",
+    ),
+    (
+        "feature_flags_teamfeatureflagpolicyconfig",
+        "rules for flags: tags that they need, and the hosts that may ask for them",
+    ),
+];
+
+/// PostHog makes a row of these for everybody. Only those count in which something is set.
+const SETTINGS: &[&str] = &[
+    "posthog_teameventsretentionconfig",
+    "posthog_organizationeventsretentionconfig",
+    "feature_flags_teamfeatureflagpolicyconfig",
+];
+
+/// Who must agree to a change. Without it somebody can do alone what they must not.
+const APPROVALS: &str = "posthog_approvalpolicy";
+
 const MADE_AGAIN: &[&str] = &["posthog_eventproperty", "posthog_materializedcolumnslot"];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -166,7 +213,7 @@ fn fate(table: &str) -> Option<Fate> {
     {
         return Some(Fate::Product);
     }
-    if let Some((_, what)) = LEFT.iter().find(|(name, _)| *name == table) {
+    if let Some((_, what)) = { LEFT.iter().chain(LEFT_NEWER) }.find(|(name, _)| *name == table) {
         return Some(Fate::Left(what));
     }
     MADE_AGAIN.contains(&table).then_some(Fate::MadeAgain)
@@ -257,6 +304,14 @@ pub async fn postgres(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckE
         } else {
             ""
         };
+        let own = if name == APPROVALS && schema.main.has(&name, "enabled") {
+            "WHERE enabled"
+        } else if SETTINGS.contains(&name.as_str()) {
+            "s WHERE EXISTS (SELECT 1 FROM jsonb_each(to_jsonb(s) - 'team_id' - 'organization_id') v \
+             WHERE v.value NOT IN ('null', 'false', '[]', '{}', '\"\"'))"
+        } else {
+            own
+        };
         let sql = format!(
             "SELECT count(*) FROM (SELECT 1 FROM {path} {own} LIMIT {}) t",
             ENOUGH + 1
@@ -281,6 +336,13 @@ pub async fn postgres(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckE
                 section.skip(&name, "nothing copies it", rows);
             }
             Some(_) => section.info("tables", &name, "is not copied, but made again", rows),
+            None if name == APPROVALS => {
+                let reason = "rules that say who must approve a change, such as one of a flag. The \
+                              new instance has no such rules, so everybody who may edit could \
+                              change it alone. Take the right to edit from those people, or accept it";
+                section.block("tables", &name, reason, rows);
+                section.skip(&name, "nothing copies it", rows);
+            }
             None => {
                 if sounds_like_access(&name) && !is_technical(&name) {
                     let reason = "is not in our map and sounds like rules for access, which would \
@@ -463,6 +525,18 @@ mod tests {
             assert!(CHECKED.iter().all(|(name, _)| name != table), "{table}");
             assert!(KNOWN.contains_key(*table), "{table}");
         }
+    }
+
+    #[test]
+    fn newer_tables_are_on_one_list() {
+        for (table, _) in LEFT_NEWER {
+            assert!(matches!(fate(table), Some(Fate::Left(_))), "{table}");
+            assert!(LEFT.iter().all(|(name, _)| name != table), "{table}");
+            // With a newer map it belongs to `LEFT`.
+            assert!(!KNOWN.contains_key(*table), "{table}");
+        }
+        // It has its own finding, and no other list may hide it.
+        assert_eq!(fate(APPROVALS), None);
     }
 
     /// `CHECKED` must not say that a check reads a table when none does.

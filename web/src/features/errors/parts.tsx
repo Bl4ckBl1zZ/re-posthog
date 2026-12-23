@@ -12,7 +12,7 @@ import { membersQuery } from '@/features/settings/api'
 import { cx } from '@/lib/cx'
 import { formatDateTime, formatNumber } from '@/lib/format'
 
-import type { Assignee, Numbers, Status } from './api'
+import { type Assignee, type Numbers, SEVERITIES, type Severity, type Status } from './api'
 
 export const STATUS_LABELS: Record<Status, string> = {
   active: 'Active',
@@ -24,6 +24,47 @@ const STATUS_TONES: Partial<Record<Status, Tone>> = { active: 'warning', resolve
 export function StatusBadge({ status }: { status: Status }) {
   const tone = STATUS_TONES[status]
   return <Badge {...(tone && { tone })}>{STATUS_LABELS[status]}</Badge>
+}
+
+export const SEVERITY_LABELS: Record<Severity, string> = {
+  critical: 'Critical',
+  high: 'High',
+  medium: 'Medium',
+  low: 'Low',
+}
+const SEVERITY_TONES: Partial<Record<Severity, Tone>> = { critical: 'danger', high: 'warning' }
+
+export function SeverityBadge({ severity }: { severity: Severity }) {
+  const tone = SEVERITY_TONES[severity]
+  return <Badge {...(tone && { tone })}>{SEVERITY_LABELS[severity]}</Badge>
+}
+
+interface SeverityMenuProps {
+  value: Severity | null
+  onChange: (severity: Severity | null) => void
+}
+
+export function SeverityMenu({ value, onChange }: SeverityMenuProps) {
+  return (
+    <Menu
+      trigger={
+        <Button aria-label={`Severity: ${value === null ? 'None' : SEVERITY_LABELS[value]}`}>
+          {value === null ? 'No severity' : <SeverityBadge severity={value} />}
+          <ChevronDown size={14} aria-hidden />
+        </Button>
+      }
+    >
+      <MenuChoice
+        label="Severity"
+        value={value ?? ''}
+        options={[
+          { value: '', label: 'None' },
+          ...SEVERITIES.map((severity) => ({ value: severity, label: SEVERITY_LABELS[severity] })),
+        ]}
+        onChange={(next) => onChange(SEVERITIES.find((severity) => severity === next) ?? null)}
+      />
+    </Menu>
+  )
 }
 
 const PAGES = [

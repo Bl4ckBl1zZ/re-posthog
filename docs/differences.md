@@ -20,7 +20,7 @@ when it is solved. No row for what works as in PostHog.
 | A subquery in SQL cannot use columns of the query around it | Not built | An error | A join |
 | Exchange rates from 2025 on are others: ECB each working day, and U.S. Treasury each quarter for rare currencies. They end with the day of the release | PostHog pays a service, and a server here never downloads anything | Converted sums differ a little, for rare currencies more. The page says up to which day there are rates | Update to a newer version, [insights.md](insights.md#currencies) |
 | Insights cannot use tables of a data warehouse | No data warehouse | Such a series is an error | Send the data as events |
-| Two queries run at the same time, each with up to 60 s | Made for a small server | A large dashboard fills up tile by tile | Results are kept for some minutes, so the next person waits less |
+| Two queries run at the same time, each with up to 60 s. Only one of them may read all of the JSON, see the next row | Made for a small server | A large dashboard fills up tile by tile, and a second long query says that it waits | Results are kept for some minutes, so the next person waits less |
 | Filters on some `$` properties read all of the JSON: `$set`, `$insert_id`, `$device_id`, `$pageview_id`, `$groups`, stack traces, texts of AI and settings of the SDK. The full list is `LEFT_OUT` in `crates/query/src/hogql/schema.rs` | Nobody filters by most of them, and a copy would need much disk | The results are the same, but months of events take minutes, with up to 180 s | A property of your own, or a shorter time |
 | Retention by hour shows every hour when summer time ends | PostHog counts the hours by the local clock and leaves out the last one | One row more than PostHog for a period with that night | - |
 | Retention in 24-hour windows with a breakdown is empty if nobody begins | PostHog takes 1970 as the beginning of everyone else | No tables of zeros | - |
@@ -37,20 +37,29 @@ when it is solved. No row for what works as in PostHog.
 | Alerts tell by e-mail, Slack, Discord, Teams and webhook, and not when one ends | Not built | No message "back to normal" | - |
 | Experiments: no breakdown of metrics and no quantile metrics | Not built | An error when saving | One metric for each value, with a filter |
 | Surveys: no summaries of answers by AI | Not built | They are missing in the results | Export the answers as CSV |
-| Error tracking reads source maps only: no iOS (dSYM), Android (ProGuard), Hermes or native symbols | Not built | Frames without names, with the reason | Send readable names from the app |
-| Error tracking has no severity, tags, tickets elsewhere, or summaries by AI | Not built | They are missing on the issue | A destination on "issue created" |
+| Error tracking reads source maps, Hermes maps and ProGuard mappings: no iOS (dSYM) and native symbols, and no bundles of Java sources | Not built | Frames without names, with the reason | Send readable names from the app |
+| Error tracking has no rules for severity, no tags, tickets elsewhere, or summaries by AI | Not built | They are missing on the issue | A destination on "issue created" |
 | Recordings: no comments and no summaries by AI | Not built | They are missing in the player | Playlists |
 | AI observability: no evaluations, data sets, clusters or playground | Not built | Those pages do not exist | [ai.md](ai.md) |
 | Web analytics has no saved filters | Not built | They are missing on the page | A bookmark: the address has the filters |
+| Widgets on dashboards for metrics, notebooks, support tickets and canvas apps show no content | Those products do not exist here | The name of the widget and that it cannot be shown. Its settings are kept | - |
+| Widgets on dashboards cannot be added, and their settings cannot be changed | Not built | Copied widgets show their lists, and can only be moved or removed | A tile with an insight |
+| A widget with a setting that does not exist here shows no list. Such are the error status `archived` and `pending_release`, issues by severity or of a role, experiments with frozen exposure, and some parts of saved recording filters | A list without its filter would be wrong | The widget names the setting | Open the page of the product |
+| A widget whose saved filter or view does not exist says so. That includes all saved views of logs after a move, which are not copied | PostHog then shows everything, and nobody notices | No list | Open the page of the product |
 
 ### Accounts
 
 | What | Why | You notice | Instead |
 |---|---|---|---|
-| Login with address, password and second factor only: no SSO, SAML, Google, GitHub or passkeys | Not built | Who only used SSO has no password here | "Forgot password" |
+| Login with address, password and second factor only: no SSO, SAML, Google, GitHub or passkeys | Not built | Who only used SSO has no password here. `migrate check` counts them for each provider and lists their ids. The links to the providers are copied for later | With mail each of them uses "Forgot password?". Without mail an admin makes a link at "Members and invites", or `analytics reset-password <email>` prints one on the server |
+| Nobody joins by themselves with an address of a domain, and a domain cannot be made to use SSO | It needs SSO | `migrate check` stops if a domain must use SSO, since here a password would be enough | An invite |
 | Access by organisation role and private projects only: no roles, and no rights per dashboard, flag or property | Simple, see [architecture.md](architecture.md#projects-and-environments) | `migrate check` stops if such rules are in use, since access would widen | A private project |
 | An API key cannot invite, change members, make a project public or change the rule for second factors | A stolen key should not give access to people | 403 | Do it in the app |
-| No switches such as "members may not invite" or "no public links" | Not built | They are missing in the settings | - |
+| Rights of members count always: create projects, invite, use personal API keys, see each other; also public links and allowed domains | PostHog looks at most of them only with a licence | A switch without effect there can have one after the move. `migrate check` lists the API keys that are then refused; flags in server SDKs go on | "What members may do" in the settings of the organisation |
+| Allowed domains are a list, and nobody checks that a domain is yours | There is no sign-in that depends on it | People with another address lose access at once | - |
+| Members who may not see each other still see who is listed in a private project with them, but not who has access as an admin or because a project is open | Simple | A shorter list than in PostHog | - |
+| No "read-only MCP" | What MCP may do depends on its key | `migrate check` stops if it was on | A key with scopes that only read |
+| Sessions end after 14 days without use, and after 90 days in any case | One rule for all | `migrate check` warns if an organisation had a shorter time | - |
 
 ## Rarely matters
 
@@ -63,6 +72,7 @@ when it is solved. No row for what works as in PostHog.
 | Text from JSON has its escapes resolved | A user wants the text | `a"b` where PostHog shows `a\"b` | - |
 | `raw_events`, `raw_sessions` and the like are the tables without `raw_`; a recording is one row | No wrong double counting | `argMinMerge(first_url)` fails | The column alone |
 | `modifiers` and `samplingFactor` are ignored | Not needed for speed | Exact numbers where PostHog estimates | - |
+| With smoothing, the values of a breakdown that get a line of their own are chosen before the averages are rounded down | Exact rounding would need one more step over all values | Only if averages are small: a value with 1.9 on each of three days (shown as 1, 1, 1) comes before one with 1, 2, 2 | A higher limit of values |
 | A wrong date in a filter is an error | PostHog takes the current time, and nobody sees it | An error | Correct the date |
 | Sessions are looked for up to 3 days around the range | Speed | A "session" that lasted for weeks is cut | - |
 | `actionId`, `actionSteps` and `source` do not work in an `EventsQuery` | Not used by our pages | An error from the API | `matchesAction` in `where` |

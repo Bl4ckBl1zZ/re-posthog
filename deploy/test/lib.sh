@@ -13,7 +13,7 @@ begin() { # name port
   PORT=$2 URL=http://127.0.0.1:$2 WORK=$(mktemp -d "/tmp/pack-$1.XXXXXX")
   DIR=$WORK/deploy
   mkdir "$DIR"
-  cp "$ROOT"/deploy/{analytics,lib.sh,backup.sh,restore.sh,compose.yml,.env.example,.gitignore} "$DIR"
+  cp "$ROOT"/deploy/{analytics,lib.sh,backup.sh,restore.sh,compose.yml,compose.gate.yml,.env.example,.gitignore} "$DIR"
   cp "$ROOT/deploy/test/compose.labels.yml" "$DIR/compose.override.yml"
   trap end EXIT
 }
@@ -37,10 +37,10 @@ end() {
 
 compose() {
   ANALYTICS_IMAGE=none PUBLIC_URL=x SECRET_KEY=x POSTGRES_PASSWORD=x CLICKHOUSE_PASSWORD=x CLICKHOUSE_READ_PASSWORD=x \
-    docker compose --progress quiet --project-directory "$DIR" -f "$DIR/compose.yml" -f "$DIR/compose.override.yml" "$@"
+    docker compose --progress quiet --project-directory "$DIR" -f "$DIR/compose${FORM:-}.yml" -f "$DIR/compose.override.yml" "$@"
 }
 # Only this test's own project.
-destroy() { compose down -v --timeout 5; }
+destroy() { compose down -v --remove-orphans --timeout 5; }
 
 check() { echo "ok: $COMPOSE_PROJECT_NAME: $1"; }
 fail() { echo "not ok: $COMPOSE_PROJECT_NAME: $1" >&2; exit 1; }

@@ -30,6 +30,7 @@ use tokio_util::sync::CancellationToken;
 pub use api::{delete_recordings, routes};
 pub use jobs::delete_team;
 pub use metrics::{Metrics, metrics};
+pub use store::is_session_id;
 
 /// Handlers for the background jobs of this module.
 pub fn jobs() -> Vec<Arc<dyn JobHandler>> {

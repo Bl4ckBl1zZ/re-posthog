@@ -24,26 +24,30 @@ check() { # name, wanted code, found code, wanted log
   if [[ $2 == "$3" && $(tr '\n' ';' <"$LOG") == "$4" ]]; then echo "ok   $1"; else echo "FAIL $1: $3, $(tr '\n' ';' <"$LOG")"; cat "$T/out"; failed=1; fi
 }
 start="reference run --set rehearsal --fresh --stage load;record;--only-definitions;reference stage ask;refused;reference stage rehearsal;--only-recordings 12;reference stage databases;schema;move copy 1 g;reference stage ingest;move mirror  g;mirror ingest:22600;"
-rest="reference stage databases;move history  g;reference stage verify;move ask  g;flags;reference stage ingest;move finish  g;"
+rest="move history  g;reference stage verify;move ask  g;flags;reference stage ingest;move finish  g;move back  g;"
 go --fresh; check "everything, in order" 0 $? "$start$rest"
 go; check "nothing twice" 0 $? "reference run --set rehearsal --stage databases;"
 rm "$T/folder/move-finish.done"
 go; check "starts with what the next step needs" 0 $? "reference run --set rehearsal --stage ingest;reference stage ingest;move finish  g;"
 QUESTIONS="a|b" go; check "some questions again" 0 $? "reference run --set rehearsal --stage ask;reference stage ask;refused;"
+rm "$T/folder/move-copy.done"; echo 'echo before >>"$LOG"' >"$T/folder/before-move"
+go; check "work before the copy, once" 0 $? "reference run --set rehearsal --stage databases;reference stage databases;before;move copy  g;"
+rm "$T/folder/move-copy.done"
+go; check "  and not again" 0 $? "reference run --set rehearsal --stage databases;reference stage databases;move copy  g;"
 go --fresh; check "not fresh over an old session" 2 $? ""
 
 rm -r "$T/folder"; echo history >"$T/break"
-go --fresh; check "a failed move" 1 $? "${start}reference stage databases;move history  g;reference stage verify;flags;"
+go --fresh; check "a failed move" 1 $? "${start}move history  g;reference stage verify;flags;"
 rm "$T/break"
 if grep -qs "last words" "$T/folder/logs/move-history/web-1.log"; then echo "ok     and keeps what the containers said"; else echo "FAIL no logs"; failed=1; fi
-go; check "  goes on where it was" 0 $? "reference run --set rehearsal --stage databases;${rest/flags;/}"
+go; check "  goes on where it was" 0 $? "reference run --set rehearsal --stage ingest;reference stage ingest;${rest/flags;/}"
 
 rm -r "$T/folder"; touch "$T/no-schema"
 go --fresh; check "the move does not need the schema" 1 $? "$start$rest"
 rm "$T/no-schema"
 
 rm -r "$T/folder"; echo ask >"$T/break"
-go --fresh; check "finish does not need ask" 1 $? "$start$rest"
+go --fresh; check "finish needs ask" 1 $? "${start}move history  g;reference stage verify;move ask  g;flags;"
 rm "$T/break"
 
 rm -r "$T/folder"; echo the-test >"$T/break"

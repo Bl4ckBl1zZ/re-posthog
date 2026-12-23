@@ -1,11 +1,11 @@
 // CPU, memory and disk per service, once a second.
 import { appendFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { SERVICES, type Running, type Service } from "./stack.ts";
+import { SERVICES, type Part, type Running } from "./stack.ts";
 
 interface Sample {
   at: number;
-  service: Service;
+  service: Part;
   cpuPercent: number;
   memoryMb: number;
   anonymousMb: number;
@@ -34,10 +34,11 @@ export class Sampler {
   private stack: Running;
   private file: string;
   private every: number;
+  private parts: Part[];
   private samples: Sample[] = [];
   private totals: { memory: number; cpu: number }[] = [];
-  private last = new Map<Service, { at: number; cpu: number }>();
-  private disk = new Map<Service, number>();
+  private last = new Map<Part, { at: number; cpu: number }>();
+  private disk = new Map<Part, number>();
   private timer: NodeJS.Timeout | undefined;
   private start = Date.now();
   private pressures = { cpu: [] as number[], memory: [] as number[], io: [] as number[] };
@@ -45,12 +46,13 @@ export class Sampler {
   constructor(stack: Running, directory: string, every = 1) {
     this.stack = stack;
     this.every = every;
+    this.parts = stack.parts ?? SERVICES;
     this.file = join(directory, "usage.csv");
     writeFileSync(this.file, "seconds,service,cpu_percent,memory_mb,anonymous_mb,written_mb\n");
   }
 
   async begin() {
-    for (const service of SERVICES) this.disk.set(service, await this.stack.diskMb(service));
+    for (const service of this.parts) this.disk.set(service, await this.stack.diskMb(service));
     this.start = Date.now();
     this.sample();
     this.timer = setInterval(() => this.sample(), this.every * 1000);
@@ -60,7 +62,7 @@ export class Sampler {
     const at = Date.now();
     let rows = "";
     const total = { memory: 0, cpu: 0 };
-    for (const service of SERVICES) {
+    for (const service of this.parts) {
       const usage = this.stack.usage(service);
       const before = this.last.get(service);
       this.last.set(service, { at, cpu: usage.cpuSeconds });
@@ -90,8 +92,8 @@ export class Sampler {
   async end(since = 0) {
     clearInterval(this.timer);
     this.sample();
-    const services = {} as Record<Service, Summary>;
-    for (const service of SERVICES) {
+    const services = {} as Record<Part, Summary>;
+    for (const service of this.parts) {
       const own = this.samples.filter((sample) => sample.service === service);
       const anonymous = own.map((sample) => sample.anonymousMb);
       const edge = Math.max(1, Math.floor(own.length / 10));

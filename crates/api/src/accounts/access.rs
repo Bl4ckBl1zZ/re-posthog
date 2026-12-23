@@ -71,6 +71,9 @@ pub struct Caller {
     pub last_organization: Option<Uuid>,
     pub last_team: Option<i64>,
     pub credential: Credential,
+    /// A server SDK that reads flags. As in PostHog this also works with the key of a
+    /// member whose organisation allows no such keys: flags would stop in production.
+    pub reads_flags: bool,
 }
 
 impl Caller {
@@ -143,6 +146,7 @@ impl CallerRow {
             last_organization: self.last_organization_id,
             last_team: self.last_team_id,
             credential,
+            reads_flags: false,
         }
     }
 }
@@ -246,6 +250,37 @@ impl Reach {
     }
 }
 
+/// What an organisation asks of its members, besides a level.
+#[derive(Debug, Clone, Copy, sqlx::FromRow)]
+pub struct Rules {
+    enforce_2fa: bool,
+    members_can_use_personal_api_keys: bool,
+    /// The address of the caller has one of the domains that may join.
+    address_allowed: bool,
+}
+
+impl Rules {
+    pub fn check(self, caller: &Caller, member: Level) -> Result<(), ApiError> {
+        if self.enforce_2fa && !caller.has_2fa {
+            return Err(ApiError::Forbidden);
+        }
+        if !self.address_allowed {
+            return Err(ApiError::Refused(
+                "This organization only lets in people with an e-mail address of its own domains. \
+                 Ask an administrator.",
+            ));
+        }
+        let with_key = caller.key().is_some() && !caller.reads_flags;
+        if with_key && member < Level::Admin && !self.members_can_use_personal_api_keys {
+            return Err(ApiError::Refused(
+                "This organization does not let members use personal API keys. An administrator \
+                 can allow it in the settings of the organization.",
+            ));
+        }
+        Ok(())
+    }
+}
+
 /// Which projects to look at.
 #[derive(Default, Clone, Copy)]
 pub struct Which {
@@ -263,7 +298,8 @@ pub struct ProjectRow {
     pub name: String,
     pub is_private: bool,
     pub created_at: DateTime<Utc>,
-    pub enforce_2fa: bool,
+    #[sqlx(flatten)]
+    rules: Rules,
     member_level: i16,
     /// Null if the user is not in the list of project members.
     project_admin: Option<bool>,
@@ -276,6 +312,10 @@ impl ProjectRow {
         let member = level(self.member_level);
         project_level(member, self.is_private, self.project_admin)
             .filter(|_| caller.reaches_organization(self.organization_id))
+    }
+
+    pub fn check(&self, caller: &Caller) -> Result<(), ApiError> {
+        self.rules.check(caller, level(self.member_level))
     }
 }
 
@@ -295,6 +335,32 @@ pub fn project_level(
     }
 }
 
+/// `None`: the caller is no member, or the organisation is deleted.
+pub async fn rules_of(
+    db: impl PgExecutor<'_>,
+    caller: &Caller,
+    organization: Uuid,
+) -> Result<Option<(Level, Rules)>, sqlx::Error> {
+    #[derive(sqlx::FromRow)]
+    struct Row {
+        level: i16,
+        #[sqlx(flatten)]
+        rules: Rules,
+    }
+    let row: Option<Row> = sqlx::query_as(
+        "SELECT m.level, o.enforce_2fa, o.members_can_use_personal_api_keys,
+             address_allowed(u.email, o.allowed_domains) AS address_allowed
+         FROM organization_members m JOIN organizations o ON o.id = m.organization_id
+         JOIN users u ON u.id = m.user_id
+         WHERE m.organization_id = $1 AND m.user_id = $2 AND o.deletion_requested_at IS NULL",
+    )
+    .bind(organization)
+    .bind(caller.user_id)
+    .fetch_optional(db)
+    .await?;
+    Ok(row.map(|row| (level(row.level), row.rules)))
+}
+
 fn teams_outside(caller: &Caller, teams: &[i64]) -> bool {
     teams.iter().any(|team| !caller.reaches_team(*team))
 }
@@ -310,6 +376,8 @@ impl Accounts {
     ) -> Result<Vec<ProjectRow>, sqlx::Error> {
         sqlx::query_as(
             "SELECT p.id, p.organization_id, p.name, p.is_private, p.created_at, o.enforce_2fa,
+                 o.members_can_use_personal_api_keys,
+                 address_allowed(u.email, o.allowed_domains) AS address_allowed,
                  m.level AS member_level, pm.is_admin AS project_admin,
                  ARRAY(SELECT id FROM teams
                      WHERE project_id = p.id AND deletion_requested_at IS NULL) AS teams
@@ -317,6 +385,7 @@ impl Accounts {
              JOIN organizations o ON o.id = p.organization_id
              JOIN organization_members m
                  ON m.organization_id = p.organization_id AND m.user_id = $1
+             JOIN users u ON u.id = m.user_id
              LEFT JOIN project_members pm ON pm.project_id = p.id AND pm.user_id = m.user_id
              WHERE p.deletion_requested_at IS NULL AND o.deletion_requested_at IS NULL
                  AND ($2::uuid IS NULL OR p.organization_id = $2)
@@ -564,23 +633,13 @@ impl Accounts {
         scope: Scope,
         min: Level,
     ) -> Result<OrganizationAccess, ApiError> {
-        let row: Option<(i16, bool)> = sqlx::query_as(
-            "SELECT m.level, o.enforce_2fa
-             FROM organization_members m JOIN organizations o ON o.id = m.organization_id
-             WHERE m.organization_id = $1 AND m.user_id = $2
-                 AND o.deletion_requested_at IS NULL",
-        )
-        .bind(id)
-        .bind(caller.user_id)
-        .fetch_optional(db)
-        .await?;
-        let (number, enforce_2fa) = row.ok_or(ApiError::NotFound)?;
+        let (level, rules) = rules_of(db, &caller, id).await?.ok_or(ApiError::NotFound)?;
         if !caller.sees_organization(id) {
             return Err(ApiError::NotFound);
         }
         caller.allows(scope)?;
-        let level = level(number);
-        if (enforce_2fa && !caller.has_2fa) || level < min {
+        rules.check(&caller, level)?;
+        if level < min {
             return Err(ApiError::Forbidden);
         }
         Ok(OrganizationAccess {
@@ -635,7 +694,8 @@ impl Accounts {
             return Err(ApiError::NotFound);
         }
         caller.allows(scope)?;
-        if (row.enforce_2fa && !caller.has_2fa) || level_here < min {
+        row.check(&caller)?;
+        if level_here < min {
             return Err(ApiError::Forbidden);
         }
         Ok(Reach {
@@ -820,7 +880,10 @@ impl Authorizer for Accounts {
         if http::bearer(headers).is_none() {
             return Err(ApiError::NotAuthenticated);
         }
-        let principal = self.principal(headers, scope.write).await?;
+        let mut principal = self.principal(headers, scope.write).await?;
+        if let Principal::User(caller) = &mut principal {
+            caller.reads_flags = scope == Scope::read("feature_flag");
+        }
         let named = match token {
             Some(token) => {
                 let team = self.directory.by_token(token).await?;

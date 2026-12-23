@@ -43,6 +43,13 @@ const BATCH_BYTES: usize = 24 << 20;
 const READS_AT_ONCE: usize = 8;
 /// Of one block or file, unpacked.
 const LARGEST: usize = 512 << 20;
+/// Of one block or file, as it is stored. Those of the source are a tenth of it at most.
+const LARGEST_READ: u64 = 128 << 20;
+/// Sessions of which the logs are read at once, and lines that one of them can have if all
+/// of them are too many.
+const LOGS_AT_ONCE: usize = 50;
+const LOGS: (u64, u64) = (200_000, 256 << 20);
+const MOST_LOGS: u64 = 50_000;
 /// Files of one session in the format v1.
 const MOST_FILES: usize = 20_000;
 
@@ -69,6 +76,14 @@ const UNEQUAL: (Severity, &str) = (
     "have lists of blocks of different lengths. They were copied, but may not be complete",
 );
 const REFUSED: (Severity, &str) = (WARNING, "cannot be stored here. They were not copied");
+const TOO_LONG: (Severity, &str) = (
+    WARNING,
+    "are longer than 512 MB. Only their first part was copied",
+);
+const TOO_MANY_LOGS: (Severity, &str) = (
+    WARNING,
+    "have more than 50,000 lines of the console, or very long ones. Not all of them were copied",
+);
 const NOT_READ: (Severity, &str) = (
     Severity::Blocker,
     "could not be read, since a store did not answer. Run the same command again",
@@ -229,6 +244,7 @@ async fn go(history: &History<'_>, is_check: bool, rest: bool) -> Result<Section
     let mut notes = Notes::default();
     let mut left: BTreeSet<(i64, String)> = copier.pinned.keys().cloned().collect();
     if let Some(index) = index {
+        unreadable(history, index, &mut notes).await?;
         let done = history.progress.units(copier.entity()).await?;
         for day in days(history, index).await? {
             let Some(here) = history.team(day.team, "recordings", day.sessions, &mut notes) else {
@@ -292,6 +308,32 @@ fn old_tables(history: &History<'_>, notes: &mut Notes) {
             });
         }
     }
+}
+
+/// Counts sessions whose ids are no text. They are left out everywhere.
+async fn unreadable(history: &History<'_>, index: &ChTable, notes: &mut Notes) -> Result<()> {
+    #[derive(Deserialize)]
+    struct Row {
+        team: i64,
+        count: i64,
+    }
+    let sql = format!(
+        "SELECT team_id AS team, toInt64(uniq(session_id)) AS count FROM {} \
+         WHERE NOT isValidUTF8(session_id) GROUP BY team ORDER BY team",
+        index.path()
+    );
+    let rows: Vec<Row> = history.source.clickhouse.query(sql).all().await?;
+    for Row { team, count } in rows {
+        notes.found.push(Finding {
+            severity: REFUSED.0,
+            entity: "recordings".into(),
+            item: format!("environment {team} ids"),
+            reason: REFUSED.1.into(),
+            count,
+            ids: None,
+        });
+    }
+    Ok(())
 }
 
 /// All of them, without a limit for the date: a delete is a row of its own on its own day.
@@ -414,7 +456,7 @@ async fn known(
     }
     let sessions: Vec<_> = sessions.iter().collect();
     let mut found = HashSet::new();
-    for part in sessions.chunks(500) {
+    for part in super::fitting(&sessions, 500, |(_, id)| id) {
         let sql = format!(
             "SELECT DISTINCT team_id, session_id FROM {} WHERE distinct_id != '' \
              AND session_id IN (SELECT arrayJoin({{ids:Array(String)}}))",
@@ -438,13 +480,13 @@ fn session_sql(index: &ChTable) -> String {
     };
     let first = |column: &str, name: &str, otherwise: &str| {
         if index.has(column) {
-            format!("ifNull(argMinMerge({column}), '') AS {name}")
+            format!("toValidUTF8(ifNull(argMinMerge({column}), '')) AS {name}")
         } else {
             format!("'{otherwise}' AS {name}")
         }
     };
     let blocks = if index.has("block_urls") {
-        "arrayMap(block -> block.2, arraySort(block -> block.1, arrayZip(\
+        "arrayMap(block -> toValidUTF8(block.2), arraySort(block -> block.1, arrayZip(\
          arrayResize(groupArrayArray(block_first_timestamps), length(groupArrayArray(block_urls))), \
          groupArrayArray(block_urls)))) AS urls, \
          toUInt8(length(groupArrayArray(block_urls)) = length(groupArrayArray(block_first_timestamps)) \
@@ -460,7 +502,7 @@ fn session_sql(index: &ChTable) -> String {
     };
     let columns = [
         "session_id AS id".to_owned(),
-        "anyIf(distinct_id, distinct_id != '') AS distinct_id".to_owned(),
+        "toValidUTF8(anyIf(distinct_id, distinct_id != '')) AS distinct_id".to_owned(),
         "toUnixTimestamp64Milli(min(min_first_timestamp)) AS start".to_owned(),
         blocks.to_owned(),
         days.to_owned(),
@@ -480,7 +522,7 @@ fn session_sql(index: &ChTable) -> String {
          AND toDate(min_first_timestamp) >= {{day:Date}} - 1 AND session_id IN \
          (SELECT session_id FROM {path} WHERE team_id = {{team:Int64}} \
          AND toDate(min_first_timestamp) = {{day:Date}} AND session_id > {{after:String}} \
-         AND distinct_id != '') AND distinct_id != '' GROUP BY session_id \
+         AND isValidUTF8(session_id) AND distinct_id != '') AND distinct_id != '' GROUP BY session_id \
          HAVING toDate(min(min_first_timestamp)) = {{day:Date}} ORDER BY session_id LIMIT {PAGE}",
         columns.join(", ")
     )
@@ -690,12 +732,26 @@ impl Copier<'_> {
         tally: &mut Tally,
         is_open: &mut bool,
     ) -> Result<i64> {
-        let ids: Vec<&str> = sessions.iter().map(|session| session.id.as_str()).collect();
+        // Anybody can send any text as an id. PostHog takes only these today.
+        let (sessions, bad): (Vec<_>, Vec<_>) =
+            { sessions.into_iter() }.partition(|session| app_replay::is_session_id(&session.id));
+        for session in bad {
+            tally.add(REFUSED, &session.id);
+        }
+        let ids: Vec<String> = sessions.iter().map(|session| session.id.clone()).collect();
         let starts = self.live_starts(here, &ids).await?;
-        let mut logs = self.console_logs(team, &ids).await?;
+        let mut logs = HashMap::new();
         let mut copied = 0;
         let (mut batch, mut size) = (Vec::new(), 0);
-        for session in sessions {
+        for (n, session) in sessions.into_iter().enumerate() {
+            if n % LOGS_AT_ONCE == 0 {
+                let next = &ids[n..ids.len().min(n + LOGS_AT_ONCE)];
+                let cut;
+                (logs, cut) = self.console_logs(team, next).await?;
+                for id in cut {
+                    tally.add(TOO_MANY_LOGS, id);
+                }
+            }
             let key = (team, session.id.clone());
             let start = DateTime::from_timestamp_millis(session.start).unwrap_or_default();
             // The limits of the type: some sources have retentions of many years.
@@ -723,7 +779,7 @@ impl Copier<'_> {
                 let late = late(&content.parts, live, self.history.config.limits.recent);
                 let since = self.history.finishing.map(|time| time.timestamp_millis());
                 let is_new = |window: &str| {
-                    let first = late.get(window).copied();
+                    let first = late.get(window).copied().flatten();
                     since.is_some_and(|since| first.is_some_and(|first| first > since))
                 };
                 if late.keys().any(|window| !is_new(window)) {
@@ -879,7 +935,7 @@ impl Copier<'_> {
     async fn live_starts(
         &self,
         team: TeamId,
-        sessions: &[&str],
+        sessions: &[String],
     ) -> Result<HashMap<String, HashMap<String, i64>>> {
         #[derive(Deserialize)]
         struct Row {
@@ -905,10 +961,40 @@ impl Copier<'_> {
         Ok(found)
     }
 
+    /// By session, and the sessions of which some are left out.
     async fn console_logs(
         &self,
         team: i64,
-        sessions: &[&str],
+        sessions: &[String],
+    ) -> Result<(HashMap<String, Vec<ConsoleLog>>, Vec<String>)> {
+        let (mut found, mut cut) = (HashMap::new(), Vec::new());
+        let mut parts = vec![sessions];
+        while let Some(part) = parts.pop() {
+            match self.logs_of(team, part, false).await {
+                Ok(logs) => found.extend(logs),
+                Err(HistoryError::Source(error)) if error.is_limit() && part.len() > 1 => {
+                    let (first, second) = part.split_at(part.len() / 2);
+                    parts.extend([second, first]);
+                }
+                Err(HistoryError::Source(error)) if error.is_limit() => {
+                    cut.extend_from_slice(part);
+                    match self.logs_of(team, part, true).await {
+                        Ok(logs) => found.extend(logs),
+                        Err(HistoryError::Source(error)) if error.is_limit() => {}
+                        Err(error) => return Err(error),
+                    }
+                }
+                Err(error) => return Err(error),
+            }
+        }
+        Ok((found, cut))
+    }
+
+    async fn logs_of(
+        &self,
+        team: i64,
+        sessions: &[String],
+        is_cut: bool,
     ) -> Result<HashMap<String, Vec<ConsoleLog>>> {
         #[derive(Deserialize)]
         struct Row {
@@ -924,20 +1010,28 @@ impl Copier<'_> {
         if sessions.is_empty() {
             return Ok(found);
         }
+        let (message, limit) = if is_cut {
+            let limit = format!("LIMIT {MOST_LOGS}");
+            ("toValidUTF8(substring(message, 1, 4000))", limit)
+        } else {
+            ("toValidUTF8(message)", String::new())
+        };
         let sql = format!(
             "SELECT log_source_id AS session_id, \
              toUnixTimestamp64Milli(toDateTime64(timestamp, 3)) AS timestamp, \
-             toString(level) AS level, toValidUTF8(message) AS message FROM {} \
+             toString(level) AS level, {message} AS message FROM {} \
              WHERE team_id = {{team:Int64}} AND log_source = 'session_replay' \
              AND log_source_id IN (SELECT arrayJoin({{ids:Array(String)}})) \
-             ORDER BY session_id, timestamp",
+             ORDER BY session_id, timestamp, message {limit}",
             table.path()
         );
         let query = self.history.source.clickhouse.query(sql);
         let query = query
             .setting("prefer_column_name_to_alias", 1)
             .param("team", team)
-            .param_array("ids", sessions.iter().copied());
+            .max_rows(LOGS.0)
+            .max_bytes(LOGS.1)
+            .param_array("ids", sessions.iter().cloned());
         for row in query.all::<Row>().await? {
             let level = match row.level.to_ascii_lowercase().as_str() {
                 "error" => "error",
@@ -1003,6 +1097,10 @@ impl Copier<'_> {
                 content.problems.push(BAD_URL);
                 continue;
             };
+            if range.end.saturating_sub(range.start) > LARGEST_READ {
+                content.problems.push(BLOCK_DAMAGED);
+                continue;
+            }
             let mut stores = Vec::new();
             for (index, store) in self.history.source.stores.iter().enumerate() {
                 let name = (index, format!("{bucket}/{key}"));
@@ -1040,12 +1138,14 @@ impl Copier<'_> {
             .into_iter()
             .map(|(url, bucket, key, range, stores)| async move {
                 let mut problem = BLOCK_MISSING;
-                for store in stores {
+                let mut stores = stores.into_iter();
+                while let Some(store) = stores.next() {
                     match store.read(&bucket, &key, range.clone()).await {
-                        Ok(data) => match decode(&data) {
-                            Some(windows) => return Ok((url, Ok(windows))),
-                            None => problem = BLOCK_DAMAGED,
-                        },
+                        // Unpacked only when it is its turn, or eight would be in memory.
+                        Ok(data) if snap::raw::decompress_len(&data).is_ok() => {
+                            return Ok((url, Ok((data, bucket, key, range, stores))));
+                        }
+                        Ok(_) => problem = BLOCK_DAMAGED,
                         Err(error) if error.is_fatal() => return Err(error),
                         Err(_) => problem = NOT_READ,
                     }
@@ -1054,8 +1154,37 @@ impl Copier<'_> {
             });
         let mut reads = futures::stream::iter(reads).buffered(READS_AT_ONCE);
         let mut problems = BTreeSet::new();
+        let mut size = 0;
         while let Some(read) = reads.next().await {
-            match read? {
+            let (url, data) = read?;
+            let read = match data {
+                Err(problem) => Err(problem),
+                Ok((data, bucket, key, range, stores)) => {
+                    size += snap::raw::decompress_len(&data).unwrap_or(0);
+                    if size > LARGEST && !content.parts.is_empty() {
+                        Err(TOO_LONG)
+                    } else {
+                        let mut windows = decode(&data).ok_or(BLOCK_DAMAGED);
+                        // It can be whole in another store.
+                        for store in stores {
+                            if windows.is_ok() {
+                                break;
+                            }
+                            match store.read(&bucket, &key, range.clone()).await {
+                                Ok(data) => windows = decode(&data).ok_or(BLOCK_DAMAGED),
+                                Err(error) if error.is_fatal() => return Err(error.into()),
+                                Err(_) => windows = Err(NOT_READ),
+                            }
+                        }
+                        windows
+                    }
+                }
+            };
+            match (url, read) {
+                (_, Err(TOO_LONG)) => {
+                    problems.insert(TOO_LONG);
+                    break;
+                }
                 (url, Ok(windows)) => {
                     let stored = parse_url(&url).and_then(|(_, key, _)| stored(key));
                     let parts = windows.into_iter().map(|(window, lines)| Part {
@@ -1102,6 +1231,20 @@ impl Copier<'_> {
                 let mut windows = Windows::default();
                 let mut problems = BTreeSet::new();
                 for (key, size) in keys {
+                    if size > LARGEST_READ {
+                        problems.insert(BLOCK_DAMAGED);
+                        continue;
+                    }
+                    if windows
+                        .0
+                        .values()
+                        .map(|(lines, _)| lines.len())
+                        .sum::<usize>()
+                        > LARGEST
+                    {
+                        problems.insert(TOO_LONG);
+                        break;
+                    }
                     match store.read(bucket, &key, 0..size).await {
                         Ok(data) => {
                             if !windows.add(&data) {
@@ -1147,6 +1290,10 @@ impl Copier<'_> {
         }
         let mut teams: BTreeMap<TeamId, Vec<String>> = BTreeMap::new();
         for (team, session) in deleted(self.history, index).await? {
+            // Nothing with another id is stored here, and it would hold up the deletion.
+            if !app_replay::is_session_id(&session) {
+                continue;
+            }
             if let Some(here) = self.history.teams.copied.get(&team) {
                 teams.entry(*here).or_default().push(session);
             }
@@ -1291,25 +1438,27 @@ fn stored(key: &str) -> Option<i64> {
 }
 
 /// Windows that are not here, but may still come: those that the source has stored only
-/// now. With the time of their first event.
+/// now. With the time of their first event, unless the clock of the client is ahead: then
+/// nobody knows from when they are.
 fn late(
     parts: &[Part],
     live: Option<&HashMap<String, i64>>,
     recent: std::time::Duration,
-) -> HashMap<String, i64> {
+) -> HashMap<String, Option<i64>> {
     let now = Utc::now();
     let recent = (now - recent).timestamp_millis();
-    let mut windows: HashMap<String, (i64, i64)> = HashMap::new();
+    let mut windows: HashMap<String, (i64, i64, bool)> = HashMap::new();
     for part in parts {
         if live.is_some_and(|live| live.contains_key(&part.window)) {
             continue;
         }
         let window = windows
             .entry(part.window.clone())
-            .or_insert((i64::MAX, i64::MIN));
+            .or_insert((i64::MAX, i64::MIN, false));
         let lines = part.lines.split(|byte| *byte == b'\n');
         for time in lines.filter_map(time_of) {
             window.0 = window.0.min(time);
+            window.2 |= time > part.stored.unwrap_or(now.timestamp_millis());
             // The clock of a client can be wrong.
             if part.stored.is_none() && time <= now.timestamp_millis() {
                 window.1 = window.1.max(time);
@@ -1317,8 +1466,11 @@ fn late(
         }
         window.1 = window.1.max(part.stored.unwrap_or(i64::MIN));
     }
-    let late = windows.into_iter().filter(|(_, (_, last))| *last > recent);
-    late.map(|(window, (first, _))| (window, first)).collect()
+    let late = windows
+        .into_iter()
+        .filter(|(_, (_, last, _))| *last > recent);
+    late.map(|(window, (first, _, is_ahead))| (window, (!is_ahead).then_some(first)))
+        .collect()
 }
 
 /// The time of an event, if it has one.
@@ -1411,4 +1563,25 @@ fn to_blocks(
         block.console_logs = logs.take().unwrap_or_default();
     }
     (blocks, is_cut)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_client_whose_clock_is_ahead_does_not_make_an_old_recording_new() {
+        let now = Utc::now().timestamp_millis();
+        let part = |window: &str, time: i64| Part {
+            window: window.into(),
+            lines: format!("[\"{window}\",{{\"timestamp\":{time}}}]").into(),
+            stored: Some(now - 1000),
+            name: String::new(),
+        };
+        // The first was recorded a minute ago by a clock that is an hour ahead.
+        let parts = [part("ahead", now + 3_540_000), part("right", now - 60_000)];
+        let late = late(&parts, None, std::time::Duration::from_secs(900));
+        assert_eq!(late.get("ahead"), Some(&None));
+        assert_eq!(late.get("right"), Some(&Some(now - 60_000)));
+    }
 }

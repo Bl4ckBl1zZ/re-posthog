@@ -14,11 +14,12 @@ here=$(dirname "$(readlink -f "$0")")
 BOAT=/mnt/c/Users/user/.ascii/bin/boat.exe
 WINTAR=/mnt/c/Windows/System32/tar.exe
 GIT="/mnt/c/Program Files/Git/cmd/git.exe"
-# The user allowed any size and number on 2026-12-23, if none runs idle. The limit
-# of 100 hours for the whole job stays; a large VM uses two in an hour.
-TYPE=large RATE=2 MAX_VMS=20 MAX_HOURS=100 start=1
+# The user allowed any size and number on 2026-12-23, if none runs idle, and 300 hours
+# for the whole job. 295 leaves room for what is billed late; a large VM uses two in an
+# hour.
+TYPE=large RATE=2 MAX_VMS=24 MAX_HOURS=295 start=1
 # Set while the hours are used up: a job would extend the time of its VM past the limit.
-closed=1
+closed=
 MIN_PLAN_HOURS=300   # never start a VM below this
 TTL=3600
 MIN_LEFT=1200        # a job starts with at least this many seconds left

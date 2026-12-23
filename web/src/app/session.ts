@@ -22,6 +22,9 @@ export interface CurrentProject {
   /** May change this project and its environments. */
   isProjectAdmin: boolean
   isOwner: boolean
+  canCreateProjects: boolean
+  /** Those who are no administrators invite members only, and see only their own invites. */
+  canInvite: boolean
 }
 
 /** Organisation, project and environment of the page, with what this person may do. */
@@ -44,5 +47,7 @@ export function useCurrentProject(): CurrentProject {
     isAdmin: level >= LEVELS.admin,
     isProjectAdmin: project.effective_membership_level >= LEVELS.admin,
     isOwner: level >= LEVELS.owner,
+    canCreateProjects: level >= LEVELS.admin || organization.members_can_create_projects,
+    canInvite: level >= LEVELS.admin || organization.members_can_invite,
   }
 }

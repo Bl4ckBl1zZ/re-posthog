@@ -83,6 +83,43 @@ seen in the second. At the end:
 - no jobs or deliveries wait, none failed for good, nothing ended by itself or ran out of memory
 - no container has used more disk than its budget, which grows with the number of events: `BUDGETS` in `tests/soak/run.ts`
 
+## Results of the loss tests
+
+23 December 2026. The question: is every event that the server acknowledged in ClickHouse, once, whatever breaks? The real
+server and databases ran on a PC (WSL, 3 GB for the job) at 300 events a second, with recordings and flags. Every
+acknowledged event and recording was looked up by its id. The content was compared for every second event of the clock
+jumps, and for every eighth to tenth of the other runs.
+
+| Test | Version | Events found of acknowledged | Recordings | Missing | Twice |
+|---|---|---|---|---|---|
+| 10 minutes without Postgres | `b74d19ab` | 183,900 of 183,900 | 1,839 of 1,839 | 0 | 0 |
+| 10 minutes without ClickHouse | `b74d19ab` | 183,900 of 183,900 | 1,839 of 1,839 | 0 | 0 |
+| 10 minutes without both | `b74d19ab` | 183,900 of 183,900 | 1,839 of 1,839 | 0 | 0 |
+| Clock of the app up to 3 days off, 3 seeds | `c4476fa7` | 67,500 of 67,500 | 675 of 675 | 0 | 0 |
+| Random kills of the three and power cuts, 7 seeds of 8 minutes, 301 disturbances, 53 of them power cuts | `c4476fa7` | 1,008,000 of 1,008,000 | 10,080 of 10,080 | 0 | 0 |
+| Every kind of disturbance once: hanging and slow databases, full disks, kills during a change of the schemas, and the above | master of that day | 86,700 of 86,700 | | 0 | 0 |
+
+The last two rows, and the clock jumps, ran with the settings of `deploy/compose.yml`. Two of the seven seeds first broke
+off, and compared nothing, because the test mounted a disk again that the machine had not released. They count only as repeated.
+
+**The disk log alone** ran against a simulated disk that loses power, fails and reorders what was not synced: 3,444,000 random
+cases in 75 minutes on `b74d19ab`, 0 failures. Shorter runs before had found three ways to lose events, all fixed: an
+error of the disk that only one of two threads saw, names of files that only looked stored after a failed start, and a
+first repair of that which could hide the whole log.
+
+**Not covered:**
+- A real disk with errors, and a real loss of power. Errors of the disk were only simulated for the log. The power cut
+  stops the file system (ext4) without writing the rest; it cannot show a disk that reports a sync before it is done.
+- Other file systems than ext4, network disks, and files on S3.
+- A disk that is lost, or a server with one. Then what was not yet in a backup is gone.
+- Longer outages than 10 minutes. The log refuses events with 503 when it is full (`LOG_MAX_BYTES`), and SDKs keep them for
+  a limited time.
+- Changes made after the versions above. `crash --quick` repeats every kind in 6 minutes.
+
+**Known limits:** an event that an SDK sends again after its clock, or that of the server, jumped by days is stored on both days.
+A copy of the data directory that was made by hand from a running server is refused if Postgres knows newer events, but
+that is noted only every 10 seconds, so after a crash the last ones may be missing unnoticed.
+
 ## Browser tests
 Write them in `tests/e2e/specs`, and import `test` from `../fixtures.ts`, which explains itself. Each test gets its own user,
 organisation and project, is signed in, and has:

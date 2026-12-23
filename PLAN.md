@@ -9,28 +9,27 @@ reviews, everything straight to master. Rules for agents: [docs/work/RULES.md](d
 Every area of v1, v2 and v3 is on master. All 1,371 server tests pass together at b61a3dd3
 (2026-12-23, 07:26). The user wants to hear "ready to replace PostHog" only after all of:
 
-| Before the switch-over | Who | State 2026-12-23, 09:40 |
+| Before the switch-over | Who | State 2026-12-23, 11:10 |
 |---|---|---|
 | Disk log: random model, 75 min | A1 | 3,444,000 cases, 0 failed (b74d19ab) |
 | 21 disturbances on the shipped settings | H2 | passed: 86,700 events, 867 recordings, none missing or doubled |
 | 10-minute outages: Postgres, ClickHouse, both | A1 | passed: 3 x 183,900 events, 0 missing, 0 doubled |
-| Clock jumps, random kills with more seeds | A1 | clocks 3 of 3; kills 3 of 5 (432,000 events, 0 missing, 0 doubled), 2 broke off and are repeated |
+| Clock jumps, random kills with more seeds | A1 | passed: 67,500 events with clock jumps, 1,008,000 events with 301 kills and power cuts (7 seeds), 0 missing, 0 doubled; `crash --quick` once more on the final commit |
 | Broken disk, wrong or missing log, full disk with real images | P1 | passed on b74d19ab; local release build is open |
 | Whole move and rollback with the real PostHog | G1, A3, H1 | passed 09:39 with synthetic data: 20 of 20 insights and 800 flag results equal, cutover without an unexpected blocker, rollback command run (clients were not really pointed back) |
-| Compare with the 4th snapshot (1,800 questions) | H1 | 108 differ (154 before); 66 of them web analytics and experiments |
+| Compare with the 4th snapshot (1,800 questions) | H1 | 1 of 1,807 insight questions differs (154 this morning), E1's fix is queued; 1,331 plainly equal, 428 by a rule (60 of them really another answer, 49 of those recounted from raw events), 47 refused by PostHog. Events, persons, groups: 0 of 10,485 differ. SQL questions: next session |
 | Browser tests on the stack of deploy/compose.yml | H2 | 55 of 55; experiments to be added |
 | Speed at 90 million events, 5 people with 20 tiles | N1, E1, N3, N5 | one command, over an hour; needs a VM or a quiet PC |
 | Resources: full length, 15 million events | D1 | script ready |
 | Soak, 6 hours | C2 | 3-minute trial |
-| Security review | N9 (all), C1 (routes), C2 (outgoing) | running |
+| Security review | N9 (all), C1 (second reader), C2 (outgoing) | two high findings fixed (memory of the AI intake); attack suite queued |
 | Deleting whole projects | B1, C1 | on master; test of the whole way queued |
 | Logs: copy from PostHog, SQL, alerts | N8 | running |
 | Gaps of experiments, surveys, recordings pages | N2, N6, R1 | running |
 | docs/differences.md, currency rates to today | N7 | running |
 | Release for amd64 and arm64, migrations frozen, final report, clean-up | orchestrator, P1 | last |
 
-VM hours are used up and GitHub refuses runs (its minutes are over), so everything runs in the
-four local slots. Production mirror, copy and cutover each need the user's approval.
+gate as a fourth service, since no data loss comes first. Later the same day: back to three services, since a proxy that waits (Traefik in Dokploy, Caddy) loses nothing either in the first measurement; the gate is optional and off, pending the Dokploy trial. GitHub refuses runs (its billing). Production mirror, copy and cutover each need the user's approval.
 
 ## Machine facts (measured 2026-12-22)
 - WSL distro `rewrite` (Ubuntu 24.04, systemd), disk in `C:\Users\user\rewrite\wsl`

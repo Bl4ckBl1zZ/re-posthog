@@ -16,15 +16,18 @@ if [[ -z ${KEEP:-} ]]; then trap 'docker rm -fv "$name" > /dev/null 2>&1 || true
 docker run -d --name "$name" --label job=rewrite --label lane=pack --privileged --memory 5g --tmpfs /run -v /var/lib/docker -v /etc/dokploy \
   -v "$PWD:/source:ro" analytics:dokploy-machine bash -c '
     mkdir /sys/fs/cgroup/init
-    xargs -rn1 < /sys/fs/cgroup/cgroup.procs > /sys/fs/cgroup/init/cgroup.procs 2> /dev/null || true
-    sed "s/ / +/g; s/^/+/" < /sys/fs/cgroup/cgroup.controllers > /sys/fs/cgroup/cgroup.subtree_control
+    # Refused as long as a process is left in the first, and new ones can still appear.
+    until grep -q memory /sys/fs/cgroup/cgroup.subtree_control; do
+      while read -r id; do echo "$id" > /sys/fs/cgroup/init/cgroup.procs || true; done < /sys/fs/cgroup/cgroup.procs
+      sed "s/ / +/g; s/^/+/" < /sys/fs/cgroup/cgroup.controllers > /sys/fs/cgroup/cgroup.subtree_control || sleep 0.1
+    done 2> /dev/null
     # The installer refuses containers.
     rm -f /.dockerenv
     exec dockerd --registry-mirror https://mirror.gcr.io' > /dev/null
 for _ in {1..60}; do if docker exec "$name" docker info > /dev/null 2>&1; then break; fi; sleep 1; done
 docker exec "$name" docker info > /dev/null 2>&1 || { docker logs --tail 20 "$name"; exit 1; }
 docker save "$1" | docker exec -i "$name" docker load -q
-docker exec -e THROW_AWAY=1 "$name" bash /source/deploy/test/dokploy.sh "$1" || {
+docker exec -e THROW_AWAY=1 -e FORM="${FORM:-compose}" "$name" bash /source/deploy/test/dokploy.sh "$1" || {
   docker exec "$name" bash -c 'docker service ls; docker ps -a --format "{{.Names}} {{.Status}}"; free -m | head -2' || true
   exit 1
 }

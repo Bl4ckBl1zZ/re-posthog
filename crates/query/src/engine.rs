@@ -1067,6 +1067,17 @@ impl QueryEngine for Engine {
         self.queue.stop();
     }
 
+    fn with_overrides(&self, request: &QueryRequest) -> Result<Value, ApiError> {
+        let node = unwrap(&request.query);
+        if node["kind"] != "ActorsQuery" {
+            let detail = "Only the persons of an insight can be saved with filters of a dashboard.";
+            return Err(ApiError::invalid("filters_override", detail));
+        }
+        // Variables are only for SQL, which has no list of persons. The list of an insight
+        // does not use them either.
+        laid_under(node, request)
+    }
+
     async fn people(&self, team: TeamId, query: &Value) -> Result<People, ApiError> {
         let node = unwrap(query);
         let target = self.target(team).await?;

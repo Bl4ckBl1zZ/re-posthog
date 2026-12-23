@@ -3,6 +3,7 @@
 //! trees never get deeper than [`MAX_DEPTH`].
 
 use super::ast::*;
+use super::build;
 use super::error::{Error, Result, Span};
 use super::lexer::{Spanned, Token, tokenize};
 use super::stack::with_stack;
@@ -116,6 +117,42 @@ pub fn parse_order_by(text: &str) -> Result<OrderBy> {
         parser.end()?;
         Ok(order)
     })
+}
+
+/// `numbers(count)` and `numbers(first, count)`: a table with the column `number`.
+fn numbers(mut args: Vec<Expr>, span: Span) -> Result<TableSource> {
+    let count = args.pop();
+    let (Some(count), first, None) = (count, args.pop(), args.pop()) else {
+        return Err(Error::new("`numbers` takes 1 or 2 arguments.", span));
+    };
+    let range = match first {
+        Some(first) => {
+            let end = ExprKind::Arithmetic {
+                op: ArithmeticOp::Add,
+                left: Box::new(first.clone()),
+                right: Box::new(count),
+            };
+            build::call("range", [first, end.into()])
+        }
+        None => build::call("range", [count]),
+    };
+    let column = Column {
+        expr: build::call("arrayJoin", [range]),
+        alias: Some("number".to_owned()),
+    };
+    let select = Select {
+        columns: vec![column],
+        ..Select::default()
+    };
+    Ok(TableSource::Query(Box::new(Query {
+        with: vec![],
+        body: Body::Select(Box::new(select)),
+        order_by: vec![],
+        limit_by: None,
+        limit: None,
+        offset: None,
+        span,
+    })))
 }
 
 struct Parser {
@@ -783,13 +820,19 @@ impl Parser {
             while self.symbol(".") {
                 name = format!("{name}.{}", self.name("a table")?);
             }
-            if self.is_symbol("(") {
+            if self.is_symbol("(") && name == "numbers" {
+                self.at += 1;
+                let args = self.comma_list(Self::expr)?;
+                self.expect(")")?;
+                numbers(args, self.since(start))?
+            } else if self.is_symbol("(") {
                 let span = self.since(start);
                 let message = format!("Table functions such as `{name}()` are not supported.");
                 return Err(Error::new(message, span)
-                    .suggest("Use `SELECT arrayJoin(range(n))` for a series of numbers."));
+                    .suggest("For a series of numbers, write `numbers(n)`."));
+            } else {
+                TableSource::Name(name)
             }
-            TableSource::Name(name)
         };
         let span = self.since(start);
         // Duplicates are always left out, so this asks for nothing else.

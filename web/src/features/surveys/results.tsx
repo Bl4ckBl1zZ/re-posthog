@@ -97,7 +97,7 @@ export function Results({ survey, filter }: ResultsProps) {
   )
 }
 
-function Tile({ label, children }: { label: string; children: ReactNode }) {
+export function Tile({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="rounded-lg border border-line bg-surface px-4 py-3">
       <dt className="text-xs text-muted">{label}</dt>

@@ -4,6 +4,7 @@ import { useState } from 'react'
 
 import { useMutation } from '@/api/mutation'
 import { useTeamId } from '@/app/session'
+import { Badge } from '@/components/badge'
 import { Button, IconButton } from '@/components/button'
 import { ConfirmDialog } from '@/components/dialog'
 import { Panel } from '@/components/page'
@@ -12,7 +13,7 @@ import { type Column, DataTable } from '@/components/table'
 import { toast } from '@/components/toast'
 
 import { deleteSharedMetric, keys, type Metric, saveSharedMetric, type SharedMetric, sharedMetricsQuery } from './api'
-import { METRIC_TYPES } from './metric'
+import { isOld, METRIC_TYPES } from './metric'
 import { MetricDialog } from './metric-dialog'
 
 export function SharedMetrics() {
@@ -53,7 +54,8 @@ export function SharedMetrics() {
     {
       id: 'type',
       header: 'Type',
-      cell: ({ query }) => METRIC_TYPES.find(({ value }) => value === query.metric_type)?.label ?? query.metric_type,
+      cell: ({ query }) =>
+        isOld(query) ? <Badge tone="warning">Cannot be calculated</Badge> : METRIC_TYPES.find(({ value }) => value === query.metric_type)?.label ?? query.metric_type,
     },
     {
       id: 'experiments',
@@ -99,7 +101,7 @@ export function SharedMetrics() {
       <MetricDialog
         open={editing !== null}
         onOpenChange={(next) => !next && setEditing(null)}
-        title={current ? 'Edit shared metric' : 'New shared metric'}
+        title={current === null ? 'New shared metric' : isOld(current.query) ? 'Replace shared metric' : 'Edit shared metric'}
         metric={current && { ...current.query, name: current.name }}
         named
         onSave={save.mutate}

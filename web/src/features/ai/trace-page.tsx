@@ -192,7 +192,7 @@ function Conversation({ title, messages }: { title: string; messages: Message[] 
       <ol className="flex flex-col gap-2">
         {messages.map(({ role, parts }, index) => (
           <li key={index} className={cx('rounded-md border border-line px-3 py-2', title === 'Output' ? 'bg-accent-soft' : 'bg-sunken')}>
-            <p className="text-xs font-medium text-muted">{ROLES[role] ?? role}</p>
+            <p className="text-xs font-medium text-muted">{Object.hasOwn(ROLES, role) ? ROLES[role] : role}</p>
             {parts.map((part, at) => (
               <PartView key={at} part={part} />
             ))}

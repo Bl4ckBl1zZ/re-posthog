@@ -1,5 +1,6 @@
 use std::io::Write as _;
 use std::path::PathBuf;
+use std::process::ExitCode;
 
 use anyhow::{Context as _, bail};
 use app_core::config::Config;
@@ -11,8 +12,17 @@ use tokio_util::sync::CancellationToken;
 #[global_allocator]
 static ALLOCATOR: tikv_jemallocator::Jemalloc = tikv_jemallocator::Jemalloc;
 
+fn main() -> anyhow::Result<ExitCode> {
+    // The server starts itself as this. It gets no settings and no other threads.
+    if std::env::args().nth(1).as_deref() == Some(app_errors::READER) {
+        return Ok(app_errors::read_source_map());
+    }
+    run()?;
+    Ok(ExitCode::SUCCESS)
+}
+
 #[tokio::main]
-async fn main() -> anyhow::Result<()> {
+async fn run() -> anyhow::Result<()> {
     let filter = tracing_subscriber::EnvFilter::try_from_default_env();
     // Standard output is for results, such as those of `migrate`.
     tracing_subscriber::fmt()

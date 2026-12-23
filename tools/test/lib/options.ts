@@ -15,6 +15,7 @@ const { values, positionals } = parseArgs({
     outage: { type: "string" },
     only: { type: "string" },
     cpus: { type: "string" },
+    gate: { type: "boolean", default: false },
     events: { type: "string" },
     image: { type: "string" },
   },
@@ -27,6 +28,8 @@ export const only = values.only;
 /** For `soak`: a built image instead of the binary. */
 export const image = values.image;
 export const minutes = values.minutes ? Number(values.minutes) : undefined;
+/** With the optional proxy in front of the app. */
+export const gate = values.gate;
 /** For the whole stack in `budget`. Fewer than 2 stand for 2 slower ones. */
 export const cpuLimit = values.cpus ? Number(values.cpus) : 2;
 /** Events, in millions, that `budget` finds there. */

@@ -7,6 +7,14 @@ const manager = Base.createToastManager()
 export const toast = {
   success: (title: string, description?: string) =>
     manager.add({ title, type: 'success', ...(description !== undefined && { description }) }),
+  /** With a button that takes it back. Stays longer, as someone has to read it first. */
+  undoable: (title: string, undo: () => void) => {
+    const onClick = () => {
+      manager.close(id)
+      undo()
+    }
+    const id = manager.add({ title, type: 'success', timeout: 10_000, actionProps: { children: 'Undo', onClick } })
+  },
   /**
    * Stays longer. Not `priority: 'high'`: that hides the toast from screen readers, while its button can
    * still get focus.
@@ -39,6 +47,7 @@ function List() {
           <Base.Title className="font-medium" />
           <Base.Description className="text-muted" />
         </div>
+        <Base.Action className="rounded-sm px-1 font-medium text-accent hover:underline" />
         <Base.Close aria-label="Dismiss" className="rounded-sm p-0.5 text-muted hover:text-text">
           <X size={14} aria-hidden />
         </Base.Close>

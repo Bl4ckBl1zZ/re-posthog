@@ -1,6 +1,6 @@
 //! Events as they are stored, and what templates see of them.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 
 use app_core::clickhouse::{self, ClickHouse};
 use app_core::context::Context;
@@ -52,12 +52,18 @@ struct Row {
     person_time: i64,
     person_properties: String,
     groups: [String; 5],
+    /// Bytes of the texts. They are left out if there are more than was asked for.
+    size: i64,
 }
 
 const COLUMNS: &str = "uuid, event, distinct_id, toInt64(toUnixTimestamp64Micro(timestamp)) AS time, \
-     properties, elements_chain, person_id, \
-     toInt64(toUnixTimestamp64Milli(person_created_at)) AS person_time, person_properties, \
-     [group_0, group_1, group_2, group_3, group_4] AS groups";
+     person_id, toInt64(toUnixTimestamp64Milli(person_created_at)) AS person_time, \
+     [group_0, group_1, group_2, group_3, group_4] AS groups, \
+     toInt64(length(events.properties) + length(events.person_properties) \
+         + length(events.elements_chain)) AS size, \
+     if(size <= {most:Int64}, events.properties, '') AS properties, \
+     if(size <= {most:Int64}, events.person_properties, '') AS person_properties, \
+     if(size <= {most:Int64}, events.elements_chain, '') AS elements_chain";
 
 fn object(json: String) -> Properties {
     let json = if json.is_empty() { "{}".into() } else { json };
@@ -82,47 +88,97 @@ impl From<Row> for Event {
 }
 
 /// Uuids in one request.
-const CHUNK: usize = 500;
+pub const AT_ONCE: usize = 500;
+/// Events up to this size are always loaded: 500 of them have 16 MB.
+const SMALL: i64 = 32 << 10;
+/// For those that are larger, together. An event can have many megabytes, and takes several
+/// times as much once it is read.
+const LARGE: i64 = 8 << 20;
 
-/// Those that are stored, by uuid.
+#[derive(Default)]
+pub struct Loaded {
+    pub events: HashMap<Uuid, Event>,
+    /// They are stored, but too large to be loaded with the others. Ask again without those
+    /// that are done: each call loads at least one.
+    pub left: HashSet<Uuid>,
+}
+
+/// Those that are stored, by uuid. For up to [`AT_ONCE`].
 pub async fn load(
     clickhouse: &ClickHouse,
     team: TeamId,
     refs: &[EventRef],
-) -> Result<HashMap<Uuid, Event>, clickhouse::Error> {
-    let mut found = HashMap::new();
-    for refs in refs.chunks(CHUNK) {
-        let days: BTreeSet<String> = refs
-            .iter()
-            .map(|event| event.timestamp.format("%Y-%m-%d").to_string())
-            .collect();
-        // Dates that the table keeps as others are found by their uuid alone.
-        let in_range = refs.iter().all(|event| {
-            let year = event.timestamp.format("%Y").to_string().parse::<i32>();
-            year.is_ok_and(|year| (1971..2149).contains(&year))
-        });
-        let days_too = match in_range {
-            true => "AND toDate(timestamp) IN {days:Array(Date)}",
-            false => "",
-        };
-        let sql = format!(
-            "SELECT {COLUMNS} FROM events \
-             WHERE team_id = {{team:Int64}} {days_too} AND uuid IN {{uuids:Array(UUID)}} \
-             ORDER BY version DESC LIMIT 1 BY uuid"
-        );
-        let statement = clickhouse
-            .statement(sql)
-            .param("team", team)
-            .param_array("days", days)
-            .param_array("uuids", refs.iter().map(|event| event.uuid.to_string()));
-        for row in statement.rows::<Row>().await? {
-            found.insert(row.uuid, row.into());
+) -> Result<Loaded, clickhouse::Error> {
+    let mut loaded = Loaded::default();
+    if refs.is_empty() {
+        return Ok(loaded);
+    }
+    let all: Vec<&EventRef> = refs.iter().collect();
+    let mut large = HashMap::new();
+    for row in read(clickhouse, team, &all, SMALL).await? {
+        if row.size > SMALL {
+            large.insert(row.uuid, row.size);
+        } else {
+            loaded.events.insert(row.uuid, row.into());
         }
     }
-    Ok(found)
+    let (mut now, mut size) = (vec![], 0);
+    for event in refs {
+        // Each once, in the order in which they were asked for.
+        let Some(own) = large.remove(&event.uuid) else {
+            continue;
+        };
+        if now.is_empty() || size + own <= LARGE {
+            size += own;
+            now.push(event);
+        } else {
+            loaded.left.insert(event.uuid);
+        }
+    }
+    if !now.is_empty() {
+        let rows = read(clickhouse, team, &now, i64::MAX).await?;
+        let rows = rows.into_iter().map(|row| (row.uuid, row.into()));
+        loaded.events.extend(rows);
+    }
+    Ok(loaded)
 }
 
-/// The newest events of the last days with one of these names, for tests.
+async fn read(
+    clickhouse: &ClickHouse,
+    team: TeamId,
+    refs: &[&EventRef],
+    most: i64,
+) -> Result<Vec<Row>, clickhouse::Error> {
+    let days: BTreeSet<String> = refs
+        .iter()
+        .map(|event| event.timestamp.format("%Y-%m-%d").to_string())
+        .collect();
+    // Dates that the table keeps as others are found by their uuid alone.
+    let in_range = refs.iter().all(|event| {
+        let year = event.timestamp.format("%Y").to_string().parse::<i32>();
+        year.is_ok_and(|year| (1971..2149).contains(&year))
+    });
+    let days_too = match in_range {
+        true => "AND toDate(timestamp) IN {days:Array(Date)}",
+        false => "",
+    };
+    // The texts are left out before anything is sorted, which needs all of it in memory.
+    let sql = format!(
+        "SELECT * EXCEPT (version) FROM (SELECT {COLUMNS}, version FROM events \
+         WHERE team_id = {{team:Int64}} {days_too} AND uuid IN {{uuids:Array(UUID)}}) \
+         ORDER BY version DESC LIMIT 1 BY uuid"
+    );
+    let statement = clickhouse
+        .statement(sql)
+        .param("team", team)
+        .param("most", most)
+        .param_array("days", days)
+        .param_array("uuids", refs.iter().map(|event| event.uuid.to_string()));
+    statement.rows::<Row>().await
+}
+
+/// The newest events of the last days with one of these names, for tests. Without very
+/// large ones: there are up to 100.
 pub async fn latest(
     clickhouse: &ClickHouse,
     team: TeamId,
@@ -135,12 +191,14 @@ pub async fn latest(
     let sql = format!(
         "SELECT {COLUMNS} FROM events WHERE team_id = {{team:Int64}} \
          AND toDate(timestamp) >= today() - 7 AND timestamp <= now() + INTERVAL 1 HOUR {names_too} \
+         AND size <= {{most:Int64}} \
          ORDER BY toDate(events.timestamp) DESC, events.timestamp DESC LIMIT 100"
     );
     let names = names.into_iter().flatten();
     let statement = clickhouse
         .statement(sql)
         .param("team", team)
+        .param("most", LARGE / 32)
         .param_array("names", names);
     let rows = statement.rows::<Row>().await?;
     Ok(rows.into_iter().map(Event::from).collect())

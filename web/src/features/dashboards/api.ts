@@ -67,11 +67,13 @@ export interface TileButton {
   style?: 'primary' | 'secondary'
 }
 
-/** One of PostHog's lists on a dashboard. Its settings are kept, but not used yet. */
+/** One of PostHog's lists on a dashboard. */
 export interface TileWidget {
   widget_type: string
   name: string
   description: string
+  /** Not on public pages. */
+  config?: Record<string, unknown>
 }
 
 export interface Tile {
@@ -174,6 +176,24 @@ export const createDashboard = (teamId: number, body: NewDashboard) =>
 
 export const updateDashboard = (teamId: number, id: number, body: DashboardChange) =>
   request<Dashboard>('PATCH', path(teamId, `${id}/`), { body })
+
+interface Deleted {
+  deleted: number[]
+  skipped: { id: number; reason: string }[]
+}
+/** The server takes this many at once. */
+const MOST_DELETED = 100
+
+export async function deleteDashboards(teamId: number, ids: readonly number[], delete_insights: boolean): Promise<Deleted> {
+  const all: Deleted = { deleted: [], skipped: [] }
+  for (let start = 0; start < ids.length; start += MOST_DELETED) {
+    const body = { ids: ids.slice(start, start + MOST_DELETED), delete_insights }
+    const { deleted, skipped } = await request<Deleted>('POST', path(teamId, 'bulk_delete/'), { body })
+    all.deleted.push(...deleted)
+    all.skipped.push(...skipped)
+  }
+  return all
+}
 
 export const moveTile = (teamId: number, from: number, tile: number, to: number) =>
   request<Dashboard>('PATCH', path(teamId, `${from}/move_tile/`), { body: { tile: { id: tile }, to_dashboard: to } })

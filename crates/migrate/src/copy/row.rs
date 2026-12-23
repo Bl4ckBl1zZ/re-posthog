@@ -1,11 +1,55 @@
 //! Reads the fields of a row of the source, which came as JSON.
 
+use std::collections::BTreeMap;
+
 use chrono::{DateTime, Utc};
+use serde_json::value::RawValue;
 use serde_json::{Map, Value, json};
 use sha2::{Digest as _, Sha256};
 
 /// A row of the source. Fields that an older version does not have read as null.
 pub struct Old(pub Map<String, Value>);
+
+/// Properties of a person or a group. Everybody who knows the public token can send them, so
+/// there is always something to copy.
+#[derive(Debug, Default, PartialEq)]
+pub struct Sent {
+    pub properties: Map<String, Value>,
+    /// A number above 1e308 is text.
+    pub is_huge: bool,
+    /// A property that has more levels than we can read is its JSON as text.
+    pub is_deep: bool,
+}
+
+impl Sent {
+    /// None if it is no JSON object.
+    pub fn read(text: &str) -> Option<Self> {
+        // As deep as in a row, so that copy and verify say the same about each value.
+        let within = |text: &str| Old::read(&format!(r#"{{"row":{text}}}"#));
+        if let Some((row, is_huge)) = within(text) {
+            let properties = row.get("row").as_object()?.clone();
+            return Some(Self {
+                properties,
+                is_huge,
+                is_deep: false,
+            });
+        }
+        let mut sent = Self::default();
+        // This does not look into the values, however deep they are.
+        let fields: BTreeMap<String, &RawValue> = serde_json::from_str(text).ok()?;
+        for (name, raw) in fields {
+            let value = if let Some((row, is_huge)) = within(&format!(r#"{{"value":{raw}}}"#)) {
+                sent.is_huge |= is_huge;
+                row.get("row")["value"].clone()
+            } else {
+                sent.is_deep = true;
+                json!(raw.get())
+            };
+            sent.properties.insert(name, value);
+        }
+        Some(sent)
+    }
+}
 
 pub fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
@@ -29,6 +73,17 @@ impl Old {
         }
         let row = serde_json::from_str(&without_huge_numbers(text)).ok()?;
         Some((Self(row), true))
+    }
+
+    /// The same for a row with properties in this field, which are read as [`Sent`].
+    pub fn read_with(text: &str, field: &str) -> Option<(Self, Sent)> {
+        let mut fields: BTreeMap<String, &RawValue> = serde_json::from_str(text).ok()?;
+        let sent = match fields.remove(field) {
+            Some(raw) if raw.get().starts_with('{') => Sent::read(raw.get())?,
+            _ => Sent::default(),
+        };
+        let (row, _) = Self::read(&serde_json::to_string(&fields).ok()?)?;
+        Some((row, sent))
     }
 
     pub fn get(&self, name: &str) -> &Value {
@@ -130,6 +185,37 @@ fn without_huge_numbers(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn properties_that_are_too_deep_become_text() {
+        let nested = |levels: usize| "[".repeat(levels) + "]".repeat(levels).as_str();
+        let huge = format!("1{}", "0".repeat(400));
+        let deep = nested(5000);
+        let properties = format!(r#"{{"a": {deep}, "b": {huge}, "c": {{"d": [1, "x"]}}}}"#);
+        let sent = Sent::read(&properties).unwrap();
+        assert!(sent.is_deep && sent.is_huge);
+        let wanted = json!({"a": deep, "b": huge, "c": {"d": [1, "x"]}});
+        assert_eq!(Value::Object(sent.properties), wanted);
+        let row = format!(r#"{{"id": 7, "properties": {properties}, "is_deleted": false}}"#);
+        let (old, sent) = Old::read_with(&row, "properties").unwrap();
+        assert_eq!((old.number("id"), old.is("is_deleted")), (Some(7), false));
+        assert_eq!(Value::Object(sent.properties), wanted);
+        assert!(Sent::read("[1]").is_none());
+        // Alone and in a row the same ones become text, and none that a row could hold before.
+        let mut all = Vec::new();
+        for levels in 100..140 {
+            let properties = format!(r#"{{"a": {}}}"#, nested(levels));
+            let row = format!(r#"{{"id": 7, "properties": {properties}}}"#);
+            let alone = Sent::read(&properties).unwrap();
+            let (_, within) = Old::read_with(&row, "properties").unwrap();
+            assert_eq!(alone, within);
+            assert_eq!(alone.is_deep, Old::read(&row).is_none(), "{levels}");
+            let stored = Value::Object(alone.properties).to_string();
+            assert!(serde_json::from_str::<Value>(&stored).is_ok());
+            all.push(alone.is_deep);
+        }
+        assert!(!all[0] && all[39]);
+    }
 
     #[test]
     fn huge_numbers_become_text() {

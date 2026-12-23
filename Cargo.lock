@@ -242,6 +242,7 @@ dependencies = [
  "flate2",
  "futures",
  "hmac 0.13.0",
+ "http-body",
  "http-body-util",
  "hyper",
  "hyper-util",
@@ -259,6 +260,7 @@ dependencies = [
  "serde_json",
  "sha1",
  "sha2 0.11.3",
+ "snap",
  "sqlx",
  "subtle",
  "tempfile",
@@ -417,6 +419,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sqlx",
+ "tempfile",
  "tokio",
  "tokio-util",
  "tower",
@@ -477,12 +480,15 @@ dependencies = [
  "futures",
  "http-body-util",
  "moka",
+ "proguard",
  "regex",
  "reqwest",
+ "rustix",
  "semver",
  "serde",
  "serde_json",
  "sha2 0.11.3",
+ "sourcemap",
  "sqlx",
  "symbolic",
  "tokio",
@@ -3518,6 +3524,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "985e7ec9bb745e6ce6535b544d84d6cd6f7ad8bd711c398938ae983b91a766d9"
 dependencies = [
  "unicode-ident",
+]
+
+[[package]]
+name = "proguard"
+version = "5.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "485ce6a0eaff8ca5566dde882ee2ef65dc25ba9f3ef1dba1129a8dd78a181952"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
+ "watto",
 ]
 
 [[package]]

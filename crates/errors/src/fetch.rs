@@ -1,6 +1,7 @@
 //! Loads scripts and their source maps from the web. The addresses come from anybody who
 //! can send events, so nothing in the own network may be reached.
 
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use app_core::network::{Client, Network, Redirects};
@@ -13,6 +14,35 @@ use crate::symbols::Missing;
 const TIMEOUT: Duration = Duration::from_secs(5);
 const MAX_SCRIPT: usize = 20 << 20;
 const MAX_MAP: usize = 50 << 20;
+
+/// Of all scripts and maps that are held at the same time.
+const MAX_HELD: usize = 100 << 20;
+
+/// How much memory there is for what comes from the web.
+#[derive(Default)]
+pub struct Room {
+    used: AtomicUsize,
+    was_full: AtomicBool,
+}
+
+impl Room {
+    fn enter(&self, size: usize) -> bool {
+        let fits = self.used.fetch_add(size, Ordering::Relaxed) + size <= MAX_HELD;
+        if !fits {
+            self.was_full.store(true, Ordering::Relaxed);
+        }
+        fits
+    }
+
+    pub fn leave(&self, size: usize) {
+        self.used.fetch_sub(size, Ordering::Relaxed);
+    }
+
+    /// Something was not loaded only because other things were there.
+    pub fn was_full(&self) -> bool {
+        self.was_full.load(Ordering::Relaxed)
+    }
+}
 
 pub struct Script {
     pub text: String,
@@ -37,17 +67,22 @@ impl Fetcher {
         Self(client.ok())
     }
 
-    pub async fn script(&self, url: &str) -> Result<Script, Missing> {
+    pub async fn script(&self, url: &str, room: &Room) -> Result<Script, Missing> {
         let url = Url::parse(url).map_err(|_| failed("The address of the script is not valid"))?;
-        let (text, header) = self.load(&url, MAX_SCRIPT, "script").await?;
+        let (text, header) = self.load(&url, (room, MAX_SCRIPT), "script").await?;
         let link = header.or_else(|| link(&text));
         let link = link.ok_or_else(|| failed("The script names no source map"))?;
         let map = match link.strip_prefix("data:") {
-            Some(data) => inline(data).ok_or_else(|| failed("The source map cannot be read"))?,
+            Some(data) => {
+                let map = inline(data);
+                let map = map.ok_or_else(|| failed("The source map cannot be read"))?;
+                room.enter(map.len());
+                map
+            }
             None => {
                 let wrong = |_| failed("The address of the source map is not valid");
                 let url = url.join(&link).map_err(wrong)?;
-                self.load(&url, MAX_MAP, "source map").await?.0
+                self.load(&url, (room, MAX_MAP), "source map").await?.0
             }
         };
         Ok(Script { text, map })
@@ -56,7 +91,7 @@ impl Fetcher {
     async fn load(
         &self,
         url: &Url,
-        most: usize,
+        limits: (&Room, usize),
         what: &str,
     ) -> Result<(String, Option<String>), Missing> {
         let client = self.0.as_ref();
@@ -80,7 +115,7 @@ impl Fetcher {
             .iter()
             .find_map(|name| answer.headers().get(name)?.to_str().ok())
             .map(str::to_owned);
-        let body = body(answer, most).await;
+        let body = body(answer, limits).await;
         let body =
             body.ok_or_else(|| failed(&format!("The {what} is too large or was cut off")))?;
         let text = String::from_utf8(body);
@@ -89,12 +124,12 @@ impl Fetcher {
     }
 }
 
-async fn body(answer: Response, most: usize) -> Option<Vec<u8>> {
+async fn body(answer: Response, (room, most): (&Room, usize)) -> Option<Vec<u8>> {
     let mut body = vec![];
     let mut parts = answer.bytes_stream();
     while let Some(part) = parts.next().await {
         let part = part.ok()?;
-        if body.len() + part.len() > most {
+        if body.len() + part.len() > most || !room.enter(part.len()) {
             return None;
         }
         body.extend_from_slice(&part);
@@ -139,7 +174,10 @@ mod tests {
         let trap = Trap::new().await;
         let strict = Fetcher::new(&Network::default());
         for url in trap.urls() {
-            assert!(strict.script(&url).await.is_err(), "{url}");
+            assert!(
+                strict.script(&url, &Room::default()).await.is_err(),
+                "{url}"
+            );
         }
         // Only the door may be called, but not where the redirect or the script leads.
         let door = Network {
@@ -154,7 +192,10 @@ mod tests {
         {
             let redirect = Trap::redirecting(url).await;
             let script = format!("http://localhost:{}/a.js", redirect.port());
-            assert!(fetcher.script(&script).await.is_err(), "{url}");
+            assert!(
+                fetcher.script(&script, &Room::default()).await.is_err(),
+                "{url}"
+            );
             let server = MockServer::start().await;
             let text = format!("a()\n//# sourceMappingURL={url}\n");
             Mock::given(path("/a.js"))
@@ -163,7 +204,11 @@ mod tests {
                 .mount(&server)
                 .await;
             let script = format!("http://localhost:{}/a.js", server.address().port());
-            let missing = fetcher.script(&script).await.err().unwrap();
+            let missing = fetcher
+                .script(&script, &Room::default())
+                .await
+                .err()
+                .unwrap();
             assert_eq!(
                 missing.reason, "The address of the source map is not public",
                 "{url}"
@@ -201,7 +246,9 @@ mod tests {
         };
         let fetcher = Fetcher::new(&network);
         let map = async |name: &str| {
-            let script = fetcher.script(&format!("{}{name}", server.uri())).await;
+            let script = fetcher
+                .script(&format!("{}{name}", server.uri()), &Room::default())
+                .await;
             script
                 .map(|script| script.map)
                 .map_err(|missing| missing.reason)

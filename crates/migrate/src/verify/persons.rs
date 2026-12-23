@@ -13,7 +13,7 @@ use uuid::Uuid;
 
 use super::teams;
 use crate::check::Ctx;
-use crate::copy::{CopyError, Old};
+use crate::copy::{CopyError, Sent};
 use crate::progress::TargetProgress;
 use crate::report::{Found, Section};
 use crate::source::ident;
@@ -101,7 +101,7 @@ fn persons_of(rows: Vec<Data>) -> HashMap<Uuid, Person> {
     let mut out: HashMap<Uuid, Person> = HashMap::new();
     for (uuid, text, is_identified, ids) in rows {
         let person = out.entry(uuid).or_default();
-        person.properties = Old::read(&text).map(|(row, _)| row.0).unwrap_or_default();
+        person.properties = Sent::read(&text).unwrap_or_default().properties;
         person.is_identified |= is_identified;
         person.ids.extend(ids);
         person.count += 1;

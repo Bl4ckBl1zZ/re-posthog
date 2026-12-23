@@ -134,6 +134,31 @@ docker run --rm --label job=rewrite --label lane=pack --memory 300m -e HELPER_OP
 grep -q 'ready: 200' "$WORK/out" || { cat "$WORK/out"; fail 'status in a container cannot reach the app'; }
 check 'status in a container'
 
+# The optional gate: on and off without a restart of the app, so nothing waits or is lost.
+gate_url=http://127.0.0.1:$((PORT + 1))
+app_started() { docker inspect -f '{{.Id}} {{.State.StartedAt}}' "$(service app)" "$(service postgres)" "$(service clickhouse)"; }
+app=$(app_started)
+refuses 'must look like' analytics install --gate 8001
+quietly analytics install --gate "127.0.0.1:$((PORT + 1))"
+[[ $(app_started) == "$app" ]] || fail 'turning the gate on restarted something'
+[[ $(curl -s -o /dev/null -w '%{http_code}' "$gate_url/_health")$(curl -s -o /dev/null -w '%{http_code}' "$URL/_health") == 200200 ]] || fail 'not both addresses work'
+gate=$(docker inspect -f '{{.State.StartedAt}}' "$(service gate)")
+docker stop "$(service app)" > /dev/null
+curl -s -m 40 -o /dev/null -w '%{http_code}' "$gate_url/_health" > "$WORK/held" & held=$!
+sleep 2
+[[ ! -s $WORK/held ]] || fail "not held while the app is away: $(cat "$WORK/held")"
+docker start "$(service app)" > /dev/null
+wait "$held" || fail 'a request while the app is away'
+[[ $(cat "$WORK/held") == 200 ]] || fail "a request while the app is away: $(cat "$WORK/held")"
+echo "APP_MEMORY=700m" >> "$DIR/.env"
+quietly analytics install
+[[ $(docker inspect -f '{{.State.StartedAt}}' "$(service gate)") == "$gate" ]] || fail 'the gate was started again with the app'
+app=$(app_started)
+quietly analytics install --gate off
+[[ $(app_started) == "$app" ]] || fail 'turning the gate off restarted something'
+[[ -z $(docker ps -aq --filter "name=^$(service gate)$") ]] || fail 'the gate is still there'
+check 'the gate holds requests while the app is away; on and off without a restart of the app'
+
 start=$SECONDS
 docker stop "$(service app)" "$(service clickhouse)" "$(service postgres)" > /dev/null
 codes=$(docker inspect -f '{{.State.ExitCode}}' "$(service app)" "$(service postgres)" "$(service clickhouse)" | tr '\n' ' ')

@@ -20,6 +20,8 @@ interface MetricBase {
   conversion_window?: number
   conversion_window_unit?: TimeUnit
   breakdownFilter?: { breakdowns?: Breakdown[] }
+  /** What it was before the move from PostHog, if it had to be converted. */
+  converted_from?: unknown
 }
 
 export interface MeanMetric extends MetricBase {
@@ -32,7 +34,7 @@ export interface MeanMetric extends MetricBase {
 export interface FunnelMetric extends MetricBase {
   metric_type: 'funnel'
   series: Node[]
-  funnel_order_type?: 'ordered' | 'unordered'
+  funnel_order_type?: 'ordered' | 'strict' | 'unordered'
 }
 
 export interface RatioMetric extends MetricBase {
@@ -58,6 +60,17 @@ export interface QuantileMetric extends MetricBase {
 }
 
 export type Metric = MeanMetric | FunnelMetric | RatioMetric | RetentionMetric | QuantileMetric
+
+/** Kinds of the first versions of PostHog. They come with a move from there, and give no results. */
+export interface OldMetric {
+  kind: 'ExperimentTrendsQuery' | 'ExperimentFunnelsQuery'
+  uuid?: string
+  name?: string
+  goal?: 'increase' | 'decrease'
+  count_query?: { series?: Node[] }
+  funnels_query?: { series?: Node[] }
+}
+export type AnyMetric = Metric | OldMetric
 
 export interface Variant {
   key: string
@@ -89,7 +102,7 @@ export interface SharedLink {
   saved_metric: number
   name: string
   metadata: { type: Role }
-  query: Metric
+  query: AnyMetric
 }
 
 export interface Holdout {
@@ -104,7 +117,7 @@ export interface SharedMetric {
   id: number
   name: string
   description: string | null
-  query: Metric
+  query: AnyMetric
   linked_experiments: { id: number; name: string; is_running: boolean }[]
   created_at: string
 }
@@ -129,8 +142,8 @@ export interface Experiment {
   holdout: Holdout | null
   holdout_id: number | null
   exposure_criteria: ExposureCriteria
-  metrics: Metric[]
-  metrics_secondary: Metric[]
+  metrics: AnyMetric[]
+  metrics_secondary: AnyMetric[]
   saved_metrics: SharedLink[]
   stats_config: StatsConfig
   excluded_variants: string[]
@@ -225,13 +238,17 @@ export interface ListFilter {
   archived: boolean
   status?: Status | undefined
   search?: string | undefined
+  created_by_id?: number
+  /** A field, with `-` for the reverse. */
+  order?: string
+  limit?: number
 }
 
 export const experimentsQuery = (teamId: number, filter: ListFilter) =>
   queryOptions({
     queryKey: [...listKey(teamId), 'list', filter],
     queryFn: ({ signal }) =>
-      request<Page<Experiment>>('GET', path(teamId), { signal, query: { ...filter, limit: 500 } }),
+      request<Page<Experiment>>('GET', path(teamId), { signal, query: { limit: 500, ...filter } }),
   })
 
 export const experimentQuery = (teamId: number, id: number) =>
@@ -250,8 +267,8 @@ export interface NewExperiment {
 export interface ExperimentChange {
   name?: string
   description?: string
-  metrics?: Metric[]
-  metrics_secondary?: Metric[]
+  metrics?: AnyMetric[]
+  metrics_secondary?: AnyMetric[]
   saved_metrics_ids?: { id: number; metadata: { type: Role } }[]
   exposure_criteria?: ExposureCriteria
   stats_config?: StatsConfig

@@ -18,7 +18,7 @@ REPOSITORY=ghcr.io/bl4ckbl1zz/re-posthog
 usage() {
   cat <<'END'
 Usage: ./analytics <command>
-  install [--image REF] [--url URL] [--bind ADDRESS:PORT]
+  install [--image REF] [--url URL] [--bind ADDRESS:PORT] [--gate ADDRESS:PORT|off]
                        check this server, create secrets, start; safe to repeat
   update <version|image>
                        back up, then switch to another version
@@ -97,6 +97,13 @@ install_stack() {
       --image) image=$2 ;;
       --url) set_setting PUBLIC_URL "${2%/}" ;;
       --bind) set_setting HTTP_BIND "$2" ;;
+      # The number of proxies stays: the gate does not add itself to X-Forwarded-For.
+      --gate)
+        if [[ $2 == off ]]; then set_setting GATE_BIND ''
+        else
+          [[ $2 =~ ^[^:]+:[0-9]+$ ]] || die "--gate must look like 127.0.0.1:8001, or be off"
+          set_setting GATE_BIND "$2"
+        fi ;;
       *) die "unknown option $1" ;;
     esac
     shift 2
@@ -134,7 +141,11 @@ install_stack() {
   pull "$(setting ANALYTICS_IMAGE)"
   start_stack || { compose ps -a; compose logs --tail 20; die "not all services are healthy"; }
   wait_ready || die "installed, but not working"
+  if [[ -z $(setting GATE_BIND) ]]; then
+    docker ps -aq --filter "label=com.docker.compose.project=$PROJECT" --filter label=com.docker.compose.service=gate | xargs -r docker rm -f > /dev/null
+  fi
   say "running at $(setting HTTP_BIND 127.0.0.1:8000)"
+  if [[ -n $(setting GATE_BIND) ]]; then say "the gate is at $(setting GATE_BIND): let your proxy use that address"; fi
   echo "Next:"
   echo "  - Copy $HERE/.env to a safe place. Without its SECRET_KEY a backup cannot restore second factors and encrypted flag payloads."
   echo "  - Put a reverse proxy with TLS in front, and schedule backups: docs/install.md"

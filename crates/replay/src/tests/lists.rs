@@ -1,3 +1,6 @@
+use app_core::error::ApiError;
+use app_core::ids::TeamId;
+use app_core::query::{QueryEngine, QueryRequest, QueryResponse};
 use app_core::testing::MemoryPersons;
 
 use super::*;
@@ -91,6 +94,8 @@ async fn filters() {
         ("order=console_error_count".into(), "cdba"),
         ("order=keypress_count".into(), "dcba"),
         ("order=mouse_activity_count".into(), "badc"),
+        // Two clicks in three seconds, one in 90, and errors alone. Then without anything.
+        ("order=activity_score&direction=asc&limit=1".into(), "a"),
     ];
     for (query, expected) in cases {
         if expected == "!" {
@@ -205,6 +210,148 @@ async fn events_in_the_session() {
     assert_eq!(listed(json!([])).await, ids(&["d", "c", "b", "a"]));
 }
 
+/// Knows what the events of sessions are like: the key of a filter is the ids that fit.
+struct Matches;
+
+#[async_trait::async_trait]
+impl QueryEngine for Matches {
+    async fn run(&self, _: TeamId, request: QueryRequest) -> Result<QueryResponse, ApiError> {
+        let filters = request.query["filters"]["properties"].as_array().unwrap();
+        assert_eq!(filters.len(), 1);
+        let operator = filters[0]["operator"].as_str().unwrap();
+        assert!(
+            ["exact", "icontains", "is_set"].contains(&operator),
+            "{operator}"
+        );
+        let key = filters[0]["key"].as_str().unwrap();
+        let ids = request.query["values"]["ids"].as_array().unwrap();
+        let fit = ids
+            .iter()
+            .filter(|id| key.split(' ').any(|fit| **id == fit));
+        Ok(QueryResponse {
+            results: fit.map(|id| json!([id])).collect(),
+            columns: None,
+            types: None,
+            has_more: false,
+            is_cached: false,
+            calculated_at: Utc::now(),
+            more: serde_json::Map::new(),
+        })
+    }
+}
+
+#[tokio::test]
+async fn properties_of_events() {
+    let (mut s, _) = four().await;
+    s.context.query = Arc::new(Matches);
+    let listed = async |filters: Value, more: &str| {
+        let filters = encode(&filters.to_string());
+        s.listed(&format!("properties={filters}{more}")).await
+    };
+    let filter =
+        |key: &str, operator: &str| json!({"key": key, "operator": operator, "type": "event"});
+    for (filters, expected) in [
+        (json!([]), "dcba"),
+        (json!([filter("a c", "exact")]), "ca"),
+        // One event for each of them, not one for both.
+        (
+            json!([filter("a c", "exact"), filter("c d", "icontains")]),
+            "c",
+        ),
+        // No event may have it.
+        (json!([filter("a c", "is_not")]), "db"),
+        (
+            json!([filter("a", "not_icontains"), filter("a b", "is_not_set")]),
+            "dc",
+        ),
+        (
+            json!([filter("a b c", "exact"), filter("b", "is_not")]),
+            "ca",
+        ),
+    ] {
+        let expected: Vec<_> = expected.chars().map(String::from).collect();
+        assert_eq!(listed(filters.clone(), "").await, expected, "{filters}");
+    }
+    // Without the project's filters there is nothing to leave out.
+    assert_eq!(s.listed("filter_test_accounts=true").await.len(), 4);
+}
+
+#[tokio::test]
+async fn filters_against_test_users_are_those_of_the_project() {
+    let mut s = setup_with(|team| {
+        team.test_account_filters = json!([{"key": "b", "operator": "is_not", "type": "person"}]);
+    })
+    .await;
+    let at = now() - 60_000;
+    let one = |id: &str| upload(&s.team, id, &json!([click(at)]));
+    let uploads = [one("a"), one("b")];
+    s.store(&uploads).await;
+    s.context.query = Arc::new(Matches);
+    assert_eq!(s.listed("filter_test_accounts=true").await, ids(&["a"]));
+    assert_eq!(
+        s.listed("filter_test_accounts=false").await,
+        ids(&["b", "a"])
+    );
+}
+
+#[tokio::test]
+async fn few_that_fit_among_many() {
+    let mut s = setup().await;
+    let start = now() - 3_600_000;
+    let uploads: Vec<_> = (0..230)
+        .map(|n| upload(&s.team, &format!("s{n:03}"), &json!([click(start + n)])))
+        .collect();
+    s.store(&uploads).await;
+    s.context.query = Arc::new(Matches);
+    let filter = json!([{"key": "s000 s050 s120 s121 s229", "operator": "exact"}]);
+    let filter = encode(&filter.to_string());
+    let page = s.get(&format!("?limit=2&properties={filter}")).await;
+    let names = |page: &Value| -> Vec<String> {
+        let results = page["results"].as_array().unwrap();
+        results
+            .iter()
+            .map(|r| r["id"].as_str().unwrap().into())
+            .collect()
+    };
+    assert_eq!(names(&page), ids(&["s229", "s121"]));
+    let next = encode(page["next"].as_str().unwrap());
+    let page = s
+        .get(&format!("?limit=9&properties={filter}&after={next}"))
+        .await;
+    assert_eq!(names(&page), ids(&["s120", "s050", "s000"]));
+    assert_eq!(page["next"], Value::Null);
+}
+
+#[tokio::test]
+async fn those_of_a_playlist() {
+    let (s, _) = four().await;
+    let playlist: String = sqlx::query_scalar(
+        "WITH list AS (INSERT INTO recording_playlists (team_id, short_id) VALUES ($1, $2)
+            RETURNING id, short_id),
+         items AS (INSERT INTO recording_playlist_items (playlist_id, session_id)
+            SELECT id, session FROM list, unnest(ARRAY['a', 'c', 'gone']) session)
+         SELECT short_id FROM list",
+    )
+    .bind(s.team.id)
+    .bind(new_session())
+    .fetch_one(&s.context.postgres)
+    .await
+    .unwrap();
+    assert_eq!(
+        s.listed(&format!("playlist={playlist}")).await,
+        ids(&["c", "a"])
+    );
+    let least = format!("playlist={playlist}&order=console_error_count&direction=asc&limit=1");
+    assert_eq!(s.listed(&least).await, ids(&["a"]));
+    // Of another team.
+    let path = format!("?playlist={playlist}");
+    let auth = format!("Test {}", s.other.id);
+    let answer = s
+        .call_as(&auth, s.other.id.0, Method::GET, &path, None)
+        .await;
+    assert_eq!(answer.status, StatusCode::BAD_REQUEST);
+}
+
 #[tokio::test]
 async fn persons() {
     let (mut s, _) = four().await;
@@ -284,6 +431,10 @@ async fn invalid_input() {
         "direction=up",
         "console_errors_min=-1",
         "unknown=1",
+        "playlist=none",
+        "playlist=%00",
+        "properties=x",
+        "properties=%5B1%5D",
         &many,
     ] {
         let answer = s.call(Method::GET, &format!("?{query}"), None).await;

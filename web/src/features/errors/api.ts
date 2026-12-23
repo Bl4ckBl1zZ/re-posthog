@@ -6,6 +6,8 @@ import type { DateRange } from '@/lib/date-range'
 
 export const STATUSES = ['active', 'resolved', 'suppressed'] as const
 export type Status = (typeof STATUSES)[number]
+export const SEVERITIES = ['critical', 'high', 'medium', 'low'] as const
+export type Severity = (typeof SEVERITIES)[number]
 export const ORDERS = ['last_seen', 'first_seen', 'occurrences', 'users', 'sessions'] as const
 export type Order = (typeof ORDERS)[number]
 
@@ -20,6 +22,7 @@ export interface Issue {
   name: string
   description: string
   status: Status
+  severity: Severity | null
   assignee: Assignee | null
   first_seen: string
   resolved_at: string | null
@@ -99,6 +102,7 @@ export interface Scope {
 
 export interface ListQuery extends Scope {
   status: Status | null
+  severity: Severity | null
   assignee: number | null
   search: string
   order_by: Order
@@ -115,14 +119,17 @@ export const refreshIssues = (client: QueryClient, teamId: number) =>
 
 const PAGE = 50
 
+interface IssuesPage {
+  count: number
+  results: ListedIssue[]
+}
+export const listIssues = (teamId: number, query: ListQuery, limit: number, offset: number, signal: AbortSignal) =>
+  request<IssuesPage>('POST', path(teamId, 'issues/query'), { body: { ...query, limit, offset }, signal })
+
 export const issuesQuery = (teamId: number, query: ListQuery) =>
   infiniteQueryOptions({
     queryKey: key(teamId, 'issues', 'list', query),
-    queryFn: ({ pageParam, signal }) =>
-      request<{ count: number; results: ListedIssue[] }>('POST', path(teamId, 'issues/query'), {
-        body: { ...query, limit: PAGE, offset: pageParam },
-        signal,
-      }),
+    queryFn: ({ pageParam, signal }) => listIssues(teamId, query, PAGE, pageParam, signal),
     initialPageParam: 0,
     getNextPageParam: ({ count }, _, offset) => (offset + PAGE < count ? offset + PAGE : null),
     placeholderData: keepPreviousData,
@@ -171,12 +178,12 @@ export const framesQuery = (teamId: number, rawIds: readonly string[]) =>
     staleTime: Infinity,
   })
 
-export type IssueChange = { status: Status } | { assignee: Assignee | null }
+export type IssueChange = { status: Status } | { severity: Severity | null } | { assignee: Assignee | null }
 
 /** One way for one issue and for many. */
 export const changeIssues = (teamId: number, ids: readonly string[], change: IssueChange) =>
   request<unknown>('POST', path(teamId, 'issues/bulk'), {
-    body: { ...change, ids, action: 'status' in change ? 'set_status' : 'assign' },
+    body: { ...change, ids, action: 'status' in change ? 'set_status' : 'severity' in change ? 'set_severity' : 'assign' },
   })
 
 export const renameIssue = (teamId: number, id: string, body: { name: string; description: string }) =>

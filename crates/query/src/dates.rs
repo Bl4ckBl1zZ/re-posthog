@@ -41,7 +41,10 @@ impl Clock {
 
     /// Reads one date. As in PostHog, relative dates keep the current time of day.
     pub fn parse(&self, text: &str) -> Option<(DateTime<Utc>, Precision)> {
-        let text = text.trim();
+        let text = match text.trim() {
+            "today" => "dStart",
+            text => text,
+        };
         if let Some(date) = day(text) {
             let start = local_time(date.and_time(NaiveTime::MIN), self.timezone)?;
             return Some((start, Precision::Day));

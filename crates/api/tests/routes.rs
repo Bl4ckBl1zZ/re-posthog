@@ -114,7 +114,7 @@ const OPEN: [&str; 3] = [
 ];
 
 /// Change nothing, so a key that may only read can use them.
-const READS: [&str; 21] = [
+const READS: [&str; 23] = [
     "POST /api/projects/{team_id}/persons/batch_by_distinct_ids",
     "POST /api/projects/{team_id}/persons/batch_by_uuids",
     "POST /api/projects/{team_id}/logs/query",
@@ -136,6 +136,8 @@ const READS: [&str; 21] = [
     "POST /api/environments/{team_id}/query/validate/",
     "POST /api/projects/{team_id}/feature_flags/user_blast_radius",
     "POST /api/projects/{team_id}/feature_flags/{id}/test_evaluation",
+    "POST /api/projects/{team_id}/actions/preview",
+    "POST /api/projects/{team_id}/experiments/calculate_running_time",
 ];
 
 /// About the caller, so that there is nobody else's to ask for.

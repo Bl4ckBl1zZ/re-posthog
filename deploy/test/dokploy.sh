@@ -2,7 +2,7 @@
 # The stack in a real Dokploy: a domain with TLS, another stack with the same names,
 # backup from a scheduled job and from a terminal, restore, a new version and back.
 # Installs Dokploy on this machine, so only on a VM that is thrown away. As root.
-# Usage: dokploy.sh <image>
+# Usage: [FORM=compose.gate] dokploy.sh <image>, with it with the optional gate
 set -Eeuo pipefail
 trap 'echo "failed: line $LINENO: $BASH_COMMAND" >&2' ERR
 [[ -n ${BOAT_VM:-}${THROW_AWAY:-} ]] || { echo "only on a VM that is thrown away: THROW_AWAY=1" >&2; exit 2; }
@@ -81,6 +81,7 @@ POSTGRES_PASSWORD=$password
 CLICKHOUSE_PASSWORD=$password
 CLICKHOUSE_READ_PASSWORD=$password
 BACKUP_DIR=/var/backups/analytics
+TRAEFIK_HOST=$([[ ${FORM:-} == *gate ]] || echo analytics.test)
 END
 }
 key=$(head -c 32 /dev/urandom | base64 -w 0) password=$(openssl rand -hex 32)
@@ -141,8 +142,21 @@ first=$("$code/analytics" backups | tail -1 | cut -d' ' -f1)
 check 'backup from a scheduled job of Dokploy'
 
 product load "$work/later" 2
-quietly "$code/analytics" restore "$first" --keep-log --yes
+# Killed in the middle, with a database stopped too. What goes on must not make new
+# containers: this server's Compose is not the one of Dokploy.
+# shellcheck disable=SC2046
+others() { docker inspect -f "$1" $(docker ps -aq --filter "label=com.docker.compose.project=$app") | grep -v "$(docker inspect -f '{{.Id}}' "$app-app-1")"; }
+before=$(others '{{.Id}}')
+setsid "$code/analytics" restore "$first" --keep-log --yes > "$work/out" 2>&1 & restore=$!
+for _ in {1..600}; do if [[ -s /etc/dokploy/compose/$app/.restore ]]; then break; fi; sleep 0.1; done
+[[ -s /etc/dokploy/compose/$app/.restore ]] || { cat "$work/out"; fail 'the restore did not begin'; }
+kill -9 -- "-$restore" || fail 'the restore was over before it could be killed'
+wait "$restore" || true
+docker stop "$app-postgres-1" > /dev/null
+quietly "$code/analytics" restore --continue
 ready
+[[ $(others '{{.Id}}') == "$before" ]] || fail 'going on with a restore replaced the databases'
+check 'a restore that was killed goes on, with the same containers'
 complete "$work/before"
 complete "$work/later"
 quietly "$code/analytics" restore --finish
@@ -154,9 +168,22 @@ quietly "$code/analytics" backup
 last=$("$code/analytics" backups | tail -1 | cut -d' ' -f1)
 env_file "$newer"
 product load "$work/update" 60 & loader=$!
+token=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))[2])' "$work/session")
+python3 "$ROOT/deploy/test/gap/probe.py" "$token" "$work/probe" "domain=$URL" & probe=$!
+sleep 2
+before=$(others '{{.Id}} {{.State.StartedAt}}')
 client deploy analytics v2 "$work/env" > /dev/null
 ready
+sleep 3
+docker restart "$app-app-1" > /dev/null
+sleep 5
+kill "$probe"
+wait "$probe" || true
+awk '{ if ($4 != 200) bad[$4]++; if ($5 > slowest) slowest = $5 } END { printf "%d requests during a deployment and a restart, the slowest took %.1f s", NR, slowest / 1000
+  for (kind in bad) printf ", %d x %s", bad[kind], kind; print "" }' "$work/probe"
+! awk '$4 != 200' "$work/probe" | grep -q . || fail 'requests failed during a deployment or a restart'
 [[ $(docker inspect -f '{{.Config.Image}}' "$app-app-1") == "$newer" ]] || fail 'not the new image'
+[[ $(others '{{.Id}} {{.State.StartedAt}}') == "$before" ]] || fail 'the deployment replaced more than the app'
 wait "$loader"
 complete "$work/update"
 [[ -n $("$code/analytics" backups) ]] || fail 'the backups are gone after a deployment'

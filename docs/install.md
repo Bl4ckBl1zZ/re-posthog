@@ -27,7 +27,20 @@ The app only listens on 127.0.0.1. A proxy on the same server adds TLS. With
 [Caddy](https://caddyserver.com/docs/install), this is the whole `/etc/caddy/Caddyfile`:
 
     analytics.example.com {
-        reverse_proxy 127.0.0.1:8000
+        reverse_proxy 127.0.0.1:8000 {
+            # Holds requests while the app restarts, for an update for example.
+            lb_try_duration 30s
+            lb_try_interval 100ms
+            # Sends events again if their connection broke. They are stored once.
+            request_buffers 1MiB
+            lb_retry_match {
+                method GET HEAD OPTIONS
+            }
+            lb_retry_match {
+                method POST
+                path /batch /batch/ /capture /capture/ /e /e/ /track /track/ /engage /engage/ /s /s/ /i/v0/* /i/v1/* /flags /flags/ /decide /decide/
+            }
+        }
     }
 
 With nginx, inside the `server` block that has your certificate:
@@ -43,9 +56,14 @@ With nginx, inside the `server` block that has your certificate:
         proxy_read_timeout 300s;
     }
 
+nginx cannot wait for an app that restarts, and server SDKs can lose events in that second.
+If that matters, turn on the optional gate, a small Caddy in the stack, and use its address
+in nginx: `./analytics install --gate 127.0.0.1:8001`. See
+[operations.md](operations.md#events-during-an-update-or-a-restart).
+
 ### Client addresses
 The app takes the client address from `X-Forwarded-For`, counted from its end:
-`TRUSTED_PROXIES` is the number of proxies in front. Anything a client writes into
+`TRUSTED_PROXIES` is the number of proxies in front. The optional gate does not count. Anything a client writes into
 that header itself stands further left and is ignored.
 
 | Setup | `TRUSTED_PROXIES` in `.env` |

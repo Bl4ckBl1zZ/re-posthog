@@ -48,6 +48,7 @@ chrono-tz.workspace = true
 clap.workspace = true
 futures.workspace = true
 hmac.workspace = true
+http-body.workspace = true
 http-body-util.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
@@ -86,5 +87,6 @@ tikv-jemallocator.workspace = true
 app-core = { workspace = true, features = ["testing"] }
 flate2.workspace = true
 proptest.workspace = true
+snap.workspace = true
 tempfile.workspace = true
 wiremock.workspace = true

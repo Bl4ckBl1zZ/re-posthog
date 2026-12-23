@@ -37,7 +37,7 @@ const ATTRIBUTIONS = [
 
 export function FunnelSettings(props: EditorProps) {
   const { teamId, query, onChange } = props
-  const { series = [] } = query
+  const series = query.series ?? []
   const filter = query.funnelsFilter ?? {}
   const change = (next: Partial<FunnelsFilter>) => onChange({ ...query, funnelsFilter: without({ ...filter, ...next }) })
   const view = filter.funnelVizType ?? 'steps'

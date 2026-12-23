@@ -7,20 +7,6 @@ use serde_json::{Map, Value, json};
 use crate::http::Body;
 
 const MAX_GROUPS: usize = 100;
-const WIDGETS: [&str; 11] = [
-    "activity_events_list",
-    "canvas_app",
-    "conversations_recent_tickets",
-    "error_tracking_list",
-    "experiment_results",
-    "experiments_list",
-    "logs_list",
-    "metrics_table",
-    "notebook_widget",
-    "session_replay_list",
-    "survey_results",
-];
-
 fn invalid(detail: impl Into<String>) -> ApiError {
     ApiError::invalid("tiles", detail)
 }
@@ -86,8 +72,14 @@ pub fn widget(of: &Value, is_new: bool) -> Result<Option<Value>, ApiError> {
     let mut out = Map::new();
     if is_new {
         let kind = text(of, "widget_type", 64)?;
-        let kind = kind.filter(|kind| WIDGETS.contains(kind));
-        let kind = kind.ok_or_else(|| invalid("This kind of widget does not exist."))?;
+        // Any name: dashboards from a newer PostHog have kinds that are not known here. They are
+        // shown as such, and can be copied and kept in templates like the others.
+        let is_name = |kind: &&str| {
+            let is_plain = |c: char| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_';
+            !kind.is_empty() && kind.chars().all(is_plain)
+        };
+        let kind = kind.filter(is_name);
+        let kind = kind.ok_or_else(|| invalid("`widget_type` must be the name of a kind."))?;
         out.insert("widget_type".into(), kind.into());
     }
     for (key, max) in [("name", 400), ("description", 10_000)] {

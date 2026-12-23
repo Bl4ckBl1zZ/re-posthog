@@ -194,7 +194,8 @@ pub async fn insight(pool: &PgPool, team: &Team, id: i64) -> Result<Option<Insig
     Ok(found.await?)
 }
 
-/// Those of the given users who may see the project, with their addresses.
+/// Those of the given users who may see the project, with their addresses. The rules are
+/// those for signing in: a private project, and what the organisation asks of its members.
 pub async fn members(
     pool: &PgPool,
     team: TeamId,
@@ -203,12 +204,17 @@ pub async fn members(
     sqlx::query_as(
         "SELECT u.id, u.email FROM teams t
          JOIN projects p ON p.id = t.project_id
-         JOIN organization_members m ON m.organization_id = p.organization_id
+         JOIN organizations o ON o.id = p.organization_id
+         JOIN organization_members m ON m.organization_id = o.id
          JOIN users u ON u.id = m.user_id
          WHERE t.id = $1 AND u.id = ANY($2) AND u.is_active
              AND (NOT p.is_private OR m.level >= 8 OR EXISTS (
                  SELECT FROM project_members pm
                  WHERE pm.project_id = p.id AND pm.user_id = u.id))
+             AND address_allowed(u.email, o.allowed_domains)
+             AND (NOT o.enforce_2fa OR EXISTS (
+                 SELECT FROM totp_devices d
+                 WHERE d.user_id = u.id AND d.confirmed_at IS NOT NULL))
          ORDER BY u.id",
     )
     .bind(team)

@@ -22,7 +22,17 @@ export type OrganizationSummary = Pick<Schemas['OrganizationBasic'], 'id' | 'nam
 
 /** Has only the projects that this user may see. */
 export type Organization = OrganizationSummary &
-  Pick<Schemas['Organization'], 'enforce_2fa' | 'created_at'> & { projects: ProjectSummary[]; teams: TeamSummary[] }
+  Pick<
+    Schemas['Organization'],
+    | 'enforce_2fa'
+    | 'members_can_create_projects'
+    | 'members_can_invite'
+    | 'members_can_use_personal_api_keys'
+    | 'members_can_see_org_members'
+    | 'allow_publicly_shared_resources'
+    | 'allowed_domains'
+    | 'created_at'
+  > & { projects: ProjectSummary[]; teams: TeamSummary[] }
 
 export type Me = Pick<
   Schemas['User'],
@@ -33,6 +43,8 @@ export type Me = Pick<
    * person does not have yet.
    */
   organization?: Organization | null
+  /** Why `organization` is null, if a setting of it keeps this person out. */
+  organization_refusal?: string | null
   organizations: OrganizationSummary[]
   /** Runs the whole installation. */
   is_staff?: boolean

@@ -673,22 +673,26 @@ async fn receive_file(
         return Err(refused("file_not_found", "The file is empty.".into()));
     }
     let size = data.len() as i64;
-    let stored = context.blobs.put(&pass.key, data).await;
-    stored.map_err(|error| ApiError::Unavailable(error.to_string()))?;
-    // Not if it was finished in the meantime: the file of a key never changes then.
-    let done = sqlx::query(
-        "UPDATE error_symbol_sets SET size = $3, updated_at = now() \
-         WHERE team_id = $1 AND file_key = $2 AND content_hash IS NULL",
+    // The file of a key never changes after the end of its upload, which waits for this.
+    let mut transaction = context.postgres.begin().await?;
+    let open: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM error_symbol_sets \
+         WHERE team_id = $1 AND file_key = $2 AND content_hash IS NULL FOR UPDATE",
     )
     .bind(pass.team)
     .bind(&pass.key)
-    .bind(size)
-    .execute(&context.postgres)
+    .fetch_optional(&mut *transaction)
     .await?;
-    match done.rows_affected() {
-        0 => Err(ApiError::Conflict("This upload is over.".into())),
-        _ => Ok(StatusCode::NO_CONTENT),
-    }
+    let open = open.ok_or_else(|| ApiError::Conflict("This upload is over.".into()))?;
+    let stored = context.blobs.put(&pass.key, data).await;
+    stored.map_err(|error| ApiError::Unavailable(error.to_string()))?;
+    sqlx::query("UPDATE error_symbol_sets SET size = $2, updated_at = now() WHERE id = $1")
+        .bind(open)
+        .bind(size)
+        .execute(&mut *transaction)
+        .await?;
+    transaction.commit().await?;
+    Ok(StatusCode::NO_CONTENT)
 }
 
 /// `None`: too large.

@@ -31,7 +31,9 @@ Everything that changes the flag happens in the transaction that changes the exp
 - Data warehouse sources, for metrics and for exposures.
 - Experiments on a rule of a flag. `migrate copy` brings them and says that they count everybody who got a
   variant of the flag.
-- Metrics of the first kinds (`ExperimentTrendsQuery`, `ExperimentFunnelsQuery`): kept, without results.
+- Metrics of the first kinds (`ExperimentTrendsQuery`, `ExperimentFunnelsQuery`) give no results, as in PostHog. The
+  page says so and offers to replace them. `migrate copy` converts what it can and keeps the old definition in
+  `converted_from`, which does not change a result.
 - `metrics_recalculation`: our page asks for each metric itself.
 - `running_time_target`, `setup_context`, sessions of an experiment, prompts and clean-up tasks.
 - Health checks of changes to the flag since the launch, of metrics at zero in all variants, of significance

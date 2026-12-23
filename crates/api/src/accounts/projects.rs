@@ -85,7 +85,7 @@ impl Accounts {
         let rows = self.project_rows(&self.pool, caller, which).await?;
         let rows = rows.into_iter().filter_map(|row| {
             let level = row.level_of(caller)?;
-            (caller.has_2fa || !row.enforce_2fa).then_some(Project {
+            row.check(caller).is_ok().then_some(Project {
                 id: row.id,
                 organization_id: row.organization_id,
                 name: row.name,
@@ -297,7 +297,7 @@ pub struct CreateProject {
     is_private: bool,
 }
 
-/// In the current organisation. Needs an admin of it.
+/// In the current organisation. Needs an admin of it, or `members_can_create_projects`.
 #[utoipa::path(post, path = "/api/projects/", operation_id = "createProject", tag = "projects",
     request_body = CreateProject,
     responses((status = 201, body = Project), (status = "4XX", body = ErrorBody)))]
@@ -309,7 +309,8 @@ pub async fn create(
     create_in_organization(service, Ids("@current".into()), headers, body).await
 }
 
-/// Needs an admin. The project gets one environment with the same id.
+/// Needs an admin, or `members_can_create_projects`. The project gets one environment with
+/// the same id. A member who makes one is an admin of the project.
 #[utoipa::path(post, path = "/api/organizations/{organization}/projects/",
     operation_id = "createOrganizationProject", tag = "projects",
     params(("organization" = String, Path, description = "Id, or `@current`")),
@@ -323,12 +324,35 @@ pub async fn create_in_organization(
 ) -> Result<(StatusCode, Json<Project>), ApiError> {
     let scope = Scope::write("project");
     let access = accounts
-        .organization(&headers, &id, scope, Level::Admin)
+        .organization(&headers, &id, scope, Level::Member)
         .await?;
     let name = clean_name("name", &input.name)?;
     let (mut db, access) = accounts.change_organization(access, Hold::Shared).await?;
+    let is_member = access.level < Level::Admin;
+    if is_member {
+        let allowed = "SELECT members_can_create_projects FROM organizations WHERE id = $1";
+        let allowed = sqlx::query_scalar(allowed).bind(access.id);
+        let allowed: bool = allowed.fetch_one(&mut *db).await?;
+        if !allowed {
+            return Err(ApiError::Refused(
+                "Only administrators can create projects in this organization. An administrator \
+                 can allow it to members in the settings of the organization.",
+            ));
+        }
+    }
     let user = access.caller.user_id;
     let (id, token) = insert_project(&mut db, user, access.id, &name, input.is_private).await?;
+    if is_member {
+        sqlx::query(
+            "INSERT INTO project_members (project_id, organization_id, user_id, is_admin)
+             VALUES ($1, $2, $3, true)",
+        )
+        .bind(id)
+        .bind(access.id)
+        .bind(user)
+        .execute(&mut *db)
+        .await?;
+    }
     db.commit().await?;
     accounts.directory.forget(id, &[&token]).await;
     let project = accounts.one_project(&access.caller, id).await?;

@@ -9,6 +9,7 @@ use bytes::Bytes;
 use chrono::{DateTime, Utc};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use serde_json::value::RawValue;
 use uuid::Uuid;
 
@@ -225,9 +226,34 @@ pub trait LogRecord: Serialize + DeserializeOwned {
 impl LogRecord for CapturedEvent {}
 impl LogRecord for CapturedReplay {}
 
+/// JSON for Postgres, which has no NUL. Names and values of events can have some.
+pub fn without_nul(value: Value) -> Value {
+    let clean = |text: String| match text.contains('\0') {
+        true => text.replace('\0', "\u{fffd}"),
+        false => text,
+    };
+    match value {
+        Value::String(text) => Value::String(clean(text)),
+        Value::Array(items) => items.into_iter().map(without_nul).collect(),
+        Value::Object(items) => {
+            let items = items.into_iter();
+            let items = items.map(|(name, item)| (clean(name), without_nul(item)));
+            Value::Object(items.collect())
+        }
+        other => other,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nul_is_replaced_everywhere() {
+        let value = json!({"a\0": ["b\0c", {"d": "\0"}], "n": 1, "x": null});
+        let expected = json!({"a\u{fffd}": ["b\u{fffd}c", {"d": "\u{fffd}"}], "n": 1, "x": null});
+        assert_eq!(without_nul(value), expected);
+    }
     use proptest::prelude::*;
     use serde_json::json;
 

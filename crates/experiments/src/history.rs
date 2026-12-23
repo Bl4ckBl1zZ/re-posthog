@@ -6,6 +6,7 @@ use std::collections::BTreeMap;
 
 use app_core::context::Context;
 use app_core::error::ApiError;
+use app_core::event::without_nul;
 use app_core::ids::TeamId;
 use app_core::jobs::{JobError, JobHandler, NewJob};
 use async_trait::async_trait;
@@ -19,7 +20,7 @@ use tokio_util::sync::CancellationToken;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use crate::metric::with_link;
+use crate::metric::{CONVERTED_FROM, is_legacy, with_link};
 use crate::results::{Subject, metric};
 
 const FILL: &str = "experiment_results_fill";
@@ -74,7 +75,7 @@ impl Subject {
     fn fingerprint(&self, metric: &Value) -> String {
         let mut metric = metric.clone();
         if let Some(metric) = metric.as_object_mut() {
-            for name in ["uuid", "name", "goal", "fingerprint"] {
+            for name in ["uuid", "name", "goal", "fingerprint", CONVERTED_FROM] {
                 metric.remove(name);
             }
         }
@@ -135,9 +136,10 @@ async fn calculate(
                     result.remove(name);
                 }
             }
-            Ok(result)
+            // Breakdowns have values of events.
+            Ok(without_nul(result))
         }
-        Err(ApiError::Invalid { detail, .. }) => Err(detail),
+        Err(ApiError::Invalid { detail, .. }) => Err(detail.replace('\0', "\u{fffd}")),
         Err(error) => return Err(error),
     };
     sqlx::query(
@@ -189,7 +191,13 @@ impl Daily {
         if whole < first {
             return Ok(());
         }
+        // One metric that fails does not hold up the others.
+        let mut failed = None;
         for (id, definition) in subject.metrics(&context.postgres).await? {
+            // The page says so. An error for each day would say no more.
+            if is_legacy(&definition) {
+                continue;
+            }
             let fingerprint = subject.fingerprint(&definition);
             let is_done: bool = sqlx::query_scalar(
                 "SELECT EXISTS (SELECT FROM experiment_results WHERE experiment_id = $1 \
@@ -204,10 +212,13 @@ impl Daily {
             .await?;
             if !is_done {
                 let metric = (id.as_str(), &definition);
-                calculate(context, &mut subject, metric, &fingerprint, whole).await?;
+                let done = calculate(context, &mut subject, metric, &fingerprint, whole).await;
+                if let Err(error) = done {
+                    failed = Some(error);
+                }
             }
         }
-        Ok(())
+        failed.map_or(Ok(()), Err)
     }
 }
 

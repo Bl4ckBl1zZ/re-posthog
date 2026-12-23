@@ -915,6 +915,7 @@ async fn the_end_waits_for_what_is_still_on_its_way() {
     let (end, ()) = tokio::join!(end, arrive);
     assert_eq!(end.code, 0, "{} {}", end.said, end.out);
     assert!(end.out.contains("The migration is finished"), "{}", end.out);
+    assert!(!end.out.contains("STILL SEND"), "{}", end.out);
     assert!(
         !app_core::migration::is_open(&history.fixture.target)
             .await
@@ -932,6 +933,18 @@ async fn the_end_waits_for_what_is_still_on_its_way() {
     let sql = "SELECT sum(event_count) AS events FROM replay_blocks FINAL \
                WHERE session_id = 'session-now' AND version = 0";
     assert_eq!(history.rows::<Row>(sql).await[0].events, 1);
+
+    // A client that has not noticed yet: found while the end is repeated, and copied.
+    history.source(
+        "INSERT INTO sharded_events (uuid, event, properties, timestamp, team_id, distinct_id, \
+         created_at, person_id, person_mode, _timestamp, inserted_at) VALUES \
+         ('00000000-0000-7000-8000-000000000b03', 'last', '{}', now(), 1, 'alice', now(), \
+         '00000000-0000-4000-8000-000000000401', 'full', now() + 60, now() + 60)",
+    );
+    let end = history.fixture.run(&["cutover", "--finish"]).await;
+    assert_eq!(end.code, 0, "{} {}", end.said, end.out);
+    assert!(end.out.contains("STILL SEND"), "{}", end.out);
+    assert!(history.copied(1).await.contains("b03"));
     drop(store);
     history.end().await;
 }
@@ -1402,5 +1415,90 @@ async fn events_of_an_id_that_was_deleted_here_and_came_back_stay_away() {
             .await
             .unwrap();
     }
+    history.end().await;
+}
+
+/// Anybody with a public token can send any text as an id. None of it may stop the copy, now
+/// or at every later run.
+#[tokio::test]
+async fn hostile_ids_and_sizes_do_not_stop_the_copy() {
+    let history = History::new("history_hostile").await;
+    let event = "INSERT INTO sharded_events (uuid, event, properties, timestamp, team_id, \
+                 distinct_id, created_at, person_id, person_mode, _timestamp, inserted_at)";
+    let person = "toUUID('00000000-0000-4000-8000-000000000401')";
+    let id = |start: &str| {
+        format!("toUUID(concat('{start}-0000-7000-8000-', leftPad(toString(number), 12, '0')))")
+    };
+    let trace =
+        "if(number < 3, repeat('%', 60000 + number), concat(repeat('%', 80), toString(number)))";
+    history.source(&format!(
+        "{event} SELECT {id}, '$ai_generation', concat('{{\"$ai_trace_id\":\"', {trace}, '\"}}'), \
+         now(), 1, 'alice', now(), {person}, 'full', now(), now() FROM numbers(700); \
+         INSERT INTO sharded_ai_events (uuid, event, timestamp, team_id, distinct_id, person_id, \
+         properties, trace_id, input, _timestamp) SELECT {id}, '$ai_generation', now(), 1, \
+         'alice', {person}, '{{}}', {trace}, '\"kept\"', now() FROM numbers(700);",
+        id = id("a1a1a1a1")
+    ));
+    // Somebody with very many and very long ids was deleted here.
+    let ids = "INSERT INTO person_deletions (team_id, person_uuid, distinct_ids, delete_events) \
+               SELECT $1, gen_random_uuid(), array_agg(repeat('ü%''', 130) || n), true \
+               FROM generate_series(1, 600) n";
+    sqlx::query(ids)
+        .bind(ONE)
+        .execute(&history.fixture.target)
+        .await
+        .unwrap();
+    let long = "concat(repeat('ü%\\'', 130), '7')";
+    history.source(&format!(
+        "{event} SELECT toUUID('b1b1b1b1-0000-7000-8000-000000000001'), 'gone', '{{}}', \
+         now() - 60, 1, {long}, now() - 60, generateUUIDv4(), 'full', now(), now();"
+    ));
+    let (code, report) = history.report(&["copy", "--events"]).await;
+    assert!([0, 3].contains(&code), "{code}: {:#?}", findings(&report));
+    #[derive(Deserialize)]
+    struct Count {
+        count: u64,
+    }
+    let count = async |sql: String| history.rows::<Count>(&sql).await[0].count;
+    let texts = "SELECT count() AS count FROM events FINAL \
+                 WHERE JSONExtractString(properties, '$ai_input') = 'kept'";
+    assert_eq!(count(texts.into()).await, 700);
+    let gone = "SELECT count() AS count FROM events FINAL WHERE event = 'gone'";
+    assert_eq!(count(gone.into()).await, 0);
+    let (code, report) = history.report(&["verify", "--events"]).await;
+    assert!([0, 3].contains(&code), "{code}: {:#?}", findings(&report));
+
+    // Recordings: ids that are no text or look like a path, and an app that logs too much.
+    let session = |id: &str| {
+        format!(
+            "INSERT INTO sharded_session_replay_events (session_id, team_id, distinct_id, \
+             min_first_timestamp, max_last_timestamp, event_count) SELECT {id}, 1, \
+             unhex('ff61'), fromUnixTimestamp64Milli(1760000000000, 'UTC'), \
+             fromUnixTimestamp64Milli(1760000000000, 'UTC'), 1;"
+        )
+    };
+    history.source(&format!(
+        "{}{}{} CREATE TABLE log_entries (team_id UInt64, log_source String, \
+         log_source_id String, instance_id String, timestamp DateTime64(6, 'UTC'), \
+         level String, message String) ENGINE = MergeTree \
+         ORDER BY (team_id, log_source, log_source_id, timestamp); \
+         INSERT INTO log_entries SELECT 1, 'session_replay', if(number % 2, 'session-a', \
+         'session-b'), '', toDateTime64('2025-10-09 08:53:20', 6, 'UTC'), 'log', \
+         toString(number) FROM numbers(410000);",
+        session("'../../other'"),
+        session("concat('a', unhex('ff'))"),
+        session("repeat('long', 20000)")
+    ));
+    let (code, report) = history.report(&["copy", "--recordings"]).await;
+    assert!([0, 3].contains(&code), "{code}: {:#?}", findings(&report));
+    for text in [
+        "warning recordings [environment 1] cannot be stored here. They were not copied (2)",
+        "warning recordings [environment 1 ids] cannot be stored here. They were not copied (1)",
+        "50,000 lines of the console, or very long ones. Not all of them were copied (2)",
+    ] {
+        assert!(has(&report, text), "{text}: {:#?}", findings(&report));
+    }
+    let (code, report) = history.report(&["verify", "--recordings"]).await;
+    assert!([0, 3].contains(&code), "{code}: {:#?}", findings(&report));
     history.end().await;
 }

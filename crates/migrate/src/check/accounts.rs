@@ -656,63 +656,144 @@ fn rule(
     }
 }
 
-/// Switches of an organisation that forbid something to its members.
+/// Switches of an organisation that forbid something to its members. The new instance has
+/// most of them too, and the copy brings them.
 async fn organisation_limits(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckError> {
     const TABLE: &str = "posthog_organization";
+    const DOMAINS: &str = "posthog_organizationdomain";
+    let kept = |column, condition, reason| Look {
+        severity: Severity::Info,
+        ..rule(TABLE, column, condition, reason)
+    };
     let list = [
-        // At the new instance only admins may do both. So nobody gets more rights, but some
-        // members lose one.
-        Look {
-            severity: Severity::Warning,
-            ..rule(
-                TABLE,
-                "members_can_create_projects",
-                "members_can_create_projects",
-                "every member may make projects. At the new instance only admins and owners may",
-            )
-        },
+        kept(
+            "members_can_invite",
+            "members_can_invite = false",
+            "members may not invite others. This is kept",
+        ),
+        kept(
+            "members_can_create_projects",
+            "members_can_create_projects = false",
+            "members may not make projects. This is kept",
+        ),
+        kept(
+            "members_can_see_org_members",
+            "members_can_see_org_members = false",
+            "members may not see each other. This is kept: they see themselves, and who is \
+             listed in a private project with them",
+        ),
+        kept(
+            "allow_publicly_shared_resources",
+            "allow_publicly_shared_resources = false",
+            "public links are off. This is kept, and links that exist are copied as turned off",
+        ),
+        kept(
+            "enforce_verified_domains",
+            "enforce_verified_domains",
+            "only addresses of verified domains may enter. This is kept, with these domains",
+        ),
         Look {
             severity: Severity::Info,
             ..rule(
-                TABLE,
-                "members_can_invite",
-                "members_can_invite IS DISTINCT FROM false",
-                "every member may invite others. At the new instance only admins and owners may",
+                DOMAINS,
+                "jit_provisioning_enabled",
+                "jit_provisioning_enabled",
+                "domains whose people join by themselves with single sign-on. At the new instance \
+                 they need an invite",
             )
         },
         rule(
             TABLE,
-            "members_can_use_personal_api_keys",
-            "members_can_use_personal_api_keys = false",
-            "members may not use personal API keys. The new instance has no such switch, so they could. \
-             Accept it if that is fine",
+            "read_only_mcp_access",
+            "read_only_mcp_access",
+            "may only read through MCP. The new instance has no such switch: what MCP may do \
+             there is up to the scopes of the API key. Give such keys no scopes that write",
         ),
         rule(
             TABLE,
-            "members_can_see_org_members",
-            "members_can_see_org_members = false",
-            "members may not see each other. The new instance has no such switch, so they would. Accept \
-             it if that is fine",
-        ),
-        rule(
-            TABLE,
-            "allow_publicly_shared_resources",
-            "allow_publicly_shared_resources = false",
-            "public links are off. The new instance has no such switch, so links that exist would work \
-             again. Remove them at the source, or accept it",
+            "is_active",
+            "is_active = false",
+            "are deactivated at the source. The new instance has no such state, so their members \
+             could enter again. Remove these members first",
         ),
         Look {
             severity: Severity::Warning,
             ..rule(
                 TABLE,
-                "enforce_verified_domains",
-                "enforce_verified_domains",
-                "only addresses of verified domains may join. The new instance has no such switch: \
-                 there people join when an admin invites them",
+                "session_cookie_age",
+                "session_cookie_age < 1209600",
+                "end sessions sooner than the new instance, which ends them after 14 days without \
+                 use and after 90 days in any case",
             )
         },
     ];
-    look(ctx, section, &list).await
+    look(ctx, section, &list).await?;
+    member_keys(ctx, section).await?;
+    outside_domains(ctx, section).await
+}
+
+/// Keys of members where only admins may use some. At the source the switch counts only with
+/// a licence, so such keys can be in use today.
+async fn member_keys(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckError> {
+    const SWITCH: &str = "members_can_use_personal_api_keys";
+    if !ctx.schema.has("posthog_organization", SWITCH) || !ctx.has_table("posthog_personalapikey") {
+        return Ok(());
+    }
+    let sql = format!(
+        "SELECT DISTINCT k.id::text FROM posthog_personalapikey k \
+         JOIN posthog_organizationmembership m ON m.user_id = k.user_id AND m.level < 8 \
+         JOIN posthog_organization o ON o.id = m.organization_id \
+         WHERE o.{SWITCH} = false ORDER BY 1 LIMIT {MOST}"
+    );
+    let keys: Vec<(String,)> = ctx.pg("posthog_personalapikey", sql).all().await?;
+    section.whole_list("API keys of members", &keys, MOST);
+    let keys = Found::of(keys.iter().map(|key| &key.0));
+    let reason = "belong to members of an organisation that lets only administrators use personal \
+                  API keys. This is kept, so they are refused for that organisation, except for \
+                  flags in server SDKs";
+    section.warn("api keys", SWITCH, reason, keys);
+    Ok(())
+}
+
+/// Who cannot enter because of `enforce_verified_domains`. The new instance has no other way
+/// in for them, also not for an owner.
+async fn outside_domains(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckError> {
+    const TABLE: &str = "posthog_organization";
+    if !ctx.schema.has(TABLE, "enforce_verified_domains") {
+        return Ok(());
+    }
+    let fits = if ctx.schema.has("posthog_organizationdomain", "verified_at") {
+        "EXISTS (SELECT 1 FROM posthog_organizationdomain d WHERE d.organization_id = o.id \
+         AND d.verified_at IS NOT NULL \
+         AND lower(d.domain) = lower(substring(u.email FROM '[^@]*$')))"
+    } else {
+        "false"
+    };
+    let sql = format!(
+        "SELECT o.id::text, u.id::bigint, m.level >= 8, {fits} FROM {TABLE} o \
+         JOIN posthog_organizationmembership m ON m.organization_id = o.id \
+         JOIN posthog_user u ON u.id = m.user_id \
+         WHERE o.enforce_verified_domains AND u.is_active ORDER BY 1, 2 LIMIT {MOST}"
+    );
+    let rows: Vec<(String, i64, bool, bool)> = ctx.pg(TABLE, sql).all().await?;
+    section.whole_list(
+        "members of organisations with verified domains",
+        &rows,
+        MOST,
+    );
+    let outside = rows.iter().filter(|row| !row.3).map(|row| row.1);
+    let outside: BTreeSet<i64> = outside.collect();
+    let reason = "are in an organisation that only lets in addresses of its verified domains, and \
+                  have another address. They cannot enter it, as at the source";
+    section.warn("users", "", reason, Found::of(&outside));
+    let all: BTreeSet<&String> = rows.iter().map(|row| &row.0).collect();
+    let with_admin = rows.iter().filter(|row| row.2 && row.3);
+    let with_admin: BTreeSet<&String> = with_admin.map(|row| &row.0).collect();
+    let closed = Found::of(all.difference(&with_admin));
+    let reason = "only lets in addresses of its verified domains, and no administrator has one. \
+                  Nobody could change that at the new instance. Add a domain or turn it off";
+    section.block("access", "enforce_verified_domains", reason, closed);
+    Ok(())
 }
 
 pub async fn sign_in(ctx: &Ctx<'_>, section: &mut Section) -> Result<(), CheckError> {
@@ -892,7 +973,9 @@ fn without_password(
     let columns = ["signs in today with", "users", "ids"];
     section.table("Active users without a password", &columns, rows.collect());
     let reason = "have no password that works at the new instance, and it has no social login, \
-                  SAML or passkeys yet. Each of them needs a link to set a password";
+                  SAML or passkeys yet. They choose a password with 'Forgot password?' if the new \
+                  instance can send mail. Without mail an administrator makes a link for each: at \
+                  Members and invites, or with `analytics reset-password <email>`";
     let item = format!("users {}", ids(&locked));
     section.warn("users", &item, reason, Found::of(&locked));
     // All of them: the lists above are cut.

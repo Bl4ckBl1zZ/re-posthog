@@ -107,7 +107,7 @@ test('the persons behind a value', () => {
   expect(paths.source).toMatchObject({ source: { pathsFilter: { pathStartKey: '1_/', pathEndKey: '2_/pricing', stepLimit: 5 } } })
 })
 
-/** `crates/api/tests/insights.rs` sends these to the real server. */
+/** `crates/api/tests/insights/editor.rs` sends these to the real server. */
 test('the queries that the server is tested with are those of the editor', () => {
   const steps: InsightQuery = {
     ...switchKind(defaultQuery('TrendsQuery'), 'FunnelsQuery'),

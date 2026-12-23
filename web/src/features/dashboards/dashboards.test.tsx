@@ -289,8 +289,10 @@ test('buttons only lead to addresses that cannot run anything, and widgets say w
   })
   expect((await screen.findByText('Bad')).closest('a')?.hasAttribute('href')).toBe(false)
   expect(screen.getByText('Elsewhere').closest('a')?.hasAttribute('href')).toBe(false)
-  expect(screen.getByRole('link', { name: 'Open Recent recordings' }).getAttribute('href')).toBe('/project/1/replay')
+  // Named like in PostHog if it has no name of its own.
+  await heading('Recent recordings', 2)
   await heading('Widget', 2)
+  expect(screen.getByText('This server cannot show this kind of widget. It is kept with its settings.')).toBeTruthy()
 
   await user.click(screen.getByRole('button', { name: 'Add' }))
   await user.click(await screen.findByRole('menuitem', { name: 'Button' }))
@@ -298,4 +300,28 @@ test('buttons only lead to addresses that cannot run anything, and widgets say w
   await user.type(screen.getByLabelText('Address'), 'https://example.com/shop')
   await user.click(screen.getByRole('button', { name: 'Add button' }))
   expect((await screen.findByRole('link', { name: 'Shop' })).getAttribute('href')).toBe('https://example.com/shop')
+})
+
+test('several dashboards are chosen and deleted, after a question about their insights', async () => {
+  const { user, world } = renderApp('/project/1/dashboard')
+  await user.click(await screen.findByRole('checkbox', { name: 'Select Marketing' }))
+  const bar = screen.getByRole('group', { name: 'Selected dashboards' })
+  expect(within(bar).getByText('1 dashboard selected')).toBeTruthy()
+  // What a search hides is not deleted.
+  const search = screen.getByRole('textbox', { name: 'Search dashboards' })
+  await user.type(search, 'shop')
+  await waitFor(() => expect(screen.queryByRole('group', { name: 'Selected dashboards' })).toBeNull())
+  await user.clear(search)
+  await user.click(await screen.findByRole('button', { name: 'Select all 2' }))
+  await user.click(within(screen.getByRole('group', { name: 'Selected dashboards' })).getByRole('button', { name: 'Delete' }))
+  const dialog = await screen.findByRole('alertdialog', { name: 'Delete 2 dashboards?' })
+  expect(within(dialog).getByText('Shop overview, Marketing')).toBeTruthy()
+  await user.click(within(dialog).getByRole('combobox', { name: 'Insights on them' }))
+  await user.click(await screen.findByRole('option', { name: 'Delete insights that are on no other dashboard' }))
+  // Somebody else is faster.
+  dashboards(world).items = dashboards(world).items.filter(({ id }) => id !== 2)
+  await user.click(within(dialog).getByRole('button', { name: 'Delete 2 dashboards' }))
+  await screen.findByText('1 dashboard had already been deleted.')
+  await screen.findByText('No dashboards yet')
+  expect(sent(world, 'POST', '/api/projects/1/dashboards/bulk_delete/')).toEqual([{ ids: [1, 2], delete_insights: true }])
 })

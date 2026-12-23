@@ -12,7 +12,8 @@ gb() { awk -v b="$1" 'BEGIN { printf "%.1f GB", b / 1e9 }'; }
 used() { df -B1 --output=used / | tail -1; }
 in_backups() { inside "du -sB1 /b/$1 | cut -f1"; }
 
-export CLICKHOUSE_MEMORY=${FILL_MEMORY:-12g}
+# Not in the environment: there it does not count.
+echo "CLICKHOUSE_MEMORY=${FILL_MEMORY:-12g}" > "$DIR/.env"
 quietly analytics install --image "$image" --bind "127.0.0.1:$PORT" --url "$URL"
 client signup
 note "$(nproc) CPUs, $(df -BG --output=avail / | tail -1) free"
@@ -24,7 +25,7 @@ fill() { # from count total
 export -f fill ch service
 export ROOT start COMPOSE_PROJECT_NAME
 # shellcheck disable=SC2016
-seq 0 250000 $((events - 1)) | xargs -P "${FILL_JOBS:-6}" -I{} bash -c "fill {} 250000 $events"
+seq 0 100000 $((events - 1)) | xargs -P "${FILL_JOBS:-6}" -I{} bash -c "fill {} 100000 $events"
 note "events are in after $SECONDS s"
 pg "INSERT INTO persons (team_id, uuid, properties, created_at) SELECT 1, gen_random_uuid(), jsonb_build_object('email', 'user-' || n || '@example.com', 'plan', 'pro', 'name', md5(n::text)), now() FROM generate_series(1, 500000) n" &
 # shellcheck disable=SC2016
@@ -36,7 +37,7 @@ for _ in {1..60}; do
   if [[ $(ch -q "SELECT count() FROM system.merges") == 0 ]]; then break; fi
   sleep 5
 done
-unset CLICKHOUSE_MEMORY
+sed -i "/^CLICKHOUSE_MEMORY=/d" "$DIR/.env"
 quietly analytics install
 # Everything on two CPUs, as on the server.
 for name in app postgres clickhouse; do docker update --cpuset-cpus 0,1 "$(service "$name")" > /dev/null; done

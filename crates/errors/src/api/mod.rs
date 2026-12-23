@@ -1,6 +1,6 @@
 //! The endpoints of error tracking. All are below `/api/projects/{team_id}`.
 
-mod issues;
+pub mod issues;
 mod queries;
 mod releases;
 mod rules;

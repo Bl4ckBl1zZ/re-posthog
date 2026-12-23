@@ -11,5 +11,6 @@ mod login;
 mod organizations;
 mod recheck;
 mod review;
+mod settings;
 mod support;
 mod teams;

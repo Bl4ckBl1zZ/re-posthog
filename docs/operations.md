@@ -9,8 +9,8 @@ services, whether the app is ready, and the last backup. Logs:
     ./analytics update v0.2.0
 
 This fetches the version, makes a backup, switches the files and the image, and
-waits until the app is ready. Intake stops for a few seconds while the app
-restarts; SDKs send again. At the end it prints the command to go back. That
+waits until the app is ready. No event is lost meanwhile, see
+[below](#events-during-an-update-or-a-restart). At the end it prints the command to go back. That
 restores the backup with the old version, and then processes again what the disk
 log received since. Do it within the time the log keeps events.
 
@@ -35,6 +35,57 @@ If a webhook, another destination or an export to S3 fails after an update with 
 is in a private network, which this server does not call`, allow it: set
 `ALLOWED_PRIVATE_HOSTS=ntfy.lan, 10.1.0.0/16` in `.env` and run `./analytics install`, or set it
 under *Environment* in Dokploy and deploy. See [configuration.md](configuration.md).
+
+### Events during an update or a restart
+Two servers cannot share the disk log, so the old app stops before the new one starts. For
+about half a second nothing listens. posthog-node keeps events after a refused connection, but
+drops them after any answer with an error, and a proxy answers 502 or 404 for the app. So the
+proxy should hold requests until the app is back:
+
+| Proxy | What to do |
+|---|---|
+| Traefik in Dokploy | It cannot wait either. Use the gate, below |
+| Caddy | The lines in [install.md](install.md#2-reverse-proxy) |
+| nginx, others | They cannot wait. Use the gate, below |
+
+Measured with `deploy/test/gap.sh`, with 10 events per second from each SDK and 20 requests
+per second that are never tried again. Restart / update, the range of several runs:
+
+| | Requests that failed | Lost by posthog-node | by posthog-python |
+|---|---|---|---|
+| No proxy | 8-11 / 10-20 | 0 / 0 | 0 / 0 |
+| Caddy or nginx that does not wait | 9 / 12-15 | 0 / 0-5 | 0 / 0 |
+| Traefik with only the domain of the app | 4-44 / 42-50 | 0-13 / 11-12 | 0 / 0-50 |
+| Caddy with the lines, or the gate | 0 / 0 | 0 / 0 | 0 / 0 |
+
+One restart took 4.5 s, on a busy machine. Then 35 to 50 events were lost by each server SDK
+without a proxy that waits (posthog-node without any proxy: none), and none with one.
+posthog-js lost nothing in any case. Nothing was stored twice.
+
+Traefik forgets the route of a container that is away and answers 404. Its `retry` middleware
+cannot repeat a request without a route.
+
+Requests that did not reach the app are sent again, for up to 30 s. If the connection broke in the
+middle, only reads and events are. That does not double events: an event has a uuid, and a uuid
+is stored once. The exception is a client that sends no uuid (the SDKs do) in the moment in
+which the app is killed after it stored the event and before it answered.
+
+What remains:
+- `docker compose down`, and a restart of Docker or of the server.
+- The first update after an upgrade of Docker Compose can replace all containers, because the new
+  version may compare them in another way. A test in Dokploy found that; it took 14 s.
+- If the app is away for longer than 30 s, or longer than the client waits (posthog-node
+  10 s, posthog-python 15 s), requests fail. posthog-js tries again for longer.
+
+**The gate** is a fourth service, a Caddy with 20 MB of memory, and off by default. It holds
+requests in front of the app, and an update does not replace it.
+
+    ./analytics install --gate 127.0.0.1:8001     # then let the proxy use this address
+    ./analytics install --gate off                # after the proxy uses the app again
+
+Neither restarts the app, and both addresses work at the same time, so nothing is lost if the
+proxy is changed in between. `TRUSTED_PROXIES` stays as it is. In Dokploy, choose
+`deploy/compose.gate.yml` as the compose path and the service `gate` for the domain.
 
 ## When the databases do not work
 
@@ -184,6 +235,14 @@ after a restore. Delete them again.
 If a database is too damaged to start, `docker compose down` and remove only its
 volume (`docker volume rm re-posthog_clickhouse-data`), then the same: `install` and
 `restore <backup> --keep-log`.
+
+## Deleting a person
+
+A person that is deleted with their events is gone from the pages at once, and the events a little
+later; a weekly job removes the rest from the disk. While this instance moves from PostHog, and for
+30 days after the cutover, it keeps a hash of each of their distinct ids, so that another copy does
+not bring the events back. `migrate close` removes these hashes earlier. More:
+[migration.md](migration.md#what-is-remembered-of-deleted-people).
 
 ## Deleting a project
 

@@ -20,7 +20,7 @@ use utoipa::ToSchema;
 
 use crate::holdouts::Holdout;
 use crate::merge::merge;
-use crate::metric::{Criteria, Metric, check_list};
+use crate::metric::{Criteria, Metric, check_list, is_legacy};
 use crate::record::{
     Experiment, ExperimentView, State, baseline, cannot_freeze, is_frozen, show, variant_keys,
 };
@@ -645,18 +645,18 @@ impl<'a> Work<'a> {
         if change.metrics_secondary.is_none() {
             seen.extend(ids(&next.metrics_secondary));
         }
+        let known = [&before.metrics, &before.metrics_secondary];
         if let Some(metrics) = &change.metrics {
             let metrics = metrics.clone().unwrap_or_else(|| json!([]));
-            next.metrics = check_list(&metrics, "metrics", &mut seen)?;
+            next.metrics = check_list(&metrics, &known, "metrics", &mut seen)?;
         }
         if let Some(metrics) = &change.metrics_secondary {
             let metrics = metrics.clone().unwrap_or_else(|| json!([]));
-            next.metrics_secondary = check_list(&metrics, "metrics_secondary", &mut seen)?;
+            next.metrics_secondary = check_list(&metrics, &known, "metrics_secondary", &mut seen)?;
         }
         if change.metrics.is_some() || change.metrics_secondary.is_some() {
             let metrics = [&next.metrics, &next.metrics_secondary];
             if !change.allow_unknown_events {
-                let known = [&before.metrics, &before.metrics_secondary];
                 self.check_events(&metrics, &known).await?;
             }
             self.check_actions(&metrics, &criteria).await?;
@@ -1445,6 +1445,17 @@ impl Work<'_> {
     /// may write to. Shared metrics stay behind then.
     pub async fn copy(&mut self, id: i64, copy: Copying, target: &Team) -> Result<i64> {
         let source = self.experiment(id).await?;
+        let own = [&source.metrics, &source.metrics_secondary];
+        if own
+            .into_iter()
+            .filter_map(Value::as_array)
+            .flatten()
+            .any(is_legacy)
+        {
+            let detail = "Experiments with metrics of an older version of PostHog cannot be \
+                          copied. Replace or remove these metrics first.";
+            return Err(ApiError::invalid("metrics", detail));
+        }
         let flag = self.flag(source.feature_flag_id).await?;
         let is_other = target.id != self.team.id;
         let key = copy.feature_flag_key.filter(|key| !key.trim().is_empty());

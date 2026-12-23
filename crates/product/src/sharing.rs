@@ -11,6 +11,7 @@ use app_core::context::Context;
 use app_core::error::ApiError;
 use app_core::ids::TeamId;
 use app_core::password::Hasher;
+use app_core::teams::check_public_links;
 use axum::Json;
 use axum::extract::State;
 use axum::http::{HeaderMap, StatusCode, header};
@@ -121,7 +122,8 @@ async fn target(
 /// What the link of an object is now. Without one it is off and has no token.
 async fn state(postgres: &PgPool, owner: TeamId, kind: Kind, id: i64) -> Result<Value, ApiError> {
     let sql = format!(
-        "SELECT jsonb_build_object('created_at', l.created_at, 'enabled', l.enabled,
+        "SELECT jsonb_build_object('created_at', l.created_at, 'enabled', l.enabled
+                AND l.team_id IN (SELECT id FROM public_teams),
             'access_token', l.token, 'settings', l.settings, 'share_passwords',
             (SELECT coalesce(jsonb_agg(jsonb_build_object('id', p.id, 'note', p.note,
                 'created_at', p.created_at, 'is_active', true, 'created_by', {}) ORDER BY p.id),
@@ -210,6 +212,9 @@ async fn change(
         .is_some_and(|settings| settings.to_string().len() > 10_000)
     {
         return Err(ApiError::invalid("settings", "Too large."));
+    }
+    if enabled == Some(true) {
+        check_public_links(&context.postgres, access.owner).await?;
     }
     let now = state(&context.postgres, access.owner, kind, id).await?;
     let mut transaction = context.postgres.begin().await?;
@@ -421,7 +426,7 @@ async fn link(context: &Context, token: &str) -> Result<Link, ApiError> {
          FROM shared_links l WHERE token = $1 AND enabled
             AND (expires_at IS NULL OR expires_at > now())
             AND num_nonnulls(dashboard_id, insight_id) = 1
-            AND team_id IN (SELECT id FROM live_teams)",
+            AND team_id IN (SELECT id FROM public_teams)",
     );
     let found = found.bind(token).fetch_optional(&context.postgres).await?;
     found.ok_or(ApiError::NotFound)

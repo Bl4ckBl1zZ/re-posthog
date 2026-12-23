@@ -29,6 +29,8 @@ export interface Insight {
   last_modified_by: Person | null
   last_viewed_at: string | null
   dashboards: number[]
+  /** `kept_only` and `failed` if the copy from PostHog could not read the whole query. */
+  import_outcome?: string | null
 }
 
 export interface InsightChanges {

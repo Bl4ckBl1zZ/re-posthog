@@ -13,6 +13,7 @@ mod ai;
 mod deletes;
 mod events;
 mod offline;
+mod only_here;
 mod overrides;
 mod recordings;
 mod verify;
@@ -96,10 +97,13 @@ struct History<'a> {
 #[derive(Debug, Clone, Copy)]
 pub enum Step {
     CopyEvents,
+    /// The same for the end of the migration, which has begun at that time.
+    LastEvents(DateTime<Utc>),
     CopyRecordings,
     /// The same for the end of the migration, which has begun at that time.
     LastRecordings(DateTime<Utc>),
     VerifyEvents,
+    VerifyLastEvents(DateTime<Utc>),
     VerifyRecordings,
     /// Only what was copied since the last comparison, for the end of the migration.
     VerifyLastRecordings(DateTime<Utc>),
@@ -118,15 +122,93 @@ pub fn says_early(text: &str) -> bool {
     early.iter().any(|reason| text.contains(reason))
 }
 
+/// Now, by the clock of the source. What it stamps is compared with this, and the clock of the
+/// computer that runs the tool can be minutes apart.
+pub async fn source_time(source: &Source) -> Result<DateTime<Utc>> {
+    #[derive(serde::Deserialize)]
+    struct Clock {
+        now: i64,
+    }
+    let sql = "SELECT toUnixTimestamp64Micro(now64(6)) AS now";
+    let clock: Clock = source.clickhouse.query(sql).one().await?;
+    Ok(from_micros(clock.now))
+}
+
 impl Step {
     pub fn name(self) -> &'static str {
         match self {
-            Self::CopyEvents => events::STEP,
+            Self::CopyEvents | Self::LastEvents(_) => events::STEP,
             Self::CopyRecordings | Self::LastRecordings(_) => recordings::STEP,
-            Self::VerifyEvents => verify::STEP,
+            Self::VerifyEvents | Self::VerifyLastEvents(_) => verify::STEP,
             Self::VerifyRecordings | Self::VerifyLastRecordings(_) => recordings::VERIFY,
         }
     }
+}
+
+pub use only_here::{List, OnlyHere, Sent};
+
+/// For the way back: what is only here. `list` gets each event and recording.
+pub async fn only_here(
+    config: &Config,
+    target: &app_core::config::Config,
+    source: &Source,
+    progress: &TargetProgress,
+    say: &Say,
+    list: &mut List<'_>,
+) -> Result<Vec<OnlyHere>> {
+    let history = open(config, target, source, progress, None, say).await?;
+    only_here::find(&history, list).await
+}
+
+/// Sends the events that are only here to the old instance.
+pub async fn send_back(
+    config: &Config,
+    target: &app_core::config::Config,
+    source: &Source,
+    progress: &TargetProgress,
+    say: &Say,
+) -> Result<Sent> {
+    let history = open(config, target, source, progress, None, say).await?;
+    only_here::send(&history).await
+}
+
+async fn open<'a>(
+    config: &'a Config,
+    target: &'a app_core::config::Config,
+    source: &'a Source,
+    progress: &'a TargetProgress,
+    finishing: Option<DateTime<Utc>>,
+    say: &'a Say,
+) -> Result<History<'a>> {
+    let postgres = progress.pool().clone();
+    let person_table = config.posthog_setting("PERSON_TABLE_NAME");
+    let schema = SourceSchema::read(source, person_table).await?;
+    let teams = teams(source, &schema, &postgres).await?;
+    Ok(History {
+        clickhouse: ClickHouse::new(target.clickhouse.clone())?,
+        config,
+        target,
+        source,
+        schema,
+        progress,
+        postgres,
+        teams,
+        finishing,
+        say,
+    })
+}
+
+/// How many events clients have sent directly to the source since then.
+pub async fn direct(
+    config: &Config,
+    target: &app_core::config::Config,
+    source: &Source,
+    progress: &TargetProgress,
+    since: DateTime<Utc>,
+    say: &Say,
+) -> Result<u64> {
+    let history = open(config, target, source, progress, None, say).await?;
+    events::direct(&history, since).await
 }
 
 pub async fn run(
@@ -138,29 +220,29 @@ pub async fn run(
     say: &Say,
 ) -> Result<Report> {
     let started = Utc::now();
-    let postgres = progress.pool().clone();
-    let person_table = config.posthog_setting("PERSON_TABLE_NAME");
-    let schema = SourceSchema::read(source, person_table).await?;
-    let teams = teams(source, &schema, &postgres).await?;
-    let history = History {
-        clickhouse: ClickHouse::new(target.clickhouse.clone())?,
-        config,
-        target,
-        source,
-        schema,
-        progress,
-        postgres,
-        teams,
-        finishing: match step {
-            Step::LastRecordings(since) | Step::VerifyLastRecordings(since) => Some(since),
-            _ => None,
-        },
-        say,
+    let finishing = match step {
+        Step::LastEvents(since)
+        | Step::VerifyLastEvents(since)
+        | Step::LastRecordings(since)
+        | Step::VerifyLastRecordings(since) => Some(since),
+        _ => None,
     };
+    if matches!(step, Step::CopyEvents | Step::LastEvents(_)) {
+        let forgotten = app_core::migration::forgotten_deletes(progress.pool()).await?;
+        if forgotten > 0 {
+            return Err(HistoryError::Other(format!(
+                "{forgotten} persons were deleted here with their events, and their distinct ids \
+                 are not remembered any more. Some of these events may come back. Repeat the \
+                 deletes at the old instance and wait until it has done them, or accept it with \
+                 `migrate copy --events --deleted-people-may-return`"
+            )));
+        }
+    }
+    let history = open(config, target, source, progress, finishing, say).await?;
     let section = match step {
-        Step::CopyEvents => events::copy(&history).await,
+        Step::CopyEvents | Step::LastEvents(_) => events::copy(&history).await,
         Step::CopyRecordings | Step::LastRecordings(_) => recordings::copy(&history).await,
-        Step::VerifyEvents => verify::events(&history).await,
+        Step::VerifyEvents | Step::VerifyLastEvents(_) => verify::events(&history).await,
         Step::VerifyRecordings => recordings::verify(&history, false).await,
         Step::VerifyLastRecordings(_) => recordings::verify(&history, true).await,
     };
@@ -251,6 +333,72 @@ impl History<'_> {
         let id = UnitId::new(entity, "notes");
         self.progress.save(&id, &unit, step, &notes.found).await?;
         Ok(())
+    }
+}
+
+/// Room for the values of one list in the address of a request, which can have 64,000 bytes.
+const ROOM: usize = 40_000;
+
+/// At most so many bytes of a value once it is written into an address.
+fn cost(text: &str) -> usize {
+    let bytes = text.bytes().map(|byte| match byte {
+        byte if byte.is_ascii_alphanumeric() => 1,
+        b'-' | b'_' | b'.' => 1,
+        b'\\' | b'\'' => 9,
+        byte if byte.is_ascii_control() => 9,
+        _ => 3,
+    });
+    // Quotes, a comma, and a time that can go with it.
+    bytes.sum::<usize>() + 30
+}
+
+/// Cuts a list so that each part fits into one request. A value that does not fit alone is
+/// left out: it is longer than any id that is stored.
+fn fitting<T>(items: &[T], most: usize, text: impl Fn(&T) -> &str) -> Vec<&[T]> {
+    let mut parts = Vec::new();
+    let (mut start, mut size) = (0, 0);
+    for (n, item) in items.iter().enumerate() {
+        let cost = cost(text(item));
+        if n > start && (size + cost > ROOM || n - start >= most) {
+            parts.push(&items[start..n]);
+            (start, size) = (n, 0);
+        }
+        if cost > ROOM {
+            start = n + 1;
+        } else {
+            size += cost;
+        }
+    }
+    if start < items.len() {
+        parts.push(&items[start..]);
+    }
+    parts
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn lists_are_cut_so_that_they_fit() {
+        let long = "ü".repeat(200);
+        let ids: Vec<String> = (0..500).map(|n| format!("{n}{long}")).collect();
+        let parts = fitting(&ids, 500, String::as_str);
+        assert!(parts.len() > 10);
+        assert_eq!(parts.concat(), ids);
+        let fits = |part: &&[String]| part.iter().map(|id| cost(id)).sum::<usize>() <= ROOM;
+        assert!(parts.iter().all(fits));
+        assert_eq!(
+            fitting(&ids[..7], 3, |_| "x")
+                .iter()
+                .map(|part| part.len())
+                .sum::<usize>(),
+            7
+        );
+        // One that fits nowhere does not take its neighbours with it.
+        let ids = ["a".to_owned(), "%".repeat(ROOM), "b".to_owned()];
+        assert_eq!(fitting(&ids, 500, String::as_str), [&ids[..1], &ids[2..]]);
+        assert!(fitting(&[] as &[String], 5, String::as_str).is_empty());
     }
 }
 

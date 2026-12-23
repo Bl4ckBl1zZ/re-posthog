@@ -284,7 +284,7 @@ async fn a_later_deletion_does_not_keep_events() {
 }
 
 #[tokio::test]
-async fn erased_ids_are_remembered_as_hashes_until_a_migration_ends() {
+async fn erased_ids_are_remembered_as_hashes_while_a_copy_can_come() {
     async fn known(setup: &Setup) -> Vec<(TeamId, Vec<u8>, DateTime<Utc>)> {
         let rows = "SELECT team_id, id_hash, erased_at FROM erased_distinct_ids ORDER BY erased_at";
         let rows = sqlx::query_as(rows).fetch_all(&setup.context.postgres);
@@ -328,8 +328,45 @@ async fn erased_ids_are_remembered_as_hashes_until_a_migration_ends() {
     assert_eq!(second[1].1, hash("d"));
     assert!(second[1].2 > first[0].2);
 
+    // Somebody can still go back to the old instance, and come here again.
     close(pool).await;
+    come(&["e", "f"]).await;
+    delete(&setup, "e", true).await;
+    let purge = async || {
+        let stop = tokio_util::sync::CancellationToken::new();
+        let job = crate::erase::Purge;
+        let done = app_core::jobs::JobHandler::run(&job, &setup.context, Value::Null, stop).await;
+        assert!(done.is_ok());
+    };
+    purge().await;
+    assert_eq!(known(&setup).await.len(), 3);
+    let later = "UPDATE migration_state SET return_until = return_until - interval '30 days'";
+    sqlx::query(later).execute(pool).await.unwrap();
+    delete(&setup, "f", true).await;
+    assert_eq!(known(&setup).await.len(), 3);
+    assert_eq!(migration::forgotten_deletes(pool).await.unwrap(), 0);
+    purge().await;
+    assert!(known(&setup).await.is_empty(), "the job has removed them");
+    // Another copy could bring their events back, until somebody accepts it.
+    assert!(migration::forgotten_deletes(pool).await.unwrap() > 0);
+    migration::open(pool).await.unwrap();
+    assert!(migration::forgotten_deletes(pool).await.unwrap() > 0);
+    assert_eq!(migration::forget_deletes(pool, true).await.unwrap(), None);
+    migration::accept_forgotten(pool).await.unwrap();
+    assert_eq!(migration::forgotten_deletes(pool).await.unwrap(), 0);
+    // Somebody gives up the way back at once.
+    come(&["g"]).await;
+    delete(&setup, "g", true).await;
+    close(pool).await;
+    assert_eq!(known(&setup).await.len(), 1);
+    assert_eq!(
+        migration::forget_deletes(pool, true).await.unwrap(),
+        Some(1)
+    );
     assert!(known(&setup).await.is_empty());
+    come(&["h"]).await;
+    delete(&setup, "h", true).await;
+    assert!(known(&setup).await.is_empty(), "nothing is kept after that");
     setup.finish().await;
 }
 

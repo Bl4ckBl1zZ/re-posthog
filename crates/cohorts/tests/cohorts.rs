@@ -952,6 +952,43 @@ async fn persons_behind_a_number() {
     assert!(detail.contains("not persons"), "{detail}");
 }
 
+/// The persons behind a tile are those with the filters of its dashboard.
+#[tokio::test]
+async fn persons_behind_a_tile_of_a_dashboard() {
+    let api = Api::new().await;
+    let trends = json!({"kind": "TrendsQuery", "dateRange": {"date_from": "-7d"},
+        "trendsFilter": {"display": "BoldNumber"},
+        "series": [{"kind": "EventsNode", "event": "buy"}]});
+    let source = json!({"kind": "InsightActorsQuery", "source": trends, "series": 0});
+    let query = json!({"kind": "ActorsQuery", "select": ["actor"], "source": source});
+    let pro = json!([{"key": "plan", "type": "person", "operator": "exact", "value": ["pro"]}]);
+    let mut made = Vec::new();
+    for (name, filters, expected) in [
+        ("none", Value::Null, vec!["ann", "cat", "eve"]),
+        ("pro", json!({"properties": pro}), vec!["ann", "cat"]),
+        (
+            "more time",
+            json!({"date_from": "-30d"}),
+            vec!["ann", "bob", "cat", "eve"],
+        ),
+    ] {
+        let body = json!({"name": name, "is_static": true, "query": query,
+            "filters_override": filters});
+        let id = api.ok("POST", "cohorts/", body).await["id"].clone();
+        made.push((name, id, expected));
+    }
+    api.work().await;
+    for (name, id, expected) in made {
+        assert_eq!(api.members(&id).await, expected, "{name}");
+    }
+    let sql = json!({"kind": "HogQLQuery", "query": "SELECT person_id FROM events"});
+    for query in [sql, Value::Null] {
+        let body = json!({"name": "x", "is_static": true, "query": query,
+            "filters_override": {"date_from": "-7d"}});
+        api.refused("POST", "cohorts/", body).await;
+    }
+}
+
 /// Pages of the query end at 10,000 persons, but a cohort has all of them.
 #[tokio::test]
 async fn many_persons_behind_a_number() {

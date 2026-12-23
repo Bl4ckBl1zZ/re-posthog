@@ -47,6 +47,12 @@ pub const LOST_HERE: (Severity, &str) = (
     "we have sent them there, but they are not here. They were not copied, since somebody may \
      have deleted them here. If they are only late here, the next run finds them",
 );
+/// Only while a migration is being finished, when all clients send here. With steady traffic
+/// some are always on their way, and the end would never come.
+const NEW: (Severity, &str) = (
+    Severity::Info,
+    "left out: came here after the end of the migration had begun, and we have sent them there",
+);
 const NOT_JSON: (Severity, &str) = (
     Severity::Info,
     "properties that are not valid JSON. They were copied as they are",
@@ -324,6 +330,8 @@ impl Filter<'_> {
             .map(|event| event.uuid)
             .collect();
         let live = live(self.history, team.1, day, &ours).await?;
+        let since = self.history.finishing;
+        let since = since.map(|time| time.timestamp_micros());
         let reasons = events.iter().map(|event| {
             if event.deleted != 0 {
                 Some(GONE)
@@ -333,6 +341,9 @@ impl Filter<'_> {
                 None
             } else if live.contains(&event.uuid) {
                 Some(FORWARDED)
+            } else if since.is_some_and(|since| event.created_at > since) {
+                // It is safe in our log, or no client would have an answer and no event be there.
+                Some(NEW)
             } else {
                 Some(LOST_HERE)
             }
@@ -393,6 +404,30 @@ async fn wait_for_jobs(history: &History<'_>) -> Result<()> {
     Err(HistoryError::Other(
         "a job of the server is still changing events. Run the same command again later".into(),
     ))
+}
+
+/// Events that have arrived at the source since then, and not from us. None are expected once
+/// all clients send here.
+pub async fn direct(history: &History<'_>, since: DateTime<Utc>) -> Result<u64> {
+    #[derive(Deserialize)]
+    struct Row {
+        count: u64,
+    }
+    let Some(mirror) = &history.target.mirror else {
+        return Ok(0);
+    };
+    let table = history.events()?;
+    let sql = format!(
+        "SELECT count() AS count FROM {} \
+         WHERE {} > fromUnixTimestamp64Micro({{since:Int64}}, 'UTC') \
+         AND JSONExtractString(properties, '$mirrored_by') != {{marker:String}}",
+        table.path(),
+        arrival(table)
+    );
+    let query = history.source.clickhouse.query(sql);
+    let query = query.param("since", since.timestamp_micros());
+    let row: Row = query.param("marker", &mirror.marker).one().await?;
+    Ok(row.count)
 }
 
 pub async fn copy(history: &History<'_>) -> Result<Section> {

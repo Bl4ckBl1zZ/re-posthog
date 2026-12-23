@@ -1,0 +1,5 @@
+allowBuilds:
+  # Downloads the program.
+  "@posthog/cli": true
+  # Its script only prints a message.
+  core-js: false

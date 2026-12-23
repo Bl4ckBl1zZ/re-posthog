@@ -17,7 +17,7 @@ use serde_json::{Value, json};
 use utoipa::ToSchema;
 use uuid::Uuid;
 
-use super::issues::{Issue, IssueRow, Status, find};
+use super::issues::{Issue, IssueRow, Severity, Status, find};
 use super::{Body, READ, page, read_body};
 
 /// More are not counted: the ones with the most events are.
@@ -51,6 +51,8 @@ pub struct ListQuery {
     date_range: Range,
     /// None: all of them.
     status: Option<Status>,
+    /// None: all of them.
+    severity: Option<Severity>,
     /// Id of a person.
     assignee: Option<i64>,
     /// Part of the name or description.
@@ -319,17 +321,19 @@ pub async fn list(
         .replace('%', "\\%")
         .replace('_', "\\_");
     let rows: Vec<IssueRow> = sqlx::query_as(
-        "SELECT id, name, description, status, assignee_id, first_seen, resolved_at \
+        "SELECT id, name, description, status, severity, assignee_id, first_seen, resolved_at \
          FROM error_issues WHERE team_id = $1 AND id = ANY($2) \
              AND ($3::text IS NULL OR status = $3) \
              AND ($4::bigint IS NULL OR assignee_id = $4) \
-             AND ($5 = '' OR name ILIKE '%' || $5 || '%' OR description ILIKE '%' || $5 || '%')",
+             AND ($5 = '' OR name ILIKE '%' || $5 || '%' OR description ILIKE '%' || $5 || '%') \
+             AND ($6::text IS NULL OR severity = $6)",
     )
     .bind(team.id)
     .bind(ids)
     .bind(query.status.map(Status::name))
     .bind(query.assignee)
     .bind(search)
+    .bind(query.severity.map(Severity::name))
     .fetch_all(&context.postgres)
     .await?;
     let mut found: Vec<ListedIssue> = rows
