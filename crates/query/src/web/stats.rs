@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
-use super::{Built, Found, Pick, Results, Web, ask, columns, is_page, session_start, timestamp};
+use super::{Built, Found, Pick, Results, Web, ask, columns, is_page, timestamp};
 use crate::filters::wrong;
 use crate::hogql::ast::{CompareOp, Expr, ExprKind, JoinKind, Query};
 use crate::hogql::build::*;
@@ -401,7 +401,7 @@ fn with_bounces(web: &Web, breakdown: &Breakdown) -> Built<Table> {
     let counts = numbers(
         counts,
         &["uniqIf(person_id, {when})", "countIf({when})"],
-        &session_start(),
+        &web.session_start(),
     )?;
     let (value, sessions) = if is_page_table {
         let (value, mut wanted) = entry_page(web);
@@ -471,7 +471,7 @@ fn frustration(web: &Web, breakdown: &Breakdown) -> Built<Table> {
         "countIf({when} AND event = '$exception')",
     ];
     let mut query = select([breakdown.value.clone().named("value")]);
-    for (column, name) in web.pairs(&session_start(), &numbers, false)? {
+    for (column, name) in web.pairs(&web.session_start(), &numbers, false)? {
         query = query.column(column.named(name));
     }
     let kinds = parse_expr("event IN ('$rageclick', '$dead_click', '$exception')")?;

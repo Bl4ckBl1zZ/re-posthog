@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use serde_json::{Value, json};
 
-use super::{Built, Found, Pick, Results, Web, ask, columns, session_start, timestamp};
+use super::{Built, Found, Pick, Results, Web, ask, columns, timestamp};
 use crate::engine::Answer;
 use crate::filters::{Scope, is_empty, wrong};
 use crate::hogql::ast::{Expr, Query};
@@ -31,7 +31,7 @@ fn clicks_query(web: &Web) -> Built<(Query, u32)> {
             AND cutToFirstSignificantSubdomain(properties.$external_click_url)
                 != cutToFirstSignificantSubdomain(properties.$host)",
     )?;
-    let start = session_start();
+    let start = web.session_start();
     let mut query = select([web.clean(url).named("url")]);
     for (letter, when) in [("n", web.now(&start)), ("b", web.before(&start))] {
         let visitors = call("uniqIf", [field(["person_id"]), when.clone()]);

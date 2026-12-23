@@ -26,16 +26,17 @@ CREATE TABLE IF NOT EXISTS sessions
     least_page SimpleAggregateFunction(min, Nullable(UInt64)) CODEC(ZSTD(1)),
     greatest_page SimpleAggregateFunction(max, Nullable(UInt64)) CODEC(ZSTD(1)),
     is_clicked SimpleAggregateFunction(max, Bool),
-    -- What the first event has, by `place`: see the view. Empty text for what it does not
-    -- have, also if a later event does.
-    first_event AggregateFunction(argMin, Tuple(domain String, utm_source String, utm_medium String,
-        utm_campaign String, utm_term String, utm_content String, gclid String, fbclid String,
-        gad_source String, ad_ids String), UInt64) CODEC(ZSTD(1)),
+    -- What the first event has: the least by `place`, see the view. Empty text for what it does
+    -- not have, also if a later event does. Not a state of argMin, here and below: that is read
+    -- as a whole, and took 40 times longer than the one part of this that a query needs.
+    first_event SimpleAggregateFunction(min, Tuple(place UInt64, domain String, utm_source String,
+        utm_medium String, utm_campaign String, utm_term String, utm_content String, gclid String,
+        fbclid String, gad_source String, ad_ids String)) CODEC(ZSTD(1)),
     -- The first and the last URL there is.
-    entry_url AggregateFunction(argMin, Nullable(String), UInt64) CODEC(ZSTD(1)),
-    end_url AggregateFunction(argMax, Nullable(String), UInt64) CODEC(ZSTD(1)),
+    entry_url SimpleAggregateFunction(min, Tuple(is_missing Bool, place UInt64, url String)) CODEC(ZSTD(1)),
+    end_url SimpleAggregateFunction(max, Tuple(is_known Bool, place UInt64, url String)) CODEC(ZSTD(1)),
     -- Of the last event, or empty.
-    click_url AggregateFunction(argMax, String, UInt64) CODEC(ZSTD(1))
+    click_url SimpleAggregateFunction(max, Tuple(place UInt64, url String)) CODEC(ZSTD(1))
 )
 ENGINE = AggregatingMergeTree
 PARTITION BY toYYYYMM(least(greatest(day, toDate('2010-01-01')), toDate('2040-01-01')))
@@ -85,14 +86,15 @@ SELECT
     minIf(toNullable(place), event = '$pageview') AS least_page,
     maxIf(toNullable(place), event = '$pageview') AS greatest_page,
     max(event = '$autocapture') AS is_clicked,
-    argMinState(CAST((ifNull(p_referring_domain, ''), ifNull(p_utm_source, ''), ifNull(p_utm_medium, ''),
+    min(CAST((place, ifNull(p_referring_domain, ''), ifNull(p_utm_source, ''), ifNull(p_utm_medium, ''),
         ifNull(p_utm_campaign, ''), ifNull(p_utm_term, ''), ifNull(p_utm_content, ''), ifNull(p_gclid, ''),
         ifNull(p_fbclid, ''), ifNull(p_gad_source, ''), p_ad_ids),
-        'Tuple(domain String, utm_source String, utm_medium String, utm_campaign String, utm_term String, utm_content String, gclid String, fbclid String, gad_source String, ad_ids String)'),
-        place) AS first_event,
-    argMinState(p_current_url, place) AS entry_url,
-    argMaxState(p_current_url, place) AS end_url,
-    argMaxState(ifNull(p_external_click_url, ''), place) AS click_url
+        'Tuple(place UInt64, domain String, utm_source String, utm_medium String, utm_campaign String, utm_term String, utm_content String, gclid String, fbclid String, gad_source String, ad_ids String)')) AS first_event,
+    min(CAST((isNull(p_current_url), place, ifNull(p_current_url, '')),
+        'Tuple(is_missing Bool, place UInt64, url String)')) AS entry_url,
+    max(CAST((isNotNull(p_current_url), place, ifNull(p_current_url, '')),
+        'Tuple(is_known Bool, place UInt64, url String)')) AS end_url,
+    max(CAST((place, ifNull(p_external_click_url, '')), 'Tuple(place UInt64, url String)')) AS click_url
 FROM events AS e
 WHERE e.session_id != ''
 GROUP BY team_id, apart, day, session_key, distinct_id;
