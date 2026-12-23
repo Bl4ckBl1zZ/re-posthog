@@ -1,12 +1,13 @@
 //! Lets a few queries run at a time, and gives people turns.
 
-use std::collections::VecDeque;
+use std::collections::{HashMap, VecDeque};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use app_core::ids::{TeamId, UserId};
 use app_core::query::Waits;
 use tokio::sync::oneshot;
+use tokio::time::Instant;
 
 /// Queries that wait. Five people with 20 tiles each are 100, or more, since a tile can
 /// have several queries.
@@ -15,6 +16,9 @@ const WAITING: usize = 1000;
 const WAITING_BYTES: usize = 32_000_000;
 /// One person cannot fill the queue.
 const SHARE: usize = 2;
+/// Someone of whom nothing runs gets an extra place after this time, or the slow queries
+/// of one person would hold up everyone.
+const PASSES: Duration = Duration::from_secs(3);
 
 /// Who takes turns: a person, or a project for work that nobody waits for.
 pub(crate) type Who = (TeamId, Option<UserId>);
@@ -42,12 +46,18 @@ pub(crate) struct Queue {
 struct State {
     free: usize,
     has_long: bool,
+    has_alone: bool,
+    /// Whether the extra place is taken. There is one.
+    has_extra: bool,
+    /// How many queries of each one run.
+    running: HashMap<Who, usize>,
     is_stopped: bool,
     /// Those with queries that wait. The first one is next, and then goes to the end.
     turns: VecDeque<(Who, VecDeque<Waiting>)>,
 }
 
 struct Waiting {
+    since: Instant,
     slots: usize,
     bytes: usize,
     need: Need,
@@ -61,13 +71,34 @@ impl State {
     fn is_held(&self, one: &Waiting) -> bool {
         self.has_long && (one.need.is_long || one.need.alone)
     }
+
+    /// The turn and the place of the one that gets the extra place.
+    fn extra(&self) -> Option<(usize, usize)> {
+        if self.has_extra || self.has_alone {
+            return None;
+        }
+        self.turns
+            .iter()
+            .enumerate()
+            .find_map(|(turn, (who, waiting))| {
+                if who.1.is_none() || self.running.contains_key(who) {
+                    return None;
+                }
+                let passes = |one: &Waiting| {
+                    !one.need.alone && !one.need.is_long && one.since.elapsed() >= PASSES
+                };
+                Some((turn, waiting.iter().position(passes)?))
+            })
+    }
 }
 
 /// The right to run one query. Dropping it lets the next one run.
 pub(crate) struct Slot {
     state: Option<Arc<Mutex<State>>>,
+    who: Who,
     slots: usize,
-    is_long: bool,
+    need: Need,
+    is_extra: bool,
 }
 
 fn lock(state: &Mutex<State>) -> MutexGuard<'_, State> {
@@ -91,12 +122,21 @@ fn go_on(shared: &Arc<Mutex<State>>) {
                 let place = waiting.iter().position(|one| !state.is_held(one))?;
                 Some((turn, place, waiting[place].slots))
             });
-        let Some((turn, place, slots)) = next else {
+        let Some((mut turn, mut place, mut slots)) = next else {
             return;
         };
-        if slots > state.free {
+        let is_alone = state.turns[turn].1[place].need.alone;
+        let is_extra = slots > state.free;
+        if is_alone && (is_extra || state.has_extra) {
             // Nobody passes it, or it would wait for ever.
             return;
+        }
+        if is_extra {
+            let Some(extra) = state.extra() else {
+                return;
+            };
+            (turn, place) = extra;
+            slots = 0;
         }
         let Some((who, mut waiting)) = state.turns.remove(turn) else {
             return;
@@ -106,13 +146,18 @@ fn go_on(shared: &Arc<Mutex<State>>) {
         };
         let slot = Slot {
             state: Some(shared.clone()),
+            who,
             slots,
-            is_long: one.need.is_long,
+            need: one.need,
+            is_extra,
         };
         match one.sender.send(slot) {
             Ok(()) => {
                 state.free -= slots;
                 state.has_long |= one.need.is_long;
+                state.has_alone |= one.need.alone;
+                state.has_extra |= is_extra;
+                *state.running.entry(who).or_default() += 1;
                 if !waiting.is_empty() {
                     state.turns.push_back((who, waiting));
                 }
@@ -143,6 +188,9 @@ impl Queue {
         let state = State {
             free: slots,
             has_long: false,
+            has_alone: false,
+            has_extra: false,
+            running: HashMap::new(),
             is_stopped: false,
             turns: VecDeque::new(),
         };
@@ -192,6 +240,7 @@ impl Queue {
             });
             let (sender, turn) = oneshot::channel();
             state.turns[own].1.push_back(Waiting {
+                since: Instant::now(),
                 slots: if need.alone { self.all } else { 1 },
                 bytes,
                 need,
@@ -201,7 +250,15 @@ impl Queue {
             turn
         };
         go_on(&self.state);
-        tokio::time::timeout(patience, turn).await.ok()?.ok()
+        let turn = async {
+            tokio::pin!(turn);
+            if let Ok(slot) = tokio::time::timeout(PASSES, &mut turn).await {
+                return slot.ok();
+            }
+            go_on(&self.state);
+            turn.await.ok()
+        };
+        tokio::time::timeout(patience, turn).await.ok()?
     }
 
     /// Ends all that wait. Those that run go on.
@@ -234,7 +291,15 @@ impl Drop for Slot {
         };
         let mut state = lock(&shared);
         state.free += self.slots;
-        state.has_long &= !self.is_long;
+        state.has_long &= !self.need.is_long;
+        state.has_alone &= !self.need.alone;
+        state.has_extra &= !self.is_extra;
+        if let Some(count) = state.running.get_mut(&self.who) {
+            *count -= 1;
+            if *count == 0 {
+                state.running.remove(&self.who);
+            }
+        }
         drop(state);
         go_on(&shared);
     }
@@ -404,6 +469,60 @@ mod tests {
         drop(running);
         let late = queue.slot(who(1, 1), 1, Need::default(), LONG);
         assert!(late.await.is_none());
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn the_slow_queries_of_one_person_do_not_hold_up_others() {
+        let queue = Queue::new(2);
+        let normal = |user| Box::pin(queue.slot(who(1, user), 1, Need::default(), LONG * 60));
+        let _slow = (normal(1).await, normal(1).await);
+        let mut own = normal(1);
+        assert!(futures::poll!(&mut own).is_pending());
+        let start = Instant::now();
+        let (mut other, mut third) = (normal(2), normal(3));
+        assert!(futures::poll!(&mut other).is_pending());
+        assert!(futures::poll!(&mut third).is_pending());
+        let extra = other.await;
+        assert!(extra.is_some());
+        assert_eq!(start.elapsed().as_secs(), PASSES.as_secs());
+        // There is one such place, and not for those who have something running.
+        let mut again = normal(2);
+        tokio::time::sleep(PASSES * 2).await;
+        for one in [&mut own, &mut third, &mut again] {
+            assert!(futures::poll!(one).is_pending());
+        }
+        drop(extra);
+        let extra = third.await;
+        assert!(extra.is_some());
+        assert!(futures::poll!(&mut own).is_pending());
+        assert!(futures::poll!(&mut again).is_pending());
+        drop(extra);
+        tokio::time::sleep(PASSES).await;
+        assert!(matches!(futures::poll!(&mut again), Poll::Ready(Some(_))));
+        assert!(futures::poll!(&mut own).is_pending());
+    }
+
+    /// One that needs all memory neither runs next to an extra one nor waits for ever.
+    #[tokio::test(start_paused = true)]
+    async fn nobody_passes_one_that_runs_alone() {
+        let queue = Queue::new(1);
+        let slow = queue.slot(who(1, 1), 1, Need::default(), LONG).await;
+        let extra = queue.slot(who(1, 2), 1, Need::default(), LONG).await;
+        assert!(slow.is_some() && extra.is_some());
+        let mut alone = Box::pin(queue.slot(who(1, 1), 1, ALONE, LONG * 60));
+        assert!(futures::poll!(&mut alone).is_pending());
+        drop(slow);
+        assert!(futures::poll!(&mut alone).is_pending());
+        drop(extra);
+        let Poll::Ready(Some(slot)) = futures::poll!(&mut alone) else {
+            panic!("it had to wait");
+        };
+        let mut later = Box::pin(queue.slot(who(1, 3), 1, Need::default(), LONG * 60));
+        assert!(futures::poll!(&mut later).is_pending());
+        tokio::time::sleep(PASSES * 2).await;
+        assert!(futures::poll!(&mut later).is_pending());
+        drop(slot);
+        assert!(later.await.is_some());
     }
 
     /// Each time one of many normal queries ends, others are there already.
