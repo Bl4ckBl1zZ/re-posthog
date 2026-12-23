@@ -6746,6 +6746,7 @@ export interface components {
             recordings?: components["schemas"]["RecordingStatus"] | null;
             /** @description The largest tables of both databases. */
             tables: components["schemas"]["Table"][];
+            unreadable?: components["schemas"]["Unreadable"] | null;
             version: string;
             web_version: string;
         };
@@ -7124,8 +7125,9 @@ export interface components {
             mirror_replay?: components["schemas"]["Mirror"] | null;
             /**
              * Format: int64
-             * @description Files with such events that cannot be read any more, for example because the disk
-             *     lost data. They are kept in `ingest/parked` with the ending `damaged`.
+             * @description Files with such events of which some cannot be read any more, for example because the
+             *     disk lost data. These events are kept for 30 days in `ingest/parked`, in files with
+             *     the ending `damaged`.
              */
             parked_files_damaged: number;
             /** Format: int64 */
@@ -9710,6 +9712,23 @@ export interface components {
             /** Format: int64 */
             backup_codes_remaining: number;
             is_enabled: boolean;
+        };
+        /** @description Files with events that cannot be read. They are deleted 30 days after they were found. */
+        Unreadable: {
+            /** Format: int64 */
+            bytes: number;
+            /**
+             * Format: date-time
+             * @description When the first of them is deleted.
+             */
+            deleted_at: string;
+            /** Format: int64 */
+            files: number;
+            /**
+             * Format: date-time
+             * @description When the first of them was found.
+             */
+            since: string;
         };
         Untagged: {
             /** Format: int64 */

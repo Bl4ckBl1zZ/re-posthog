@@ -33,8 +33,8 @@ use crate::hogql::ast::{self, ExprKind};
 use crate::hogql::build::{call, field, select};
 use crate::hogql::schema::View;
 use crate::hogql::{
-    self, Action, Cohort, Compiled, Environment, Input, Inputs, Options, ParamValue, PropertyOwner,
-    PropertyType, channel_rules, compile, parse_query,
+    self, Action, Cohort, Compiled, Environment, Input, Inputs, Options, Param, ParamValue,
+    PropertyOwner, PropertyType, channel_rules, compile, parse_query,
 };
 use crate::insights::{CompareInput, Insight, laid_over};
 use crate::queue::{Need, Queue, Slot, Who};
@@ -305,6 +305,73 @@ impl Engine {
         let compile = move || Ok::<_, QueryError>(compile(&query, &environment, &options)?);
         let compiled = aside(compile).await?;
         self.answer(target, compiled, run.limits, run.max_age).await
+    }
+
+    /// The time of the last event of these persons, from `recent` on or before it.
+    ///
+    /// Not in HogQL, which reads the column of every event to find the person after merges.
+    /// Here the index of `person_id` finds the few that matter. An event that is stored
+    /// twice has the same time, so there is no need for `FINAL` either.
+    pub(crate) async fn last_seen(
+        &self,
+        target: &Target,
+        persons: &[uuid::Uuid],
+        recent: DateTime<Utc>,
+        is_recent: bool,
+    ) -> Result<Vec<(String, Value)>, QueryError> {
+        let team = target.environment.team;
+        let ids = Param {
+            kind: "Array(UUID)",
+            value: ParamValue::List(persons.iter().map(ToString::to_string).collect()),
+        };
+        let mine = format!(
+            "SELECT DISTINCT distinct_id FROM person_overrides FINAL \
+             WHERE team_id = {team} AND is_deleted = 0 AND person_id IN {{p0:Array(UUID)}}"
+        );
+        let mine = Compiled::of_sql(mine, vec![ids.clone()], &["distinct_id"]);
+        let soon = Duration::from_secs(60);
+        let mine = self.answer(target, mine, Limits::default(), soon).await?;
+        let of_overrides = !mine.rows.rows.is_empty();
+        let time = format!(
+            "e.team_id = {team} AND e.timestamp {} {{p1:DateTime64(6, 'UTC')}}",
+            if is_recent { ">=" } else { "<" }
+        );
+        let moved = |which: &str| {
+            format!(
+                "(SELECT distinct_id, person_id FROM person_overrides FINAL \
+                 WHERE team_id = {team} AND is_deleted = 0{which})"
+            )
+        };
+        let mut sql = format!(
+            "SELECT toString(person) AS person, max(last) AS last FROM (\
+             SELECT e.person_id AS person, max(e.timestamp) AS last FROM events AS e \
+             WHERE {time} AND e.person_id IN {{p0:Array(UUID)}} \
+             AND e.distinct_id NOT IN (SELECT distinct_id FROM {}) GROUP BY person",
+            moved("")
+        );
+        if of_overrides {
+            // Events from before a merge have the old person.
+            let own = moved(" AND person_id IN {p0:Array(UUID)}");
+            sql += &format!(
+                " UNION ALL SELECT o.person_id AS person, max(e.timestamp) AS last \
+                 FROM events AS e INNER JOIN {own} AS o ON o.distinct_id = e.distinct_id \
+                 WHERE {time} AND e.distinct_id IN (SELECT distinct_id FROM {own}) GROUP BY person"
+            );
+        }
+        sql += ") GROUP BY person";
+        let recent = Param {
+            kind: "DateTime64(6, 'UTC')",
+            value: ParamValue::Text(recent.format("%Y-%m-%d %H:%M:%S%.6f").to_string()),
+        };
+        let query = Compiled::of_sql(sql, vec![ids, recent], &["person", "last"]);
+        let found = self.answer(target, query, Limits::default(), soon).await?;
+        let rows = found.rows.rows.into_iter();
+        Ok(rows
+            .filter_map(|row| match <[Value; 2]>::try_from(row) {
+                Ok([Value::String(person), last]) => Some((person, last)),
+                _ => None,
+            })
+            .collect())
     }
 
     /// The distinct ids of persons, at most `limit` for each. Those that were not made by

@@ -59,6 +59,8 @@ pub struct Compiled {
     /// Generated names and what they stand for, to translate messages.
     pub(crate) labels: Vec<(Name, String)>,
     whole_json: bool,
+    /// Whether events are joined to their sessions, which takes much memory.
+    pub(crate) sessions: bool,
     /// A missing value is found in a subquery that has one, as in PostHog.
     pub(crate) finds_null: bool,
 }
@@ -69,6 +71,20 @@ impl Compiled {
     /// the JSON of some events does not count.
     pub fn reads_whole_json(&self) -> bool {
         self.whole_json
+    }
+
+    /// For the few statements that HogQL cannot say. They must name the team themselves.
+    pub(crate) fn of_sql(sql: String, params: Vec<super::Param>, columns: &[&str]) -> Self {
+        Self {
+            sql,
+            params: Params(params),
+            columns: columns.iter().map(|name| (*name).to_owned()).collect(),
+            limit: None,
+            labels: vec![],
+            whole_json: false,
+            sessions: false,
+            finds_null: false,
+        }
     }
 }
 
@@ -92,6 +108,7 @@ fn compile_here(query: &ast::Query, env: &Environment, options: &Options) -> Res
             made: 0,
             labels: vec![],
             whole_json: false,
+            sessions: false,
             finds_null: false,
         },
         scopes: vec![],
@@ -108,6 +125,7 @@ fn compile_here(query: &ast::Query, env: &Environment, options: &Options) -> Res
         params,
         labels,
         whole_json,
+        sessions,
         finds_null,
         ..
     } = compiler.shared;
@@ -119,6 +137,7 @@ fn compile_here(query: &ast::Query, env: &Environment, options: &Options) -> Res
         limit,
         labels,
         whole_json,
+        sessions,
         finds_null,
     })
 }
@@ -924,6 +943,7 @@ impl Compiler<'_> {
                 made: 0,
                 labels: vec![],
                 whole_json: false,
+                sessions: false,
                 finds_null: false,
             };
             let mut table = TableUse::new(table.view, table.name);

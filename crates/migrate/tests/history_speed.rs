@@ -582,7 +582,7 @@ async fn measure() {
         "{}",
         clickhouse(
             &name,
-            "SELECT round(avg(length(properties))) AS properties, round(avg(length(person_properties))) \
+            "SELECT round(avg(length(properties))) AS average, round(avg(length(person_properties))) \
          AS person, countIf(event = '$ai_generation') AS ai, max(length(properties)) AS longest FROM sharded_events WHERE team_id = 1 \
          FORMAT Vertical SETTINGS max_threads = 1, max_block_size = 1000"
         )

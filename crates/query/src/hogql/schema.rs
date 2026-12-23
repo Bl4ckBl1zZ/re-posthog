@@ -474,6 +474,8 @@ pub(crate) struct Shared<'a> {
     pub labels: Vec<(Name, String)>,
     /// See [`super::Compiled::reads_whole_json`].
     pub whole_json: bool,
+    /// Whether events are joined to their sessions.
+    pub sessions: bool,
     /// See [`super::Compiled::finds_null`].
     pub finds_null: bool,
 }
@@ -1029,6 +1031,7 @@ impl TableUse {
                 "person" | "poe" => return self.person_column(shared, rest, span),
                 "session" if !rest.is_empty() => {
                     let session = || Box::new(TableUse::new(View::Sessions, SESSION));
+                    shared.sessions = true;
                     let session = self.session.get_or_insert_with(session);
                     return session.column(shared, rest, span);
                 }

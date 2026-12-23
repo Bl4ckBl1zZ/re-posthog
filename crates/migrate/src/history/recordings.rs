@@ -12,7 +12,7 @@ use std::path::Path;
 use app_core::context::Context;
 use app_core::ids::TeamId;
 use app_replay::import::{
-    ConsoleLog, Figures, ImportError, Kept, OldBlock, compare, import, split_windows,
+    ConsoleLog, Figures, ImportError, Kept, OldBlock, compare, import_again, split_windows,
 };
 use bytes::Bytes;
 use chrono::{DateTime, TimeDelta, Utc};
@@ -56,7 +56,7 @@ const HELD_BYTES: usize = 48 << 20;
 /// Files of the older formats are put together to blocks of this size.
 const PIECE_BYTES: usize = 32 << 20;
 /// Of one block or file, as it is stored. Those of the source are a tenth of it at most.
-const LARGEST_READ: u64 = 128 << 20;
+pub const LARGEST_READ: u64 = 128 << 20;
 /// Sessions of which the logs are read at once, and lines that one of them can have if all
 /// of them are too many.
 const LOGS_AT_ONCE: usize = 50;
@@ -94,8 +94,8 @@ const TOO_LONG: (Severity, &str) = (
 );
 const LARGE_BLOCK: (Severity, &str) = (
     WARNING,
-    "have a block of more than 160 MB, or a file of more than 256 MB. The rest of the recording \
-     was copied",
+    "have a block of more than 160 MB, or a file of more than 256 MB (128 MB packed). The rest of \
+     the recording was copied",
 );
 const TOO_MANY_LOGS: (Severity, &str) = (
     WARNING,
@@ -131,6 +131,9 @@ struct DayCursor {
     tally: Tally,
     /// Something could not be read or copied yet, so the next run does the day again.
     is_open: bool,
+    /// The comparison has found something, so the copy looks at what is here too.
+    #[serde(default)]
+    repair: bool,
 }
 
 #[derive(Debug, Deserialize)]
@@ -183,6 +186,8 @@ struct Copier<'a> {
     sizes: HashMap<(usize, String), Option<u64>>,
     /// For a comparison: when the day was copied.
     copied_at: Option<DateTime<Utc>>,
+    /// For a copy: whether to replace what is not here as it is at the source.
+    repair: bool,
 }
 
 const NOT_HERE: (Severity, &str) = (
@@ -261,6 +266,7 @@ async fn go(history: &History<'_>, is_check: bool, rest: bool) -> Result<Section
         .collect(),
         sizes: HashMap::new(),
         copied_at: None,
+        repair: false,
     };
     let mut notes = Notes::default();
     let mut left: BTreeSet<(i64, String)> = copier.pinned.keys().cloned().collect();
@@ -657,10 +663,20 @@ fn no_file(error: std::io::Error) -> HistoryError {
     HistoryError::Other(format!("cannot use a temporary file in DATA_DIR: {kind}"))
 }
 
-/// What was wrong with the recordings of a page, each once.
-type Found = BTreeSet<((Severity, &'static str), String)>;
-/// The parts that recordings should have here.
-type Expected = HashMap<String, HashSet<Uuid>>;
+/// What a page of recordings has given so far.
+#[derive(Default)]
+struct Page {
+    /// What was wrong, each once.
+    found: BTreeSet<((Severity, &'static str), String)>,
+    /// Recordings that were not copied, or are not here as they should be.
+    failed: BTreeSet<String>,
+    /// The parts that recordings should have here.
+    expected: HashMap<String, HashSet<Uuid>>,
+    /// Parts without what was recorded here too.
+    cut: HashSet<Uuid>,
+    /// Parts that were read completely, so they can replace what is here.
+    whole: HashSet<Uuid>,
+}
 
 /// What reading a recording has given.
 #[derive(Default)]
@@ -670,6 +686,22 @@ struct Content {
     problems: Vec<(Severity, &'static str)>,
     /// A store did not answer.
     is_open: bool,
+}
+
+impl Content {
+    /// A store has not given all of it. Nothing is taken: what is stored now would be the
+    /// recording, and the next run could take it from elsewhere, or with other parts.
+    fn not_read() -> Self {
+        Self {
+            problems: vec![NOT_READ],
+            is_open: true,
+            ..Self::default()
+        }
+    }
+
+    fn has_one_of(&self, ids: &HashSet<Uuid>) -> bool {
+        self.parts.iter().any(|part| ids.contains(&part.block_id()))
+    }
 }
 
 impl Copier<'_> {
@@ -694,6 +726,8 @@ impl Copier<'_> {
         let mut unit = old.unwrap_or_default();
         let cursor = unit.cursor.take();
         let cursor = cursor.and_then(|cursor| serde_json::from_value::<DayCursor>(cursor).ok());
+        let repair = cursor.as_ref().is_some_and(|cursor| cursor.repair);
+        self.repair = repair;
         let mut cursor = match cursor {
             Some(cursor) if cursor.mark == day.mark && !cursor.is_open => {
                 if unit.completed_at.is_some() {
@@ -706,6 +740,7 @@ impl Copier<'_> {
                 unit = Unit::default();
                 DayCursor {
                     mark: day.mark.clone(),
+                    repair,
                     ..DayCursor::default()
                 }
             }
@@ -799,6 +834,7 @@ impl Copier<'_> {
         let cursor = cursor.and_then(|cursor| serde_json::from_value::<DayCursor>(cursor).ok());
         let mut cursor = cursor.unwrap_or_default();
         cursor.is_open = true;
+        cursor.repair = true;
         unit.cursor = Some(json!(cursor));
         let findings = cursor
             .tally
@@ -830,6 +866,8 @@ impl Copier<'_> {
                 continue;
             };
             let (mut tally, mut is_open) = (Tally::default(), false);
+            // They are read at each run, so nothing notes what a comparison has found.
+            self.repair = true;
             let written = self.sessions(team, here, sessions, &mut tally, &mut is_open);
             let written = written.await?;
             let skipped = if self.is_check {
@@ -871,8 +909,7 @@ impl Copier<'_> {
         let starts = self.live_starts(here, &ids).await?;
         let mut logs = HashMap::new();
         let mut copied: i64 = 0;
-        let (mut expected, mut found) = (Expected::new(), Found::new());
-        let mut failed = BTreeSet::new();
+        let mut page = Page::default();
         // Recordings that the copy may have left for later: see [`RECENT`].
         let mut left = HashSet::new();
         let recent = TimeDelta::from_std(self.history.config.limits.recent).unwrap_or_default();
@@ -907,7 +944,7 @@ impl Copier<'_> {
                 tally.add(EXPIRED, &session.id);
                 continue;
             }
-            let mut content = self.read(team, &session).await?;
+            let mut content = self.read(team, here, &session).await?;
             *is_open |= content.is_open;
             let live = starts.get(&session.id);
             if self.history.target.mirror.is_some() {
@@ -932,6 +969,7 @@ impl Copier<'_> {
                     content.parts.retain(|part| !is_new(&part.window));
                 }
             }
+            let is_whole = content.problems.is_empty();
             for problem in content.problems {
                 tally.add(problem, &session.id);
             }
@@ -952,13 +990,21 @@ impl Copier<'_> {
             copied += 1;
             let ids = content.parts.iter().zip(&firsts);
             let ids = ids.filter(|(_, first)| first.is_some());
-            expected.insert(
+            page.expected.insert(
                 session.id.clone(),
                 ids.map(|(part, _)| part.block_id()).collect(),
             );
             for (n, part) in content.parts.into_iter().enumerate() {
                 let Some(start) = firsts[n] else { continue };
                 let until = live.and_then(|windows| windows.get(&part.window)).copied();
+                let id = part.block_id();
+                if until.is_some_and(|until| part.times.last >= until) {
+                    page.cut.insert(id);
+                }
+                // A block of today's format is read as a whole or not at all.
+                if is_whole || part.stored.is_some() {
+                    page.whole.insert(id);
+                }
                 let mut block =
                     part.into_block(here, &session, start, until, &mut content.spool)?;
                 block.expires_at = expires;
@@ -974,16 +1020,14 @@ impl Copier<'_> {
                 batch.push(block);
                 if size >= BATCH_BYTES {
                     let batch = std::mem::take(&mut batch);
-                    self.write(batch, &expected, &mut found, &mut failed)
-                        .await?;
+                    self.write(batch, &mut page).await?;
                     size = 0;
                 }
             }
         }
-        self.write(batch, &expected, &mut found, &mut failed)
-            .await?;
-        for (reason, session) in &found {
-            let is_known = *reason == OTHER && found.contains(&(NOT_HERE, session.clone()));
+        self.write(batch, &mut page).await?;
+        for (reason, session) in &page.found {
+            let is_known = *reason == OTHER && page.found.contains(&(NOT_HERE, session.clone()));
             if *reason == NOT_HERE && left.contains(session) {
                 tally.add(RECENT, session);
                 *is_open = true;
@@ -991,17 +1035,18 @@ impl Copier<'_> {
                 tally.add(*reason, session);
             }
         }
-        Ok(copied - i64::try_from(failed.len()).unwrap_or_default())
+        Ok(copied - i64::try_from(page.failed.len()).unwrap_or_default())
     }
 
-    /// Adds the recordings that are not here as they should be to `failed`.
-    async fn compare(
-        &self,
-        mut blocks: Vec<OldBlock>,
-        expected: &Expected,
-        found: &mut Found,
-        failed: &mut BTreeSet<String>,
-    ) -> Result<()> {
+    /// What is here of the blocks.
+    async fn kept(&self, blocks: &[OldBlock]) -> Result<Vec<Kept>> {
+        compare(&self.context, blocks).await.map_err(|error| {
+            tracing::debug!(%error, "cannot read recordings");
+            HistoryError::Other("the recordings of the target cannot be read".into())
+        })
+    }
+
+    async fn compare(&self, mut blocks: Vec<OldBlock>, page: &mut Page) -> Result<()> {
         #[derive(Deserialize)]
         struct Row {
             session_id: String,
@@ -1009,22 +1054,24 @@ impl Copier<'_> {
         }
         let gone: HashSet<String> = self.deleted_here(&blocks).await?.into_iter().collect();
         blocks.retain(|block| !gone.contains(&block.session_id));
-        failed.extend(gone);
+        page.failed.extend(gone);
         let Some(team) = blocks.first().map(|block| block.team_id) else {
             return Ok(());
         };
-        let kept = compare(&self.context, &blocks).await.map_err(|error| {
-            tracing::debug!(%error, "cannot read recordings");
-            HistoryError::Other("the recordings of the target cannot be read".into())
-        })?;
+        let kept = self.kept(&blocks).await?;
         for (block, kept) in blocks.iter().zip(kept) {
             let reason = match kept {
                 Kept::Same => continue,
                 Kept::Missing => NOT_HERE,
-                Kept::Other => OTHER,
+                // The source can lose old files, and then this is the better copy.
+                Kept::More if !page.cut.contains(&block.block_id) => {
+                    page.found.insert((MORE, block.session_id.clone()));
+                    continue;
+                }
+                Kept::Other | Kept::More => OTHER,
             };
-            found.insert((reason, block.session_id.clone()));
-            failed.insert(block.session_id.clone());
+            page.found.insert((reason, block.session_id.clone()));
+            page.failed.insert(block.session_id.clone());
         }
         let sessions = blocks.iter().map(|block| block.session_id.as_str());
         let sessions: BTreeSet<&str> = sessions.collect();
@@ -1037,33 +1084,42 @@ impl Copier<'_> {
             );
             let rows = rows.param("team", team).param_array("ids", part);
             for row in rows.rows::<Row>().await? {
-                let known = expected.get(&row.session_id);
+                let known = page.expected.get(&row.session_id);
                 if !known.is_some_and(|known| known.contains(&row.block_id)) {
-                    found.insert((MORE, row.session_id));
+                    page.found.insert((MORE, row.session_id));
                 }
             }
         }
         Ok(())
     }
 
-    /// Adds the recordings that could not be stored to `failed`.
-    async fn write(
-        &self,
-        mut blocks: Vec<OldBlock>,
-        expected: &Expected,
-        found: &mut Found,
-        failed: &mut BTreeSet<String>,
-    ) -> Result<()> {
-        if self.is_check {
-            return self.compare(blocks, expected, found, failed).await;
+    /// Blocks that are here in another way than at the source, and can be replaced.
+    async fn to_replace(&self, blocks: &[OldBlock], page: &Page) -> Result<HashSet<Uuid>> {
+        if !self.repair || blocks.is_empty() {
+            return Ok(HashSet::new());
         }
+        let kept = self.kept(blocks).await?;
+        let ids = blocks.iter().map(|block| block.block_id).zip(kept);
+        let ids = ids.filter(|(id, kept)| match kept {
+            Kept::Other => page.whole.contains(id),
+            Kept::More => page.whole.contains(id) && page.cut.contains(id),
+            Kept::Same | Kept::Missing => false,
+        });
+        Ok(ids.map(|(id, _)| id).collect())
+    }
+
+    async fn write(&self, mut blocks: Vec<OldBlock>, page: &mut Page) -> Result<()> {
+        if self.is_check {
+            return self.compare(blocks, page).await;
+        }
+        let again = self.to_replace(&blocks, page).await?;
         while !blocks.is_empty() {
-            match import(&self.context, blocks.clone()).await {
+            match import_again(&self.context, blocks.clone(), &again).await {
                 Ok(report) => {
                     if report.deleted > 0 {
                         for session in self.deleted_here(&blocks).await? {
-                            found.insert((DELETED_HERE, session.clone()));
-                            failed.insert(session);
+                            page.found.insert((DELETED_HERE, session.clone()));
+                            page.failed.insert(session);
                         }
                     }
                     break;
@@ -1074,8 +1130,8 @@ impl Copier<'_> {
                         break;
                     };
                     blocks.retain(|block| block.session_id != session);
-                    found.insert((REFUSED, session.clone()));
-                    failed.insert(session);
+                    page.found.insert((REFUSED, session.clone()));
+                    page.failed.insert(session);
                 }
                 Err(ImportError::Failed(error)) => {
                     tracing::debug!(%error, "cannot store recordings");
@@ -1221,45 +1277,75 @@ impl Copier<'_> {
         Ok(found)
     }
 
-    async fn read(&mut self, team: i64, session: &Session) -> Result<Content> {
+    /// The parts of a recording that an earlier copy has brought.
+    async fn copied(&self, here: TeamId, session: &str) -> Result<HashSet<Uuid>> {
+        #[derive(Deserialize)]
+        struct Row {
+            block_id: Uuid,
+        }
+        let rows = self.history.clickhouse.statement(
+            "SELECT block_id FROM replay_blocks FINAL WHERE team_id = {team:Int64} \
+             AND session_id = {session:String} AND version = 0 AND is_deleted = 0",
+        );
+        let rows = rows.param("team", here).param("session", session);
+        let rows = rows.rows::<Row>().await?.into_iter();
+        Ok(rows.map(|row| row.block_id).collect())
+    }
+
+    /// A recording can be at the source in more than one form, and the parts of each have other
+    /// names. So it stays with the form that an earlier copy has taken, or it would be here twice.
+    async fn read(&mut self, team: i64, here: TeamId, session: &Session) -> Result<Content> {
         let pinned = self.pinned.get(&(team, session.id.clone())).cloned();
         let pinned = pinned.unwrap_or_default();
         let mut urls: Vec<&str> = session.urls.iter().map(String::as_str).collect();
         urls.retain(|url| !url.is_empty());
         let urls_of_pin: Vec<&str> = pinned.url.iter().map(String::as_str).collect();
-        let mut content = self.blocks(&urls).await?;
-        // The copy that somebody pinned is the whole recording. It counts if the blocks
-        // are not all there, which is so once they have expired.
-        let is_whole = !content.parts.is_empty() && content.problems.is_empty();
-        if !is_whole && !urls_of_pin.is_empty() {
+        let content = self.blocks(&urls).await?;
+        if !urls_of_pin.is_empty() {
+            if content.is_open {
+                return Ok(Content::not_read());
+            }
+            let copied = self.copied(here, &session.id).await?;
+            // The copy that somebody pinned is the whole recording. It counts if the blocks
+            // are not all there, which is so once they have expired.
+            let is_whole = !content.parts.is_empty() && content.problems.is_empty();
+            if copied.is_empty() && is_whole || content.has_one_of(&copied) {
+                return Ok(content);
+            }
             let copy = self.blocks(&urls_of_pin).await?;
-            if !copy.parts.is_empty() {
+            if copy.is_open {
+                return Ok(Content::not_read());
+            }
+            let is_taken = copied.is_empty() || copy.has_one_of(&copied);
+            if !copy.parts.is_empty() && is_taken {
                 return Ok(copy);
             }
-            content.is_open |= copy.is_open;
         }
         if !content.parts.is_empty() || content.is_open {
             return Ok(content);
         }
+        let mut content = content;
         let v1 = format!(
             "session_recordings/team_id/{team}/session_id/{}",
             session.id
         );
-        let mut files = Content::default();
         for path in pinned.path.as_deref().into_iter().chain([v1.as_str()]) {
-            files = self.files(key_of(path)).await?;
-            if !files.parts.is_empty() || files.is_open {
-                break;
+            let mut files = self.files(key_of(path)).await?;
+            if files.is_open {
+                return Ok(files);
             }
-        }
-        if files.parts.is_empty() && !files.is_open {
-            if content.problems.is_empty() && files.problems.is_empty() {
-                content.problems.push(LOST);
+            if !files.parts.is_empty() {
+                let copied = self.copied(here, &session.id).await?;
+                if copied.is_empty() || files.has_one_of(&copied) {
+                    return Ok(files);
+                }
             }
             content.problems.append(&mut files.problems);
-            return Ok(content);
         }
-        Ok(files)
+        if content.problems.is_empty() {
+            content.problems.push(LOST);
+        }
+        Ok(content)
     }
 
     /// Blocks of the format v2, in the order of the list.
@@ -1400,6 +1486,7 @@ impl Copier<'_> {
     /// Files of the formats v1 and LTS: one file, or all under a prefix. 5.4 and 5.5.
     async fn files(&self, path: &str) -> Result<Content> {
         let mut content = Content::default();
+        let mut is_open = false;
         let time = self.history.config.limits.listing_time;
         for store in &self.history.source.stores {
             for bucket in store.buckets() {
@@ -1407,7 +1494,7 @@ impl Copier<'_> {
                     Ok(keys) => keys,
                     Err(error) if error.is_fatal() => return Err(error.into()),
                     Err(_) => {
-                        content.is_open = true;
+                        is_open = true;
                         continue;
                     }
                 };
@@ -1418,7 +1505,7 @@ impl Copier<'_> {
                 let mut problems = BTreeSet::new();
                 for (key, size) in keys {
                     if size > LARGEST_READ {
-                        problems.insert(BLOCK_DAMAGED);
+                        problems.insert(LARGE_BLOCK);
                         continue;
                     }
                     if windows.bytes > LARGEST {
@@ -1426,17 +1513,16 @@ impl Copier<'_> {
                         break;
                     }
                     match store.read(bucket, &key, 0..size).await {
-                        Ok(data) => {
-                            problems.extend(windows.add(&data).err());
-                            windows.flush(PIECE_BYTES)?;
-                        }
+                        Ok(data) => problems.extend(windows.add(data)?.err()),
                         Err(error) if error.is_fatal() => return Err(error.into()),
-                        Err(_) => {
-                            content.is_open = true;
-                        }
+                        Err(_) => return Ok(Content::not_read()),
                     }
                 }
-                windows.flush(0)?;
+                // Another store, which did not answer, may have more of the files.
+                if is_open {
+                    return Ok(Content::not_read());
+                }
+                windows.flush()?;
                 if windows.parts.is_empty() {
                     content.problems.extend(problems);
                     continue;
@@ -1445,12 +1531,12 @@ impl Copier<'_> {
                     parts: windows.parts,
                     spool: windows.spool,
                     problems: problems.into_iter().collect(),
-                    is_open: content.is_open,
+                    is_open: false,
                 });
             }
         }
-        if content.is_open {
-            content.problems = vec![NOT_READ];
+        if is_open {
+            return Ok(Content::not_read());
         }
         Ok(content)
     }
@@ -1521,7 +1607,16 @@ async fn keys(
     if let Some(size) = store.size(bucket, path).await? {
         return Ok(vec![(path.to_owned(), size)]);
     }
-    let listing = store.list(bucket, path, MOST_FILES, time).await?;
+    let listing = match store.list(bucket, path, MOST_FILES, time).await {
+        // Not each store has each bucket.
+        Err(error) if error.is_missing() => return Ok(Vec::new()),
+        listing => listing?,
+    };
+    if listing.cut && listing.objects.len() < MOST_FILES {
+        // It took too long, and the names that are missing can be any.
+        let server = format!("object store {}", store.name());
+        return Err(SourceError::TimedOut { server });
+    }
     let mut keys: Vec<(String, u64)> = listing
         .objects
         .into_iter()
@@ -1575,46 +1670,37 @@ impl<'a> Windows<'a> {
         }
     }
 
-    /// Makes parts of all windows if they have more than `most` bytes together. The same
-    /// files always give the same parts.
-    fn flush(&mut self, most: usize) -> Result<()> {
-        if self.in_open <= most {
-            return Ok(());
-        }
+    /// Makes parts of what all windows have. The same files always give the same parts.
+    fn flush(&mut self) -> Result<()> {
         self.in_open = 0;
         for (name, window) in &mut self.open {
-            // Not longer than a block of its own should be. Lines stay whole.
-            let mut rest = Bytes::from(std::mem::take(&mut window.lines));
-            while !rest.is_empty() {
-                let end = rest.len().min(PIECE_BYTES);
-                let line = rest[end - 1..].iter().position(|byte| *byte == b'\n');
-                let lines = rest.split_to(line.map_or(rest.len(), |at| end + at));
-                // Else the whole of it stays in memory.
-                let lines = Bytes::copy_from_slice(&lines);
-                let address = format!("{}#{name}", self.path);
-                self.parts.push(Part {
-                    name: match window.parts {
-                        0 => address,
-                        n => format!("part {n} of {address}"),
-                    },
-                    window: name.clone(),
-                    times: Times::of(&lines),
-                    lines: self.spool.hold(self.folder, lines).map_err(no_file)?,
-                    stored: None,
-                });
-                window.parts += 1;
+            let lines = Bytes::from(std::mem::take(&mut window.lines));
+            if lines.is_empty() {
+                continue;
             }
+            let address = format!("{}#{name}", self.path);
+            self.parts.push(Part {
+                name: match window.parts {
+                    0 => address,
+                    n => format!("part {n} of {address}"),
+                },
+                window: name.clone(),
+                times: Times::of(&lines),
+                lines: self.spool.hold(self.folder, lines).map_err(no_file)?,
+                stored: None,
+            });
+            window.parts += 1;
         }
         Ok(())
     }
 
-    fn event(&mut self, name: &str, event: &RawValue) {
+    fn event(&mut self, name: &str, event: &RawValue) -> Result<()> {
         use std::hash::{BuildHasher as _, BuildHasherDefault, DefaultHasher};
         let hasher = BuildHasherDefault::<DefaultHasher>::default();
         let window = self.open.entry(name.to_owned()).or_default();
         // Files overlap when their writer was started again.
         if !event.get().starts_with('{') || !window.known.insert(hasher.hash_one(event.get())) {
-            return;
+            return Ok(());
         }
         let lines = &mut window.lines;
         let before = lines.len();
@@ -1629,10 +1715,15 @@ impl<'a> Windows<'a> {
         lines.extend(b"]\n");
         self.bytes += lines.len() - before;
         self.in_open += lines.len() - before;
+        // Within a file: it is in memory too, and one can be a whole recording.
+        if self.in_open > PIECE_BYTES {
+            self.flush()?;
+        }
+        Ok(())
     }
 
     /// A gzip file of the format v1 or LTS. What can be read of a bad one is kept.
-    fn add(&mut self, data: &[u8]) -> Result<(), (Severity, &'static str)> {
+    fn add(&mut self, data: Bytes) -> Result<Result<(), (Severity, &'static str)>> {
         #[derive(Deserialize)]
         struct Line<'a> {
             window_id: String,
@@ -1644,19 +1735,25 @@ impl<'a> Windows<'a> {
             #[serde(borrow)]
             snapshot_data_by_window_id: BTreeMap<String, Vec<&'a RawValue>>,
         }
-        let mut text = Vec::new();
+        // The end of the file says how long it is. A text that grows would need twice as much.
+        let length = data.last_chunk().map_or(0, |end| u32::from_le_bytes(*end));
+        let mut text = Vec::with_capacity(LARGEST_FILE.min(length as usize + 64));
         let limit = LARGEST_FILE as u64;
-        let mut reader = flate2::read::MultiGzDecoder::new(data).take(limit);
+        let mut reader = flate2::read::MultiGzDecoder::new(&data[..]).take(limit);
         let mut state = match reader.read_to_end(&mut text) {
             Ok(_) if text.len() < LARGEST_FILE => Ok(()),
             Ok(_) => Err(LARGE_BLOCK),
             Err(_) => Err(BLOCK_DAMAGED),
         };
+        drop(reader);
+        drop(data);
         if let Ok(whole) = serde_json::from_slice::<Whole<'_>>(&text) {
             for (window, events) in &whole.snapshot_data_by_window_id {
-                events.iter().for_each(|event| self.event(window, event));
+                for event in events {
+                    self.event(window, event)?;
+                }
             }
-            return state;
+            return Ok(state);
         }
         for line in text.split(|byte| *byte == b'\n') {
             if line.trim_ascii().is_empty() {
@@ -1664,13 +1761,14 @@ impl<'a> Windows<'a> {
             }
             match serde_json::from_slice::<Line<'_>>(line) {
                 Ok(line) => {
-                    let events = line.data.iter();
-                    events.for_each(|event| self.event(&line.window_id, event));
+                    for event in &line.data {
+                        self.event(&line.window_id, event)?;
+                    }
                 }
                 Err(_) => state = state.and(Err(BLOCK_DAMAGED)),
             }
         }
-        state
+        Ok(state)
     }
 }
 

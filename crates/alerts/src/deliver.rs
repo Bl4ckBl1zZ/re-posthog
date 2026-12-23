@@ -310,6 +310,13 @@ async fn deliver(context: &Context, id: Uuid) -> Result<(), JobError> {
     if taken.rows_affected() == 0 {
         return Ok(());
     }
+    // Somebody may have unsubscribed or deleted their account since the report was begun.
+    let target: String =
+        sqlx::query_scalar("SELECT target_value FROM subscriptions WHERE id = $1 FOR SHARE")
+            .bind(subscription.id)
+            .fetch_one(&mut *db)
+            .await
+            .map_err(retry)?;
     let recipients: Vec<Recipient> = match &subscription.sealed_url {
         Some(url) => vec![Recipient {
             channel: subscription.target_type.clone(),
@@ -318,7 +325,7 @@ async fn deliver(context: &Context, id: Uuid) -> Result<(), JobError> {
             destination: None,
             sealed_url: Some(url.clone()),
         }],
-        None => addresses(&subscription.target_value)
+        None => addresses(&target)
             .map(|address| Recipient {
                 channel: "email".into(),
                 name: address.to_owned(),

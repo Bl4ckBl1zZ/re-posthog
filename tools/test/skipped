@@ -39,13 +39,17 @@ s3)
   only -p app-deletion -E 'test(=tests::neighbours_with_similar_ids_keep_everything_in_s3)'
   ;;
 list)
-  names=$(cargo nextest list --locked --workspace --run-ignored only --message-format oneline)
-  [[ -n $names ]] || { echo "no skipped tests at all?" >&2; exit 1; }
-  missing=0
-  while read -r binary name; do
-    grep -qF "\`$binary $name\`" docs/testing.md || { echo "not in docs/testing.md: $binary $name"; missing=1; }
-  done <<<"$names"
-  exit $missing
+  # From the source and not from Cargo, since each normal run does this: tests/skipped.rs.
+  # Every package is called like its folder: app-query in crates/query.
+  source=$(grep -rl --include='*.rs' --exclude-dir=node_modules --exclude-dir=target '^[[:space:]]*#\[ignore' crates tests |
+    xargs awk 'FNR == 1 { split(FILENAME, part, "/"); package = part[1] == "crates" ? "app-" part[2] : "app-tests"; skipped = 0 }
+      /^[ \t]*#\[ignore/ { skipped = 1; next }
+      skipped && match($0, /fn [a-z0-9_]+/) { print package, substr($0, RSTART + 3, RLENGTH - 3); skipped = 0 }' | sort)
+  [[ -n $source ]] || { echo "no skipped tests at all?" >&2; exit 1; }
+  table=$(sed -n '/^## Skipped tests/,/^## [^S]/p' docs/testing.md | grep -oE '`app-[a-z]+(::[a-z0-9_]+)? [a-z0-9_:]+`' | sort -u |
+    tr -d '`' | sed -E 's/^(app-[a-z]+)(::[a-z0-9_]+)? ([a-z0-9_]+::)*/\1 /' | sort)
+  wrong=$({ diff <(echo "$source") <(echo "$table") || true; } | sed -n 's/^< /not in docs\/testing.md: /p; s/^> /in docs\/testing.md, but not skipped any more: /p')
+  [[ -z $wrong ]] || { echo "$wrong"; exit 1; }
   ;;
 *) sed -n 2,12p "$0"; exit 2 ;;
 esac

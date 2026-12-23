@@ -6,6 +6,8 @@ mod common;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::Write as _;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 use app_core::clickhouse::{self as target, ClickHouse};
 use app_core::config::Hidden;
@@ -873,19 +875,10 @@ fn peak_memory() -> u64 {
     peak.parse::<u64>().unwrap() / 1024
 }
 
-/// Recordings of up to 512 MB are copied whole by a program that has 512 MB itself.
-#[tokio::test]
-async fn large_recordings_need_little_memory() {
-    const MB: usize = 1 << 20;
-    let mut history = History::new("history_large").await;
-    let store = tempfile::tempdir().unwrap();
-    let folder = "session_recordings/30d";
-    let objects = store.path().join("posthog").join(folder);
-    std::fs::create_dir_all(&objects).unwrap();
-    history.fixture.set("MIGRATE_SOURCE_STORE_3_NAME", "third");
-    let url = format!("file://{}", store.path().display());
-    history.fixture.set("MIGRATE_SOURCE_STORE_3_ENDPOINT", &url);
-    // Pictures: text that hardly gets smaller.
+const MB: usize = 1 << 20;
+
+/// Events with pictures of 1 MB: text that hardly gets smaller.
+fn pictures() -> impl FnMut(usize) -> String {
     let mut random = 1_u64;
     let mut noise = move || {
         let mut text = String::with_capacity(MB + 16);
@@ -897,13 +890,85 @@ async fn large_recordings_need_little_memory() {
         }
         text
     };
-    let mut event = move |time: usize| {
+    move |time| {
         let time = 1_760_000_000_000 + time;
         format!(
             "{{\"type\":3,\"timestamp\":{time},\"data\":{{\"picture\":\"{}\"}}}}",
             noise()
         )
-    };
+    }
+}
+
+/// A session in the index of the source.
+fn indexed(id: &str, blocks: &[String]) -> String {
+    let times = vec!["now()"; blocks.len()].join(",");
+    format!(
+        "INSERT INTO sharded_session_replay_events (session_id, team_id, distinct_id, \
+         min_first_timestamp, max_last_timestamp, block_first_timestamps, \
+         block_last_timestamps, block_urls, retention_period_days) SELECT '{id}', 1, 'alice', \
+         now(), now(), [{times}], [{times}], [{}], 3650;",
+        blocks.join(",")
+    )
+}
+
+#[derive(Deserialize, Debug, PartialEq)]
+struct Large {
+    id: String,
+    events: u64,
+    blocks: u64,
+}
+
+impl History {
+    async fn large(&self) -> Vec<Large> {
+        let sql = "SELECT session_id AS id, sum(event_count) AS events, count() AS blocks \
+                   FROM replay_blocks FINAL WHERE startsWith(session_id, 'large') GROUP BY id \
+                   ORDER BY id";
+        self.rows(sql).await
+    }
+
+    /// Copies and compares, and says how much memory that needed.
+    async fn copy_large(&self, texts: &[&str], want: &[(&str, u64, u64)]) {
+        // Making them needed memory too.
+        println!("PEAK before {} MB", peak_memory());
+        std::fs::write("/proc/self/clear_refs", "5").unwrap();
+        let (code, report) = self.report(&["copy", "--recordings"]).await;
+        assert!([0, 3].contains(&code), "{code}: {:#?}", findings(&report));
+        for text in texts {
+            assert!(has(&report, text), "{text}: {:#?}", findings(&report));
+        }
+        let want = want.iter().map(|&(id, events, blocks)| Large {
+            id: id.into(),
+            events,
+            blocks,
+        });
+        assert_eq!(self.large().await, want.collect::<Vec<_>>());
+        let (code, report) = self.report(&["verify", "--recordings"]).await;
+        assert!([0, 3].contains(&code), "{code}: {:#?}", findings(&report));
+        let peak = peak_memory();
+        println!("PEAK {peak} MB");
+        assert!(peak < 512, "{peak} MB");
+    }
+
+    /// One more store at the source, and what it has.
+    fn third_store(&mut self) -> tempfile::TempDir {
+        let store = tempfile::tempdir().unwrap();
+        std::fs::create_dir_all(store.path().join("posthog")).unwrap();
+        self.fixture.set("MIGRATE_SOURCE_STORE_3_NAME", "third");
+        let url = format!("file://{}", store.path().display());
+        self.fixture.set("MIGRATE_SOURCE_STORE_3_ENDPOINT", &url);
+        store
+    }
+}
+
+/// Recordings of up to 512 MB are copied whole by a program that has 512 MB itself.
+#[tokio::test]
+async fn large_recordings_need_little_memory() {
+    let mut history = History::new("history_large").await;
+    let store = history.third_store();
+    let folder = "session_recordings/30d";
+    let objects = store.path().join("posthog").join(folder);
+    std::fs::create_dir_all(&objects).unwrap();
+    let mut event = pictures();
     let object = |number: usize, text: &[u8]| {
         let name = format!("{}-00000000000000aa", 1_760_000_100_000 + number);
         let data = snap::raw::Encoder::new().compress_vec(text).unwrap();
@@ -928,31 +993,42 @@ async fn large_recordings_need_little_memory() {
         b"]\n",
     ];
     let too_large = object(90, &too_large.concat());
-    let index = |id: &str, blocks: &[String]| {
-        let times = vec!["now()"; blocks.len()].join(",");
-        format!(
-            "INSERT INTO sharded_session_replay_events (session_id, team_id, distinct_id, \
-             min_first_timestamp, max_last_timestamp, block_first_timestamps, \
-             block_last_timestamps, block_urls, retention_period_days) SELECT '{id}', 1, 'alice', \
-             now(), now(), [{times}], [{times}], [{}], 3650;",
-            blocks.join(",")
-        )
-    };
     let with_one = [&blocks[..1], &[too_large], &blocks[1..2]].concat();
     // 600 MB. Each block has its place once here.
     let endless = [&blocks[..], &blocks, &blocks, &blocks].concat();
-    history.source(&index("large-block", &with_one));
-    history.source(&index("large-endless", &endless));
-    history.source(&index("large-old", &[]));
-    // A recording in the format v1, in files that overlap.
-    let old = "posthog/session_recordings/team_id/1/session_id/large-old";
-    let old = store.path().join(old);
-    std::fs::create_dir_all(&old).unwrap();
+    history.source(&indexed("large-block", &with_one));
+    history.source(&indexed("large-endless", &endless));
+    let texts = [
+        "are longer than 512 MB. Only their first part was copied (1)",
+        "have a block of more than 160 MB, or a file of more than 256 MB",
+    ];
+    let want = [("large-block", 60, 4), ("large-endless", 150, 10)];
+    history.copy_large(&texts, &want).await;
+    history.end().await;
+}
+
+/// The same for the format v1: in many files that overlap, and in one that is nearly as large
+/// as a file can be.
+#[tokio::test]
+async fn large_files_of_older_formats_need_little_memory() {
+    let mut history = History::new("history_large_files").await;
+    let store = history.third_store();
+    let create = |id: &str, name: &str| {
+        let folder = format!("posthog/session_recordings/team_id/1/session_id/{id}");
+        let folder = store.path().join(folder);
+        std::fs::create_dir_all(&folder).unwrap();
+        let file = std::fs::File::create(folder.join(name)).unwrap();
+        flate2::write::GzEncoder::new(file, flate2::Compression::fast())
+    };
+    history.source(&indexed("large-old", &[]));
+    history.source(&indexed("large-one", &[]));
+    let mut event = pictures();
     let mut last = String::new();
     for file in 0..5 {
-        let path = old.join(format!("{}-{}", 1_760_000_000_000_u64 + file, file));
-        let file = std::fs::File::create(path).unwrap();
-        let mut file = flate2::write::GzEncoder::new(file, flate2::Compression::fast());
+        let mut file = create(
+            "large-old",
+            &format!("{}-{file}", 1_760_000_000_000_u64 + file),
+        );
         for n in 0..20 {
             let next = event(n);
             let text = [&*next, &*last].into_iter().filter(|text| !text.is_empty());
@@ -962,45 +1038,263 @@ async fn large_recordings_need_little_memory() {
         }
         file.finish().unwrap();
     }
+    let mut file = create("large-one", "1760000000000-0");
+    let picture = "x".repeat(MB);
+    write!(file, "{{\"window_id\":\"w\",\"data\":[").unwrap();
+    for n in 0..250 {
+        let comma = if n == 0 { "" } else { "," };
+        let time = 1_760_000_000_000_u64 + n;
+        write!(
+            file,
+            "{comma}{{\"type\":3,\"timestamp\":{time},\"data\":\"{picture}\"}}"
+        )
+        .unwrap();
+    }
+    writeln!(file, "]}}").unwrap();
+    file.finish().unwrap();
+    drop((last, picture));
 
-    drop(last);
-    // Making them needed memory too.
-    println!("PEAK before {} MB", peak_memory());
-    std::fs::write("/proc/self/clear_refs", "5").unwrap();
-    let (code, report) = history.report(&["copy", "--recordings"]).await;
-    assert!([0, 3].contains(&code), "{code}: {:#?}", findings(&report));
-    for text in [
-        "are longer than 512 MB. Only their first part was copied (1)",
-        "have a block of more than 160 MB, or a file of more than 256 MB. The rest",
-    ] {
-        assert!(has(&report, text), "{text}: {:#?}", findings(&report));
+    // A part ends with the event that makes it longer than 32 MB.
+    let want = [("large-old", 100, 4), ("large-one", 250, 8)];
+    history.copy_large(&[], &want).await;
+    history.end().await;
+}
+
+/// An S3 server with the files of a directory, which refuses to give some of them.
+struct Failing {
+    endpoint: String,
+    refused: Arc<Mutex<Vec<String>>>,
+}
+
+impl Failing {
+    async fn new(root: PathBuf) -> Self {
+        use axum::http::{HeaderMap, Method, StatusCode, Uri, header};
+        let refused = Arc::new(Mutex::new(Vec::<String>::new()));
+        let refuses = refused.clone();
+        let answer = move |method: Method, uri: Uri, headers: HeaderMap| {
+            let (root, refuses) = (root.clone(), refuses.clone());
+            async move {
+                let path = uri.path().trim_matches('/').to_owned();
+                let dated = [
+                    (
+                        header::LAST_MODIFIED,
+                        "Wed, 01 Jan 2025 00:00:00 GMT".to_owned(),
+                    ),
+                    (header::ETAG, "\"1\"".to_owned()),
+                ];
+                if let Some(query) = uri.query().filter(|query| query.contains("list-type")) {
+                    let mut pairs = query.split('&').filter_map(|pair| pair.split_once('='));
+                    let prefix = pairs.find(|(name, _)| *name == "prefix");
+                    let prefix = prefix.map_or("", |(_, prefix)| prefix).replace("%2F", "/");
+                    let folder = root.join(&path).join(&prefix);
+                    let files = std::fs::read_dir(folder).into_iter().flatten();
+                    let files = files.map(|file| {
+                        let file = file.unwrap();
+                        format!(
+                            "<Contents><Key>{}/{}</Key><LastModified>2025-01-01T00:00:00.000Z\
+                             </LastModified><ETag>1</ETag><Size>{}</Size></Contents>",
+                            prefix.trim_matches('/'),
+                            file.file_name().display(),
+                            file.metadata().unwrap().len()
+                        )
+                    });
+                    let files: String = files.collect();
+                    let text = format!(
+                        "<ListBucketResult><IsTruncated>false</IsTruncated>{files}</ListBucketResult>"
+                    );
+                    return (StatusCode::OK, dated, HeaderMap::new(), text.into_bytes());
+                }
+                let mut more = HeaderMap::new();
+                let Ok(data) = std::fs::read(root.join(&path)) else {
+                    return (StatusCode::NOT_FOUND, dated, more, vec![]);
+                };
+                if method == Method::HEAD {
+                    more.insert(header::CONTENT_LENGTH, data.len().into());
+                    return (StatusCode::OK, dated, more, vec![]);
+                }
+                if refuses
+                    .lock()
+                    .unwrap()
+                    .iter()
+                    .any(|name| path.ends_with(name))
+                {
+                    return (StatusCode::FORBIDDEN, dated, more, vec![]);
+                }
+                let range = headers[header::RANGE].to_str().unwrap();
+                let (start, end) = range[6..].split_once('-').unwrap();
+                let start: usize = start.parse().unwrap();
+                let end = data.len().min(end.parse::<usize>().unwrap() + 1);
+                let range = format!("bytes {start}-{}/{}", end - 1, data.len());
+                more.insert(header::CONTENT_RANGE, range.parse().unwrap());
+                (
+                    StatusCode::PARTIAL_CONTENT,
+                    dated,
+                    more,
+                    data[start..end].to_vec(),
+                )
+            }
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let endpoint = format!("http://{}", listener.local_addr().unwrap());
+        let app = axum::Router::new().fallback(answer);
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        Self { endpoint, refused }
     }
-    #[derive(Deserialize, Debug, PartialEq)]
-    struct Row {
-        id: String,
-        events: u64,
-        blocks: u64,
+
+    fn refuse(&self, names: &[&str]) {
+        *self.refused.lock().unwrap() = names.iter().map(|&name| name.to_owned()).collect();
     }
-    let sql = "SELECT session_id AS id, sum(event_count) AS events, count() AS blocks \
-               FROM replay_blocks FINAL WHERE startsWith(session_id, 'large') GROUP BY id ORDER BY id";
-    let rows: Vec<Row> = history.rows(sql).await;
-    let row = |id: &str, events, blocks| Row {
-        id: id.into(),
-        events,
-        blocks,
-    };
-    let want = [
-        row("large-block", 60, 4),
-        row("large-endless", 150, 10),
-        // Cut after the files 2 and 4, each time into 32 MB and the rest, and at the end.
-        row("large-old", 100, 5),
-    ];
-    assert_eq!(rows, want);
+}
+
+const NOT_READ: &str = "could not be read, since a store did not answer";
+
+impl History {
+    /// How many events and blocks are here of a session.
+    async fn size(&self, session: &str) -> (u64, u64) {
+        let sql = format!(
+            "SELECT '' AS id, sum(event_count) AS events, count() AS blocks FROM replay_blocks FINAL \
+             WHERE session_id = '{session}'"
+        );
+        let found = &self.rows::<Large>(&sql).await[0];
+        (found.events, found.blocks)
+    }
+
+    async fn copy_with(&self, name: &str, is_read: bool) {
+        let (code, report) = self.report(&["copy", "--recordings"]).await;
+        assert_eq!(
+            !has(&report, NOT_READ),
+            is_read,
+            "{name}: {:#?}",
+            findings(&report)
+        );
+        assert_eq!(code == 4, !is_read, "{name}: {code}");
+    }
+
+    async fn third_server(&mut self, root: PathBuf) -> Failing {
+        let store = Failing::new(root).await;
+        for (name, value) in [
+            ("NAME", "third"),
+            ("ENDPOINT", &*store.endpoint),
+            ("ACCESS_KEY", "test"),
+            ("SECRET_KEY", "test"),
+        ] {
+            let name = format!("MIGRATE_SOURCE_STORE_3_{name}");
+            self.fixture.set(&name, value);
+        }
+        store
+    }
+}
+
+fn small(window: &str, time: u64) -> String {
+    let time = 1_760_000_000_000 + time;
+    format!("[\"{window}\",{{\"type\":3,\"timestamp\":{time},\"data\":{{}}}}]\n")
+}
+
+/// A recording in the format v1 of which a store does not give one file is not stored short.
+#[tokio::test]
+async fn old_files_that_a_store_does_not_give_are_read_again() {
+    let mut history = History::new("history_not_given").await;
+    let root = tempfile::tempdir().unwrap();
+    let folder = "posthog/session_recordings/team_id/1/session_id/old-files";
+    let folder = root.path().join(folder);
+    std::fs::create_dir_all(&folder).unwrap();
+    for file in 0..3 {
+        let to = std::fs::File::create(folder.join(format!("176000000000{file}-{file}"))).unwrap();
+        let mut to = flate2::write::GzEncoder::new(to, flate2::Compression::fast());
+        let time = 1_760_000_000_000_u64 + file;
+        let event = format!("{{\"type\":3,\"timestamp\":{time},\"data\":{{}}}}");
+        writeln!(to, "{{\"window_id\":\"w\",\"data\":[{event}]}}").unwrap();
+        to.finish().unwrap();
+    }
+    history.source(&indexed("old-files", &[]));
+    let store = history.third_server(root.path().to_owned()).await;
+
+    store.refuse(&["1760000000001-1"]);
+    history.copy_with("one file is refused", false).await;
+    assert_eq!(history.size("old-files").await, (0, 0));
+    store.refuse(&[]);
+    history.copy_with("all are given", true).await;
+    assert_eq!(history.size("old-files").await, (3, 1));
     let (code, report) = history.report(&["verify", "--recordings"]).await;
     assert!([0, 3].contains(&code), "{code}: {:#?}", findings(&report));
-    let peak = peak_memory();
-    println!("PEAK {peak} MB");
-    assert!(peak < 512, "{peak} MB");
+
+    // Nothing that is here gets worse either.
+    history.source(&indexed("old-files", &[]));
+    store.refuse(&["1760000000000-0"]);
+    history.copy_with("the first file is refused", false).await;
+    assert_eq!(history.size("old-files").await, (3, 1));
+    store.refuse(&[]);
+    history.copy_with("all are given again", true).await;
+    assert_eq!(history.size("old-files").await, (3, 1));
+    history.end().await;
+}
+
+/// A pinned recording is at the source twice: in blocks, and in a copy of its own.
+#[tokio::test]
+async fn a_pinned_recording_is_not_here_twice_after_a_store_failed() {
+    let mut history = History::new("history_pinned").await;
+    let root = tempfile::tempdir().unwrap();
+    let folder = root.path().join("posthog/session_recordings/30d");
+    let copies = root.path().join("posthog/session_recordings_lts");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::create_dir_all(&copies).unwrap();
+    let write = |path: PathBuf, text: String| {
+        let data = snap::raw::Encoder::new()
+            .compress_vec(text.as_bytes())
+            .unwrap();
+        std::fs::write(&path, &data).unwrap();
+        let key = path.strip_prefix(root.path()).unwrap().display();
+        format!("s3://{key}?range=bytes=0-{}", data.len() - 1)
+    };
+    let mut urls = Vec::new();
+    for session in ["pin-a", "pin-b"] {
+        let name = |n: u64| format!("176000010000{n}-0000000000000{session}");
+        let one = write(
+            folder.join(name(1)),
+            [small("w", 0), small("w", 10)].concat(),
+        );
+        let two = write(
+            folder.join(name(2)),
+            [small("w", 20), small("w", 30)].concat(),
+        );
+        let text: String = (0..4).map(|n| small("w", n * 10)).collect();
+        let copy = write(copies.join(name(3)), text);
+        history
+            .fixture
+            .sql(&format!(
+                "INSERT INTO posthog_sessionrecording (id, session_id, team_id, deleted, \
+                 full_recording_v2_path) VALUES (gen_random_uuid(), '{session}', 1, false, '{copy}')"
+            ))
+            .await;
+        urls.push([format!("'{one}'"), format!("'{two}'")]);
+    }
+    let new = |history: &History| {
+        history.source(&indexed("pin-a", &urls[0]));
+        history.source(&indexed("pin-b", &urls[1][..1]));
+    };
+    new(&history);
+    let store = history.third_server(root.path().to_owned()).await;
+
+    store.refuse(&["1760000100001-0000000000000pin-a"]);
+    history.copy_with("a block is refused", false).await;
+    assert_eq!(history.size("pin-a").await, (0, 0));
+    store.refuse(&[]);
+    history.copy_with("all are given", true).await;
+    assert_eq!(history.size("pin-a").await, (4, 2));
+    // Each later copy takes the same form, whatever is refused.
+    for name in ["1760000100001-", "1760000100002-", "1760000100003-"] {
+        new(&history);
+        let name = format!("{name}0000000000000pin-a");
+        store.refuse(&[&name]);
+        history.report(&["copy", "--recordings"]).await;
+        assert_eq!(history.size("pin-a").await, (4, 2), "{name}");
+    }
+    store.refuse(&[]);
+    // Blocks that are gone for good: the copy of its own does not come in addition.
+    std::fs::remove_file(folder.join("1760000100001-0000000000000pin-a")).unwrap();
+    new(&history);
+    history.copy_with("a block has expired", true).await;
+    assert_eq!(history.size("pin-a").await, (4, 2));
     history.end().await;
 }
 
@@ -1443,6 +1737,7 @@ async fn planted_faults_in_recordings_are_found_and_repaired() {
         assert_eq!(code, 0, "{name} is not repaired: {:#?}", findings(&report));
     };
 
+    let right = history.recordings().await;
     let block = &history.rows::<Block>(blocks).await[0];
     let sql = format!(
         "DELETE FROM replay_blocks WHERE block_id = '{}'",
@@ -1458,14 +1753,69 @@ async fn planted_faults_in_recordings_are_found_and_repaired() {
     expect("a file is missing", missing).await;
     repair("a file").await;
 
-    // Damaged. The copy leaves it, since it is there.
+    // Damaged. The next copy brings it again, and the old one counts until then.
     let block = &history.rows::<Block>(blocks).await[0];
     let good = std::fs::read(file(block)).unwrap();
     let damaged: Vec<u8> = good.iter().map(|byte| byte ^ 0x55).collect();
     std::fs::write(file(block), damaged).unwrap();
     expect("a damaged file", "or their files here are damaged").await;
-    std::fs::write(file(block), good).unwrap();
     repair("a damaged file").await;
+    assert_eq!(history.recordings().await, right);
+
+    // Other events than at the source, in a file that can be read.
+    let block = &history.rows::<Block>(blocks).await[0];
+    let other = "[\"win-1\",{\"type\":3,\"timestamp\":1760000000000,\"data\":{}}]\n";
+    let other = zstd::encode_all(other.as_bytes(), 1).unwrap();
+    std::fs::write(file(block), &other).unwrap();
+    history
+        .sql(&format!(
+            "INSERT INTO replay_blocks SELECT * REPLACE (0 AS offset, {} AS length) \
+             FROM replay_blocks FINAL WHERE block_id = '{}'",
+            other.len(),
+            block.block_id
+        ))
+        .await;
+    expect("other events", "or their files here are damaged").await;
+    repair("other events").await;
+    assert_eq!(history.recordings().await, right);
+
+    // Not here at the source: what was recorded here has the same name, and stays.
+    let block = &history.rows::<Block>(blocks).await[0];
+    std::fs::write(file(block), &other).unwrap();
+    history
+        .sql(&format!(
+            "INSERT INTO replay_blocks SELECT * REPLACE (0 AS offset, {} AS length, 5 AS version, \
+             toDateTime64('2020-01-01', 3) AS first_timestamp) \
+             FROM replay_blocks FINAL WHERE block_id = '{}'",
+            other.len(),
+            block.block_id
+        ))
+        .await;
+    history.report(&["verify", "--recordings"]).await;
+    history.report(&["copy", "--recordings"]).await;
+    #[derive(Deserialize, Debug, PartialEq)]
+    struct Live {
+        location: String,
+        version: u64,
+    }
+    let live = format!(
+        "SELECT location, version FROM replay_blocks FINAL WHERE block_id = '{}'",
+        block.block_id
+    );
+    let live = history.rows::<Live>(&live).await;
+    let want = Live {
+        location: block.location.clone(),
+        version: 5,
+    };
+    assert_eq!(live, [want]);
+    assert_eq!(std::fs::read(file(block)).unwrap(), other);
+    let sql = format!(
+        "DELETE FROM replay_blocks WHERE block_id = '{}'",
+        block.block_id
+    );
+    history.sql(&sql).await;
+    history.report(&["verify", "--recordings"]).await;
+    repair("the part of the source").await;
 
     // Deleted at the source after the copy.
     history.source(

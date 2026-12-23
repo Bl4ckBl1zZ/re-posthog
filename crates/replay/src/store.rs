@@ -342,6 +342,22 @@ pub async fn stored_blocks(
     context: &Context,
     blocks: impl IntoIterator<Item = BlockId>,
 ) -> anyhow::Result<Found> {
+    find_blocks(context, blocks, "").await
+}
+
+/// The same, without copies that a later one has replaced.
+pub async fn current_blocks(
+    context: &Context,
+    blocks: impl IntoIterator<Item = BlockId>,
+) -> anyhow::Result<Found> {
+    find_blocks(context, blocks, "FINAL").await
+}
+
+async fn find_blocks(
+    context: &Context,
+    blocks: impl IntoIterator<Item = BlockId>,
+    last: &str,
+) -> anyhow::Result<Found> {
     #[derive(Deserialize)]
     struct Row {
         session_id: String,
@@ -362,12 +378,12 @@ pub async fn stored_blocks(
         for blocks in blocks.chunks(IDS_PER_QUERY / 2) {
             let sessions: BTreeSet<_> = blocks.iter().map(|block| &block.session_id).collect();
             let ids = blocks.iter().map(|block| block.block_id.to_string());
-            let rows = context.clickhouse.statement(
+            let rows = context.clickhouse.statement(format!(
                 "SELECT DISTINCT session_id, block_id, location, offset, length, version \
-                 FROM replay_blocks \
-                 WHERE team_id = {team:Int64} AND session_id IN {sessions:Array(String)} \
-                 AND block_id IN {ids:Array(UUID)}",
-            );
+                 FROM replay_blocks {last} \
+                 WHERE team_id = {{team:Int64}} AND session_id IN {{sessions:Array(String)}} \
+                 AND block_id IN {{ids:Array(UUID)}}"
+            ));
             let rows = rows
                 .param("team", team_id)
                 .param_array("sessions", sessions);

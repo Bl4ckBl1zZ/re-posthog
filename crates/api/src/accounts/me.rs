@@ -9,6 +9,7 @@ use axum::response::{IntoResponse as _, Response};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
+use sqlx::PgConnection;
 use utoipa::ToSchema;
 use uuid::Uuid;
 
@@ -147,7 +148,7 @@ impl Accounts {
 
     async fn replace_backup_codes(
         &self,
-        db: &mut sqlx::PgConnection,
+        db: &mut PgConnection,
         user_id: i64,
     ) -> Result<Vec<String>, sqlx::Error> {
         let codes: Vec<String> = (0..BACKUP_CODES).map(|_| backup_code()).collect();
@@ -527,6 +528,53 @@ pub async fn change_email(
     Ok(Json(EmailChange { is_pending }))
 }
 
+/// Removes what names a user and does not go with the row of the account. The log of
+/// activities has only ids. An address that nobody has confirmed can be that of somebody
+/// else, so it only counts in the user's own organisations.
+async fn forget(
+    db: &mut PgConnection,
+    user: i64,
+    address: &str,
+    is_verified: bool,
+    organizations: &[Uuid],
+) -> Result<(), ApiError> {
+    let among = (!is_verified).then_some(organizations);
+    app_alerts::forget_address(&mut *db, address, among).await?;
+    sqlx::query(
+        "DELETE FROM organization_invites
+         WHERE lower(email) = $1 AND ($2::uuid[] IS NULL OR organization_id = ANY($2))",
+    )
+    .bind(address)
+    .bind(among)
+    .execute(&mut *db)
+    .await?;
+    // What was here before a second move wrote over it. The key is the one of the row.
+    sqlx::query(
+        "DELETE FROM migration_replaced r USING (
+             SELECT id, entity, CASE WHEN key IS JSON OBJECT THEN key::jsonb END AS key
+             FROM migration_replaced
+         ) k
+         WHERE k.id = r.id AND (
+             (k.entity IN ('users', 'user_places') AND k.key->>'id' = $1::bigint::text)
+             OR k.key->>'user_id' = $1::bigint::text
+             OR (k.entity = 'organization_members' AND k.key->>'id' IN
+                 (SELECT id::text FROM organization_members WHERE user_id = $1))
+             OR (k.entity = 'personal_api_keys' AND k.key->>'id' IN
+                 (SELECT id FROM personal_api_keys WHERE user_id = $1))
+             OR (k.entity = 'passkeys' AND k.key->>'credential_id' IN
+                 (SELECT to_jsonb(p)->>'credential_id' FROM passkeys p WHERE user_id = $1))
+             OR (k.entity = 'external_logins' AND (k.key->>'provider', k.key->>'subject') IN
+                 (SELECT provider, subject FROM external_logins WHERE user_id = $1))
+             OR (k.entity IN ('subscriptions', 'organization_invites')
+                 AND strpos(lower(r.value::text), $2) > 0))",
+    )
+    .bind(user)
+    .bind(address)
+    .execute(&mut *db)
+    .await?;
+    Ok(())
+}
+
 /// Deletes the caller's account for good, with its sessions and API keys. What the user made
 /// stays, without a name. Fails for the only owner of an organisation, and for the only one
 /// who manages the instance.
@@ -584,10 +632,13 @@ pub async fn delete_me(
             return Err(ApiError::Conflict(detail.into()));
         }
     }
-    let account: String = sqlx::query_scalar("SELECT lower(email) FROM users WHERE id = $1")
-        .bind(user)
-        .fetch_one(&mut *own.db)
-        .await?;
+    let (account, is_verified): (String, bool) = sqlx::query_as(
+        "SELECT lower(email), email_verified_at IS NOT NULL FROM users WHERE id = $1",
+    )
+    .bind(user)
+    .fetch_one(&mut *own.db)
+    .await?;
+    forget(&mut own.db, user, &account, is_verified, &own.organizations).await?;
     for id in own.organizations.clone() {
         end_membership(&mut own.db, id, user).await?;
         let kind = "OrganizationMembership";

@@ -129,8 +129,8 @@ that is noted only every 10 seconds, so after a crash the last ones may be missi
 
 ## Skipped tests
 
-`cargo nextest run` skips 38 tests, marked `#[ignore]`. This table names all of them, and
-`tools/test/run skipped list` fails if one is missing. State of 23 December 2026, on `7da046d1` if nothing else is said.
+`cargo nextest run` skips tests that are marked `#[ignore]`. This table names all of them: the normal run fails if one
+is missing or gone (`tests/skipped.rs`, which calls `tools/test/skipped list`). State of 23 December 2026, on `7da046d1` if nothing else is said.
 
 `tools/test/run skipped <part>` runs those that no other tool runs, without the limit of a few minutes per test in
 `.config/nextest.toml`. Best on a VM; `log` and `ingest` take about 12 and 7 minutes, the other parts 1 to 3.
@@ -150,7 +150,7 @@ that is noted only every 10 seconds, so after a crash the last ones may be missi
 | `app-replay tests::sizes::a_million_blocks`, `app-replay tests::sizes::largest_upload`, `app-replay tests::sizes::levels`, `app-replay tests::sizes::storing_hours`, `app-replay tests::sizes::storing_memory` | Measurements | `skipped replay` | Ran. Lists of 10,000 recordings in at most 82 ms; an hour of recording is stored in 155 ms and 1.9 to 2.6 MB; at most 69 MB of memory for full batches |
 | `app-deletion tests::neighbours_with_similar_ids_keep_everything_in_s3` | Needs an S3 store, and empties it | `skipped s3` | Passed |
 | `app-api::whole_move surveys::nobody_is_asked_twice` | Needs a browser | `tools/test/run survey-move` | Passed, 54 s |
-| `app-query::insight_speed fill`, `app-query::insight_speed measure`, `app-query::insight_speed long`, `app-query::insight_speed load` | 90 million events | `tools/test/insight-speed` | Run by E1, N1 and N5, result to come |
+| `app-query::insight_speed fill`, `app-query::insight_speed measure`, `app-query::insight_speed long`, `app-query::insight_speed load`, `app-query::insight_speed pressure` | 90 million events | `tools/test/insight-speed` | Run by E1, N1 and N5, result to come |
 | `app-query::web_speed measure`, `app-query::web_speed web_page` | The same events | `tools/test/insight-speed web` | Run by E1, N1 and N5, result to come |
 | `app-cohorts::speed fill`, `app-cohorts::speed measure`, `app-cohorts::speed clean_up` | The same events and a million persons | `tools/test/insight-speed cohorts` | Run by E1, N1 and N5, result to come |
 | `app-migrate::history_speed measure` | Takes an hour | `tools/test/history-speed` | Run by A3 with 60 million events, result to come |

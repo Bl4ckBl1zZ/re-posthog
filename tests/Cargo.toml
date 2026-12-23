@@ -26,6 +26,10 @@ path = "standin/main.rs"
 name = "differential"
 path = "differential/app.rs"
 
+[[test]]
+name = "skipped"
+path = "skipped.rs"
+
 [dependencies]
 anyhow.workspace = true
 app-core = { workspace = true, features = ["testing"] }

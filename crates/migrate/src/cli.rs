@@ -136,8 +136,8 @@ enum Command {
         #[arg(long, value_name = "FILE")]
         list: Option<PathBuf>,
     },
-    /// Gives up the way back after the cutover: forgets at once which people were deleted here.
-    /// Otherwise that happens after 30 days.
+    /// Gives up the way back after the cutover: forgets at once which people were deleted here,
+    /// which otherwise happens after 30 days, and which values the copy has replaced here.
     Close,
     /// Lists findings with their numbers.
     Findings,
@@ -461,14 +461,18 @@ async fn go_back(
     }
     let is_forwarded = ours.mirror.is_some();
     writeln!(out, "{}", rollback::missing(&found, is_forwarded))?;
+    let aside = app_ingest::set_aside(&ours.data_dir)?;
+    write!(out, "{}", rollback::set_aside(aside.as_ref()))?;
     if !send_events {
         writeln!(out, "{}", rollback::STEPS)?;
     }
-    Ok(if found.is_empty() {
-        exit::CLEAN
-    } else {
-        exit::WARNINGS
-    })
+    Ok(
+        if found.is_empty() && aside.is_none_or(|aside| aside.is_empty()) {
+            exit::CLEAN
+        } else {
+            exit::WARNINGS
+        },
+    )
 }
 
 const NEED_TARGET: &str =
@@ -709,7 +713,8 @@ async fn work(
             };
             writeln!(
                 out,
-                "{gone} hashes of the ids of deleted people were removed, and no more are kept. \
+                "{gone} hashes of the ids of deleted people were removed, and no more are kept. The \
+                 values that the copy had replaced here (migration_replaced) are gone too. \
                  Another copy of events after this may bring some of their events back."
             )?;
             Ok(exit::CLEAN)

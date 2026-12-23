@@ -55,6 +55,11 @@ impl SourceError {
         matches!(self, Self::TimedOut { .. } | Self::TooLarge { .. })
     }
 
+    /// The store has answered that it does not have it.
+    pub fn is_missing(&self) -> bool {
+        matches!(self, Self::Refused { code, .. } if code == "missing")
+    }
+
     /// Ends the whole run. Other errors concern one question only.
     pub fn is_fatal(&self) -> bool {
         matches!(

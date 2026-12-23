@@ -377,6 +377,8 @@ fn dated(mut query: Value, days: i64) -> Value {
 
 #[derive(Deserialize)]
 struct Cost {
+    /// Not measured for many queries at once.
+    #[serde(default)]
     cpu_ms: u64,
     memory: u64,
     bytes: u64,
