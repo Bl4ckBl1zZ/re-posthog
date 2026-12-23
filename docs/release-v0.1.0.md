@@ -15,7 +15,7 @@ results of the candidate are in [The candidate 7b5c74ca](#the-candidate-7b5c74ca
 - In the tests that stopped programs, cut the power, filled disks or sent too much, no acknowledged event was lost or stored twice.
 - It stays within its budget of memory and CPU.
 - **Do not install it yet. A stranger can end the app** with a small upload that takes many times its size in memory, and it ends again after each restart.
-  One such way is fixed, and [four are open](#small-uploads-that-grow-in-memory).
+  One such way is fixed, and [several are open](#small-uploads-that-grow-in-memory).
 - Three other serious findings in `1107cf16` were fixed after it: a stranger or a member could use up the memory of the server, and a member could end
   the app. **OPEN:** the attacks that show that the fixes hold.
 - Of the server tests, **one failed again when repeated**: large results took a little more memory than its limit, which was then raised. Six others failed first and passed when repeated.
@@ -108,7 +108,10 @@ reached its limit of 768 MB** without being seen to end it. With 2 GB of memory 
 
 | Where | Memory | State |
 |---|---|---|
-| Suggested values of logs | Not known here | Fixed after the candidate, on `master` (`debc1b5f`) |
+| Suggested values of logs and spans | Ended the running app | Fixed after the candidate, on `master` (`debc1b5f`). That it also covers spans is known from reading only. **OPEN:** the test |
+| Texts of logs, and spans with very many small parts | Reached the limit of 768 MB for logs, only calculated for spans | **OPEN**, being fixed |
+| AI calls sent as spans | About 350 MB for one very small upload, part of which may be left from the tests before it | **OPEN**, being measured |
+| Events with a long name, or with a long property | 359 and 484 MB for one upload. Others waited for up to 28 s | **OPEN**. For names a fix is planned. For properties none is known here |
 | Properties of persons and groups | 1,122 MB for a few events, measured. This one ended the running app | **OPEN**, being fixed |
 | Names of new properties | 438 MB for one batch, measured | **OPEN**, being fixed |
 | Destinations, only if one is switched on | About 1,420 MB for one round of 500 events | **OPEN**, being fixed |
