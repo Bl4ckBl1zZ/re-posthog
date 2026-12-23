@@ -787,6 +787,7 @@ pub async fn export(
             }
             page => page?,
         };
+        let before = out.len();
         csv_lines(survey, &page, &mut out);
         if out.len() > MAX_CSV {
             return Err(too_large(
@@ -794,6 +795,11 @@ pub async fn export(
             ));
         }
         left -= page.len();
+        // A few long texts must not make all later pages small. In the answer of the database a
+        // text can take twice as much or more.
+        if (out.len() - before) as u64 * 8 < MAX_ANSWER {
+            size = (size * 2).min(EXPORT_PAGE);
+        }
         let Some(last) = page.last().filter(|_| has_more) else {
             break;
         };

@@ -21,7 +21,7 @@ use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
-use super::{READ, check_not_deleted, query_failed};
+use super::{READ, check_not_deleted};
 use crate::metrics::{COUNTERS, add};
 
 const MAX_BLOCKS: u32 = 10_000;
@@ -96,10 +96,8 @@ async fn read_rows(
     if let Some((time, id)) = selection.after {
         query = query.param("after", time).param("after_id", id);
     }
-    let query = query
-        .setting("output_format_json_quote_64bit_integers", 0)
-        .max_answer(super::MAX_ANSWER);
-    query.rows().await.map_err(query_failed)
+    let query = query.setting("output_format_json_quote_64bit_integers", 0);
+    super::rows(query).await
 }
 
 /// Events of one window that were uploaded together.

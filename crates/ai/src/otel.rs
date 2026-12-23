@@ -771,7 +771,10 @@ fn add_indexed(properties: &mut Attributes, prefix: &str, to: &str) {
             match part {
                 "name" | "arguments" => {
                     let function = call.entry("function").or_insert_with(|| json!({}));
-                    function[part] = value;
+                    // It can also have come as something else.
+                    if let Some(function) = function.as_object_mut() {
+                        function.insert(part.to_owned(), value);
+                    }
                 }
                 _ => _ = call.insert(part.to_owned(), value),
             }
@@ -1082,6 +1085,18 @@ mod tests {
             Entry::Lost { .. } => panic!("lost"),
         });
         (status, events.collect())
+    }
+
+    #[tokio::test]
+    async fn a_call_whose_function_is_a_text() {
+        let attributes = vec![
+            text("gen_ai.operation.name", "chat"),
+            text("gen_ai.prompt.0.tool_calls.0.function", "odd"),
+            text("gen_ai.prompt.0.tool_calls.0.name", "search"),
+        ];
+        let body = export(vec![span(1, None, attributes)]);
+        let (status, events) = send("application/x-protobuf", "phc_a", body).await;
+        assert_eq!((status, events.len()), (StatusCode::OK, 1));
     }
 
     #[tokio::test]

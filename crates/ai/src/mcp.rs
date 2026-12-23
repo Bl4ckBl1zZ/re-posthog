@@ -20,6 +20,8 @@ const VERSIONS: [&str; 3] = ["2025-06-18", "2025-03-26", "2024-11-05"];
 const MAX_REQUEST: usize = 1024 * 1024;
 /// In a message. Queries and dashboards have a few hundred.
 const MAX_VALUES: usize = 20_000;
+/// In an answer that is read to leave something out. They take about 100 MB.
+const MAX_ANSWER_VALUES: usize = 1_000_000;
 /// What an assistant can still read. The rest is cut, and the answer says so.
 const MAX_TEXT: usize = 100_000;
 
@@ -350,11 +352,11 @@ async fn run(caller: &Caller, key: &Key, tool: &Tool, arguments: &Value) -> Resu
     if let Some(detail) = detail
         && detail != "full"
     {
-        return Ok(cut(&without_content(&text)));
+        return Ok(cut(&without_content(&text)?));
     }
     if matches!(tool.does, Does::Asks("TraceQuery" | "TracesQuery")) && text.len() > MAX_TEXT {
         let note = "[Too long for detail full, so this is the summary. query-llm-event has the content of one event.]";
-        return Ok(format!("{note}\n\n{}", cut(&without_content(&text))));
+        return Ok(format!("{note}\n\n{}", cut(&without_content(&text)?)));
     }
     Ok(match text.is_empty() {
         true => "Done.".into(),
@@ -505,7 +507,7 @@ async fn schema(caller: &Caller, path: &str, query: &Value) -> Result<String, St
 }
 
 /// Leaves out what people and models said.
-fn without_content(text: &str) -> String {
+fn without_content(text: &str) -> Result<String, String> {
     const CONTENT: [&str; 6] = [
         "$ai_input",
         "$ai_output",
@@ -514,8 +516,12 @@ fn without_content(text: &str) -> String {
         "$ai_output_state",
         "$ai_tools",
     ];
+    // As in a request: small values take many times the memory of their text.
+    if crate::json_values(text.as_bytes()) > MAX_ANSWER_VALUES {
+        return Err("The answer has too many values. Ask for fewer or a shorter time.".into());
+    }
     let Ok(mut answer) = serde_json::from_str::<Value>(text) else {
-        return text.to_owned();
+        return Ok(text.to_owned());
     };
     let traces = answer["results"].as_array_mut().into_iter().flatten();
     for trace in traces {
@@ -537,7 +543,7 @@ fn without_content(text: &str) -> String {
             }
         }
     }
-    answer.to_string()
+    Ok(answer.to_string())
 }
 
 fn cut(text: &str) -> String {
@@ -645,6 +651,17 @@ mod tests {
         let status = response.status();
         let body = response.into_body().collect().await.unwrap().to_bytes();
         (status, serde_json::from_slice(&body).unwrap_or_default())
+    }
+
+    #[test]
+    fn answers_with_too_many_values_are_not_read() {
+        let trace = |values: usize| {
+            let input = vec!["0"; values].join(",");
+            format!(r#"{{"results":[{{"events":[{{"properties":{{"$ai_input":[{input}]}}}}]}}]}}"#)
+        };
+        let few = without_content(&trace(1000)).unwrap();
+        assert!(few.contains("left_out") && few.len() < 200, "{few}");
+        assert!(without_content(&trace(MAX_ANSWER_VALUES)).is_err());
     }
 
     async fn call(name: &str, arguments: Value) -> (String, bool) {

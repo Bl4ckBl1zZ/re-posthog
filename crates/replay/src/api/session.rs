@@ -12,10 +12,12 @@ use serde::{Deserialize, Serialize};
 use utoipa::{IntoParams, ToSchema};
 use uuid::Uuid;
 
+use super::READ;
 use super::recordings::{check_exists, recordings_by_id};
-use super::{MAX_ANSWER, READ, query_failed};
 
 const MAX_PAGE: u32 = 5000;
+/// Characters of an address or a text that are shown.
+const SHOWN: usize = 2000;
 const DAY_MS: i64 = 24 * 3600 * 1000;
 
 fn check_limit(limit: Option<u32>) -> Result<u32, ApiError> {
@@ -112,31 +114,49 @@ pub async fn events(
     } else {
         ""
     };
-    // The same event can be in the table more than once.
-    let statement = context.clickhouse_read.statement(format!(
-        "SELECT uuid AS id, toUnixTimestamp64Milli(any(timestamp)) AS time_ms, \
-         any(toString(event)) AS name, any(distinct_id) AS distinct, \
-         any(coalesce(nullIf(JSONExtractString(properties, '$current_url'), ''), \
-         JSONExtractString(properties, '$screen_name'))) AS url, \
-         any(coalesce(nullIf(JSONExtractString(properties, '$el_text'), ''), \
-         JSONExtractString(properties, '$exception_message'))) AS text \
-         FROM events WHERE team_id = {{team:Int64}} AND session_id = {{session:String}} \
-         AND timestamp >= fromUnixTimestamp64Milli({{from:Int64}}, 'UTC') \
-         AND timestamp <= fromUnixTimestamp64Milli({{to:Int64}}, 'UTC') \
-         GROUP BY uuid {condition}ORDER BY time_ms, id LIMIT {}",
-        limit + 1
-    ));
-    let mut statement = statement
-        .param("team", team)
-        .param("session", session_id)
-        .param("from", recording.start_time.timestamp_millis() - DAY_MS)
-        .param("to", recording.end_time.timestamp_millis() + DAY_MS)
-        .setting("output_format_json_quote_64bit_integers", 0)
-        .max_answer(MAX_ANSWER);
-    if let Some((time, id)) = after {
-        statement = statement.param("after", time).param("after_id", id);
-    }
-    let mut rows: Vec<Row> = statement.rows().await.map_err(query_failed)?;
+    let from = recording.start_time.timestamp_millis() - DAY_MS;
+    let to = recording.end_time.timestamp_millis() + DAY_MS;
+    // Anybody can send long texts. A page can have fewer events than asked for, as `next` tells.
+    let first = |one: &str, other: &str| {
+        let text = |name: &str| format!("JSONExtractString(properties, '{name}')");
+        let text = format!("coalesce(nullIf({}, ''), {})", text(one), text(other));
+        format!(
+            "any(if(lengthUTF8({text}) > {SHOWN}, \
+             concat(substringUTF8({text}, 1, {SHOWN}), ' …'), {text}))"
+        )
+    };
+    let url = first("$current_url", "$screen_name");
+    let text = first("$el_text", "$exception_message");
+    let mut limit = limit;
+    let mut rows: Vec<Row> = loop {
+        // The same event can be in the table more than once.
+        let statement = context.clickhouse_read.statement(format!(
+            "SELECT uuid AS id, toUnixTimestamp64Milli(any(timestamp)) AS time_ms, \
+             any(toString(event)) AS name, any(distinct_id) AS distinct, \
+             {url} AS url, {text} AS text \
+             FROM events WHERE team_id = {{team:Int64}} AND session_id = {{session:String}} \
+             AND timestamp >= fromUnixTimestamp64Milli({{from:Int64}}, 'UTC') \
+             AND timestamp <= fromUnixTimestamp64Milli({{to:Int64}}, 'UTC') \
+             GROUP BY uuid {condition}ORDER BY time_ms, id LIMIT {}",
+            limit + 1
+        ));
+        let mut statement = statement
+            .param("team", team)
+            .param("session", &session_id)
+            .param("from", from)
+            .param("to", to)
+            .setting("output_format_json_quote_64bit_integers", 0);
+        if let Some((time, id)) = after {
+            statement = statement.param("after", time).param("after_id", id);
+        }
+        match super::rows(statement).await {
+            Err(ApiError::Invalid {
+                code: super::TOO_LARGE,
+                ..
+            }) if limit > 1 => limit = (limit / 4).max(1),
+            rows => break rows?,
+        }
+    };
     let has_more = rows.len() > limit as usize;
     rows.truncate(limit as usize);
     let last = rows.last().filter(|_| has_more);
@@ -251,8 +271,7 @@ pub async fn console(
         .statement(sql)
         .param("team", team)
         .param("session", session_id)
-        .setting("output_format_json_quote_64bit_integers", 0)
-        .max_answer(MAX_ANSWER);
+        .setting("output_format_json_quote_64bit_integers", 0);
     if let Some(search) = search {
         statement = statement.param("search", search);
     }
@@ -262,7 +281,7 @@ pub async fn console(
     if let Some((time, hash)) = after {
         statement = statement.param("after", time).param("hash", hash);
     }
-    let mut rows: Vec<Row> = statement.rows().await.map_err(query_failed)?;
+    let mut rows: Vec<Row> = super::rows(statement).await?;
     let has_more = rows.len() > limit as usize;
     rows.truncate(limit as usize);
     let last = rows.last().filter(|_| has_more);

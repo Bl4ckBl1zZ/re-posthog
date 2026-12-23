@@ -32,7 +32,7 @@ const CALLS: &str = "event IN ('$ai_generation', '$ai_embedding')";
 /// More than a page can show. The rest is left out, and the answer says so.
 const MAX_EVENTS: usize = 2000;
 const MAX_FOUND: u64 = 1_000_000_000;
-const MAX_ANSWER: u64 = 64 * 1024 * 1024;
+const MAX_ANSWER: u64 = 32 * 1024 * 1024;
 
 pub fn routes() -> OpenApiRouter<Context> {
     let base = "/api/projects/{team_id}/ai";

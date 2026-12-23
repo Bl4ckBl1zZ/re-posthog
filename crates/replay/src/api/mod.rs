@@ -6,13 +6,15 @@ mod sharing;
 
 use app_core::activity::{self, Entry};
 use app_core::auth::{Scope, TeamAccess};
-use app_core::clickhouse;
+use app_core::clickhouse::{self, Statement};
 use app_core::context::Context;
 use app_core::error::ApiError;
 use app_core::http::with_slash;
 use app_core::ids::TeamId;
+use serde::de::DeserializeOwned;
 use serde_json::Value;
 use sqlx::PgConnection;
+use tokio::sync::Semaphore;
 use utoipa_axum::router::OpenApiRouter;
 use utoipa_axum::routes;
 
@@ -50,13 +52,24 @@ pub fn routes() -> OpenApiRouter<Context> {
 }
 
 /// The most that one answer of the database can have, since anybody can send long texts.
-const MAX_ANSWER: u64 = 64 * 1024 * 1024;
+const MAX_ANSWER: u64 = 32 * 1024 * 1024;
+
+const TOO_LARGE: &str = "too_large";
+
+/// Queries that run at the same time, for all projects. Others wait.
+static ROOM: Semaphore = Semaphore::const_new(4);
+
+async fn rows<T: DeserializeOwned>(statement: Statement<'_>) -> Result<Vec<T>, ApiError> {
+    let _turn = clickhouse::turn(&ROOM).await?;
+    let statement = statement.max_answer(MAX_ANSWER);
+    statement.rows().await.map_err(query_failed)
+}
 
 fn query_failed(error: clickhouse::Error) -> ApiError {
     match error {
         // The answer is longer than `MAX_ANSWER`.
         clickhouse::Error::Rejected { code: 396, .. } => ApiError::Invalid {
-            code: "too_large",
+            code: TOO_LARGE,
             detail: "The texts are too long for one page. Ask for fewer.".into(),
             attr: None,
         },

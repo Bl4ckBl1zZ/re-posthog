@@ -160,25 +160,53 @@ async fn long_texts() {
         &json!([click(start), click(start + 9000)]),
     )])
     .await;
-    let properties = json!({"$current_url": "x".repeat(900_000)}).to_string();
-    let insert = "INSERT INTO events FORMAT JSONEachRow";
-    for part in 0..8 {
-        let rows: Vec<String> = (0..10)
+    let insert = async |count: i64, from: i64, properties: Value| {
+        let properties = properties.to_string();
+        let rows: Vec<String> = (0..count)
             .map(|n| {
-                let at = time(start + part * 10 + n);
+                let at = time(start + from + n);
                 json!({"team_id": s.team.id, "uuid": Uuid::new_v4(), "event": "$pageview",
                     "distinct_id": "x", "session_id": "s", "properties": properties,
                     "timestamp": at.format("%Y-%m-%d %H:%M:%S%.3f").to_string()})
                 .to_string()
             })
             .collect();
+        let insert = "INSERT INTO events FORMAT JSONEachRow";
         let insert = s.context.clickhouse.statement(insert);
         insert.insert(rows.join("\n").into(), None).await.unwrap();
+    };
+    let long = "ü".repeat(400_000);
+    for part in 0..8 {
+        insert(
+            10,
+            part * 10,
+            json!({"$current_url": long, "$el_text": "Buy"}),
+        )
+        .await;
     }
-    let answer = s.call(Method::GET, "/s/events", None).await;
-    assert_eq!(answer.status, 400);
-    assert_eq!(answer.json()["code"], "too_large");
-    let few = s.get("/s/events?limit=50").await;
-    assert_eq!(few["results"].as_array().unwrap().len(), 50);
-    assert!(few["next"].is_string());
+    let all = s.get("/s/events").await;
+    let results = all["results"].as_array().unwrap();
+    assert_eq!((results.len(), &all["next"]), (80, &Value::Null));
+    assert!(results[0]["url"] == *("ü".repeat(2000) + " …"));
+    assert_eq!(results[0]["text"], "Buy");
+
+    // Even the first characters of all of them are too much for one answer: each of these takes six.
+    let odd = "\u{1}".repeat(2000);
+    insert(3000, 1000, json!({"$current_url": odd, "$el_text": odd})).await;
+    let mut path = "/s/events".to_owned();
+    let mut ids = std::collections::HashSet::new();
+    let mut pages = 0;
+    loop {
+        let page = s.get(&path).await;
+        for event in page["results"].as_array().unwrap() {
+            assert!(ids.insert(event["uuid"].as_str().unwrap().to_owned()));
+        }
+        pages += 1;
+        let Some(next) = page["next"].as_str() else {
+            break;
+        };
+        path = format!("/s/events?after={next}");
+    }
+    assert_eq!(ids.len(), 3080);
+    assert!(pages > 1);
 }
