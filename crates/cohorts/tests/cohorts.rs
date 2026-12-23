@@ -250,6 +250,13 @@ impl Api {
         self.ok("POST", "cohorts/", body).await["id"].clone()
     }
 
+    /// A static cohort of the persons behind a number of an insight.
+    async fn behind(&self, name: &str, source: Value) -> Value {
+        let query = json!({"kind": "ActorsQuery", "select": ["actor"], "source": source});
+        let body = json!({"name": name, "is_static": true, "query": query});
+        self.ok("POST", "cohorts/", body).await["id"].clone()
+    }
+
     /// The names of the members, from the endpoint and from a query.
     async fn members(&self, id: &Value) -> Vec<&'static str> {
         let page = self.get(&format!("cohorts/{id}/persons?limit=1000")).await;
@@ -476,7 +483,8 @@ async fn cohorts_in_cohorts_and_new_versions() {
     api.ok("POST", &format!("{path}/recalculate"), json!({}))
         .await;
     api.work().await;
-    assert!(api.get(&path).await["version"].as_i64().unwrap() > version);
+    // The same members need no new version.
+    assert_eq!(api.get(&path).await["version"], version);
     assert_eq!(api.members(&pro).await, ["bob", "eve"]);
 
     // No circles, and nothing that is in use disappears.
@@ -789,4 +797,102 @@ async fn actions() {
         (&back["deleted"], &back["description"]),
         (&json!(false), &json!("All buys"))
     );
+}
+
+/// With the queries that the web app sends for a click on a value.
+#[tokio::test]
+async fn persons_behind_a_number() {
+    let api = Api::new().await;
+    let dan = api.persons["dan"];
+    api.event(&api.team, dan, "open", 2.004, 0).await;
+    api.event(&api.team, dan, "close", 2.0, 0).await;
+    let node = |event: &str| json!({"kind": "EventsNode", "event": event});
+    let point = |source: Value, place: Value| {
+        let mut point = json!({"kind": "InsightActorsQuery", "source": source});
+        let all = point.as_object_mut().unwrap();
+        all.extend(place.as_object().unwrap().clone());
+        point
+    };
+    let range = |from: &str| json!({"date_from": from});
+    let day = |ago: i64| {
+        let day = Utc::now() - Duration::days(ago);
+        day.format("%Y-%m-%d").to_string()
+    };
+    let trends = json!({"kind": "TrendsQuery", "series": [node("buy")], "dateRange": range("-7d")});
+    let mut total = trends.clone();
+    total["trendsFilter"] = json!({"display": "BoldNumber"});
+    let funnel = |step: i64| {
+        let source = json!({"kind": "FunnelsQuery", "series": [node("view"), node("buy")],
+            "dateRange": range("-30d")});
+        json!({"kind": "FunnelsActorsQuery", "source": source, "funnelStep": step})
+    };
+    let entity = json!({"id": "view", "type": "events"});
+    let retention = json!({"kind": "RetentionQuery", "retentionFilter": {"period": "Day",
+        "totalIntervals": 8, "targetEntity": entity, "returningEntity": entity}});
+    let lifecycle = json!({"kind": "LifecycleQuery", "series": [node("buy")], "interval": "day",
+        "dateRange": range("-7d")});
+    let stickiness = json!({"kind": "StickinessQuery", "series": [node("buy")], "interval": "day",
+        "dateRange": range("-7d")});
+    let paths = json!({"kind": "PathsQuery", "dateRange": range("-30d"), "pathsFilter":
+        {"includeEventTypes": ["custom_event"], "pathStartKey": "1_open", "pathEndKey": "2_close"}});
+    let first = json!({"day": day(1), "series": 0});
+    let returned = json!({"day": day(1), "status": "resurrecting", "series": 0});
+    let mut made = vec![];
+    for (name, source, expected) in [
+        ("a day of trends", point(trends, first), vec!["ann", "cat"]),
+        (
+            "a total of trends",
+            point(total, json!({"series": 0})),
+            vec!["ann", "cat", "eve"],
+        ),
+        ("reached a step", funnel(2), vec!["cat"]),
+        ("lost before it", funnel(-2), vec!["bob"]),
+        (
+            "retention",
+            point(retention, json!({"interval": 5})),
+            vec!["cat"],
+        ),
+        ("lifecycle", point(lifecycle, returned), vec!["ann", "cat"]),
+        (
+            "stickiness",
+            point(stickiness, json!({"day": 2, "series": 0})),
+            vec!["ann"],
+        ),
+        ("paths", point(paths, json!({})), vec!["dan"]),
+    ] {
+        made.push((name, api.behind(name, source).await, expected));
+    }
+    let source = json!({"kind": "TrendsQuery", "dateRange": range("-7d"), "series":
+        [{"kind": "EventsNode", "event": "buy", "math": "unique_group", "math_group_type_index": 0}]});
+    let groups = point(source, json!({"day": day(1), "series": 0}));
+    let groups = api.behind("groups", groups).await;
+    api.work().await;
+    for (name, id, expected) in made {
+        assert_eq!(api.members(&id).await, expected, "{name}");
+    }
+    let groups = api.get(&format!("cohorts/{groups}")).await;
+    let detail = groups["last_error_message"].as_str().unwrap();
+    assert!(detail.contains("not persons"), "{detail}");
+}
+
+/// Pages of the query end at 10,000 persons, but a cohort has all of them.
+#[tokio::test]
+async fn many_persons_behind_a_number() {
+    let api = Api::new().await;
+    let insert = api.context.clickhouse.statement(
+        "INSERT INTO events (team_id, uuid, event, distinct_id, timestamp, created_at, person_id, person_mode, version, properties) \
+         SELECT {team:Int64}, generateUUIDv4(), 'crowd', toString(number), now(), now(), \
+             toUUID(concat('00000000-0000-4000-8000-', leftPad(toString(number), 12, '0'))), 'full', 1, '{}' FROM numbers(12000)",
+    );
+    insert.param("team", api.team.id).execute().await.unwrap();
+    let series = json!([{"kind": "EventsNode", "event": "crowd"}]);
+    let trends = json!({"kind": "TrendsQuery", "series": series, "dateRange": {"date_from": "-1d"},
+        "trendsFilter": {"display": "BoldNumber"}});
+    let source = json!({"kind": "InsightActorsQuery", "source": trends, "series": 0});
+    let actors = json!({"kind": "ActorsQuery", "source": source});
+    let sql = "SELECT person_id, distinct_id FROM events WHERE event = 'crowd'";
+    for query in [actors, json!({"kind": "HogQLQuery", "query": sql})] {
+        let people = api.context.query.people(api.team.id, &query).await.unwrap();
+        assert_eq!((people.ids.len(), people.are_distinct_ids), (12_000, false));
+    }
 }

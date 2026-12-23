@@ -45,6 +45,25 @@ pub struct QueryResponse {
     pub more: serde_json::Map<String, Value>,
 }
 
+/// Columns of a query that can say which person a row is about, the best one first.
+/// The last one has distinct ids, the others ids of persons.
+pub const PERSON_COLUMNS: [&str; 6] = [
+    "person_id",
+    "actor_id",
+    "id",
+    "actor",
+    "person",
+    "distinct_id",
+];
+
+/// The persons in the result of a query, each once.
+#[derive(Debug, Clone, Default)]
+pub struct People {
+    pub ids: Vec<String>,
+    /// They are distinct ids, and not the uuids of persons.
+    pub are_distinct_ids: bool,
+}
+
 #[async_trait]
 pub trait QueryEngine: Send + Sync {
     /// The caller has checked access to `team`. The engine itself makes sure that
@@ -60,5 +79,12 @@ pub trait QueryEngine: Send + Sync {
         request: QueryRequest,
     ) -> Result<QueryResponse, ApiError> {
         self.run(team, request).await
+    }
+
+    /// All persons of an `ActorsQuery` or of a `HogQLQuery` that has one of
+    /// [`PERSON_COLUMNS`], in one run and without the limits of a page.
+    async fn people(&self, team: TeamId, query: &Value) -> Result<People, ApiError> {
+        let _ = (team, query);
+        Err(ApiError::invalid("query", "This needs the query engine."))
     }
 }

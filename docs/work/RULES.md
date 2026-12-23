@@ -25,7 +25,12 @@ The branch `integrate` is gone. `crates/api/tests/server.rs` runs the whole serv
 Postgres: 0010 copy of app data; 0011 definitions; 0012 insights;
 0013 destinations; 0014 error tracking; 0015 surveys; 0016 experiments; 0017 web analytics;
 0018 recordings; 0019 accounts; 0020 logs; 0021 AI; 0022 cohorts,
-actions; 0023 dashboards; 0024 alerts; 0025 early access; 0026 destinations (event_data); 0027 event retention; 0028 search of persons. ClickHouse: 0004 error tracking; 0005 logs; 0006 AI; 0007 insights speed; 0008 web analytics; 0009 index of persons and groups.
+actions; 0023 dashboards; 0024 alerts; 0025 early access;
+0026 destinations; 0027 cohort_fingerprints; 0028 cohort_history; 0029 event_retention;
+0030 error_spikes; 0031 recording_unknown_parts; 0032 repeated_flag_changes; 0033 person_search;
+0034 migration_paused; the next free one is 0035: push the line here before you use it.
+ClickHouse: 0004 error tracking; 0005 logs; 0006 AI; 0007 insights speed; 0008 web analytics;
+0009 person and group index; the next free one is 0010.
 Files have the number and a name; add ClickHouse ones to `crates/core/src/schema.rs`.
 
 ## Where things go

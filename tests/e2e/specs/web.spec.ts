@@ -2,7 +2,7 @@
 // content policy. The tests in web/e2e show the same pages on a fake one, with more cases.
 import { createHmac } from "node:crypto";
 import type { Page } from "@playwright/test";
-import { expect, test as base } from "../fixtures.ts";
+import { expect, test } from "../watched.ts";
 
 const heading = (page: Page, name: string) => page.getByRole("heading", { level: 1, name });
 const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
@@ -18,33 +18,6 @@ function code(secret: string, step = Math.floor(Date.now() / 30_000)) {
   const at = hash[19] & 15;
   return String((hash.readUInt32BE(at) & 0x7fffffff) % 1_000_000).padStart(6, "0");
 }
-
-/** Fails for errors in the console, which include the content policy, and for answers that no test expects. */
-const test = base.extend<{ expected: Set<number>; watch: (page: Page) => void }>({
-  // eslint-disable-next-line no-empty-pattern
-  expected: async ({}, use) => use(new Set()),
-  watch: [
-    async ({ page, expected }, use) => {
-      const problems: string[] = [];
-      const watch = (page: Page) => {
-        page.on("pageerror", (error) => problems.push(String(error)));
-        page.on("console", (message) => {
-          if (message.type() === "error" && !message.text().startsWith("Failed to load resource")) problems.push(message.text());
-        });
-        page.on("response", (answer) => {
-          const { pathname } = new URL(answer.url());
-          if (answer.status() >= 400 && !expected.has(answer.status())) {
-            problems.push(`${answer.status()} ${answer.request().method()} ${pathname}`);
-          }
-        });
-      };
-      watch(page);
-      await use(watch);
-      expect(problems).toEqual([]);
-    },
-    { auto: true },
-  ],
-});
 
 test.beforeEach(({ context, baseURL }) => context.grantPermissions(["clipboard-read", "clipboard-write"], { origin: baseURL }));
 
