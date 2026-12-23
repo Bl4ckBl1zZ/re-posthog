@@ -116,7 +116,7 @@ test("keys for people and for servers", async ({ page, data, shot }) => {
   await page.getByRole("combobox", { name: "Access to Cohorts" }).click();
   await page.getByRole("option", { name: "Read", exact: true }).click();
   await page.getByRole("button", { name: "Create key" }).click();
-  await expect(page.getByText(/^phx_/)).toBeVisible();
+  await expect(page.getByText(/^phx_\w{20}/)).toBeVisible();
   await page.getByRole("button", { name: "I have copied it" }).click();
   await expect(page.getByRole("cell", { name: "Cohorts (read)", exact: true })).toBeVisible();
   await shot("web-api-keys");
@@ -124,14 +124,16 @@ test("keys for people and for servers", async ({ page, data, shot }) => {
   await page.getByRole("button", { name: "New key" }).first().click();
   await page.getByLabel("Name").fill("Backend");
   await page.getByRole("button", { name: "Create key" }).click();
-  await expect(page.getByText(/^phs_/)).toBeVisible();
+  await expect(page.getByText(/^phs_\w{20}/)).toBeVisible();
   await page.getByRole("button", { name: "I have copied it" }).click();
   await page.getByRole("button", { name: "Delete Backend" }).click();
   await page.getByRole("button", { name: "Delete key" }).click();
   await expect(page.getByRole("cell", { name: "Backend", exact: true })).toHaveCount(0);
 });
 
-test("an invited person joins, and gets a new password", async ({ page, data, browser, baseURL, watch, shot }) => {
+test("an invited person joins, and gets a new password", async ({ page, data, browser, baseURL, watch, expected, shot }) => {
+  // Visitors are asked who they are.
+  expected.add(401);
   const members = `/project/${data.team.id}/settings/members`;
   const email = `lee-${data.team.id}@example.test`;
   await page.goto(members);
@@ -180,7 +182,7 @@ test("a second factor from set-up to sign-in", async ({ page, data, context, exp
   await page.getByRole("button", { name: "Set up second factor" }).click();
   expected.add(400);
   await confirm("Continue", "wrong");
-  await expect(page.getByRole("dialog").getByRole("alert")).toBeVisible();
+  await expect(page.getByLabel("Your password")).toHaveAttribute("aria-invalid", "true");
   expected.clear();
   await confirm("Continue");
   await expect(page.getByRole("img", { name: /QR code/ })).toBeVisible();
@@ -240,7 +242,8 @@ test("when the session ends, signing in again goes on with the page", async ({ p
   await dialog.getByLabel("Password", { exact: true }).fill(data.accounts.password);
   await dialog.getByRole("button", { name: "Sign in" }).click();
   await expect(dialog).toHaveCount(0);
-  await expect(page.getByLabel("Name")).toHaveValue("Kept");
+  const name = page.getByRole("textbox", { name: "Name" });
+  await expect(name).toHaveValue("Kept");
   await page.getByRole("button", { name: "Save changes" }).click();
   await expect(page.getByText("Your name was saved")).toBeVisible();
 });

@@ -1167,7 +1167,11 @@ async fn a_team_knows_that_events_arrive() {
             .unwrap()
     };
     assert!(!has_events().await);
-    append(&*world.context.log, &[event(&world.team, "e", "d", 0, &json!({}))]).await;
+    append(
+        &*world.context.log,
+        &[event(&world.team, "e", "d", 0, &json!({}))],
+    )
+    .await;
     drain(&world.context, fast()).await;
     assert!(has_events().await);
 }

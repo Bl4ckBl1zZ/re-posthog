@@ -207,10 +207,12 @@ impl Definitions {
             .await?;
         }
         if !self.teams.is_empty() {
-            sqlx::query("UPDATE teams SET ingested_event = true WHERE id = ANY($1) AND NOT ingested_event")
-                .bind(self.teams.iter().copied().collect::<Vec<_>>())
-                .execute(postgres)
-                .await?;
+            sqlx::query(
+                "UPDATE teams SET ingested_event = true WHERE id = ANY($1) AND NOT ingested_event",
+            )
+            .bind(self.teams.iter().copied().collect::<Vec<_>>())
+            .execute(postgres)
+            .await?;
         }
         if self.seen.len() > MAX_SEEN {
             self.seen.clear();
