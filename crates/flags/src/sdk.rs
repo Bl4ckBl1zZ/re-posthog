@@ -201,6 +201,7 @@ async fn evaluate_flags(
     }
 
     let request = FlagsRequest::decode(&headers, parameter("compression"), &body)?;
+    let _place = request.place()?;
     let team = team_of(&context, request.token()?, deadline).await?;
     let (surveys, suppressed) = match with_config {
         true => tokio::join!(
