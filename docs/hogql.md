@@ -247,6 +247,21 @@ endpoint, with the fields and results of PostHog. The code is in `crates/query/s
 If the client closes the connection, ClickHouse stops the query, unless another
 client waits for the same one.
 
+## The newest events
+
+`SELECT ... FROM events [WHERE ...] ORDER BY timestamp DESC LIMIT n` is what people type first. It does
+not read all events: `newest.rs` looks for the ids of the newest ones, in the last day, then 7 days,
+30 days and everything, with only the columns that the condition needs. Then the query runs as
+written for these events. The answer is the same. Everything that is not one row for each event runs as before:
+aggregates, window functions, `DISTINCT`, joins, `LIMIT BY`, `ARRAY JOIN`, and conditions with a
+subquery or a random number.
+
+Over 15 million events of which many parts are not merged yet, with 2 CPUs: 0.15 to 0.45 s, before 2.4 to 2.9 s.
+`SELECT event, count(), uniq(person_id) FROM events GROUP BY event` takes 3.3 to 4.4 s there. More
+than half of that is to count events that are stored twice only once, a quarter to find persons
+after merges. When a month is one part, a day after its last event, both are faster.
+`tools/test/insight-speed typed` measures such queries.
+
 ## API
 
 All need the scope `query:read`.
