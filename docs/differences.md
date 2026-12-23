@@ -44,11 +44,10 @@ These are others:
 3. **Recordings** have no comments. Of saved filters from PostHog some parts are left out, and the playlist names them.
 4. **Transformations** and apps that change events when they arrive.
 5. **Destinations** for CRMs, ads and data stores, and batch exports to anything but S3.
-6. **CSV files** of persons, of cohort members and of the people behind a number.
-7. **Charts:** no choice of single days of the week.
-8. **Accounts:** no SSO, no passkeys and no roles.
-9. **Summaries by AI** of answers, issues and recordings, and evaluations of AI calls.
-10. **SQL** on tables of PostHog itself, such as flags and accounts, and on those of a data warehouse.
+6. **Charts:** no choice of single days of the week. For SQL no heat maps, scatter charts, box plots and bars of shares: these are shown as tables.
+7. **Accounts:** no SSO, no passkeys and no roles.
+8. **Summaries by AI** of answers, issues and recordings, and evaluations of AI calls.
+9. **SQL** on tables of PostHog itself, such as flags and accounts, and on those of a data warehouse.
 
 ## Details
 
@@ -94,9 +93,10 @@ These are others:
 | Charts: no choice of single days of the week | Not built in the editor | Copied settings are kept, and still count in the numbers | - |
 | Shared pages do not draw the limits of alerts | Visitors may not read alerts | The chart without the lines | A goal line at the limit |
 | "Leave them out of new insights and lists" (Settings, Filters) also counts for web analytics. In PostHog that page starts without it. The last choice of a person is not remembered, and AI observability cannot leave out test users at all | One rule for all pages | Fewer visitors than in PostHog, if the project has the setting and the filters | The switch on the page |
+| SQL insights: no heat map, scatter chart, box plot, bar of shares and number with its change | Not built | A table with a note above it. The settings are kept | Another way to draw it |
+| SQL insights: some looks are not drawn. Of charts: place of the legend, gaps, marks and lines of the axes, form of dates, look of the values and of goal lines, total in a pie or row. Of tables: columns that stay in view, rows and columns swapped | Rarely used | Our own looks in these places. The settings are kept | - |
 | Funnels show what goes with success or failure | PostHog has taken this view away and gives SQL for it. Ours follows the rules of that SQL, but for people who entered more than once it takes the attempt that the funnel reports | One view more. What you leave out there is kept in your browser: PostHog's old setting (`correlation_config`) has no use any more and is not copied | - |
 | Paths of funnels do not name recordings | Not built | No link to a recording | Open the person |
-| No breakdown for a whole dashboard | Not built | Its filters are the time and properties | A breakdown in each insight |
 | Text from JSON has its escapes resolved | A user wants the text | `a"b` where PostHog shows `a\"b` | - |
 | Column names that you did not choose are written as in your SQL | Clearer | Another title in a CSV file | Use `AS` |
 | `raw_events`, `raw_sessions` and the like are the tables without `raw_`; a recording is one row | No wrong double counting | `Merge` functions fail, except `argMinMerge` of `first_url` and `snapshot_source` | The column alone |

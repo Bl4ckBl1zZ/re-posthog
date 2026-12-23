@@ -1,7 +1,7 @@
 import { useVirtualizer } from '@tanstack/react-virtual'
 import { ArrowDown, ArrowUp, ChevronsUpDown } from 'lucide-react'
 import { Link, type LinkProps } from '@tanstack/react-router'
-import { type ReactNode, useMemo, useRef, useState } from 'react'
+import { type CSSProperties, type ReactNode, useMemo, useRef, useState } from 'react'
 
 import type { MoreRows } from '@/api/pages'
 import { cx } from '@/lib/cx'
@@ -21,6 +21,8 @@ export interface Column<Row> {
   sortValue?: (row: Row) => string | number | null | undefined
   /** Numbers go right. */
   align?: 'left' | 'right'
+  /** Colours of a cell that come from its value. */
+  cellStyle?: (row: Row) => CSSProperties | undefined
   /** CSS width. Needed for each column of a virtual table. */
   width?: string
   /** On phones it moves below the first column. It stays a cell of its own. Not for virtual tables. */
@@ -291,7 +293,7 @@ export function DataTable<Row>({
               key={column.id}
               role={role('cell')}
               data-label={isMoved ? column.header : undefined}
-              style={phone ? phone.place(column) : isVirtual ? { height: ROW_HEIGHT } : undefined}
+              style={{ ...column.cellStyle?.(row), ...(phone ? phone.place(column) : isVirtual && { height: ROW_HEIGHT }) }}
               className={cx(
                 'px-3 align-middle',
                 isVirtual ? 'truncate' : !phone && 'py-1.5',

@@ -17,10 +17,12 @@ import { type Column, DataTable } from '@/components/table'
 import { hasPersons, SaveAsCohort } from '@/features/cohorts/save-as-cohort'
 import { plural } from '@/lib/format'
 
-import { SqlCell } from './cell'
-import { choose, isNumeric, type Rows, toLabel } from './chart-data'
-import { type ChartSettings, type Display, DISPLAYS } from './node'
-import { isOverTime, SqlChart } from './sql-chart'
+import { choose, type Rows } from './chart-data'
+import type { TableLook } from './looks'
+import { ChartLooks, TableLooks } from './looks-editor'
+import { type ChartSettings, type Display, DISPLAYS, type Draft, looksOf, NOT_DRAWN, type StoredLooks } from './node'
+import { drawnAs, isOverTime, SqlChart } from './sql-chart'
+import { type NumberedRow, useSqlColumns } from './sql-table'
 
 type Row = readonly unknown[]
 
@@ -33,6 +35,8 @@ interface ResultsProps {
   timezone: string
   display: Display
   chart: ChartSettings
+  /** The insight that it was opened from. */
+  base: Draft['base']
   onDisplay: (display: Display) => void
   onChart: (chart: ChartSettings) => void
   /** A doubt about the numbers, for exports. */
@@ -45,15 +49,14 @@ const toRows = ({ columns, types, results }: QueryAnswer<Row[]>): Rows => ({
   rows: results,
 })
 
-/** Lists and objects as JSON, everything else as it is. */
-const toCell = (value: unknown) => (typeof value === 'number' ? value : value === null ? null : toLabel(value))
-
 const toObjects = (columns: readonly string[], rows: readonly Row[]) =>
   rows.map((row) => Object.fromEntries(columns.map((column, index) => [column, row[index]])))
 
 /** The answer to a query as a table or chart, with what can be done with it. */
-export function Results({ run, teamId, query, title, timezone, display, chart, onDisplay, onChart, caution }: ResultsProps) {
+export function Results({ run, teamId, query, title, timezone, display, chart, base, onDisplay, onChart, caution }: ResultsProps) {
   const { data } = run
+  const looks = useMemo(() => looksOf({ chart, base }), [chart, base])
+  const instead = display === 'ActionsTable' && typeof base?.display === 'string' ? NOT_DRAWN[base.display] : undefined
   return (
     <section aria-label="Results" className="min-w-0 rounded-lg border border-line bg-surface">
       <div className="flex flex-wrap items-center gap-2 border-b border-line px-4 py-2">
@@ -79,7 +82,10 @@ export function Results({ run, teamId, query, title, timezone, display, chart, o
         </Menu>
       </div>
       <QueryView run={run} idle={<EmptyState title="No result yet">Run the query to see its rows here.</EmptyState>}>
-        {(answer) => (
+        {(answer) => {
+          const rows = toRows(answer)
+          const drawn = drawnAs(display, rows)
+          return (
           <>
             {answer.hasMore && (
               <div className="p-3">
@@ -89,34 +95,43 @@ export function Results({ run, teamId, query, title, timezone, display, chart, o
                 </Banner>
               </div>
             )}
-            {display === 'ActionsTable' ? (
-              <ResultTable data={toRows(answer)} />
+            {drawn === 'ActionsTable' ? (
+              <>
+                {rows.rows.length > 0 && (
+                  <div className="px-4 pt-4">
+                    {instead !== undefined && (
+                      <p className="mb-2 text-xs text-muted">PostHog draws this as {instead}, which does not exist here for SQL. It stays so until you choose something else.</p>
+                    )}
+                    <TableLooks data={rows} look={looks.table} onChange={(table) => onChart({ ...chart, table })} />
+                  </div>
+                )}
+                <ResultTable data={rows} look={looks.table} />
+              </>
             ) : (
               <ChartCaution value={caution}>
                 <ResultChart
-                  data={toRows(answer)}
+                  data={rows}
                   title={title}
                   timezone={timezone}
-                  display={display}
+                  display={drawn}
                   chart={chart}
+                  looks={looks}
                   onChart={onChart}
                   computedAt={answer.last_refresh}
                 />
               </ChartCaution>
             )}
           </>
-        )}
+          )
+        }}
       </QueryView>
     </section>
   )
 }
 
-interface NumberedRow {
-  index: number
-  row: Row
-}
-
-function ResultTable({ data: { columns, types, rows } }: { data: Rows }) {
+function ResultTable({ data, look }: { data: Rows; look: TableLook }) {
+  const { columns, types, rows } = data
+  const values = useSqlColumns(data, look, '12rem')
   const [open, setOpen] = useState<number | null>(null)
   const numbered = useMemo(() => rows.map((row, index): NumberedRow => ({ index, row })), [rows])
   const shown = useMemo(
@@ -135,17 +150,9 @@ function ResultTable({ data: { columns, types, rows } }: { data: Rows }) {
           />
         ),
       },
-      ...columns.map((name, at): Column<NumberedRow> => ({
-        // Two columns can have the same name.
-        id: `${at}`,
-        header: name,
-        width: '12rem',
-        align: isNumeric(types[at]) ? 'right' : 'left',
-        cell: ({ row }) => <SqlCell value={row[at]} />,
-        sortValue: ({ row }) => toCell(row[at]),
-      })),
+      ...values,
     ],
-    [columns, types],
+    [values],
   )
   const row = open === null ? undefined : rows[open]
   return (
@@ -190,14 +197,15 @@ function pretty(value: unknown): string {
 }
 
 interface ResultChartProps extends Pick<ResultsProps, 'title' | 'timezone' | 'chart' | 'onChart'> {
-  display: Exclude<Display, 'ActionsTable'>
+  display: Exclude<Display, 'ActionsTable' | 'Auto'>
   data: Rows
+  looks: StoredLooks
   computedAt: string
 }
 
 const NONE = ''
 
-function ResultChart({ data, title, timezone, display, chart, onChart, computedAt }: ResultChartProps) {
+function ResultChart({ data, title, timezone, display, chart, looks, onChart, computedAt }: ResultChartProps) {
   const choice = useMemo(() => choose(data, chart), [data, chart])
   const { x, y, breakdown } = choice
   const options = [...new Set(data.columns)].map((name) => ({ value: name, label: name }))
@@ -212,7 +220,7 @@ function ResultChart({ data, title, timezone, display, chart, onChart, computedA
         <Picker label="Values" wide>
           <MultiCombobox aria-label="Values" options={options} values={y} onChange={(next) => onChart({ ...chart, y: next })} />
         </Picker>
-        {display !== 'ActionsPie' && display !== 'BoldNumber' && isOverTime(data, choice) && (
+        {!['ActionsPie', 'ActionsDonut', 'ActionsBarValue', 'BoldNumber'].includes(display) && (isOverTime(data, choice) || breakdown !== null || data.columns.length > 2) && (
           <Picker label="Split by">
             <Select
               aria-label="Split by"
@@ -223,7 +231,8 @@ function ResultChart({ data, title, timezone, display, chart, onChart, computedA
           </Picker>
         )}
       </div>
-      <SqlChart data={data} choice={choice} display={display} title={title} timezone={timezone} computedAt={computedAt} />
+      <ChartLooks data={data} choice={choice} display={display} looks={looks} onChange={(next) => onChart({ ...chart, ...next })} />
+      <SqlChart data={data} choice={choice} display={display} looks={looks} title={title} timezone={timezone} computedAt={computedAt} />
     </div>
   )
 }

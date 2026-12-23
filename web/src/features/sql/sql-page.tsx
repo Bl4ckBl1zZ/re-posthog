@@ -201,6 +201,7 @@ function Editor({ teamId, timezone }: { teamId: number; timezone: string }) {
             timezone={timezone}
             display={draft.display}
             chart={draft.chart}
+            base={draft.base}
             onDisplay={(display) => changeDraft(active.id, { display })}
             onChart={(chart) => changeDraft(active.id, { chart })}
           />

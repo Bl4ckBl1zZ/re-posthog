@@ -48,4 +48,9 @@ test('the insight says which ones, and charts without time have none', () => {
   expect(ids(funnel({ funnelVizType: 'trends', annotationsScope: 'organization' }))).toEqual([2])
   expect(ids(funnel({ funnelVizType: 'steps' }))).toEqual([])
   expect(ids({ kind: 'HogQLQuery', query: 'SELECT 1' })).toEqual([])
+  // Charts of SQL only have them if somebody turned them on.
+  const sql = (chartSettings: object): QueryNode => ({ kind: 'DataVisualizationNode', source: { kind: 'HogQLQuery', query: 'SELECT 1' }, chartSettings })
+  expect(ids(sql({}))).toEqual([])
+  expect(ids(sql({ showAnnotations: true }))).toEqual([1, 2, 3, 5])
+  expect(ids(sql({ showAnnotations: true, annotationsScope: 'dashboard' }))).toEqual([5])
 })

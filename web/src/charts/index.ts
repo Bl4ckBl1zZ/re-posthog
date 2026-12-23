@@ -12,6 +12,7 @@
 export * from './types'
 export { BarChart, type BarChartProps } from './BarChart'
 export { BoxPlot, type BoxPlotProps } from './BoxPlot'
+export { CategoryChart, type CategoryChartProps } from './CategoryChart'
 export { FunnelChart, type FunnelChartProps } from './FunnelChart'
 export { FunnelTrendChart, type FunnelTrendChartProps, type FunnelTrendPoint } from './FunnelTrendChart'
 export { HeatTable, type HeatColumn, type HeatRow, type HeatTableProps } from './HeatTable'

@@ -1,27 +1,17 @@
 {
   "ChartSettings": {
-    "annotationsScope": { "what": "annotations that a chart shows: which ones, or none", "only_with": "showAnnotations" },
     "barGap": { "what": "gap between bars", "same": [0.2] },
     "boxPlot": { "what": "settings of a box plot" },
     "chartStyle": { "what": "curve and colours of the lines" },
-    "colorBarsByCategory": { "what": "a colour for each bar", "same": [false] },
-    "goalLines": { "what": "goal lines of a SQL chart" },
     "legendPosition": { "what": "place of the legend", "same": ["bottom"], "only_with": "showLegend" },
     "metric": { "what": "settings of a single number" },
     "pie": { "what": "settings of a pie chart" },
-    "resultCustomizations": { "what": "colours, names and hidden results that somebody chose" },
     "scatter": { "what": "settings of a scatter chart" },
-    "showAnnotations": { "what": "annotations that a chart shows: which ones, or none", "same": [false] },
-    "showLastPointAsIncomplete": { "what": "last point drawn as not complete", "same": [false] },
-    "showMovingAverage": { "what": "moving average", "same": [false] },
-    "showNullsAsZero": { "what": "no value drawn as 0", "same": [false] },
     "showPieTotal": { "what": "total in a pie", "same": [false] },
     "showTotalRow": { "what": "total in the list of values at the pointer", "same": [false] },
-    "showValuesOnSeries": { "what": "values on the chart", "same": [false] },
     "showXAxisBorder": { "what": "line, marks and grid of an axis", "same": [true] },
     "showXAxisTicks": { "what": "line, marks and grid of an axis", "same": [true] },
     "showYAxisBorder": { "what": "line, marks and grid of an axis", "same": [true] },
-    "stackBars100": { "what": "bars as parts of 100 %", "same": [false] },
     "valueLabelBackground": { "what": "look of the values on the chart", "only_with": "showValuesOnSeries" },
     "valueLabelBackgroundColor": { "what": "look of the values on the chart", "only_with": "showValuesOnSeries" },
     "valueLabelColor": { "what": "look of the values on the chart", "only_with": "showValuesOnSeries" },
@@ -29,28 +19,14 @@
     "valueLabelPosition": { "what": "look of the values on the chart", "same": ["end"], "only_with": "showValuesOnSeries" },
     "valueLabelRotation": { "what": "look of the values on the chart", "same": [0], "only_with": "showValuesOnSeries" },
     "xAxisDateFormat": { "what": "form of the dates on the axis" },
-    "xAxisLabel": { "what": "name of an axis" },
-    "xAxisTickRotation": { "what": "turned text on the axis", "same": [0] },
-    "yAxisAtZero": { "what": "axis that does not start at zero", "same": [true] }
+    "xAxisTickRotation": { "what": "turned text on the axis", "same": [0] }
   },
   "ChartSettingsDisplay": {
-    "color": { "what": "colours of the columns in a chart" },
     "description": { "what": "name of a column in a chart or table" },
-    "displayType": { "what": "line, bar or area for one column", "same": ["auto"] },
-    "excludeFromTotal": { "what": "total in the list of values at the pointer", "same": [false] },
-    "label": { "what": "name of a column in a chart or table" },
-    "trendLine": { "what": "trend lines on the chart", "same": [false] },
-    "valueLabels": { "what": "values on the chart", "same": ["auto", "hide"] },
-    "yAxisPosition": { "what": "second axis", "same": ["left"] }
-  },
-  "ChartSettingsFormatting": {
-    "decimalPlaces": { "what": "numbers of a column: decimals, unit, form" },
-    "prefix": { "what": "numbers of a column: decimals, unit, form" },
-    "style": { "what": "numbers of a column: decimals, unit, form", "same": ["none"] },
-    "suffix": { "what": "numbers of a column: decimals, unit, form" }
+    "excludeFromTotal": { "what": "total in the list of values at the pointer", "same": [false] }
   },
   "DataVisualizationNode": {
-    "display": { "what": "kind of chart that SQL insights do not have here, shown as a table", "same": ["Auto", "ActionsTable", "ActionsLineGraph", "ActionsAreaGraph", "ActionsBar", "ActionsStackedBar", "ActionsPie", "BoldNumber"] }
+    "display": { "what": "kind of chart that SQL insights do not have here, shown as a table", "same": ["Auto", "ActionsTable", "ActionsLineGraph", "ActionsAreaGraph", "ActionsBar", "ActionsStackedBar", "ActionsPie", "ActionsDonut", "ActionsBarValue", "BoldNumber"] }
   },
   "FunnelsFilter": {
     "breakdownSorting": { "what": "order of the breakdown values" },
@@ -123,7 +99,6 @@
     "dataColorTheme": { "what": "colour theme of the insight" }
   },
   "TableSettings": {
-    "conditionalFormatting": { "what": "colours of cells by their value" },
     "pinnedColumns": { "what": "columns that stay in view" },
     "transpose": { "what": "rows and columns of a table exchanged", "same": [false] }
   },
@@ -142,12 +117,5 @@
   },
   "TrendsQuery": {
     "dataColorTheme": { "what": "colour theme of the insight" }
-  },
-  "YAxisSettings": {
-    "label": { "what": "name of an axis" },
-    "scale": { "what": "logarithmic axis", "same": ["linear"] },
-    "showGridLines": { "what": "line, marks and grid of an axis", "same": [true] },
-    "showTicks": { "what": "line, marks and grid of an axis", "same": [true] },
-    "startAtZero": { "what": "axis that does not start at zero", "same": [true] }
   }
 }

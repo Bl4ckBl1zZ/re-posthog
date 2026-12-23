@@ -127,6 +127,10 @@ function letters(index: number): string {
 
 export const seriesLabels = (results: readonly Named[]) => seriesNames(results).labels
 
+function lookOf({ slot: _slot, label: _label, ...look }: ResultLook = {}): Pick<ChartSeries, 'axis' | 'color' | 'display' | 'format' | 'trend' | 'showValues'> {
+  return look
+}
+
 export function toSeries(results: readonly (Named & { data: readonly (number | null)[] })[]): ChartSeries[] {
   const slot = slots(results)
   const label = seriesLabels(results)
@@ -136,7 +140,7 @@ export function toSeries(results: readonly (Named & { data: readonly (number | n
     slot: slot[index]!,
     data: result.data,
     previous: result.compare_label === 'previous',
-    ...(result.look?.axis !== undefined && { axis: result.look.axis }),
+    ...lookOf(result.look),
   }))
 }
 

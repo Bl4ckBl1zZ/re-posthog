@@ -42,8 +42,10 @@ export function lostLooks(query: unknown): string[] {
       const look = Object.hasOwn(looks, key) ? looks[key] : undefined
       const isUsed = look?.only_with === undefined || value[look.only_with] === true
       if (look && isUsed && !isBlank(inner) && !look.same?.includes(inner)) found.add(look.what)
-      if (key === 'resultCustomizations' && isObject(inner)) visit(Object.values(inner), 'ResultCustomizationByValue')
-      else if (Object.hasOwn(OBJECTS, key)) visit(inner, OBJECTS[key])
+      // SQL charts draw any colour, trends only those of our palette.
+      if (key === 'resultCustomizations' && isObject(inner)) {
+        if (name !== 'ChartSettings') visit(Object.values(inner), 'ResultCustomizationByValue')
+      } else if (Object.hasOwn(OBJECTS, key)) visit(inner, OBJECTS[key])
       else if (BETWEEN.includes(key)) visit(inner, isObject(inner) && typeof inner.kind === 'string' ? inner.kind : undefined)
     }
   }

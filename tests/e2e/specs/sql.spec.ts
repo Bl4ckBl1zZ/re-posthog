@@ -168,3 +168,129 @@ test("a refused merge is explained", async ({ page, data, shot }) => {
   await warning.getByRole("link", { name: "Open event" }).click();
   await expect(page.getByRole("dialog", { name: "$identify" })).toBeVisible();
 });
+
+/** How many points of the chart have a colour. */
+const pointsOf = (page: Page, hex: string, chart = 0) =>
+  page
+    .getByRole("figure")
+    .nth(chart)
+    .locator("canvas")
+    .evaluate((canvas: HTMLCanvasElement, hex) => {
+      const { data } = canvas.getContext("2d")!.getImageData(0, 0, canvas.width, canvas.height);
+      const [r, g, b] = [1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16));
+      let found = 0;
+      for (let at = 0; at < data.length; at += 4) if (data[at] === r && data[at + 1] === g && data[at + 2] === b && data[at + 3] === 255) found++;
+      return found;
+    }, hex);
+
+test("a copied insight keeps its axes, colours, names, numbers and rules", async ({ page, data, shot }) => {
+  const team = data.team.id;
+  const noon = new Date();
+  noon.setUTCHours(12, 0, 0, 0);
+  const paid = [[3, 1000], [3, 500], [2, 250], [1, 4000], [1, 1000], [1, 1000]] as const;
+  await data.capture(paid.map(([days, amount], n) => ({ event: "paid", distinct_id: `p${n}`, properties: { amount }, timestamp: new Date(noon.getTime() - days * 86_400_000) })));
+  await page.goto(`/project/${team}/home`);
+  const send = async (path: string, body: unknown) => {
+    const answer = await page.request.post(`/api/projects/${team}/${path}`, { data: body, headers: { origin: new URL(page.url()).origin } });
+    expect(answer.status(), await answer.text()).toBe(201);
+    return await answer.json();
+  };
+  const source = {
+    kind: "HogQLQuery",
+    query: "SELECT toDate(timestamp) AS day, count() AS orders, sum(toFloat(properties.amount)) AS income FROM events WHERE event = 'paid' GROUP BY day ORDER BY day",
+  };
+  // As PostHog stores them.
+  const chart = await send("insights/", {
+    name: "Orders and income",
+    saved: true,
+    query: {
+      kind: "DataVisualizationNode",
+      source,
+      display: "ActionsBar",
+      chartSettings: {
+        xAxis: { column: "day" },
+        yAxis: [
+          { column: "orders", settings: { formatting: { prefix: "", suffix: "" }, display: { color: "#8d4887", label: "Orders", displayType: "auto", yAxisPosition: "left", trendLine: false } } },
+          { column: "income", settings: { formatting: { prefix: "$", suffix: "", style: "number", decimalPlaces: 2 }, display: { color: "#0a7a5a", label: "Income", displayType: "line", yAxisPosition: "right", trendLine: false } } },
+        ],
+        leftYAxisSettings: { scale: "linear", startAtZero: true, label: "Count" },
+        rightYAxisSettings: { scale: "logarithmic", showGridLines: false },
+        goalLines: [{ label: "Plan", value: 4 }],
+      },
+    },
+  });
+  const rule = (id: string, templateId: string, input: string, color: string, code: number) => ({
+    id, templateId, columnName: "income", input, color, colorMode: "light", bytecode: ["_H", 1, 32, "input", 1, 1, 32, "value", 1, 1, code, 38],
+  });
+  const table = await send("insights/", {
+    name: "Income by day",
+    saved: true,
+    query: {
+      kind: "DataVisualizationNode",
+      source,
+      display: "ActionsTable",
+      tableSettings: {
+        columns: [{ column: "day", settings: { formatting: {} } }, { column: "income", settings: { formatting: { prefix: "$", style: "number" }, display: { label: "Money" } } }],
+        conditionalFormatting: [rule("a", "greater_than", "5000", "#c1fba4", 13), rule("b", "less_than", "1000", "#ffadad", 15)],
+      },
+    },
+  });
+
+  await page.goto(`/project/${team}/insights/${chart.short_id}`);
+  await expect(page.getByText("Income", { exact: true }).first()).toBeVisible();
+  await expect.poll(() => pointsOf(page, "#8d4887")).toBeGreaterThan(1000);
+  // The line over the bars is much smaller than bars would be.
+  await expect.poll(() => pointsOf(page, "#0a7a5a")).toBeGreaterThan(50);
+  expect(await pointsOf(page, "#0a7a5a")).toBeLessThan(5000);
+  await shot("sql-looks-chart");
+  await page.getByRole("figure").getByRole("button", { name: "Table", exact: true }).click();
+  await expect(page.getByRole("figure").getByRole("table")).toContainText("$6,000.00");
+
+  const colored = async () => {
+    const cell = (name: string) => page.getByRole("cell", { name, exact: true });
+    await expect(page.getByRole("columnheader", { name: "Money" })).toBeVisible();
+    await expect(cell("$6,000")).toHaveCSS("background-color", "rgb(193, 251, 164)");
+    await expect(cell("$250")).toHaveCSS("background-color", "rgb(255, 173, 173)");
+    expect(await cell("$1,500").evaluate((one) => getComputedStyle(one).backgroundColor)).not.toMatch(/193|173/);
+  };
+  await page.emulateMedia({ colorScheme: "light" });
+  await page.goto(`/project/${team}/insights/${table.short_id}`);
+  await colored();
+  await shot("sql-looks-table");
+
+  const board = await send("dashboards/", {
+    name: "Money",
+    tiles: [chart, table].map(({ id }, index) => ({ insight: id, layouts: { sm: { x: index * 6, y: 0, w: 6, h: 5 } } })),
+  });
+  await page.goto(`/project/${team}/dashboard/${board.id}`);
+  await colored();
+  await expect.poll(() => pointsOf(page, "#8d4887")).toBeGreaterThan(300);
+  await shot("sql-looks-dashboard");
+
+  // The editor shows the same, and saves a change next to what was there.
+  await page.goto(`/project/${team}/sql?insight=${chart.short_id}`);
+  await run(page);
+  await expect.poll(() => pointsOf(page, "#8d4887")).toBeGreaterThan(300);
+  await page.getByText("Colours, names and axes").click();
+  await expect(page.getByRole("combobox", { name: "Axis of income" })).toHaveText("Right axis");
+  await expect(page.getByRole("combobox", { name: "Drawing of income" })).toHaveText("Line");
+  await expect(page.getByRole("group", { name: "Right axis" }).getByRole("switch", { name: "Logarithmic" })).toBeChecked();
+  await page.getByLabel("Name of orders", { exact: true }).fill("Sales");
+  await shot("sql-looks-editor");
+  await page.getByRole("button", { name: "Save", exact: true }).click();
+  await expect(page.getByText("Insight saved")).toBeVisible();
+  const stored = await (await page.request.get(`/api/projects/${team}/insights/${chart.id}/`)).json();
+  expect(stored.query.chartSettings).toMatchObject({
+    yAxis: [{ column: "orders", settings: { display: { color: "#8d4887", label: "Sales" } } }, chart.query.chartSettings.yAxis[1]],
+    leftYAxisSettings: { label: "Count" },
+    rightYAxisSettings: { scale: "logarithmic" },
+    goalLines: [{ label: "Plan", value: 4 }],
+  });
+
+  await page.goto(`/project/${team}/sql?insight=${table.short_id}`);
+  await run(page);
+  await colored();
+  await page.getByText("Names, numbers and colours of cells").click();
+  await page.getByLabel("Value of rule 2").fill("2000");
+  await expect(page.getByRole("cell", { name: "$1,500", exact: true })).toHaveCSS("background-color", "rgb(255, 173, 173)");
+});

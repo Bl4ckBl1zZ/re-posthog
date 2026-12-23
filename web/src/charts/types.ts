@@ -50,8 +50,31 @@ export interface ResultLook {
   /** Colour, dash and marker: 0 to 7 are the eight colours. */
   slot?: number
   label?: string
-  /** The axis of a line or of bars side by side. 0, the first, is on the left. */
+  /** The axis of a line or of bars. 0, the first, is on the left. */
   axis?: number
+  /** Any CSS colour, in place of that of the slot. */
+  color?: string
+  /** Drawn in another way than the rest of the chart, such as a line over bars. */
+  display?: 'line' | 'area' | 'bar'
+  /** In place of the format of the chart. */
+  format?: ValueFormat
+  /** A straight line through it. */
+  trend?: boolean
+  /** Whether its values are written at the points, whatever the chart does. */
+  showValues?: boolean
+}
+
+/** What can be chosen for one axis. What is missing is as for the whole chart. */
+export interface AxisLook {
+  log?: boolean | undefined
+  range?: ValueRange | undefined
+  /** Text beside it. */
+  name?: string | undefined
+  format?: ValueFormat | undefined
+  /** Lines across the chart, only for the one on the left. */
+  grid?: boolean | undefined
+  /** Numbers beside it. */
+  labels?: boolean | undefined
 }
 
 /** The first axis. With a log scale or shares of 100% it always covers all values. */

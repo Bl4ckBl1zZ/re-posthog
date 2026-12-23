@@ -7,19 +7,20 @@ import {
   slotTexture,
 } from '../core/slots'
 import type { Theme } from '../core/theme'
-import type { AxisNames, ChartSeries, Display, Layout } from './layout'
+import type { AxisNames, ChartSeries, Layout } from './layout'
+
+const paint = (theme: Theme, { slot, color }: ChartSeries) => color ?? theme.series[slot % theme.series.length]!
 
 export interface DrawInput {
   layout: Layout
   series: readonly ChartSeries[]
   count: number
-  display: Display
-  stacked: boolean
   incompleteFrom: number
   highlight: string | null
   names?: AxisNames | undefined
-  /** The text of each value, to write it at its point. */
-  valueText?: ((series: number, index: number) => string) | undefined
+  /** Writes the values at the points, for series that do not say so themselves. */
+  showValues: boolean
+  valueText: (series: number, index: number) => string
 }
 
 const paths = new Map<string, Path2D>()
@@ -45,7 +46,7 @@ export function drawSeries(
   context.scale(scale, scale)
   context.font = theme.font
 
-  const { layout, series, display } = input
+  const { layout, series } = input
   drawGrid(context, theme, layout)
   drawAxes(context, theme, layout, height, input.names)
   context.save()
@@ -53,23 +54,24 @@ export function drawSeries(
   // A little room, so that lines and markers at the edges are not cut.
   context.rect(layout.left - 6, layout.top - 6, layout.right - layout.left + 12, layout.bottom - layout.top + 12)
   context.clip()
-  if (display === 'bar') drawGoals(context, theme, layout, false)
+  if (layout.isBand) drawGoals(context, theme, layout, false)
   // Previous periods first, so they stay behind.
-  for (const previous of [true, false]) {
+  for (const [previous, isBar] of [[true, true], [true, false], [false, true], [false, false]]) {
     series.forEach((one, s) => {
-      if (one.previous !== previous) return
+      // Lines are in front of bars.
+      if (one.previous !== previous || (layout.kinds[s] === 'bar') !== isBar) return
       const dim = input.highlight !== null && input.highlight !== one.key ? 0.15 : 1
       context.globalAlpha = dim * (previous ? PREVIOUS_ALPHA : 1)
-      if (display === 'bar') drawBars(context, theme, input, s)
+      if (isBar) drawBars(context, theme, input, s)
       else drawLine(context, theme, input, s)
     })
   }
   context.globalAlpha = 1
   drawOverlays(context, theme, input)
   context.restore()
-  if (display !== 'bar') drawGoals(context, theme, layout, false)
+  if (!layout.isBand) drawGoals(context, theme, layout, false)
   drawGoals(context, theme, layout, true)
-  if (input.valueText) drawValues(context, theme, input, input.valueText)
+  if (input.showValues || series.some(({ showValues }) => showValues)) drawValues(context, theme, input)
   context.textAlign = 'left'
   context.textBaseline = 'middle'
   context.fillStyle = theme.text
@@ -84,10 +86,12 @@ function drawGrid(context: CanvasRenderingContext2D, theme: Theme, layout: Layou
   layout.y.ticks.forEach((tick, index) => {
     const y = Math.round(layout.y.at(tick)) + 0.5
     context.strokeStyle = tick === 0 ? theme.axis : theme.grid
-    context.beginPath()
-    context.moveTo(left, y)
-    context.lineTo(right, y)
-    context.stroke()
+    if (layout.grid || tick === 0) {
+      context.beginPath()
+      context.moveTo(left, y)
+      context.lineTo(right, y)
+      context.stroke()
+    }
     context.fillStyle = theme.muted
     context.fillText(layout.yLabels[index]!, left - 8, y)
   })
@@ -105,21 +109,26 @@ function drawAxes(context: CanvasRenderingContext2D, theme: Theme, layout: Layou
   const { left, right, top, bottom } = layout
   context.textAlign = 'left'
   context.textBaseline = 'middle'
-  for (const { y, labels, x, slot } of layout.rightAxes) {
+  const middle = (top + bottom) / 2
+  const aside = (text: string, x: number, turn: 1 | -1) => {
+    context.save()
+    context.fillStyle = theme.muted
+    context.textAlign = 'center'
+    context.translate(x, middle)
+    context.rotate((turn * Math.PI) / 2)
+    context.fillText(text, 0, 0)
+    context.restore()
+  }
+  for (const { y, labels, x, own, name } of layout.rightAxes) {
     // In the colour of its line, which says whose axis it is.
-    context.fillStyle = slot === null ? theme.muted : theme.series[slot % theme.series.length]!
+    context.fillStyle = own === null ? theme.muted : paint(theme, own)
     y.ticks.forEach((tick, index) => context.fillText(labels[index]!, x, y.at(tick)))
+    if (name) aside(name.text, name.x, 1)
   }
   context.fillStyle = theme.muted
   context.textAlign = 'center'
   if (names?.x) context.fillText(names.x, (left + right) / 2, height - 8)
-  if (names?.y) {
-    context.save()
-    context.translate(8, (top + bottom) / 2)
-    context.rotate(-Math.PI / 2)
-    context.fillText(names.y, 0, 0)
-    context.restore()
-  }
+  if (layout.yName) aside(layout.yName, 8, -1)
 }
 
 /** One area for each run of periods without a gap. */
@@ -142,12 +151,12 @@ function drawOverlays(context: CanvasRenderingContext2D, theme: Theme, { layout,
     const isDim = highlight !== null && highlight !== series[s]!.key
     if (to) {
       context.globalAlpha = isDim ? 0.04 : 0.16
-      context.fillStyle = theme.series[series[s]!.slot % theme.series.length]!
+      context.fillStyle = paint(theme, series[s]!)
       fillBetween(context, layout, y, to, count)
       continue
     }
     context.globalAlpha = isDim ? 0.15 : 0.8
-    context.strokeStyle = theme.series[series[s]!.slot % theme.series.length]!
+    context.strokeStyle = paint(theme, series[s]!)
     context.lineWidth = 1.5
     context.setLineDash(kind === 'trend' ? [8, 4] : [])
     context.beginPath()
@@ -158,8 +167,8 @@ function drawOverlays(context: CanvasRenderingContext2D, theme: Theme, { layout,
 }
 
 /** Values at their points, as many as fit beside each other. */
-function drawValues(context: CanvasRenderingContext2D, theme: Theme, input: DrawInput, text: (series: number, index: number) => string) {
-  const { layout, series, display, stacked, count } = input
+function drawValues(context: CanvasRenderingContext2D, theme: Theme, input: DrawInput) {
+  const { layout, series, count, valueText: text, showValues } = input
   const taken: { x: number; y: number; half: number }[] = []
   context.save()
   context.textAlign = 'center'
@@ -172,14 +181,15 @@ function drawValues(context: CanvasRenderingContext2D, theme: Theme, input: Draw
   for (let index = count - 1; index >= 0; index--) {
     for (const s of series.keys()) {
       const to = layout.high[s]![index]!
-      if (Number.isNaN(to) || series[s]!.previous) continue
+      if (Number.isNaN(to) || series[s]!.previous || !(series[s]!.showValues ?? showValues)) continue
       const from = layout.low[s]![index]!
-      const inside = display === 'bar' && stacked
+      const isBar = layout.kinds[s] === 'bar'
+      const inside = isBar && layout.stacks[s]!
       // A part of a stack that is too thin has no room for its value.
       if (inside && Math.abs(to - from) < 14) continue
       const label = text(s, index)
       const half = context.measureText(label).width / 2 + 2
-      const center = display === 'bar' ? layout.barX(s, index) + layout.barWidth / 2 : layout.x(index)
+      const center = isBar ? layout.barX(s, index) + layout.barWidth / 2 : layout.x(index)
       const x = Math.min(Math.max(center, layout.left + half), Math.max(layout.left + half, layout.right + 12 - half))
       const y = inside ? (from + to) / 2 : to <= from ? to - 11 : to + 11
       if (taken.some((one) => Math.abs(one.x - x) < one.half + half && Math.abs(one.y - y) < 13)) continue
@@ -260,10 +270,11 @@ function trace(context: CanvasRenderingContext2D, layout: Layout, values: Float6
 }
 
 function drawLine(context: CanvasRenderingContext2D, theme: Theme, input: DrawInput, s: number) {
-  const { layout, series, count, display, stacked } = input
+  const { layout, series, count } = input
   const { slot, previous } = series[s]!
+  const stacked = layout.stacks[s]!
   const high = layout.high[s]!
-  const color = theme.series[slot % theme.series.length]!
+  const color = paint(theme, series[s]!)
   const alpha = context.globalAlpha
   context.strokeStyle = color
   context.fillStyle = color
@@ -271,7 +282,7 @@ function drawLine(context: CanvasRenderingContext2D, theme: Theme, input: DrawIn
   context.lineCap = 'butt'
   context.lineWidth = previous ? 1.5 : series.length > 60 ? 1 : 2
 
-  if (display === 'area') {
+  if (layout.kinds[s] === 'area') {
     context.globalAlpha = alpha * (stacked ? 0.35 : 0.12)
     let start = 0
     while (start < count) {
@@ -336,22 +347,23 @@ function drawLine(context: CanvasRenderingContext2D, theme: Theme, input: DrawIn
 function texture(context: CanvasRenderingContext2D, color: string, lines: string, surface: string): CanvasPattern | string {
   const tile = document.createElement('canvas')
   tile.width = tile.height = 8
-  const paint = tile.getContext('2d')
-  if (!paint) return color
-  paint.fillStyle = color
-  paint.fillRect(0, 0, 8, 8)
-  paint.strokeStyle = surface
-  paint.lineWidth = 1.5
-  paint.stroke(path(lines))
+  const tileContext = tile.getContext('2d')
+  if (!tileContext) return color
+  tileContext.fillStyle = color
+  tileContext.fillRect(0, 0, 8, 8)
+  tileContext.strokeStyle = surface
+  tileContext.lineWidth = 1.5
+  tileContext.stroke(path(lines))
   return context.createPattern(tile, 'repeat') ?? color
 }
 
 function drawBars(context: CanvasRenderingContext2D, theme: Theme, input: DrawInput, s: number) {
-  const { layout, series, count, stacked } = input
-  const { slot, previous } = series[s]!
-  const color = theme.series[slot % theme.series.length]!
+  const { layout, series, count } = input
+  const { slot, previous, color: own } = series[s]!
+  const stacked = layout.stacks[s]!
+  const color = paint(theme, series[s]!)
   // On bars of a few pixels a texture is only noise.
-  const lines = layout.barWidth >= 6 ? slotTexture(slot, theme.textures) : ''
+  const lines = layout.barWidth >= 6 && own === undefined ? slotTexture(slot, theme.textures) : ''
   const fill = lines ? texture(context, color, lines, theme.surface) : color
   const alpha = context.globalAlpha
   const width = layout.barWidth
@@ -366,7 +378,7 @@ function drawBars(context: CanvasRenderingContext2D, theme: Theme, input: DrawIn
     const up = to < from
     let size = Math.abs(from - to)
     // The gap between stacked bars, unless it would swallow the bar.
-    const gap = stacked && from !== layout.y.base && size > 4 ? 2 : 0
+    const gap = stacked && from !== layout.bases[s] && size > 4 ? 2 : 0
     size = Math.max(size - gap, 1)
     const x = layout.barX(s, index)
     const y = up ? to : to - size
@@ -391,14 +403,14 @@ function drawBars(context: CanvasRenderingContext2D, theme: Theme, input: DrawIn
 }
 
 /** Only the outer end of a stack is rounded. */
-function stackEnds({ layout, series, count }: DrawInput, s: number): boolean[] {
+function stackEnds({ layout, count }: DrawInput, s: number): boolean[] {
   return Array.from({ length: count }, (_, index) => {
     const own = layout.high[s]![index]!
     const up = own < layout.low[s]![index]!
     return !layout.high.some((high, other) => {
       const end = high[index]!
-      if (series[other]!.previous !== series[s]!.previous || end === layout.low[other]![index]!) return false
-      return up ? end < own - 0.01 : end > own + 0.01 && end > layout.y.base
+      if (layout.groups[other] !== layout.groups[s] || end === layout.low[other]![index]!) return false
+      return up ? end < own - 0.01 : end > own + 0.01 && end > layout.bases[s]!
     })
   })
 }

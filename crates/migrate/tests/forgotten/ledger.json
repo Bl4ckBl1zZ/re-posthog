@@ -753,19 +753,13 @@
   "queries": {
     "ChartSettings": {
       "elsewhere": {
-        "leftYAxisSettings": "its own keys are named",
-        "rightYAxisSettings": "its own keys are named"
+        "showLastPointAsIncomplete": "our charts draw the period that is not over by themselves"
       }
     },
     "DashboardFilter": {
       "elsewhere": {
         "metricFilters": "metrics are named as left behind",
         "metricVariables": "the converter names it"
-      }
-    },
-    "DataVisualizationNode": {
-      "elsewhere": {
-        "tableSettings": "its own keys are named"
       }
     },
     "FunnelsFilter": {

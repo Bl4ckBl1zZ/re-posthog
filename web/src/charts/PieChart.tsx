@@ -31,6 +31,7 @@ interface Slice {
   label: string
   value: number
   slot: number
+  color?: string | undefined
   /** Position in `results`; null for the rest. */
   index: number | null
 }
@@ -45,7 +46,7 @@ export function PieChart({ results, donut = false, format, onPointClick, ...prop
         const value = totalOf(result)
         return result.compare_label === 'previous' || value === null
           ? []
-          : [{ key: seriesKey(result), label: labels[index]!, value, index, chosen: result.look?.slot }]
+          : [{ key: seriesKey(result), label: labels[index]!, value, index, chosen: result.look?.slot, color: result.look?.color }]
       })
       .sort((a, b) => b.value - a.value)
   }, [results])
@@ -86,7 +87,7 @@ export function PieChart({ results, donut = false, format, onPointClick, ...prop
       legend={
         (props.legend ?? slices.length > 1) && (
           <Legend
-            items={slices.map(({ key, label, slot }) => ({ key, label, swatch: { slot, kind: 'fill' } }))}
+            items={slices.map(({ key, label, slot, color }) => ({ key, label, swatch: { slot, color, kind: 'fill' } }))}
             hidden={hidden}
           />
         )
@@ -150,7 +151,7 @@ export function PieChart({ results, donut = false, format, onPointClick, ...prop
                 <path
                   key={slice.key}
                   d={d}
-                  fill={slotFill(id, slice.slot)}
+                  fill={slotFill(id, slice.slot, slice.color)}
                   stroke="var(--color-surface)"
                   strokeWidth={arcs.length > 1 ? 2 : 0}
                 />

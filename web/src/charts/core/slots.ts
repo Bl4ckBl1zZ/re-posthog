@@ -6,6 +6,9 @@ export const COLORS = 8
 
 export const slotColor = (slot: number) => `var(--chart-${(slot % COLORS) + 1})`
 
+/** The colour that somebody chose for a series, or that of its slot. */
+export const colorOf = ({ slot, color }: { slot: number; color?: string | undefined }) => color ?? slotColor(slot)
+
 /** Drawn around 0,0, about 9px wide. */
 const MARKERS = [
   'M-4 0a4 4 0 1 0 8 0a4 4 0 1 0-8 0z',

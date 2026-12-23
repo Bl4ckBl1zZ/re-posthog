@@ -76,7 +76,8 @@ export function BarChart({ results, orientation = 'horizontal', format, onPointC
   const single = rows.filter(({ key, any }) => hidden.has(key) && !isHidden(queryKey(results[any]!))).length
   const showLegend = props.legend ?? queries.length > 1
   const lost = queries.length > 1 ? single : off.length
-  const text = (index: number | undefined) => formatValue(valueOf(index), format, { locale })
+  const text = (index: number | undefined) =>
+    formatValue(valueOf(index), (index === undefined ? undefined : results[index]!.look?.format) ?? format, { locale })
   const valueOf = (index: number | undefined) => (index === undefined ? null : totalOf(results[index]!))
 
   const seriesOf = (result: TrendResult) => queries.find(([key]) => key === queryKey(result))![1]
@@ -100,7 +101,11 @@ export function BarChart({ results, orientation = 'horizontal', format, onPointC
           <>
             {showLegend && (
               <Legend
-                items={queries.map(([key, label], slot) => ({ key, label, swatch: { slot, kind: 'fill' } }))}
+                items={queries.map(([key, label], slot) => ({
+                  key,
+                  label,
+                  swatch: { slot, color: results.find((result) => queryKey(result) === key)?.look?.color, kind: 'fill' },
+                }))}
                 hidden={bySeries}
               />
             )}
@@ -126,7 +131,7 @@ export function BarChart({ results, orientation = 'horizontal', format, onPointC
         const shapes: { d: string; fill: string; faded: boolean }[] = []
         const add = (index: number, faded: boolean, box: Pick<Mark, 'x' | 'y' | 'width' | 'height'>, d: string) => {
           const result = results[index]!
-          shapes.push({ d, fill: slotFill(id, slotOf(result)), faded })
+          shapes.push({ d, fill: slotFill(id, slotOf(result), result.look?.color), faded })
           marks.push({
             ...box,
             tip: () => ({

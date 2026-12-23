@@ -4,10 +4,10 @@ import { formatShare, formatValue } from '../core/format'
 import { schedule, useHidden } from '../core/hooks'
 import { textWidth } from '../core/measure'
 import { repaint } from '../core/png'
-import { slotColor, slotMarker } from '../core/slots'
+import { colorOf, slotMarker } from '../core/slots'
 import { readTheme, useThemeVersion } from '../core/theme'
 import type { Tick } from '../core/time'
-import type { ChartProps, GoalLine, LegendProps, ValueFormat, ValueRange } from '../types'
+import type { AxisLook, ChartProps, GoalLine, LegendProps, ValueFormat, ValueRange } from '../types'
 import { Frame } from '../ui/Frame'
 import { Legend } from '../ui/Legend'
 import { Plot, type Move, type Tip } from '../ui/Plot'
@@ -45,6 +45,8 @@ export interface SeriesExtras {
   average?: number | undefined
   /** A band around each line, which would hold its mean in so many percent of cases. */
   confidence?: number | undefined
+  /** Settings of single axes, by the number that results have in their look. */
+  axes?: readonly AxisLook[] | undefined
 }
 
 interface SeriesChartProps extends ChartProps, LegendProps, SeriesExtras {
@@ -88,7 +90,7 @@ export function SeriesChart(props: SeriesChartProps) {
   const visible = useMemo(() => [...series.keys()].filter((s) => !has(series[s]!.key)), [series, has])
   // One entry per series, also for one that only the previous period has.
   const entries = keys.map((key) => series.find((one) => one.key === key && !one.previous) ?? series.find((one) => one.key === key)!)
-  const kind = display === 'line' ? 'line' : 'fill'
+  const kindOf = (one: ChartSeries) => ((one.display ?? display) === 'line' ? 'line' : 'fill')
   const showLegend = props.legend ?? keys.length > 1
 
   const inProgress = axis.incompleteFrom < axis.count
@@ -109,13 +111,14 @@ export function SeriesChart(props: SeriesChartProps) {
         ...(compared ? [cell(axis.title(index, true))] : []),
         ...data.map((s) => {
           const value = series[s]!.data[index] ?? null
-          return cell(value, formatValue(value, format, { locale }))
+          return cell(value, formatValue(value, series[s]!.format ?? format, { locale }))
         }),
       ]),
     }
   }
 
-  const nonPositive = log && !stacked && !percent && series.some((one) => one.data.some((v) => v !== null && v <= 0))
+  const nonPositive =
+    !stacked && !percent && series.some((one) => (props.axes?.[one.axis ?? 0]?.log ?? log) && one.data.some((v) => v !== null && v <= 0))
   return (
     <Frame
       chart={props}
@@ -124,10 +127,10 @@ export function SeriesChart(props: SeriesChartProps) {
       legend={
         showLegend && (
           <Legend
-            items={entries.map(({ key, label, slot }) => ({
-              key,
-              label,
-              swatch: { slot, kind },
+            items={entries.map((one) => ({
+              key: one.key,
+              label: one.label,
+              swatch: { slot: one.slot, color: one.color, kind: kindOf(one) },
             }))}
             hidden={hidden}
             onHighlight={setHighlight}
@@ -187,25 +190,25 @@ interface DrawingProps {
 function Drawing(props: DrawingProps) {
   const { series, visible, axis, display, stacked, percent, log, goals, annotations } = props
   const { format, locale, highlight, width, height } = props
-  const { showValues = false, range, names, trends = false, average, confidence } = props.extras
+  const { showValues = false, range, names, trends = false, average, confidence, axes } = props.extras
   const canvas = useRef<HTMLCanvasElement>(null)
   const themeVersion = useThemeVersion()
   const shown = useMemo(() => visible.map((s) => series[s]!), [series, visible])
   const footer = annotations.length ? 22 : 0
-  const isStacked = stacked || percent
   const { count, ticks, incompleteFrom } = axis
-  // Straight lines have no meaning on a log scale, and a stack has no line of its own.
-  const canOverlay = display !== 'bar' && !isStacked && !log
   const overlays = useMemo(
     () =>
-      !canOverlay
-        ? NONE
-        : shown.flatMap(({ data, previous }, s): Overlay[] => [
-            ...(confidence ? [{ series: s, kind: 'band' as const, ...confidenceBand(data, confidence / 100) }] : []),
-            ...(trends ? [{ series: s, kind: 'trend' as const, data: trendLine(data, previous ? count : incompleteFrom) }] : []),
-            ...(average ? [{ series: s, kind: 'average' as const, data: movingAverage(data, average) }] : []),
-          ]),
-    [canOverlay, shown, trends, average, confidence, count, incompleteFrom],
+      shown.flatMap(({ data, previous, axis = 0, trend, ...one }, s): Overlay[] => {
+        const kind = one.display ?? display
+        // Straight lines have no meaning on a log scale, and a stack has no line of its own.
+        if ((axes?.[axis]?.log ?? log) || ((stacked || percent) && kind === display)) return []
+        return [
+          ...(confidence && kind !== 'bar' ? [{ series: s, kind: 'band' as const, ...confidenceBand(data, confidence / 100) }] : []),
+          ...((trend ?? (trends && kind !== 'bar')) ? [{ series: s, kind: 'trend' as const, data: trendLine(data, previous ? count : incompleteFrom) }] : []),
+          ...(average && kind !== 'bar' ? [{ series: s, kind: 'average' as const, data: movingAverage(data, average) }] : []),
+        ]
+      }),
+    [shown, display, stacked, percent, log, axes, trends, average, confidence, count, incompleteFrom],
   )
   const layout = useMemo(
     () =>
@@ -227,18 +230,27 @@ function Drawing(props: DrawingProps) {
         range,
         overlays,
         names,
+        axes,
         showValues,
       }),
-    [shown, count, display, stacked, percent, log, goals, format, locale, width, height, footer, ticks, range, overlays, names, showValues],
+    [shown, count, display, stacked, percent, log, goals, format, locale, width, height, footer, ticks, range, overlays, names, axes, showValues],
+  )
+  /** All that a part of a stack is measured against. */
+  const wholeOf = useCallback(
+    (s: number, index: number) => {
+      const rest = shown.filter((one, other) => layout.stacks[other] && !one.previous && (one.axis ?? 0) === (shown[s]!.axis ?? 0))
+      return percent && layout.stacks[s] ? rest.reduce((sum, one) => sum + Math.abs(one.data[index] ?? 0), 0) : null
+    },
+    [shown, percent, layout],
   )
   const valueText = useCallback(
     (s: number, index: number) => {
       const value = shown[s]!.data[index] ?? 0
-      if (!percent) return formatValue(value, format, { locale })
-      const size = shown.reduce((sum, one) => sum + (one.previous ? 0 : Math.abs(one.data[index] ?? 0)), 0)
-      return formatShare(size ? value / size : 0, locale)
+      const whole = wholeOf(s, index)
+      if (whole === null) return formatValue(value, shown[s]!.format ?? format, { locale })
+      return formatShare(whole ? value / whole : 0, locale)
     },
-    [shown, percent, format, locale],
+    [shown, wholeOf, format, locale],
   )
   useEffect(
     () =>
@@ -246,7 +258,7 @@ function Drawing(props: DrawingProps) {
         const element = canvas.current
         if (!element?.parentElement) return
         const theme = readTheme(element.parentElement)
-        const input = { layout, series: shown, count, display, stacked: isStacked, incompleteFrom, highlight, names, valueText: showValues ? valueText : undefined }
+        const input = { layout, series: shown, count, incompleteFrom, highlight, names, showValues, valueText }
         drawSeries(element, width, height, theme, input)
         repaint.set(element, (scale) => {
           const copy = document.createElement('canvas')
@@ -254,15 +266,15 @@ function Drawing(props: DrawingProps) {
           return copy
         })
       }),
-    [layout, shown, count, display, isStacked, incompleteFrom, highlight, names, showValues, valueText, width, height, themeVersion],
+    [layout, shown, count, incompleteFrom, highlight, names, showValues, valueText, width, height, themeVersion],
   )
 
   const hit = (x: number, y: number): Focus | null => {
     if (!count || x < layout.left - 12 || x > layout.right + 12 || y > layout.bottom + 24) return null
     const span = layout.right - layout.left
-    const raw = display === 'bar' ? ((x - layout.left) / span) * count - 0.5 : ((x - layout.left) / span) * (count - 1)
+    const raw = layout.isBand ? ((x - layout.left) / span) * count - 0.5 : ((x - layout.left) / span) * (count - 1)
     const index = Math.min(count - 1, Math.max(0, Math.round(raw)))
-    return { index, at: nearestSeries(layout, display, index, x, y) }
+    return { index, at: nearestSeries(layout, index, x, y) }
   }
 
   const step = (focus: Focus | null, move: Move): Focus | null => {
@@ -292,18 +304,21 @@ function Drawing(props: DrawingProps) {
     const sorted = [...shown.keys()].sort((a, b) => (value(b) ?? -Infinity) - (value(a) ?? -Infinity))
     let rows = sorted.slice(0, ROWS)
     if (at !== null && !rows.includes(at)) rows = [...rows.slice(0, -1), at]
-    const total = isStacked ? sorted.reduce((sum, s) => sum + (shown[s]!.previous ? 0 : (value(s) ?? 0)), 0) : 0
-    const size = percent ? shown.reduce((sum, one) => sum + (one.previous ? 0 : Math.abs(one.data[index] ?? 0)), 0) : 0
+    const parts = sorted.filter((s) => layout.stacks[s] && !shown[s]!.previous)
+    const total = parts.reduce((sum, s) => sum + (value(s) ?? 0), 0)
+    // Values of two axes do not add up.
+    const adds = parts.length > 1 && !percent && new Set(parts.map((s) => shown[s]!.axis ?? 0)).size === 1
     const compared = shown.some(({ previous }) => previous)
     const detail = at === null ? undefined : props.detail?.(visible[at]!, index)
     const more = sorted.length - rows.length
     return {
       title: axis.title(index, false) + (index >= incompleteFrom ? ' (in progress)' : ''),
       rows: rows.map((s) => {
-        const { label, slot, previous } = shown[s]!
-        const text = formatValue(value(s), format, { locale })
-        const share = percent && !previous && size ? ` (${formatShare((value(s) ?? 0) / size, locale)})` : ''
-        const swatch: SwatchSpec = { slot, kind: display === 'line' ? 'line' : 'fill', previous }
+        const { label, slot, color, previous } = shown[s]!
+        const text = formatValue(value(s), shown[s]!.format ?? format, { locale })
+        const whole = previous ? null : wholeOf(s, index)
+        const share = whole ? ` (${formatShare((value(s) ?? 0) / whole, locale)})` : ''
+        const swatch: SwatchSpec = { slot, color, kind: layout.kinds[s] === 'line' ? 'line' : 'fill', previous }
         return {
           key: `${s}`,
           label: previous ? `${label} (previous)` : label,
@@ -314,10 +329,10 @@ function Drawing(props: DrawingProps) {
       }),
       notes: [
         ...(more > 0 ? [`${more} more`] : []),
-        ...(isStacked && shown.length > 1 && !percent ? [`Total ${formatValue(total, format, { locale })}`] : []),
+        ...(adds ? [`Total ${formatValue(total, shown[parts[0]!]!.format ?? format, { locale })}`] : []),
         ...(detail ? [detail] : []),
         ...(compared ? [`Previous: ${axis.title(index, true)}`] : []),
-        ...goals.map((goal) => `${goal.label}: ${formatValue(goal.value, format, { locale })}`),
+        ...goals.map((goal) => `${goal.label}: ${formatValue(goal.value, axes?.[0]?.format ?? format, { locale })}`),
         ...annotations.filter((mark) => mark.index === index).map((mark) => `Note: ${mark.text}`),
       ],
     }
@@ -331,8 +346,9 @@ function Drawing(props: DrawingProps) {
   const overlay = (focus: Focus) => {
     const { index, at } = focus
     const x = layout.x(index)
-    if (display === 'bar') {
-      if (at === null || Number.isNaN(layout.high[at]![index]!)) return null
+    if (at === null && layout.isBand) return null
+    if (at !== null && layout.kinds[at] === 'bar') {
+      if (Number.isNaN(layout.high[at]![index]!)) return null
       const from = layout.low[at]![index]!
       const to = layout.high[at]![index]!
       return (
@@ -348,12 +364,12 @@ function Drawing(props: DrawingProps) {
         />
       )
     }
-    const dots = shown.length <= 12 ? [...shown.keys()] : at === null ? [] : [at]
+    const dots = shown.length <= 12 ? [...shown.keys()].filter((s) => layout.kinds[s] !== 'bar') : at === null ? [] : [at]
     return (
       <>
         <line x1={x} x2={x} y1={layout.top} y2={layout.bottom} stroke="var(--color-muted)" />
-        {at !== null && shown.length > 1 && !isStacked && (
-          <path d={outline(layout.high[at]!.subarray(0, shown[at]!.previous ? count : incompleteFrom), layout.x)} fill="none" stroke={slotColor(shown[at]!.slot)} strokeWidth={3} />
+        {at !== null && shown.length > 1 && !layout.stacks[at] && (
+          <path d={outline(layout.high[at]!.subarray(0, shown[at]!.previous ? count : incompleteFrom), layout.x)} fill="none" stroke={colorOf(shown[at]!)} strokeWidth={3} />
         )}
         {dots.map((s) =>
           Number.isNaN(layout.high[s]![index]!) ? null : (
@@ -361,7 +377,7 @@ function Drawing(props: DrawingProps) {
               key={s}
               d={slotMarker(shown[s]!.slot)}
               transform={`translate(${x} ${layout.high[s]![index]!}) scale(${s === at ? 1.4 : 1})`}
-              fill={slotColor(shown[s]!.slot)}
+              fill={colorOf(shown[s]!)}
               stroke="var(--color-surface)"
               strokeWidth={2}
               paintOrder="stroke"
@@ -419,9 +435,9 @@ function outline(values: Float64Array, x: (index: number) => number): string {
 
 function summary(axis: SeriesAxis, series: ChartSeries[], format: ValueFormat, locale: string | undefined): string {
   if (!axis.count) return 'No data.'
-  const names = series.slice(0, 3).map(({ label, data }) => {
+  const names = series.slice(0, 3).map(({ label, data, format: own }) => {
     const last = data.findLast((value) => value !== null)
-    return `${label}: last value ${formatValue(last, format, { locale })}`
+    return `${label}: last value ${formatValue(last, own ?? format, { locale })}`
   })
   const more = series.length > 3 ? `, and ${series.length - 3} more series` : ''
   return `${axis.title(0, false)} to ${axis.title(axis.count - 1, false)}. ${names.join(', ')}${more}.`

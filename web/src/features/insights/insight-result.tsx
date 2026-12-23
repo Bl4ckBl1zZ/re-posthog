@@ -41,7 +41,8 @@ import {
 } from '@/charts'
 
 import { SqlCell } from '@/features/sql/cell'
-import { SqlChart, storedChart } from '@/features/sql/sql-chart'
+import { SqlChart, storedSql } from '@/features/sql/sql-chart'
+import { SqlTable } from '@/features/sql/sql-table'
 
 import { type Actors, funnelActors, lifecycleActors, pathActors, retentionActors, stickinessActors, trendActors } from './actors'
 import { hiddenOf, isStacked as isStack, withLooks } from './looks'
@@ -93,8 +94,10 @@ export function InsightResult({ query, results, ...props }: InsightResultProps) 
   }
   if (!isInsightQuery(source)) {
     const { columns, types, title, timezone, computedAt, height, toolbar } = props
-    const chart = storedChart(query, { results, columns, types })
-    return chart ? <SqlChart {...chart} {...{ title, timezone, computedAt, height, toolbar }} /> : <Rows results={results} {...props} />
+    const sql = storedSql(query, { results, columns, types })
+    if (sql && 'chart' in sql) return <SqlChart {...sql.chart} {...{ title, timezone, computedAt, height, toolbar, lines: props.lines, notes: props.notes }} />
+    if (sql) return <SqlTable data={sql.table.data} look={sql.table.looks.table} title={title} instead={sql.table.instead} />
+    return <Rows results={results} {...props} />
   }
   return <Chart query={source} results={results} {...props} />
 }

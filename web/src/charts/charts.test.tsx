@@ -90,8 +90,19 @@ describe('layout', () => {
     expect(one.high[1]![1]).toBeGreaterThan(one.high[0]![1]! + 50)
     expect(two.rightAxes).toHaveLength(1)
     expect(two.rightAxes[0]!.x).toBeGreaterThan(two.right)
-    expect(two.rightAxes[0]!.slot).toBe(small!.slot)
-    expect(layout({ series: [large!, { ...small!, axis: 1 }], display: 'area', stacked: true }).rightAxes).toEqual([])
+    expect(two.rightAxes[0]!.own!.slot).toBe(small!.slot)
+  })
+  test('bars and lines share a chart, and each axis has its own scale and look', () => {
+    const [bars, line] = series([1000, 500], [1, 10])
+    const { kinds, rightAxes, y, grid, high } = layout({
+      series: [{ ...bars!, display: 'bar' }, { ...line!, axis: 1, display: 'line' }],
+      axes: [{ grid: false, name: 'Orders' }, { log: true }],
+    })
+    expect(kinds).toEqual(['bar', 'line'])
+    expect(grid).toBe(false)
+    expect(y.ticks[0]).toBe(0)
+    expect(rightAxes).toHaveLength(1)
+    expect(high[1]![1]).toBeLessThan(high[1]![0]!)
   })
   test('the axis starts at zero unless told otherwise', () => {
     const ticks = (range: LayoutInput['range'], display: LayoutInput['display'] = 'line') => {
@@ -156,9 +167,9 @@ describe('layout', () => {
   })
   test('the pointer finds the closest line and the bar it is on', () => {
     const lines = layout({ series: series([10, 10], [90, 90]) })
-    expect(nearestSeries(lines, 'line', 0, 0, lines.y.at(80))).toBe(1)
+    expect(nearestSeries(lines, 0, 0, lines.y.at(80))).toBe(1)
     const bars = layout({ series: series([10, 10], [90, 90]), display: 'bar' })
-    expect(nearestSeries(bars, 'bar', 0, bars.barX(0, 0) + 1, bars.y.at(80))).toBe(0)
+    expect(nearestSeries(bars, 0, bars.barX(0, 0) + 1, bars.y.at(80))).toBe(0)
   })
   test.each([
     ['empty', []],

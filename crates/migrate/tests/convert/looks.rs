@@ -69,23 +69,22 @@ fn what_looks_the_same_is_not_lost() {
 #[test]
 fn looks_deep_in_a_sql_insight_are_named() {
     let chart = json!({"yAxis": [{"column": "n", "settings": {"formatting": {"suffix": " €"},
-            "display": {"label": "Orders"}}}],
+            "display": {"label": "Orders", "excludeFromTotal": true}}}],
+        "resultCustomizations": {"a": {"assignmentBy": "value", "customColor": "#fff"}},
         "rightYAxisSettings": {"scale": "logarithmic"}, "heatmap": {"nullLabel": "-"}});
     let rule = json!({"id": "a", "templateId": "number", "columnName": "n", "bytecode": [], "input": "1", "color": "#fff"});
     let query = sql(
         "TwoDimensionalHeatmap",
         chart,
-        json!({"conditionalFormatting": [rule]}),
+        json!({"conditionalFormatting": [rule], "transpose": true}),
     );
     let mut found = keys(&query);
     found.sort();
     let expected = [
-        "ChartSettingsDisplay.label",
-        "ChartSettingsFormatting.suffix",
+        "ChartSettingsDisplay.excludeFromTotal",
         "DataVisualizationNode.display",
         "HeatmapSettings.nullLabel",
-        "TableSettings.conditionalFormatting",
-        "YAxisSettings.scale",
+        "TableSettings.transpose",
     ];
     assert_eq!(found, expected);
 }
@@ -121,7 +120,7 @@ fn every_look_of_the_list_is_found() {
             count += 1;
         }
     }
-    assert!(count > 80, "{count}");
+    assert!(count > 60, "{count}");
 }
 
 /// A value of the schema that is none of `same`.
@@ -171,9 +170,8 @@ fn around(owner: &str, object: Value) -> Value {
     let mut query = match owner {
         "ChartSettings" => return sql("ActionsLineGraph", object, json!({})),
         "TableSettings" => return sql("ActionsTable", json!({}), object),
-        "YAxisSettings" => return chart("leftYAxisSettings"),
         "HeatmapSettings" => return chart("heatmap"),
-        "ChartSettingsDisplay" | "ChartSettingsFormatting" => {
+        "ChartSettingsDisplay" => {
             let key = owner.trim_start_matches("ChartSettings").to_lowercase();
             let axis = json!([{"column": "n", "settings": {key: object}}]);
             return sql("ActionsLineGraph", json!({"yAxis": axis}), json!({}));

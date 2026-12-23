@@ -19,6 +19,10 @@ export interface Place {
 /** What a query shows of them: the level it asks for, `null` for all, or `false` for none. As in PostHog. */
 function levelOf(query: QueryNode): string | null | false {
   const source = sourceOf(query)
+  if (source.kind === 'HogQLQuery') {
+    const { showAnnotations, annotationsScope } = (query.chartSettings ?? {}) as { showAnnotations?: unknown; annotationsScope?: unknown }
+    return showAnnotations === true && (typeof annotationsScope === 'string' ? annotationsScope : null)
+  }
   if (!isInsightQuery(source)) return false
   const isTrend = source.kind === 'TrendsQuery' && !isTotal(displayOf(source))
   const isFunnel = source.kind === 'FunnelsQuery' && source.funnelsFilter?.funnelVizType === 'trends'

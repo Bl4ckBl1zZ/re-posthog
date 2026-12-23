@@ -1,18 +1,31 @@
 import type { QueryNode } from '@/api/query'
 
+import { type ChartLook, type ColumnSettings, record, records, type TableLook } from './looks'
 import type { HogQlFilters, HogQlNode, QueryVariables, Variable } from './api'
 
 /** PostHog's names, as they are stored in insights. */
 export const DISPLAYS = [
   { value: 'ActionsTable', label: 'Table' },
+  { value: 'Auto', label: 'Automatic' },
   { value: 'ActionsLineGraph', label: 'Line chart' },
   { value: 'ActionsAreaGraph', label: 'Area chart' },
   { value: 'ActionsBar', label: 'Bar chart' },
   { value: 'ActionsStackedBar', label: 'Stacked bars' },
+  { value: 'ActionsBarValue', label: 'Horizontal bars' },
   { value: 'ActionsPie', label: 'Pie chart' },
+  { value: 'ActionsDonut', label: 'Ring chart' },
   { value: 'BoldNumber', label: 'Number' },
 ] as const
 export type Display = (typeof DISPLAYS)[number]['value']
+
+/** Ways of PostHog to draw SQL that do not exist here. They are shown as a table and kept. */
+export const NOT_DRAWN: Record<string, string> = {
+  ActionsProportionBar: 'a bar of shares',
+  BoxPlot: 'a box plot',
+  Metric: 'a number with its change',
+  ScatterPlot: 'a scatter chart',
+  TwoDimensionalHeatmap: 'a heat map',
+}
 
 /** Names of columns. What is missing is chosen from the result. */
 export interface ChartSettings {
@@ -20,6 +33,17 @@ export interface ChartSettings {
   y?: string[]
   /** `null` is none, also where one would be chosen. */
   breakdown?: string | null
+  /** Changes of the looks. Without them, those of the insight count. */
+  look?: ChartLook
+  columns?: Record<string, ColumnSettings | undefined>
+  table?: TableLook
+}
+
+/** How the result looks: as somebody has changed it here, or as it is stored. */
+export interface StoredLooks {
+  look: ChartLook
+  columns: Record<string, ColumnSettings | undefined>
+  table: TableLook
 }
 
 /** What a tab holds, apart from its name. */
@@ -74,20 +98,38 @@ export function toQuery(draft: Draft, variables: readonly Variable[]): HogQlNode
 
 interface StoredAxis {
   column: string
+  settings?: ColumnSettings
   [key: string]: unknown
 }
 interface StoredChart {
   xAxis?: StoredAxis
-  yAxis?: StoredAxis[]
+  yAxis?: StoredAxis[] | undefined
   seriesBreakdownColumn?: string | null
   [key: string]: unknown
+}
+
+export function looksOf({ chart, base }: { chart: ChartSettings; base?: QueryNode | undefined }): StoredLooks {
+  const { xAxis: _x, yAxis, seriesBreakdownColumn: _split, ...look } = record<StoredChart>(base?.chartSettings)
+  // The first of two that are equal, as for the table.
+  const stored = records<StoredAxis>(yAxis).toReversed().map(({ column, settings }) => [column, settings] as const)
+  return {
+    look: chart.look ?? look,
+    columns: chart.columns ?? Object.fromEntries(stored),
+    table: chart.table ?? record<TableLook>(base?.tableSettings),
+  }
 }
 
 /** What is saved as an insight: PostHog's `DataVisualizationNode`. */
 export function toInsight(draft: Draft, variables: readonly Variable[]): QueryNode {
   const { base, chart, display } = draft
-  const before = (base?.chartSettings ?? {}) as StoredChart
-  const chartSettings: StoredChart = { ...before }
+  const before = record<StoredChart>(base?.chartSettings)
+  const { xAxis, yAxis, seriesBreakdownColumn } = before
+  const chartSettings: StoredChart = {
+    ...(chart.look ?? before),
+    ...(xAxis && { xAxis }),
+    ...(yAxis && { yAxis }),
+    ...(seriesBreakdownColumn !== undefined && { seriesBreakdownColumn }),
+  }
   if (chart.x !== undefined) {
     chartSettings.xAxis = before.xAxis?.column === chart.x ? before.xAxis : { column: chart.x }
   }
@@ -96,8 +138,23 @@ export function toInsight(draft: Draft, variables: readonly Variable[]): QueryNo
       (column) => before.yAxis?.find((axis) => axis.column === column) ?? { column },
     )
   }
+  if (chart.columns) {
+    chartSettings.yAxis = chartSettings.yAxis?.map(({ settings: _old, ...axis }) => {
+      const settings = chart.columns?.[axis.column]
+      return { ...axis, ...(settings && { settings }) }
+    })
+  }
   if (chart.breakdown !== undefined) chartSettings.seriesBreakdownColumn = chart.breakdown
-  return { ...base, kind: 'DataVisualizationNode', source: toQuery(draft, variables), display, chartSettings }
+  // A way to draw that does not exist here stays until somebody chooses another one.
+  const isKept = display === 'ActionsTable' && typeof base?.display === 'string' && Object.hasOwn(NOT_DRAWN, base.display)
+  return {
+    ...base,
+    kind: 'DataVisualizationNode',
+    source: toQuery(draft, variables),
+    display: isKept ? base.display : display,
+    chartSettings,
+    ...(chart.table && { tableSettings: chart.table }),
+  }
 }
 
 /** `null` for a query that is not SQL. */
@@ -107,7 +164,7 @@ export function fromInsight(query: QueryNode | null): Draft | null {
   if (source?.kind !== 'HogQLQuery' || typeof source.query !== 'string') return null
   const base: QueryNode =
     query?.kind === 'DataVisualizationNode' ? query : { kind: 'DataVisualizationNode', source }
-  const { xAxis, yAxis, seriesBreakdownColumn: breakdown } = (base.chartSettings ?? {}) as StoredChart
+  const { xAxis, yAxis, seriesBreakdownColumn: breakdown } = record<StoredChart>(base.chartSettings)
   const values = Object.values(source.variables ?? {})
     .filter(({ value, isNull }) => isNull === true || (value !== null && value !== undefined))
     .map(({ code_name, value, isNull }) => [code_name, isNull === true ? null : value] as const)
@@ -117,8 +174,8 @@ export function fromInsight(query: QueryNode | null): Draft | null {
     values: Object.fromEntries(values),
     display: DISPLAYS.find(({ value }) => value === base.display)?.value ?? 'ActionsTable',
     chart: {
-      ...(xAxis && { x: xAxis.column }),
-      ...(yAxis && yAxis.length > 0 && { y: yAxis.map(({ column }) => column) }),
+      ...(typeof xAxis?.column === 'string' && { x: xAxis.column }),
+      ...(Array.isArray(yAxis) && yAxis.length > 0 && { y: records<StoredAxis>(yAxis).map(({ column }) => column) }),
       ...(breakdown !== undefined && { breakdown }),
     },
     base,
