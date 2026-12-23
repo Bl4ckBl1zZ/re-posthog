@@ -46,6 +46,8 @@ pub(crate) struct Part {
     raw: Expr,
     /// As text, never NULL.
     text: Expr,
+    /// The whole text, and empty instead of NULL.
+    plain: Expr,
     is_bool: bool,
     pub bins: Option<u32>,
     /// The limits of the bins, once they are known.
@@ -144,11 +146,13 @@ impl Part {
             let empty = call("empty", [trimmed.clone()]);
             value = call("if", [empty, "/".into(), trimmed]);
         }
-        let short = call("left", [call("toString", [value]), MAX_LENGTH.into()]);
+        let whole = call("toString", [value]);
+        let short = call("left", [whole.clone(), MAX_LENGTH.into()]);
         let known = call("nullIf", [short, "".into()]);
         Ok(Self {
             raw,
             text: call("ifNull", [known, NONE.into()]),
+            plain: call("ifNull", [whole, "".into()]),
             is_bool: kind == Some(&PropertyType::Boolean),
             bins: input.histogram_bin_count.filter(|count| *count > 0),
             edges: vec![],
@@ -281,6 +285,43 @@ impl Breakdown {
             limit,
             hides_other: input.breakdown_hide_other_aggregation == Some(true),
         }))
+    }
+
+    /// Funnels have lists of values, except for groups, and at most 25 without "Other".
+    pub fn for_funnel(
+        input: Option<&BreakdownInput>,
+        target: &Target,
+    ) -> Result<Option<Self>, Error> {
+        let Some(input) = input else { return Ok(None) };
+        let kind = input.breakdown_type.as_deref();
+        let mut input = input.clone();
+        input.breakdown_histogram_bin_count = None;
+        if input.breakdowns.as_ref().is_none_or(Vec::is_empty)
+            && kind != Some("cohort")
+            && let Value::Array(names) = &input.breakdown
+        {
+            let part = |name: &Value| PartInput {
+                property: name.clone(),
+                r#type: input.breakdown_type.clone(),
+                group_type_index: input.breakdown_group_type_index,
+                histogram_bin_count: None,
+                normalize_url: input.breakdown_normalize_url,
+            };
+            input.breakdowns = Some(names.iter().map(part).collect());
+        }
+        for part in input.breakdowns.iter_mut().flatten() {
+            part.histogram_bin_count = None;
+        }
+        let mut made = Self::new(Some(&input), target, None)?;
+        if let Some(made) = &mut made {
+            made.is_multiple |= kind != Some("group");
+        }
+        Ok(made)
+    }
+
+    /// All values as one list of whole texts. Missing ones are empty.
+    pub fn plain_values(&self) -> Expr {
+        array(self.parts().iter().map(|part| part.plain.clone()))
     }
 
     pub fn parts(&self) -> &[Part] {

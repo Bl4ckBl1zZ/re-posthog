@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Run a lane's command on one of up to 3 boat.dev VMs instead of a local slot.
-#   boat-run [--start] <lane> <worktree> -- <cmd...>
+# Run a lane's command on a boat.dev VM instead of a local slot.
+#   boat-run <lane> <worktree> -- <cmd...>
 #                        on a free VM, one where the lane was built before if
-#                        possible; --start creates one if none is free
+#                        possible, or on a new one
 #   boat-run --start [--vms N]   make sure there are N VMs, 1 if not given
 #   boat-run --status    the VMs, their jobs and end times, who waits, the hours used
 #   boat-run --stop      delete the idle VMs
@@ -14,8 +14,9 @@ here=$(dirname "$(readlink -f "$0")")
 BOAT=/mnt/c/Users/user/.ascii/bin/boat.exe
 WINTAR=/mnt/c/Windows/System32/tar.exe
 GIT="/mnt/c/Program Files/Git/cmd/git.exe"
-MAX_VMS=3            # raise these two only with the user's consent
-MAX_HOURS=40         # all VMs of this script together
+# The user allowed any size and number on 2026-12-23, if none runs idle. The limit
+# of 100 hours for the whole job stays; a large VM uses two in an hour.
+TYPE=large RATE=2 MAX_VMS=12 MAX_HOURS=100 start=1
 MIN_PLAN_HOURS=300   # never start a VM below this
 TTL=3600
 MIN_LEFT=1200        # a job starts with at least this many seconds left
@@ -25,7 +26,7 @@ JOB_LIMIT=$((TTL + 60))   # no VM lives longer than this after a job starts
 # One place for every caller, whatever REWRITE_STATE says: the lock and the hours
 # only work if all share them. A test replaces the directory and `boat` together.
 DIR=/home/dev/state/boat
-if [[ -n ${BOAT_RUN_TEST:-} ]]; then DIR=$BOAT_RUN_TEST BOAT=$BOAT_RUN_TEST/boat JOB_LIMIT=${BOAT_RUN_TEST_LIMIT:-$JOB_LIMIT}; fi
+if [[ -n ${BOAT_RUN_TEST:-} ]]; then DIR=$BOAT_RUN_TEST BOAT=$BOAT_RUN_TEST/boat JOB_LIMIT=${BOAT_RUN_TEST_LIMIT:-$JOB_LIMIT} TYPE=default RATE=1 MAX_VMS=3 MAX_HOURS=40 start=; fi
 # "<id> <seconds>", or "<id> -" while its use still grows, or while a VM is being
 # created "pending-<time>-<random> 3600". The VM's name has the same time and number.
 LEDGER=$DIR/vms-v2
@@ -142,7 +143,7 @@ used_seconds() {
   for line in "${lines[@]}"; do
     read -r id seconds <<<"$line"
     if [[ $seconds == - ]]; then
-      read -r seconds running < <(boat usage "$id" | jq -r '"\(.seconds | floor) \(.running)"') ||
+      read -r seconds running < <(boat usage "$id" | jq -r '"\(.seconds * (.billingMultiplier // 1) | floor) \(.running)"') ||
         fail "cannot read the hours of $id"
       # Its time was over and it is gone: this number is final.
       if [[ $running == false && -z ${STATE[$id]:-} && $seconds =~ ^[0-9]+$ ]]; then
@@ -163,9 +164,9 @@ limits_allow() {
   local id used ahead=0
   used=$(used_seconds) || exit
   for id in "${VMS[@]}"; do
-    if [[ $id != "${1:-}" ]] && ((${LEFT[$id]} > 0)); then ahead=$((ahead + ${LEFT[$id]})); fi
+    if [[ $id != "${1:-}" ]] && ((${LEFT[$id]} > 0)); then ahead=$((ahead + RATE * ${LEFT[$id]})); fi
   done
-  if ((used + ahead + TTL > MAX_HOURS * 3600)); then
+  if ((used + ahead + RATE * TTL > MAX_HOURS * 3600)); then
     say "$(hours "$used") of $MAX_HOURS VM hours used and $(hours "$ahead") promised to running VMs, one more hour does not fit. Ask the orchestrator"
     return 1
   fi
@@ -240,11 +241,11 @@ create_vm() {
   # In the ledger before it exists, so it counts whatever happens to this process.
   # A signal is handled when the creation is over.
   nonce=$(date +%s)-$RANDOM$RANDOM
-  echo "pending-$nonce $TTL" >>"$LEDGER" || { say "cannot write to $LEDGER, not starting"; return 1; }
+  echo "pending-$nonce $((RATE * TTL))" >>"$LEDGER" || { say "cannot write to $LEDGER, not starting"; return 1; }
   trap 'cancelled=1' INT TERM HUP
   # Fixed on purpose. --no-snapshots: when its time is over nothing is kept.
   (trap '' INT TERM HUP
-    boat new --type default --no-env --ttl "$TTL" --name "rewrite-$nonce" --label job=rewrite \
+    boat new --type "$TYPE" --no-env --ttl "$TTL" --name "rewrite-$nonce" --label job=rewrite \
       --inbound boat-only --no-snapshots) >/dev/null || say "boat new failed, looking for its VM"
   # Also when it failed: the VM may be there. This replaces the pending line.
   list_vms || true
@@ -487,7 +488,7 @@ sudo -H -u dev env -i HOME=/home/dev USER=dev LANG=C.UTF-8 TERM=dumb bash -c "$e
 cd \"\$LANE_DIR/src\" && exec $cmd"'
 
 usage="usage: boat-run [--start] <lane> <worktree> -- <cmd...> | --start [--vms N] | --status | --stop [--all]"
-mode=run start='' all='' vms=1
+mode=run all='' vms=1
 case ${1:-} in
   --status) mode=status; shift ;;
   --stop)
@@ -497,7 +498,7 @@ case ${1:-} in
     start=1; shift
     if [[ ${1:-} == --vms ]]; then
       mode=start vms=${2:-}
-      [[ $vms == [1-$MAX_VMS] ]] || die "--vms wants a number from 1 to $MAX_VMS"
+      [[ $vms =~ ^[1-9][0-9]?$ ]] && ((vms <= MAX_VMS)) || die "--vms wants a number from 1 to $MAX_VMS"
       shift 2
     elif (($# == 0)); then mode=start; fi ;;
 esac
@@ -545,7 +546,7 @@ if [[ $mode == stop ]]; then
   for id in "${VMS[@]}"; do
     if ! lock_vm "$id"; then say "keeping $id, a job runs: $(holder "$id")"; continue; fi
     if [[ -n $waiting ]] && usable "$id" && ! too_full "$id"; then say "keeping $id, a job waits: $waiting"; continue; fi
-    seconds=$(boat usage "$id" | jq -e '.seconds | floor') || fail "cannot read the hours of $id"
+    seconds=$(boat usage "$id" | jq -e '.seconds * (.billingMultiplier // 1) | floor') || fail "cannot read the hours of $id"
     boat delete --yes "$id" >/dev/null || fail "could not delete $id"
     list_vms || fail "cannot check that $id is gone. Check with --status"
     [[ -z ${STATE[$id]:-} ]] || fail "$id is still listed as '${STATE[$id]}'. Check again with --status"
